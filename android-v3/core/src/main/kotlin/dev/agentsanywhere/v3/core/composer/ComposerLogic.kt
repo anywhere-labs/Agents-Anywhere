@@ -172,6 +172,16 @@ data class ComposerSelectionPartition(
         private val onRegex = Regex("""^(true|on|enabled?)$""", RegexOption.IGNORE_CASE)
         private val offRegex = Regex("""^(false|off|disabled?)$""", RegexOption.IGNORE_CASE)
         private val modelSuffixRegex = Regex("""\s*\((recommended|latest)\)\s*$""", RegexOption.IGNORE_CASE)
+        private val modelRoutingGroupSuffixRegex = Regex("""\s*·\s*routing group\s*$""", RegexOption.IGNORE_CASE)
+        private val modelWrapperPrefixRegexes = listOf(
+            Regex("""^custom_provider:magpie/""", RegexOption.IGNORE_CASE),
+            Regex("""^custom_provider:[^/]+/""", RegexOption.IGNORE_CASE),
+            Regex("""^magpie/""", RegexOption.IGNORE_CASE),
+            Regex("""^auto/""", RegexOption.IGNORE_CASE),
+            Regex("""^group/""", RegexOption.IGNORE_CASE),
+            Regex("""^aa-[a-z0-9._-]+/""", RegexOption.IGNORE_CASE),
+            Regex("""^aa-[a-z0-9._-]+~""", RegexOption.IGNORE_CASE),
+        )
 
         fun partition(selections: List<AapSelection>): ComposerSelectionPartition {
             val nonEmpty = selections.filter { sel ->
@@ -220,7 +230,16 @@ data class ComposerSelectionPartition(
             return sel.options?.firstOrNull { it.value == cur }
         }
 
-        fun cleanModelName(raw: String): String = modelSuffixRegex.replace(raw, "")
+        fun cleanModelName(raw: String): String {
+            var cleaned = modelSuffixRegex.replace(raw, "").trim()
+            if (cleaned.any { it.isWhitespace() }) {
+                return modelRoutingGroupSuffixRegex.replace(cleaned, "").trim()
+            }
+            for (pattern in modelWrapperPrefixRegexes) {
+                cleaned = pattern.replace(cleaned, "")
+            }
+            return cleaned.trim()
+        }
 
         fun displayLabel(sel: AapSelection): String {
             val optLabel = currentOption(sel)?.label.orEmpty()

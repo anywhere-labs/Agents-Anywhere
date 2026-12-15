@@ -139,7 +139,7 @@ function DesktopLoginInner() {
             setPhase("same_account")
             return
           }
-          // Existing local session is device-tier (e.g. from CLI `aa-connector login`).
+          // Existing local session is device-tier (e.g. from CLI `anywhere-cli login`).
           // Run Web-to-Desktop handoff to upgrade in place to a full-access user session.
           upgradingSameAccountRef.current = true
           await beginHandoff()

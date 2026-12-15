@@ -243,6 +243,19 @@ class CoreSprintLogicTest {
         assertEquals("Claude Opus 4", part.navModelPillLabel)
         assertEquals("Claude Opus 4" to "高", part.composerModelParts())
 
+        // cleanModelName matches Web & iOS normalization (strips suffixes, routing-group label, and gateway/provider prefixes)
+        assertEquals("Claude Opus 4", ComposerSelectionPartition.cleanModelName("Claude Opus 4 (Recommended)"))
+        assertEquals("GPT-5", ComposerSelectionPartition.cleanModelName("GPT-5 (Latest)"))
+        assertEquals("Claude Opus 4.7", ComposerSelectionPartition.cleanModelName("Claude Opus 4.7 · routing group"))
+        assertEquals("gpt-6.3-astra", ComposerSelectionPartition.cleanModelName("custom_provider:magpie/gpt-6.3-astra"))
+        assertEquals("gemini-4-carbon", ComposerSelectionPartition.cleanModelName("magpie/gemini-4-carbon"))
+        assertEquals("claude-opus-4-7", ComposerSelectionPartition.cleanModelName("aa-tokens-anywhere~claude-opus-4-7"))
+        assertEquals("claude-opus-4-7", ComposerSelectionPartition.cleanModelName("aa-tokens/claude-opus-4-7"))
+        assertEquals("gpt-5.4", ComposerSelectionPartition.cleanModelName("auto/gpt-5.4"))
+        assertEquals("deepseek-r1", ComposerSelectionPartition.cleanModelName("group/deepseek-r1"))
+        assertEquals("qwen-3-coder", ComposerSelectionPartition.cleanModelName("custom_provider:openrouter/qwen-3-coder"))
+        assertEquals("Claude Sonnet 4.6", ComposerSelectionPartition.cleanModelName("Claude Sonnet 4.6"))
+
         // Layout solver folds Permission to icon before folding Model
         val medium = ComposerChipLayoutSolver.resolve(
             availableWidth = 170.0,

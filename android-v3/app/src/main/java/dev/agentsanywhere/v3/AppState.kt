@@ -406,6 +406,8 @@ class AppState(
     var complexWebSheet by mutableStateOf<ComplexWebSheetState?>(null)
     var deviceSettingsRequest by mutableStateOf<DeviceSettingsRequest?>(null)
     var settingsOpen by mutableStateOf(false)
+    /** Active `SettingsSheet` navigation handler for embedded Model Gateway / Sync PIN routes. */
+    var onSettingsWebNav: ((tab: String, path: String?, slotId: String?) -> Boolean)? = null
     var updateSheetOpen by mutableStateOf(false)
     var newConversationOpen by mutableStateOf(false)
     var newSessionPrefill by mutableStateOf(NewSessionPrefill())
@@ -807,7 +809,7 @@ class AppState(
 
     fun closePanelSheet() {
         panelSheet = null
-        if (complexWebSheet == null && deviceSettingsRequest == null) {
+        if (complexWebSheet == null && deviceSettingsRequest == null && !settingsOpen) {
             sheetDispatcher?.cancelAllStreams()
             sheetDispatcher = null
             sheetHasActiveTerminals = false
@@ -818,7 +820,7 @@ class AppState(
 
     fun closeComplexWebSheet() {
         complexWebSheet = null
-        if (panelSheet == null && deviceSettingsRequest == null) {
+        if (panelSheet == null && deviceSettingsRequest == null && !settingsOpen) {
             sheetDispatcher?.cancelAllStreams()
             sheetDispatcher = null
             sheetHasActiveTerminals = false
@@ -830,7 +832,7 @@ class AppState(
     fun closeDeviceSettingsSheet() {
         val targetDeviceId = deviceSettingsRequest?.deviceId
         deviceSettingsRequest = null
-        if (panelSheet == null && complexWebSheet == null) {
+        if (panelSheet == null && complexWebSheet == null && !settingsOpen) {
             sheetDispatcher?.cancelAllStreams()
             sheetDispatcher = null
             sheetHasActiveTerminals = false
@@ -839,6 +841,16 @@ class AppState(
         }
         if (targetDeviceId != null) {
             scope.launch { refreshDeviceProjects(targetDeviceId) }
+        }
+    }
+
+    fun releaseSettingsSheetBridgeIfIdle() {
+        if (panelSheet == null && complexWebSheet == null && deviceSettingsRequest == null && !settingsOpen) {
+            sheetDispatcher?.cancelAllStreams()
+            sheetDispatcher = null
+            sheetHasActiveTerminals = false
+            webPool.releaseSheet(hasActiveTerminal = false)
+            evaluateBackgroundKeepAlive()
         }
     }
 
@@ -3972,7 +3984,9 @@ class AppState(
             is WebToNativeMessage.AapInteract -> respondInteraction(msg.interactionId, msg.actionId, msg.input)
             is WebToNativeMessage.AapOpenSlot -> openPanelSheet(tab = "subagent", slotId = msg.slotId)
             is WebToNativeMessage.NavOpenPanel -> {
-                if (msg.tab == "close") {
+                if (settingsOpen && onSettingsWebNav?.invoke(msg.tab, msg.path, msg.slotId) == true) {
+                    // Handled inside SettingsSheet's native nav stack (Model Gateway editor / Sync PIN).
+                } else if (msg.tab == "close") {
                     closePanelSheet()
                 } else {
                     openPanelSheet(msg.tab, msg.path, msg.slotId, msg.terminalId)
@@ -5475,6 +5489,9 @@ class AppState(
         private val USAGE_INVALIDATING_AGENT_METHODS = setOf(
             "set_provider",
             "remove_provider",
+            "switch_provider",
+            "apply_agent_config",
+            "restore_agent_config",
             "sign_out",
             "save_provider",
             "use_official_login",

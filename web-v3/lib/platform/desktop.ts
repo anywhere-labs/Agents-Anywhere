@@ -328,7 +328,7 @@ export interface NativeContextMenuPosition {
 }
 
 export interface DesktopCliCommandStatus {
-  command: "orches" | "aa-connector"
+  command: "orches" | "anywhere-cli" | "aa-connector"
   path: string
   installed: boolean
   managed: boolean
@@ -355,7 +355,8 @@ export interface DesktopCliStatus {
   pathExportLine: string
   commands: {
     orches: DesktopCliCommandStatus
-    aaConnector: DesktopCliCommandStatus
+    anywhereCli?: DesktopCliCommandStatus
+    aaConnector?: DesktopCliCommandStatus
   }
   skillTargets: DesktopCliSkillTargetStatus[]
 }

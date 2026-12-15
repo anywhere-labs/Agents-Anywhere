@@ -2243,7 +2243,7 @@ export interface StdioMcpBridgeOptions {
 }
 
 /**
- * Stdio MCP bridge (`aa-connector mcp serve`) for external MCP clients (Claude Desktop, Cursor, Codex).
+ * Stdio MCP bridge (`anywhere-cli mcp serve`) for external MCP clients (Claude Desktop, Cursor, Codex).
  * Reads newline-delimited JSON-RPC 2.0 on `stdin`, handles handshake/ping locally, and forwards
  * `tools/list` + `tools/call` dynamically to the running local Connector's `local-mcp.json` endpoint.
  */

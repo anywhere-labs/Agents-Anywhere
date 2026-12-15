@@ -1,14 +1,15 @@
 /**
- * One-click PATH installer & bundled Agent Skill installer for `orches` and `aa-connector` CLIs
+ * One-click PATH installer & bundled Agent Skill installer for `orches` and `anywhere-cli` CLIs
  * shipped inside Agents Anywhere Desktop.
  *
  * Strategy:
- * - macOS / Linux: installs tiny `0755` POSIX wrapper scripts (`orches`, `aa-connector`) into the
+ * - macOS / Linux: installs tiny `0755` POSIX wrapper scripts (`orches`, `anywhere-cli`) into the
  *   best writable directory already on `$PATH` (`/usr/local/bin`, `/opt/homebrew/bin`) or falls
  *   back to `~/.local/bin` (idempotently adding `~/.local/bin` to `~/.zshrc` / `~/.bashrc` if needed).
- * - Windows: installs `orches.cmd` and `aa-connector.cmd` into `%LOCALAPPDATA%\AgentsAnywhere\bin`
+ * - Windows: installs `orches.cmd` and `anywhere-cli.cmd` into `%LOCALAPPDATA%\AgentsAnywhere\bin`
  *   and adds that directory to the per-user `Path` environment variable (no UAC/admin required).
  * - Every shim is tagged with a marker comment so update/uninstall NEVER touches unrelated user binaries.
+ * - Legacy Desktop-managed `aa-connector` shims (from earlier beta installs) are automatically cleaned up.
  */
 
 import { execFile } from "node:child_process";
@@ -64,8 +65,10 @@ function escapeWinCmdDoubleQuoted(value: string): string {
   return value.replace(/"/gu, '""');
 }
 
+export type DesktopCliCommandName = "orches" | "anywhere-cli";
+
 export function renderPosixShim(
-  command: "orches" | "aa-connector",
+  command: DesktopCliCommandName,
   execPath: string,
   cliEntry: string,
   orchesBin?: string | null,
@@ -91,7 +94,7 @@ export function renderPosixShim(
 }
 
 export function renderWindowsShim(
-  command: "orches" | "aa-connector",
+  command: DesktopCliCommandName,
   execPath: string,
   cliEntry: string,
   orchesBin?: string | null,
@@ -115,8 +118,20 @@ export function renderWindowsShim(
   ].join("\r\n");
 }
 
-function shimFilename(command: "orches" | "aa-connector", platform: NodeJS.Platform): string {
+function shimFilename(command: DesktopCliCommandName | "aa-connector", platform: NodeJS.Platform): string {
   return platform === "win32" ? `${command}.cmd` : command;
+}
+
+function cleanupLegacyAaConnectorShim(binDir: string, platform: NodeJS.Platform): void {
+  const legacyPath = path.join(binDir, shimFilename("aa-connector", platform));
+  const existing = readUtf8Safe(legacyPath);
+  if (isManagedShim(existing, platform)) {
+    try {
+      unlinkSync(legacyPath);
+    } catch {
+      // ignore if already gone
+    }
+  }
 }
 
 function readUtf8Safe(filePath: string): string | null {
@@ -203,7 +218,7 @@ export function resolveInstallBinDir(opts: CliInstallerOptions): string {
 }
 
 function inspectCommand(
-  command: "orches" | "aa-connector",
+  command: DesktopCliCommandName,
   binDir: string,
   opts: CliInstallerOptions,
 ): DesktopCliCommandStatus {
@@ -335,7 +350,7 @@ export async function getDesktopCliStatus(
   const binDir = resolveInstallBinDir(opts);
 
   const orches = inspectCommand("orches", binDir, opts);
-  const aaConnector = inspectCommand("aa-connector", binDir, opts);
+  const anywhereCli = inspectCommand("anywhere-cli", binDir, opts);
   const inPath = isDirInPath(binDir, env, platform);
 
   const normalizedHome = path.resolve(homeDir);
@@ -360,13 +375,14 @@ export async function getDesktopCliStatus(
     platform,
     binDir,
     inPath,
-    installed: orches.installed && orches.managed && aaConnector.installed && aaConnector.managed,
-    upToDate: orches.upToDate && aaConnector.upToDate,
+    installed: orches.installed && orches.managed && anywhereCli.installed && anywhereCli.managed,
+    upToDate: orches.upToDate && anywhereCli.upToDate,
     needsShellRestart: false,
     pathExportLine,
     commands: {
       orches,
-      aaConnector,
+      anywhereCli,
+      aaConnector: anywhereCli,
     },
     skillTargets,
   };
@@ -380,8 +396,8 @@ export async function installDesktopCli(opts: CliInstallerOptions): Promise<Desk
 
   // Guard against overwriting non-managed existing binaries.
   const preOrches = inspectCommand("orches", binDir, opts);
-  const preConn = inspectCommand("aa-connector", binDir, opts);
-  const conflicts = [preOrches, preConn].filter((c) => c.conflict);
+  const preCli = inspectCommand("anywhere-cli", binDir, opts);
+  const conflicts = [preOrches, preCli].filter((c) => c.conflict);
   if (conflicts.length > 0) {
     const status = await getDesktopCliStatus(opts);
     return {
@@ -392,7 +408,7 @@ export async function installDesktopCli(opts: CliInstallerOptions): Promise<Desk
   }
 
   mkdirSync(binDir, { recursive: true });
-  for (const command of ["orches", "aa-connector"] as const) {
+  for (const command of ["orches", "anywhere-cli"] as const) {
     const dest = path.join(binDir, shimFilename(command, platform));
     const content =
       platform === "win32"
@@ -403,6 +419,8 @@ export async function installDesktopCli(opts: CliInstallerOptions): Promise<Desk
       chmodSync(dest, 0o755);
     }
   }
+  // Remove any legacy Desktop-managed `aa-connector` shim from earlier beta installs.
+  cleanupLegacyAaConnectorShim(binDir, platform);
 
   let updatedShellProfile: string | null = null;
   let needsShellRestart = false;
@@ -440,7 +458,7 @@ export async function uninstallDesktopCli(opts: CliInstallerOptions): Promise<De
   const platform = opts.platform ?? process.platform;
   const binDir = resolveInstallBinDir(opts);
 
-  for (const command of ["orches", "aa-connector"] as const) {
+  for (const command of ["orches", "anywhere-cli"] as const) {
     const info = inspectCommand(command, binDir, opts);
     if (info.installed && info.managed) {
       try {
@@ -450,6 +468,7 @@ export async function uninstallDesktopCli(opts: CliInstallerOptions): Promise<De
       }
     }
   }
+  cleanupLegacyAaConnectorShim(binDir, platform);
 
   const status = await getDesktopCliStatus(opts);
   return {

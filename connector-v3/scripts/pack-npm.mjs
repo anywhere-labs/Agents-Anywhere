@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 /**
- * Stage a clean, self-contained npm package (`@agents-anywhere/connector`) into `connector-v3/dist-npm/`.
+ * Stage a clean, self-contained npm package (`anywhere-cli`) into `connector-v3/dist-npm/`.
  *
  * Why a staging bundle instead of publishing `connector-v3/` directly:
  * - In the monorepo, `@anywhere-labs/aap*` are vendored tarballs (`file:../vendor/aap/*.tgz`) that are not
  *   on the public npm registry yet.
  * - Bundling `connector-v3` + vendored AAP pure-JS code with esbuild while keeping real public npm packages
  *   (`meshcall`, `@anthropic-ai/claude-agent-sdk`, `zod`, `ws`, and optional `@lydell/node-pty`) external
- *   lets `npm install -g @agents-anywhere/connector` work out of the box on macOS, Linux, and Windows while
+ *   lets `npm install -g anywhere-cli` work out of the box on macOS, Linux, and Windows while
  *   letting npm install only the user's native platform router & PTY binaries.
  *
  * Usage:
@@ -35,7 +35,7 @@ import { build as esbuild } from "esbuild";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CONNECTOR_ROOT = path.resolve(HERE, "..");
 const REPO_ROOT = path.resolve(CONNECTOR_ROOT, "..");
-const NPM_PACKAGE_NAME = "@agents-anywhere/connector";
+const NPM_PACKAGE_NAME = "anywhere-cli";
 
 function parseArgs(argv) {
   let outDir = path.join(CONNECTOR_ROOT, "dist-npm");
@@ -102,7 +102,11 @@ function resolveDepSpec(pkgPath, depName, fallback) {
 function npmReadme(version) {
   return `# ${NPM_PACKAGE_NAME}
 
-Agents Anywhere v3 Connector (\`aa-connector\`) and Orches orchestration CLI (\`orches\`).
+Agents Anywhere CLI (\`anywhere-cli\`) and Orches cross-device agent orchestration CLI (\`orches\`).
+
+- Manage native model configurations directly across Claude Code, Codex, Gemini CLI, Pi, OpenCode, Kimi, Qwen, Goose, MiniMax, Kilo, and Copilot with zero daemon or proxy required (\`anywhere-cli config\` & \`anywhere-cli profile\`).
+- Connect your machine to Agents Anywhere for remote control, files, terminals, previews, and local/cloud MCP (\`anywhere-cli login\`, \`anywhere-cli serve\`).
+- Orchestrate coding agents across connected devices (\`orches\`).
 
 ## Requirements
 
@@ -114,24 +118,41 @@ Agents Anywhere v3 Connector (\`aa-connector\`) and Orches orchestration CLI (\`
 # Beta channel (v3 preview)
 npm install -g ${NPM_PACKAGE_NAME}@beta
 
-# Stable channel (once v3 is released)
+# Stable channel
 npm install -g ${NPM_PACKAGE_NAME}
 \`\`\`
 
 ## Quick Start
 
-### Connect this machine as a remote device (\`aa-connector\`)
+### Configure coding agent models directly (no daemon required)
+
+\`\`\`bash
+# Inspect current configuration status across all installed agents
+anywhere-cli config status
+
+# Save a local Model Profile (API key stored privately at 0600)
+anywhere-cli profile add my-relay --format anthropic-messages --url https://api.example.com --key sk-... --models claude-opus-4-6,claude-sonnet-4-6
+
+# Preview and apply directly to native agent config files
+anywhere-cli config diff claude --profile my-relay
+anywhere-cli config apply claude --profile my-relay --best
+
+# Restore original pre-takeover configuration cleanly at any time
+anywhere-cli config restore claude
+\`\`\`
+
+### Connect this machine as a remote device (\`anywhere-cli\`)
 
 \`\`\`bash
 # Sign in (defaults to https://v3.agents-anywhere.com; pass --server for self-hosted)
-aa-connector login
+anywhere-cli login
 
 # Start Connector daemon and bring device online
-aa-connector serve
-aa-connector online --mode encrypted   # or --mode normal
+anywhere-cli serve
+anywhere-cli online --mode encrypted   # or --mode normal
 
 # Pair with Web / Mobile interactively (for encrypted mode)
-aa-connector pair
+anywhere-cli pair
 \`\`\`
 
 ### Orchestrate coding agents across devices (\`orches\`)
@@ -227,9 +248,9 @@ async function main() {
     ],
   });
 
-  const aaConnectorBin = path.join(outDir, "bin", "aa-connector.mjs");
+  const anywhereCliBin = path.join(outDir, "bin", "anywhere-cli.mjs");
   writeFileSync(
-    aaConnectorBin,
+    anywhereCliBin,
     `#!/usr/bin/env node
 import { runCli } from "../dist/cli-bundle.mjs";
 
@@ -268,7 +289,7 @@ runOrchesCli(process.argv.slice(2), {
   );
 
   if (process.platform !== "win32") {
-    chmodSync(aaConnectorBin, 0o755);
+    chmodSync(anywhereCliBin, 0o755);
     chmodSync(orchesBin, 0o755);
   }
 
@@ -276,7 +297,7 @@ runOrchesCli(process.argv.slice(2), {
     name: NPM_PACKAGE_NAME,
     version: pkg.version,
     description:
-      "Agents Anywhere v3 Connector (aa-connector) and Orches orchestration CLI (orches)",
+      "Agents Anywhere CLI (anywhere-cli): native coding-agent model config, remote Connector daemon, and Orches multi-device orchestration (orches)",
     license: "Apache-2.0",
     homepage: "https://agents-anywhere.com",
     repository: {
@@ -286,17 +307,20 @@ runOrchesCli(process.argv.slice(2), {
     },
     bugs: "https://github.com/anywhere-labs/Agents-Anywhere/issues",
     keywords: [
+      "anywhere-cli",
       "agents-anywhere",
       "orches",
       "coding-agent",
+      "agent-config",
       "claude-code",
       "codex",
+      "opencode",
       "mcp",
       "meshcall",
     ],
     type: "module",
     bin: {
-      "aa-connector": "./bin/aa-connector.mjs",
+      "anywhere-cli": "./bin/anywhere-cli.mjs",
       orches: "./bin/orches.mjs",
     },
     files: ["bin", "dist", "README.md", "LICENSE"],
@@ -351,25 +375,43 @@ runOrchesCli(process.argv.slice(2), {
     run("npm", ["install", "--no-audit", "--no-fund", tarballPath], { cwd: tmpRoot });
 
     const binExt = process.platform === "win32" ? ".cmd" : "";
-    const installedConnector = path.join(tmpRoot, "node_modules", ".bin", `aa-connector${binExt}`);
+    const installedCli = path.join(tmpRoot, "node_modules", ".bin", `anywhere-cli${binExt}`);
     const installedOrches = path.join(tmpRoot, "node_modules", ".bin", `orches${binExt}`);
-
-    const cVer = runCapture(installedConnector, ["--version"], { cwd: tmpRoot });
-    const oVer = runCapture(installedOrches, ["--version"], { cwd: tmpRoot });
-    if (cVer !== pkg.version || oVer !== pkg.version) {
-      throw new Error(`Version mismatch: expected ${pkg.version}, got aa-connector=${cVer}, orches=${oVer}`);
+    const legacyConnector = path.join(tmpRoot, "node_modules", ".bin", `aa-connector${binExt}`);
+    if (existsSync(legacyConnector)) {
+      throw new Error("Legacy aa-connector bin must NOT be exposed by anywhere-cli package");
     }
 
-    const cHelp = runCapture(installedConnector, ["--help"], { cwd: tmpRoot });
-    if (!cHelp.includes("pair [list") || !cHelp.includes("--no-browser")) {
-      throw new Error("aa-connector --help output missing expected commands");
+    const cVer = runCapture(installedCli, ["--version"], { cwd: tmpRoot });
+    const oVer = runCapture(installedOrches, ["--version"], { cwd: tmpRoot });
+    if (cVer !== pkg.version || oVer !== pkg.version) {
+      throw new Error(`Version mismatch: expected ${pkg.version}, got anywhere-cli=${cVer}, orches=${oVer}`);
+    }
+
+    const cHelp = runCapture(installedCli, ["--help"], { cwd: tmpRoot });
+    if (!cHelp.includes("anywhere-cli") || !cHelp.includes("config ") || !cHelp.includes("profile ") || !cHelp.includes("pair [list")) {
+      throw new Error("anywhere-cli --help output missing expected commands");
     }
 
     const statusJson = JSON.parse(
-      runCapture(installedConnector, ["--data-dir", tmpDataDir, "--json", "status"], { cwd: tmpRoot }),
+      runCapture(installedCli, ["--data-dir", tmpDataDir, "--json", "status"], { cwd: tmpRoot }),
     );
     if (statusJson?.ok !== true || statusJson?.data?.connector_version !== pkg.version) {
       throw new Error(`Unexpected status output: ${JSON.stringify(statusJson)}`);
+    }
+
+    const cfgStatusJson = JSON.parse(
+      runCapture(installedCli, ["--data-dir", tmpDataDir, "--json", "config", "status"], { cwd: tmpRoot }),
+    );
+    if (cfgStatusJson?.ok !== true || !Array.isArray(cfgStatusJson?.data?.configs)) {
+      throw new Error(`Unexpected config status output: ${JSON.stringify(cfgStatusJson)}`);
+    }
+
+    const profileListJson = JSON.parse(
+      runCapture(installedCli, ["--data-dir", tmpDataDir, "--json", "profile", "list"], { cwd: tmpRoot }),
+    );
+    if (profileListJson?.ok !== true || !Array.isArray(profileListJson?.data?.profiles)) {
+      throw new Error(`Unexpected profile list output: ${JSON.stringify(profileListJson)}`);
     }
 
     const skillJson = JSON.parse(
@@ -386,10 +428,9 @@ runOrchesCli(process.argv.slice(2), {
     const installedEntry = path.join(
       tmpRoot,
       "node_modules",
-      "@agents-anywhere",
-      "connector",
+      "anywhere-cli",
       "bin",
-      "aa-connector.mjs",
+      "anywhere-cli.mjs",
     );
     await new Promise((resolve, reject) => {
       const child = spawn(
@@ -456,7 +497,7 @@ runOrchesCli(process.argv.slice(2), {
     });
 
     console.log(
-      `[pack-npm] smoke test passed: aa-connector@${cVer}, orches@${oVer}, status, skill & live serve --rpc OK`,
+      `[pack-npm] smoke test passed: anywhere-cli@${cVer}, orches@${oVer}, status, config, profile, skill & live serve --rpc OK`,
     );
   } finally {
     rmSync(tmpRoot, { recursive: true, force: true });

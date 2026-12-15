@@ -74,6 +74,7 @@ class NativeWebViewBridge(
     var barTitle by mutableStateOf<String?>(null); private set
     var barSubtitle by mutableStateOf<String?>(null); private set
     var barActions by mutableStateOf<List<NativeBarAction>>(emptyList()); private set
+    var activeRoute by mutableStateOf<BridgeRoute?>(null); private set
     var webView by mutableStateOf<WebView?>(null); private set
     var generation by mutableIntStateOf(0); private set
     var host by mutableStateOf<Any?>(null)
@@ -266,6 +267,9 @@ class NativeWebViewBridge(
 
     fun navigate(route: BridgeRoute) {
         lastRoute = route
+        activeRoute = route
+        barTitle = null
+        barSubtitle = null
         barActions = emptyList()
         canGoBack = false
         chromeModalOpen = false

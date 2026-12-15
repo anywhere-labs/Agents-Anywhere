@@ -150,11 +150,12 @@ describe("Part 1 UI guardrails: /new zero-login-prompt, Device Agents auth badge
     expect(newConvSrc).toContain("<WorkbenchHint")
   })
 
-  it("surfaces unauthenticated status solely on Device Agents page and uses two-section AgentSignInDialog", () => {
+  it("surfaces compact auth status solely on Device Agents page and uses two-section AgentSignInDialog", () => {
     const deviceAgentsSrc = fs.readFileSync(path.join(ROOT, "components/workbench/device-agents.tsx"), "utf8")
     expect(deviceAgentsSrc).toContain("getAgentAuthStatus")
-    expect(deviceAgentsSrc).toContain('t("device.agentAuthUnconfigured")')
+    expect(deviceAgentsSrc).toContain('data-slot="agent-auth-dot"')
     expect(deviceAgentsSrc).toContain('t("device.agentAuthConfigureAction")')
+    expect(deviceAgentsSrc).not.toContain("ring-warning/30")
     expect(deviceAgentsSrc).toContain("<AgentSignInDialog")
 
     const signInSrc = fs.readFileSync(path.join(ROOT, "components/workbench/agent-sign-in-dialog.tsx"), "utf8")

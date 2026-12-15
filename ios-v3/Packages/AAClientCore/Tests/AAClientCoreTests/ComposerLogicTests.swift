@@ -285,4 +285,16 @@ struct ComposerLogicTests {
         let empty = ComposerMessageParts.build(text: "", attachments: [])
         #expect(empty.isEmpty)
     }
+
+    @Test("cleanModelName strips gateway/provider prefixes and recommended suffixes while keeping human labels")
+    func cleanModelNameNormalizesDisplayNames() {
+        #expect(ComposerSelectionPartition.cleanModelName("Claude Opus 5.5 (recommended)") == "Claude Opus 5.5")
+        #expect(ComposerSelectionPartition.cleanModelName("GPT-6.3 Astra (latest)") == "GPT-6.3 Astra")
+        #expect(ComposerSelectionPartition.cleanModelName("Claude Opus 5.5 · routing group") == "Claude Opus 5.5")
+        #expect(ComposerSelectionPartition.cleanModelName("aa-tokens-anywhere/claude-opus-5-5") == "claude-opus-5-5")
+        #expect(ComposerSelectionPartition.cleanModelName("aa-tokens-anywhere~MiniMax-M4") == "MiniMax-M4")
+        #expect(ComposerSelectionPartition.cleanModelName("custom_provider:magpie/gpt-6.3-astra") == "gpt-6.3-astra")
+        #expect(ComposerSelectionPartition.cleanModelName("magpie/gemini-4-carbon") == "gemini-4-carbon")
+        #expect(ComposerSelectionPartition.cleanModelName("Claude Opus 5.5") == "Claude Opus 5.5")
+    }
 }

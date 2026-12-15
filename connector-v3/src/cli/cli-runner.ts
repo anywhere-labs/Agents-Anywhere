@@ -1,5 +1,5 @@
 /**
- * Single-writer `aa-connector` CLI and `serve --rpc` host entrypoint (spec §1.8).
+ * Single-writer `anywhere-cli` CLI and `serve --rpc` host entrypoint (spec §1.8).
  *
  * - Only `serve` acquires `connector.lock`.
  * - Every other command first probes `local-admin.json` (`aa.v3.LocalAdmin/status`):
@@ -65,10 +65,15 @@ import { clearOrchesMcpCache } from "./orches-client.js";
 import { runOrchesCli } from "./orches-cli.js";
 import {
   offlineAgentSettings,
-  offlineSwitchProvider,
+  offlineApplyAgentConfig,
   offlineClearCache,
+  offlineDeleteLocalProfile,
+  offlineDiffAgentConfig,
+  offlineInspectAgentConfig,
+  offlineListAgentConfigs,
   offlineListAgents,
   offlineListClients,
+  offlineListLocalProfiles,
   offlineLoginPoll,
   offlineLoginStart,
   offlineLoginStatus,
@@ -76,12 +81,28 @@ import {
   offlineLogs,
   offlineMcp,
   offlineMode,
+  offlineRestoreAgentConfig,
   offlineRevokeClient,
+  offlineShowLocalProfile,
+  offlineSwitchProvider,
+  offlineUpsertLocalProfile,
   offlineAddClient,
   offlineStatus,
   type OfflineAgentSettingsPatch,
   type OfflineContext,
 } from "./offline-ops.js";
+import {
+  isValidApiFormat,
+  isValidModelVendor,
+  MODEL_VENDOR_IDS,
+  PROVIDER_API_FORMATS,
+  type AgentConfigApplyInput,
+  type AgentConfigDiffResult,
+  type AgentConfigInspection,
+  type LocalProfileSummary,
+  type ModelVendorId,
+  type ProviderApiFormat,
+} from "../runtime/agent-config/index.js";
 
 export interface CliIo {
   stdout?: Pick<Writable, "write">;
@@ -117,7 +138,7 @@ class CliNotRunningError extends Error {
   readonly code = "not_running";
   readonly dataDir: string;
   constructor(dataDir: string, command: string) {
-    super(`Connector is not running for ${dataDir}; '${command}' requires a live 'aa-connector serve' instance`);
+    super(`Connector is not running for ${dataDir}; '${command}' requires a live 'anywhere-cli serve' instance`);
     this.name = "CliNotRunningError";
     this.dataDir = dataDir;
   }
@@ -161,6 +182,16 @@ const VALUE_FLAGS = new Set([
   "scopes",
   "ttl",
   "principal",
+  "profile",
+  "vendor",
+  "vendors",
+  "models",
+  "model",
+  "default",
+  "url",
+  "key",
+  "format",
+  "id",
 ]);
 
 const BOOLEAN_FLAGS = new Set([
@@ -185,6 +216,8 @@ const BOOLEAN_FLAGS = new Set([
   "clear-command",
   "clear-args",
   "clear-provider",
+  "best",
+  "skip-official",
 ]);
 
 const SHORT_FLAGS: Record<string, { name: string; takesValue: boolean }> = {
@@ -335,9 +368,9 @@ function formatErrorObject(err: unknown): { exitCode: number; error: Record<stri
 
 function usageText(): string {
   return [
-    `aa-connector v${CONNECTOR_VERSION} — Agents Anywhere v3 Connector CLI`,
+    `anywhere-cli v${CONNECTOR_VERSION} — Agents Anywhere CLI`,
     "",
-    "Usage: aa-connector [global flags] <command> [args...]",
+    "Usage: anywhere-cli [global flags] <command> [args...]",
     "",
     "Global flags:",
     "  --data-dir <dir>        Override data directory (default: ~/.agents-anywhere/connector-v3)",
@@ -346,7 +379,18 @@ function usageText(): string {
     "  -v, --version           Print version",
     "  -h, --help              Show this help",
     "",
-    "Commands:",
+    "Native agent model config (works with or without a running daemon):",
+    "  config status [agent]",
+    "  config apply <agent|all> --profile <id-or-name> [--vendor <v1,v2>] [--models <m1,m2>] [--best] [--default <model>]",
+    "  config set <agent> --url <baseUrl> --key <apiKey> [--format <fmt>] [--model <id>] [--name <displayName>]",
+    "  config diff <agent> --profile <id-or-name> [--vendor <v1,v2>] [--models <m1,m2>] [--best] [--default <model>]",
+    "  config restore <agent|all>",
+    "  profile list",
+    "  profile add <name> --format <fmt> --url <baseUrl> --key <apiKey> [--models <id1,id2>]",
+    "  profile show <id-or-name>",
+    "  profile remove <id-or-name>",
+    "",
+    "Connector & remote device commands:",
     "  serve [--rpc] [--shutdown-on-stdin-close] [--replace] [--host H] [--port P] [--mcp-port P]",
     "  stop [--reason R] [--wait-ms N]",
     "  status [--watch]",
@@ -364,9 +408,116 @@ function usageText(): string {
     "  previews [list | open <port> [--host H] [--visibility private|public] [--ttl-minutes M] [--title T] | update <id> ... | close <id>]",
     "  cache clear",
     "  local-token [--scopes s1,s2] [--ttl N] [--principal P] [--tunnel]",
-    "  orches <subcommand> [args...]  (alias: 'orches' — thin MCP orchestration CLI)",
+    "  orches <subcommand> [args...]  (alias: 'orches' — cross-device orchestration CLI)",
     "",
   ].join("\n");
+}
+
+function parseCsvFlag(parsed: ParsedArgs, ...names: string[]): string[] {
+  const out: string[] = [];
+  for (const name of names) {
+    for (const raw of allVals(parsed, name)) {
+      for (const part of raw.split(",")) {
+        const trimmed = part.trim();
+        if (trimmed && !out.includes(trimmed)) out.push(trimmed);
+      }
+    }
+  }
+  return out;
+}
+
+function parseApiFormatArg(raw: string): ProviderApiFormat {
+  const trimmed = raw.trim();
+  if (isValidApiFormat(trimmed)) return trimmed;
+  throw new CliUsageError(
+    `Invalid --format "${raw}" (expected one of: ${PROVIDER_API_FORMATS.join(", ")})`,
+  );
+}
+
+function parseVendorsArg(parsed: ParsedArgs): ModelVendorId[] | undefined {
+  const items = parseCsvFlag(parsed, "vendor", "vendors");
+  if (items.length === 0) return undefined;
+  const out: ModelVendorId[] = [];
+  for (const item of items) {
+    const lower = item.toLowerCase();
+    if (!isValidModelVendor(lower)) {
+      throw new CliUsageError(
+        `Invalid --vendor "${item}" (expected one of: ${MODEL_VENDOR_IDS.join(", ")})`,
+      );
+    }
+    out.push(lower);
+  }
+  return out;
+}
+
+function formatConfigStatusTable(
+  configs: readonly AgentConfigInspection[],
+  style: ReturnType<typeof cliAnsi>,
+): string {
+  const lines: string[] = [];
+  for (const cfg of configs) {
+    const modeLabel =
+      cfg.mode === "aa_profile"
+        ? style.green(cfg.active_profile_name ? `aa_profile (${cfg.active_profile_name})` : "aa_profile")
+        : cfg.mode === "official_auth"
+          ? style.cyan("official_auth")
+          : cfg.mode === "external_proxy"
+            ? style.yellow(`external_proxy (${cfg.proxy_url ?? "localhost"})`)
+            : cfg.mode === "custom_external"
+              ? style.dim("custom_external")
+              : style.dim("unconfigured");
+    const rw = cfg.supports_model_config ? "" : ` ${style.dim("[read-only]")}`;
+    const modelPart = cfg.default_model ? ` · ${cfg.default_model}` : "";
+    const urlPart = cfg.base_url && cfg.mode !== "external_proxy" ? ` · ${style.dim(cfg.base_url)}` : "";
+    const backupPart = cfg.has_backup ? ` ${style.dim("[backup]")}` : "";
+    lines.push(`  ${cfg.agent_id.padEnd(13)} ${modeLabel}${modelPart}${urlPart}${backupPart}${rw}`);
+    if (cfg.warning) {
+      lines.push(`    ${style.yellow("!")} ${cfg.warning}`);
+    }
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+function formatDiffText(diff: AgentConfigDiffResult, style: ReturnType<typeof cliAnsi>): string {
+  const lines: string[] = [
+    `${style.bold(diff.agent_id)} (${diff.resolved_format ?? "unsupported"})`,
+  ];
+  if (diff.resolved_base_url) lines.push(`  endpoint: ${diff.resolved_base_url}`);
+  if (diff.resolved_default_model) lines.push(`  default:  ${diff.resolved_default_model}`);
+  if (diff.resolved_models.length > 0) {
+    lines.push(
+      `  models:   ${diff.resolved_models.map((m) => (m.name ? `${m.id} (${m.name})` : m.id)).join(", ")}`,
+    );
+  }
+  if (diff.will_create_backup) {
+    lines.push(`  backup:   ${style.green("will snapshot original pre-takeover config")}`);
+  }
+  if (diff.warning) {
+    lines.push(`  ${style.yellow("warning:")}  ${diff.warning}`);
+  }
+  for (const file of diff.files) {
+    lines.push(`  [${file.action}] ${file.path}`);
+    for (const c of file.changes) lines.push(`    - ${c}`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+function formatProfileListText(
+  profiles: readonly LocalProfileSummary[],
+  style: ReturnType<typeof cliAnsi>,
+): string {
+  if (profiles.length === 0) {
+    return `${style.dim("No local profiles saved. Run 'anywhere-cli profile add <name> --format <fmt> --url <url> --key <key>'.")}\n`;
+  }
+  const lines: string[] = [];
+  for (const p of profiles) {
+    const formats = p.endpoints.filter((e) => e.enabled).map((e) => e.format).join(", ");
+    const keyInfo = p.has_key ? `key=${p.key_preview ?? "set"}` : "no-key";
+    lines.push(
+      `  ${style.bold(p.id)} (${p.name})  [${formats}]  ${p.models.length} models  ${style.dim(keyInfo)}`,
+    );
+  }
+  return `${lines.join("\n")}\n`;
 }
 
 interface LiveConnection {
@@ -553,7 +704,7 @@ async function resolvePairingIdArg(
     if (prefixMatches.length === 1) return prefixMatches[0]!.pairing_id;
     if (prefixMatches.length > 1) {
       throw new CliUsageError(
-        `Ambiguous pairing ID prefix "${trimmed}" (matches ${prefixMatches.length} active pairings). Run 'aa-connector pair list' to see full IDs.`,
+        `Ambiguous pairing ID prefix "${trimmed}" (matches ${prefixMatches.length} active pairings). Run 'anywhere-cli pair list' to see full IDs.`,
       );
     }
     return trimmed;
@@ -563,7 +714,7 @@ async function resolvePairingIdArg(
   if (candidates.length === 1) return candidates[0]!.pairing_id;
   if (candidates.length > 1) {
     throw new CliUsageError(
-      `Multiple active pairing requests found (${candidates.length}). Pass a pairing ID (or unique prefix) from 'aa-connector pair list'.`,
+      `Multiple active pairing requests found (${candidates.length}). Pass a pairing ID (or unique prefix) from 'anywhere-cli pair list'.`,
     );
   }
 
@@ -571,7 +722,7 @@ async function resolvePairingIdArg(
     const ready = pairings.filter((p) => p.status === "awaiting_approval");
     if (ready.length > 0) {
       throw new CliUsageError(
-        `No pairing request is waiting to be allowed (${ready.length} request${ready.length === 1 ? " is" : "s are"} already awaiting code approval — run 'aa-connector pair' or 'aa-connector pair approve --code <XXXX-XXXX>').`,
+        `No pairing request is waiting to be allowed (${ready.length} request${ready.length === 1 ? " is" : "s are"} already awaiting code approval — run 'anywhere-cli pair' or 'anywhere-cli pair approve --code <XXXX-XXXX>').`,
       );
     }
     throw new CliUsageError(
@@ -582,7 +733,7 @@ async function resolvePairingIdArg(
     const waitingAllow = pairings.filter((p) => p.status === "awaiting_allow" || p.status === "pending_reveal");
     if (waitingAllow.length > 0) {
       throw new CliUsageError(
-        `No pairing request is ready for code verification yet (${waitingAllow.length} request${waitingAllow.length === 1 ? " is" : "s are"} still awaiting allow — run 'aa-connector pair' or 'aa-connector pair allow --wait').`,
+        `No pairing request is ready for code verification yet (${waitingAllow.length} request${waitingAllow.length === 1 ? " is" : "s are"} still awaiting allow — run 'anywhere-cli pair' or 'anywhere-cli pair allow --wait').`,
       );
     }
     throw new CliUsageError("No active pairing request awaiting code approval.");
@@ -661,7 +812,7 @@ async function runInteractivePairingWizard(
     if (active.length > 1) {
       io.stdout.write(formatPairingsTable(active, style));
       io.stderr.write(
-        "Multiple active pairing requests found. Run 'aa-connector pair allow <id> --wait' or reject stale requests first.\n",
+        "Multiple active pairing requests found. Run 'anywhere-cli pair allow <id> --wait' or reject stale requests first.\n",
       );
       return EXIT_USAGE;
     }
@@ -822,7 +973,7 @@ async function runServe(
       io.stdout.write(`${JSON.stringify(ready)}\n`);
     } else {
       io.stdout.write(
-        `aa-connector v${ready.connector_version} ready at ${ready.router_url} (data_dir=${ready.data_dir})\n`,
+        `anywhere-cli v${ready.connector_version} ready at ${ready.router_url} (data_dir=${ready.data_dir})\n`,
       );
     }
     if (shutdownOnStdinClose && (io.stdin.readableEnded || io.stdin.destroyed)) {
@@ -1094,7 +1245,7 @@ export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promis
         );
 
         const installSignals = rawIo.installSignalHandlers !== false;
-        const retryCmd = rawIo.fromOrches ? "orches login" : "aa-connector login";
+        const retryCmd = rawIo.fromOrches ? "orches login" : "anywhere-cli login";
         return await withSigintAbort(installSignals, async (signal) => {
           const statusLine = createStatusLine(stdout, isTTY);
           const startedAtMs = Date.now();
@@ -1497,7 +1648,7 @@ export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promis
                 stdout.write(formatPairingSasBanner(settled, style));
                 stdout.write(
                   `${style.dim("Next:")} Compare the code above, then run:\n  ${style.bold(
-                    `aa-connector pair approve --code ${settled.sas_code ?? "XXXX-XXXX"}`,
+                    `anywhere-cli pair approve --code ${settled.sas_code ?? "XXXX-XXXX"}`,
                   )}\n`,
                 );
                 return EXIT_OK;
@@ -1512,7 +1663,7 @@ export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promis
             stdout.write(
               `${style.green("✓")} Allowed key exchange for ${style.bold(res.pairing.client_label)}.\n${style.dim(
                 "Next:",
-              )} Run ${style.bold("aa-connector pair")} (or ${style.bold("aa-connector pair list")}) to verify the code.\n`,
+              )} Run ${style.bold("anywhere-cli pair")} (or ${style.bold("anywhere-cli pair list")}) to verify the code.\n`,
             );
           }
           return EXIT_OK;
@@ -1523,7 +1674,7 @@ export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promis
           const sasCode = lastVal(parsed, "code")?.trim();
           if (!sasCode && !parsed.booleans.has("yes")) {
             throw new CliUsageError(
-              "pair approve requires --code <XXXX-XXXX> to verify the SAS code (or run 'aa-connector pair' interactively; pass --yes to skip code check in automation)",
+              "pair approve requires --code <XXXX-XXXX> to verify the SAS code (or run 'anywhere-cli pair' interactively; pass --yes to skip code check in automation)",
             );
           }
           const res = await live.localAdmin.resolve_pairing(targetId, "approve", sasCode);
@@ -1646,6 +1797,364 @@ export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promis
         const res = live ? await live.localAdmin.clear_cache() : await offlineClearCache(offlineCtx);
         emitResult(res);
         return EXIT_OK;
+      }
+
+      case "config": {
+        const sub = rest[0] ?? "status";
+        const style = cliAnsi(isTTY, env);
+
+        const buildApplyInputFromFlags = (requireProfile: boolean): AgentConfigApplyInput => {
+          const profileId = lastVal(parsed, "profile")?.trim();
+          if (requireProfile && !profileId) {
+            throw new CliUsageError(`config ${sub} requires --profile <id-or-name>`);
+          }
+          const vendors = parseVendorsArg(parsed);
+          const modelIds = parseCsvFlag(parsed, "models", "model");
+          const defaultModel = lastVal(parsed, "default")?.trim();
+          const bestOnly = parsed.booleans.has("best");
+          return {
+            ...(profileId ? { profile_id: profileId } : {}),
+            ...(vendors ? { vendors } : {}),
+            ...(modelIds.length > 0 ? { model_ids: modelIds } : {}),
+            ...(defaultModel ? { default_model: defaultModel } : {}),
+            ...(bestOnly ? { best_only: true } : {}),
+          };
+        };
+
+        if (sub === "status") {
+          const agentArg = rest[1]?.trim();
+          if (live) {
+            const instanceId = await resolveLiveInstanceId(live, "aa.v3.Agents");
+            const client = new AgentsClient(live.mesh, instanceId);
+            if (agentArg) {
+              const info = await client.inspect_agent_config(agentArg);
+              if (isJson) emitResult(info);
+              else stdout.write(formatConfigStatusTable([info], style));
+            } else {
+              const res = await client.list_agent_configs();
+              if (isJson) emitResult(res);
+              else stdout.write(formatConfigStatusTable(res.configs, style));
+            }
+          } else if (agentArg) {
+            const info = await offlineInspectAgentConfig(offlineCtx, agentArg);
+            if (isJson) emitResult(info);
+            else stdout.write(formatConfigStatusTable([info], style));
+          } else {
+            const res = await offlineListAgentConfigs(offlineCtx);
+            if (isJson) emitResult(res);
+            else stdout.write(formatConfigStatusTable(res.configs, style));
+          }
+          return EXIT_OK;
+        }
+
+        if (sub === "diff") {
+          const agentId = rest[1]?.trim();
+          if (!agentId) throw new CliUsageError("config diff requires <agent> --profile <id-or-name>");
+          const input = buildApplyInputFromFlags(true);
+          const diff = live
+            ? await (async () => {
+                const instanceId = await resolveLiveInstanceId(live, "aa.v3.Agents");
+                const client = new AgentsClient(live.mesh, instanceId);
+                return client.diff_agent_config(
+                  agentId,
+                  input.profile_id,
+                  input.profile_name,
+                  input.base_url,
+                  input.api_key,
+                  input.api_format,
+                  input.endpoints,
+                  input.models,
+                  input.default_model,
+                  input.vendors,
+                  input.model_ids,
+                  input.best_only,
+                );
+              })()
+            : await offlineDiffAgentConfig(offlineCtx, agentId, input);
+          if (isJson) emitResult(diff);
+          else stdout.write(formatDiffText(diff, style));
+          return EXIT_OK;
+        }
+
+        if (sub === "apply") {
+          const target = rest[1]?.trim();
+          if (!target) throw new CliUsageError("config apply requires <agent|all> --profile <id-or-name>");
+          const input = buildApplyInputFromFlags(true);
+          const skipOfficial = parsed.booleans.has("skip-official");
+          if (live) {
+            const instanceId = await resolveLiveInstanceId(live, "aa.v3.Agents");
+            const client = new AgentsClient(live.mesh, instanceId);
+            if (target.toLowerCase() === "all") {
+              const listed = await client.list_agent_configs();
+              const results = [];
+              const skipped: Array<{ agent_id: string; reason: string }> = [];
+              for (const cfg of listed.configs) {
+                if (!cfg.supports_model_config) continue;
+                if (skipOfficial && cfg.mode === "official_auth") {
+                  skipped.push({ agent_id: cfg.agent_id, reason: "official_auth_preserved" });
+                  continue;
+                }
+                try {
+                  results.push(
+                    await client.apply_agent_config(
+                      cfg.agent_id,
+                      input.profile_id,
+                      input.profile_name,
+                      input.base_url,
+                      input.api_key,
+                      input.api_format,
+                      input.endpoints,
+                      input.models,
+                      input.default_model,
+                      input.vendors,
+                      input.model_ids,
+                      input.best_only,
+                      true,
+                    ),
+                  );
+                } catch (err) {
+                  skipped.push({
+                    agent_id: cfg.agent_id,
+                    reason: err instanceof Error ? err.message : String(err),
+                  });
+                }
+              }
+              const payload = { results, skipped };
+              if (isJson) emitResult(payload);
+              else {
+                stdout.write(
+                  `${style.green("✓")} Applied profile to ${results.length} agent(s)${skipped.length > 0 ? ` (${skipped.length} skipped)` : ""}.\n`,
+                );
+              }
+            } else {
+              const res = await client.apply_agent_config(
+                target,
+                input.profile_id,
+                input.profile_name,
+                input.base_url,
+                input.api_key,
+                input.api_format,
+                input.endpoints,
+                input.models,
+                input.default_model,
+                input.vendors,
+                input.model_ids,
+                input.best_only,
+                true,
+              );
+              if (isJson) emitResult(res);
+              else {
+                stdout.write(
+                  `${style.green("✓")} Applied to ${style.bold(res.agent_id)} (${res.inspection.default_model ?? res.inspection.base_url ?? "ok"}${res.backup_created ? ", backed up original" : ""}).\n`,
+                );
+              }
+            }
+          } else {
+            const res = await offlineApplyAgentConfig(offlineCtx, target, input, {
+              skipOfficialAuth: skipOfficial,
+            });
+            if (isJson) emitResult(res);
+            else if ("results" in res) {
+              stdout.write(
+                `${style.green("✓")} Applied profile to ${res.results.length} agent(s)${res.skipped.length > 0 ? ` (${res.skipped.length} skipped)` : ""}.\n`,
+              );
+            } else {
+              stdout.write(
+                `${style.green("✓")} Applied to ${style.bold(res.agent_id)} (${res.inspection.default_model ?? res.inspection.base_url ?? "ok"}${res.backup_created ? ", backed up original" : ""}).\n`,
+              );
+            }
+          }
+          return EXIT_OK;
+        }
+
+        if (sub === "set") {
+          const agentId = rest[1]?.trim();
+          const url = lastVal(parsed, "url")?.trim();
+          const apiKey = lastVal(parsed, "key")?.trim();
+          if (!agentId || !url || !apiKey) {
+            throw new CliUsageError(
+              "config set requires <agent> --url <baseUrl> --key <apiKey> [--format <fmt>] [--model <id>] [--name <displayName>]",
+            );
+          }
+          const formatRaw = lastVal(parsed, "format");
+          const format = formatRaw ? parseApiFormatArg(formatRaw) : undefined;
+          const modelId = lastVal(parsed, "model")?.trim() ?? lastVal(parsed, "default")?.trim();
+          const displayName = lastVal(parsed, "name")?.trim();
+          const models = modelId
+            ? [{ id: modelId, ...(displayName ? { name: displayName } : {}) }]
+            : undefined;
+          const input: AgentConfigApplyInput = {
+            profile_id: "cli-direct",
+            profile_name: displayName || "Direct Config",
+            base_url: url,
+            api_key: apiKey,
+            ...(format ? { api_format: format } : {}),
+            ...(models ? { models } : {}),
+            ...(modelId ? { default_model: modelId } : {}),
+          };
+          const res = live
+            ? await (async () => {
+                const instanceId = await resolveLiveInstanceId(live, "aa.v3.Agents");
+                const client = new AgentsClient(live.mesh, instanceId);
+                return client.apply_agent_config(
+                  agentId,
+                  input.profile_id,
+                  input.profile_name,
+                  input.base_url,
+                  input.api_key,
+                  input.api_format,
+                  undefined,
+                  input.models,
+                  input.default_model,
+                  undefined,
+                  undefined,
+                  undefined,
+                  true,
+                );
+              })()
+            : await offlineApplyAgentConfig(offlineCtx, agentId, input);
+          if (isJson) emitResult(res);
+          else if (!("results" in res)) {
+            stdout.write(
+              `${style.green("✓")} Configured ${style.bold(res.agent_id)} -> ${res.inspection.base_url ?? url}${res.inspection.default_model ? ` (${res.inspection.default_model})` : ""}.\n`,
+            );
+          }
+          return EXIT_OK;
+        }
+
+        if (sub === "restore") {
+          const target = rest[1]?.trim();
+          if (!target) throw new CliUsageError("config restore requires <agent|all>");
+          const res = live
+            ? await (async () => {
+                const instanceId = await resolveLiveInstanceId(live, "aa.v3.Agents");
+                const client = new AgentsClient(live.mesh, instanceId);
+                return client.restore_agent_config(target, true);
+              })()
+            : await offlineRestoreAgentConfig(offlineCtx, target);
+          if (isJson) emitResult(res);
+          else if ("results" in res && Array.isArray(res.results)) {
+            stdout.write(`${style.green("✓")} Restored ${res.results.length} agent(s).\n`);
+          } else {
+            stdout.write(
+              `${style.green("✓")} Restored ${style.bold(res.agent_id)} (mode=${res.inspection?.mode ?? "restored"}).\n`,
+            );
+          }
+          return EXIT_OK;
+        }
+
+        throw new CliUsageError(
+          `Unknown config subcommand: ${sub} (expected status|apply|set|diff|restore)`,
+        );
+      }
+
+      case "profile": {
+        const sub = rest[0] ?? "list";
+        const style = cliAnsi(isTTY, env);
+
+        if (sub === "list") {
+          const res = live
+            ? await (async () => {
+                const instanceId = await resolveLiveInstanceId(live, "aa.v3.Agents");
+                return new AgentsClient(live.mesh, instanceId).list_local_profiles();
+              })()
+            : await offlineListLocalProfiles(offlineCtx);
+          if (isJson) emitResult(res);
+          else stdout.write(formatProfileListText(res.profiles, style));
+          return EXIT_OK;
+        }
+
+        if (sub === "show") {
+          const idOrName = rest[1]?.trim();
+          if (!idOrName) throw new CliUsageError("profile show requires <id-or-name>");
+          let profile: LocalProfileSummary | null = null;
+          if (live) {
+            const instanceId = await resolveLiveInstanceId(live, "aa.v3.Agents");
+            const listed = await new AgentsClient(live.mesh, instanceId).list_local_profiles();
+            const lower = idOrName.toLowerCase();
+            profile =
+              listed.profiles.find(
+                (p) => p.id === idOrName || p.id.toLowerCase() === lower || p.name.toLowerCase() === lower,
+              ) ?? null;
+          } else {
+            profile = await offlineShowLocalProfile(offlineCtx, idOrName);
+          }
+          if (!profile) {
+            throw new MeshCallError("not_found", `Local profile "${idOrName}" not found`, {
+              retryable: false,
+              details: { reason: "profile_not_found" },
+            });
+          }
+          if (isJson) emitResult(profile);
+          else stdout.write(formatProfileListText([profile], style));
+          return EXIT_OK;
+        }
+
+        if (sub === "add") {
+          const name = rest[1]?.trim() ?? lastVal(parsed, "name")?.trim();
+          const formatRaw = lastVal(parsed, "format");
+          const url = lastVal(parsed, "url")?.trim();
+          const apiKey = lastVal(parsed, "key")?.trim();
+          const explicitId = lastVal(parsed, "id")?.trim();
+          if (!name || !formatRaw || !url || !apiKey) {
+            throw new CliUsageError(
+              "profile add requires <name> --format <fmt> --url <baseUrl> --key <apiKey> [--models <id1,id2>]",
+            );
+          }
+          const format = parseApiFormatArg(formatRaw);
+          const modelIds = parseCsvFlag(parsed, "models", "model");
+          const models = modelIds.map((id) => ({ id }));
+          const endpoints = [{ format, base_url: url, enabled: true }];
+          const saved = live
+            ? await (async () => {
+                const instanceId = await resolveLiveInstanceId(live, "aa.v3.Agents");
+                return new AgentsClient(live.mesh, instanceId).upsert_local_profile(
+                  explicitId,
+                  name,
+                  apiKey,
+                  endpoints,
+                  models,
+                );
+              })()
+            : await offlineUpsertLocalProfile(offlineCtx, {
+                ...(explicitId ? { id: explicitId } : {}),
+                name,
+                default_api_key: apiKey,
+                endpoints,
+                models,
+              });
+          if (isJson) emitResult(saved);
+          else {
+            stdout.write(
+              `${style.green("✓")} Saved profile ${style.bold(saved.id)} (${saved.name}) [${format} -> ${url}].\n`,
+            );
+          }
+          return EXIT_OK;
+        }
+
+        if (sub === "remove" || sub === "rm" || sub === "delete") {
+          const idOrName = rest[1]?.trim();
+          if (!idOrName) throw new CliUsageError("profile remove requires <id-or-name>");
+          const res = live
+            ? await (async () => {
+                const instanceId = await resolveLiveInstanceId(live, "aa.v3.Agents");
+                return new AgentsClient(live.mesh, instanceId).delete_local_profile(idOrName);
+              })()
+            : await offlineDeleteLocalProfile(offlineCtx, idOrName);
+          if (isJson) emitResult(res);
+          else {
+            stdout.write(
+              res.removed
+                ? `${style.green("✓")} Removed profile ${style.bold(res.profile_id)}.\n`
+                : `${style.dim(`Profile "${idOrName}" was not found.`)}\n`,
+            );
+          }
+          return EXIT_OK;
+        }
+
+        throw new CliUsageError(
+          `Unknown profile subcommand: ${sub} (expected list|add|show|remove)`,
+        );
       }
 
       case "local-token": {

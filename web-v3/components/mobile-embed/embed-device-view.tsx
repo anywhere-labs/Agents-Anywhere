@@ -53,6 +53,7 @@ import { DriveTransfersProvider } from "@/lib/drive/transfers-context"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
 import { nativeMenu } from "@/lib/mobile-embed/native-ui"
 import type { BridgeRoute, NativeMenuOption } from "@/lib/mobile-embed/protocol"
+import { MobileProvidersScope } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { isSharedDevice, type DeviceRecord, type ProjectRecordView, type SessionSummary } from "@/lib/types/v3"
 import { isImeComposing } from "@/lib/ui/ime"
@@ -857,22 +858,43 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
 
           {/* 1. Overview: Agents + Persistent Projects + Recent Conversations */}
           <TabsContent value="overview" className="mt-6 min-w-0 max-w-full space-y-8">
-            <DeviceAgents
-              tunnelManager={tunnelManager}
-              device={effectiveDevice}
-              online={online}
-              state={deviceAgents}
-              agents={agents}
-              loading={!status && !deviceAgents.entries && !agentsError}
-              error={agentsError}
-              refreshing={refreshingAll || info.loading}
-              readOnly={isShared}
-              onRefresh={refreshAll}
-              onOpenTerminal={() => {
-                setTab("terminals")
-                setOpenNewTerminal(true)
-              }}
-            />
+            {isShared ? (
+              <DeviceAgents
+                tunnelManager={tunnelManager}
+                device={effectiveDevice}
+                online={online}
+                state={deviceAgents}
+                agents={agents}
+                loading={!status && !deviceAgents.entries && !agentsError}
+                error={agentsError}
+                refreshing={refreshingAll || info.loading}
+                readOnly
+                onRefresh={refreshAll}
+                onOpenTerminal={() => {
+                  setTab("terminals")
+                  setOpenNewTerminal(true)
+                }}
+              />
+            ) : (
+              <MobileProvidersScope>
+                <DeviceAgents
+                  tunnelManager={tunnelManager}
+                  device={effectiveDevice}
+                  online={online}
+                  state={deviceAgents}
+                  agents={agents}
+                  loading={!status && !deviceAgents.entries && !agentsError}
+                  error={agentsError}
+                  refreshing={refreshingAll || info.loading}
+                  readOnly={false}
+                  onRefresh={refreshAll}
+                  onOpenTerminal={() => {
+                    setTab("terminals")
+                    setOpenNewTerminal(true)
+                  }}
+                />
+              </MobileProvidersScope>
+            )}
 
             {/* Persistent Projects */}
             <section>

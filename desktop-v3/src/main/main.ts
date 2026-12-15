@@ -1538,7 +1538,7 @@ function installIpc(): void {
     }
   });
 
-  // One-click CLI PATH installer (`orches` & `aa-connector`) & bundled Agent Skill installer
+  // One-click CLI PATH installer (`orches` & `anywhere-cli`) & bundled Agent Skill installer
   const cliInstallerOpts = (): CliInstallerOptions => ({
     execPath: process.execPath,
     cliEntry: resolveConnectorCliEntry({
@@ -2015,11 +2015,8 @@ if (!app.requestSingleInstanceLock()) {
     platform: process.platform,
     isInstallingUpdate: () => updates?.getState().status === "installing",
     confirmQuit: async () => {
-      const state = supervisor?.getState();
-      const ownership = state?.ownership ?? "stopped";
-      const options = buildQuitDialogContent(tr, ownership, {
-        modelGatewayManaged: Boolean(state?.status?.model_gateway_managed),
-      });
+      const ownership = supervisor?.getState().ownership ?? "stopped";
+      const options = buildQuitDialogContent(tr, ownership);
       // A hidden window must not own a tray-triggered confirmation dialog.
       const result =
         mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()

@@ -217,7 +217,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
       {
         id: "connect-computer",
         title: "Connect Your First Work Computer",
-        keywords: ["install", "desktop", "linux", "headless", "connector"],
+        keywords: ["install", "desktop", "linux", "headless", "anywhere-cli"],
         blocks: [
           {
             type: "steps",
@@ -231,8 +231,8 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
                 body: "Open the bottom-left menu and click **Sign in** to connect to the official cloud or your self-hosted server. The first time you bring this computer online, choose **Standard Protection** or **End-to-End Encryption** (you can switch anytime in Device Settings).",
               },
               {
-                title: "Headless Linux server: connect from the terminal",
-                body: "For servers without a GUI, click **Add Device** in any signed-in client to get the setup and claim command. Run it on the server and it appears right alongside your laptops.",
+                title: "Headless Linux server: connect with anywhere-cli",
+                body: "For servers without a GUI, install `npm install -g anywhere-cli`, then run `anywhere-cli login` and `anywhere-cli serve` to connect. You can also manage local agent model configurations directly with `anywhere-cli config`.",
               },
             ],
           },
@@ -921,11 +921,11 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
       {
         id: "three-model-sources",
         title: "Two Ways to Configure Models",
-        keywords: ["official sign-in", "model gateway", "model credentials", "magpie", "providers", "api key", "tokens anywhere", "sync to devices"],
+        keywords: ["official sign-in", "model gateway", "model credentials", "native direct", "providers", "api key", "tokens anywhere", "apply to devices", "anywhere-cli"],
         blocks: [
           {
             type: "prose",
-            text: "Each agent can run on its own official subscription or route through your local Model Gateway:",
+            text: "Each agent can run on its own official subscription or write native direct endpoint settings from Model Gateway:",
           },
           {
             type: "table",
@@ -934,19 +934,19 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               [
                 "**1. Official Sign-In**",
                 "Device page › Agent Settings › **General** or **Models & Usage**",
-                "Using your existing Claude, ChatGPT / Codex, or WorkBuddy subscription along with live usage windows.",
+                "Using your existing Claude, ChatGPT / Codex, WorkBuddy, or DeepSeek Harness subscription along with live usage windows.",
               ],
               [
-                "**2. Model Gateway (Cloud-Synced + Local Engine)**",
-                "Settings (⌘,) › **Account & Cloud › Model Gateway**",
-                "Managing Tokens Anywhere or custom multi-protocol providers in one place, syncing once to online computers, and picking models across all 15 supported built-in agents.",
+                "**2. Model Gateway (Cloud-Synced + Native Direct Config)**",
+                "Settings (⌘,) › **Account & Cloud › Model Gateway** (or `anywhere-cli config`)",
+                "Managing Tokens Anywhere or custom multi-protocol providers in one place and writing clean native configurations to 12 supported built-in agents—with zero local proxy daemon.",
               ],
             ],
           },
           {
             type: "callout",
-            title: "How edits reach your computers",
-            text: "Editing a key, endpoint, or model catalog under **Model Gateway** never silently overwrites running computers. Click **Sync to Devices** on a profile card to update selected online computers in one step, then pick models directly inside any agent's **Models** tab. See [Model Gateway](/help/credentials) for the full guide.",
+            title: "Zero local proxy—keeps working after quitting the app",
+            text: "Applying a profile writes filtered models, endpoints, and keys directly into each agent's own config files, saving an immutable backup before first takeover. External terminals continue working directly even when Agents Anywhere is closed, and you can restore the original setup anytime. See [Model Gateway](/help/credentials) for details.",
           },
         ],
       },
@@ -992,11 +992,12 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
     id: "credentials",
     title: "Model Gateway",
     description:
-      "This chapter walks through Settings (⌘,) › Account & Cloud › Model Gateway: connecting Tokens Anywhere (with live balance & top-up), setting up custom multi-protocol providers, syncing to online computers' local routing engines, and choosing native or cross-protocol models across 15 supported built-in agents.",
+      "This chapter walks through Settings (⌘,) › Account & Cloud › Model Gateway and `anywhere-cli`: connecting Tokens Anywhere (with live balance & top-up), setting up custom multi-protocol providers, filtering vendors and flagship models, writing native configs directly to 12 built-in agents, and restoring original setups anytime.",
     keywords: [
       "model gateway",
       "model credentials",
-      "magpie",
+      "native direct",
+      "anywhere-cli",
       "tokens anywhere",
       "balance",
       "top up",
@@ -1007,17 +1008,17 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
       "gemini",
       "api key",
       "model catalog",
+      "vendor filter",
       "display name",
       "reasoning effort",
-      "sync to devices",
       "apply to devices",
-      "show all models",
+      "restore original",
     ],
     sections: [
       {
         id: "workbench-overview",
-        title: "Model Gateway Workbench: Templates, Custom Providers & Local Engine",
-        keywords: ["tokens anywhere", "balance", "top up", "custom profile", "local engine", "magpie", "sync pin"],
+        title: "Model Gateway Workbench: Templates & Multi-Protocol Providers",
+        keywords: ["tokens anywhere", "balance", "top up", "custom profile", "native direct", "sync pin", "local proxy"],
         blocks: [
           {
             type: "prose",
@@ -1026,19 +1027,19 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
           {
             type: "bullets",
             items: [
-              "**Local Model Gateway status bar**: A quiet one-line bar shows whether this computer's local routing engine is **Running · Managed by this app**, **Connected to local Magpie**, **Stopped**, or **Local engine not set up**, with one-click setup, start, or stop controls. If you already run Magpie Desktop on your computer, Agents Anywhere attaches cleanly and never overwrites or stops your own setup.",
               "**Tokens Anywhere (One-click + Balance & Top up)**: Authorize once to populate all endpoints and models with automatic renewal; the card also displays your **Available** balance and a **Top up** shortcut.",
               "**Custom Configuration (Multi-protocol provider)**: Click **Add › Custom Configuration** to save your own gateway or third-party endpoint across `Anthropic`, `Responses`, `Chat`, and `Gemini` in a single card.",
-              "**Local Magpie providers (Read-only visibility)**: If you already maintain providers directly in Magpie on this computer, a collapsible section at the bottom lists them read-only so you can verify Agents Anywhere keeps them untouched.",
+              "**Zero local proxy, native direct config**: No background proxy port is required. Agents Anywhere writes directly to each agent's own native config files, so external terminals keep working even after you quit Desktop.",
+              "**Leftover local proxy cleanup**: If an agent still points to a dead localhost proxy address (such as `127.0.0.1`), a banner surfaces at the top so you can clean and restore in one click or overwrite with a direct profile.",
             ],
           },
           {
             type: "figure",
             srcDark: "/help/img/settings-credentials-dark.png",
             srcLight: "/help/img/settings-credentials-light.png",
-            alt: "Model Gateway two-column workbench showing Tokens Anywhere and custom multi-protocol profile cards with Edit and Sync to Devices actions",
+            alt: "Model Gateway two-column workbench showing Tokens Anywhere and custom multi-protocol profile cards with Edit and Apply actions",
             caption:
-              "Settings (⌘,) › Account & Cloud › Model Gateway: manage Tokens Anywhere and custom multi-protocol providers in a two-column grid—click Edit to customize or Sync to Devices to push to your computers.",
+              "Settings (⌘,) › Account & Cloud › Model Gateway: manage Tokens Anywhere and custom multi-protocol providers in a two-column grid—click Edit to customize or Apply to write to your computers.",
             aspect: "dialog",
           },
         ],
@@ -1058,60 +1059,65 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               "**Per-protocol endpoints**: Enable any mix of `OpenAI` (Chat Completions), `Responses` (OpenAI Responses), `Anthropic` (Messages), and `Gemini` (Google Generative AI) with their own base URLs.",
               "**Shared or separate API keys**: Enter one default API key shared across all enabled protocols, or switch on a separate key for any individual protocol that needs its own key.",
               "**Manual or auto-fetched model catalogs**: Add model IDs in **Manual** mode or switch to **Auto** to probe the provider's model list automatically (with optional manual additions).",
-              "**Display names, default effort & protocol scoping**: Toggle models on or off, assign readable **display names**, pick a **default thinking / reasoning effort**, and scope models to specific protocols.",
-              "**Tokens Anywhere overrides**: Inside the Tokens Anywhere editor, switch sites, disable specific protocols, customize model display names or effort, or disconnect while optionally switching online agents back to official sign-in.",
+              "**Clean display names, default effort & protocol scoping**: Toggle models on or off, assign clean **display names** without gateway prefixes, pick a **default thinking / reasoning effort**, and scope models to specific protocols.",
+              "**Tokens Anywhere overrides**: Inside the Tokens Anywhere editor, switch sites, disable specific protocols, customize model display names or effort, or disconnect while optionally restoring online agents to their original configuration.",
             ],
           },
         ],
       },
       {
         id: "apply-matrix",
-        title: "One-Step “Sync to Devices” & Desktop Quit Behavior",
-        keywords: ["sync to devices", "apply to devices", "offline", "quit desktop", "tray", "legacy"],
+        title: "Cross-Device Apply Matrix: Flagship Matching, Vendor Filter & Backups",
+        keywords: ["apply to devices", "vendor filter", "flagship", "official sign-in", "backup", "restore", "offline"],
         blocks: [
           {
             type: "prose",
-            text: "Click **Sync to Devices** on any card (or inside the editor) to push all enabled endpoints and models to selected online computers in one step—no manual per-agent protocol matching required:",
+            text: "Click **Apply** on any card (or **Apply to Devices** inside the editor) to write native configurations across your online computers and agents in one step:",
           },
           {
             type: "steps",
             items: [
               {
-                title: "Select online computers to sync",
-                body: "The dialog lists all computers you own (this computer first, offline computers dimmed) and marks each as **Synced**, **Update available**, **Not synced**, or **Will set up local engine**.",
+                title: "Protects existing official sign-ins",
+                body: "Lists installed configurable agents on each online computer (12 built-in agents: Claude Code, Codex, Gemini CLI, Antigravity, Pi, OpenCode, Kilo Code, Kimi Code, Qwen Code, Goose, MiniMax Code, and GitHub Copilot). Agents already using official sign-in remain unchecked by default so your subscriptions are never accidentally overwritten.",
               },
               {
-                title: "Sync all endpoints and models in one click",
-                body: "Click **Sync to Selected**. If a computer does not have the local gateway engine yet, Agents Anywhere downloads, verifies, and prepares it automatically before syncing the provider.",
+                title: "Flagship recommendations & vendor/model filtering",
+                body: "Automatically picks the latest flagship model in each agent's family. For multi-model agents, expand **Filter Models** to toggle entire vendors (Anthropic, OpenAI, Google, DeepSeek, Kimi, MiniMax, Qwen, GLM) or specific models with clean display names.",
               },
               {
-                title: "Pick models inside any supported agent",
-                body: "Once synced, all 15 supported built-in agents on that computer (Claude Code, Codex, Antigravity, DeepSeek Harness, OpenCode, Pi, Cursor, Kimi, MiniMax, Copilot, Qwen, Goose, WorkBuddy, Qoder, and CodeBuddy) can use those models immediately.",
+                title: "Immutable first-takeover backups",
+                body: "The first time an agent switches from official sign-in or an external setup into Model Gateway, Agents Anywhere captures a snapshot of the affected fields. Subsequent switches between profiles never overwrite that original backup, so restoring always returns cleanly to your starting state.",
               },
             ],
           },
           {
             type: "callout",
-            title: "Closing the window vs. fully quitting the desktop app",
-            text: "Closing the window to the system tray keeps the app-managed local Model Gateway running cleanly in the background. When you **fully quit** Agents Anywhere Desktop, the quit confirmation warns that the app-managed local Model Gateway will also stop (your own separately launched Magpie Desktop is never stopped). If an older computer hasn't updated yet, the dialog also provides a **Use legacy apply matrix…** fallback.",
+            title: "Account-only agents (DSH, Cursor, WorkBuddy, etc.)",
+            text: "Agents that use their own account system rather than custom model endpoints (DeepSeek Harness, Cursor, WorkBuddy, CodeBuddy, Qoder, Amp, and Auggie) are inspected read-only and never force-written—sign in to them directly from the Device page.",
           },
         ],
       },
       {
         id: "per-agent-tier",
-        title: "Picking Models Per Agent (Native First + Show All Models)",
-        keywords: ["models & usage", "official sign-in", "model gateway", "native models", "show all models", "workbuddy"],
+        title: "Per-Agent Switching & `anywhere-cli` Command Line",
+        keywords: ["models & usage", "official sign-in", "model gateway", "restore original", "anywhere-cli", "config", "profile"],
         blocks: [
           {
             type: "prose",
-            text: "Open any computer's **Device page › Agent Settings › Models & Usage (or Model Providers)** to choose between two clear tiers:",
+            text: "You can also open any computer's **Device page › Agent Settings › Models & Usage (or Model Providers)** to inspect that agent's active config, filter models by vendor, apply a saved profile, or click **Restore Original** anytime.",
+          },
+          {
+            type: "prose",
+            text: "Prefer working from a terminal or headless Linux server? Install **`anywhere-cli`** (which also ships `orches` and works both online via the running Connector and offline directly against disk):",
           },
           {
             type: "bullets",
             items: [
-              "**Official Sign-In**: Click once anytime to return that agent to its own official account or subscription.",
-              "**Model Gateway (Native-first)**: Models that match the agent's native API protocol appear first for zero-translation passthrough. Expand **Show all models** below to pick any other synced model—the local gateway translates protocols automatically.",
-              "**WorkBuddy one-click toggle**: WorkBuddy uses its own in-app model selector, so its tab shows a clean **Connect to Model Gateway** switch that exposes every synced model inside WorkBuddy or restores official sign-in.",
+              "`npm install -g anywhere-cli` — install `anywhere-cli` and `orches` on macOS, Linux, or Windows (Desktop users can also install them to PATH in one click from **Settings › Orches**).",
+              "`anywhere-cli config status` — inspect every agent's live mode (official sign-in, managed profile, local proxy leftover, or unconfigured) and backup status.",
+              "`anywhere-cli profile add <name> --format <fmt> --url <url> --key <key>` and `anywhere-cli config apply <agent|all> --profile <name> [--vendor <vendors>] [--best]` — apply filtered direct configs from the CLI.",
+              "`anywhere-cli config diff <agent> --profile <name>` and `anywhere-cli config restore <agent|all>` — preview exact file changes or restore the pre-takeover backup anytime.",
             ],
           },
         ],

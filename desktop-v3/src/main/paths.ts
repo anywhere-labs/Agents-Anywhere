@@ -1,7 +1,7 @@
 /**
  * Path resolution for development checkouts and packaged Electron builds.
  *
- * Per spec §1.8 & §9, Desktop shares the exact same default Connector `dataDir` as `aa-connector` CLI:
+ * Per spec §1.8 & §9, Desktop shares the exact same default Connector `dataDir` as `anywhere-cli`:
  * `~/.agents-anywhere/connector-v3` (overrideable via `AA_CONNECTOR_DATA_DIR`).
  */
 
@@ -43,7 +43,7 @@ export function resolveConnectorEntry(options: {
 /**
  * Resolves the standalone CLI entry (`cli-entry.mjs` without parent-PID watchdog in packaged builds,
  * or sibling `connector-v3/dist/src/cli.js` in development) invoked by PATH-installed `orches` and
- * `aa-connector` shims.
+ * `anywhere-cli` shims.
  */
 export function resolveConnectorCliEntry(options: {
   isPackaged: boolean;

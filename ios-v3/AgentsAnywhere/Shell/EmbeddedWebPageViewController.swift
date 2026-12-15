@@ -2259,7 +2259,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 agentID: agentID,
                 response: decoded
             )
-        } else if (method == "switch_provider" || method == "sign_out"),
+        } else if (method == "switch_provider" || method == "apply_agent_config" || method == "restore_agent_config" || method == "sign_out"),
                   let agentID = payload["agent_id"]?.stringValue {
             model.subscriptionUsageStore.invalidate(deviceID: deviceID, agentID: agentID)
         }

@@ -646,7 +646,7 @@ final class AppModel {
           <li><strong>性能优化</strong>：降低后台轮询开销，进一步减少长时间对话时的发热。</li>
         </ul>
         <h3>CLI &amp; Connector</h3>
-        <div class="highlight"><pre>npm install -g @agents-anywhere/connector@beta</pre></div>
+        <div class="highlight"><pre>npm install -g anywhere-cli@beta</pre></div>
         """
         let cleaned = ReleaseNotesHTMLCleaner.clean(sampleHTML)
         let tag = version.hasPrefix("v") ? version : "v\(version)"

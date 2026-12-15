@@ -159,7 +159,7 @@ fun ShareAcceptSheet(
                     ) {
                         ShareScopeBullet("Check", c.green, "查看并参与这台电脑上的对话、项目与终端")
                         ShareScopeBullet("Check", c.green, "浏览、编辑工作区文件，并创建仅自己可见的私有端口预览")
-                        ShareScopeBullet("ShieldCheck", c.secondaryLabel, "无法修改设备设置、查看运行日志或更改 Agent 与模型凭据")
+                        ShareScopeBullet("ShieldCheck", c.secondaryLabel, "无法修改设备设置、查看运行日志或更改 Agent 与模型网关")
                     }
 
                     if (p.requiresHostPairing || isEncrypted) {

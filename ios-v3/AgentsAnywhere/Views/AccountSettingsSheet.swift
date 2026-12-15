@@ -228,7 +228,7 @@ struct AccountSettingsSheet: View {
                     // Group 1 (when signed in): 账号与云端 — monochrome Lucide outline icons
                     Section("账号与云端") {
                         NavigationLink(value: SettingsSubpageRoute.providers) {
-                            SettingsRow(title: "模型凭据", symbol: "layers")
+                            SettingsRow(title: "模型网关", symbol: "layers")
                         }
 
                         NavigationLink(value: SettingsSubpageRoute.drive) {
@@ -322,7 +322,7 @@ struct AccountSettingsSheet: View {
             .contentMargins(.top, 8, for: .scrollContent)
             .background {
                 if model.currentUser != nil {
-                    // Pre-warm WebView for `模型凭据` / `同步加密（PIN）` as soon as Settings opens.
+                    // Pre-warm WebView for `模型网关` / `同步加密（PIN）` as soon as Settings opens.
                     SettingsWebPrewarmAnchor(
                         host: webHost,
                         initialRoute: providersRoute(tab: "providers")
@@ -346,7 +346,7 @@ struct AccountSettingsSheet: View {
                     EmbeddedProvidersSettingsPage(
                         host: webHost,
                         route: providersRoute(tab: "providers"),
-                        fallbackTitle: "模型凭据"
+                        fallbackTitle: "模型网关"
                     )
                 case .providerNewCustom:
                     EmbeddedProvidersSettingsPage(
@@ -1624,7 +1624,7 @@ private struct NotificationsSettingsPage: View {
     }
 }
 
-// MARK: - 3. 模型凭据 / 同步加密（PIN）内嵌预热 WebView 子页面 (`chrome.route.kind == "providers"`)
+// MARK: - 3. 模型网关 / 同步加密（PIN）内嵌预热 WebView 子页面 (`chrome.route.kind == "providers"`)
 
 private struct EmbeddedProvidersSettingsPage: View {
     let host: PrewarmedSettingsWebHost
@@ -2350,8 +2350,8 @@ private struct SettingsAboutPage: View {
                     detail: "支持全链路端到端加密设备直连与防降级校验，连服务器也无法读取对话与目录。"
                 )
                 aboutHighlight(
-                    title: "模型凭据跨端同步与下发",
-                    detail: "在设置中统一管理模型密钥，可一键同步并配置到各台在线电脑的 Agent。"
+                    title: "模型网关跨端同步与原生直连",
+                    detail: "在设置中统一管理 Tokens Anywhere 与自定义多协议配置，按厂商筛选并原生写入各台电脑的 Agent。"
                 )
             }
 

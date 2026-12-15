@@ -36,7 +36,3 @@ Third-Party Components
 Agents Anywhere Desktop distributions bundle the `frpc` client binary from
 fatedier/frp (https://github.com/fatedier/frp), distributed via
 `@corsair-dev/frpc-*` under the Apache License, Version 2.0.
-
-Agents Anywhere integrates with and optionally downloads the `magpie` CLI
-from yetone/magpie (https://github.com/yetone/magpie), Copyright (c) 2026
-yetone, licensed under the MIT License.

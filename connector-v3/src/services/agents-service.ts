@@ -3,12 +3,7 @@ import { execFile, spawn } from "node:child_process";
 import { MeshCallError, mutates, query, service, stream, z, type RpcContext } from "meshcall";
 import { AapError } from "@anywhere-labs/aap";
 
-import {
-  collaboratorForbiddenError,
-  defaultResolveCaller,
-  mcpForbiddenError,
-  type CallerIdentity,
-} from "../common/caller.js";
+import { defaultResolveCaller, mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
 import { inheritedEnv } from "../common/child-env.js";
 import { resolveSpawnCommand } from "../common/executable.js";
 import {
@@ -86,7 +81,16 @@ import {
 import { isValidApiFormat, isValidReasoningEffort } from "../runtime/agents/provider-formats.js";
 import type { MultiAgentAapHub } from "../runtime/agents/multi-agent-aap-hub.js";
 import { readSubscriptionUsage, usageAgentOf, type SubscriptionUsage, type UsageAgent } from "../runtime/agents/subscription-usage.js";
-import { MagpieGatewayManager } from "../runtime/magpie/index.js";
+import {
+  AGENT_CONFIG_MODES,
+  AgentConfigEngine,
+  AgentConfigError,
+  MODEL_VENDOR_IDS,
+  type AgentConfigApplyInput,
+  type AgentModelSpec,
+  type ModelVendorId,
+  type ProfileEndpointInput,
+} from "../runtime/agent-config/index.js";
 
 // ── Schemas ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -452,145 +456,157 @@ export const SubscriptionUsageResponseSchema = z
   })
   .meta({ id: "SubscriptionUsageResponse" });
 
-// ── Magpie Model Gateway Schemas (additive v3 replacement for legacy CC Switch) ────────────────────────────────
+// ── Native Agent Configuration & Local Profile Schemas ───────────────────────────────────────────────────────────
 
-export const MagpieProtocolSchema = z.enum(["chat", "responses", "anthropic", "gemini"]);
-export const MagpieBinarySourceSchema = z.enum(["env", "system", "managed"]);
-export const MagpieOwnershipModeSchema = z.enum(["stopped", "attached", "starting", "managed", "error"]);
+export const AgentConfigModeSchema = z.enum(AGENT_CONFIG_MODES);
+export const ModelVendorIdSchema = z.enum(MODEL_VENDOR_IDS);
 
-export const MagpieInstallProgressSchema = z
+export const AgentConfigModelSpecSchema = z
   .object({
-    stage: z.enum(["resolving", "downloading", "verifying", "installing"]),
-    source: z.enum(["mirror", "github"]).nullable(),
-    downloaded_bytes: z.number().int().nonnegative(),
-    total_bytes: z.number().int().positive().nullable(),
-    percent: z.number().int().min(0).max(100).nullable(),
+    id: z.string().min(1),
+    name: z.string().optional(),
+    reasoning: ReasoningEffortSchema.nullable().optional(),
+    format: ProviderApiFormatSchema.optional(),
   })
-  .meta({ id: "MagpieInstallProgress" });
+  .meta({ id: "AgentConfigModelSpec" });
 
-export const MagpieStatusSchema = z
+export const ProfileEndpointInputSchema = z
   .object({
-    installed: z.boolean(),
-    binary_path: z.string().nullable(),
-    binary_source: MagpieBinarySourceSchema.nullable(),
-    version: z.string().nullable(),
-    pinned_version: z.string(),
-    update_available: z.boolean(),
-    running: z.boolean(),
-    ownership: MagpieOwnershipModeSchema,
-    role: z.string().nullable(),
-    pid: z.number().int().positive().nullable(),
-    gateway_url: z.string(),
-    last_error: z.string().nullable(),
-    installing: z.boolean(),
-    install_progress: MagpieInstallProgressSchema.nullable(),
-    supported_agents: z.array(z.string()),
+    format: ProviderApiFormatSchema,
+    base_url: z.string().min(1),
+    api_key: z.string().nullable().optional(),
+    enabled: z.boolean().optional(),
   })
-  .meta({ id: "MagpieStatus" });
+  .meta({ id: "ProfileEndpointInput" });
 
-export const MagpieInstallResponseSchema = z
+export const LocalProfileEndpointSummarySchema = z
   .object({
-    path: z.string(),
-    version: z.string(),
-    sha256: z.string(),
-    download_source: z.enum(["mirror", "github"]),
-    status: MagpieStatusSchema,
+    format: ProviderApiFormatSchema,
+    base_url: z.string(),
+    has_key: z.boolean(),
+    key_fingerprint: z.string().nullable(),
+    enabled: z.boolean(),
   })
-  .meta({ id: "MagpieInstallResponse" });
+  .meta({ id: "LocalProfileEndpointSummary" });
 
-export const MagpieProviderEndpointsSchema = z
-  .object({
-    chat: z.string().nullable(),
-    responses: z.string().nullable(),
-    anthropic: z.string().nullable(),
-    gemini: z.string().nullable(),
-  })
-  .meta({ id: "MagpieProviderEndpoints" });
-
-export const MagpieProviderSummarySchema = z
+export const LocalProfileSummarySchema = z
   .object({
     id: z.string(),
     name: z.string(),
-    preset: z.string().nullable(),
-    managed_by_aa: z.boolean(),
     has_key: z.boolean(),
     key_fingerprint: z.string().nullable(),
-    protocols: z.array(MagpieProtocolSchema),
-    endpoints: MagpieProviderEndpointsSchema,
-    models: z.array(z.string()),
-    off: z.boolean(),
-    searches: z.boolean(),
+    key_preview: z.string().nullable(),
+    endpoints: z.array(LocalProfileEndpointSummarySchema),
+    models: z.array(AgentConfigModelSpecSchema),
+    updated_at: z.string(),
   })
-  .meta({ id: "MagpieProviderSummary" });
+  .meta({ id: "LocalProfileSummary" });
 
-export const MagpieListProvidersResponseSchema = z
+export const ListLocalProfilesResponseSchema = z
   .object({
-    providers: z.array(MagpieProviderSummarySchema),
+    profiles: z.array(LocalProfileSummarySchema),
   })
-  .meta({ id: "MagpieListProvidersResponse" });
+  .meta({ id: "ListLocalProfilesResponse" });
 
-export const MagpieSyncEndpointInputSchema = z
+export const DeleteLocalProfileResponseSchema = z
   .object({
-    protocol: MagpieProtocolSchema,
-    base_url: z.string().min(1),
-    api_key: z.string().nullable().optional(),
-  })
-  .meta({ id: "MagpieSyncEndpointInput" });
-
-export const MagpieRemoveProviderResponseSchema = z
-  .object({
-    provider_id: z.string(),
+    profile_id: z.string(),
     removed: z.boolean(),
   })
-  .meta({ id: "MagpieRemoveProviderResponse" });
+  .meta({ id: "DeleteLocalProfileResponse" });
 
-export const MagpieModelEntrySchema = z
-  .object({
-    id: z.string(),
-    provider_id: z.string(),
-    display_name: z.string(),
-    label: z.string(),
-    native_endpoints: z.array(z.string()),
-    native_match: z.boolean(),
-    context_length: z.number().int().positive().nullable(),
-    reasoning: z.boolean(),
-    reasoning_levels: z.array(z.string()),
-  })
-  .meta({ id: "MagpieModelEntry" });
-
-export const MagpieListModelsResponseSchema = z
-  .object({
-    agent_id: z.string().nullable(),
-    models: z.array(MagpieModelEntrySchema),
-  })
-  .meta({ id: "MagpieListModelsResponse" });
-
-export const MagpieAgentStateSchema = z
+export const AgentConfigInspectionSchema = z
   .object({
     agent_id: z.string(),
-    supported: z.boolean(),
-    magpie_agent_id: z.string().nullable(),
-    supports_model_selection: z.boolean(),
-    wired: z.boolean(),
-    active_model: z.string().nullable(),
-    active_provider_id: z.string().nullable(),
+    supports_model_config: z.boolean(),
+    can_inspect: z.boolean(),
+    installed: z.boolean().optional(),
+    mode: AgentConfigModeSchema,
+    supported_formats: z.array(ProviderApiFormatSchema),
+    default_format: ProviderApiFormatSchema.nullable(),
+    supports_multi_model: z.boolean(),
+    requires_model: z.boolean(),
+    config_paths: z.array(z.string()),
+    active_profile_id: z.string().nullable(),
+    active_profile_name: z.string().nullable(),
+    active_format: ProviderApiFormatSchema.nullable(),
+    base_url: z.string().nullable(),
+    has_key: z.boolean(),
+    key_fingerprint: z.string().nullable(),
+    default_model: z.string().nullable(),
+    models: z.array(AgentConfigModelSpecSchema),
+    has_backup: z.boolean(),
+    backup_created_at: z.string().nullable(),
+    proxy_url: z.string().nullable(),
+    warning: z.string().nullable(),
   })
-  .meta({ id: "MagpieAgentState" });
+  .meta({ id: "AgentConfigInspection" });
 
-export const MagpieListAgentsResponseSchema = z
+export const ListAgentConfigsResponseSchema = z
   .object({
-    agents: z.array(MagpieAgentStateSchema),
+    configs: z.array(AgentConfigInspectionSchema),
   })
-  .meta({ id: "MagpieListAgentsResponse" });
+  .meta({ id: "ListAgentConfigsResponse" });
 
-export const MagpieSetAgentModelResponseSchema = z
+export const AgentConfigFileChangeSchema = z
   .object({
-    agent: MagpieAgentStateSchema,
-    gateway_running: z.boolean(),
-    restart_required: z.boolean(),
-    restarted: z.boolean(),
+    path: z.string(),
+    action: z.enum(["create", "update", "delete", "unchanged"]),
+    changes: z.array(z.string()),
   })
-  .meta({ id: "MagpieSetAgentModelResponse" });
+  .meta({ id: "AgentConfigFileChange" });
+
+export const DiffAgentConfigResponseSchema = z
+  .object({
+    agent_id: z.string(),
+    supports_model_config: z.boolean(),
+    would_change: z.boolean(),
+    files: z.array(AgentConfigFileChangeSchema),
+    resolved_format: ProviderApiFormatSchema.nullable(),
+    resolved_base_url: z.string().nullable(),
+    resolved_default_model: z.string().nullable(),
+    resolved_models: z.array(AgentConfigModelSpecSchema),
+    will_create_backup: z.boolean(),
+    warning: z.string().nullable(),
+  })
+  .meta({ id: "DiffAgentConfigResponse" });
+
+export const ApplyAgentConfigResponseSchema = z
+  .object({
+    agent_id: z.string(),
+    applied: z.boolean(),
+    backup_created: z.boolean(),
+    files_written: z.array(z.string()),
+    inspection: AgentConfigInspectionSchema,
+    restart_required: z.boolean().optional(),
+    restarted: z.boolean().optional(),
+  })
+  .meta({ id: "ApplyAgentConfigResponse" });
+
+export const RestoreAgentConfigItemSchema = z
+  .object({
+    agent_id: z.string(),
+    restored: z.boolean(),
+    had_backup: z.boolean(),
+    files_restored: z.array(z.string()),
+    inspection: AgentConfigInspectionSchema,
+    restart_required: z.boolean().optional(),
+    restarted: z.boolean().optional(),
+  })
+  .meta({ id: "RestoreAgentConfigItem" });
+
+export const RestoreAgentConfigResponseSchema = z
+  .object({
+    agent_id: z.string(),
+    restored: z.boolean(),
+    had_backup: z.boolean(),
+    files_restored: z.array(z.string()),
+    inspection: AgentConfigInspectionSchema.nullable(),
+    results: z.array(RestoreAgentConfigItemSchema).optional(),
+    restart_required: z.boolean().optional(),
+    restarted: z.boolean().optional(),
+  })
+  .meta({ id: "RestoreAgentConfigResponse" });
 
 // ── Options & helpers ────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -696,9 +712,8 @@ export interface AgentsServiceOptions {
   stateDb: StateDb;
   cacheDb: CacheDb;
   catalog: readonly CatalogAgent[];
-  ccSwitch: CcSwitchStore;
-  /** Local Magpie model gateway supervisor & adapter (defaults to standard `~/.config/magpie` instance). */
-  magpie?: MagpieGatewayManager;
+  agentConfig?: AgentConfigEngine;
+  ccSwitch?: CcSwitchStore;
   resolveCaller?: (ctx: RpcContext) => CallerIdentity;
   installRunner?: InstallRunner;
   /** Managed npm installer/updater for `~/.agents-anywhere/tools/` (injectable for tests). */
@@ -729,6 +744,15 @@ function platformOf(): AgentPlatform {
 
 function toMeshError(err: unknown): MeshCallError {
   if (err instanceof MeshCallError) return err;
+  if (err instanceof AgentConfigError) {
+    const code =
+      err.code === "profile_not_found"
+        ? "not_found"
+        : err.code === "unsupported_agent" || err.code === "invalid_config"
+          ? "invalid_argument"
+          : "internal";
+    return new MeshCallError(code, err.message, { retryable: false, details: { reason: err.code } });
+  }
   if (err instanceof CcSwitchError) {
     const code =
       err.reason === "provider_not_found"
@@ -802,8 +826,8 @@ export class AgentsService {
   private readonly stateDb: StateDb;
   private readonly cacheDb: CacheDb;
   private readonly catalog: readonly CatalogAgent[];
-  private readonly ccSwitch: CcSwitchStore;
-  private readonly magpie: MagpieGatewayManager;
+  private readonly agentConfig: AgentConfigEngine | undefined;
+  private readonly ccSwitch: CcSwitchStore | undefined;
   private readonly resolveCaller: (ctx: RpcContext) => CallerIdentity;
   private readonly signingIn = new Map<string, AbortController>();
   private readonly installRunner: InstallRunner;
@@ -829,8 +853,8 @@ export class AgentsService {
     this.stateDb = options.stateDb;
     this.cacheDb = options.cacheDb;
     this.catalog = options.catalog;
+    this.agentConfig = options.agentConfig;
     this.ccSwitch = options.ccSwitch;
-    this.magpie = options.magpie ?? new MagpieGatewayManager();
     this.resolveCaller = options.resolveCaller ?? defaultResolveCaller;
     this.installRunner = options.installRunner ?? defaultInstallRunner;
     this.hasCustomInstallRunner = options.installRunner !== undefined;
@@ -891,12 +915,6 @@ export class AgentsService {
     return caller;
   }
 
-  private assertOwner(ctx: RpcContext, methodName: string): CallerIdentity {
-    const caller = this.assertAllowed(ctx);
-    if (caller.role === "collaborator") throw collaboratorForbiddenError("aa.v3.Agents", methodName);
-    return caller;
-  }
-
   private requireKnown(agentId: string): void {
     if (!this.hub.isKnownAgent(agentId)) {
       throw new MeshCallError("not_found", `Unknown agent: ${agentId}`, { retryable: false, details: { reason: "agent_not_found", agent_id: agentId } });
@@ -939,7 +957,12 @@ export class AgentsService {
     const entry = scan.find((e) => e.agent_id === agentId);
     const ccApp = ccSwitchAppOf(agentId);
     let currentProviderId: string | null = null;
-    if (ccApp) {
+    if (this.agentConfig) {
+      currentProviderId =
+        this.agentConfig.backups.getManagedState(agentId)?.profileId ??
+        this.agentConfig.legacyCurrentId(agentId) ??
+        null;
+    } else if (ccApp && this.ccSwitch) {
       if (ccProviderIds !== undefined) {
         currentProviderId = ccProviderIds[ccApp] ?? null;
       } else {
@@ -1021,7 +1044,7 @@ export class AgentsService {
     const ids = this.hub.knownAgentIds();
     const ccApps = [...new Set(ids.map((id) => ccSwitchAppOf(id)).filter((a): a is CcSwitchApp => a !== undefined))];
     let ccProviderIds: Partial<Record<CcSwitchApp, string>> = {};
-    if (ccApps.length > 0) {
+    if (!this.agentConfig && this.ccSwitch && ccApps.length > 0) {
       try {
         ccProviderIds = this.ccSwitch.currentIds(ccApps);
       } catch {
@@ -1936,19 +1959,25 @@ export class AgentsService {
         ? cachedUsageRow.data
         : undefined;
     let activeProvider: ActiveAgentProviderHint | null = null;
-    const ccApp = ccSwitchAppOf(agent_id);
-    if (ccApp) {
-      try {
-        const listed = this.ccSwitch.list(ccApp);
-        const cur = listed.providers.find((p) => p.current);
-        if (cur) {
-          activeProvider = { name: cur.name, hasKey: cur.hasKey, official: cur.official };
+    if (this.agentConfig) {
+      const hint = this.agentConfig.authHintForAgent(agent_id);
+      if (hint?.active) {
+        activeProvider = { name: hint.label ?? "Model Profile", hasKey: true, official: false };
+      }
+    } else {
+      const ccApp = ccSwitchAppOf(agent_id);
+      if (ccApp && this.ccSwitch) {
+        try {
+          const listed = this.ccSwitch.list(ccApp);
+          const cur = listed.providers.find((p) => p.current);
+          if (cur) {
+            activeProvider = { name: cur.name, hasKey: cur.hasKey, official: cur.official };
+          }
+        } catch {
+          activeProvider = null;
         }
-      } catch {
-        activeProvider = null;
       }
     }
-    const magpieAuth = await this.magpie.readAuthHint(agent_id).catch(() => null);
     try {
       return await this.authStatusReader({
         agentId: agent_id,
@@ -1957,7 +1986,6 @@ export class AgentsService {
         program,
         env,
         activeProvider,
-        magpieAuth,
         runtimeDescriptor: this.hub.lastDescriptor(agent_id),
         cachedUsage,
         ...(agent_id === "antigravity"
@@ -2104,7 +2132,7 @@ export class AgentsService {
 
   @query({
     description:
-      "List the model providers and capabilities of a supported agent from the device's ~/.cc-switch database, without keys. A device without the database reports available=false and no providers.",
+      "List the model providers and capabilities of a supported agent on this device, without API keys. Routed through the native Agent Configuration Engine (zero external SQLite dependency).",
     input: { agent_id: z.string().min(1) },
     output: ListProvidersResponseSchema,
   })
@@ -2125,11 +2153,35 @@ export class AgentsService {
     }
     try {
       const caps = providerCapabilitiesForApp(app);
-      const listed = this.ccSwitch.list(app);
-      const proxyActive = this.ccSwitch.isProxyTakeoverActive(app);
       const bindingByLocalId = new Map(
         this.stateDb.listProviderBindingsForAgent(agent_id).map((b) => [b.localProviderId, b]),
       );
+      if (this.agentConfig) {
+        const listed = this.agentConfig.legacyListProviders(agent_id);
+        const info = this.agentConfig.inspect(agent_id);
+        return {
+          agent_id,
+          supported: true,
+          available: listed.available,
+          proxy_active: info.mode === "external_proxy",
+          selected_provider_id: listed.selectedId,
+          providers: listed.providers.map((p) => this.providerInfo(p, bindingByLocalId.get(p.id), caps.defaultFormat)),
+          capabilities: this.providerCapabilitiesInfo(caps),
+        };
+      }
+      if (!this.ccSwitch) {
+        return {
+          agent_id,
+          supported: true,
+          available: false,
+          proxy_active: false,
+          selected_provider_id: null,
+          providers: [],
+          capabilities: this.providerCapabilitiesInfo(caps),
+        };
+      }
+      const listed = this.ccSwitch.list(app);
+      const proxyActive = this.ccSwitch.isProxyTakeoverActive(app);
       const selected = listed.providers.find((p) => p.current)?.id ?? null;
       return {
         agent_id,
@@ -2147,7 +2199,7 @@ export class AgentsService {
 
   @query({
     description:
-      "List all Model Gateway provider bindings on this device together with each supported agent's installation, active provider, proxy takeover state, and capabilities in a single lightweight query. Never returns API keys.",
+      "List all provider bindings on this device together with each supported agent's installation, active provider, proxy state, and capabilities in a single lightweight query. Never returns API keys.",
     output: ListProviderBindingsResponseSchema,
   })
   async list_provider_bindings(ctx: RpcContext) {
@@ -2162,16 +2214,61 @@ export class AgentsService {
       })
       .filter((x): x is { agentId: string; app: CcSwitchApp } => x !== null);
 
+    if (this.agentConfig) {
+      const currentByAgent = new Map<string, string | null>();
+      const existingByAgent = new Map<string, Set<string>>();
+      const proxyByAgent = new Map<string, boolean>();
+      for (const { agentId } of supportedAgents) {
+        const listed = this.agentConfig.legacyListProviders(agentId);
+        const info = this.agentConfig.inspect(agentId);
+        currentByAgent.set(agentId, listed.selectedId);
+        existingByAgent.set(agentId, new Set(listed.providers.map((p) => p.id)));
+        proxyByAgent.set(agentId, info.mode === "external_proxy");
+      }
+      const appByAgentId = new Map(supportedAgents.map((a) => [a.agentId, a.app]));
+      const bindings = [];
+      for (const record of this.stateDb.listProviderBindings()) {
+        const app = appByAgentId.get(record.agentId);
+        if (!app) continue;
+        const existingIds = existingByAgent.get(record.agentId);
+        if (!existingIds || !existingIds.has(record.localProviderId)) continue;
+        const caps = providerCapabilitiesForApp(app);
+        const sourceFormat: ProviderApiFormat = isValidApiFormat(record.sourceFormat)
+          ? record.sourceFormat
+          : caps.defaultFormat;
+        bindings.push({
+          agent_id: record.agentId,
+          local_provider_id: record.localProviderId,
+          source_provider_id: record.sourceProviderId,
+          source_format: sourceFormat,
+          applied_hash: record.appliedHash,
+          applied_summary: this.formatBindingSummary(record.appliedSummary, sourceFormat),
+          applied_at: record.appliedAt,
+          is_current: currentByAgent.get(record.agentId) === record.localProviderId,
+        });
+      }
+      const agents = supportedAgents.map(({ agentId, app }) => ({
+        agent_id: agentId,
+        installed: scanById.get(agentId)?.installed ?? false,
+        current_provider_id: currentByAgent.get(agentId) ?? null,
+        proxy_active: Boolean(proxyByAgent.get(agentId)),
+        capabilities: this.providerCapabilitiesInfo(providerCapabilitiesForApp(app)),
+      }));
+      return { bindings, agents };
+    }
+
     const ccApps = [...new Set(supportedAgents.map((a) => a.app))];
     let inspected: ReturnType<CcSwitchStore["inspectApps"]> = {
       currentIds: {},
       existingIdsByApp: {},
       proxyActive: {},
     };
-    try {
-      inspected = this.ccSwitch.inspectApps(ccApps);
-    } catch {
-      // Keep empty inspection state if CC Switch DB is temporarily unreadable.
+    if (this.ccSwitch) {
+      try {
+        inspected = this.ccSwitch.inspectApps(ccApps);
+      } catch {
+        // Keep empty inspection state if CC Switch DB is temporarily unreadable.
+      }
     }
 
     const appByAgentId = new Map(supportedAgents.map((a) => [a.agentId, a.app]));
@@ -2210,7 +2307,7 @@ export class AgentsService {
 
   @mutates({
     description:
-      "Switch an agent's active model provider (updates ~/.cc-switch database, local pointer, and the agent's real native config or launch env). Pass provider_id=null to restore native/official sign-in.",
+      "Switch an agent's active model provider (writes the agent's real native config or launch env). Pass provider_id=null to restore native/official sign-in.",
     idempotent: true,
     input: {
       agent_id: z.string().min(1),
@@ -2225,10 +2322,12 @@ export class AgentsService {
     restart_if_running: boolean | undefined,
     ctx: RpcContext,
   ) {
-    this.assertOwner(ctx, "magpie_set_agent_model");
+    this.assertAllowed(ctx);
     const app = this.requireProviderApp(agent_id);
     try {
-      const switched = this.ccSwitch.switch(app, provider_id);
+      const switched = this.agentConfig
+        ? this.agentConfig.legacySwitchProvider(agent_id, provider_id)
+        : this.ccSwitch!.switch(app, provider_id);
       // Clear any legacy AA-only override so managed processes also read the switched live config.
       const custom = this.customAgent(agent_id);
       if (custom && custom.providerId !== null) {
@@ -2259,7 +2358,7 @@ export class AgentsService {
 
   @mutates({
     description:
-      "Add a model provider to the device's provider database (no provider_id) or edit one of the user's own (never an official one). Editing the currently active provider also reapplies the agent's live config on disk. The key is write-only.",
+      "Add or edit a legacy per-agent model provider entry. Editing the currently active provider also reapplies the agent's native live config on disk. The key is write-only.",
     input: {
       agent_id: z.string().min(1),
       provider_id: z.string().min(1).optional(),
@@ -2297,19 +2396,18 @@ export class AgentsService {
     const app = this.requireProviderApp(agent_id);
     const caps = providerCapabilitiesForApp(app);
     try {
-      const saved = this.ccSwitch.save(
-        app,
-        {
-          name,
-          baseUrl: base_url,
-          ...(api_key !== undefined ? { apiKey: api_key } : {}),
-          ...(model !== undefined ? { model } : {}),
-          ...(api_format !== undefined ? { apiFormat: api_format } : {}),
-          ...(models !== undefined ? { models } : {}),
-          ...(model_specs !== undefined ? { modelSpecs: model_specs } : {}),
-        },
-        provider_id,
-      );
+      const saveInput = {
+        name,
+        baseUrl: base_url,
+        ...(api_key !== undefined ? { apiKey: api_key } : {}),
+        ...(model !== undefined ? { model } : {}),
+        ...(api_format !== undefined ? { apiFormat: api_format } : {}),
+        ...(models !== undefined ? { models } : {}),
+        ...(model_specs !== undefined ? { modelSpecs: model_specs } : {}),
+      };
+      const saved = this.agentConfig
+        ? this.agentConfig.legacySaveProvider(agent_id, saveInput, provider_id)
+        : this.ccSwitch!.save(app, saveInput, provider_id);
       let binding: ProviderBindingRecord | null = null;
       if (source_provider_id && applied_hash && applied_summary) {
         const effectiveFormat = source_format ?? applied_summary.format ?? saved.apiFormat ?? caps.defaultFormat;
@@ -2322,7 +2420,6 @@ export class AgentsService {
           appliedSummary: applied_summary,
         });
       } else if (provider_id !== undefined) {
-        // Explicit local edit without Model Gateway binding detaches the entry so it becomes device-only.
         this.stateDb.deleteProviderBinding(agent_id, saved.id);
       }
       if (provider_id && saved.current) {
@@ -2340,7 +2437,7 @@ export class AgentsService {
 
   @mutates({
     description:
-      "Remove a provider from the CC Switch database. Refuses the provider CC Switch currently uses.",
+      "Remove a saved provider entry. Refuses the currently active provider.",
     destructive: true,
     input: { agent_id: z.string().min(1), provider_id: z.string().min(1) },
     output: RemoveProviderResponseSchema,
@@ -2349,11 +2446,318 @@ export class AgentsService {
     this.assertAllowed(ctx);
     const app = this.requireProviderApp(agent_id);
     try {
-      const { removed } = this.ccSwitch.remove(app, provider_id);
+      const { removed } = this.agentConfig
+        ? this.agentConfig.legacyRemoveProvider(agent_id, provider_id)
+        : this.ccSwitch!.remove(app, provider_id);
       if (removed) {
         this.stateDb.deleteProviderBinding(agent_id, provider_id);
       }
       return { provider_id, removed };
+    } catch (err) {
+      throw toMeshError(err);
+    }
+  }
+
+  // ── Native Agent Configuration & Local Profile RPCs ───────────────────────────────────────────────────────────
+
+  private requireAgentConfigEngine(): AgentConfigEngine {
+    if (!this.agentConfig) {
+      throw new MeshCallError(
+        "failed_precondition",
+        "Native agent configuration engine is not initialized on this host",
+        { retryable: false, details: { reason: "agent_config_unavailable" } },
+      );
+    }
+    return this.agentConfig;
+  }
+
+  private async notifyNativeConfigChanged(
+    agentId: string,
+    restartIfRunning: boolean,
+  ): Promise<{ restart_required: boolean; restarted: boolean }> {
+    const known = this.hub.knownAgentIds().includes(agentId);
+    if (!known) return { restart_required: false, restarted: false };
+    this.stateDb.deleteLastSessionConfig(agentId);
+    this.invalidateUsage(agentId);
+    this.cacheDb.invalidateAgentCaps(agentId);
+    const outcome = await this.hub.onAgentSettingsChanged(agentId, {
+      restartIfRunning,
+      force: true,
+    });
+    this.hub.notifyAgentChanged(agentId);
+    return outcome;
+  }
+
+  @query({
+    description:
+      "List real-time native model configuration diagnostics for all supported and read-only inspectable agents on this device (mode, active profile, masked key fingerprint, models, backup status, dead-proxy warnings). Never returns plaintext API keys.",
+    input: { agent_ids: z.array(z.string().min(1)).optional() },
+    output: ListAgentConfigsResponseSchema,
+  })
+  async list_agent_configs(agent_ids: string[] | undefined, ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    const engine = this.requireAgentConfigEngine();
+    const scan = await this.hub.scan(false).catch(() => this.hub.lastScanEntries());
+    const installedById = new Map(scan.map((entry) => [entry.agent_id, entry.installed]));
+    const configs = engine.listConfigs(agent_ids).map((cfg) => ({
+      ...cfg,
+      ...(installedById.has(cfg.agent_id) ? { installed: installedById.get(cfg.agent_id)! } : {}),
+    }));
+    return { configs };
+  }
+
+  @query({
+    description:
+      "Inspect a single agent's real-time native configuration state on this device (official_auth, aa_profile, custom_external, external_proxy, or unconfigured). Never returns plaintext API keys.",
+    input: { agent_id: z.string().min(1) },
+    output: AgentConfigInspectionSchema,
+  })
+  async inspect_agent_config(agent_id: string, ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    const engine = this.requireAgentConfigEngine();
+    try {
+      const scan = await this.hub.scan(false).catch(() => this.hub.lastScanEntries());
+      const scanEntry = scan.find((e) => e.agent_id === agent_id);
+      const info = engine.inspect(agent_id);
+      return {
+        ...info,
+        ...(scanEntry ? { installed: scanEntry.installed } : {}),
+      };
+    } catch (err) {
+      throw toMeshError(err);
+    }
+  }
+
+  @query({
+    description:
+      "List device-local Model Profiles stored on this machine (endpoints, models, key fingerprints and masked previews). Never returns plaintext API keys.",
+    output: ListLocalProfilesResponseSchema,
+  })
+  async list_local_profiles(ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    const engine = this.requireAgentConfigEngine();
+    return { profiles: engine.listLocalProfiles() };
+  }
+
+  @mutates({
+    description:
+      "Create or update a device-local Model Profile stored privately (0600) on this machine. API keys are write-only and never returned.",
+    idempotent: true,
+    input: {
+      id: z.string().min(1).max(120).optional(),
+      name: z.string().min(1).max(120),
+      default_api_key: z.string().nullable().optional(),
+      endpoints: z.array(ProfileEndpointInputSchema).min(1),
+      models: z.array(AgentConfigModelSpecSchema).optional(),
+    },
+    output: LocalProfileSummarySchema,
+  })
+  async upsert_local_profile(
+    id: string | undefined,
+    name: string,
+    default_api_key: string | null | undefined,
+    endpoints: ProfileEndpointInput[],
+    models: AgentModelSpec[] | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertAllowed(ctx);
+    const engine = this.requireAgentConfigEngine();
+    try {
+      return engine.upsertLocalProfile({
+        ...(id !== undefined ? { id } : {}),
+        name,
+        ...(default_api_key !== undefined ? { default_api_key } : {}),
+        endpoints,
+        ...(models !== undefined ? { models } : {}),
+      });
+    } catch (err) {
+      throw toMeshError(err);
+    }
+  }
+
+  @mutates({
+    description: "Delete a device-local Model Profile by id or name.",
+    destructive: true,
+    input: { profile_id: z.string().min(1) },
+    output: DeleteLocalProfileResponseSchema,
+  })
+  async delete_local_profile(profile_id: string, ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    const engine = this.requireAgentConfigEngine();
+    try {
+      const res = engine.deleteLocalProfile(profile_id);
+      return { profile_id: res.id ?? profile_id, removed: res.removed };
+    } catch (err) {
+      throw toMeshError(err);
+    }
+  }
+
+  @query({
+    description:
+      "Dry-run preview of applying a local or inline Model Profile to an agent's real native config files without modifying disk.",
+    input: {
+      agent_id: z.string().min(1),
+      profile_id: z.string().min(1).nullable().optional(),
+      profile_name: z.string().min(1).max(120).nullable().optional(),
+      base_url: z.string().min(1).nullable().optional(),
+      api_key: z.string().min(1).nullable().optional(),
+      api_format: ProviderApiFormatSchema.nullable().optional(),
+      endpoints: z.array(ProfileEndpointInputSchema).nullable().optional(),
+      models: z.array(AgentConfigModelSpecSchema).nullable().optional(),
+      default_model: z.string().min(1).nullable().optional(),
+      vendors: z.array(ModelVendorIdSchema).nullable().optional(),
+      model_ids: z.array(z.string().min(1)).nullable().optional(),
+      best_only: z.boolean().optional(),
+    },
+    output: DiffAgentConfigResponseSchema,
+  })
+  async diff_agent_config(
+    agent_id: string,
+    profile_id: string | null | undefined,
+    profile_name: string | null | undefined,
+    base_url: string | null | undefined,
+    api_key: string | null | undefined,
+    api_format: ProviderApiFormat | null | undefined,
+    endpoints: ProfileEndpointInput[] | null | undefined,
+    models: AgentModelSpec[] | null | undefined,
+    default_model: string | null | undefined,
+    vendors: ModelVendorId[] | null | undefined,
+    model_ids: string[] | null | undefined,
+    best_only: boolean | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertAllowed(ctx);
+    const engine = this.requireAgentConfigEngine();
+    try {
+      const applyInput: AgentConfigApplyInput = {
+        ...(profile_id !== undefined ? { profile_id } : {}),
+        ...(profile_name !== undefined ? { profile_name } : {}),
+        ...(base_url !== undefined ? { base_url } : {}),
+        ...(api_key !== undefined ? { api_key } : {}),
+        ...(api_format !== undefined ? { api_format } : {}),
+        ...(endpoints !== undefined ? { endpoints } : {}),
+        ...(models !== undefined ? { models } : {}),
+        ...(default_model !== undefined ? { default_model } : {}),
+        ...(vendors !== undefined ? { vendors } : {}),
+        ...(model_ids !== undefined ? { model_ids } : {}),
+        ...(best_only !== undefined ? { best_only } : {}),
+      };
+      return engine.diff(agent_id, applyInput);
+    } catch (err) {
+      throw toMeshError(err);
+    }
+  }
+
+  @mutates({
+    description:
+      "Atomically write direct native model configuration (endpoints, write-only API keys, vendor/model-filtered clean models, custom display names & reasoning) into an agent's real config files. Captures an immutable first-takeover backup before modifying non-AA configs and refreshes agent state.",
+    idempotent: true,
+    input: {
+      agent_id: z.string().min(1),
+      profile_id: z.string().min(1).nullable().optional(),
+      profile_name: z.string().min(1).max(120).nullable().optional(),
+      base_url: z.string().min(1).nullable().optional(),
+      api_key: z.string().min(1).nullable().optional(),
+      api_format: ProviderApiFormatSchema.nullable().optional(),
+      endpoints: z.array(ProfileEndpointInputSchema).nullable().optional(),
+      models: z.array(AgentConfigModelSpecSchema).nullable().optional(),
+      default_model: z.string().min(1).nullable().optional(),
+      vendors: z.array(ModelVendorIdSchema).nullable().optional(),
+      model_ids: z.array(z.string().min(1)).nullable().optional(),
+      best_only: z.boolean().optional(),
+      restart_if_running: z.boolean().optional(),
+    },
+    output: ApplyAgentConfigResponseSchema,
+  })
+  async apply_agent_config(
+    agent_id: string,
+    profile_id: string | null | undefined,
+    profile_name: string | null | undefined,
+    base_url: string | null | undefined,
+    api_key: string | null | undefined,
+    api_format: ProviderApiFormat | null | undefined,
+    endpoints: ProfileEndpointInput[] | null | undefined,
+    models: AgentModelSpec[] | null | undefined,
+    default_model: string | null | undefined,
+    vendors: ModelVendorId[] | null | undefined,
+    model_ids: string[] | null | undefined,
+    best_only: boolean | undefined,
+    restart_if_running: boolean | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertAllowed(ctx);
+    const engine = this.requireAgentConfigEngine();
+    try {
+      const applyInput: AgentConfigApplyInput = {
+        ...(profile_id !== undefined ? { profile_id } : {}),
+        ...(profile_name !== undefined ? { profile_name } : {}),
+        ...(base_url !== undefined ? { base_url } : {}),
+        ...(api_key !== undefined ? { api_key } : {}),
+        ...(api_format !== undefined ? { api_format } : {}),
+        ...(endpoints !== undefined ? { endpoints } : {}),
+        ...(models !== undefined ? { models } : {}),
+        ...(default_model !== undefined ? { default_model } : {}),
+        ...(vendors !== undefined ? { vendors } : {}),
+        ...(model_ids !== undefined ? { model_ids } : {}),
+        ...(best_only !== undefined ? { best_only } : {}),
+      };
+      const applied = engine.apply(agent_id, applyInput);
+      const outcome = await this.notifyNativeConfigChanged(applied.agent_id, restart_if_running !== false);
+      return {
+        ...applied,
+        ...outcome,
+      };
+    } catch (err) {
+      throw toMeshError(err);
+    }
+  }
+
+  @mutates({
+    description:
+      "Restore a single agent (or 'all' managed/proxied agents) losslessly back to its pre-takeover original backup configuration while preserving user settings added later.",
+    idempotent: true,
+    input: {
+      agent_id: z.string().min(1),
+      restart_if_running: z.boolean().optional(),
+    },
+    output: RestoreAgentConfigResponseSchema,
+  })
+  async restore_agent_config(
+    agent_id: string,
+    restart_if_running: boolean | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertAllowed(ctx);
+    const engine = this.requireAgentConfigEngine();
+    try {
+      if (agent_id.trim().toLowerCase() === "all") {
+        const items = engine.restoreAll();
+        const enriched = [];
+        let anyRestartRequired = false;
+        let anyRestarted = false;
+        for (const item of items) {
+          const outcome = await this.notifyNativeConfigChanged(item.agent_id, restart_if_running !== false);
+          if (outcome.restart_required) anyRestartRequired = true;
+          if (outcome.restarted) anyRestarted = true;
+          enriched.push({ ...item, ...outcome });
+        }
+        return {
+          agent_id: "all",
+          restored: true,
+          had_backup: enriched.some((r) => r.had_backup),
+          files_restored: enriched.flatMap((r) => r.files_restored),
+          inspection: null,
+          results: enriched,
+          restart_required: anyRestartRequired,
+          restarted: anyRestarted,
+        };
+      }
+      const res = engine.restore(agent_id);
+      const outcome = await this.notifyNativeConfigChanged(res.agent_id, restart_if_running !== false);
+      return {
+        ...res,
+        ...outcome,
+      };
     } catch (err) {
       throw toMeshError(err);
     }
@@ -2448,260 +2852,5 @@ export class AgentsService {
     }
     const usage = await awaitWithSignal(this.fetchUsageDetached(agent_id, agent), ctx.signal);
     return { agent_id, supported: true, cached: false, usage: shape(usage) };
-  }
-
-  // ── Magpie Model Gateway RPCs (owner-only) ────────────────────────────────────────────────────────────────────
-
-  private toMagpieMeshError(err: unknown): MeshCallError {
-    if (err instanceof MeshCallError) return err;
-    const msg = err instanceof Error ? err.message : String(err);
-    if (msg.startsWith("magpie_not_installed:")) {
-      return new MeshCallError("failed_precondition", msg.replace(/^magpie_not_installed:\s*/, ""), {
-        retryable: false,
-        details: { reason: "magpie_not_installed" },
-      });
-    }
-    if (msg.startsWith("unsupported_agent:")) {
-      return new MeshCallError("invalid_argument", msg.replace(/^unsupported_agent:\s*/, ""), {
-        retryable: false,
-        details: { reason: "unsupported_agent" },
-      });
-    }
-    if (msg.includes("Refusing to remove non-AA Magpie provider") || msg.includes("Refusing to write non-AA")) {
-      return new MeshCallError("invalid_argument", msg, {
-        retryable: false,
-        details: { reason: "magpie_provider_protected" },
-      });
-    }
-    return new MeshCallError("internal", msg, { retryable: false, details: { reason: "magpie_error" } });
-  }
-
-  @query({
-    description:
-      "Read the local Magpie model gateway status: binary installation source/version, running state, ownership (`managed` vs `attached`), gateway URL, and supported agents.",
-    input: {},
-    output: MagpieStatusSchema,
-  })
-  async magpie_status(ctx: RpcContext) {
-    this.assertOwner(ctx, "magpie_status");
-    try {
-      return await this.magpie.status();
-    } catch (err) {
-      throw this.toMagpieMeshError(err);
-    }
-  }
-
-  @mutates({
-    description:
-      "Download, SHA-256 verify, and install (or update) the AA-managed `magpie-cli` binary into `~/.agents-anywhere/bin/magpie` (ModelScope CN mirror first, GitHub Release fallback).",
-    idempotent: true,
-    input: { version: z.string().min(1).optional() },
-    output: MagpieInstallResponseSchema,
-  })
-  async magpie_install(version: string | undefined, ctx: RpcContext) {
-    this.assertOwner(ctx, "magpie_install");
-    try {
-      const installed = await this.magpie.install({
-        ...(version ? { version } : {}),
-        ...(ctx.signal ? { signal: ctx.signal } : {}),
-      });
-      const status = await this.magpie.status();
-      return {
-        path: installed.path,
-        version: installed.version,
-        sha256: installed.sha256,
-        download_source: installed.downloadSource,
-        status,
-      };
-    } catch (err) {
-      throw this.toMagpieMeshError(err);
-    }
-  }
-
-  @mutates({
-    description:
-      "Ensure the local Magpie model gateway is running: attaches to an existing Magpie Desktop / daemon if already serving, or starts a managed headless `magpie serve` process.",
-    idempotent: true,
-    input: {},
-    output: MagpieStatusSchema,
-  })
-  async magpie_start(ctx: RpcContext) {
-    this.assertOwner(ctx, "magpie_start");
-    try {
-      return await this.magpie.ensureRunning();
-    } catch (err) {
-      throw this.toMagpieMeshError(err);
-    }
-  }
-
-  @mutates({
-    description:
-      "Stop the Connector-managed `magpie serve` process if running. Never stops an externally owned (`attached`) Magpie Desktop or daemon.",
-    idempotent: true,
-    input: {},
-    output: MagpieStatusSchema,
-  })
-  async magpie_stop(ctx: RpcContext) {
-    this.assertOwner(ctx, "magpie_stop");
-    try {
-      await this.magpie.stop();
-      return await this.magpie.status();
-    } catch (err) {
-      throw this.toMagpieMeshError(err);
-    }
-  }
-
-  @query({
-    description:
-      "List all model providers configured in Magpie on this device (both AA-synced `aa-*` entries and the user's own Magpie providers). Never returns raw API keys.",
-    input: {},
-    output: MagpieListProvidersResponseSchema,
-  })
-  async magpie_list_providers(ctx: RpcContext) {
-    this.assertOwner(ctx, "magpie_list_providers");
-    try {
-      return { providers: this.magpie.listProviders() };
-    } catch (err) {
-      throw this.toMagpieMeshError(err);
-    }
-  }
-
-  @mutates({
-    description:
-      "Atomically upsert an AA-owned model provider (`aa-*`) into Magpie's `providers.json` (never modifying non-AA providers or exposing keys in process arguments) and trigger local agent catalog sync.",
-    idempotent: true,
-    input: {
-      source_provider_id: z.string().min(1),
-      magpie_provider_id: z.string().min(1).nullable().optional(),
-      name: z.string().min(1),
-      default_api_key: z.string().nullable().optional(),
-      endpoints: z.array(MagpieSyncEndpointInputSchema).min(1),
-      models: z.array(z.string().min(1)).optional(),
-      headers: z.record(z.string(), z.string()).optional(),
-      searches: z.boolean().optional(),
-      catalog: z.string().nullable().optional(),
-      off: z.boolean().optional(),
-    },
-    output: MagpieProviderSummarySchema,
-  })
-  async magpie_sync_provider(
-    source_provider_id: string,
-    magpie_provider_id: string | null | undefined,
-    name: string,
-    default_api_key: string | null | undefined,
-    endpoints: Array<{ protocol: "chat" | "responses" | "anthropic" | "gemini"; base_url: string; api_key?: string | null }>,
-    models: string[] | undefined,
-    headers: Record<string, string> | undefined,
-    searches: boolean | undefined,
-    catalog: string | null | undefined,
-    off: boolean | undefined,
-    ctx: RpcContext,
-  ) {
-    this.assertOwner(ctx, "magpie_sync_provider");
-    try {
-      return await this.magpie.syncProvider({
-        source_provider_id,
-        ...(magpie_provider_id !== undefined ? { magpie_provider_id } : {}),
-        name,
-        ...(default_api_key !== undefined ? { default_api_key } : {}),
-        endpoints,
-        ...(models !== undefined ? { models } : {}),
-        ...(headers !== undefined ? { headers } : {}),
-        ...(searches !== undefined ? { searches } : {}),
-        ...(catalog !== undefined ? { catalog } : {}),
-        ...(off !== undefined ? { off } : {}),
-      });
-    } catch (err) {
-      throw this.toMagpieMeshError(err);
-    }
-  }
-
-  @mutates({
-    description:
-      "Remove an AA-owned (`aa-*`) provider from Magpie on this device. Refuses to remove user-owned Magpie providers.",
-    destructive: true,
-    input: { provider_id: z.string().min(1) },
-    output: MagpieRemoveProviderResponseSchema,
-  })
-  async magpie_remove_provider(provider_id: string, ctx: RpcContext) {
-    this.assertOwner(ctx, "magpie_remove_provider");
-    try {
-      return await this.magpie.removeProvider(provider_id);
-    } catch (err) {
-      throw this.toMagpieMeshError(err);
-    }
-  }
-
-  @query({
-    description:
-      "List models available through the local Magpie model gateway, annotated with `native_match` (and sorted native-first) when `agent_id` is supplied.",
-    input: { agent_id: z.string().min(1).nullable().optional() },
-    output: MagpieListModelsResponseSchema,
-  })
-  async magpie_list_models(agent_id: string | null | undefined, ctx: RpcContext) {
-    this.assertOwner(ctx, "magpie_list_models");
-    try {
-      const target = agent_id?.trim() || null;
-      const models = await this.magpie.listModels(target);
-      return { agent_id: target, models };
-    } catch (err) {
-      throw this.toMagpieMeshError(err);
-    }
-  }
-
-  @query({
-    description: "Inspect Magpie model gateway wiring state for all 15 supported built-in agents on this device.",
-    input: {},
-    output: MagpieListAgentsResponseSchema,
-  })
-  async magpie_list_agents(ctx: RpcContext) {
-    this.assertOwner(ctx, "magpie_list_agents");
-    try {
-      const agents = await this.magpie.listAgentStates();
-      return { agents };
-    } catch (err) {
-      throw this.toMagpieMeshError(err);
-    }
-  }
-
-  @mutates({
-    description:
-      "Wire a supported agent to a Magpie model (`<provider>/<model>`) or reset it back to its official / default sign-in (`model_ref = null` or `\"default\"`). Optionally restarts the running agent.",
-    idempotent: true,
-    input: {
-      agent_id: z.string().min(1),
-      model_ref: z.string().nullable(),
-      restart_if_running: z.boolean().optional(),
-    },
-    output: MagpieSetAgentModelResponseSchema,
-  })
-  async magpie_set_agent_model(
-    agent_id: string,
-    model_ref: string | null,
-    restart_if_running: boolean | undefined,
-    ctx: RpcContext,
-  ) {
-    this.assertOwner(ctx, "magpie_set_agent_model");
-    this.requireKnown(agent_id);
-    try {
-      const res = await this.magpie.setAgentModel(agent_id, model_ref);
-      // Clear stale cached model/reasoning selections and subscription usage so the agent picks up the new gateway model cleanly.
-      this.stateDb.deleteLastSessionConfig(agent_id);
-      this.invalidateUsage(agent_id);
-      this.cacheDb.invalidateAgentCaps(agent_id);
-      const outcome = await this.hub.onAgentSettingsChanged(agent_id, {
-        restartIfRunning: restart_if_running === true,
-        force: true,
-      });
-      this.hub.notifyAgentChanged(agent_id);
-      return {
-        agent: res.agent,
-        gateway_running: res.gateway_running,
-        restart_required: res.restart_required || outcome.restart_required,
-        restarted: outcome.restarted,
-      };
-    } catch (err) {
-      throw this.toMagpieMeshError(err);
-    }
   }
 }
