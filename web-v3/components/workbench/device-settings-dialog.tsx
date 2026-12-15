@@ -336,10 +336,11 @@ export function DeviceSettingsDialog({
     })
   }, [device, deviceProjectsMap, localPins, sessions, tempContext])
 
+  const deviceIdForHidden = device?.id ?? null
   useEffect(() => {
-    if (!open || shown !== "hidden" || !device || !online) return
-    void refreshDeviceProjects(device.id)
-  }, [device, online, open, refreshDeviceProjects, shown])
+    if (!open || shown !== "hidden" || !deviceIdForHidden || !online) return
+    void refreshDeviceProjects(deviceIdForHidden)
+  }, [deviceIdForHidden, online, open, refreshDeviceProjects, shown])
 
   const restoreProject = async (projectId: string) => {
     if (!device) return

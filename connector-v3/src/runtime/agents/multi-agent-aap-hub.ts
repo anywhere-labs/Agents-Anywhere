@@ -1592,6 +1592,17 @@ export class MultiAgentAapHub implements AapHandler {
     return live ? this.mapSession(meta.agent_id, live) : this.sessionFromMeta(meta);
   }
 
+  private summaryDiffKey(summary: Session): string {
+    if (!summary.ext || !(AA_EXT.layout in summary.ext)) {
+      return JSON.stringify(summary);
+    }
+    const { [AA_EXT.layout]: _ignoredLayout, ...restExt } = summary.ext;
+    return JSON.stringify({
+      ...summary,
+      ...(Object.keys(restExt).length > 0 ? { ext: restExt } : { ext: undefined }),
+    });
+  }
+
   private broadcastSession(agentId: string, child: Session): void {
     const view = this.mapSession(agentId, child);
     const json = JSON.stringify(view);
@@ -1600,7 +1611,7 @@ export class MultiAgentAapHub implements AapHandler {
       this.metaBus.emit({ composite: view.id, session: view });
     }
     const summary = projectSessionSummary(view);
-    const summaryJson = JSON.stringify(summary);
+    const summaryJson = this.summaryDiffKey(summary);
     if (this.lastSummaryViewJson.get(view.id) !== summaryJson) {
       this.lastSummaryViewJson.set(view.id, summaryJson);
       this.sessionsBus.emit({ event: { type: "session_upsert", session: summary }, agentId, cwd: view.cwd });
@@ -1623,15 +1634,18 @@ export class MultiAgentAapHub implements AapHandler {
     this.metaBus.emit({ composite, session: null });
   }
 
-  /** `aa.v3.Device` changed pinned / order / unread: push the new overlay to every watcher. */
+  /** `aa.v3.Device` changed pinned / order / unread / layout: push the new overlay to watchers. */
   notifySessionMetaChanged(sessionId: string): void {
     const meta = this.stateDb.getSessionMeta(sessionId);
     if (!meta) return;
     const view = this.viewOfMeta(meta);
     const summary = projectSessionSummary(view);
     this.lastViewJson.set(view.id, JSON.stringify(view));
-    this.lastSummaryViewJson.set(view.id, JSON.stringify(summary));
-    this.sessionsBus.emit({ event: { type: "session_upsert", session: summary }, agentId: meta.agent_id, cwd: view.cwd });
+    const summaryJson = this.summaryDiffKey(summary);
+    if (this.lastSummaryViewJson.get(view.id) !== summaryJson) {
+      this.lastSummaryViewJson.set(view.id, summaryJson);
+      this.sessionsBus.emit({ event: { type: "session_upsert", session: summary }, agentId: meta.agent_id, cwd: view.cwd });
+    }
     this.metaBus.emit({ composite: view.id, session: view });
   }
 
@@ -2229,7 +2243,13 @@ export class MultiAgentAapHub implements AapHandler {
     queue.observeAbort(ctx.signal);
     if (!passive) this.activeWatchers++;
     try {
-      queue.push({ type: "sessions_snapshot", sessions: this.listViews({ agent: params.agent, cwd: params.cwd }) });
+      const initial = this.listViews({ agent: params.agent, cwd: params.cwd });
+      for (const s of initial) {
+        if (!this.lastSummaryViewJson.has(s.id)) {
+          this.lastSummaryViewJson.set(s.id, this.summaryDiffKey(s));
+        }
+      }
+      queue.push({ type: "sessions_snapshot", sessions: initial });
       for await (const ev of queue) yield ev;
     } finally {
       unsubscribe();
