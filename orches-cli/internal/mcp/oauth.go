@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -39,12 +40,69 @@ func sha256Base64URL(input string) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
+func buildOrchesClientName(deviceName string) string {
+	label := strings.TrimSpace(deviceName)
+	if label == "" {
+		if host, err := os.Hostname(); err == nil {
+			label = strings.TrimSpace(host)
+		}
+	}
+	label = strings.TrimSuffix(label, ".local")
+	label = strings.TrimSpace(label)
+	if label == "" {
+		return "Orches CLI"
+	}
+	runes := []rune(label)
+	if len(runes) > 48 {
+		label = string(runes[:48])
+	}
+	return "Orches CLI (" + label + ")"
+}
+
+func registerOrchesOAuthClient(
+	ctx context.Context,
+	httpClient *http.Client,
+	base string,
+	clientName string,
+) (string, error) {
+	regPayload, _ := json.Marshal(map[string]any{
+		"client_name":   clientName,
+		"redirect_uris": []string{orchesOAuthRedirectURI},
+	})
+	regReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/oauth/register", bytes.NewReader(regPayload))
+	if err != nil {
+		return "", err
+	}
+	regReq.Header.Set("Content-Type", "application/json")
+	regReq.Header.Set("Accept", "application/json")
+	regResp, err := httpClient.Do(regReq)
+	if err != nil {
+		return "", err
+	}
+	regRaw, _ := io.ReadAll(io.LimitReader(regResp.Body, 1<<20))
+	regResp.Body.Close()
+	var regBody struct {
+		ClientID string `json:"client_id"`
+	}
+	_ = json.Unmarshal(regRaw, &regBody)
+	if regResp.StatusCode < 200 || regResp.StatusCode >= 300 || regBody.ClientID == "" {
+		return "", &ClientError{
+			Code:     "mcp_oauth_register_failed",
+			Message:  fmt.Sprintf("Failed to register Orches CLI OAuth client (HTTP %d)", regResp.StatusCode),
+			ExitCode: ExitError,
+		}
+	}
+	return regBody.ClientID, nil
+}
+
 func provisionCloudMcpToken(
 	ctx context.Context,
 	httpClient *http.Client,
 	serverURL string,
 	userAccessToken string,
 	scopes []string,
+	existingClientID string,
+	deviceName string,
 ) (*provisionedCloudToken, error) {
 	base := config.CanonicalizeServerURL(serverURL)
 	if base == "" {
@@ -55,32 +113,16 @@ func provisionCloudMcpToken(
 		}
 	}
 
-	// 1. Dynamic client registration
-	regPayload, _ := json.Marshal(map[string]any{
-		"client_name":   "Orches CLI",
-		"redirect_uris": []string{orchesOAuthRedirectURI},
-	})
-	regReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/oauth/register", bytes.NewReader(regPayload))
-	if err != nil {
-		return nil, err
-	}
-	regReq.Header.Set("Content-Type", "application/json")
-	regReq.Header.Set("Accept", "application/json")
-	regResp, err := httpClient.Do(regReq)
-	if err != nil {
-		return nil, err
-	}
-	regRaw, _ := io.ReadAll(io.LimitReader(regResp.Body, 1<<20))
-	regResp.Body.Close()
-	var regBody struct {
-		ClientID string `json:"client_id"`
-	}
-	_ = json.Unmarshal(regRaw, &regBody)
-	if regResp.StatusCode < 200 || regResp.StatusCode >= 300 || regBody.ClientID == "" {
-		return nil, &ClientError{
-			Code:     "mcp_oauth_register_failed",
-			Message:  fmt.Sprintf("Failed to register Orches CLI OAuth client (HTTP %d)", regResp.StatusCode),
-			ExitCode: ExitError,
+	clientName := buildOrchesClientName(deviceName)
+	clientID := strings.TrimSpace(existingClientID)
+	reusedClient := clientID != ""
+
+	// 1. Dynamic client registration (only when no persisted client_id exists yet)
+	if clientID == "" {
+		var err error
+		clientID, err = registerOrchesOAuthClient(ctx, httpClient, base, clientName)
+		if err != nil {
+			return nil, err
 		}
 	}
 
@@ -90,36 +132,56 @@ func provisionCloudMcpToken(
 		return nil, err
 	}
 	challenge := sha256Base64URL(verifier)
-	authPayload, _ := json.Marshal(map[string]any{
-		"client_id":             regBody.ClientID,
-		"redirect_uri":          orchesOAuthRedirectURI,
-		"code_challenge":        challenge,
-		"code_challenge_method": "S256",
-		"scopes":                scopes,
-		"device_ids":            []string{},
-	})
-	authReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/oauth/authorize", bytes.NewReader(authPayload))
+
+	authorize := func(cid string) (string, int, error) {
+		authPayload, _ := json.Marshal(map[string]any{
+			"client_id":             cid,
+			"redirect_uri":          orchesOAuthRedirectURI,
+			"code_challenge":        challenge,
+			"code_challenge_method": "S256",
+			"scopes":                scopes,
+			"device_ids":            []string{},
+		})
+		authReq, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, base+"/oauth/authorize", bytes.NewReader(authPayload))
+		if reqErr != nil {
+			return "", 0, reqErr
+		}
+		authReq.Header.Set("Content-Type", "application/json")
+		authReq.Header.Set("Accept", "application/json")
+		authReq.Header.Set("Authorization", "Bearer "+userAccessToken)
+		authResp, doErr := httpClient.Do(authReq)
+		if doErr != nil {
+			return "", 0, doErr
+		}
+		authRaw, _ := io.ReadAll(io.LimitReader(authResp.Body, 1<<20))
+		authResp.Body.Close()
+		var authBody struct {
+			Code string `json:"code"`
+		}
+		_ = json.Unmarshal(authRaw, &authBody)
+		return authBody.Code, authResp.StatusCode, nil
+	}
+
+	authCode, authStatus, err := authorize(clientID)
 	if err != nil {
 		return nil, err
 	}
-	authReq.Header.Set("Content-Type", "application/json")
-	authReq.Header.Set("Accept", "application/json")
-	authReq.Header.Set("Authorization", "Bearer "+userAccessToken)
-	authResp, err := httpClient.Do(authReq)
-	if err != nil {
-		return nil, err
+	// If a persisted client_id is no longer recognized by the server (e.g. server reset), register once and retry.
+	if reusedClient && (authStatus == http.StatusBadRequest || authStatus == http.StatusNotFound) {
+		clientID, err = registerOrchesOAuthClient(ctx, httpClient, base, clientName)
+		if err != nil {
+			return nil, err
+		}
+		authCode, authStatus, err = authorize(clientID)
+		if err != nil {
+			return nil, err
+		}
 	}
-	authRaw, _ := io.ReadAll(io.LimitReader(authResp.Body, 1<<20))
-	authResp.Body.Close()
-	var authBody struct {
-		Code string `json:"code"`
-	}
-	_ = json.Unmarshal(authRaw, &authBody)
-	if authResp.StatusCode < 200 || authResp.StatusCode >= 300 || authBody.Code == "" {
+	if authStatus < 200 || authStatus >= 300 || authCode == "" {
 		code := "mcp_oauth_authorize_failed"
 		exitCode := ExitError
 		hint := ""
-		switch authResp.StatusCode {
+		switch authStatus {
 		case http.StatusUnauthorized:
 			code = "session_expired"
 			exitCode = ExitAuth
@@ -131,7 +193,7 @@ func provisionCloudMcpToken(
 		}
 		return nil, &ClientError{
 			Code:     code,
-			Message:  fmt.Sprintf("Failed to authorize Orches CLI MCP session (HTTP %d)", authResp.StatusCode),
+			Message:  fmt.Sprintf("Failed to authorize Orches CLI MCP session (HTTP %d)", authStatus),
 			ExitCode: exitCode,
 			Hint:     hint,
 		}
@@ -140,8 +202,8 @@ func provisionCloudMcpToken(
 	// 3. Exchange authorization code for scoped aamcp_... Bearer token
 	form := url.Values{
 		"grant_type":    {"authorization_code"},
-		"client_id":     {regBody.ClientID},
-		"code":          {authBody.Code},
+		"client_id":     {clientID},
+		"code":          {authCode},
 		"redirect_uri":  {orchesOAuthRedirectURI},
 		"code_verifier": {verifier},
 	}
@@ -176,7 +238,7 @@ func provisionCloudMcpToken(
 	return &provisionedCloudToken{
 		AccessToken: tokBody.AccessToken,
 		McpURL:      base + "/mcp",
-		ClientID:    regBody.ClientID,
+		ClientID:    clientID,
 		ExpiresAtMs: time.Now().UnixMilli() + expiresIn*1000,
 	}, nil
 }

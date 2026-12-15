@@ -63,6 +63,11 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
                 body: "标准保护与端到端加密的便利与代价、8 位安全码配对，以及同步加密（PIN）的区别。",
               },
               {
+                href: "/help/security/boundary",
+                title: "谁能看到你的数据",
+                body: "写清 Agents Anywhere 保护什么、还有哪些服务或设备会接触数据，以及需要你自己把关的边界。",
+              },
+              {
                 href: "/help/agents",
                 title: "Agent 与更新管理",
                 body: "自动发现本机 Agent、版本检测与一键更新、三种模型配置来源与订阅用量。",
@@ -153,7 +158,7 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
               {
                 question: "我的对话和代码会上传到云端保存吗？",
                 answer:
-                  "不会。无论选择「标准保护」还是「端到端加密」，**云端根本不会保存你的任何对话内容和代码文件**。标准保护采用传输层加密，换设备登录即用并支持通知摘要；端到端加密则通过专门设计的加密协议，可以抵抗恶意服务端的攻击，连会话标题和目录名对服务器也完全不可见。如果你使用官方云服务，我们保证绝不会储存你的隐私数据。",
+                  "不会保存对话正文和代码文件。无论选哪一种，云端都不会保存你的对话内容和代码文件。区别在于云端会临时保留多少基本信息：标准保护会保留会话标题、设备名、Agent 名称和待办进度，用来支撑跨设备列表、通知和灵动岛；端到端加密连这些也不保存，服务器无法获取会话标题、目录名和内容。",
               },
             ],
           },
@@ -656,6 +661,7 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
     description:
       "这一章说明标准保护和端到端加密各自解决什么问题、8 位安全码配对怎么操作，以及同步加密（PIN）和设备加密的区别，帮你按自己的信任要求选到合适的保护方式。",
     keywords: ["安全", "加密", "端到端", "E2EE", "标准保护", "安全码", "配对", "绿锁", "灰锁", "PIN", "同步加密", "外部控制"],
+    actions: [{ href: "/help/security/boundary", label: "查看「谁能看到你的数据」", variant: "outline" }],
     sections: [
       {
         id: "protection-levels",
@@ -664,7 +670,7 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
         blocks: [
           {
             type: "prose",
-            text: "每台工作电脑都可以单独选择自己的保护级别，随时可在 **设备设置 › 远程与加密** 中更改。无论选哪一种，**云端根本不会保存你的任何对话内容和代码文件**。",
+            text: "每台工作电脑都可以单独选择自己的保护级别，随时可在 **设备设置 › 远程与加密** 中更改。两种级别下，云端都不保存你的对话正文和代码文件；区别只在于云端会临时保留多少基本信息，详见下表。",
           },
           {
             type: "table",
@@ -672,13 +678,13 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
             rows: [
               [
                 "加密机制",
-                "采用**传输层加密**，云端仅做实时转发，不保存对话内容与代码文件",
+                "采用**传输层加密**，云端转发但不保存对话正文与代码文件；会临时保留会话标题等基本信息",
                 "采用**端到端加密**，经过专门设计的加密协议可以抵抗恶意服务端的攻击",
               ],
               [
                 "适合场景",
                 "追求多设备即开即用、需要云端通知摘要与跨电脑编排",
-                "希望连恶意服务器也无法读取对话标题、目录名与任何内容",
+                "希望连恶意服务器也无法获取对话标题、目录名与任何内容",
               ],
               [
                 "便利与保障",
@@ -694,8 +700,8 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
           },
           {
             type: "callout",
-            title: "官方云服务隐私承诺",
-            text: "如果你使用官方云服务，我们保证绝不会储存你的隐私数据——你的对话正文、代码仓库与本机文件始终只保留在你自己的设备上。",
+            title: "官方云服务保存什么、不保存什么",
+            text: "使用官方云服务时，你的对话正文、代码仓库和本机文件始终只保留在你自己的设备上。标准保护下，云端会临时保留会话标题、设备名、Agent 名称和待办进度；端到端加密下这些都不保存。",
           },
           {
             type: "figure",
@@ -806,18 +812,172 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
     ],
   },
 
+  "security-boundary": {
+    id: "security-boundary",
+    title: "谁能看到你的数据",
+    description:
+      "一份坦诚的数据边界说明：写清 Agents Anywhere 保护什么、除了我们之外还有哪些服务和设备会接触到你的数据，以及有哪些风险需要你自己把关。",
+    keywords: [
+      "谁能看到",
+      "数据边界",
+      "安全边界",
+      "隐私",
+      "端到端加密",
+      "标准保护",
+      "模型提供商",
+      "推送",
+      "灵动岛",
+      "网页端",
+      "灰锁",
+      "绿锁",
+      "协作者",
+    ],
+    actions: [{ href: "/help/security", label: "查看加密与配对设置", variant: "outline" }],
+    sections: [
+      {
+        id: "what-we-protect",
+        title: "我们保护什么",
+        keywords: ["保护范围", "端到端加密", "标准保护", "同步加密", "权限边界"],
+        blocks: [
+          {
+            type: "prose",
+            text: "Agents Anywhere 是连接你多台设备的工作台，而不是托管代码的云端仓库。我们通过分层保护，把跨设备使用时的暴露面尽量压到最小：",
+          },
+          {
+            type: "bullets",
+            items: [
+              "**对话正文与代码留在本机**：无论选择标准保护还是端到端加密，你的对话内容、代码仓库和本机文件始终只保留在你自己的工作电脑上，云端不会保存。",
+              "**传输与端到端加密**：标准保护下连接全程采用传输层加密；开启**端到端加密**后，只有经你核对 8 位安全码批准的设备才能连接，服务器无法获取会话标题、目录名、对话内容或文件。",
+              "**可选的同步加密（PIN）**：如果你跨设备同步模型网关配置或 Orches 记录，可以在 **设置 › 账号与云端 › 同步加密（PIN）** 设置同步口令；开启后连服务器也无法读取云端密文。",
+              "**最小权限与随时撤销**：端到端加密设备可随时逐台移除已批准客户端；使用设备共享时，协作者也无法修改设备设置、查看运行日志或改动你的模型配置。",
+            ],
+          },
+          {
+            type: "callout",
+            title: "没有任何一层加密能替所有环节兜底",
+            text: "Agents Anywhere 能管住的是「你的电脑 ↔ 客户端 ↔ 我们的服务器」这一段链路。当你让 Agent 调用外部模型、推送手机提醒或邀请他人共享电脑时，对应的服务方或对方自然会接触到完成各自工作所需的信息——下文逐一列清。",
+          },
+        ],
+      },
+      {
+        id: "who-else-sees",
+        title: "还有谁能看到",
+        keywords: ["第三方", "模型提供商", "云端服务器", "推送通道", "网页端", "协作者", "本机"],
+        blocks: [
+          {
+            type: "prose",
+            text: "在日常使用中，除了你本人，以下几类角色或服务可能会按各自职责接触到不同范围的数据：",
+          },
+          {
+            type: "table",
+            head: ["谁", "能看到什么", "你能做什么"],
+            rows: [
+              [
+                "**模型提供商与中转服务**（如 Anthropic、OpenAI、Google、DeepSeek、Tokens Anywhere 或自定义网关）",
+                "Agent 发出的提示词、工具读取的代码片段与上下文。这类请求由工作电脑上的 Agent 直接发出，不经过 Agents Anywhere 控制面，也不在端到端加密覆盖范围内。",
+                "选用符合你隐私或合规要求的模型服务；在 **设置 › 账号与云端 › 模型网关** 或单个 Agent 设置中自主指定每个 Agent 的接入来源。",
+              ],
+              [
+                "**Agents Anywhere 服务器**（官方云服务或你自托管的服务器）",
+                "账号信息与设备在线状态。**标准保护**下会中转流量，并临时保留会话标题、设备名、Agent 名称与待办进度；**端到端加密**下服务器无法获取会话标题、目录名与内容，仅见设备在线与中转密文。未开启同步加密（PIN）时，服务器还能看到你主动同步的模型网关配置、Orches 记录与云盘文件。",
+                "对高敏感电脑在 **设备设置 › 远程与加密** 切到 **端到端加密**；在 **设置 › 账号与云端 › 同步加密（PIN）** 为云端同步数据加锁；或按部署文档改为自托管。",
+              ],
+              [
+                "**移动推送通道**（苹果推送与极光 / 手机厂商通道）",
+                "发送提醒时携带的通知内容。**标准保护**下，推送与灵动岛会包含设备名、会话标题、Agent 名称或待办进度；**端到端加密**下只发送通用提醒，不含标题和正文。",
+                "对敏感电脑开启 **端到端加密** 让推送自动剥离内容，或在 **设置 › 通知** 中关闭远程推送。",
+              ],
+              [
+                "**网页端宿主服务器**（仅通过浏览器访问时）",
+                "浏览器每次打开都会实时拉取前端页面代码。如果网页服务器被攻破并下发恶意脚本，即便连接已开启端到端加密，恶意网页脚本仍可能在浏览器里看到你当前打开的内容。",
+                "顶部锁标会以**灰色锁标**区分网页端，以**绿色锁标**标识签名校验的原生应用（桌面端、iOS、Android）；访问高敏感电脑时优先用原生应用。",
+              ],
+              [
+                "**你授权的协作者与外部工具**（设备共享、Orches CLI 与 MCP 工具）",
+                "加入共享的协作者可以看到该电脑上的项目、对话、工作区文件与终端；开启外部工具控制后，已授权的外部工具可按授权范围读写会话与文件。",
+                "在 **设备设置 › 分享** 随时移除协作者或关闭分享；在 **设备设置 › 外部控制** 管控本机与云端外部工具（端到端加密设备不向云端开放控制），并在 **设置 › 授权应用** 撤销外部授权。",
+              ],
+              [
+                "**工作电脑本机与系统环境**",
+                "代码仓库、配置文件、Agent 历史与本机日志都保存在工作电脑磁盘上，任何能登录该电脑系统账号或拥有管理员权限的人和程序都可以直接访问。",
+                "开启电脑系统锁屏密码与磁盘加密（如 FileVault / BitLocker），避免在公共或不受信任的电脑上登录。",
+              ],
+            ],
+          },
+        ],
+      },
+      {
+        id: "what-you-do",
+        title: "你自己需要做的事",
+        keywords: ["用户责任", "核对安全码", "降级告警", "同步口令", "移除设备", "审批"],
+        blocks: [
+          {
+            type: "prose",
+            text: "加密协议可以帮你挡住网络监听和云端窥探，但以下关键环节仍需要你在日常使用中亲自把关：",
+          },
+          {
+            type: "bullets",
+            items: [
+              "**配对时认真核对 8 位安全码**：首次用新设备连接端到端加密电脑时，请用肉眼确认两台设备上的 8 位安全码完全一致，不要跳过核对直接批准。",
+              "**留意黄色降级告警**：如果已配对的加密电脑弹出「连接已暂停」（提示远端变为标准保护），先到该电脑的 **设备设置 › 远程与加密** 确认是否为你本人改动，切勿盲目继续。",
+              "**保管好同步口令与账号登录方式**：开启 **同步加密（PIN）** 后我们无法找回口令；同时请为登录账号设置强密码并保护好邮箱或单点登录账号。",
+              "**及时清理旧设备、协作者与外部授权**：更换手机、在临时浏览器登录过或合作结束后，记得在 **设备设置 › 远程与加密**、**设备设置 › 分享** 和 **设置 › 授权应用** 中及时移除。",
+              "**谨慎批准高危命令与公开下载链接**：通过 Agent 的文件删除、发布或密钥读取审批前请先看清内容；在云盘生成「复制下载链接」前确认文件不含敏感信息，用完及时撤销。",
+            ],
+          },
+        ],
+      },
+      {
+        id: "faq",
+        title: "常见问题",
+        keywords: ["常见问题", "FAQ", "端到端加密", "标准保护", "灰色锁标", "网页端"],
+        blocks: [
+          {
+            type: "faq",
+            items: [
+              {
+                question: "端到端加密能防住什么，不能防住什么？",
+                answer:
+                  "**能防住**：即使云端服务器被攻破或试图窥探，服务器也无法获取你的会话标题、目录名、对话内容、文件和终端输出；未经 8 位安全码批准的设备无法连入；远端若意外降级为标准保护，访问端会自动暂停并告警。**不能防住**：工作电脑本身中毒或被他人解锁、你误批准陌生设备的配对请求、浏览器加载到被篡改的网页，以及 Agent 为生成回复而发给外部模型提供商的提示词与代码片段。",
+                defaultOpen: true,
+              },
+              {
+                question: "标准保护下，云端到底保留了什么？",
+                answer:
+                  "云端**不保存**对话正文和代码文件。为了支撑跨设备列表、推送通知和灵动岛进度，标准保护下云端会**临时保留**会话标题、设备名、Agent 名称和待办进度。另外，你主动同步的模型网关配置、Orches 记录以及主动上传到云盘的文件会按你的设置存放在云端（模型网关与 Orches 同步数据可用 **同步加密（PIN）** 加密）。如果你希望连会话标题和进度都不让服务器接触，将该电脑切换为 **端到端加密** 即可。",
+              },
+              {
+                question: "为什么网页端是灰色锁标，而不是绿色锁标？",
+                answer:
+                  "桌面端、iOS 和 Android 是经签名校验、程序安装在本地的**已验证应用**（绿色锁标），服务器无法在你每次打开时静默替换客户端代码。**网页端**（灰色锁标）每次打开都依赖网页服务器实时下发前端脚本，因此即便连接本身启用了端到端加密，网页端仍多了一层「需要信任网页服务器未被篡改」的前提。对安全要求最高的电脑，建议优先使用绿色锁标的原生应用。",
+              },
+            ],
+          },
+          {
+            type: "disclosure",
+            summary: "了解安全技术细节（供安全审计与工程师参考）",
+            paragraphs: [
+              "上述加密边界由设备端到端加密隧道（Noise_IK / X25519 / ChaCha20-Poly1305）、8 位 Commit-Reveal 安全码与公钥固定（Key Pinning），以及客户端本地派生的 AEAD 同步加密信封共同实现。",
+              "完整密码学协议、防中间人校验与降级防护细节，请参阅 [安全、加密与配对 › 安全技术细节](/help/security#external-control)。",
+            ],
+          },
+        ],
+      },
+    ],
+  },
+
   agents: {
     id: "agents",
     title: "Agent 与更新管理",
     description:
       "这一章说明 Agents Anywhere 如何发现、检查和一键更新电脑上的编码 Agent，对比官方账号登录、统一模型凭据和单机供应商三种模型配置来源，并介绍订阅用量查看与进程重启。",
-    keywords: ["Agent", "Claude", "Codex", "WorkBuddy", "DeepSeek Harness", "Antigravity", "OpenCode", "Kilo Code", "Goose", "Qoder", "CodeBuddy", "版本检测", "一键更新", "模型", "模型凭据", "订阅", "用量"],
+    keywords: ["Agent", "Claude", "Codex", "WorkBuddy", "DeepSeek Harness", "Antigravity", "OpenCode", "Oh My Pi", "omp", "Kilo Code", "Goose", "Qoder", "CodeBuddy", "版本检测", "一键更新", "模型", "模型凭据", "订阅", "用量"],
     actions: [{ href: "/help/credentials", label: "查看模型网关指南", variant: "outline" }],
     sections: [
       {
         id: "supported-agents",
         title: "支持的编码 Agent 与自动发现",
-        keywords: ["WorkBuddy", "Claude Code", "Codex", "DSH", "Antigravity", "OpenCode", "Cursor", "Pi", "自定义"],
+        keywords: ["WorkBuddy", "Claude Code", "Codex", "DSH", "Antigravity", "OpenCode", "Cursor", "Pi", "Oh My Pi", "omp", "自定义"],
         blocks: [
           {
             type: "prose",
@@ -867,7 +1027,7 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
               {
                 href: "/help/agents/more",
                 title: "更多 Agent（ACP 与原生 AAP）",
-                body: "了解 OpenCode、Cursor、Kilo Code、Goose、Qoder、CodeBuddy、Pi 等其他内置 Agent，以及接入自定义 ACP / 原生 AAP Agent 的方法。",
+                body: "了解 OpenCode、Cursor、Oh My Pi、Kilo Code、Goose、Qoder、CodeBuddy、Pi 等其他内置 Agent，以及接入自定义 ACP / 原生 AAP Agent 的方法。",
               },
             ],
           },
@@ -889,6 +1049,12 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
                 name: "Pi",
                 summary:
                   "原生深度直连 Pi（无需 `npx` 桥接），支持权限与计划模式、项目信任确认、无损分叉回溯、实时压缩进度与多模型供应商。",
+              },
+              {
+                id: "omp",
+                name: "Oh My Pi",
+                summary:
+                  "通过原生 ACP（`omp acp`）接入，支持免 Bun 预编译脚本一键安装、`omp login` 登录、`omp update` 更新与直写 `models.yml` / `config.yml` 的多协议模型网关配置。",
               },
               {
                 id: "qwen",
@@ -940,7 +1106,7 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
               [
                 "**2. 模型网关（跨设备同步 + 原生直连写入）**",
                 "设置（⌘,）› **账号与云端 › 模型网关**（或 `anywhere-cli config`）",
-                "在一处维护 Tokens Anywhere 或自定义多协议供应商，按原生协议直写进 12 款支持自定义网关的 Agent 配置文件，无需本地后台代理。",
+                "在一处维护 Tokens Anywhere 或自定义多协议供应商，按原生协议直写进 13 款支持自定义网关的 Agent 配置文件，无需本地后台代理。",
               ],
             ],
           },
@@ -993,7 +1159,7 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
     id: "credentials",
     title: "模型网关",
     description:
-      "这一章详细介绍「设置（⌘,）› 账号与云端 › 模型网关」与 `anywhere-cli` 的用法：连接 Tokens Anywhere（查看可用余额与充值）、维护自定义多协议供应商、按厂商与旗舰模型筛选并原生直写到 12 款内置 Agent，以及随时无损恢复原始配置。",
+      "这一章详细介绍「设置（⌘,）› 账号与云端 › 模型网关」与 `anywhere-cli` 的用法：连接 Tokens Anywhere（查看可用余额与充值）、维护自定义多协议供应商、按厂商与旗舰模型筛选并原生直写到 13 款内置 Agent，以及随时无损恢复原始配置。",
     keywords: [
       "模型网关",
       "模型凭据",
@@ -1081,7 +1247,7 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
             items: [
               {
                 title: "保护已有官方登录",
-                body: "弹窗会列出在线电脑上已安装且支持自定义接口的 Agent（覆盖 Claude Code、Codex、Gemini CLI、Antigravity、Pi、OpenCode、Kilo Code、Kimi Code、Qwen Code、Goose、MiniMax Code、GitHub Copilot 共 12 款）。已经使用官方账号登录的 Agent 默认保持不勾选，避免误覆盖你的官方订阅。",
+                body: "弹窗会列出在线电脑上已安装且支持自定义接口的 Agent（覆盖 Claude Code、Codex、Gemini CLI、Antigravity、Pi、Oh My Pi、OpenCode、Kilo Code、Kimi Code、Qwen Code、Goose、MiniMax Code、GitHub Copilot 共 13 款）。已经使用官方账号登录的 Agent 默认保持不勾选，避免误覆盖你的官方订阅。",
               },
               {
                 title: "自动匹配旗舰模型与厂商过滤",

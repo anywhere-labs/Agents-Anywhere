@@ -558,6 +558,7 @@ export default function SessionWorkspacePage() {
     setDeviceSessionHidden,
     isLocalDevice,
     refreshSessions,
+    patchLocalSessionMeta,
   } = useWorkbench()
 
   const deviceId = decodeURIComponent(params.deviceId ?? "")
@@ -920,44 +921,66 @@ export default function SessionWorkspacePage() {
     if (!summary?.unread || !tunnelManager || !tunnelDevice || offline) return
     if (markedReadRef.current === key) return
     markedReadRef.current = key
+    patchLocalSessionMeta(deviceId, sessionId, { unread: false })
     void tunnelManager
       .markSessionRead(tunnelDevice, sessionId, false)
-      .then(() => refreshSessions())
       .catch(() => {
         if (markedReadRef.current === key) markedReadRef.current = null
+        void refreshSessions(deviceId)
       })
-  }, [deviceId, offline, refreshSessions, sessionId, summary?.unread, tunnelDevice, tunnelManager])
+  }, [deviceId, offline, patchLocalSessionMeta, refreshSessions, sessionId, summary?.unread, tunnelDevice, tunnelManager])
 
   const handleTogglePin = useCallback(() => {
     const nextPinned = !pinned
     const key = sessionKey({ device_id: deviceId, id: sessionId })
     setPrefs((p) => ({ pins: toggleIn(p.pins, key, nextPinned) }))
+    patchLocalSessionMeta(deviceId, sessionId, { pinned: nextPinned })
     if (tunnelManager && tunnelDevice && !offline) {
       void tunnelManager
         .setSessionPinned(tunnelDevice, sessionId, nextPinned)
-        .then(() => refreshSessions())
-        .catch(() => undefined)
+        .catch(() => {
+          void refreshSessions(deviceId)
+        })
     }
-  }, [deviceId, offline, pinned, refreshSessions, sessionId, setPrefs, tunnelDevice, tunnelManager])
+  }, [deviceId, offline, patchLocalSessionMeta, pinned, refreshSessions, sessionId, setPrefs, tunnelDevice, tunnelManager])
 
-  // Fall back to a refresh when the session list hasn't received the matching live update yet.
+  // Fall back to a single-device refresh only if `watch_sessions` hasn't caught up after 600ms.
   const liveState = control?.state
   const liveTitle = session?.title
   const liveBlockingCount = (control?.pending ?? []).filter((p) => p.blocking !== false).length
+  const summaryState = summary?.state
+  const summaryTitle = summary?.title
+  const summarySyncRef = useRef<{ state?: string; title?: string; hasSummary: boolean }>({
+    state: summaryState,
+    title: summaryTitle,
+    hasSummary: Boolean(summary),
+  })
+  useEffect(() => {
+    summarySyncRef.current = { state: summaryState, title: summaryTitle, hasSummary: Boolean(summary) }
+  }, [summary, summaryState, summaryTitle])
   useEffect(() => {
     if (!liveState) return
     const effectiveLiveState = liveBlockingCount > 0 ? "waiting" : liveState
     if (
       summary &&
-      effectiveLiveState === summary.state &&
-      (!liveTitle || title === summary.title)
+      effectiveLiveState === summaryState &&
+      (!liveTitle || title === summaryTitle)
     ) {
       return
     }
-    const timer = window.setTimeout(() => void refreshSessions(), 600)
+    const timer = window.setTimeout(() => {
+      const latest = summarySyncRef.current
+      if (
+        latest.hasSummary &&
+        effectiveLiveState === latest.state &&
+        (!liveTitle || title === latest.title)
+      ) {
+        return
+      }
+      void refreshSessions(deviceId)
+    }, 600)
     return () => window.clearTimeout(timer)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [liveState, liveTitle, liveBlockingCount])
+  }, [deviceId, liveBlockingCount, liveState, liveTitle, refreshSessions, summary, summaryState, summaryTitle, title])
 
   // ── Attachments ──
   const ports = useTransferPorts(tunnelManager, tunnelDevice)
@@ -1193,10 +1216,10 @@ export default function SessionWorkspacePage() {
       const updated = await call(() => tunnelManager.renameSession(tunnelDevice, sessionId, next))
       if (updated) {
         store.apply({ type: "session", session: updated })
-        void refreshSessions()
+        patchLocalSessionMeta(deviceId, sessionId, { title: updated.title || next })
       }
     },
-    [call, refreshSessions, sessionId, store, tunnelDevice, tunnelManager]
+    [call, deviceId, patchLocalSessionMeta, sessionId, store, tunnelDevice, tunnelManager]
   )
 
   const lastAssistantId = timelineMeta.lastAssistantId
@@ -1207,7 +1230,7 @@ export default function SessionWorkspacePage() {
       void call(async () => {
         const forked = await tunnelManager.forkSession(tunnelDevice, sessionId, messageId)
         toast.success(t("conv.forked"))
-        void refreshSessions()
+        void refreshSessions(deviceId)
         router.push(sessionHref(deviceId, forked.id))
       })
     },
@@ -1293,7 +1316,7 @@ export default function SessionWorkspacePage() {
           }
           const stillLocked = res.session ? isSessionLockedByOtherWriter(res.session.capabilities) : true
           if (!stillLocked) {
-            void refreshSessions()
+            void refreshSessions(deviceId)
             toast.success(t("conv.takeoverSucceeded"))
           } else if (manual) {
             toast.message(t("conv.takeoverStillLocked", { agent: agentName || "Agent" }))
@@ -1314,7 +1337,7 @@ export default function SessionWorkspacePage() {
         if (takeoverInflightRef.current === task) takeoverInflightRef.current = null
       }
     },
-    [agentName, refreshSessions, sessionId, showError, store, t, transportReadOnly, tunnelDevice, tunnelManager]
+    [agentName, deviceId, refreshSessions, sessionId, showError, store, t, transportReadOnly, tunnelDevice, tunnelManager]
   )
 
   useEffect(() => {
@@ -1390,7 +1413,7 @@ export default function SessionWorkspacePage() {
         store.apply({ type: "session", session: res.session })
       }
       setRetryNonce((n) => n + 1)
-      void refreshSessions()
+      void refreshSessions(deviceId)
       toast.success(res.notice || t("conv.reloaded"))
     } catch (err) {
       if (activeSessionRef.current !== targetSessionId) return
@@ -1405,6 +1428,7 @@ export default function SessionWorkspacePage() {
     }
   }, [
     control?.state,
+    deviceId,
     liveBlockingCount,
     lockedByOtherWriter,
     pollLockedSession,
@@ -2165,6 +2189,19 @@ export default function SessionWorkspacePage() {
           },
       openThread: (threadId) => {
         router.push(sessionHref(deviceId, threadId))
+      },
+      canOpenMention: (mention) =>
+        mention.kind === "session" ||
+        mention.kind === "device" ||
+        (mention.kind === "file" && !mention.isDir && mention.deviceId === deviceId),
+      openMention: (mention) => {
+        if (mention.kind === "session") {
+          router.push(sessionHref(mention.deviceId, mention.sessionId))
+        } else if (mention.kind === "device") {
+          router.push(`/devices/${encodeURIComponent(mention.deviceId)}`)
+        } else if (mention.kind === "file" && !mention.isDir && mention.deviceId === deviceId) {
+          panelOpenRef.current.openPath(resolveDevicePath(mention.path, cwd))
+        }
       },
       copy,
       rewind: canRewind

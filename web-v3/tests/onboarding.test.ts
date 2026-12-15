@@ -111,4 +111,44 @@ describe("v2-style onboarding flow", () => {
     const ctxSrc = fs.readFileSync(path.join(ROOT, "lib/state/workbench-context.tsx"), "utf8")
     expect(ctxSrc).not.toContain('desktopStatusDeviceName || "This Computer"')
   })
+
+  it("opens 'Show more agents' as a secondary modal without closing onboarding or skipping remaining steps", () => {
+    expect(messages["zh-CN"]["onboarding.openFullAgentsPage"]).toBe("显示更多 Agent")
+    expect(messages.en["onboarding.openFullAgentsPage"]).toBe("Show more agents")
+    expect(messages["zh-CN"]["onboarding.moreAgentsTitle"]).toBe("更多 Agent")
+    expect(messages.en["onboarding.moreAgentsTitle"]).toBe("More agents")
+
+    const onboardingSrc = fs.readFileSync(path.join(ROOT, "components/workbench/onboarding-dialog.tsx"), "utf8")
+    expect(onboardingSrc).toContain("openMoreAgentsModal")
+    expect(onboardingSrc).toContain("setMoreAgentsOpen(true)")
+    expect(onboardingSrc).toContain("data-onboarding-more-agents")
+    expect(onboardingSrc).toContain("<DeviceAgents")
+    expect(onboardingSrc).toContain("defaultUnfolded")
+    expect(onboardingSrc).not.toContain("router.push(deviceHref")
+    expect(onboardingSrc).not.toContain("const openFullAgentsPage")
+    expect(onboardingSrc).toContain('data-slot="onboarding-install-progress"')
+    expect(onboardingSrc).toContain('data-slot="onboarding-install-background-hint"')
+  })
+
+  it("shows a native <progress> bar and explicit background-safe close notice during agent installation", () => {
+    expect(messages["zh-CN"]["install.backgroundSafeHint"]).toContain("关闭此窗口不会中断")
+    expect(messages.en["install.backgroundSafeHint"]).toContain("Closing this window won't interrupt it")
+    expect(messages["zh-CN"]["install.onboardingBackgroundSafeHint"]).toContain("后台继续")
+    expect(messages.en["install.onboardingBackgroundSafeHint"]).toContain("continues in the background")
+
+    const installDialogSrc = fs.readFileSync(path.join(ROOT, "components/workbench/agent-install-dialog.tsx"), "utf8")
+    expect(installDialogSrc).toContain("<InstallProgressBar")
+    expect(installDialogSrc).toContain('data-slot="install-progress-panel"')
+    expect(installDialogSrc).toContain('data-slot="install-background-safe-hint"')
+    expect(installDialogSrc).toContain('t("install.backgroundSafeHint")')
+
+    const progressBarSrc = fs.readFileSync(path.join(ROOT, "components/workbench/install-progress-bar.tsx"), "utf8")
+    expect(progressBarSrc).toContain("<progress")
+    expect(progressBarSrc).toContain('data-slot="install-progress"')
+
+    const globalsCss = fs.readFileSync(path.join(ROOT, "app/globals.css"), "utf8")
+    expect(globalsCss).toContain("progress.aa-install-progress")
+    expect(globalsCss).toContain("container-type: inline-size;")
+    expect(globalsCss).toContain("prefers-reduced-motion: reduce")
+  })
 })

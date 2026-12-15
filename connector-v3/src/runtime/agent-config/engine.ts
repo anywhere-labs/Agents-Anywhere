@@ -354,13 +354,19 @@ export class AgentConfigEngine {
       : undefined;
   }
 
-  /** Managed model-ID prefix when an AA profile is active on prefix-based agents (Pi, OpenCode, Kilo, Kimi, MiniMax). */
+  /** Managed model-ID prefix when an AA profile is active on prefix-based agents (Pi, Oh My Pi, OpenCode, Kilo, Kimi, MiniMax). */
   activeManagedModelPrefix(agentId: string): string | undefined {
     const canonicalId = normalizeConfigAgentId(agentId);
     const managed = this.backups.getManagedState(canonicalId);
     if (!managed) return undefined;
     if (canonicalId === "minimax") return `custom_provider:${AA_MANAGED_KEY}/`;
-    if (canonicalId === "pi" || canonicalId === "opencode" || canonicalId === "kilo" || canonicalId === "kimi") {
+    if (
+      canonicalId === "pi" ||
+      canonicalId === "omp" ||
+      canonicalId === "opencode" ||
+      canonicalId === "kilo" ||
+      canonicalId === "kimi"
+    ) {
       const key = managed.managedProviderKeys?.[0] ?? AA_MANAGED_KEY;
       return `${key}/`;
     }

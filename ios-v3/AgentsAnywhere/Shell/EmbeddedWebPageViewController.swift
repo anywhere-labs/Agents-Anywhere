@@ -96,6 +96,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     private var barInsetSyncTask: Task<Void, Never>?
     private var keyboardAnimatingWatchdogTask: Task<Void, Never>?
     private var isKeyboardAnimating = false
+    private var pendingSendCollapseForecast = false
     private var lastSyncedInsets: BridgeInsets?
     private var lastPushedTheme: BridgeTheme?
     private var lastPushedLocale: String?
@@ -972,16 +973,73 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         keyboardAnimatingWatchdogTask = nil
         currentKeyboardOverlap = 0
         isKeyboardAnimating = false
+        pendingSendCollapseForecast = false
         webHost.resetDynamicBottomInset()
     }
 
     private func triggerSend(delivery: String) {
-        guard let conv = conversationModel else { return }
+        guard let conv = conversationModel, conv.draft.canAttemptSend else { return }
         Task { [weak self, weak conv] in
             guard let self, let conv else { return }
-            guard let committed = await self.editorController.committedSegmentsForSend() else { return }
+            let pendingAttachments = conv.draft.attachments
+            let keyboardWasVisible = self.currentKeyboardOverlap > 0.5 || self.isKeyboardAnimating
+            self.pendingSendCollapseForecast = true
+            self.webHost.beginSendFollowToBottom(durationSeconds: 2.2)
+            guard let committed = await self.editorController.committedSegmentsForSend() else {
+                self.pendingSendCollapseForecast = false
+                self.webHost.cancelSendFollowToBottom()
+                return
+            }
+            self.pendingSendCollapseForecast = false
+            guard ComposerMentions.hasComposerContent(committed) || !pendingAttachments.isEmpty else {
+                self.webHost.cancelSendFollowToBottom()
+                return
+            }
+
+            // Optimistically clear draft & textView right on frame 0 so the composer collapses smoothly
+            // into its 1-row resting pill IN LOCKSTEP with the falling keyboard instead of waiting for RPC.
+            // (`conv.send` restores the exact draft automatically if upload or RPC fails.)
+            conv.draft.clear()
+            self.editorController.clearEditorTextImmediately()
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            await conv.send(committedSegments: committed, delivery: delivery)
+
+            if !keyboardWasVisible && !self.isKeyboardAnimating {
+                self.barInsetSyncTask?.cancel()
+                self.barInsetSyncTask = nil
+                let targetDynamic = self.computeConversationDynamicBottomInset(
+                    keyboardOverlap: self.currentKeyboardOverlap,
+                    expectExpandedComposer: false
+                )
+                let directSmooth = self.webHost.isWithinDirectSmoothScrollRange
+                self.webHost.applyDynamicBottomInset(
+                    targetDynamic,
+                    duration: 0.25,
+                    curveOptions: .curveEaseOut,
+                    allowOffsetFollow: true,
+                    forceScrollToBottom: directSmooth
+                )
+                if !directSmooth {
+                    self.webHost.send(.scroll(to: "bottom"))
+                } else {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) { [weak self] in
+                        guard let self, self.webHost.isFollowingSendToBottom else { return }
+                        self.webHost.send(.scroll(to: "bottom"))
+                    }
+                }
+            } else if !self.webHost.isWithinDirectSmoothScrollRange {
+                self.webHost.send(.scroll(to: "bottom"))
+            }
+
+            let succeeded = await conv.send(
+                committedSegments: committed,
+                preclearedAttachments: pendingAttachments,
+                delivery: delivery
+            )
+            if succeeded {
+                self.webHost.extendSendFollowToBottomIfActive(durationSeconds: 1.6)
+            } else {
+                self.webHost.cancelSendFollowToBottom()
+            }
         }
     }
 
@@ -1799,10 +1857,14 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         }
 
         let conv = conversationModel
-        let hasDraftContent =
+        let hasDraftContent = !pendingSendCollapseForecast && (
             (conv?.draft.hasVisualContent ?? false) ||
             !(conv?.draft.attachments.isEmpty ?? true)
+        )
         let expectExpanded = overlap > 0 || hasDraftContent
+        let forceScrollToBottom = (overlap <= 0.5)
+            && (pendingSendCollapseForecast || webHost.isFollowingSendToBottom)
+            && webHost.isWithinDirectSmoothScrollRange
         let targetDynamic = computeConversationDynamicBottomInset(
             keyboardOverlap: overlap,
             expectExpandedComposer: expectExpanded
@@ -1812,7 +1874,8 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             targetDynamic,
             duration: duration,
             curveOptions: curveOptions,
-            allowOffsetFollow: true
+            allowOffsetFollow: true,
+            forceScrollToBottom: forceScrollToBottom
         )
     }
 

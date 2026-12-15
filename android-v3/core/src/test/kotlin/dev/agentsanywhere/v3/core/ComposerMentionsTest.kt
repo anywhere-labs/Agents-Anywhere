@@ -156,24 +156,26 @@ class ComposerMentionsTest {
             segments,
             CompilePromptContext(currentDeviceId = "dev1", isOrchesAssistant = false, locale = "zh-CN"),
         )
-        assertTrue(compiled.contains("`/repo/README.md`"))
-        assertTrue(compiled.contains("`/srv/app.ts` (linux-box)"))
-        assertTrue(compiled.contains("「修复登录态」(`session:s-99`, Claude Code @ mac)"))
-        assertTrue(compiled.contains("Web (`/work/web`, linux-box)"))
-        assertTrue(compiled.contains("Codex (`codex` @ mac)"))
-        assertTrue(compiled.contains("MateBook (`device:dev-enc`)"))
-        assertTrue(compiled.contains("\n\n---\n引用资源（可通过 `orches` CLI 读取或协同"))
-        assertTrue(compiled.contains("当前设备可直接读取本地路径，或使用 `orches files read dev1 \"/repo/README.md\"`"))
+        assertTrue(compiled.contains("@[README.md](#r1)"))
+        assertTrue(compiled.contains("@[app.ts](#r2)"))
+        assertTrue(compiled.contains("@[修复登录态](#r3)"))
+        assertTrue(compiled.contains("@[Web](#r4)"))
+        assertTrue(compiled.contains("@[Codex](#r5)"))
+        assertTrue(compiled.contains("@[MateBook](#r6)"))
+        assertTrue(compiled.contains("\n\n<aa-refs>\n"))
+        assertTrue(compiled.contains("当前设备可直接读取本地路径，或 orches files read dev1 \"/repo/README.md\""))
         assertTrue(compiled.contains("orches sessions read dev1 s-99 --max-turns 6"))
         assertTrue(compiled.contains("orches sessions create dev1 codex"))
-        assertTrue(compiled.contains("该设备已开启端到端加密，云端 `orches` MCP 无法访问"))
+        assertTrue(compiled.contains("端到端加密设备（云端 orches MCP 不可访问"))
 
-        // Verify duplicate fileSame only appears once in the guidance block.
-        val guidanceSection = compiled.substringAfter("\n\n---\n")
-        val firstIdx = guidanceSection.indexOf("README.md")
-        val lastIdx = guidanceSection.lastIndexOf("README.md")
-        assertTrue(firstIdx >= 0 && guidanceSection.indexOf("- 文件 `README.md`", firstIdx + 1) < 0)
-        assertTrue(lastIdx >= firstIdx)
+        // Verify duplicate fileSame only appears once in <aa-refs>.
+        val refsSection = compiled.substringAfter("\n\n<aa-refs>\n")
+        val firstIdx = refsSection.indexOf("README.md")
+        assertTrue(firstIdx >= 0 && refsSection.indexOf("label=\"README.md\"", firstIdx + 1) < 0)
+
+        // Verify lossless parse round-trip
+        val parsed = ComposerMentions.parseCompiledComposerPrompt(compiled)
+        assertEquals(ComposerMentions.normalizeSegments(segments), parsed?.segments)
 
         // Verify Orches Assistant mode switches guidance to built-in MCP tool names.
         val orchesCompiled = ComposerMentions.compileComposerPrompt(
@@ -181,6 +183,89 @@ class ComposerMentionsTest {
             CompilePromptContext(currentDeviceId = "dev1", isOrchesAssistant = true, locale = "zh-CN"),
         )
         assertTrue(orchesCompiled.contains("Agents Anywhere 工具"))
-        assertTrue(orchesCompiled.contains("`get_session` / `send_message`"))
+        assertTrue(orchesCompiled.contains("read_session / send_message"))
+    }
+
+    @Test
+    fun `compileComposerPrompt and parseCompiledComposerPrompt match shared SSOT vectors`() {
+        val contractsDir = java.io.File(System.getProperty("aa.contracts"))
+        val file = java.io.File(contractsDir, "composer-mentions-vectors.json")
+        assertTrue(file.exists(), "Expected SSOT vectors at ${file.absolutePath}")
+
+        val root = dev.agentsanywhere.v3.core.AAJson.parseToJsonElement(file.readText()) as kotlinx.serialization.json.JsonObject
+        val cases = root["compile_and_parse_cases"] as kotlinx.serialization.json.JsonArray
+        assertTrue(cases.size >= 5)
+
+        for (rawCase in cases) {
+            val c = rawCase as kotlinx.serialization.json.JsonObject
+            val name = (c["name"] as kotlinx.serialization.json.JsonPrimitive).content
+            val ctxObj = c["context"] as kotlinx.serialization.json.JsonObject
+            val curDev = (ctxObj["current_device_id"] as? kotlinx.serialization.json.JsonPrimitive)
+                ?.takeIf { it.isString }?.content
+            val isOrches = (ctxObj["is_orches_assistant"] as kotlinx.serialization.json.JsonPrimitive).content == "true"
+            val locale = (ctxObj["locale"] as kotlinx.serialization.json.JsonPrimitive).content
+            val ctx = CompilePromptContext(currentDeviceId = curDev, isOrchesAssistant = isOrches, locale = locale)
+
+            // Decode segments using the exact draft decoder so JSON shapes are verified 1:1
+            val draftJson = kotlinx.serialization.json.buildJsonObject {
+                put("__aaComposerDraft", kotlinx.serialization.json.JsonPrimitive(1))
+                put("segments", c["segments"]!!)
+            }.toString()
+            val segs = ComposerMentions.decodeComposerDraft(draftJson)
+            val expectedCompiled = (c["expected_compiled"] as kotlinx.serialization.json.JsonPrimitive).content
+            val expectedDisplay = (c["expected_display_text"] as kotlinx.serialization.json.JsonPrimitive).content
+
+            val compiled = ComposerMentions.compileComposerPrompt(segs, ctx)
+            assertEquals(expectedCompiled, compiled, "compile mismatch on vector $name")
+
+            val parsed = ComposerMentions.parseCompiledComposerPrompt(compiled)
+            assertEquals(ComposerMentions.normalizeSegments(segs), parsed?.segments, "segments mismatch on vector $name")
+            assertEquals(expectedDisplay, parsed?.displayText, "displayText mismatch on vector $name")
+            assertEquals(ComposerMentions.normalizeSegments(segs), ComposerMentions.decodeComposerDraft(compiled))
+        }
+
+        val nonMatching = root["non_matching_raw_inputs"] as kotlinx.serialization.json.JsonArray
+        for (raw in nonMatching) {
+            val text = (raw as kotlinx.serialization.json.JsonPrimitive).content
+            assertEquals(null, ComposerMentions.parseCompiledComposerPrompt(text))
+        }
+    }
+
+    @Test
+    fun `titleFromMessage, QueuedMessageRecall, and appendPromptToSegments resolve compiled aa-refs cleanly`() {
+        val compiled = ComposerMentions.compileComposerPrompt(
+            listOf(
+                ComposerSegment.Text("请看 "),
+                ComposerSegment.Mention(sessionMention),
+                ComposerSegment.Text(" 和 "),
+                ComposerSegment.Mention(fileSame),
+            ),
+            CompilePromptContext(currentDeviceId = "dev1", locale = "zh-CN"),
+        )
+        assertEquals(
+            "请看 @修复登录态 和 @README.md",
+            dev.agentsanywhere.v3.core.merge.SessionTitles.titleFromMessage(compiled),
+        )
+
+        val queued = dev.agentsanywhere.v3.core.aap.AapQueuedMessage(
+            id = "q1",
+            parts = listOf(dev.agentsanywhere.v3.core.aap.AapContentPart(type = "text", text = compiled)),
+            createdAt = "2026-12-15T08:00:00Z",
+        )
+        assertEquals(
+            "请看 @修复登录态 和 @README.md",
+            dev.agentsanywhere.v3.core.composer.QueuedMessageRecall.previewText(queued),
+        )
+        assertEquals(
+            "请看 @修复登录态 和 @README.md",
+            dev.agentsanywhere.v3.core.composer.QueuedMessageRecall.copyableText(queued),
+        )
+
+        val appended = ComposerMentions.appendPromptToSegments(
+            listOf(ComposerSegment.Text("补充：")),
+            compiled,
+        )
+        assertEquals(ComposerSegment.Text("补充：\n请看 "), appended[0])
+        assertEquals(ComposerSegment.Mention(sessionMention), appended[1])
     }
 }

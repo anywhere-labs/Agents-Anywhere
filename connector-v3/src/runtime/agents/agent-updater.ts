@@ -6,10 +6,12 @@
  * honor the Connector's `serviceProxy` configuration.
  */
 
+import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 
+import { inheritedEnv } from "../../common/child-env.js";
 import { findExecutable } from "../../common/executable.js";
 import type { AgentInstallMethod, AgentPlatform, CatalogAgent } from "./agent-catalog.js";
 import { installMethods } from "./agent-catalog.js";
@@ -65,11 +67,18 @@ export type AgentUpdateRunner = (
   options: { timeoutMs: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv },
 ) => Promise<AgentUpdateRunnerResult>;
 
+export type AgentUpdateCheckExec = (
+  program: string,
+  args: readonly string[],
+  options: { timeoutMs: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv },
+) => Promise<{ exitCode: number | null; stdout: string; stderr: string }>;
+
 type LatestVersionSource =
   | { kind: "claude_gcs_then_npm"; gcsUrl: string; npmPackage: string }
   | { kind: "npm"; npmPackage: string }
   | { kind: "antigravity_manifest"; baseUrl: string }
-  | { kind: "github_atom"; owner: string; repo: string };
+  | { kind: "github_atom"; owner: string; repo: string }
+  | { kind: "cli_check_then_github_atom"; args: readonly string[]; owner: string; repo: string };
 
 const CLAUDE_GCS_LATEST_URL =
   "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/latest";
@@ -85,6 +94,12 @@ const AGENT_UPDATE_SOURCES: Readonly<Record<string, LatestVersionSource>> = {
   codex: { kind: "npm", npmPackage: "@openai/codex" },
   antigravity: { kind: "antigravity_manifest", baseUrl: ANTIGRAVITY_UPDATER_BASE_URL },
   pi: { kind: "npm", npmPackage: "@earendil-works/pi-coding-agent" },
+  omp: {
+    kind: "cli_check_then_github_atom",
+    args: ["update", "--check"],
+    owner: "can1357",
+    repo: "oh-my-pi",
+  },
   amp: { kind: "npm", npmPackage: "@sourcegraph/amp" },
   auggie: { kind: "npm", npmPackage: "@augmentcode/auggie" },
   copilot: { kind: "npm", npmPackage: "@github/copilot" },
@@ -216,6 +231,14 @@ export function detectInstallOrigin(
   if (agentId === "pi" && /\/\.pi\/agent\/(?:bin|install)\//iu.test(joined)) {
     return "native";
   }
+  if (
+    agentId === "omp" &&
+    (/\/\.omp\//iu.test(joined) ||
+      /\/\.local\/bin\/omp$/iu.test(joined) ||
+      /\/appdata\/local\/omp\/omp\.exe$/iu.test(joined))
+  ) {
+    return "native";
+  }
   if (agentId === "qoder" && /\/\.qoder\/(?:bin|entry)\//iu.test(joined)) {
     return "native";
   }
@@ -240,8 +263,8 @@ export function detectInstallOrigin(
     /(?:^|\/)node_modules\//iu.test(joined) ||
     /(?:^|\/)(?:npm|nvm|nvm4w|fnm|volta|asdf|mise|nodenv|corepack|nodejs|node_global|node-global)\//iu.test(joined) ||
     (isWinShim && /node_modules|node\.exe|\bnpm\b/iu.test(shimText)) ||
-    // Native standalone Codex/Qoder/CodeBuddy on Windows is always an `.exe`; a `.cmd`/`.ps1` shim is Node/npm-managed.
-    (isWinShim && (agentId === "codex" || agentId === "qoder" || agentId === "codebuddy"))
+    // Native standalone Codex/Qoder/CodeBuddy/OMP on Windows is always an `.exe`; a `.cmd`/`.ps1` shim is Node/npm-managed.
+    (isWinShim && (agentId === "codex" || agentId === "qoder" || agentId === "codebuddy" || agentId === "omp"))
   ) {
     return "npm";
   }
@@ -500,7 +523,14 @@ export function resolveAgentUpdatePlan(options: ResolveAgentUpdatePlanOptions): 
       command: invoke,
     };
   }
-  if ((agent.id === "claude" || agent.id === "codex" || agent.id === "qoder" || agent.id === "codebuddy") && program) {
+  if (
+    (agent.id === "claude" ||
+      agent.id === "codex" ||
+      agent.id === "qoder" ||
+      agent.id === "codebuddy" ||
+      agent.id === "omp") &&
+    program
+  ) {
     const invoke =
       platform === "windows"
         ? `& ${shellQuote(program, "windows")} update`
@@ -637,12 +667,73 @@ export function parseGitHubAtomLatestSemver(xml: string): string | null {
   return versions[0] ?? null;
 }
 
+const SEMVER_GLOBAL_RE = /\bv?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/gu;
+
+function defaultExecCheckCommand(
+  program: string,
+  args: readonly string[],
+  options: { timeoutMs: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv },
+): Promise<{ exitCode: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    execFile(
+      program,
+      [...args],
+      {
+        encoding: "utf8",
+        timeout: options.timeoutMs,
+        maxBuffer: 256 * 1024,
+        windowsHide: true,
+        env: inheritedEnv(options.env),
+        ...(options.signal ? { signal: options.signal } : {}),
+      },
+      (err, stdout, stderr) => {
+        if (err) {
+          const code = typeof (err as NodeJS.ErrnoException & { code?: unknown }).code === "number"
+            ? Number((err as NodeJS.ErrnoException & { code?: unknown }).code)
+            : null;
+          resolve({ exitCode: code, stdout: stdout ?? "", stderr: stderr ?? "" });
+          return;
+        }
+        resolve({ exitCode: 0, stdout: stdout ?? "", stderr: stderr ?? "" });
+      },
+    );
+  });
+}
+
+export function parseCliUpdateCheckVersion(
+  output: string,
+  currentVersion: string | null,
+): string | null {
+  const clean = output.trim();
+  if (!clean) return null;
+  const matches = [...clean.matchAll(SEMVER_GLOBAL_RE)]
+    .map((m) => m[1]!)
+    .filter((v) => parseSemver(v) !== null);
+  if (/already up to date|up-to-date/iu.test(clean)) {
+    return matches[0] ?? currentVersion ?? null;
+  }
+  if (matches.length === 0) return null;
+  const sorted = [...new Set(matches)].sort((a, b) => compareAgentVersions(b, a) ?? 0);
+  const highest = sorted[0] ?? null;
+  if (highest && currentVersion && compareAgentVersions(highest, currentVersion) === 1) {
+    return highest;
+  }
+  if (/available|latest|new version|update to/iu.test(clean)) {
+    return highest;
+  }
+  return null;
+}
+
 async function fetchLatestVersionForAgent(
   agentId: string,
   options: {
     fetchImpl: typeof fetch;
     platform: AgentPlatform;
     arch: string;
+    program?: string | null;
+    currentVersion?: string | null;
+    env?: NodeJS.ProcessEnv;
+    execCheckCommand?: AgentUpdateCheckExec;
     signal?: AbortSignal;
   },
 ): Promise<string> {
@@ -691,6 +782,36 @@ async function fetchLatestVersionForAgent(
       if (!latest) throw new Error(`No semver release found for ${source.owner}/${source.repo}`);
       return latest;
     }
+    case "cli_check_then_github_atom": {
+      if (options.program) {
+        try {
+          const execFn = options.execCheckCommand ?? defaultExecCheckCommand;
+          const res = await execFn(options.program, source.args, {
+            timeoutMs: CHECK_FETCH_TIMEOUT_MS,
+            ...(signal ? { signal } : {}),
+            ...(options.env ? { env: options.env } : {}),
+          });
+          if (res.exitCode === 0) {
+            const ver = parseCliUpdateCheckVersion(
+              `${res.stdout}\n${res.stderr}`,
+              options.currentVersion ?? null,
+            );
+            if (ver) return ver;
+          }
+        } catch {
+          // Fall through to GitHub Releases Atom feed below.
+        }
+      }
+      const xml = await fetchText(
+        `https://github.com/${source.owner}/${source.repo}/releases.atom`,
+        fetchImpl,
+        "application/atom+xml, application/xml, text/xml, */*",
+        signal,
+      );
+      const latest = parseGitHubAtomLatestSemver(xml);
+      if (!latest) throw new Error(`No semver release found for ${source.owner}/${source.repo}`);
+      return latest;
+    }
   }
 }
 
@@ -702,7 +823,9 @@ export interface CheckAgentUpdateOptions {
   availableMethods: ReadonlyArray<{ id: AgentInstallMethod["id"]; command: string; available: boolean }>;
   platform: AgentPlatform;
   arch?: string;
+  env?: NodeJS.ProcessEnv;
   fetchImpl?: typeof fetch;
+  execCheckCommand?: AgentUpdateCheckExec;
   realpathFn?: (p: string) => string;
   signal?: AbortSignal;
   now?: () => number;
@@ -744,6 +867,10 @@ export async function checkAgentUpdate(options: CheckAgentUpdateOptions): Promis
       fetchImpl: options.fetchImpl ?? fetch,
       platform,
       arch: options.arch ?? process.arch,
+      program,
+      currentVersion,
+      ...(options.env ? { env: options.env } : {}),
+      ...(options.execCheckCommand ? { execCheckCommand: options.execCheckCommand } : {}),
       ...(options.signal ? { signal: options.signal } : {}),
     });
 

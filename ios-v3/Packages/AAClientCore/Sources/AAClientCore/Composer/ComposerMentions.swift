@@ -318,6 +318,18 @@ public struct CompilePromptContext: Sendable, Equatable {
     }
 }
 
+public struct ParsedCompiledPrompt: Sendable, Equatable {
+    public var segments: [ComposerSegment]
+    public var mentions: [ComposerMention]
+    public var displayText: String
+
+    public init(segments: [ComposerSegment], mentions: [ComposerMention], displayText: String) {
+        self.segments = segments
+        self.mentions = mentions
+        self.displayText = displayText
+    }
+}
+
 // MARK: - Core Operations (`web-v3/lib/workbench/composer-mentions.ts` 1:1 parity)
 
 public enum ComposerMentions {
@@ -427,6 +439,18 @@ public enum ComposerMentions {
         return normalizeSegments(current + [.text("\n\(text)")])
     }
 
+    /// Append a previously sent / queued prompt onto an existing draft, restoring structured
+    /// `@` mention pills when `raw` is a compiled `<aa-refs>` prompt.
+    public static func appendPromptToSegments(_ segments: [ComposerSegment], _ raw: String) -> [ComposerSegment] {
+        guard !raw.isEmpty else { return normalizeSegments(segments) }
+        let incoming = parseCompiledComposerPrompt(raw)?.segments ?? [.text(raw)]
+        let current = normalizeSegments(segments)
+        if !hasComposerContent(current) {
+            return normalizeSegments(incoming)
+        }
+        return normalizeSegments(current + [.text("\n")] + incoming)
+    }
+
     /// Encode composer segments for persistence while keeping plain-text drafts byte-compatible.
     public static func encodeComposerDraft(_ segments: [ComposerSegment]) -> String {
         let normalized = normalizeSegments(segments)
@@ -456,7 +480,21 @@ public enum ComposerMentions {
                 return normalizeSegments(rawSegments.compactMap(\.segment))
             }
         }
+        if let compiled = parseCompiledComposerPrompt(raw) {
+            return compiled.segments
+        }
         return [.text(raw)]
+    }
+
+    public static func segmentsToDisplayText(_ segments: [ComposerSegment]) -> String {
+        var out = ""
+        for seg in segments {
+            switch seg {
+            case .text(let value): out += value
+            case .mention(let mention): out += "@\(mention.label)"
+            }
+        }
+        return out
     }
 
     /// Returns `true` when `scalar` is an ASCII email local-part character `[A-Za-z0-9._%+-]`.
@@ -512,13 +550,13 @@ public enum ComposerMentions {
         return nil
     }
 
-    // MARK: - Prompt Compilation
+    // MARK: - Prompt Compilation & Parsing (`<aa-refs>` v1)
 
     private static let safeShellArgRegex = try! NSRegularExpression(pattern: #"^[A-Za-z0-9._:/@-]+$"#)
-    private static let noSpaceBeforeRegex = try! NSRegularExpression(pattern: #"^[\s,.;:!?)\]}>，。、；：！？）》】」』”’]"#)
-    private static let noSpaceAfterRegex = try! NSRegularExpression(pattern: #"[\s(\[<{，。、；：！？（《【「『“‘]$"#)
-    private static let asciiAlnumEndRegex = try! NSRegularExpression(pattern: #"[A-Za-z0-9`]$"#)
-    private static let asciiAlnumStartRegex = try! NSRegularExpression(pattern: #"^[A-Za-z0-9`]"#)
+    private static let refIdRegex = try! NSRegularExpression(pattern: #"^r[1-9][0-9]*$"#)
+    private static let refLineRegex = try! NSRegularExpression(pattern: #"^<ref\s+([^>]+?)(?:\s*\/>|>([\s\S]*?)<\/ref>)$"#)
+    private static let xmlAttrRegex = try! NSRegularExpression(pattern: #"([a-zA-Z_][a-zA-Z0-9_-]*)="([^"]*)""#)
+    private static let xmlEntityRegex = try! NSRegularExpression(pattern: #"&(?:quot|apos|lt|gt|amp|#10|#13);"#)
 
     private static func matchesRegex(_ regex: NSRegularExpression, _ value: String) -> Bool {
         let range = NSRange(location: 0, length: (value as NSString).length)
@@ -542,221 +580,164 @@ public enum ComposerMentions {
         "\"\(escapeDoubleQuotedShell(value))\""
     }
 
-    private static func pathBasename(_ path: String) -> String {
-        var trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-        while trimmed.hasSuffix("/") || trimmed.hasSuffix("\\") {
-            trimmed.removeLast()
-        }
-        if trimmed.isEmpty { return path }
-        let parts = trimmed.split(whereSeparator: { $0 == "/" || $0 == "\\" })
-        return parts.last.map(String.init) ?? trimmed
+    private static func escapeInlineLabel(_ label: String) -> String {
+        label
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "]", with: "\\]")
     }
 
-    public static func formatMentionInline(_ mention: ComposerMention, context: CompilePromptContext = .init()) -> String {
-        let sameDevice = context.currentDeviceId != nil && mention.deviceId == context.currentDeviceId
-        let zh = context.locale != "en"
-
-        switch mention.kind {
-        case .file:
-            let path = mention.path ?? mention.label
-            return sameDevice ? "`\(path)`" : "`\(path)` (\(mention.deviceName))"
-        case .project:
-            let cwd = mention.cwd ?? ""
-            let base = pathBasename(cwd)
-            let hasDistinctLabel = !mention.label.isEmpty && mention.label != base && mention.label != cwd
-            if sameDevice {
-                return hasDistinctLabel ? "\(mention.label) (`\(cwd)`)" : "`\(cwd)`"
-            }
-            return "\(mention.label) (`\(cwd)`, \(mention.deviceName))"
-        case .session:
-            let sid = mention.sessionId ?? ""
-            let aName = mention.agentName ?? mention.agent ?? "Agent"
-            return zh
-                ? "「\(mention.label)」(`session:\(sid)`, \(aName) @ \(mention.deviceName))"
-                : "\"\(mention.label)\" (`session:\(sid)`, \(aName) on \(mention.deviceName))"
-        case .agent:
-            let aid = mention.agentId ?? ""
-            let aName = mention.agentName ?? mention.label
-            return "\(aName) (`\(aid)` @ \(mention.deviceName))"
-        case .device:
-            return "\(mention.deviceName) (`device:\(mention.deviceId)`)"
-        }
+    private static func escapeXmlAttr(_ value: String) -> String {
+        value
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\r", with: "&#13;")
+            .replacingOccurrences(of: "\n", with: "&#10;")
     }
 
-    private static func joinInlineSegments(_ segments: [ComposerSegment], context: CompilePromptContext) -> String {
+    private static func escapeXmlText(_ value: String) -> String {
+        value
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+    }
+
+    private static func unescapeXml(_ value: String) -> String {
+        let ns = value as NSString
+        let matches = xmlEntityRegex.matches(in: value, options: [], range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return value }
         var out = ""
-        for i in 0..<segments.count {
-            switch segments[i] {
-            case .text(let value):
-                if !out.isEmpty, !value.isEmpty,
-                   matchesRegex(asciiAlnumEndRegex, out),
-                   matchesRegex(asciiAlnumStartRegex, value) {
-                    out += " "
-                }
-                out += value
-            case .mention(let mention):
-                let expanded = formatMentionInline(mention, context: context)
-                if !out.isEmpty,
-                   !matchesRegex(noSpaceAfterRegex, out),
-                   matchesRegex(asciiAlnumEndRegex, out),
-                   !matchesRegex(noSpaceBeforeRegex, expanded) {
-                    out += " "
-                }
-                out += expanded
-                if i + 1 < segments.count, case .text(let nextText) = segments[i + 1],
-                   !nextText.isEmpty,
-                   !matchesRegex(noSpaceBeforeRegex, nextText),
-                   matchesRegex(asciiAlnumEndRegex, expanded),
-                   matchesRegex(asciiAlnumStartRegex, nextText) {
-                    out += " "
-                }
+        var cursor = 0
+        for m in matches {
+            if m.range.location > cursor {
+                out += ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
             }
+            let entity = ns.substring(with: m.range)
+            switch entity {
+            case "&quot;": out += "\""
+            case "&apos;": out += "'"
+            case "&lt;": out += "<"
+            case "&gt;": out += ">"
+            case "&#10;": out += "\n"
+            case "&#13;": out += "\r"
+            case "&amp;": out += "&"
+            default: out += entity
+            }
+            cursor = m.range.location + m.range.length
         }
-        return out.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cursor < ns.length {
+            out += ns.substring(from: cursor)
+        }
+        return out
     }
 
-    private static func formatMentionGuidanceLine(_ mention: ComposerMention, context: CompilePromptContext) -> String {
+    private static func formatRefGuidance(_ mention: ComposerMention, context: CompilePromptContext) -> String {
         let zh = context.locale != "en"
         let sameDevice = context.currentDeviceId != nil && mention.deviceId == context.currentDeviceId
         let devArg = shellArg(mention.deviceId)
         let encrypted = mention.deviceEncrypted == true
         let encryptedNote = zh
-            ? "该设备已开启端到端加密，云端 `orches` MCP 无法访问；仅在同设备本机（直接访问本地路径，或已开启本机回环 MCP 时）可操作。"
-            : "End-to-end encrypted device (excluded from cloud `orches` MCP); only accessible locally on that device."
+            ? "端到端加密设备（云端 orches MCP 不可访问；仅在本机同设备或本机显式开启回环 MCP 时可用）"
+            : "End-to-end encrypted device (excluded from cloud orches MCP; only accessible locally on that device)"
 
         if context.isOrchesAssistant {
+            if encrypted { return encryptedNote }
             switch mention.kind {
             case .session:
-                let sid = mention.sessionId ?? ""
-                let agent = mention.agent ?? ""
-                let cwdSuffix: String = {
-                    guard let cwd = mention.cwd, !cwd.isEmpty else { return "" }
-                    return zh ? "，cwd=`\(cwd)`" : ", cwd=`\(cwd)`"
-                }()
-                let head = zh
-                    ? "- 会话「\(mention.label)」：device_id=`\(mention.deviceId)`，session_id=`\(sid)`，agent=`\(agent)`\(cwdSuffix)"
-                    : "- Session \"\(mention.label)\": device_id=`\(mention.deviceId)`, session_id=`\(sid)`, agent=`\(agent)`\(cwdSuffix)"
-                if encrypted { return "\(head)\n  - \(encryptedNote)" }
-                return "\(head)\n  - \(zh ? "查看或发送" : "Inspect / send"): `get_session` / `send_message` (device_id=`\(mention.deviceId)`, session_id=`\(sid)`)"
-
+                return "read_session / send_message (device_id=\(mention.deviceId), session_id=\(mention.sessionId ?? ""))"
             case .project:
-                let cwd = mention.cwd ?? ""
-                let head = zh
-                    ? "- 项目 `\(mention.label)`：device_id=`\(mention.deviceId)`，cwd=`\(cwd)`"
-                    : "- Project `\(mention.label)`: device_id=`\(mention.deviceId)`, cwd=`\(cwd)`"
-                if encrypted { return "\(head)\n  - \(encryptedNote)" }
-                return "\(head)\n  - \(zh ? "浏览或执行" : "Inspect / run"): `list_files` / `search_files` / `run_shell` (device_id=`\(mention.deviceId)`, cwd=`\(cwd)`)"
-
+                return "list_files / search_files / run_shell (device_id=\(mention.deviceId), cwd=\(mention.cwd ?? ""))"
             case .agent:
-                let aid = mention.agentId ?? ""
-                let aName = mention.agentName ?? mention.label
-                let head = zh
-                    ? "- Agent `\(aName)`：device_id=`\(mention.deviceId)`，agent_id=`\(aid)`"
-                    : "- Agent `\(aName)`: device_id=`\(mention.deviceId)`, agent_id=`\(aid)`"
-                if encrypted { return "\(head)\n  - \(encryptedNote)" }
-                return "\(head)\n  - \(zh ? "发起会话" : "Start session"): `create_session` (device_id=`\(mention.deviceId)`, agent=`\(aid)`)"
-
+                return "create_session (device_id=\(mention.deviceId), agent=\(mention.agentId ?? ""))"
             case .device:
-                let head = zh
-                    ? "- 设备 `\(mention.deviceName)`：device_id=`\(mention.deviceId)`"
-                    : "- Device `\(mention.deviceName)`: device_id=`\(mention.deviceId)`"
-                if encrypted { return "\(head)\n  - \(encryptedNote)" }
-                return "\(head)\n  - \(zh ? "查看资源" : "Inspect"): `list_projects` / `list_agents` / `list_sessions` / `run_shell` (device_id=`\(mention.deviceId)`)"
-
+                return "list_projects / list_agents / list_sessions / run_shell (device_id=\(mention.deviceId))"
             case .file:
-                let isDir = mention.isDir == true
-                let path = mention.path ?? ""
-                let kindLabel = isDir ? (zh ? "目录" : "Directory") : (zh ? "文件" : "File")
-                let head = zh
-                    ? "- \(kindLabel) `\(mention.label)`：device_id=`\(mention.deviceId)`，path=`\(path)`"
-                    : "- \(kindLabel) `\(mention.label)`: device_id=`\(mention.deviceId)`, path=`\(path)`"
-                if encrypted { return "\(head)\n  - \(encryptedNote)" }
-                return "\(head)\n  - \(zh ? "访问方式" : "Access"): `\(isDir ? "list_files" : "read_file")` (device_id=`\(mention.deviceId)`, path=`\(path)`)"
+                let tool = mention.isDir == true ? "list_files" : "read_file"
+                return "\(tool) (device_id=\(mention.deviceId), path=\(mention.path ?? ""))"
             }
         }
 
-        // Standard coding agent (`orches` CLI guidance)
         switch mention.kind {
         case .session:
-            let sid = mention.sessionId ?? ""
-            let agent = mention.agent ?? ""
-            let sidArg = shellArg(sid)
-            let cwdSuffix: String = {
-                guard let cwd = mention.cwd, !cwd.isEmpty else { return "" }
-                return zh ? "，cwd=`\(cwd)`" : ", cwd=`\(cwd)`"
-            }()
-            let head = zh
-                ? "- 会话「\(mention.label)」：device_id=`\(mention.deviceId)`，session_id=`\(sid)`，agent=`\(agent)`\(cwdSuffix)"
-                : "- Session \"\(mention.label)\": device_id=`\(mention.deviceId)`, session_id=`\(sid)`, agent=`\(agent)`\(cwdSuffix)"
-            if encrypted { return "\(head)\n  - \(encryptedNote)" }
-            return zh
-                ? "\(head)\n  - 查看上下文：`orches sessions read \(devArg) \(sidArg) --max-turns 6`；发送消息：`orches sessions send \(devArg) \(sidArg) \"<message>\" --delivery auto --wait`"
-                : "\(head)\n  - Read context: `orches sessions read \(devArg) \(sidArg) --max-turns 6`; follow up: `orches sessions send \(devArg) \(sidArg) \"<message>\" --delivery auto --wait`"
+            if encrypted && !sameDevice { return encryptedNote }
+            let sidArg = shellArg(mention.sessionId ?? "")
+            return "orches sessions read \(devArg) \(sidArg) --max-turns 6 | orches sessions send \(devArg) \(sidArg) - --delivery auto --wait"
 
         case .project:
-            let cwd = mention.cwd ?? ""
-            let cwdArg = shellPath(cwd)
-            let sameTag = sameDevice ? (zh ? "（当前设备）" : " (this device)") : ""
-            let head = zh
-                ? "- 项目 `\(mention.label)`\(sameTag)：device_id=`\(mention.deviceId)`，cwd=`\(cwd)`"
-                : "- Project `\(mention.label)`\(sameTag): device_id=`\(mention.deviceId)`, cwd=`\(cwd)`"
-            if encrypted && !sameDevice { return "\(head)\n  - \(encryptedNote)" }
+            if encrypted && !sameDevice { return encryptedNote }
+            let cwdArg = shellPath(mention.cwd ?? "")
             if sameDevice {
                 return zh
-                    ? "\(head)\n  - 当前设备可直接访问该目录，或用 `orches files ls \(devArg) \(cwdArg)` / `orches exec \(devArg) -C \(cwdArg) -- <cmd>`"
-                    : "\(head)\n  - Accessible directly on this device, or via `orches files ls \(devArg) \(cwdArg)` / `orches exec \(devArg) -C \(cwdArg) -- <cmd>`"
+                    ? "当前设备可直接访问本地目录，或 orches files ls \(devArg) \(cwdArg) | orches exec \(devArg) -C \(cwdArg) -- <cmd>"
+                    : "Local on this device, or orches files ls \(devArg) \(cwdArg) | orches exec \(devArg) -C \(cwdArg) -- <cmd>"
             }
-            return zh
-                ? "\(head)\n  - 浏览与执行：`orches files ls \(devArg) \(cwdArg)` / `orches files search \(devArg) \(cwdArg) \"<query>\"` / `orches exec \(devArg) -C \(cwdArg) -- <cmd>`"
-                : "\(head)\n  - Browse / run: `orches files ls \(devArg) \(cwdArg)` / `orches files search \(devArg) \(cwdArg) \"<query>\"` / `orches exec \(devArg) -C \(cwdArg) -- <cmd>`"
+            return "orches files ls \(devArg) \(cwdArg) | orches files search \(devArg) \(cwdArg) \"<query>\" | orches exec \(devArg) -C \(cwdArg) -- <cmd>"
 
         case .agent:
-            let aid = mention.agentId ?? ""
-            let aName = mention.agentName ?? mention.label
-            let agentArg = shellArg(aid)
-            let head = zh
-                ? "- Agent `\(aName)`：device_id=`\(mention.deviceId)`，agent=`\(aid)`"
-                : "- Agent `\(aName)`: device_id=`\(mention.deviceId)`, agent=`\(aid)`"
-            if encrypted { return "\(head)\n  - \(encryptedNote)" }
-            return zh
-                ? "\(head)\n  - 委派新会话：`orches sessions create \(devArg) \(agentArg) -C \"<cwd>\" -p \"<prompt>\" --wait`"
-                : "\(head)\n  - Delegate a new session: `orches sessions create \(devArg) \(agentArg) -C \"<cwd>\" -p \"<prompt>\" --wait`"
+            if encrypted && !sameDevice { return encryptedNote }
+            let agentArg = shellArg(mention.agentId ?? "")
+            return "orches sessions create \(devArg) \(agentArg) -C \"<cwd>\" -p \"<prompt>\" --wait (or --prompt-file <file>)"
 
         case .device:
-            let head = zh
-                ? "- 设备 `\(mention.deviceName)`：device_id=`\(mention.deviceId)`"
-                : "- Device `\(mention.deviceName)`: device_id=`\(mention.deviceId)`"
-            if encrypted && !sameDevice { return "\(head)\n  - \(encryptedNote)" }
-            return zh
-                ? "\(head)\n  - 探索与执行：`orches projects \(devArg)` / `orches agents \(devArg)` / `orches sessions --device \(devArg)` / `orches exec \(devArg) -- <cmd>`"
-                : "\(head)\n  - Explore / run: `orches projects \(devArg)` / `orches agents \(devArg)` / `orches sessions --device \(devArg)` / `orches exec \(devArg) -- <cmd>`"
+            if encrypted && !sameDevice { return encryptedNote }
+            return "orches projects \(devArg) | orches agents \(devArg) | orches sessions --device \(devArg) | orches exec \(devArg) -- <cmd>"
 
         case .file:
-            let path = mention.path ?? ""
-            let isDir = mention.isDir == true
-            let fileArg = shellPath(path)
-            let sameTag = sameDevice ? (zh ? "（当前设备）" : " (this device)") : ""
-            let kindLabel = isDir ? (zh ? "目录" : "Directory") : (zh ? "文件" : "File")
-            let head = zh
-                ? "- \(kindLabel) `\(mention.label)`\(sameTag)：device_id=`\(mention.deviceId)`，path=`\(path)`"
-                : "- \(kindLabel) `\(mention.label)`\(sameTag): device_id=`\(mention.deviceId)`, path=`\(path)`"
-            if encrypted && !sameDevice { return "\(head)\n  - \(encryptedNote)" }
-            let cmd = isDir
+            if encrypted && !sameDevice { return encryptedNote }
+            let fileArg = shellPath(mention.path ?? "")
+            let cmd = mention.isDir == true
                 ? "orches files ls \(devArg) \(fileArg)"
                 : "orches files read \(devArg) \(fileArg)"
             if sameDevice {
-                return zh
-                    ? "\(head)\n  - 当前设备可直接读取本地路径，或使用 `\(cmd)`"
-                    : "\(head)\n  - Accessible directly on this device, or via `\(cmd)`"
+                return zh ? "当前设备可直接读取本地路径，或 \(cmd)" : "Local on this device, or \(cmd)"
             }
-            return zh ? "\(head)\n  - 访问命令：`\(cmd)`" : "\(head)\n  - Access command: `\(cmd)`"
+            return cmd
         }
     }
 
-    /// Compile structured composer segments into the final prompt string sent to the agent.
+    private static func serializeRefElement(_ refId: String, _ mention: ComposerMention, context: CompilePromptContext) -> String {
+        var attrs: [(String, String)] = [
+            ("id", refId),
+            ("kind", mention.kind.rawValue),
+            ("label", mention.label),
+            ("device", mention.deviceId),
+            ("device_name", mention.deviceName),
+        ]
+        if let color = mention.deviceColor, !color.isEmpty { attrs.append(("color", color)) }
+        if mention.deviceEncrypted == true { attrs.append(("encrypted", "true")) }
+
+        switch mention.kind {
+        case .session:
+            attrs.append(("session", mention.sessionId ?? ""))
+            attrs.append(("agent", mention.agent ?? ""))
+            attrs.append(("agent_name", mention.agentName ?? ""))
+            if let cwd = mention.cwd, !cwd.isEmpty { attrs.append(("cwd", cwd)) }
+        case .project:
+            attrs.append(("cwd", mention.cwd ?? ""))
+        case .agent:
+            attrs.append(("agent", mention.agentId ?? ""))
+            attrs.append(("agent_name", mention.agentName ?? ""))
+        case .device:
+            if let platform = mention.platform, !platform.isEmpty { attrs.append(("platform", platform)) }
+            if let presence = mention.presence, !presence.isEmpty { attrs.append(("presence", presence)) }
+        case .file:
+            attrs.append(("path", mention.path ?? ""))
+            if mention.isDir == true { attrs.append(("is_dir", "true")) }
+        }
+
+        let attrStr = attrs.map { "\($0.0)=\"\(escapeXmlAttr($0.1))\"" }.joined(separator: " ")
+        let guidance = escapeXmlText(formatRefGuidance(mention, context: context))
+        return "<ref \(attrStr)>\(guidance)</ref>"
+    }
+
+    /// Compile structured composer segments into the self-contained prompt string sent to the agent.
     /// - Zero mentions: returns plain trimmed text byte-for-byte unchanged.
-    /// - With mentions: expands each pill inline to its exact path/ID and appends a concise,
-    ///   deduplicated `orches` CLI (or built-in Orches MCP tool) guidance block.
+    /// - With mentions: writes compact inline `@[label](#rN)` anchors and appends a structured,
+    ///   deduplicated `<aa-refs>...</aa-refs>` block aligned byte-for-byte with Web & Android v3.
     public static func compileComposerPrompt(
         _ segments: [ComposerSegment],
         context: CompilePromptContext = .init()
@@ -766,31 +747,309 @@ public enum ComposerMentions {
             return segmentsToPlainText(normalized).trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
-        let body = joinInlineSegments(normalized, context: context)
+        var refIdByKey: [String: String] = [:]
+        var uniqueEntries: [(id: String, mention: ComposerMention)] = []
+        var body = ""
 
-        var uniqueMentions: [ComposerMention] = []
-        var seen: Set<String> = []
         for seg in normalized {
-            guard case .mention(let m) = seg else { continue }
-            if seen.insert(m.key).inserted {
-                uniqueMentions.append(m)
+            switch seg {
+            case .text(let value):
+                body += value
+            case .mention(let mention):
+                let refId: String
+                if let existing = refIdByKey[mention.key] {
+                    refId = existing
+                } else {
+                    refId = "r\(uniqueEntries.count + 1)"
+                    refIdByKey[mention.key] = refId
+                    uniqueEntries.append((refId, mention))
+                }
+                body += "@[\(escapeInlineLabel(mention.label))](#\(refId))"
             }
         }
 
+        let trimmedBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
         let zh = context.locale != "en"
-        let header: String
+        let comment: String
         if context.isOrchesAssistant {
-            header = zh
-                ? "引用资源（请使用已挂载的 Agents Anywhere 工具按以下精确标识访问）："
-                : "Referenced resources (use your Agents Anywhere tools with these exact identifiers):"
+            comment = zh
+                ? "<!-- 引用资源：请使用已挂载的 Agents Anywhere 工具按以下精确标识访问 -->"
+                : "<!-- Referenced resources: use your Agents Anywhere tools with these exact identifiers -->"
         } else {
-            header = zh
-                ? "引用资源（可通过 `orches` CLI 读取或协同，不确定环境时先运行 `orches status`）："
-                : "Referenced resources (use the `orches` CLI to inspect or coordinate; run `orches status` first if needed):"
+            comment = zh
+                ? "<!-- 引用资源：通过 orches CLI 访问或协同（先运行 orches status 检查环境；多行发送请用管道/heredoc 传入 -，重试时复用输出的 client_msg_id 防重） -->"
+                : "<!-- Referenced resources: use orches CLI to inspect or coordinate (run orches status first; pipe multi-line text via stdin '-', and reuse the printed client_msg_id on retries) -->"
         }
 
-        let lines = uniqueMentions.map { formatMentionGuidanceLine($0, context: context) }
-        return "\(body)\n\n---\n\(header)\n\(lines.joined(separator: "\n"))"
+        let refLines = uniqueEntries.map { serializeRefElement($0.id, $0.mention, context: context) }
+        return "\(trimmedBody)\n\n<aa-refs>\n\(comment)\n\(refLines.joined(separator: "\n"))\n</aa-refs>"
+    }
+
+    private static func parseXmlAttributes(_ rawAttrs: String) -> [String: String]? {
+        let ns = rawAttrs as NSString
+        let matches = xmlAttrRegex.matches(in: rawAttrs, options: [], range: NSRange(location: 0, length: ns.length))
+        var attrs: [String: String] = [:]
+        var cursor = 0
+        for m in matches {
+            if m.range.location > cursor {
+                let gap = ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
+                if !gap.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return nil }
+            }
+            let name = ns.substring(with: m.range(at: 1))
+            let val = unescapeXml(ns.substring(with: m.range(at: 2)))
+            attrs[name] = val
+            cursor = m.range.location + m.range.length
+        }
+        if cursor < ns.length {
+            let tail = ns.substring(from: cursor)
+            if !tail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return nil }
+        }
+        return attrs
+    }
+
+    private static func buildMention(from attrs: [String: String]) -> (id: String, mention: ComposerMention)? {
+        guard let id = attrs["id"], !id.isEmpty, matchesRegex(refIdRegex, id),
+              let kindRaw = attrs["kind"], let kind = MentionKind(rawValue: kindRaw),
+              let label = attrs["label"], !label.isEmpty,
+              let deviceId = attrs["device"], !deviceId.isEmpty,
+              let deviceName = attrs["device_name"], !deviceName.isEmpty
+        else { return nil }
+
+        let color = attrs["color"].flatMap { $0.isEmpty ? nil : $0 }
+        let encrypted: Bool? = attrs["encrypted"] == "true" ? true : nil
+
+        switch kind {
+        case .session:
+            guard let sessionId = attrs["session"], !sessionId.isEmpty,
+                  let agent = attrs["agent"], !agent.isEmpty,
+                  let agentName = attrs["agent_name"], !agentName.isEmpty
+            else { return nil }
+            let cwd = attrs["cwd"].flatMap { $0.isEmpty ? nil : $0 }
+            let m = ComposerMention(
+                kind: .session,
+                key: "session:\(deviceId):\(sessionId)",
+                label: label,
+                deviceId: deviceId,
+                deviceName: deviceName,
+                deviceColor: color,
+                deviceEncrypted: encrypted,
+                sessionId: sessionId,
+                agent: agent,
+                agentName: agentName,
+                cwd: cwd
+            )
+            return (id, m)
+
+        case .project:
+            guard let cwd = attrs["cwd"], !cwd.isEmpty else { return nil }
+            let m = ComposerMention(
+                kind: .project,
+                key: "project:\(deviceId):\(cwd)",
+                label: label,
+                deviceId: deviceId,
+                deviceName: deviceName,
+                deviceColor: color,
+                deviceEncrypted: encrypted,
+                cwd: cwd
+            )
+            return (id, m)
+
+        case .agent:
+            guard let agentId = attrs["agent"], !agentId.isEmpty,
+                  let agentName = attrs["agent_name"], !agentName.isEmpty
+            else { return nil }
+            let m = ComposerMention(
+                kind: .agent,
+                key: "agent:\(deviceId):\(agentId)",
+                label: label,
+                deviceId: deviceId,
+                deviceName: deviceName,
+                deviceColor: color,
+                deviceEncrypted: encrypted,
+                agentName: agentName,
+                agentId: agentId
+            )
+            return (id, m)
+
+        case .device:
+            let platform = attrs["platform"].flatMap { $0.isEmpty ? nil : $0 }
+            let presence: String? = (attrs["presence"] == "online" || attrs["presence"] == "offline") ? attrs["presence"] : nil
+            let m = ComposerMention(
+                kind: .device,
+                key: "device:\(deviceId)",
+                label: label,
+                deviceId: deviceId,
+                deviceName: deviceName,
+                deviceColor: color,
+                deviceEncrypted: encrypted,
+                platform: platform,
+                presence: presence
+            )
+            return (id, m)
+
+        case .file:
+            guard let path = attrs["path"], !path.isEmpty else { return nil }
+            let isDir: Bool? = attrs["is_dir"] == "true" ? true : nil
+            let m = ComposerMention(
+                kind: .file,
+                key: "file:\(deviceId):\(path)",
+                label: label,
+                deviceId: deviceId,
+                deviceName: deviceName,
+                deviceColor: color,
+                deviceEncrypted: encrypted,
+                path: path,
+                isDir: isDir
+            )
+            return (id, m)
+        }
+    }
+
+    private static func parseBodyWithRefs(
+        _ body: String,
+        refsById: [String: ComposerMention]
+    ) -> (segments: [ComposerSegment], matchedCount: Int) {
+        let chars = Array(body)
+        var segments: [ComposerSegment] = []
+        var matchedCount = 0
+        var textStart = 0
+        var i = 0
+        var activeFence: (char: Character, len: Int)? = nil
+
+        func flushText(_ end: Int) {
+            if end > textStart {
+                segments.append(.text(String(chars[textStart..<end])))
+            }
+        }
+
+        while i < chars.count {
+            if i == 0 || chars[i - 1] == "\n" {
+                var lead = i
+                while lead < chars.count && lead - i < 3 && chars[lead] == " " { lead += 1 }
+                if lead < chars.count && (chars[lead] == "`" || chars[lead] == "~") {
+                    let ch = chars[lead]
+                    var runEnd = lead
+                    while runEnd < chars.count && chars[runEnd] == ch { runEnd += 1 }
+                    let runLen = runEnd - lead
+                    if runLen >= 3 {
+                        var lineEnd = runEnd
+                        while lineEnd < chars.count && chars[lineEnd] != "\n" { lineEnd += 1 }
+                        let rest = String(chars[runEnd..<lineEnd])
+                        if activeFence == nil {
+                            if ch == "~" || !rest.contains("`") {
+                                activeFence = (ch, runLen)
+                                i = lineEnd < chars.count ? lineEnd + 1 : chars.count
+                                continue
+                            }
+                        } else if let fence = activeFence,
+                                  fence.char == ch,
+                                  runLen >= fence.len,
+                                  rest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            activeFence = nil
+                            i = lineEnd < chars.count ? lineEnd + 1 : chars.count
+                            continue
+                        }
+                    }
+                }
+            }
+
+            if activeFence == nil && chars[i] == "@" && i + 1 < chars.count && chars[i + 1] == "[" {
+                var j = i + 2
+                var closed = false
+                while j < chars.count {
+                    let c = chars[j]
+                    if c == "\\" && j + 1 < chars.count && (chars[j + 1] == "]" || chars[j + 1] == "\\") {
+                        j += 2
+                        continue
+                    }
+                    if c == "]" {
+                        closed = true
+                        break
+                    }
+                    if c == "\n" || c == "\r" { break }
+                    j += 1
+                }
+                if closed && j + 2 < chars.count && chars[j + 1] == "(" && chars[j + 2] == "#" {
+                    var closeParen = j + 3
+                    while closeParen < chars.count && chars[closeParen] != ")" { closeParen += 1 }
+                    if closeParen < chars.count && closeParen > j + 3 {
+                        let refId = String(chars[(j + 3)..<closeParen])
+                        if let ref = refsById[refId] {
+                            flushText(i)
+                            segments.append(.mention(ref))
+                            matchedCount += 1
+                            i = closeParen + 1
+                            textStart = i
+                            continue
+                        }
+                    }
+                }
+            }
+            i += 1
+        }
+
+        flushText(chars.count)
+        return (normalizeSegments(segments), matchedCount)
+    }
+
+    /// Deterministically parse a compiled `<aa-refs>` prompt back into inline text & mention pills.
+    /// Returns `nil` for plain text, legacy messages, or any malformed block.
+    public static func parseCompiledComposerPrompt(_ raw: String) -> ParsedCompiledPrompt? {
+        let closeTag = "</aa-refs>"
+        guard !raw.isEmpty, raw.contains(closeTag) else { return nil }
+        var trimmed = raw
+        while let last = trimmed.last, last.isWhitespace || last.isNewline {
+            trimmed.removeLast()
+        }
+        guard trimmed.hasSuffix(closeTag) else { return nil }
+
+        let closeIdx = trimmed.index(trimmed.endIndex, offsetBy: -closeTag.count)
+        let openTag = "<aa-refs>\n"
+        guard let openRange = trimmed[..<closeIdx].range(of: openTag, options: .backwards) else { return nil }
+        guard openRange.lowerBound > trimmed.startIndex else { return nil }
+
+        let prevIdx = trimmed.index(before: openRange.lowerBound)
+        guard trimmed[prevIdx] == "\n" else { return nil }
+        var bodyEnd = prevIdx
+        if bodyEnd > trimmed.startIndex {
+            let prevPrev = trimmed.index(before: bodyEnd)
+            if trimmed[prevPrev] == "\n" {
+                bodyEnd = prevPrev
+            }
+        }
+        let body = String(trimmed[..<bodyEnd])
+        guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+
+        let refsInner = String(trimmed[openRange.upperBound..<closeIdx])
+        var refsById: [String: ComposerMention] = [:]
+        var mentions: [ComposerMention] = []
+
+        for rawLine in refsInner.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(rawLine).trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty { continue }
+            if line.hasPrefix("<!--") && line.hasSuffix("-->") { continue }
+            let ns = line as NSString
+            guard let m = refLineRegex.firstMatch(in: line, options: [], range: NSRange(location: 0, length: ns.length)) else {
+                return nil
+            }
+            let rawAttrs = ns.substring(with: m.range(at: 1))
+            guard let attrs = parseXmlAttributes(rawAttrs),
+                  let built = buildMention(from: attrs),
+                  refsById[built.id] == nil
+            else { return nil }
+            refsById[built.id] = built.mention
+            mentions.append(built.mention)
+        }
+
+        guard !mentions.isEmpty else { return nil }
+        let (segments, matchedCount) = parseBodyWithRefs(body, refsById: refsById)
+        guard matchedCount > 0 else { return nil }
+
+        return ParsedCompiledPrompt(
+            segments: segments,
+            mentions: mentions,
+            displayText: segmentsToDisplayText(segments)
+        )
     }
 }
 

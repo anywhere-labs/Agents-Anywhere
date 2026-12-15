@@ -4,6 +4,7 @@ import { createContext, useContext } from 'react'
 import type { ControlsConfig } from 'streamdown'
 import type { SlotSnapshot, SlotWatchEvent } from '@/lib/aap/web-client'
 import type { Session } from '@/lib/types/v3'
+import type { ComposerMention } from '@/lib/workbench/composer-mentions'
 
 /** `drive`: a `drive:/…` reference from a reply (assistant-and-files-proposal §6.3); the web app opens its drive page. */
 export type OpenTarget = { kind: 'url'; url: string } | { kind: 'file'; path: string; line?: number } | { kind: 'drive'; ref: string }
@@ -40,6 +41,10 @@ export interface ThreadEnv {
   sendFollowup?: (prompt: string) => void
   /** Navigate to another thread on the same device (e.g. from Codex `::created-thread`). */
   openThread?: (threadId: string) => void
+  /** Navigate to or open an inline `@` mention pill rendered inside a sent user message. */
+  openMention?: (mention: ComposerMention) => void
+  /** Optional predicate indicating which mention pills are interactive in this host. */
+  canOpenMention?: (mention: ComposerMention) => boolean
   copy: (text: string) => void
   rewind?: (message_id: string, filesRestorable?: boolean) => void
   /** Ask for the last reply again: the host resends the prompt `message_id` (a rewind with the same text). */

@@ -271,6 +271,23 @@ final class ComposerEditorController {
         synchronize()
     }
 
+    /// Synchronously clears the underlying `UITextView` right alongside `draft.clear()` so the composer
+    /// collapses straight into its 1-row resting pill on frame 0 without a 1-frame flash of old text.
+    func clearEditorTextImmediately() {
+        guard let textView else { return }
+        let font = textView.font ?? .preferredFont(forTextStyle: .body)
+        textView.attributedText = NSAttributedString()
+        textView.typingAttributes = MentionAttributedStringCodec.defaultTypingAttributes(font: font)
+        textView.selectedRange = NSRange(location: 0, length: 0)
+        textView.invalidateHeightCache()
+        textView.invalidateIntrinsicContentSize()
+        lastObservedTextLength = 0
+        if let draft {
+            lastSyncedDraft = draft
+            lastSyncedExternalRevision = draft.externalSyncRevision
+        }
+    }
+
     /// Check native marked text before ending editing. `unmarkText()` only removes
     /// the mark; it cannot select the user's intended Chinese/Japanese IME candidate.
     func committedSegmentsForSend() async -> [ComposerSegment]? {
