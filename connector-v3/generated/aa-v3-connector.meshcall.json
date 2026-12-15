@@ -8304,7 +8304,9 @@
                             "minimal",
                             "low",
                             "medium",
-                            "high"
+                            "high",
+                            "xhigh",
+                            "max"
                           ]
                         },
                         {
@@ -8366,7 +8368,9 @@
                           "minimal",
                           "low",
                           "medium",
-                          "high"
+                          "high",
+                          "xhigh",
+                          "max"
                         ]
                       }
                     }
@@ -8569,7 +8573,9 @@
                           "minimal",
                           "low",
                           "medium",
-                          "high"
+                          "high",
+                          "xhigh",
+                          "max"
                         ]
                       }
                     }
@@ -8858,7 +8864,9 @@
                             "minimal",
                             "low",
                             "medium",
-                            "high"
+                            "high",
+                            "xhigh",
+                            "max"
                           ]
                         },
                         {
@@ -8920,7 +8928,9 @@
                           "minimal",
                           "low",
                           "medium",
-                          "high"
+                          "high",
+                          "xhigh",
+                          "max"
                         ]
                       }
                     }
@@ -9093,7 +9103,9 @@
                             "minimal",
                             "low",
                             "medium",
-                            "high"
+                            "high",
+                            "xhigh",
+                            "max"
                           ]
                         },
                         {
@@ -9155,7 +9167,9 @@
                           "minimal",
                           "low",
                           "medium",
-                          "high"
+                          "high",
+                          "xhigh",
+                          "max"
                         ]
                       }
                     }
@@ -9472,7 +9486,9 @@
                             "minimal",
                             "low",
                             "medium",
-                            "high"
+                            "high",
+                            "xhigh",
+                            "max"
                           ]
                         },
                         {
@@ -9722,7 +9738,9 @@
                             "minimal",
                             "low",
                             "medium",
-                            "high"
+                            "high",
+                            "xhigh",
+                            "max"
                           ]
                         },
                         {
@@ -9897,7 +9915,9 @@
                             "minimal",
                             "low",
                             "medium",
-                            "high"
+                            "high",
+                            "xhigh",
+                            "max"
                           ]
                         },
                         {
@@ -10031,7 +10051,9 @@
                             "minimal",
                             "low",
                             "medium",
-                            "high"
+                            "high",
+                            "xhigh",
+                            "max"
                           ]
                         },
                         {
@@ -10172,7 +10194,9 @@
                             "minimal",
                             "low",
                             "medium",
-                            "high"
+                            "high",
+                            "xhigh",
+                            "max"
                           ]
                         },
                         {
@@ -10475,7 +10499,9 @@
                             "minimal",
                             "low",
                             "medium",
-                            "high"
+                            "high",
+                            "xhigh",
+                            "max"
                           ]
                         },
                         {
@@ -10639,7 +10665,9 @@
                             "minimal",
                             "low",
                             "medium",
-                            "high"
+                            "high",
+                            "xhigh",
+                            "max"
                           ]
                         },
                         {
@@ -10889,7 +10917,9 @@
                             "minimal",
                             "low",
                             "medium",
-                            "high"
+                            "high",
+                            "xhigh",
+                            "max"
                           ]
                         },
                         {
@@ -11153,7 +11183,9 @@
                             "minimal",
                             "low",
                             "medium",
-                            "high"
+                            "high",
+                            "xhigh",
+                            "max"
                           ]
                         },
                         {
@@ -11456,7 +11488,9 @@
                             "minimal",
                             "low",
                             "medium",
-                            "high"
+                            "high",
+                            "xhigh",
+                            "max"
                           ]
                         },
                         {

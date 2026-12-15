@@ -258,6 +258,8 @@ export function ModelProfileEditor({
       { value: "low", label: t("assistant.thinkingLow") },
       { value: "medium", label: t("assistant.thinkingMedium") },
       { value: "high", label: t("assistant.thinkingHigh") },
+      { value: "xhigh", label: t("assistant.thinkingXhigh") },
+      { value: "max", label: t("assistant.thinkingMax") },
     ],
     [t]
   )

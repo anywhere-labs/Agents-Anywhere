@@ -10,7 +10,7 @@
 
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -29,7 +29,7 @@ import { probeWorkBuddyInstallation } from "./workbuddy/index.js";
 export type AgentPlatform = "macos" | "linux" | "windows";
 export type AgentProtocol = "acp" | "aap";
 /** First-party native AAP adapters that can drive an agent instead of the generic ACP adapter. */
-export type NativeAdapterId = "agy" | "claude" | "codex" | "dsh" | "workbuddy";
+export type NativeAdapterId = "agy" | "claude" | "codex" | "dsh" | "pi" | "workbuddy";
 
 export interface AgentInstallMethod {
   id: "script" | "npm" | "brew" | "winget" | "uv";
@@ -185,12 +185,11 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     id: "pi",
     name: "Pi",
     website: "https://pi.dev",
-    protocol: "acp",
+    protocol: "aap",
     programs: ["pi"],
     folders: ["%PI_CODING_AGENT_DIR%/bin", "~/.pi/agent/bin"],
-    adapter: "@openma/pi-acp",
-    // Pi prints a banner as plain agent text right after session/new; it would land in the conversation as a reply.
-    args: ["--quiet-startup"],
+    programEnv: "PI_EXECUTABLE",
+    native: "pi",
     login: [],
     scratchDirs: ["~/.pi"],
     install: [
@@ -948,163 +947,6 @@ export interface ResolveAgentLaunchOptions {
   providerEnv?: Record<string, string>;
 }
 
-const PI_PACKAGE_NAME = "@earendil-works/pi-coding-agent";
-
-function envValue(env: Record<string, string>, key: string, caseInsensitive: boolean): string | undefined {
-  if (!caseInsensitive) return env[key];
-  const upper = key.toUpperCase();
-  for (const [k, v] of Object.entries(env)) {
-    if (k.toUpperCase() === upper) return v;
-  }
-  return undefined;
-}
-
-function isPiPackageDir(packageDir: string): boolean {
-  try {
-    const raw = readFileSync(path.join(packageDir, "package.json"), "utf8").replace(/^\uFEFF/u, "");
-    const manifest = JSON.parse(raw) as { name?: string } | null;
-    return manifest?.name === PI_PACKAGE_NAME;
-  } catch {
-    return false;
-  }
-}
-
-function compareReleaseNamesDesc(a: string, b: string): number {
-  const semverRe = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/u;
-  const ma = semverRe.exec(a);
-  const mb = semverRe.exec(b);
-  if (ma && mb) {
-    for (let i = 1; i <= 3; i += 1) {
-      const diff = Number(mb[i]) - Number(ma[i]);
-      if (diff !== 0) return diff;
-    }
-    const preA = ma[4];
-    const preB = mb[4];
-    if (preA === undefined && preB !== undefined) return -1;
-    if (preA !== undefined && preB === undefined) return 1;
-    if (preA !== undefined && preB !== undefined) return preB.localeCompare(preA);
-  } else if (ma) {
-    return -1;
-  } else if (mb) {
-    return 1;
-  }
-  return b.localeCompare(a);
-}
-
-/**
- * Resolves `@earendil-works/pi-coding-agent` inside Pi's official managed installer root (`<agentDir>/install`):
- * - Preferred: `<installRoot>/current-version` → `<installRoot>/releases/<version>/node_modules/@earendil-works/pi-coding-agent`
- * - Fallbacks: `<installRoot>/current/node_modules/...`, then the newest valid release under `<installRoot>/releases/*`.
- */
-function managedPiPackageDirFromInstallRoot(installRoot: string): string | undefined {
-  const pkgPathOf = (releaseDir: string) => path.join(releaseDir, "node_modules", ...PI_PACKAGE_NAME.split("/"));
-
-  try {
-    const version = readFileSync(path.join(installRoot, "current-version"), "utf8").replace(/^\uFEFF/u, "").trim();
-    if (version && !/[/\\]/u.test(version) && version !== "." && version !== "..") {
-      const currentReleasePkg = pkgPathOf(path.join(installRoot, "releases", version));
-      if (isPiPackageDir(currentReleasePkg)) return currentReleasePkg;
-    }
-  } catch {
-    // fall through to symlink / releases scan
-  }
-
-  const currentSymlinkPkg = pkgPathOf(path.join(installRoot, "current"));
-  if (isPiPackageDir(currentSymlinkPkg)) return currentSymlinkPkg;
-
-  try {
-    const releasesDir = path.join(installRoot, "releases");
-    const entries = readdirSync(releasesDir, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
-      .map((entry) => entry.name)
-      .sort(compareReleaseNamesDesc);
-    for (const entry of entries) {
-      const candidate = pkgPathOf(path.join(releasesDir, entry));
-      if (isPiPackageDir(candidate)) return candidate;
-    }
-  } catch {
-    // no managed releases directory
-  }
-  return undefined;
-}
-
-function windowsNpmPiPackageDir(program: string): string | undefined {
-  if (!path.isAbsolute(program) || !/^pi(?:\.(?:cmd|bat|ps1))?$/iu.test(path.basename(program))) return undefined;
-
-  const shimDir = path.dirname(program);
-  const nodeModules = path.basename(shimDir).toLowerCase() === ".bin" ? path.dirname(shimDir) : path.join(shimDir, "node_modules");
-  const packageDir = path.join(nodeModules, ...PI_PACKAGE_NAME.split("/"));
-  return isPiPackageDir(packageDir) ? packageDir : undefined;
-}
-
-function managedPiPackageDirFromProgram(program: string): string | undefined {
-  if (!path.isAbsolute(program)) return undefined;
-  const candidates = [program];
-  try {
-    const resolved = realpathSync(program);
-    if (resolved !== program) candidates.push(resolved);
-  } catch {
-    // keep original path when the launcher is synthetic or unreadable
-  }
-  for (const candidate of candidates) {
-    if (!/^pi(?:\.(?:cmd|bat|ps1|exe))?$/iu.test(path.basename(candidate))) continue;
-    // Managed installs place launchers in `<agentDir>/bin/pi[.cmd]` beside `<agentDir>/install/`.
-    const agentDir = path.dirname(path.dirname(candidate));
-    const found = managedPiPackageDirFromInstallRoot(path.join(agentDir, "install"));
-    if (found) return found;
-  }
-  return undefined;
-}
-
-function resolvePiPackageDir(options: {
-  program: string | null;
-  platform: AgentPlatform;
-  env: Record<string, string>;
-  allowDefaultHome: boolean;
-}): string | undefined {
-  const { program, platform, env, allowDefaultHome } = options;
-  const isWindows = platform === "windows";
-
-  if (program) {
-    if (isWindows) {
-      const npmPkg = windowsNpmPiPackageDir(program);
-      if (npmPkg) return npmPkg;
-    }
-    const managedFromProgram = managedPiPackageDirFromProgram(program);
-    if (managedFromProgram) return managedFromProgram;
-  }
-
-  // Fallback to Pi's managed installer roots (handles launchers moved onto PATH or missing `program`).
-  const roots: string[] = [];
-  const explicitRoot = envValue(env, "PI_MANAGED_INSTALL_ROOT", isWindows);
-  if (explicitRoot) roots.push(explicitRoot);
-  const agentDir = envValue(env, "PI_CODING_AGENT_DIR", isWindows);
-  if (agentDir) roots.push(path.join(agentDir, "install"));
-  const home =
-    (isWindows ? envValue(env, "USERPROFILE", true) : undefined) ??
-    envValue(env, "HOME", isWindows) ??
-    (allowDefaultHome ? os.homedir() : undefined);
-  if (home) roots.push(path.join(home, ".pi", "agent", "install"));
-
-  for (const root of roots) {
-    const found = managedPiPackageDirFromInstallRoot(root);
-    if (found) return found;
-  }
-  return undefined;
-}
-
-function windowsNpxLaunch(env: NodeJS.ProcessEnv): { command: string; entry: string } | undefined {
-  const shim = findExecutable(["npx.cmd"], { env, platform: "win32" });
-  if (!shim) return undefined;
-
-  // npm's Windows wrapper references npm-prefix.js before npx-cli.js. Use the actual CLI entry.
-  const shimDir = path.dirname(shim);
-  const entry = path.join(shimDir, "node_modules", "npm", "bin", "npx-cli.js");
-  if (!existsSync(entry)) return undefined;
-  const command = findExecutable([path.join(shimDir, "node.exe"), "node.exe"], { env, platform: "win32" });
-  return command ? { command, entry } : undefined;
-}
-
 /** catalog → `agent_configs` / `custom_agents`. Global providers live in native config via CC Switch. */
 export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): AgentLaunchResolution {
   const { agentId, config } = options;
@@ -1170,29 +1012,6 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
     }
     env = { ...(catalogAgent.env ?? {}), ...(options.providerEnv ?? {}), ...env };
     if (config?.env) env = { ...env, ...config.env };
-    if (catalogAgent.adapter === "@openma/pi-acp" && !config?.command) {
-      const platform = options.platform ?? platformOf();
-      const childEnv = { ...inheritedEnv(options.env), ...env };
-      if (platform === "windows") {
-        const npx = windowsNpxLaunch(childEnv);
-        if (npx) {
-          command = npx.command;
-          args = [npx.entry, ...args];
-        }
-      }
-      // npx prepends its own .bin to PATH, and Pi's managed launcher scripts (`~/.pi/agent/bin/pi[.cmd]`) do not
-      // contain the package name, so `@openma/pi-acp` cannot reliably resolve Pi from PATH alone.
-      const envKey = "PI_ACP_PI_PACKAGE_DIR";
-      if (envValue(childEnv, envKey, platform === "windows") === undefined) {
-        const packageDir = resolvePiPackageDir({
-          program: options.program ?? null,
-          platform,
-          env: childEnv,
-          allowDefaultHome: options.env === undefined,
-        });
-        if (packageDir) env[envKey] = packageDir;
-      }
-    }
   } else {
     return { ok: false, error: `unknown agent: ${agentId}` };
   }

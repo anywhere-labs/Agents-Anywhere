@@ -16,6 +16,7 @@ import { AcpAgentAdapter, AcpJsonRpcConnection } from "@anywhere-labs/aap-adapte
 import { AgyAgentAdapter } from "@anywhere-labs/aap-adapter-agy";
 import { ClaudeAgentAdapter } from "@anywhere-labs/aap-adapter-claude";
 import { CodexAdapter } from "@anywhere-labs/aap-adapter-codex";
+import { PiAgentAdapter } from "@anywhere-labs/aap-adapter-pi";
 
 import { inheritedEnv } from "../../common/child-env.js";
 import { findExecutable, type FindExecutableOptions } from "../../common/executable.js";
@@ -302,6 +303,39 @@ export function createDefaultAgentHandlerFactory(
         ...(spec.args.length > 0 ? { codexArgs: spec.args } : {}),
         defaultCwd,
         env: resolvedEnv,
+        onStderr,
+        onExit: exit.fire,
+      });
+      if (signal?.aborted) {
+        await adapter.close().catch(() => undefined);
+        throw new AapError("cancelled", `agent ${spec.agentId} startup was cancelled`);
+      }
+      return {
+        handler: adapter,
+        protocolVersion: null,
+        close: () => adapter.close(),
+        onExit: exit.onExit,
+      };
+    }
+    if (spec.native === "pi") {
+      const exit = createExitChannel();
+      const piExecutable =
+        spec.env.PI_EXECUTABLE?.trim() ||
+        (spec.command && spec.command !== "pi" ? spec.command : undefined) ||
+        (deps.findExecutable ?? findExecutable)(["pi"], {
+          folders: ["%PI_CODING_AGENT_DIR%/bin", "~/.pi/agent/bin"],
+          env: resolvedEnv,
+        }) ||
+        "pi";
+      const adapter = await PiAgentAdapter.connect({
+        agentId: spec.agentId,
+        agentTitle: title,
+        piExecutable,
+        ...(spec.args.length > 0 ? { piArgs: spec.args } : {}),
+        defaultCwd,
+        env: resolvedEnv,
+        ...(initialCatalog ? { initialCatalog } : {}),
+        shouldAutoTitle: (sessionId) => deps.shouldAutoTitle?.(spec.agentId, sessionId) ?? false,
         onStderr,
         onExit: exit.fire,
       });

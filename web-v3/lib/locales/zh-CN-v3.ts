@@ -715,6 +715,8 @@ export const zhCNV3: Record<keyof typeof enV3, string> = {
   "assistant.thinkingLow": "低",
   "assistant.thinkingMedium": "中",
   "assistant.thinkingHigh": "高",
+  "assistant.thinkingXhigh": "极高",
+  "assistant.thinkingMax": "最高",
   "assistant.mcpServerNamePlaceholder": "服务名称",
   "assistant.mcpBearerPlaceholder": "Bearer 令牌（可选）",
   "assistant.scopes": "权限范围",

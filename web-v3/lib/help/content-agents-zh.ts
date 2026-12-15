@@ -585,7 +585,7 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
                 id: "pi",
                 name: "Pi",
                 summary:
-                  "轻量级编码 Agent，支持多模型供应商配置，并以静默启动模式运行避免输出横幅干扰对话。",
+                  "原生深度直连本机 `pi`（无需额外桥接包或 `npx`），支持权限审批与计划模式、项目信任确认、原生会话分叉与无损分支回溯、实时上下文压缩进度、`!` 快捷终端、完整思考强度（含 `xhigh` / `max`）与多模型供应商。",
               },
               {
                 id: "qwen",

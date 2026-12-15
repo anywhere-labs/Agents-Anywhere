@@ -622,7 +622,7 @@ export type ProviderApiFormat =
   | "openai-responses"
   | "google-generative-ai"
 
-export type ReasoningEffort = "off" | "minimal" | "low" | "medium" | "high"
+export type ReasoningEffort = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
 
 export type ProfileModelMode = "manual" | "auto"
 

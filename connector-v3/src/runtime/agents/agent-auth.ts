@@ -11,6 +11,7 @@ import os from "node:os";
 import path from "node:path";
 
 import type { AgentDescriptor } from "@anywhere-labs/aap";
+import { PI_ALL_PROVIDER_ENV_VARS } from "@anywhere-labs/aap-adapter-pi";
 import { killChildProcessTree, resolveWindowsSpawnCommand } from "@anywhere-labs/aap/adapters";
 
 import { inheritedEnv } from "../../common/child-env.js";
@@ -491,7 +492,7 @@ const AGENT_API_KEY_ENV_NAMES: Readonly<Record<string, readonly string[]>> = {
   claude: ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"],
   codex: ["OPENAI_API_KEY", "CODEX_API_KEY"],
   opencode: ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "DEEPSEEK_API_KEY"],
-  pi: ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "DEEPSEEK_API_KEY"],
+  pi: PI_ALL_PROVIDER_ENV_VARS,
   qwen: ["DASHSCOPE_API_KEY", "OPENAI_API_KEY", "QWEN_API_KEY"],
   kimi: ["KIMI_API_KEY", "MOONSHOT_API_KEY"],
   copilot: ["GITHUB_TOKEN", "GH_TOKEN", "COPILOT_GITHUB_TOKEN"],
@@ -691,14 +692,83 @@ export async function readAgentAuthStatus(options: ReadAgentAuthStatusOptions): 
 
   if (agentId === "pi") {
     const piDir = nonEmptyString(env.PI_CODING_AGENT_DIR) ?? path.join(homeDir, ".pi", "agent");
-    const raw = await readTextFile(path.join(piDir, "auth.json"));
-    const json = raw ? parseJsonObject(raw) : undefined;
-    const keys = json ? Object.keys(json).filter((k) => k.trim() !== "") : [];
-    if (keys.length > 0) {
-      return finish({ status: "authenticated", account_label: formatProviderNames(keys), auth_method: "auth.json", error: null });
+    const activeProviders: string[] = [];
+    let hasAuthJsonProvider = false;
+    let sawExpiredOAuth = false;
+
+    const rawAuth = await readTextFile(path.join(piDir, "auth.json"));
+    const authJson = rawAuth ? parseJsonObject(rawAuth) : undefined;
+    if (authJson) {
+      const now = Date.now();
+      for (const [provider, rawCred] of Object.entries(authJson)) {
+        if (!provider.trim()) continue;
+        if (typeof rawCred === "object" && rawCred !== null && !Array.isArray(rawCred)) {
+          const cred = rawCred as Record<string, unknown>;
+          if (cred.type === "oauth") {
+            const access = nonEmptyString(cred.access);
+            const refresh = nonEmptyString(cred.refresh);
+            const expires = typeof cred.expires === "number" ? cred.expires : undefined;
+            if (expires !== undefined && expires < now && !refresh) {
+              sawExpiredOAuth = true;
+              continue;
+            }
+            if (access || refresh) {
+              activeProviders.push(provider);
+              hasAuthJsonProvider = true;
+            }
+            continue;
+          }
+          if (nonEmptyString(cred.key) || Object.keys(cred).length > 0) {
+            activeProviders.push(provider);
+            hasAuthJsonProvider = true;
+          }
+        } else if (rawCred) {
+          activeProviders.push(provider);
+          hasAuthJsonProvider = true;
+        }
+      }
+    }
+
+    const rawModels = await readTextFile(path.join(piDir, "models.json"));
+    const modelsJson = rawModels ? parseJsonObject(rawModels) : undefined;
+    const providersMap =
+      modelsJson && typeof modelsJson.providers === "object" && modelsJson.providers !== null && !Array.isArray(modelsJson.providers)
+        ? (modelsJson.providers as Record<string, unknown>)
+        : undefined;
+    if (providersMap) {
+      for (const [providerId, rawProv] of Object.entries(providersMap)) {
+        if (typeof rawProv !== "object" || rawProv === null || Array.isArray(rawProv)) continue;
+        const prov = rawProv as Record<string, unknown>;
+        const hasKey = Boolean(nonEmptyString(prov.apiKey));
+        const headers =
+          typeof prov.headers === "object" && prov.headers !== null && !Array.isArray(prov.headers)
+            ? (prov.headers as Record<string, unknown>)
+            : undefined;
+        const hasAuthHeader =
+          headers !== undefined &&
+          Object.keys(headers).some((k) => {
+            const lower = k.toLowerCase();
+            return (lower === "authorization" || lower === "x-api-key") && Boolean(nonEmptyString(headers[k]));
+          });
+        if ((hasKey || hasAuthHeader) && !activeProviders.includes(providerId)) {
+          activeProviders.push(providerId);
+        }
+      }
+    }
+
+    if (activeProviders.length > 0) {
+      return finish({
+        status: "authenticated",
+        account_label: formatProviderNames(activeProviders),
+        auth_method: hasAuthJsonProvider ? "auth.json" : "models.json",
+        error: null,
+      });
     }
     if (firstNonEmptyEnv(env, AGENT_API_KEY_ENV_NAMES.pi!)) {
       return finish({ status: "authenticated", account_label: "API Key", auth_method: "api_key", error: null });
+    }
+    if (sawExpiredOAuth) {
+      return finish({ status: "unauthenticated", account_label: null, auth_method: "oauth_expired", error: null });
     }
     return finish({ status: "unauthenticated", account_label: null, auth_method: null, error: null });
   }

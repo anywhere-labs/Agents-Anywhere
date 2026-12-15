@@ -234,6 +234,47 @@ test("agent-updater semver parsing, GitHub atom filtering, origin detection, and
   assert.equal(claudeNativePlan?.method, "native");
   assert.equal(claudeNativePlan?.command, "'/Users/me/.local/bin/claude' update");
 
+  const pi = findCatalogAgent(AGENT_CATALOG, "pi")!;
+  const piNativeMacPlan = resolveAgentUpdatePlan({
+    agent: pi,
+    program: "/Users/me/.local/bin/pi",
+    platform: "macos",
+    availableMethods: [
+      { id: "script", command: "curl -fsSL https://pi.dev/install.sh | sh", available: true },
+      { id: "npm", command: "npm install -g --ignore-scripts @earendil-works/pi-coding-agent", available: true },
+    ],
+    realpathFn: () => "/Users/me/.pi/agent/bin/pi",
+  });
+  assert.equal(piNativeMacPlan?.method, "native");
+  assert.equal(piNativeMacPlan?.command, "'/Users/me/.local/bin/pi' update --self");
+
+  const piNativeWinPlan = resolveAgentUpdatePlan({
+    agent: pi,
+    program: "C:\\Users\\me\\.pi\\agent\\bin\\pi.cmd",
+    platform: "windows",
+    availableMethods: [
+      { id: "script", command: "irm https://pi.dev/install.ps1 | iex", available: true },
+      { id: "npm", command: "npm install -g --ignore-scripts @earendil-works/pi-coding-agent", available: true },
+    ],
+    realpathFn: (p) => p,
+    readTextFn: () => "@echo off\r\n\"%~dp0..\\install\\node\\node.exe\" \"%~dp0launcher.mjs\" %*\r\n",
+  });
+  assert.equal(piNativeWinPlan?.method, "native");
+  assert.equal(piNativeWinPlan?.command, "& 'C:\\Users\\me\\.pi\\agent\\bin\\pi.cmd' update --self");
+
+  const piNpmPlan = resolveAgentUpdatePlan({
+    agent: pi,
+    program: "/Users/me/.nvm/versions/node/v22/bin/pi",
+    platform: "macos",
+    availableMethods: [
+      { id: "script", command: "curl -fsSL https://pi.dev/install.sh | sh", available: true },
+      { id: "npm", command: "npm install -g --ignore-scripts @earendil-works/pi-coding-agent", available: true },
+    ],
+    realpathFn: () => "/Users/me/.nvm/versions/node/v22/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js",
+  });
+  assert.equal(piNpmPlan?.method, "npm");
+  assert.equal(piNpmPlan?.command, "npm install -g --ignore-scripts @earendil-works/pi-coding-agent@latest");
+
   const qoder = findCatalogAgent(AGENT_CATALOG, "qoder")!;
   const qoderNativePlan = resolveAgentUpdatePlan({
     agent: qoder,

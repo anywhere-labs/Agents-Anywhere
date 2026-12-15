@@ -574,9 +574,26 @@ export function OrchesWorkspace({
 
   const handleOrchesConfig = useCallback(
     (configId: string, value: SelectionValue) => {
+      const clampOrchesThinking = (
+        reasoning?: string | null
+      ): AssistantModelPref["thinking"] | undefined => {
+        if (!reasoning) return undefined
+        if (reasoning === "xhigh" || reasoning === "max") return "high"
+        if (
+          reasoning === "off" ||
+          reasoning === "minimal" ||
+          reasoning === "low" ||
+          reasoning === "medium" ||
+          reasoning === "high"
+        ) {
+          return reasoning
+        }
+        return undefined
+      }
       if (configId === "model" && typeof value === "string") {
         const picked = orchesSelectableModels.find((m) => m.key === value)
         if (!picked) return
+        const mappedReasoning = clampOrchesThinking(picked.reasoning)
         if (picked.profileKind === "tokens-anywhere") {
           void setActiveModel({
             source: "tokens",
@@ -585,7 +602,7 @@ export function OrchesWorkspace({
             model: picked.id,
             modelName: picked.name,
             thinking:
-              picked.reasoning ??
+              mappedReasoning ??
               tokensModelConfigs[picked.id]?.thinking ??
               defaultThinkingForModel(picked.id),
             webSearch: activeModel?.webSearch ?? false,
@@ -599,7 +616,7 @@ export function OrchesWorkspace({
             model: picked.id,
             modelName: picked.name,
             apiKey: picked.apiKey,
-            thinking: picked.reasoning ?? activeModel?.thinking ?? "medium",
+            thinking: mappedReasoning ?? activeModel?.thinking ?? "medium",
             webSearch: activeModel?.webSearch ?? false,
           })
         }

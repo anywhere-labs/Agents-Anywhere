@@ -1231,6 +1231,7 @@ test("aa.v3.Agents: settings never leak env values, custom agents, lifecycle, in
   const piTerminal = await unary<{ status: string; terminal?: { command: string; args: string[] } }>(clientMesh, "sign_in", { agent_id: "pi" });
   assert.equal(piTerminal.status, "terminal");
   assert.deepEqual(piTerminal.terminal?.args, []);
+  assert.match(piTerminal.terminal?.command ?? "", /(?:^|[\\/])pi(?:\.cmd|\.exe)?$/i);
   await expectCode(unary(clientMesh, "sign_in", { agent_id: "dsh" }), "invalid_argument", "method_required");
 
   // subscription usage: 60s TTL in cache.db
@@ -1537,17 +1538,21 @@ test("launch spec: catalog → agent_configs / custom_agents, native executable 
   assert.equal(claudeOverride.spec.env.CLAUDE_CODE_EXECUTABLE, "/custom/claude");
   assert.deepEqual(claudeOverride.spec.args, []);
 
-  const pi = resolveAgentLaunchSpec({ agentId: "pi", catalog: AGENT_CATALOG, config: null, custom: null, program: null });
-  assert.ok(pi.ok && pi.spec.args.includes("--quiet-startup") && pi.spec.native === null);
-  // extra args on pi append after `-y @openma/pi-acp --quiet-startup` when command is not overridden
+  const pi = resolveAgentLaunchSpec({ agentId: "pi", catalog: AGENT_CATALOG, config: null, custom: null, program: "/bin/pi" });
+  assert.ok(pi.ok && pi.spec.native === "pi" && pi.spec.protocol === "aap");
+  assert.equal(pi.spec.command, "/bin/pi");
+  assert.equal(pi.spec.env.PI_EXECUTABLE, "/bin/pi");
+  assert.deepEqual(pi.spec.args, []);
+  // extra args on native pi pass straight through to the Pi worker
   const piExtra = resolveAgentLaunchSpec({
     agentId: "pi",
     catalog: AGENT_CATALOG,
-    config: { agentId: "pi", enabled: true, command: null, args: ["--debug"], env: null, gateway: null, providerId: null, scratchDirs: null, agyAppDataDir: null, autoTitle: null, updatedAt: "" },
+    config: { agentId: "pi", enabled: true, command: null, args: ["--no-extensions", "--verbose"], env: null, gateway: null, providerId: null, scratchDirs: null, agyAppDataDir: null, autoTitle: null, updatedAt: "" },
     custom: null,
-    program: null,
+    program: "/bin/pi",
   });
-  assert.ok(piExtra.ok && piExtra.spec.args.includes("@openma/pi-acp") && piExtra.spec.args.at(-1) === "--debug");
+  assert.ok(piExtra.ok && piExtra.spec.native === "pi" && piExtra.spec.protocol === "aap");
+  assert.deepEqual(piExtra.spec.args, ["--no-extensions", "--verbose"]);
 
   const agy = resolveAgentLaunchSpec({ agentId: "antigravity", catalog: AGENT_CATALOG, config: null, custom: null, program: "/bin/agy" });
   assert.ok(agy.ok && agy.spec.command === "/bin/agy" && agy.spec.args[0] === "acp");
@@ -1624,160 +1629,87 @@ test("launch spec: catalog → agent_configs / custom_agents, native executable 
   assert.equal(resolveAgentLaunchSpec({ agentId: "nope", catalog: AGENT_CATALOG, config: null, custom: null }).ok, false);
 });
 
-test("Pi launch passes the scanned Windows npm package directory to the ACP adapter", (t) => {
-  const envKey = "PI_ACP_PI_PACKAGE_DIR";
-  const prefix = makeTempDir(t, "pi npm install ");
-  const nodeModules = path.join(prefix, "node_modules");
-  const npxEntry = path.join(nodeModules, "npm", "bin", "npx-cli.js");
-  const nodeExe = path.join(prefix, "node.exe");
-  mkdirSync(path.dirname(npxEntry), { recursive: true });
-  writeFileSync(npxEntry, "");
-  writeFileSync(nodeExe, "");
-  writeFileSync(path.join(prefix, "npx.cmd"), '%~dp0\\node_modules\\npm\\bin\\npm-prefix.js\n%~dp0\\node_modules\\npm\\bin\\npx-cli.js\n');
-  const bin = path.join(nodeModules, ".bin");
-  const packageName = "@earendil-works/pi-coding-agent";
-  const packageDir = path.join(nodeModules, packageName);
-  mkdirSync(packageDir, { recursive: true });
-  mkdirSync(bin, { recursive: true });
-  writeFileSync(path.join(packageDir, "package.json"), JSON.stringify({ name: packageName, version: "1.8.0" }));
-
-  const options = {
-    agentId: "pi", catalog: AGENT_CATALOG, custom: null, config: null, platform: "windows", env: { PATH: prefix },
-  } as const;
-  for (const program of [path.join(prefix, "pi.cmd"), path.join(prefix, "pi"), path.join(bin, "pi.cmd")]) {
-    const launch = resolveAgentLaunchSpec({ ...options, program });
-    assert.ok(launch.ok);
-    assert.equal(launch.spec.command, nodeExe);
-    assert.deepEqual(launch.spec.args, [npxEntry, "-y", "@openma/pi-acp", "--quiet-startup"]);
-    assert.equal(launch.spec.env[envKey], packageDir);
-  }
-
-  for (const other of [
-    { ...options, program: path.join(prefix, "missing", "pi.cmd") },
-    { ...options, program: path.join(prefix, "pi.exe") },
-    { ...options, program: path.join(prefix, "pi"), platform: "linux" as const },
-  ]) {
-    const launch = resolveAgentLaunchSpec(other);
-    assert.ok(launch.ok);
-    assert.equal(launch.spec.env[envKey], undefined);
-  }
-
-  const program = path.join(prefix, "pi.cmd");
-  const config = {
-    agentId: "pi", enabled: true, command: null, args: null, env: { [envKey]: "chosen-install" },
-    gateway: null, providerId: null, scratchDirs: null, agyAppDataDir: null, autoTitle: null, updatedAt: "",
-  };
-  const configured = resolveAgentLaunchSpec({ ...options, program, config });
-  assert.ok(configured.ok);
-  assert.equal(configured.spec.env[envKey], "chosen-install");
-
-  const inherited = resolveAgentLaunchSpec({ ...options, program, env: { ...options.env, [envKey]: "inherited-install" } });
-  assert.ok(inherited.ok);
-  assert.equal(inherited.spec.env[envKey], undefined);
-
-  const fallback = resolveAgentLaunchSpec({ ...options, program, env: {} });
-  assert.ok(fallback.ok);
-  assert.equal(fallback.spec.command, "npx");
-  assert.equal(fallback.spec.env[envKey], packageDir);
-
-  const override = resolveAgentLaunchSpec({ ...options, program, config: { ...config, command: "custom-adapter", args: ["--custom"], env: {} } });
-  assert.ok(override.ok);
-  assert.equal(override.spec.command, "custom-adapter");
-  assert.deepEqual(override.spec.args, ["--custom"]);
-  assert.equal(override.spec.env[envKey], undefined);
-});
-
-test("Pi launch resolves managed installer releases layout (~/.pi/agent/install/current-version) on Windows and Unix", (t) => {
-  const envKey = "PI_ACP_PI_PACKAGE_DIR";
-  const packageName = "@earendil-works/pi-coding-agent";
-  const home = makeTempDir(t, "pi managed home ");
-  const agentDir = path.join(home, ".pi", "agent");
-  const binDir = path.join(agentDir, "bin");
-  const installDir = path.join(agentDir, "install");
-  const release18 = path.join(installDir, "releases", "1.8.0", "node_modules", ...packageName.split("/"));
-  mkdirSync(binDir, { recursive: true });
-  mkdirSync(release18, { recursive: true });
-  writeFileSync(path.join(installDir, "current-version"), "\uFEFF1.8.0\r\n");
-  writeFileSync(path.join(release18, "package.json"), JSON.stringify({ name: packageName, version: "1.8.0" }));
-  // Managed shim body does NOT embed the package name (reproducing why @openma/pi-acp fails from PATH alone).
-  const winShim = path.join(binDir, "pi.cmd");
-  writeFileSync(winShim, "@echo off\r\nsetlocal\r\n\"%~dp0..\\install\\node\\node.exe\" \"%~dp0launcher.mjs\" %*\r\n");
-  const unixShim = path.join(binDir, "pi");
-  writeFileSync(unixShim, "#!/bin/sh\nexec node \"$0.mjs\" \"$@\"\n");
-
-  // 1. Windows managed install resolved directly from scanned shim path (even without USERPROFILE).
-  const fromShim = resolveAgentLaunchSpec({
-    agentId: "pi",
-    catalog: AGENT_CATALOG,
-    custom: null,
-    config: null,
-    platform: "windows",
-    program: winShim,
-    env: {},
-  });
-  assert.ok(fromShim.ok);
-  assert.equal(fromShim.spec.env[envKey], release18);
-
-  // 2. Windows managed install resolved via USERPROFILE fallback when program is null or relocated.
-  const fromUserProfile = resolveAgentLaunchSpec({
-    agentId: "pi",
-    catalog: AGENT_CATALOG,
-    custom: null,
-    config: null,
-    platform: "windows",
-    program: null,
-    env: { UserProfile: home },
-  });
-  assert.ok(fromUserProfile.ok);
-  assert.equal(fromUserProfile.spec.env[envKey], release18);
-
-  // 3. Unix managed install also receives PI_ACP_PI_PACKAGE_DIR so npx's .bin/pi never shadows it.
-  const fromUnixShim = resolveAgentLaunchSpec({
+test("Pi native AAP launch resolves Unix/Windows executables directly without npx or pi-acp", () => {
+  // 1. Unix managed launcher wires directly into native Pi adapter + PI_EXECUTABLE
+  const unixLaunch = resolveAgentLaunchSpec({
     agentId: "pi",
     catalog: AGENT_CATALOG,
     custom: null,
     config: null,
     platform: "macos",
-    program: unixShim,
+    program: "/Users/me/.pi/agent/bin/pi",
     env: {},
   });
-  assert.ok(fromUnixShim.ok);
-  assert.equal(fromUnixShim.spec.env[envKey], release18);
+  assert.ok(unixLaunch.ok);
+  assert.equal(unixLaunch.spec.native, "pi");
+  assert.equal(unixLaunch.spec.protocol, "aap");
+  assert.equal(unixLaunch.spec.command, "/Users/me/.pi/agent/bin/pi");
+  assert.deepEqual(unixLaunch.spec.args, []);
+  assert.equal(unixLaunch.spec.env.PI_EXECUTABLE, "/Users/me/.pi/agent/bin/pi");
+  assert.equal(unixLaunch.spec.env.PI_ACP_PI_PACKAGE_DIR, undefined);
 
-  // 4. Case-insensitive existing PI_ACP_PI_PACKAGE_DIR on Windows is respected without overriding.
-  const caseInherited = resolveAgentLaunchSpec({
+  // 2. Windows .cmd shim wires directly into native Pi adapter (PiAgentAdapter handles Windows shim resolution)
+  const winLaunch = resolveAgentLaunchSpec({
     agentId: "pi",
     catalog: AGENT_CATALOG,
     custom: null,
     config: null,
     platform: "windows",
-    program: winShim,
-    env: { pi_acp_pi_package_dir: "custom-override" },
+    program: "C:\\Users\\me\\.pi\\agent\\bin\\pi.cmd",
+    env: {},
   });
-  assert.ok(caseInherited.ok);
-  assert.equal(caseInherited.spec.env[envKey], undefined);
+  assert.ok(winLaunch.ok);
+  assert.equal(winLaunch.spec.native, "pi");
+  assert.equal(winLaunch.spec.protocol, "aap");
+  assert.equal(winLaunch.spec.command, "C:\\Users\\me\\.pi\\agent\\bin\\pi.cmd");
+  assert.equal(winLaunch.spec.env.PI_EXECUTABLE, "C:\\Users\\me\\.pi\\agent\\bin\\pi.cmd");
+  assert.deepEqual(winLaunch.spec.args, []);
 
-  // 5. Fallback when current-version is missing: picks highest semver release under PI_CODING_AGENT_DIR/install/releases.
-  const customAgentDir = makeTempDir(t, "pi custom agent ");
-  const customInstall = path.join(customAgentDir, "install");
-  const r18 = path.join(customInstall, "releases", "1.8.0", "node_modules", ...packageName.split("/"));
-  const r110Beta = path.join(customInstall, "releases", "1.10.0-beta.1", "node_modules", ...packageName.split("/"));
-  const r110 = path.join(customInstall, "releases", "1.10.0", "node_modules", ...packageName.split("/"));
-  for (const [dir, version] of [[r18, "1.8.0"], [r110Beta, "1.10.0-beta.1"], [r110, "1.10.0"]] as const) {
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: packageName, version }));
-  }
-  const fromAgentDir = resolveAgentLaunchSpec({
+  // 3. Custom command override replaces both command and PI_EXECUTABLE while passing extra args and custom env
+  const override = resolveAgentLaunchSpec({
+    agentId: "pi",
+    catalog: AGENT_CATALOG,
+    custom: null,
+    config: {
+      agentId: "pi",
+      enabled: true,
+      command: "/opt/custom-pi/bin/pi",
+      args: ["--provider", "anthropic"],
+      env: { PI_CODING_AGENT_DIR: "/tmp/custom-pi-dir" },
+      gateway: null,
+      providerId: null,
+      scratchDirs: null,
+      agyAppDataDir: null,
+      autoTitle: null,
+      updatedAt: "",
+    },
+    platform: "linux",
+    program: "/usr/local/bin/pi",
+    env: {},
+  });
+  assert.ok(override.ok);
+  assert.equal(override.spec.native, "pi");
+  assert.equal(override.spec.protocol, "aap");
+  assert.equal(override.spec.command, "/opt/custom-pi/bin/pi");
+  assert.equal(override.spec.env.PI_EXECUTABLE, "/opt/custom-pi/bin/pi");
+  assert.equal(override.spec.env.PI_CODING_AGENT_DIR, "/tmp/custom-pi-dir");
+  assert.deepEqual(override.spec.args, ["--provider", "anthropic"]);
+  assert.notEqual(override.spec.fingerprint, unixLaunch.spec.fingerprint);
+
+  // 4. Fallback when scanned program is null falls back to bare `pi` without requiring npx
+  const fallback = resolveAgentLaunchSpec({
     agentId: "pi",
     catalog: AGENT_CATALOG,
     custom: null,
     config: null,
-    platform: "windows",
+    platform: "linux",
     program: null,
-    env: { PI_CODING_AGENT_DIR: customAgentDir },
+    env: {},
   });
-  assert.ok(fromAgentDir.ok);
-  assert.equal(fromAgentDir.spec.env[envKey], r110);
+  assert.ok(fallback.ok);
+  assert.equal(fallback.spec.native, "pi");
+  assert.equal(fallback.spec.command, "pi");
+  assert.equal(fallback.spec.env.PI_EXECUTABLE, undefined);
 });
 
 // ── 6. native AAP child over NDJSON stdio + unread overlay ───────────────────────────────────────────────────────

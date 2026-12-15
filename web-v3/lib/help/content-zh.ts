@@ -887,7 +887,8 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
               {
                 id: "pi",
                 name: "Pi",
-                summary: "轻量级极客编码 Agent，支持多模型供应商与安静启动模式。",
+                summary:
+                  "原生深度直连 Pi（无需 `npx` 桥接），支持权限与计划模式、项目信任确认、无损分叉回溯、实时压缩进度与多模型供应商。",
               },
               {
                 id: "qwen",

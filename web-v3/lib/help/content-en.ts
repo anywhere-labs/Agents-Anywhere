@@ -887,7 +887,8 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               {
                 id: "pi",
                 name: "Pi",
-                summary: "Lightweight coding agent with multi-provider support and quiet startup.",
+                summary:
+                  "First-party native Pi integration with permission & Plan modes, Project Trust prompts, native fork/rewind, live compaction progress, and multi-provider support.",
               },
               {
                 id: "qwen",

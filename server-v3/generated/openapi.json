@@ -5717,7 +5717,9 @@
                   "minimal",
                   "low",
                   "medium",
-                  "high"
+                  "high",
+                  "xhigh",
+                  "max"
                 ],
                 "type": "string"
               },
@@ -7119,7 +7121,9 @@
                   "minimal",
                   "low",
                   "medium",
-                  "high"
+                  "high",
+                  "xhigh",
+                  "max"
                 ],
                 "type": "string"
               },
