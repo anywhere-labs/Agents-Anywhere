@@ -79,8 +79,18 @@ private struct RootContainerView: View {
             } else {
                 SignInView(model: model)
                     .sheet(isPresented: $model.showingLanConnectSheet) {
+                        #if DEBUG
+                        let openManual = ProcessInfo.processInfo.environment["AA_DEBUG_OPEN_LOGIN_SHEET"] == "lan_manual"
+                        LanConnectSheet(
+                            model: model,
+                            fromSignIn: true,
+                            initialRoute: openManual ? .manual : .root
+                        )
+                        .tint(.primary)
+                        #else
                         LanConnectSheet(model: model, fromSignIn: true)
                             .tint(.primary)
+                        #endif
                     }
             }
         }

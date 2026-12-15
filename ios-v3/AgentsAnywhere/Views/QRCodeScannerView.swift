@@ -9,12 +9,14 @@ struct QRCodeScannerView: UIViewControllerRepresentable {
     let onCode: (String) -> Void
     let onError: (String) -> Void
     var onPasteRequested: (() -> Void)? = nil
+    var pasteButtonTitle: String = "从剪贴板读取登录码"
 
     func makeUIViewController(context: Context) -> QRScannerViewController {
         let controller = QRScannerViewController()
         controller.onCode = onCode
         controller.onError = onError
         controller.onPasteRequested = onPasteRequested
+        controller.pasteButtonTitle = pasteButtonTitle
         return controller
     }
 
@@ -22,6 +24,7 @@ struct QRCodeScannerView: UIViewControllerRepresentable {
         uiViewController.onCode = onCode
         uiViewController.onError = onError
         uiViewController.onPasteRequested = onPasteRequested
+        uiViewController.pasteButtonTitle = pasteButtonTitle
     }
 }
 
@@ -29,6 +32,7 @@ final class QRScannerViewController: UIViewController, AVCaptureMetadataOutputOb
     var onCode: ((String) -> Void)?
     var onError: ((String) -> Void)?
     var onPasteRequested: (() -> Void)?
+    var pasteButtonTitle: String = "从剪贴板读取登录码"
 
     private let session = AVCaptureSession()
     private var previewLayer: AVCaptureVideoPreviewLayer?
@@ -169,7 +173,7 @@ final class QRScannerViewController: UIViewController, AVCaptureMetadataOutputOb
         stack.addArrangedSubview(caption)
 
         var config = UIButton.Configuration.tinted()
-        config.title = "从剪贴板读取登录码"
+        config.title = pasteButtonTitle
         config.cornerStyle = .capsule
         config.baseForegroundColor = .white
         config.baseBackgroundColor = .white

@@ -1,8 +1,9 @@
 // Native LAN / VPN direct-connect & pairing sheet:
-//   - Tab 1 (`扫码 / 链接`): QR scanner + paste `aa-lan://v1?...` multi-endpoint pairing URI
-//   - Tab 2 (`附近设备`): Live Bonjour (`_agents-anywhere._tcp`) discovery with Anti-Detour greyout
-//   - Tab 3 (`手动输入`): Manual `IP / 域名:端口` (LAN, Tailscale, ZeroTier, EasyTier, WireGuard)
-//   - Handles both one-time `pair_token` fast pairing and full 8-char safety-code approval.
+//   - Single root discovery page: immediately scans nearby Bonjour (`_agents-anywhere._tcp`) hosts
+//     with live list + Anti-Detour greyout, anchored by two bottom actions:
+//       1. Prominent: 「扫码添加设备」 -> QR scanner (`aa-lan://v1?...`)
+//       2. Secondary: 「手动添加」 -> native `NavigationStack` push to address/port & clipboard URI page
+//   - Supports both one-time `pair_token` fast pairing and full 8-char safety-code approval.
 
 import AAClientCore
 import SwiftUI
@@ -22,31 +23,26 @@ enum LanEntryCopy {
     }
 }
 
+private enum LanConnectRoute: Hashable {
+    case manual
+    case pairing
+}
+
 struct LanConnectSheet: View {
     @Bindable var model: AppModel
     var fromSignIn: Bool = false
+    var initialRoute: LanConnectInitialRoute = .root
+
+    enum LanConnectInitialRoute {
+        case root
+        case manual
+    }
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
 
-    enum EntryTab: String, CaseIterable, Identifiable {
-        case scan
-        case nearby
-        case manual
-
-        var id: String { rawValue }
-
-        var title: String {
-            switch self {
-            case .scan: return "扫码 / 链接"
-            case .nearby: return "附近设备"
-            case .manual: return "手动输入"
-            }
-        }
-    }
-
     enum PairingPhase {
-        case browse
+        case idle
         case connecting(label: String)
         case confirmSAS(LanSASChallenge)
         case verifying(deviceName: String, sasCode: String?)
@@ -54,10 +50,11 @@ struct LanConnectSheet: View {
         case failed(String)
     }
 
-    @State private var selectedTab: EntryTab = .nearby
-    @State private var phase: PairingPhase = .browse
-    @State private var uriInput = ""
+    @State private var path: [LanConnectRoute] = []
+    @State private var phase: PairingPhase = .idle
     @State private var manualHostInput = ""
+    @State private var manualPortInput = String(LanConstants.defaultPort)
+    @State private var manualInlineError: String?
     @State private var showsCameraScanner = false
     @State private var scannerError: String?
     @State private var browser = LanBonjourBrowser()
@@ -67,33 +64,36 @@ struct LanConnectSheet: View {
         model.firstLevelKnownDeviceIDs()
     }
 
+    private var isConnectedPhase: Bool {
+        if case .connected = phase { return true }
+        return false
+    }
+
     var body: some View {
-        NavigationStack {
-            Group {
-                switch phase {
-                case .browse:
-                    browseContent
-                case .connecting(let label):
-                    connectingStateView(label: label)
-                case .confirmSAS(let challenge):
-                    confirmSASView(challenge)
-                case .verifying(let deviceName, let sasCode):
-                    verifyingStateView(deviceName: deviceName, sasCode: sasCode)
-                case .connected(let record):
-                    connectedSuccessView(record)
-                case .failed(let message):
-                    failedStateView(message: message)
+        NavigationStack(path: $path) {
+            discoveryRootView
+                .navigationDestination(for: LanConnectRoute.self) { route in
+                    switch route {
+                    case .manual:
+                        manualEntryPage
+                    case .pairing:
+                        pairingFlowContent
+                            .navigationTitle("配对设备")
+                            .navigationBarTitleDisplayMode(.inline)
+                            .navigationBarBackButtonHidden(isConnectedPhase)
+                            .toolbar {
+                                SheetCloseToolbar { closeSheet() }
+                            }
+                            .onDisappear {
+                                if !path.contains(.pairing) {
+                                    pairingTask?.cancel()
+                                    if !isConnectedPhase {
+                                        phase = .idle
+                                    }
+                                }
+                            }
+                    }
                 }
-            }
-            .navigationTitle(fromSignIn ? LanEntryCopy.useOnLocalNetwork : "添加内网设备")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                SheetCloseToolbar {
-                    pairingTask?.cancel()
-                    browser.stop()
-                    dismiss()
-                }
-            }
         }
         .appSheetPresentation(.expanded)
         .sheet(isPresented: $showsCameraScanner) {
@@ -101,7 +101,6 @@ struct LanConnectSheet: View {
                 QRCodeScannerView(
                     onCode: { raw in
                         showsCameraScanner = false
-                        uriInput = raw
                         startPairingFromURIString(raw)
                     },
                     onError: { err in
@@ -110,14 +109,12 @@ struct LanConnectSheet: View {
                     },
                     onPasteRequested: {
                         showsCameraScanner = false
-                        if let pasted = UIPasteboard.general.string, !pasted.isEmpty {
-                            uriInput = pasted
-                            startPairingFromURIString(pasted)
-                        }
-                    }
+                        pasteAndConnectURI(inlineOnError: false)
+                    },
+                    pasteButtonTitle: "从剪贴板读取配对链接"
                 )
                 .ignoresSafeArea()
-                .navigationTitle("扫描内网配对二维码")
+                .navigationTitle("扫码添加设备")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     SheetCloseToolbar { showsCameraScanner = false }
@@ -127,10 +124,11 @@ struct LanConnectSheet: View {
         }
         .onAppear {
             browser.start()
+            if initialRoute == .manual && path.isEmpty {
+                path = [.manual]
+            }
             if let pendingURI = model.pendingLanPairingURI, !pendingURI.isEmpty {
                 model.pendingLanPairingURI = nil
-                selectedTab = .scan
-                uriInput = pendingURI
                 startPairingFromURIString(pendingURI)
             }
         }
@@ -140,144 +138,191 @@ struct LanConnectSheet: View {
         }
     }
 
-    // MARK: - Browse View (3 Entry Modes)
+    // MARK: - Page 1: Immediate Scan & Discovered Devices + Bottom Two-Button Bar
 
-    private var browseContent: some View {
+    private var discoveryRootView: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 18) {
                 if fromSignIn && !model.lanDirectDevices.isEmpty {
                     savedLanWorkspaceBanner
                 }
 
-                Picker("连接方式", selection: $selectedTab) {
-                    ForEach(EntryTab.allCases) { tab in
-                        Text(tab.title).tag(tab)
+                if let scannerError {
+                    HStack(alignment: .top, spacing: 10) {
+                        AppSymbol("exclamationmark.triangle", size: 16)
+                            .foregroundStyle(.orange)
+                            .padding(.top, 1)
+                        Text(scannerError)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(AppTheme.cardFill(colorScheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
-                .pickerStyle(.segmented)
 
-                switch selectedTab {
-                case .nearby:
-                    nearbyDiscoverySection
-                case .scan:
-                    scanAndURISection
-                case .manual:
-                    manualAddressSection
+                // Section header with live scanning indicator + manual refresh
+                HStack(alignment: .center, spacing: 8) {
+                    Text("附近的设备")
+                        .font(.headline)
+                    if browser.isSearching {
+                        WebSpinner(size: 13)
+                    }
+                    Spacer(minLength: 8)
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        scannerError = nil
+                        browser.start()
+                    } label: {
+                        HStack(spacing: 4) {
+                            AppSymbol("arrow.clockwise", size: 13)
+                            Text("重新扫描")
+                                .font(.footnote.weight(.medium))
+                        }
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(AppTheme.secondaryFill(colorScheme), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if let err = browser.statusError {
+                    HStack(alignment: .top, spacing: 10) {
+                        AppSymbol("exclamationmark.triangle", size: 16)
+                            .foregroundStyle(.orange)
+                            .padding(.top, 1)
+                        Text(err)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(AppTheme.cardFill(colorScheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+
+                if browser.discoveredHosts.isEmpty {
+                    VStack(spacing: 12) {
+                        if browser.isSearching {
+                            WebSpinner(size: 22)
+                        } else {
+                            Image(systemName: "wifi")
+                                .font(.system(size: 26, weight: .light))
+                                .foregroundStyle(.secondary)
+                        }
+                        Text(browser.isSearching ? "正在扫描局域网内的设备…" : "暂未发现附近的设备")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                        Text("在电脑端的「设备设置 › 内网连接」开启内网服务后会自动出现；也可点下方扫码或手动添加。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 36)
+                    .padding(.horizontal, 20)
+                    .background(AppTheme.cardFill(colorScheme), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                } else {
+                    VStack(spacing: 8) {
+                        ForEach(browser.discoveredHosts) { host in
+                            let alreadyAdded = host.deviceID.map { knownFirstLevelIDs.contains($0) } ?? false
+                            discoveredHostRow(host: host, alreadyAdded: alreadyAdded)
+                        }
+                    }
                 }
             }
             .padding(.horizontal, 20)
-            .padding(.top, 14)
-            .padding(.bottom, 32)
+            .padding(.top, 10)
+            .padding(.bottom, 24)
             .frame(maxWidth: 560, alignment: .leading)
             .frame(maxWidth: .infinity)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 10) {
+                AppGlassButton(
+                    "扫码添加设备",
+                    systemImage: "qrcode.viewfinder",
+                    style: .prominent
+                ) {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    scannerError = nil
+                    showsCameraScanner = true
+                }
+
+                AppGlassButton(
+                    "手动添加",
+                    systemImage: "server.rack"
+                ) {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    manualInlineError = nil
+                    path.append(.manual)
+                }
+            }
+            .frame(maxWidth: 520)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 20)
+            .padding(.top, 14)
+            .padding(.bottom, 16)
+            .background {
+                LinearGradient(
+                    colors: [
+                        AppTheme.appBackground(colorScheme).opacity(0),
+                        AppTheme.appBackground(colorScheme).opacity(0.92),
+                        AppTheme.appBackground(colorScheme),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .ignoresSafeArea(edges: .bottom)
+            }
+        }
+        .navigationTitle(fromSignIn ? LanEntryCopy.useOnLocalNetwork : "添加内网设备")
+        .navigationBarTitleDisplayMode(.large)
+        .toolbar {
+            SheetCloseToolbar { closeSheet() }
         }
     }
 
     private var savedLanWorkspaceBanner: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Image(systemName: "wifi")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.primary)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("已有 \(model.lanDirectDevices.count) 台已配对的内网设备")
-                        .font(.subheadline.weight(.semibold))
-                    Text("无需登录云端账号，可直接进入内网工作台。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 4)
+        HStack(spacing: 12) {
+            Image(systemName: "wifi")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.primary)
+                .frame(width: 30, height: 30)
+                .background(AppTheme.secondaryFill(colorScheme), in: Circle())
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("已保存 \(model.lanDirectDevices.count) 台内网设备")
+                    .font(.subheadline.weight(.semibold))
+                Text("可直接进入工作台继续使用")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
-            AppGlassButton("直接进入内网工作台", systemImage: "arrow.right", style: .prominent) {
+            Spacer(minLength: 8)
+
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 Task {
                     await model.enterLanWorkbench()
                     dismiss()
                 }
+            } label: {
+                Text("进入")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AppTheme.appBackground(colorScheme))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(AppTheme.primaryText(colorScheme), in: Capsule())
             }
+            .buttonStyle(.plain)
         }
-        .padding(16)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
         .background(AppTheme.cardFill(colorScheme), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    // MARK: - Tab 1: Nearby Bonjour Discovery
-
-    private var nearbyDiscoverySection: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("同一局域网内发现的电脑")
-                        .font(.headline)
-                    Text("在电脑端的「设备设置 › 内网连接」中开启内网服务即可自动出现。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 8)
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    browser.start()
-                } label: {
-                    HStack(spacing: 5) {
-                        if browser.isSearching {
-                            WebSpinner(size: 13)
-                        } else {
-                            AppSymbol("arrow.clockwise", size: 14)
-                        }
-                        Text("刷新")
-                            .font(.footnote.weight(.medium))
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(AppTheme.secondaryFill(colorScheme), in: Capsule())
-                }
-                .buttonStyle(.plain)
-            }
-
-            if let err = browser.statusError {
-                HStack(alignment: .top, spacing: 10) {
-                    AppSymbol("exclamationmark.triangle", size: 16)
-                        .foregroundStyle(.orange)
-                        .padding(.top, 1)
-                    Text(err)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(AppTheme.cardFill(colorScheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            }
-
-            if browser.discoveredHosts.isEmpty {
-                VStack(spacing: 12) {
-                    if browser.isSearching {
-                        WebSpinner(size: 20)
-                    } else {
-                        Image(systemName: "wifi")
-                            .font(.system(size: 26, weight: .light))
-                            .foregroundStyle(.secondary)
-                    }
-                    Text(browser.isSearching ? "正在搜索附近的局域网设备…" : "暂未发现开启内网服务的设备")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.primary)
-                    Text("如果电脑在 Tailscale、ZeroTier 等虚拟内网或不同网段中，请切换到「扫码 / 链接」或「手动输入」。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 32)
-                .padding(.horizontal, 16)
-                .background(AppTheme.cardFill(colorScheme), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            } else {
-                VStack(spacing: 8) {
-                    ForEach(browser.discoveredHosts) { host in
-                        let alreadyAdded = host.deviceID.map { knownFirstLevelIDs.contains($0) } ?? false
-                        discoveredHostRow(host: host, alreadyAdded: alreadyAdded)
-                    }
-                }
-            }
-        }
     }
 
     private func discoveredHostRow(host: LanBonjourCandidate, alreadyAdded: Bool) -> some View {
@@ -296,7 +341,7 @@ struct LanConnectSheet: View {
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: "wifi")
-                    .font(.system(size: 16, weight: .medium))
+                    .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(alreadyAdded ? Color.secondary.opacity(0.45) : swatchColor)
                     .frame(width: 28, height: 28)
 
@@ -305,9 +350,10 @@ struct LanConnectSheet: View {
                         .font(.body.weight(.medium))
                         .foregroundStyle(alreadyAdded ? .secondary : .primary)
                         .lineLimit(1)
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         if let plat = host.platform, !plat.isEmpty {
                             Text(Self.formatPlatform(plat))
+                            Text("·")
                         }
                         Text(host.primaryAddressText)
                             .font(.system(.footnote, design: .monospaced))
@@ -340,117 +386,128 @@ struct LanConnectSheet: View {
         .disabled(alreadyAdded)
     }
 
-    // MARK: - Tab 2: QR Scan & Paste `aa-lan://v1`
+    // MARK: - Page 2: Native Pushed Manual Entry & Clipboard Pairing Link
 
-    private var scanAndURISection: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("扫描电脑上的内网配对二维码")
-                    .font(.headline)
-                Text("二维码内包含这台电脑的局域网与虚拟内网地址以及一次性配对凭证，扫码后即可快速完成加密配对。")
-                    .font(.footnote)
+    private var manualEntryPage: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                Text("输入电脑的局域网或虚拟内网地址与端口；首次连接需在电脑上核对 8 位安全码。")
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                AppGlassButton("打开相机扫码", systemImage: "qrcode.viewfinder", style: .prominent) {
-                    scannerError = nil
-                    showsCameraScanner = true
-                }
-                .padding(.top, 4)
+                HStack(alignment: .top, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("地址")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        UnderlinedTextField(
+                            placeholder: "192.168.1.20 或 100.64.0.8",
+                            text: $manualHostInput,
+                            keyboardType: .URL,
+                            textContentType: .URL,
+                            submitLabel: .go,
+                            onSubmit: { submitManualHostAndPort() }
+                        )
+                    }
+                    .frame(maxWidth: .infinity)
 
-                if let scannerError {
-                    Text(scannerError)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("端口")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        UnderlinedTextField(
+                            placeholder: "17420",
+                            text: $manualPortInput,
+                            keyboardType: .numberPad,
+                            submitLabel: .go,
+                            onSubmit: { submitManualHostAndPort() }
+                        )
+                    }
+                    .frame(width: 92)
+                }
+
+                if let manualInlineError {
+                    Text(manualInlineError)
                         .font(.footnote)
                         .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-            }
 
-            Divider()
-
-            VStack(alignment: .leading, spacing: 10) {
-                Text("或粘贴配对链接")
-                    .font(.headline)
-                HStack(spacing: 8) {
-                    TextField("aa-lan://v1?...", text: $uriInput)
-                        .font(.system(.subheadline, design: .monospaced))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 11)
-                        .background(
-                            AppTheme.cardFill(colorScheme),
-                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        )
-                    Button("粘贴") {
-                        if let text = UIPasteboard.general.string, !text.isEmpty {
-                            uriInput = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                        }
+                VStack(spacing: 12) {
+                    AppGlassButton(
+                        "连接并核对安全码",
+                        systemImage: "arrow.right",
+                        style: .prominent,
+                        disabled: manualHostInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ) {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        submitManualHostAndPort()
                     }
-                    .font(.subheadline.weight(.medium))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 11)
-                    .background(AppTheme.secondaryFill(colorScheme), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .buttonStyle(.plain)
+
+                    HStack(spacing: 12) {
+                        VStack { Divider() }
+                        Text("或")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        VStack { Divider() }
+                    }
+                    .padding(.vertical, 2)
+
+                    AppGlassButton(
+                        "粘贴配对链接",
+                        systemImage: "link"
+                    ) {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        pasteAndConnectURI(inlineOnError: true)
+                    }
                 }
 
-                AppGlassButton(
-                    "解析并连接",
-                    systemImage: "arrow.right",
-                    disabled: uriInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ) {
-                    startPairingFromURIString(uriInput)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("支持的地址格式")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text("• 物理局域网：192.168.1.42（默认端口 17420）\n• Tailscale / ZeroTier / WireGuard：100.88.1.9 或 mac.tail123.ts.net\n• IPv6：[fd00::1] 或直接填入完整 地址:端口")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineSpacing(3)
                 }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(AppTheme.cardFill(colorScheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
+            .padding(.horizontal, 20)
+            .padding(.top, 16)
+            .padding(.bottom, 32)
+            .frame(maxWidth: 560, alignment: .leading)
+            .frame(maxWidth: .infinity)
         }
-    }
-
-    // MARK: - Tab 3: Manual IP / Hostname Entry
-
-    private var manualAddressSection: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("输入电脑的内网或 VPN 地址")
-                    .font(.headline)
-                Text("支持局域网 IP、Tailscale / ZeroTier / EasyTier / WireGuard 地址或域名，默认端口为 17420。首次连接需要在电脑端核对 8 位安全码。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            UnderlinedTextField(
-                placeholder: "例如 192.168.1.20:17420 或 100.64.0.8",
-                text: $manualHostInput,
-                keyboardType: .URL,
-                textContentType: .URL,
-                submitLabel: .go,
-                onSubmit: { submitManualHost() }
-            )
-
-            AppGlassButton(
-                "连接并核对安全码",
-                systemImage: "wifi",
-                style: .prominent,
-                disabled: manualHostInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ) {
-                submitManualHost()
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("地址示例")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Text("• 物理局域网：192.168.1.42:17420\n• Tailscale / WireGuard：100.88.1.9 或 mac-studio.tail123.ts.net\n• IPv6：[fd00::1]:17420")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineSpacing(3)
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(AppTheme.cardFill(colorScheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .navigationTitle("手动添加")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            SheetCloseToolbar { closeSheet() }
         }
     }
 
     // MARK: - Pairing Phase Views
+
+    @ViewBuilder
+    private var pairingFlowContent: some View {
+        switch phase {
+        case .idle:
+            EmptyView()
+        case .connecting(let label):
+            connectingStateView(label: label)
+        case .confirmSAS(let challenge):
+            confirmSASView(challenge)
+        case .verifying(let deviceName, let sasCode):
+            verifyingStateView(deviceName: deviceName, sasCode: sasCode)
+        case .connected(let record):
+            connectedSuccessView(record)
+        case .failed(let message):
+            failedStateView(message: message)
+        }
+    }
 
     private func connectingStateView(label: String) -> some View {
         VStack(spacing: 18) {
@@ -464,8 +521,7 @@ struct LanConnectSheet: View {
                     .foregroundStyle(.secondary)
             }
             Button("取消") {
-                pairingTask?.cancel()
-                phase = .browse
+                cancelPairingAndPop()
             }
             .font(.subheadline)
             .padding(.top, 8)
@@ -516,8 +572,7 @@ struct LanConnectSheet: View {
                     }
 
                     Button("安全码不一致，取消配对") {
-                        pairingTask?.cancel()
-                        phase = .browse
+                        cancelPairingAndPop()
                     }
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -548,8 +603,7 @@ struct LanConnectSheet: View {
                     .multilineTextAlignment(.center)
             }
             Button("取消") {
-                pairingTask?.cancel()
-                phase = .browse
+                cancelPairingAndPop()
             }
             .font(.subheadline)
             .padding(.top, 8)
@@ -567,7 +621,7 @@ struct LanConnectSheet: View {
                 Text("已连接「\(record.name)」")
                     .font(.title2.weight(.bold))
                     .multilineTextAlignment(.center)
-                Text("已建立内网端到端加密连接，可直接在手机上浏览项目、发起对话和查看终端。")
+                Text("已建立局域网端到端加密连接，可直接在手机上浏览项目、发起对话和查看终端。")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -601,7 +655,7 @@ struct LanConnectSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             AppGlassButton("返回重试", systemImage: "arrow.clockwise", style: .prominent) {
-                phase = .browse
+                cancelPairingAndPop()
             }
             .frame(maxWidth: 280)
             Spacer()
@@ -609,27 +663,89 @@ struct LanConnectSheet: View {
         .padding(24)
     }
 
-    // MARK: - Pairing Actions
+    // MARK: - Actions
+
+    private func cancelPairingAndPop() {
+        pairingTask?.cancel()
+        phase = .idle
+        if path.last == .pairing {
+            path.removeLast()
+        }
+    }
+
+    private func closeSheet() {
+        pairingTask?.cancel()
+        browser.stop()
+        dismiss()
+    }
+
+    private func pasteAndConnectURI(inlineOnError: Bool) {
+        let raw = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !raw.isEmpty else {
+            let msg = "剪贴板为空，请先在电脑端复制内网配对链接。"
+            if inlineOnError {
+                manualInlineError = msg
+            } else {
+                phase = .failed(msg)
+                if path.last != .pairing { path.append(.pairing) }
+            }
+            return
+        }
+        guard LanCrypto.parsePairingURI(raw) != nil else {
+            let msg = "剪贴板中的内容不是有效的配对链接（需以 aa-lan://v1 开头）。"
+            if inlineOnError {
+                manualInlineError = msg
+            } else {
+                phase = .failed(msg)
+                if path.last != .pairing { path.append(.pairing) }
+            }
+            return
+        }
+        manualInlineError = nil
+        startPairingFromURIString(raw)
+    }
 
     private func startPairingFromURIString(_ raw: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         guard let parsed = LanCrypto.parsePairingURI(trimmed) else {
             phase = .failed("无法识别该内网配对链接，请确认是完整的 aa-lan://v1 链接。")
+            if path.last != .pairing { path.append(.pairing) }
             return
         }
         let label = parsed.deviceName
             ?? parsed.endpoints.first.map { LanCrypto.formatEndpointHostPort(host: $0.host, port: $0.port) }
-            ?? "内网设备"
+            ?? "局域网设备"
         startPairing(uri: trimmed, manualEndpoints: [], label: label)
     }
 
-    private func submitManualHost() {
-        let trimmed = manualHostInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let spec = LanCrypto.parseEndpointString(trimmed, defaultPort: LanConstants.defaultPort, kind: .custom) else {
-            phase = .failed("地址格式无法识别，请输入类似 192.168.1.20:17420 或 100.64.0.8 的地址。")
+    private func submitManualHostAndPort() {
+        let hostTrimmed = manualHostInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !hostTrimmed.isEmpty else {
+            manualInlineError = "请输入电脑的局域网或虚拟内网地址。"
             return
         }
+        // If user pasted a full `aa-lan://v1?...` URI into the address field, handle it seamlessly!
+        if LanCrypto.parsePairingURI(hostTrimmed) != nil {
+            manualInlineError = nil
+            startPairingFromURIString(hostTrimmed)
+            return
+        }
+        let portTrimmed = manualPortInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsedPort: Int
+        if portTrimmed.isEmpty {
+            parsedPort = LanConstants.defaultPort
+        } else if let p = Int(portTrimmed), (1...65535).contains(p) {
+            parsedPort = p
+        } else {
+            manualInlineError = "端口号需为 1–65535 之间的数字（默认 17420）。"
+            return
+        }
+        guard let spec = LanCrypto.parseEndpointString(hostTrimmed, defaultPort: parsedPort, kind: .custom) else {
+            manualInlineError = "地址格式无法识别，请输入类似 192.168.1.20 或 100.64.0.8 的地址。"
+            return
+        }
+        manualInlineError = nil
         startPairing(
             uri: nil,
             manualEndpoints: [spec],
@@ -640,6 +756,9 @@ struct LanConnectSheet: View {
     private func startPairing(uri: String?, manualEndpoints: [LanEndpointSpec], label: String) {
         pairingTask?.cancel()
         phase = .connecting(label: label)
+        if path.last != .pairing {
+            path.append(.pairing)
+        }
         let known = model.firstLevelKnownDeviceIDs()
         pairingTask = Task {
             do {
