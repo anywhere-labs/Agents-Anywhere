@@ -1,17 +1,17 @@
 # Agents Anywhere v3 Web Workbench (`web-v3`) — Agent Guidelines
 
-`web-v3/` is the AA v3 Web Workbench & Portable Assistant (Pi Lite) built on **Next.js 16 (App Router) + Tailwind CSS v4 + Base UI + Anywhere UI + MeshCall v0.4 (`meshcall/web`)**.
+`web-v3/` is the AA v3 Web Workbench & Portable Assistant (Pi Lite) built on **Next.js 16 (App Router) + Tailwind CSS v4 + Base UI + Anywhere UI + MeshCall v0.5 (`meshcall/web`)**.
 
 Read [`.agents/skills/anywhere-ui/SKILL.md`](./.agents/skills/anywhere-ui/SKILL.md) before adding or modifying UI components.
 
 ## Architecture Map
 
-- `lib/types/v3.ts` — Unified TypeScript types matching `contracts/aa-v3/1.0/*`, `connector-v3/src/core/timeline.ts`, and `server-v3`.
+- `lib/types/v3.ts` — Unified TypeScript types matching `contracts/aa-v3/*`, `connector-v3/generated/`, and `server-v3`.
 - `lib/storage/idb.ts` — Browser IndexedDB vault (`aa-v3-vault`) for client X25519 identity, multi-account sessions, immutable E2EE device trusts (`require_e2ee: true`, `trust_tier: "web_browser"`), offline session cache, assistant conversations, cached DEK, Cloud VFS, and user preferences.
 - `lib/api/control-http.ts` — Typed HTTP + SSE client for `server-v3` (`/auth/*`, `/devices/register`, `/drive/*`, `/admin/drive/policies/*`, `/assistant/*`, `/mcp/grants`).
 - `lib/auth/oidc.ts` — Browser OAuth 2.0 / OIDC PKCE S256 client (`oidc` auth mode).
-- `lib/mesh/control-client.ts` & `lib/mesh/device-tunnel.ts` — `meshcall/web` control plane (`aa.v3.Control`) and dual-mode device tunnel manager (`Noise_IK` / `Noise_IKpsk2` + normal tunnels).
-- `lib/mesh/pairing.ts` & `lib/mesh/session-merge.ts` — Out-of-band `aa-pair://v1/...` parser, SHA-256 key fingerprint formatter, and cross-client 5-rule session merger (verified against `../contracts/aa-v3/1.0/fixtures/session-merge.json`).
+- `lib/mesh/control-client.ts` & `lib/mesh/device-tunnel.ts` — `meshcall/web` control plane (`aa.v3.Control`) and dual-mode device tunnel manager (`Noise_IK_25519_AESGCM_SHA256` + normal tunnels).
+- `lib/mesh/pairing.ts` & `lib/mesh/session-merge.ts` — Commit-Reveal 8-character Crockford Base32 SAS pairing (`../contracts/aa-v3/sas-vectors.json`), SHA-256 key fingerprint formatter, and cross-client session merger (`../contracts/aa-v3/session-merge-vectors.json`).
 - `lib/assistant/{crypto,sync,tokens,vfs,mcp-client,runtime}.ts` — Lazy-loaded Pi Lite agent, arbitrary-password PBKDF2 + AES-256-GCM KEK/DEK encryption, dual-fingerprint sync, Tokens Anywhere PKCE + single-key reuse, OPFS/IDB Cloud VFS, and Streamable HTTP MCP client.
 - `lib/terminal/{session,keys,touch,mesh-transport,bridge-transport}.ts` & `components/terminal/*` — Framework-free `aa.v3.Terminals` client (snapshot/seq resume, controller/generation rules, auto-claim, keep_size), key→sequence map, touch gesture state machine, MeshCall duplex and mobile `term.*` bridge transports, and the xterm.js view (`docs/v3/terminal-proposal.md`).
 - `embed/` — Single-file mobile WebView render bundle (`aa.render/2`, `docs/v3/mobile-bridge.md`): `embed/src/protocol.ts` is the bridge's source of truth (`embed/protocol.schema.json` is generated from it); it reuses `components/conversation/*` and `components/terminal/terminal-view.tsx` as they are. Build with `corepack yarn embed:build`, check with `corepack yarn embed:smoke`.

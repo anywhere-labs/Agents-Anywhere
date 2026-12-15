@@ -83,13 +83,25 @@ class DeviceInfoCache {
     const running = flights.get(device.id)
     if (running) return running
     const task = (async () => {
-      this.set(manager, device.id, { loading: true, error: null })
+      const hadStatus = Boolean(current.status)
+      if (!hadStatus || current.error) {
+        this.set(manager, device.id, { loading: true, error: null })
+      }
       try {
         const [status, settings] = await Promise.all([
           manager.getDeviceStatus(device),
           manager.getDeviceSettings(device).catch(() => null),
         ])
-        this.set(manager, device.id, { status, settings, loading: false, error: null })
+        const latest = this.get(manager, device.id)
+        const unchanged =
+          !latest.loading &&
+          latest.error === null &&
+          latest.status !== null &&
+          JSON.stringify(latest.status) === JSON.stringify(status) &&
+          JSON.stringify(latest.settings) === JSON.stringify(settings)
+        if (!unchanged) {
+          this.set(manager, device.id, { status, settings, loading: false, error: null })
+        }
         this.failedAt.get(manager)?.delete(device.id)
       } catch (err) {
         let failures = this.failedAt.get(manager)
@@ -122,6 +134,12 @@ class DeviceInfoCache {
             ...(settings.allow_cloud_mcp !== undefined ? { allow_cloud_mcp: settings.allow_cloud_mcp } : {}),
           }
         : current.status
+    if (
+      JSON.stringify(current.settings) === JSON.stringify(settings) &&
+      JSON.stringify(current.status) === JSON.stringify(nextStatus)
+    ) {
+      return
+    }
     this.set(manager, deviceId, { settings, status: nextStatus })
   }
 
@@ -130,6 +148,8 @@ class DeviceInfoCache {
     deviceId: string,
     remoteUpdate: DeviceRemoteUpdateState | null
   ) {
+    const current = this.get(manager, deviceId)
+    if (JSON.stringify(current.remoteUpdate) === JSON.stringify(remoteUpdate)) return
     this.set(manager, deviceId, { remoteUpdate })
   }
 
@@ -338,6 +358,8 @@ class DeviceInfoCache {
   patchAgentScratchDirs(manager: DeviceTunnelManager, deviceId: string, agentId: string, dirs: readonly string[]) {
     const current = this.get(manager, deviceId)
     if (!current.status) return
+    const prevDirs = current.status.agent_scratch_dirs?.[agentId]
+    if (prevDirs && prevDirs.join("\0") === dirs.join("\0")) return
     const nextScratch = { ...(current.status.agent_scratch_dirs ?? {}), [agentId]: [...dirs] }
     this.set(manager, deviceId, {
       status: {
@@ -439,9 +461,11 @@ export function useTemporarySessionContext(
     deviceInfoCache.version,
     deviceInfoCache.version
   )
+  const rawTargetIds = deviceIds ?? devices.map((d) => d.id)
+  const targetIdsKey = rawTargetIds.join("\0")
   const targetIds = useMemo(
-    () => (deviceIds ? [...deviceIds] : devices.map((d) => d.id)),
-    [deviceIds, devices]
+    () => (targetIdsKey ? targetIdsKey.split("\0") : []),
+    [targetIdsKey]
   )
   return useMemo(() => {
     void version

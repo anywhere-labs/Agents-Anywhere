@@ -3,7 +3,7 @@
 // Installing a built-in catalog agent on a device (`aa.v3.Agents/install`):
 // one-click execution (with full exit_code/error/output feedback) or copy command into device terminal.
 import { useCallback, useEffect, useRef, useState } from "react"
-import { ChevronDownIcon, ChevronRightIcon, ExternalLinkIcon, LoaderCircleIcon, TerminalIcon } from "lucide-react"
+import { ChevronDownIcon, ChevronRightIcon, ExternalLinkIcon, InfoIcon, LoaderCircleIcon, TerminalIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { CopyButton } from "@/components/copy-button"
@@ -12,11 +12,22 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { AgentIcon } from "@/components/workbench/agent-icon"
+import {
+  InstallProgressBar,
+  formatInstallElapsed,
+  installStageLabelKey,
+} from "@/components/workbench/install-progress-bar"
 import { Group } from "@/components/workbench/settings-parts"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager, InstallAgentResponse } from "@/lib/mesh/device-tunnel"
 import type { AgentEntry, DeviceRecord } from "@/lib/types/v3"
 import { isInstalled, isInstalling, preferredMethod } from "@/lib/workbench/agents"
+import {
+  markAgentInstallFinished,
+  markAgentInstallStarted,
+  useInstallElapsedSeconds,
+  useTrackedAgentInstall,
+} from "@/lib/workbench/agent-install-tracker"
 import { openExternalUrl, resolveDshDownloadUrl } from "@/lib/workbench/dsh-download"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
@@ -46,7 +57,7 @@ export function AgentInstallDialog({
   entry: AgentEntry | null
   onEntry: (entry: AgentEntry) => void
   onSearch: () => Promise<void>
-  onOpenTerminal: () => void
+  onOpenTerminal?: () => void
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -82,21 +93,28 @@ export function AgentInstallBody({
   entry: AgentEntry
   onEntry: (entry: AgentEntry) => void
   onSearch: () => Promise<void>
-  onOpenTerminal: () => void
+  onOpenTerminal?: () => void
   onClose: () => void
 }) {
   const { t } = useI18n()
   const online = device?.presence === "online"
   const methods = entry.install?.methods ?? []
   const job = entry.install?.job
-  const [methodId, setMethodId] = useState(() => preferredMethod(entry) ?? "")
+  const trackedInstall = useTrackedAgentInstall(device?.id, entry.id)
+  const [methodId, setMethodId] = useState(() => {
+    const activeMethod = isInstalling(job) ? job?.method : trackedInstall?.method
+    if (activeMethod && methods.some((m) => m.id === activeMethod)) return activeMethod
+    return preferredMethod(entry) ?? ""
+  })
   const [pending, setPending] = useState<"install" | "search" | null>(null)
   const [lastResult, setLastResult] = useState<InstallAgentResponse | null>(null)
-  const [showLogs, setShowLogs] = useState(true)
+  const [showLogs, setShowLogs] = useState(() => job?.state === "failed")
   const [guidedCheckedNotFound, setGuidedCheckedNotFound] = useState(false)
   const searchInFlightRef = useRef(false)
   const lastAutoRecheckRef = useRef(0)
-  const installing = pending === "install" || isInstalling(job)
+  const installing = pending === "install" || isInstalling(job) || trackedInstall !== null
+  const startedAtMs = job?.started_at ? Date.parse(job.started_at) : trackedInstall?.startedAtMs ?? null
+  const elapsedSeconds = useInstallElapsedSeconds(installing, startedAtMs)
   const launcher = entry.missing ? (LAUNCHERS[entry.missing] ?? { name: entry.missing, href: undefined }) : null
   const isExternalLauncher = Boolean(entry.missing && Object.hasOwn(LAUNCHERS, entry.missing))
   const method = methods.find((m) => m.id === methodId) ?? methods[0]
@@ -106,8 +124,11 @@ export function AgentInstallBody({
   const isGuidedAppSetup = isDshPluginSetup || isWorkBuddySetup
 
   useEffect(() => {
-    if (installed) onClose()
-  }, [installed, onClose])
+    if (installed) {
+      if (device?.id) markAgentInstallFinished(device.id, entry.id)
+      onClose()
+    }
+  }, [device?.id, entry.id, installed, onClose])
 
   const search = useCallback(
     async (source: "manual" | "auto" = "manual") => {
@@ -151,6 +172,8 @@ export function AgentInstallBody({
     if (!tunnelManager || !device || !method) return
     setPending("install")
     setLastResult(null)
+    setShowLogs(false)
+    markAgentInstallStarted(device.id, entry.id, method.id)
     try {
       const { result, entry: updated } = await tunnelManager.installAgent(device, entry.id, method.id)
       setLastResult(result)
@@ -169,6 +192,7 @@ export function AgentInstallBody({
       const info = inspectRpcError(err)
       toast.error(info.message)
     } finally {
+      markAgentInstallFinished(device.id, entry.id)
       setPending(null)
     }
   }
@@ -180,7 +204,7 @@ export function AgentInstallBody({
     } catch {
       toast.error(t("common.copyFailed"))
     }
-    onOpenTerminal()
+    onOpenTerminal?.()
   }
 
   const copyAndOpen = async () => {
@@ -192,6 +216,13 @@ export function AgentInstallBody({
   const effectiveError = lastResult?.error ?? job?.error
   const effectiveExitCode = lastResult?.exit_code ?? job?.exit_code
   const effectiveOutput = lastResult?.output ?? job?.output ?? ""
+  const effectiveProgress = installing
+    ? typeof job?.progress === "number" && Number.isFinite(job.progress)
+      ? job.progress
+      : null
+    : null
+  const stageText = t(installStageLabelKey(job?.stage))
+  const sourceDetail = installing && job?.detail ? job.detail : null
 
   let status: string | null = null
   if (effectiveState === "waiting") status = t("install.waiting")
@@ -284,10 +315,12 @@ export function AgentInstallBody({
               </div>
               {!method.available && <p className="text-xs text-muted-foreground">{t("install.needs", { program: method.needs ?? "" })}</p>}
               <div className="flex flex-wrap items-center justify-end gap-2">
-                <Button variant="outline" size="sm" disabled={installing || !online} onClick={() => void copyAndOpen()}>
-                  <TerminalIcon className="size-3.5" />
-                  {t("install.terminal")}
-                </Button>
+                {onOpenTerminal && (
+                  <Button variant="outline" size="sm" disabled={installing || !online} onClick={() => void copyAndOpen()}>
+                    <TerminalIcon className="size-3.5" />
+                    {t("install.terminal")}
+                  </Button>
+                )}
                 <Button
                   size="sm"
                   disabled={installing || pending !== null || !online || !method.available}
@@ -297,6 +330,46 @@ export function AgentInstallBody({
                   {installing ? t("install.running") : t("install.oneClick")}
                 </Button>
               </div>
+              {installing && (
+                <div
+                  data-slot="install-progress-panel"
+                  className="space-y-2.5 rounded-xl bg-background/70 px-3.5 py-3 ring-1 ring-border/60"
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span
+                      role="status"
+                      aria-live="polite"
+                      className="flex min-w-0 items-center gap-1.5 font-medium text-foreground"
+                    >
+                      <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" aria-hidden="true" />
+                      <span className="truncate">{stageText}</span>
+                    </span>
+                    <span className="shrink-0 text-muted-foreground tabular-nums">
+                      {effectiveProgress !== null
+                        ? `${Math.round(effectiveProgress)}%`
+                        : formatInstallElapsed(t, elapsedSeconds)}
+                    </span>
+                  </div>
+                  <InstallProgressBar value={effectiveProgress} ariaLabel={stageText} />
+                  {(sourceDetail || effectiveProgress !== null) && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground tabular-nums">
+                      <span className="truncate">
+                        {sourceDetail ? t("install.sourceDetail", { source: sourceDetail }) : ""}
+                      </span>
+                      {effectiveProgress !== null && elapsedSeconds > 0 && (
+                        <span className="shrink-0">{formatInstallElapsed(t, elapsedSeconds)}</span>
+                      )}
+                    </div>
+                  )}
+                  <p
+                    data-slot="install-background-safe-hint"
+                    className="flex items-start gap-1.5 text-xs leading-relaxed text-muted-foreground"
+                  >
+                    <InfoIcon className="mt-0.5 size-3.5 shrink-0 opacity-75" aria-hidden="true" />
+                    <span>{t("install.backgroundSafeHint")}</span>
+                  </p>
+                </div>
+              )}
               {(status || effectiveOutput) && (
                 <div className="space-y-2 border-t border-border pt-3">
                   {status && (
@@ -334,7 +407,9 @@ export function AgentInstallBody({
             searching={pending === "search"}
             notDetectedYet={guidedCheckedNotFound && !installed}
             onSearch={() => void search("manual")}
-            onCopyCliAndOpenTerminal={() => void copyCommandAndOpenTerminal(DSH_PLUGIN_CLI_COMMAND)}
+            onCopyCliAndOpenTerminal={
+              onOpenTerminal ? () => void copyCommandAndOpenTerminal(DSH_PLUGIN_CLI_COMMAND) : undefined
+            }
           />
         )}
 
@@ -383,10 +458,12 @@ export function AgentInstallBody({
                     <ExternalLinkIcon className="size-3.5" aria-hidden="true" />
                   </Button>
                 )}
-                <Button variant="outline" size="sm" disabled={!online} onClick={onOpenTerminal}>
-                  <TerminalIcon className="size-3.5" aria-hidden="true" />
-                  {t("install.openTerminal")}
-                </Button>
+                {onOpenTerminal && (
+                  <Button variant="outline" size="sm" disabled={!online} onClick={onOpenTerminal}>
+                    <TerminalIcon className="size-3.5" aria-hidden="true" />
+                    {t("install.openTerminal")}
+                  </Button>
+                )}
               </div>
             </div>
           </Group>
@@ -420,7 +497,7 @@ export function DshPluginInstallSection({
   notDetectedYet: boolean
   initialMode?: "desktop" | "cli"
   onSearch: () => void
-  onCopyCliAndOpenTerminal: () => void
+  onCopyCliAndOpenTerminal?: () => void
 }) {
   const { t } = useI18n()
   const [mode, setMode] = useState<"desktop" | "cli">(initialMode)
@@ -546,12 +623,14 @@ export function DshPluginInstallSection({
                 <span className="min-w-0 flex-1 leading-relaxed">{t("install.dsh.cliStep2")}</span>
               </li>
             </ol>
-            <div className="flex justify-end">
-              <Button variant="outline" size="sm" disabled={!online} onClick={onCopyCliAndOpenTerminal}>
-                <TerminalIcon className="size-3.5" aria-hidden="true" />
-                {t("install.terminal")}
-              </Button>
-            </div>
+            {onCopyCliAndOpenTerminal && (
+              <div className="flex justify-end">
+                <Button variant="outline" size="sm" disabled={!online} onClick={onCopyCliAndOpenTerminal}>
+                  <TerminalIcon className="size-3.5" aria-hidden="true" />
+                  {t("install.terminal")}
+                </Button>
+              </div>
+            )}
           </TabsContent>
         </Tabs>
 

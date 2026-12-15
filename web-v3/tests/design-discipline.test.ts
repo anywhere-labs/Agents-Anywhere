@@ -123,6 +123,13 @@ describe("Anywhere UI design discipline", () => {
 
     const sidePanel = readFileSync(path.join(root, "components/conversation/side-panel.tsx"), "utf8")
     expect(sidePanel).toContain("overflow-y-auto overscroll-contain")
+
+    // Chrome 144+ applies `overscroll-behavior` to non-scrollable `overflow: hidden` elements
+    // (such as `.truncate` file-tree row labels). Applying `overscroll-behavior` via a universal
+    // descendant selector inside `.aa-mobile-embed-sheet` traps touch drags on Android WebView 144+.
+    expect(css).not.toMatch(/\.aa-mobile-embed-sheet\s+\*\s*\{[^}]*overscroll-behavior/s)
+    expect(css).toContain(".aa-mobile-embed-sheet .overflow-y-auto")
+    expect(css).toContain(".aa-mobile-embed-sheet .overflow-auto")
   })
 
   it("keeps mobile-embed workarounds and descendant transition-killing rules out of shared UI primitives", () => {

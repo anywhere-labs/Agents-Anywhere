@@ -333,6 +333,7 @@ function DeviceWorkbenchPageInner() {
     refreshDesktopState,
     refreshDevices,
     refreshSessions,
+    patchLocalSessionMeta,
     refreshDeviceProjects,
     ensureDeviceProject,
     updateDeviceProject,
@@ -667,8 +668,8 @@ function DeviceWorkbenchPageInner() {
   const retryDeviceNow = useCallback(() => {
     void reload()
     void deviceAgents.search()
-    if (device) void refreshDeviceProjects(device.id)
-  }, [device, deviceAgents, refreshDeviceProjects, reload])
+    if (deviceId) void refreshDeviceProjects(deviceId)
+  }, [deviceAgents, deviceId, refreshDeviceProjects, reload])
 
   // Auto-reconnect when an online device fails its status/tunnel read transiently (with jittered backoff + foreground wake).
   const [deviceReconnectAttempt, setDeviceReconnectAttempt] = useState(0)
@@ -694,11 +695,11 @@ function DeviceWorkbenchPageInner() {
         await reload()
         if (abort.signal.aborted) return
         void deviceAgents.search()
-        if (device) void refreshDeviceProjects(device.id)
+        if (deviceId) void refreshDeviceProjects(deviceId)
       }
     })()
     return () => abort.abort()
-  }, [device, deviceAgents, refreshDeviceProjects, reload, shouldAutoReconnectDevice])
+  }, [deviceAgents, deviceId, refreshDeviceProjects, reload, shouldAutoReconnectDevice])
 
   useEffect(() => {
     if (!device || !deviceOnline) {
@@ -880,11 +881,13 @@ function DeviceWorkbenchPageInner() {
   const toggleSessionPin = (s: SessionSummary) => {
     const nextPinned = !isSessionPinned(s)
     setPrefs((p) => ({ pins: toggleIn(p.pins, sessionKey(s), nextPinned) }))
+    patchLocalSessionMeta(s.device_id, s.id, { pinned: nextPinned })
     if (tunnelManager && tunnelDevice && online) {
       void tunnelManager
         .setSessionPinned(tunnelDevice, s.id, nextPinned)
-        .then(() => refreshSessions())
-        .catch(() => undefined)
+        .catch(() => {
+          void refreshSessions(s.device_id)
+        })
     }
   }
 

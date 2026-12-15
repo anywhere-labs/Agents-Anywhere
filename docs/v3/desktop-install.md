@@ -7,7 +7,7 @@
 - **主路径（v3 专属）**：`<OS user home>/.agents-anywhere/desktop-v3.json`
   - 始终基于操作系统用户主目录（Node 使用 `os.userInfo().homedir`），不随 `AA_CONNECTOR_DATA_DIR` 改变，确保外部集成方始终可在固定位置只读发现。
   - 目录权限 `0700`，文件权限 `0600`，使用临时文件 + `fsync` + 原子 `rename` 写入，并经短期文件锁（`<file>.lock.json`）串行化并发写入。
-- **兼容路径**：`desktop-v3` 启动时仍同步更新 `<OS user home>/.agents-anywhere/connector-runtime.json` 的 `desktop` 字段（见 `contracts/local-machine/2.0/README.md`），保持对现有只读消费者与旧版插件的向后兼容。
+- **兼容路径**：`desktop-v3` 启动时仍同步更新 `<OS user home>/.agents-anywhere/connector-runtime.json` 的 `desktop` 字段（历史 v2 格式见 `_deprecated/v2/contracts/local-machine/2.0/README.md`），保持对现有只读消费者与旧版插件的向后兼容。
 
 ## Schema（`v: 1`）
 
@@ -53,7 +53,7 @@
 2. **幂等写入**：
    - 比较除 `updatedAt` 外的全部字段；完全一致时不重写文件，避免触发不必要的文件监听或磁盘写入。
 3. **只增不破**：
-   - 写入 `connector-runtime.json` 时遵循 `contracts/local-machine/2.0` 规则，保留 `connectorIds`、`runtime`、`onboarding` 与未知字段。
+   - 写入 `connector-runtime.json` 时遵循历史 `local-machine/2.0` 兼容格式，保留 `connectorIds`、`runtime`、`onboarding` 与未知字段。
 
 ## 消费与静默拉起规则（DSH 插件等只读集成方）
 

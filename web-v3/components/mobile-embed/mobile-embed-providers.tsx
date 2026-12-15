@@ -595,6 +595,7 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
       refreshDevices: async () => undefined,
       refreshSessions: async () => undefined,
       prependLocalSession: () => undefined,
+      patchLocalSessionMeta: () => undefined,
       refreshDeviceProjects,
       ensureDeviceProject: async (deviceId, cwd, name) => {
         const dev = deviceMap[deviceId] ?? {

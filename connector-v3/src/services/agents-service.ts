@@ -139,6 +139,40 @@ export const AgentInstallMethodSchema = z
   })
   .meta({ id: "AgentInstallMethod" });
 
+export const AgentInstallJobStageSchema = z.enum([
+  "preparing",
+  "probing_registry",
+  "bootstrapping_runtime",
+  "downloading",
+  "installing",
+  "verifying",
+  "succeeded",
+  "failed",
+]);
+
+export type AgentInstallJobStage = z.infer<typeof AgentInstallJobStageSchema>;
+
+export const AgentInstallJobSchema = z
+  .object({
+    method: z.string(),
+    state: z.enum(["running", "succeeded", "failed"]),
+    /** Current installation phase (optional for backward compatibility with older connectors). */
+    stage: AgentInstallJobStageSchema.optional(),
+    /** 0..100 when determinate; `null` or omitted when indeterminate. */
+    progress: z.number().int().min(0).max(100).nullable().optional(),
+    /** Optional contextual source label such as the chosen npm registry host. */
+    detail: z.string().nullable().optional(),
+    started_at: z.string(),
+    ended_at: z.string().nullable().optional(),
+    exit_code: z.number().int().nullable().optional(),
+    error: z.string().nullable().optional(),
+    /** Tail of live installer output streamed while running and retained on finish. */
+    output: z.string().optional(),
+  })
+  .meta({ id: "AgentInstallJob" });
+
+export type AgentInstallJobInfo = z.infer<typeof AgentInstallJobSchema>;
+
 export const AgentInfoSchema = z
   .object({
     agent_id: z.string(),
@@ -162,6 +196,8 @@ export const AgentInfoSchema = z
     website: z.string().nullable(),
     login: z.array(z.string()).nullable(),
     install_methods: z.array(AgentInstallMethodSchema),
+    /** Active or most recent one-click install job on this device (omitted when none). */
+    install_job: AgentInstallJobSchema.optional(),
     /** True for built-in agents that have local launch overrides (command, args, or env vars). */
     customized: z.boolean(),
     /** True when the agent supports non-interactive sign-out on this device. */
@@ -619,10 +655,11 @@ export interface InstallRunResult {
 /** Runs an install or update command of the catalog (never a client's) and keeps the end of its output. */
 export type InstallRunner = (
   command: string,
-  options: { timeoutMs: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv },
+  options: { timeoutMs: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv; onOutput?: (outputTail: string) => void },
 ) => Promise<InstallRunResult>;
 
 const INSTALL_TIMEOUT_MS = 30 * 60_000;
+const INSTALL_OUTPUT_THROTTLE_MS = 350;
 const KEPT_OUTPUT = 8 * 1024;
 const USAGE_TTL_MS = 10 * 60_000;
 const USAGE_NON_OK_TTL_MS = 60_000;
@@ -659,7 +696,7 @@ function killInstallTree(pid: number | undefined, force: boolean): void {
   }
 }
 
-export const defaultInstallRunner: InstallRunner = (command, { timeoutMs, signal, env }) =>
+export const defaultInstallRunner: InstallRunner = (command, { timeoutMs, signal, env, onOutput }) =>
   new Promise((resolve) => {
     if (signal?.aborted) {
       resolve({ exitCode: null, output: "", error: "install cancelled" });
@@ -668,7 +705,9 @@ export const defaultInstallRunner: InstallRunner = (command, { timeoutMs, signal
     const windows = process.platform === "win32";
     const child = spawn(
       windows ? "powershell.exe" : "sh",
-      windows ? ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command] : ["-c", command],
+      windows
+        ? ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-Command", command]
+        : ["-c", command],
       {
       stdio: ["ignore", "pipe", "pipe"],
       env: compactEnv(env ?? inheritedEnv()),
@@ -678,6 +717,7 @@ export const defaultInstallRunner: InstallRunner = (command, { timeoutMs, signal
     let output = "";
     const append = (chunk: Buffer) => {
       output = (output + chunk.toString("utf8")).slice(-KEPT_OUTPUT);
+      onOutput?.(output);
     };
     child.stdout?.on("data", append);
     child.stderr?.on("data", append);
@@ -843,6 +883,8 @@ export class AgentsService {
   private readonly windowsUpdateSettleMs: number;
   private readonly windowsUpdateRetryDelayMs: number;
   private readonly installing = new Set<string>();
+  private readonly installJobs = new Map<string, AgentInstallJobInfo>();
+  private readonly installJobNotifyTimers = new Map<string, NodeJS.Timeout>();
   private readonly inflightUsage = new Map<UsageAgent, { generation: number; promise: Promise<SubscriptionUsage> }>();
   private readonly usageGeneration = new Map<string, number>();
   private readonly inflightUpdates = new Map<string, { generation: number; promise: Promise<AgentUpdateInfo> }>();
@@ -974,6 +1016,9 @@ export class AgentsService {
       }
     }
     const installed = entry?.installed ?? false;
+    const rawInstallJob = this.installJobs.get(agentId);
+    const installJob =
+      rawInstallJob && !(installed && rawInstallJob.state === "failed") ? rawInstallJob : undefined;
     return {
       ...runtime,
       provider_id: currentProviderId,
@@ -984,6 +1029,7 @@ export class AgentsService {
       website: entry?.website ?? null,
       login: entry?.login ?? null,
       install_methods: entry?.install_methods ?? [],
+      ...(installJob ? { install_job: installJob } : {}),
       customized: this.isBuiltInCustomized(agentId),
       can_sign_out: installed && agentCanSignOut(this.catalog, agentId),
       scratch_dirs: this.hub.effectiveScratchDirs(agentId),
@@ -1501,11 +1547,48 @@ export class AgentsService {
     return promise;
   }
 
+  private flushInstallJobNotify(agentId: string): void {
+    const existing = this.installJobNotifyTimers.get(agentId);
+    if (existing) {
+      clearTimeout(existing);
+      this.installJobNotifyTimers.delete(agentId);
+    }
+    this.hub.notifyAgentChanged(agentId);
+  }
+
+  private updateInstallJob(
+    agentId: string,
+    patch: Partial<AgentInstallJobInfo>,
+    options: { immediate?: boolean } = {},
+  ): void {
+    const prev = this.installJobs.get(agentId);
+    if (!prev) return;
+    const next: AgentInstallJobInfo = {
+      ...prev,
+      ...patch,
+      ...(patch.output !== undefined ? { output: patch.output.slice(-KEPT_OUTPUT) } : {}),
+    };
+    const stageChanged = next.stage !== prev.stage || next.state !== prev.state || next.detail !== prev.detail;
+    this.installJobs.set(agentId, next);
+    if (options.immediate || stageChanged) {
+      this.flushInstallJobNotify(agentId);
+      return;
+    }
+    if (!this.installJobNotifyTimers.has(agentId)) {
+      const timer = setTimeout(() => {
+        this.installJobNotifyTimers.delete(agentId);
+        this.hub.notifyAgentChanged(agentId);
+      }, INSTALL_OUTPUT_THROTTLE_MS);
+      timer.unref?.();
+      this.installJobNotifyTimers.set(agentId, timer);
+    }
+  }
+
   // ── Install, update & sign-in ──────────────────────────────────────────────────────────────────────────────────
 
   @mutates({
     description:
-      "Install a built-in agent with one of the catalog's install commands for this platform (method id, default: the preferred one). Commands come from the catalog, never from the client, and honor the device's service proxy. Waits for the installer and returns the end of its output.",
+      "Install a built-in agent with one of the catalog's install commands for this platform (method id, default: the preferred one). Commands come from the catalog, never from the client, and honor the device's service proxy. Runs to completion in the background on the device even if the caller disconnects, streaming progress via `watch`, and returns the end of its output.",
     input: { agent_id: z.string().min(1), method: z.enum(["script", "npm", "brew", "winget", "uv"]).optional() },
     output: InstallAgentResponseSchema,
   })
@@ -1520,54 +1603,127 @@ export class AgentsService {
       throw new MeshCallError("failed_precondition", `${catalogAgent.name} is already being installed`, { retryable: false, details: { reason: "install_in_progress" } });
     }
     this.installing.add(agent_id);
-    try {
-      const env = await this.buildServiceProxyEnv();
-      const parsedNpm = chosen.id === "npm" ? parseCatalogNpmCommand(chosen.command) : null;
-      const useManagedNpm = Boolean(parsedNpm && (this.managedNpmRunner !== undefined || !this.hasCustomInstallRunner));
-      const result: InstallRunResult = useManagedNpm && parsedNpm
-        ? await (this.managedNpmRunner ?? runManagedNpmInstall)({
+    const startedAt = new Date(this.now()).toISOString();
+    this.installJobs.set(agent_id, {
+      method: chosen.id,
+      state: "running",
+      stage: "preparing",
+      progress: 5,
+      detail: null,
+      started_at: startedAt,
+      ended_at: null,
+      exit_code: null,
+      error: null,
+      output: "",
+    });
+    this.flushInstallJobNotify(agent_id);
+
+    // Run detached from `ctx.signal` so closing the install dialog or refreshing the page never interrupts an in-flight install.
+    const jobPromise = (async () => {
+      try {
+        const env = await this.buildServiceProxyEnv();
+        const parsedNpm = chosen.id === "npm" ? parseCatalogNpmCommand(chosen.command) : null;
+        const useManagedNpm = Boolean(parsedNpm && (this.managedNpmRunner !== undefined || !this.hasCustomInstallRunner));
+        let result: InstallRunResult;
+        if (useManagedNpm && parsedNpm) {
+          result = await (this.managedNpmRunner ?? runManagedNpmInstall)({
             packageSpec: parsedNpm.packageSpec,
             extraFlags: parsedNpm.extraFlags,
             env,
             fetchImpl: createProxyFetch(() => this.stateDb.getSettings().serviceProxy),
             timeoutMs: INSTALL_TIMEOUT_MS,
-            signal: ctx.signal,
             platform: this.platform === "windows" ? "win32" : this.platform === "macos" ? "darwin" : "linux",
-          })
-        : await this.installRunner(prepareInstallCommandForPlatform(chosen.command, chosen.id, this.platform), {
-            timeoutMs: INSTALL_TIMEOUT_MS,
-            signal: ctx.signal,
-            env,
+            onProgress: (ev) => {
+              this.updateInstallJob(agent_id, {
+                stage: ev.stage,
+                progress: ev.progress,
+                ...(ev.detail !== undefined ? { detail: ev.detail } : {}),
+                ...(ev.output !== undefined ? { output: ev.output } : {}),
+              });
+            },
           });
-      clearBadExecutableCache();
-      this.invalidateAgentUpdate(agent_id);
-      const scan = await this.hub.scan(true);
-      const postEntry = scan.find((e) => e.agent_id === agent_id);
-      const installed = postEntry?.installed ?? false;
-      let succeeded = result.exitCode === 0 && result.error === undefined;
-      let errorMsg = result.error ?? null;
-      if (succeeded && postEntry?.program) {
-        const nodePlat: NodeJS.Platform =
-          this.platform === "windows" ? "win32" : this.platform === "macos" ? "darwin" : "linux";
-        const check = await verifyInstalledAgentBinary(postEntry.program, { env, platform: nodePlat });
-        if (!check.ok) {
-          succeeded = false;
-          errorMsg = `Installed executable appears corrupted or incomplete (${check.reason}). Clear your package manager cache and reinstall.`;
+        } else {
+          this.updateInstallJob(agent_id, { stage: "installing", progress: null }, { immediate: true });
+          result = await this.installRunner(prepareInstallCommandForPlatform(chosen.command, chosen.id, this.platform), {
+            timeoutMs: INSTALL_TIMEOUT_MS,
+            env,
+            onOutput: (outputTail) => {
+              this.updateInstallJob(agent_id, { output: outputTail });
+            },
+          });
+        }
+        this.updateInstallJob(
+          agent_id,
+          { stage: "verifying", progress: 92, output: result.output },
+          { immediate: true },
+        );
+        clearBadExecutableCache();
+        this.invalidateAgentUpdate(agent_id);
+        const scan = await this.hub.scan(true);
+        const postEntry = scan.find((e) => e.agent_id === agent_id);
+        const installed = postEntry?.installed ?? false;
+        let succeeded = result.exitCode === 0 && result.error === undefined;
+        let errorMsg = result.error ?? null;
+        if (succeeded && postEntry?.program) {
+          const nodePlat: NodeJS.Platform =
+            this.platform === "windows" ? "win32" : this.platform === "macos" ? "darwin" : "linux";
+          const check = await verifyInstalledAgentBinary(postEntry.program, { env, platform: nodePlat });
+          if (!check.ok) {
+            succeeded = false;
+            errorMsg = `Installed executable appears corrupted or incomplete (${check.reason}). Clear your package manager cache and reinstall.`;
+          }
+        }
+        this.cacheDb.invalidateAgentCaps(agent_id);
+        const endedAt = new Date(this.now()).toISOString();
+        const trimmedOutput = result.output.slice(-KEPT_OUTPUT);
+        this.updateInstallJob(
+          agent_id,
+          {
+            state: succeeded ? "succeeded" : "failed",
+            stage: succeeded ? "succeeded" : "failed",
+            progress: succeeded ? 100 : (this.installJobs.get(agent_id)?.progress ?? null),
+            ended_at: endedAt,
+            exit_code: result.exitCode,
+            error: errorMsg,
+            output: trimmedOutput,
+          },
+          { immediate: true },
+        );
+        return {
+          agent_id,
+          method: chosen.id,
+          state: succeeded ? ("succeeded" as const) : ("failed" as const),
+          exit_code: result.exitCode,
+          error: errorMsg,
+          output: trimmedOutput,
+          installed,
+        };
+      } catch (err) {
+        const errorMsg = err instanceof Error ? err.message : String(err);
+        this.updateInstallJob(
+          agent_id,
+          {
+            state: "failed",
+            stage: "failed",
+            ended_at: new Date(this.now()).toISOString(),
+            error: errorMsg,
+          },
+          { immediate: true },
+        );
+        throw err;
+      } finally {
+        this.installing.delete(agent_id);
+        const pendingTimer = this.installJobNotifyTimers.get(agent_id);
+        if (pendingTimer) {
+          clearTimeout(pendingTimer);
+          this.installJobNotifyTimers.delete(agent_id);
         }
       }
-      this.cacheDb.invalidateAgentCaps(agent_id);
-      return {
-        agent_id,
-        method: chosen.id,
-        state: succeeded ? ("succeeded" as const) : ("failed" as const),
-        exit_code: result.exitCode,
-        error: errorMsg,
-        output: result.output.slice(-KEPT_OUTPUT),
-        installed,
-      };
-    } finally {
-      this.installing.delete(agent_id);
-    }
+    })();
+
+    // Prevent unhandled rejections if the caller disconnects before the detached install throws.
+    jobPromise.catch(() => undefined);
+    return awaitWithSignal(jobPromise, ctx.signal);
   }
 
   @query({
