@@ -23,6 +23,9 @@
 
 Install the desktop app or run `anywhere-cli` on your work machines to drive your coding agents from macOS, Windows, Linux, iOS, iPadOS, Android, and Web—reviewing plans, approving actions, and inspecting files and terminals from anywhere. Every task executes locally on your own hardware; see [Security and privacy](#security-and-privacy).
 
+> [!NOTE]
+> **v3 is launching soon**: v2 is our previous generation and the official website still serves v2 for now. To try **v3** early (Desktop installers, Android APK, and CLI), download the latest pre-release directly from [**GitHub Releases**](https://github.com/anywhere-labs/Agents-Anywhere/releases) (join [TestFlight](https://testflight.apple.com/join/GKGaut99) for iOS / iPadOS, or open [v3.agents-anywhere.com](https://v3.agents-anywhere.com) in your browser).
+
 ## One workbench. Every coding agent.
 
 <p align="center">
@@ -98,7 +101,7 @@ For example, mention `@windows-pc` or `@ios-refactor` inside a Claude Code chat 
 
 Sign in to our official cloud service (or your self-hosted server) for the complete cross-device experience—continuing seamlessly across desktop, phone, tablet, and browser with push alerts, Dynamic Island Live Activities, synced Model Gateway profiles, Cloud Drive transfers, and Device Sharing. Desktop also works offline locally and supports **Local Direct** pairing over the same Wi-Fi or Tailscale network.
 
-**Open Web directly:** visit [v3.agents-anywhere.com](https://v3.agents-anywhere.com) (or head to the [download page](https://www.agents-anywhere.com/en/download) for installers).
+**Open Web directly:** visit [v3.agents-anywhere.com](https://v3.agents-anywhere.com) (the website download page still serves legacy v2 for now; to try **v3** early on Desktop or Android, grab the latest pre-release from [**GitHub Releases**](https://github.com/anywhere-labs/Agents-Anywhere/releases), or join [TestFlight](https://testflight.apple.com/join/GKGaut99) on iOS / iPadOS).
 
 | Platform | Get the client |
 | --- | --- |

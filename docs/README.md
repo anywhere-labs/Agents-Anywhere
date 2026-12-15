@@ -1,6 +1,6 @@
 # Agents Anywhere 文档
 
-当前主线 `main` 为 **Agents Anywhere v3**（最新预发布见 [3.0.0-beta.8 发布说明](releases/3.0.0-beta.8.md)）。日常使用也可直接打开应用内「帮助中心」（`/help`）或查阅以下核心文档。
+当前主线 `main` 为 **Agents Anywhere v3**（最新预发布见 [3.0.0-beta.8 发布说明](releases/3.0.0-beta.8.md)）。当前 v2 为旧版本，官网目前仍以 v2 为主；全新 v3 即将正式发布，可先前往 [GitHub Releases](https://github.com/anywhere-labs/Agents-Anywhere/releases) 提前下载体验。日常使用也可直接打开应用内「帮助中心」（`/help`）或查阅以下核心文档。
 
 ## v3 核心文档
 
