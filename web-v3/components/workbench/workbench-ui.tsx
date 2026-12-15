@@ -9,6 +9,7 @@ import type { SettingsSection } from "@/components/workbench/settings-dialog"
 export interface WorkbenchUi {
   openPalette: () => void
   openRegisterDevice: (method?: RegisterDeviceMethod) => void
+  openAddLanDevice: () => void
   openSettings: (section?: SettingsSection) => void
   openSignIn: (opts?: { addAccount?: boolean }) => void
   openMobileLoginQr: () => void
@@ -28,6 +29,7 @@ const noop = () => {}
 export const WorkbenchUiContext = createContext<WorkbenchUi>({
   openPalette: noop,
   openRegisterDevice: noop,
+  openAddLanDevice: noop,
   openSettings: noop,
   openSignIn: noop,
   openMobileLoginQr: noop,

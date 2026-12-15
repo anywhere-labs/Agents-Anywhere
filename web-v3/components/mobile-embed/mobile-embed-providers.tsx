@@ -566,6 +566,9 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
       desktopState: null,
       isLocalDevice: () => false,
       refreshDesktopState: async () => undefined,
+      lanPeers: [],
+      refreshLanPeers: async () => undefined,
+      refreshCloudRelayedPeers: async () => undefined,
       devices,
       devicesLoaded: true,
       deviceTrusts,
@@ -595,6 +598,7 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
       refreshDevices: async () => undefined,
       refreshSessions: async () => undefined,
       prependLocalSession: () => undefined,
+      patchLocalSessionMeta: () => undefined,
       refreshDeviceProjects,
       ensureDeviceProject: async (deviceId, cwd, name) => {
         const dev = deviceMap[deviceId] ?? {

@@ -25,6 +25,7 @@ function uiValue(headerBlur: boolean): WorkbenchUi {
   return {
     openPalette: noop,
     openRegisterDevice: noop,
+    openAddLanDevice: noop,
     openSettings: noop,
     openSignIn: noop,
     openMobileLoginQr: noop,

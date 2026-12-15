@@ -26,7 +26,11 @@ import { clearAttachmentPreviews } from "@/lib/attachments/previews"
 import { threadMemory } from "@/components/conversation/virtual"
 import type { AgentsListResponseAgentInfo } from "@/lib/generated/agents"
 import { ControlPlaneClient } from "@/lib/mesh/control-client"
-import { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import {
+  DeviceTunnelManager,
+  type LanRelayedPeerInfo,
+  type TunnelDeviceTarget,
+} from "@/lib/mesh/device-tunnel"
 import { isMethodNotFound } from "@/lib/errors/rpc-error"
 import { PairingError } from "@/lib/mesh/pairing"
 import {
@@ -46,6 +50,7 @@ import {
   isDesktopApp,
   type DesktopLocalConnection,
   type DesktopStateSnapshot,
+  type LanPeerInfo,
 } from "@/lib/platform/desktop"
 import {
   emitNetworkWake,
@@ -72,6 +77,9 @@ import {
 } from "@/lib/workbench/device-info"
 import {
   classifyDeviceUpsertTransition,
+  mergeCloudDeviceUpsert,
+  projectRecordsEqual,
+  reconcileCloudDeviceList,
   reconcileDeviceColorPreferences,
 } from "@/lib/workbench/device-sync"
 import { isPlaceholderDeviceName } from "@/lib/workbench/device-name"
@@ -82,15 +90,16 @@ import {
   resolveProjectCwd,
   sortWorkbenchDevices,
 } from "@/lib/workbench/tree"
-import type {
-  ClientDeviceTrustRecord,
-  DevicePlatform,
-  DeviceRecord,
-  ProjectRecordView,
-  SasPairingPollResult,
-  SasPairingRequest,
-  SessionSummary,
-  UserView,
+import {
+  isSharedDevice,
+  type ClientDeviceTrustRecord,
+  type DevicePlatform,
+  type DeviceRecord,
+  type ProjectRecordView,
+  type SasPairingPollResult,
+  type SasPairingRequest,
+  type SessionSummary,
+  type UserView,
 } from "@/lib/types/v3"
 
 import {
@@ -100,6 +109,17 @@ import {
 } from "@/lib/state/workbench-context"
 
 const OFFLINE_ACCOUNT_ID = "local::offline"
+const PROJECT_CWD_REFRESH_COOLDOWN_MS = 60_000
+const VISIBILITY_PROJECTS_REFRESH_COOLDOWN_MS = 60_000
+
+function desktopStateEqual(
+  prev: DesktopStateSnapshot | null,
+  next: DesktopStateSnapshot | null
+): boolean {
+  if (prev === next) return true
+  if (!prev || !next) return false
+  return JSON.stringify(prev) === JSON.stringify(next)
+}
 
 function mapPlatformToDevicePlatform(platform: string | undefined): DevicePlatform {
   if (platform === "win32" || platform === "windows") return "windows"
@@ -120,6 +140,11 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const [accounts, setAccounts] = useState<StoredAccountSession[]>([])
   const [activeAccountId, setActiveAccountId] = useState<string | null>(null)
   const [desktopState, setDesktopState] = useState<DesktopStateSnapshot | null>(null)
+  const [lanPeers, setLanPeers] = useState<LanPeerInfo[]>([])
+  const [cloudRelayedPeersByHost, setCloudRelayedPeersByHost] = useState<
+    Record<string, LanRelayedPeerInfo[]>
+  >({})
+  const lanPeersBootProbedRef = useRef(false)
   const [desktopSsoUser, setDesktopSsoUser] = useState<{ accountId: string; user: UserView } | null>(null)
   const [clientIdentity, setClientIdentity] = useState<ClientIdentityRecord | null>(null)
   const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFERENCES)
@@ -167,6 +192,22 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   /** The device list a `watch_devices` snapshot last carried; identical snapshots do not refresh sessions. */
   const deviceSnapshotKeyRef = useRef("")
   const projectsRefreshRef = useRef<Set<string>>(new Set())
+  /** Devices whose live `watch_sessions` stream has already delivered a snapshot (fresher than control-plane fanout). */
+  const liveSessionWatchDevicesRef = useRef<Set<string>>(new Set())
+  /** Throttle ad-hoc cwd project lookups so repeated `session_upsert` ticks never spam `listProjects`. */
+  const attemptedProjectCwdsRef = useRef<Map<string, number>>(new Map())
+  const lastVisibilityProjectsRefreshRef = useRef(0)
+
+  const setDesktopStateIfChanged = useCallback((next: DesktopStateSnapshot | null) => {
+    setDesktopState((prev) => (desktopStateEqual(prev, next) ? prev : next))
+  }, [])
+
+  const setProjectsForDevice = useCallback((deviceId: string, nextProjects: ProjectRecordView[]) => {
+    setDeviceProjectsMap((prev) => {
+      if (projectRecordsEqual(prev[deviceId], nextProjects)) return prev
+      return { ...prev, [deviceId]: nextProjects }
+    })
+  }, [])
 
   const updateEncryptedMeshState = useCallback((deviceId: string, next: EncryptedMeshState | null) => {
     if (next === null) {
@@ -188,11 +229,11 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     try {
       const next = await bridge.connector.getState()
       localConnRef.current = next.localConnection
-      setDesktopState(next)
+      setDesktopStateIfChanged(next)
     } catch {
       // Keep last known snapshot
     }
-  }, [])
+  }, [setDesktopStateIfChanged])
 
   useEffect(() => {
     const bridge = getDesktopBridge()
@@ -203,19 +244,23 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       .then((snap) => {
         if (!alive) return
         localConnRef.current = snap.localConnection
-        setDesktopState(snap)
+        setDesktopStateIfChanged(snap)
       })
       .catch(() => undefined)
     const unsubState = bridge.connector.onState((snap) => {
       if (!alive) return
       localConnRef.current = snap.localConnection
-      setDesktopState(snap)
+      setDesktopStateIfChanged(snap)
     })
     const unsubLocal = bridge.connector.onLocalConnection((conn) => {
       if (!alive) return
       const prevId = localConnRef.current?.deviceId
       localConnRef.current = conn
-      setDesktopState((prev) => (prev ? { ...prev, localConnection: conn } : prev))
+      setDesktopState((prev) => {
+        if (!prev) return prev
+        if (JSON.stringify(prev.localConnection) === JSON.stringify(conn)) return prev
+        return { ...prev, localConnection: conn }
+      })
       if (prevId && prevId !== conn?.deviceId) {
         void tunnelsRef.current?.closeDevice(prevId)
         setMergeState((prev) => removeDeviceSessions(prev, prevId))
@@ -241,7 +286,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       unsubLocal()
       unsubResume?.()
     }
-  }, [])
+  }, [setDesktopStateIfChanged])
 
   // Synthesize Desktop SSO account when Connector is logged in (spec §2.3).
   // Depend only on primitive status fields so routine watch_status ticks never churn activeAccount references.
@@ -342,9 +387,51 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     }
   }, [localConnDeviceId, desktopStatusDeviceName, localDeviceColor, localConnectorVersion, localMode, localE2ePublicKey])
 
+  const refreshLanPeers = useCallback(async (options?: { probeOffline?: boolean }) => {
+    const bridge = getDesktopBridge()
+    if (!bridge?.lan) {
+      setLanPeers([])
+      return
+    }
+    try {
+      const res = await bridge.lan.listPeers()
+      const peers = res.peers ?? []
+      setLanPeers(peers)
+      if (options?.probeOffline && peers.length > 0) {
+        const offlinePeers = peers.filter((p) => p.status === "offline")
+        if (offlinePeers.length > 0) {
+          void Promise.allSettled(
+            offlinePeers.map((p) => bridge.lan!.reconnectPeer(p.peer_device_id))
+          ).then(async () => {
+            try {
+              const latest = await bridge.lan!.listPeers()
+              setLanPeers(latest.peers ?? [])
+            } catch {
+              // ignore transient refresh errors
+            }
+          })
+        }
+      }
+    } catch {
+      // Older desktop host or connector not yet ready
+    }
+  }, [])
+
+  const desktopMode = isDesktopApp()
+  const localLanStatusSig = desktopState?.status
+    ? `${desktopState.status.pid}:${desktopState.status.lan_enabled ? 1 : 0}:${desktopState.status.lan_running ? 1 : 0}`
+    : ""
+  useEffect(() => {
+    if (!desktopMode || !desktopState?.localConnection) return
+    const firstProbe = !lanPeersBootProbedRef.current
+    lanPeersBootProbedRef.current = true
+    void refreshLanPeers({ probeOffline: firstProbe })
+  }, [desktopMode, desktopState?.localConnection?.deviceId, localLanStatusSig, refreshLanPeers])
+
   const hasLocalStatus = Boolean(desktopState?.status)
   const devices = useMemo<DeviceRecord[]>(() => {
     const merged: DeviceRecord[] = []
+    const knownIds = new Set<string>()
     if (!localDevice) {
       merged.push(...cloudDevices)
     } else {
@@ -365,8 +452,70 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         if (dev.id !== localDevice.id) merged.push(dev)
       }
     }
+    for (const dev of merged) knownIds.add(dev.id)
+    // Anti-detour: never append a LAN peer that already matches localDevice or an existing cloud device.
+    for (const peer of lanPeers) {
+      if (knownIds.has(peer.peer_device_id)) continue
+      if (peer.cloud_device_id && knownIds.has(peer.cloud_device_id)) continue
+      knownIds.add(peer.peer_device_id)
+      const ts = peer.last_connected_at ?? peer.added_at
+      merged.push({
+        id: peer.peer_device_id,
+        name: peer.name,
+        color: peer.device_color ?? null,
+        platform: mapPlatformToDevicePlatform(peer.platform ?? undefined),
+        connector_version: "3.0.0",
+        mode_hint: "encrypted",
+        presence: peer.status === "online" ? "online" : "offline",
+        created_at: peer.added_at,
+        last_seen_at: ts,
+        e2e_public_key_hint: peer.e2e_public_key,
+        is_lan: true,
+        lan_endpoint: peer.active_endpoint ?? peer.last_good_endpoint ?? null,
+        lan_endpoint_kind: peer.active_endpoint_kind ?? null,
+        lan_allow_relay: peer.allow_relay,
+        lan_pinned_endpoint: peer.pinned_endpoint ?? null,
+        lan_cloud_device_id: peer.cloud_device_id ?? null,
+      })
+    }
+    // 1-hop Cloud-Account-relayed local direct peers attached to owned remote cloud hosts.
+    // Anti-detour: never append a peer that already matches localDevice, a cloud device, or a direct local LAN peer.
+    for (const [hostId, relayedList] of Object.entries(cloudRelayedPeersByHost)) {
+      const host = merged.find(
+        (d) => d.id === hostId && !d.is_local && !isSharedDevice(d) && !d.is_lan
+      )
+      if (!host) continue
+      const hostOnline = host.presence === "online"
+      for (const peer of relayedList) {
+        if (peer.allow_relay === false) continue
+        if (knownIds.has(peer.peer_device_id)) continue
+        if (peer.cloud_device_id && knownIds.has(peer.cloud_device_id)) continue
+        knownIds.add(peer.peer_device_id)
+        const ts = host.last_seen_at
+        merged.push({
+          id: peer.peer_device_id,
+          name: peer.name,
+          color: peer.device_color ?? null,
+          platform: mapPlatformToDevicePlatform(peer.platform ?? undefined),
+          connector_version: "3.0.0",
+          mode_hint: "encrypted",
+          presence: hostOnline && peer.status === "online" ? "online" : "offline",
+          created_at: host.created_at,
+          last_seen_at: ts,
+          e2e_public_key_hint: peer.e2e_public_key ?? null,
+          is_lan: true,
+          lan_via_cloud: true,
+          lan_endpoint: peer.active_endpoint ?? null,
+          lan_endpoint_kind: peer.active_endpoint_kind ?? null,
+          lan_relay_host_id: host.id,
+          lan_relay_host_name: host.name,
+          lan_allow_relay: peer.allow_relay ?? true,
+          lan_cloud_device_id: peer.cloud_device_id ?? null,
+        })
+      }
+    }
     return sortWorkbenchDevices(merged, preferences.deviceOrder)
-  }, [cloudDevices, hasLocalStatus, localDevice, preferences.deviceOrder])
+  }, [cloudDevices, cloudRelayedPeersByHost, hasLocalStatus, lanPeers, localDevice, preferences.deviceOrder])
 
   const devicesRef = useRef<DeviceRecord[]>([])
   useIsomorphicLayoutEffect(() => {
@@ -758,7 +907,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       if (!isCurrent()) return
       const localE2eeSet = new Set(Object.keys(trusts))
       const directDevices = deviceList.filter((d) => {
-        if (d.is_local || tunnels.isLocalDevice(d.id)) return true
+        if (d.is_local || d.is_lan || tunnels.isLocalDevice(d.id)) return true
         const isEnc = d.mode_hint === "encrypted" || localE2eeSet.has(d.id)
         return isEnc && activatedEncryptedRef.current.has(d.id) && localE2eeSet.has(d.id)
       })
@@ -769,6 +918,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
               for await (const res of control.listSessionsStream(undefined, signal)) {
                 if (!isCurrent()) return
                 if (tunnels.isLocalDevice(res.device_id)) continue
+                if (liveSessionWatchDevicesRef.current.has(res.device_id)) continue
                 setMergeState((prev) =>
                   applySessionMergeEvent(prev, { source: "control_plane", result: res }, localE2eeSet)
                 )
@@ -783,6 +933,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
                 if (!isCurrent()) return
                 for (const res of results) {
                   if (tunnels.isLocalDevice(res.device_id)) continue
+                  if (liveSessionWatchDevicesRef.current.has(res.device_id)) continue
                   setMergeState((prev) =>
                     applySessionMergeEvent(
                       prev,
@@ -904,7 +1055,6 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   )
 
   const currentAccountId = activeAccount?.accountId ?? null
-  const desktopMode = isDesktopApp()
 
   useEffect(() => {
     const abort = new AbortController()
@@ -912,6 +1062,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       queueMicrotask(() => {
         if (abort.signal.aborted) return
         setCloudDevices([])
+        setCloudRelayedPeersByHost({})
         prevCloudDeviceIdsRef.current = new Set()
         setDevicesLoaded(ready && !activeAccount && !desktopMode)
         setDeviceTrusts({})
@@ -923,6 +1074,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         setEncryptedMeshStates({})
         connectingEncryptedRef.current.clear()
         directRefreshSeqRef.current.clear()
+        liveSessionWatchDevicesRef.current.clear()
+        attemptedProjectCwdsRef.current.clear()
         deviceSnapshotKeyRef.current = ""
         setMeshConnected(false)
         setMeshReconnecting(false)
@@ -1012,6 +1165,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       // If offline Desktop (no cloud account), clear stale cloud state and hydrate local device sessions immediately.
       if (!acct || !control) {
         setCloudDevices([])
+        setCloudRelayedPeersByHost({})
         prevCloudDeviceIdsRef.current = new Set()
         setDevicesLoaded(true)
         deviceSnapshotKeyRef.current = ""
@@ -1150,7 +1304,11 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         if (typeof document !== "undefined" && document.visibilityState === "visible") {
           emitNetworkWake()
           void refreshAccountProfile(false)
-          void refreshDeviceProjectsRef.current?.()
+          const nowMs = Date.now()
+          if (nowMs - lastVisibilityProjectsRefreshRef.current >= VISIBILITY_PROJECTS_REFRESH_COOLDOWN_MS) {
+            lastVisibilityProjectsRefreshRef.current = nowMs
+            void refreshDeviceProjectsRef.current?.()
+          }
         }
       }
       const onOnline = () => {
@@ -1204,8 +1362,11 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
                   updateEncryptedMeshState(oldId, null)
                 }
               }
-              cloudDevicesRef.current = ev.devices
-              setCloudDevices(ev.devices)
+              const reconciled = reconcileCloudDeviceList(cloudDevicesRef.current, ev.devices)
+              if (reconciled !== cloudDevicesRef.current) {
+                cloudDevicesRef.current = reconciled
+                setCloudDevices(reconciled)
+              }
               setDevicesLoaded(true)
               syncDeviceTrustHintsAndAppearance(ev.devices)
               if (prevCloudMap.size > 0) {
@@ -1216,10 +1377,13 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
               const combined = localConnRef.current
                 ? [
                     ...devicesRef.current.filter((d) => d.is_local),
-                    ...ev.devices.filter((d) => d.id !== localConnRef.current?.deviceId),
+                    ...reconciled.filter((d) => d.id !== localConnRef.current?.deviceId),
                   ]
-                : ev.devices
+                : reconciled
               const validIds = new Set(combined.map((d) => d.id))
+              for (const d of devicesRef.current) {
+                if (d.is_lan) validIds.add(d.id)
+              }
               setMergeState((prev) => retainDeviceSessions(prev, validIds))
               setDeviceProjectsMap((prev) => {
                 let changed = false
@@ -1249,9 +1413,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
               const prevDev = cloudDevicesRef.current.find((d) => d.id === ev.device.id)
               prevCloudDeviceIdsRef.current.add(ev.device.id)
               setCloudDevices((prev) => {
-                const idx = prev.findIndex((d) => d.id === ev.device.id)
-                const next = idx < 0 ? [...prev, ev.device] : prev.map((d, i) => (i === idx ? ev.device : d))
-                cloudDevicesRef.current = next
+                const next = mergeCloudDeviceUpsert(prev, ev.device)
+                if (next !== prev) cloudDevicesRef.current = next
                 return next
               })
               syncDeviceTrustHintsAndAppearance([ev.device])
@@ -1262,6 +1425,12 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
                 const next = prev.filter((d) => d.id !== ev.device_id)
                 cloudDevicesRef.current = next
                 return next
+              })
+              setCloudRelayedPeersByHost((prev) => {
+                if (!(ev.device_id in prev)) return prev
+                const copy = { ...prev }
+                delete copy[ev.device_id]
+                return copy
               })
               if (ev.device_id !== localConnRef.current?.deviceId) {
                 void tunnels.closeDevice(ev.device_id)
@@ -1325,6 +1494,108 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, currentAccountId, desktopMode, clientIdentity, getFreshAccessToken, refreshAccountProfile, refreshSessionsInternal])
 
+  const refreshCloudRelayedPeers = useCallback(async (hostDeviceId?: string) => {
+    const tunnels = tunnelsRef.current
+    if (!tunnels) return
+    const trusts = deviceTrustsRef.current
+    const hosts = devicesRef.current.filter((d) => {
+      if (hostDeviceId && d.id !== hostDeviceId) return false
+      if (d.is_local || d.is_lan || isSharedDevice(d)) return false
+      if (d.presence !== "online") return false
+      const remoteEnc = isRemoteEncryptedDevice(d, {
+        isLocalDevice: (id) => tunnels.isLocalDevice(id),
+        hasTrust: Boolean(trusts[d.id]),
+      })
+      if (remoteEnc) {
+        if (!trusts[d.id]) return false
+        if (!hostDeviceId && !activatedEncryptedRef.current.has(d.id)) return false
+      }
+      return true
+    })
+    await Promise.all(
+      hosts.map(async (host) => {
+        try {
+          const res = await tunnels.listDeviceLanPeers(host, false)
+          if (!res.supported) {
+            setCloudRelayedPeersByHost((prev) => {
+              if (!(host.id in prev)) return prev
+              const copy = { ...prev }
+              delete copy[host.id]
+              return copy
+            })
+            return
+          }
+          setCloudRelayedPeersByHost((prev) => {
+            const existing = prev[host.id]
+            const nextList = res.peers
+            if (existing && JSON.stringify(existing) === JSON.stringify(nextList)) return prev
+            if (nextList.length === 0) {
+              if (!(host.id in prev)) return prev
+              const copy = { ...prev }
+              delete copy[host.id]
+              return copy
+            }
+            return { ...prev, [host.id]: nextList }
+          })
+        } catch {
+          // Keep last known relayed peers on transient errors
+        }
+      })
+    )
+  }, [])
+  const refreshCloudRelayedPeersRef = useRef(refreshCloudRelayedPeers)
+  useIsomorphicLayoutEffect(() => {
+    refreshCloudRelayedPeersRef.current = refreshCloudRelayedPeers
+  }, [refreshCloudRelayedPeers])
+
+  // Keep DeviceTunnelManager's direct LAN peer IDs & cloud-relayed host map in sync synchronously before effects run.
+  const lanPeerOnlineKey = useMemo(
+    () =>
+      devices
+        .filter((d) => d.is_lan)
+        .map((d) => `${d.id}:${d.presence === "online" ? "1" : "0"}:${d.lan_relay_host_id ?? ""}`)
+        .sort()
+        .join("|"),
+    [devices]
+  )
+  useIsomorphicLayoutEffect(() => {
+    if (!tunnelManager) return
+    tunnelManager.setLanPeerIds(lanPeers.map((p) => p.peer_device_id))
+    const hostEntries: Array<[string, TunnelDeviceTarget]> = []
+    for (const dev of devices) {
+      if (!dev.is_lan || !dev.lan_via_cloud || !dev.lan_relay_host_id) continue
+      const host = devices.find((h) => h.id === dev.lan_relay_host_id)
+      if (!host) continue
+      hostEntries.push([
+        dev.id,
+        {
+          id: host.id,
+          mode_hint: host.mode_hint,
+          presence: host.presence,
+          e2e_public_key_hint: host.e2e_public_key_hint ?? null,
+        },
+      ])
+    }
+    tunnelManager.setCloudRelayedPeers(hostEntries)
+  }, [tunnelManager, lanPeers, devices])
+
+  useEffect(() => {
+    if (!tunnelManager || !lanPeerOnlineKey) return
+    const lanDevices = devicesRef.current.filter((d) => d.is_lan && d.presence === "online")
+    if (lanDevices.length === 0) return
+    const effectiveAccountId = activeAccountRef.current?.accountId ?? OFFLINE_ACCOUNT_ID
+    void refreshSessionsInternal(
+      effectiveAccountId,
+      null,
+      tunnelManager,
+      lanDevices,
+      deviceTrustsRef.current
+    )
+    for (const dev of lanDevices) {
+      void refreshDeviceProjectsRef.current?.(dev.id)
+    }
+  }, [lanPeerOnlineKey, tunnelManager, refreshSessionsInternal])
+
   // Whenever the local Desktop connection becomes ready or changes deviceId/mode, refresh local device sessions immediately.
   const localDeviceId = localDevice?.id ?? null
   const localDeviceMode = localDevice?.mode_hint ?? null
@@ -1337,7 +1608,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     if (!dev || !localDeviceId || !tunnelManager) return
     const effectiveAccountId = activeAccountRef.current?.accountId ?? OFFLINE_ACCOUNT_ID
     if (!activeAccountRef.current) {
-      const validIds = new Set([dev.id])
+      const validIds = new Set([dev.id, ...devicesRef.current.filter((d) => d.is_lan).map((d) => d.id)])
       setMergeState((prev) => retainDeviceSessions(prev, validIds))
       void vault.pruneDeviceSessionCaches(effectiveAccountId, validIds)
     }
@@ -1378,7 +1649,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         targets.map(async (dev) => {
           try {
             const res = await tunnels.listProjects(dev, true)
-            setDeviceProjectsMap((prev) => ({ ...prev, [dev.id]: res.projects }))
+            setProjectsForDevice(dev.id, res.projects)
           } catch {
             // Keep last known projects for this device
           }
@@ -1387,7 +1658,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     } finally {
       projectsRefreshRef.current.delete(key)
     }
-  }, [])
+  }, [setProjectsForDevice])
   useIsomorphicLayoutEffect(() => {
     refreshDeviceProjectsRef.current = refreshDeviceProjects
   }, [refreshDeviceProjects])
@@ -1409,6 +1680,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!tunnelManager || !watchedDevicesKey) return
     const abort = new AbortController()
+    const liveWatchDevices = liveSessionWatchDevicesRef.current
     const watched = devicesRef.current.filter((d) => {
       if (d.presence === "offline") return false
       if (
@@ -1433,11 +1705,15 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
               if (Date.now() - streamStartedAt >= HEALTHY_SESSION_WATCH_RESET_MS) {
                 attempt = 0
               }
+              if (ev.type === "sessions_snapshot") {
+                liveWatchDevices.add(dev.id)
+              }
               const effectiveAccountId = activeAccountRef.current?.accountId ?? OFFLINE_ACCOUNT_ID
               setMergeState((prev) => {
                 const next = applyDeviceSessionsWatchEvent(prev, dev.id, ev, (s) =>
                   mapAapSessionSummary(s, dev.id)
                 )
+                if (next === prev) return prev
                 const slice = next.byDevice[dev.id]
                 if (slice) {
                   void vault.saveDeviceSessionCache(effectiveAccountId, dev.id, {
@@ -1456,11 +1732,18 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
                   explicitManualCwds: explicitProjectCwdSet(knownProjects),
                 })
                 if (resolvedCwd && !knownProjects.some((p) => p.cwd === resolvedCwd)) {
-                  void refreshDeviceProjects(dev.id)
+                  const cwdKey = `${dev.id}\0${resolvedCwd}`
+                  const nowMs = Date.now()
+                  const lastAttempt = attemptedProjectCwdsRef.current.get(cwdKey) ?? 0
+                  if (nowMs - lastAttempt >= PROJECT_CWD_REFRESH_COOLDOWN_MS) {
+                    attemptedProjectCwdsRef.current.set(cwdKey, nowMs)
+                    void refreshDeviceProjects(dev.id)
+                  }
                 }
               }
             }
           } catch (err) {
+            liveSessionWatchDevicesRef.current.delete(dev.id)
             if (
               err instanceof SessionExpiredError ||
               (err instanceof ControlApiError && (err.status === 401 || err.status === 403)) ||
@@ -1472,6 +1755,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
             }
             // A device that cannot be watched keeps the list it was read with; try again in a moment.
           }
+          liveSessionWatchDevicesRef.current.delete(dev.id)
           if (abort.signal.aborted) return
           if (Date.now() - streamStartedAt >= HEALTHY_SESSION_WATCH_RESET_MS) {
             attempt = 0
@@ -1500,7 +1784,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
                 attempt = 0
               }
               if ((ev.type === "snapshot" || ev.type === "projects_updated") && ev.projects) {
-                setDeviceProjectsMap((prev) => ({ ...prev, [dev.id]: ev.projects! }))
+                setProjectsForDevice(dev.id, ev.projects)
               }
               if ((ev.type === "snapshot" || ev.type === "settings_updated") && ev.info) {
                 const info = ev.info
@@ -1522,6 +1806,9 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
                   if (tunnelManager.isLocalDevice(dev.id)) {
                     void refreshDesktopState()
                   }
+                }
+                if (!dev.is_local && !dev.is_lan && !isSharedDevice(dev)) {
+                  void refreshCloudRelayedPeersRef.current(dev.id)
                 }
               }
               if ((ev.type === "snapshot" || ev.type === "update_updated") && ev.update) {
@@ -1608,10 +1895,15 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         }
       })()
     }
-    return () => abort.abort()
-  }, [tunnelManager, watchedDevicesKey, refreshDesktopState, refreshDeviceProjects])
+    return () => {
+      abort.abort()
+      for (const dev of watched) {
+        liveWatchDevices.delete(dev.id)
+      }
+    }
+  }, [tunnelManager, watchedDevicesKey, refreshDesktopState, refreshDeviceProjects, setProjectsForDevice])
 
-  const refreshDevices = useCallback(async () => {
+  const refreshDevices = useCallback(async (opts?: { refreshSessions?: boolean }) => {
     await refreshDesktopState()
     const control = controlRef.current
     const tunnels = tunnelsRef.current
@@ -1621,55 +1913,126 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       const validIds = new Set(devicesRef.current.map((d) => d.id))
       setMergeState((prev) => retainDeviceSessions(prev, validIds))
       void vault.pruneDeviceSessionCaches(OFFLINE_ACCOUNT_ID, validIds)
-      await refreshSessionsInternal(
-        OFFLINE_ACCOUNT_ID,
-        null,
-        tunnels,
-        devicesRef.current,
-        deviceTrustsRef.current
-      )
+      if (opts?.refreshSessions) {
+        await refreshSessionsInternal(
+          OFFLINE_ACCOUNT_ID,
+          null,
+          tunnels,
+          devicesRef.current,
+          deviceTrustsRef.current
+        )
+      }
       return
     }
     try {
+      const prevCloudById = new Map(cloudDevicesRef.current.map((d) => [d.id, d]))
       const list = await control.listDevices()
       prevCloudDeviceIdsRef.current = new Set(list.map((d) => d.id))
-      setCloudDevices(list)
+      const reconciled = reconcileCloudDeviceList(cloudDevicesRef.current, list)
+      if (reconciled !== cloudDevicesRef.current) {
+        cloudDevicesRef.current = reconciled
+        setCloudDevices(reconciled)
+      }
       setDevicesLoaded(true)
       setMeshConnected(true)
       setMeshError(null)
+      const cloudIds = new Set(list.map((d) => d.id))
+      const lanCombined = devicesRef.current.filter(
+        (d) =>
+          d.is_lan &&
+          d.id !== localConnRef.current?.deviceId &&
+          !cloudIds.has(d.id) &&
+          !(d.lan_cloud_device_id && cloudIds.has(d.lan_cloud_device_id))
+      )
       const combined = localConnRef.current
         ? [
             ...devicesRef.current.filter((d) => d.is_local),
-            ...list.filter((d) => d.id !== localConnRef.current?.deviceId),
+            ...reconciled.filter((d) => d.id !== localConnRef.current?.deviceId),
+            ...lanCombined,
           ]
-        : list
+        : [...reconciled, ...lanCombined]
       const validIds = new Set(combined.map((d) => d.id))
       setMergeState((prev) => retainDeviceSessions(prev, validIds))
       void vault.pruneDeviceSessionCaches(acct.accountId, validIds)
-      await refreshSessionsInternal(acct.accountId, control, tunnels, combined, deviceTrustsRef.current)
+      const newlyReachable = combined.filter((d) => {
+        if (d.presence !== "online") return false
+        const prev = prevCloudById.get(d.id)
+        return !prev || prev.presence !== "online"
+      })
+      if (opts?.refreshSessions) {
+        await refreshSessionsInternal(acct.accountId, control, tunnels, combined, deviceTrustsRef.current)
+      } else if (newlyReachable.length > 0) {
+        await refreshSessionsInternal(acct.accountId, control, tunnels, newlyReachable, deviceTrustsRef.current)
+      }
     } catch (err) {
       setMeshConnected(false)
       setMeshError(err instanceof Error ? err.message : String(err))
     }
   }, [refreshDesktopState, refreshSessionsInternal])
 
-  const refreshSessions = useCallback(async () => {
-    const control = controlRef.current
-    const tunnels = tunnelsRef.current
-    if (!tunnels) return
-    const effectiveAccountId = activeAccountRef.current?.accountId ?? OFFLINE_ACCOUNT_ID
-    await refreshSessionsInternal(
-      effectiveAccountId,
-      control,
-      tunnels,
-      devicesRef.current,
-      deviceTrustsRef.current
-    )
-  }, [refreshSessionsInternal])
+  const refreshSessions = useCallback(
+    async (deviceId?: string) => {
+      const control = controlRef.current
+      const tunnels = tunnelsRef.current
+      if (!tunnels) return
+      const effectiveAccountId = activeAccountRef.current?.accountId ?? OFFLINE_ACCOUNT_ID
+      if (deviceId) {
+        const dev = devicesRef.current.find((d) => d.id === deviceId)
+        if (!dev || dev.presence === "offline") return
+        const trusts = deviceTrustsRef.current
+        const localE2eeSet = new Set(Object.keys(trusts))
+        const isEnc = dev.mode_hint === "encrypted" || localE2eeSet.has(dev.id)
+        const canDirect =
+          dev.is_local ||
+          tunnels.isLocalDevice(dev.id) ||
+          !isEnc ||
+          (activatedEncryptedRef.current.has(dev.id) && localE2eeSet.has(dev.id))
+        if (!canDirect) return
+        const seq = (directRefreshSeqRef.current.get(dev.id) ?? 0) + 1
+        directRefreshSeqRef.current.set(dev.id, seq)
+        try {
+          const payload = await tunnels.listSessions(dev)
+          if (tunnelsRef.current !== tunnels || directRefreshSeqRef.current.get(dev.id) !== seq) return
+          setMergeState((prev) =>
+            applySessionMergeEvent(
+              prev,
+              { source: "client_tunnel", result: { device_id: dev.id, status: "ok", value: payload } },
+              localE2eeSet
+            )
+          )
+          if (!dev.is_local) {
+            void vault.saveDeviceSessionCache(effectiveAccountId, dev.id, payload)
+          }
+        } catch {
+          // Keep current sessions slice for this device if the single-device refresh fails transiently.
+        }
+        return
+      }
+      await refreshSessionsInternal(
+        effectiveAccountId,
+        control,
+        tunnels,
+        devicesRef.current,
+        deviceTrustsRef.current
+      )
+    },
+    [refreshSessionsInternal]
+  )
 
   const prependLocalSession = useCallback((session: SessionSummary, previewTitle?: string) => {
     setMergeState((prev) => prependDeviceSession(prev, session, previewTitle))
   }, [])
+
+  const patchLocalSessionMeta = useCallback(
+    (
+      deviceId: string,
+      sessionId: string,
+      patch: Partial<Pick<SessionSummary, "archived" | "pinned" | "unread" | "title">>
+    ) => {
+      setMergeState((prev) => patchDeviceSessionMeta(prev, deviceId, sessionId, patch))
+    },
+    []
+  )
 
   // Fetch persistent projects whenever reachable devices change or an encrypted device is activated.
   const projectFetchKey = `${watchedDevicesKey}::${activatedEncryptedKey}::${trustedDevicesKey}`
@@ -1722,7 +2085,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         if (!dev.is_local) {
           void vault.saveDeviceSessionCache(effectiveAccountId, dev.id, sessionsPayload)
         }
-        setDeviceProjectsMap((prev) => ({ ...prev, [dev.id]: projectsRes.projects }))
+        setProjectsForDevice(dev.id, projectsRes.projects)
         updateEncryptedMeshState(deviceId, { status: "ready" })
       } catch (err) {
         const code = err instanceof PairingError ? err.code : "e2e_handshake_failed"
@@ -1746,7 +2109,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         connectingEncryptedRef.current.delete(deviceId)
       }
     },
-    [updateEncryptedMeshState]
+    [setProjectsForDevice, updateEncryptedMeshState]
   )
   useIsomorphicLayoutEffect(() => {
     connectEncryptedDeviceRef.current = connectEncryptedDeviceInternal
@@ -1851,7 +2214,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       if (!tunnels) throw new Error("Not connected")
       const dev = findOnlineDevice(deviceId)
       await tunnels.reorderSession(dev, sessionId, prevId, nextId)
-      await refreshSessions()
+      await refreshSessions(deviceId)
     },
     [findOnlineDevice, refreshSessions]
   )
@@ -1895,7 +2258,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         }
         return { ...(unhidParentProject ? { unhidParentProject } : {}) }
       } catch (err) {
-        void refreshSessions()
+        void refreshSessions(deviceId)
         throw err
       }
     },
@@ -2216,7 +2579,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const confirmNormalModeFallback = useCallback(
     async (deviceId: string) => {
       await removeLocalDeviceTrust(deviceId)
-      await refreshSessions()
+      await refreshSessions(deviceId)
       void refreshDeviceProjects(deviceId)
     },
     [refreshDeviceProjects, refreshSessions, removeLocalDeviceTrust]
@@ -2265,6 +2628,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
 
       const target = devicesRef.current.find((d) => d.id === deviceId) ?? null
       const local = Boolean(target?.is_local || isLocalDevice(deviceId))
+      const lan = Boolean(target?.is_lan)
       const tunnels = tunnelsRef.current
       const control = controlRef.current
 
@@ -2274,6 +2638,19 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         if (nextColor) nextMap[deviceId] = nextColor
         else delete nextMap[deviceId]
         void updatePreferences({ deviceColors: nextMap })
+      }
+      if (lan) {
+        setLanPeers((prev) =>
+          prev.map((p) =>
+            p.peer_device_id === deviceId
+              ? {
+                  ...p,
+                  ...(cleanedName ? { name: cleanedName } : {}),
+                  ...(nextColor !== undefined ? { device_color: nextColor } : {}),
+                }
+              : p
+          )
+        )
       }
       setCloudDevices((prev) => {
         const next = prev.map((d) =>
@@ -2330,7 +2707,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         persistedToDevice = true
       }
 
-      const shouldSyncCloud = Boolean(control && (!local || desktopState?.status?.mode))
+      const shouldSyncCloud = Boolean(!lan && control && (!local || desktopState?.status?.mode))
       if (shouldSyncCloud && control) {
         if (cleanedName) {
           try {
@@ -2355,11 +2732,14 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       if (local) {
         await refreshDesktopState()
       }
+      if (lan) {
+        await refreshLanPeers()
+      }
       if (shouldSyncCloud) {
-        await refreshDevices()
+        await refreshDevices({ refreshSessions: false })
       }
     },
-    [desktopState?.status?.mode, isLocalDevice, preferences.deviceColors, refreshDesktopState, refreshDevices, updatePreferences]
+    [desktopState?.status?.mode, isLocalDevice, preferences.deviceColors, refreshDesktopState, refreshDevices, refreshLanPeers, updatePreferences]
   )
 
   const resetBrowserVault = useCallback(async () => {
@@ -2388,7 +2768,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const retryMesh = useCallback(() => {
     setMeshError(null)
     emitNetworkWake()
-    void refreshDevices()
+    void refreshDevices({ refreshSessions: true })
   }, [refreshDevices])
 
   const sessions = useMemo(() => getMergedSessions(mergeState), [mergeState])
@@ -2404,6 +2784,9 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       desktopState,
       isLocalDevice,
       refreshDesktopState,
+      lanPeers,
+      refreshLanPeers,
+      refreshCloudRelayedPeers,
       devices,
       devicesLoaded,
       deviceTrusts,
@@ -2432,6 +2815,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       refreshDevices,
       refreshSessions,
       prependLocalSession,
+      patchLocalSessionMeta,
       refreshDeviceProjects,
       ensureDeviceProject,
       updateDeviceProject,
@@ -2464,6 +2848,9 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       desktopState,
       isLocalDevice,
       refreshDesktopState,
+      lanPeers,
+      refreshLanPeers,
+      refreshCloudRelayedPeers,
       devices,
       devicesLoaded,
       deviceTrusts,
@@ -2492,6 +2879,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       refreshDevices,
       refreshSessions,
       prependLocalSession,
+      patchLocalSessionMeta,
       refreshDeviceProjects,
       ensureDeviceProject,
       updateDeviceProject,

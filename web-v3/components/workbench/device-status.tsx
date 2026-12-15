@@ -9,14 +9,21 @@
 //                      and it now reports normal mode (it will not be talked to in plaintext)
 // Sized like a 16px icon so it lines up with the other rows' icons.
 import { useSyncExternalStore } from "react"
-import { CheckIcon, CircleAlertIcon, LoaderCircleIcon, LockIcon, LockOpenIcon, UsersIcon } from "lucide-react"
+import { CheckIcon, CircleAlertIcon, LoaderCircleIcon, LockIcon, LockOpenIcon, UsersIcon, WaypointsIcon, WifiIcon } from "lucide-react"
 
 import { useI18n } from "@/components/i18n-provider"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { MessageKey } from "@/lib/i18n"
 import type { DeviceMergeState } from "@/lib/mesh/session-merge"
 import { useWorkbench, type EncryptedMeshState } from "@/lib/state/workbench-context"
-import { isSharedDevice, type ClientDeviceTrustRecord, type DeviceRecord, type SessionSummary } from "@/lib/types/v3"
+import {
+  isCloudRelayedLanDevice,
+  isLanDevice,
+  isSharedDevice,
+  type ClientDeviceTrustRecord,
+  type DeviceRecord,
+  type SessionSummary,
+} from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { deviceInfoCache } from "@/lib/workbench/device-info"
 
@@ -25,6 +32,7 @@ export type DeviceState = "offline" | "online" | "locked" | "unlocked" | "proble
 export interface DeviceColorSwatch {
   id: string
   dotClass: string
+  textClass: string
   labelKey: MessageKey
 }
 
@@ -33,22 +41,22 @@ export const DEFAULT_DEVICE_COLOR_COUNT = 8
 
 /** Anywhere UI validated semantic categorical palette (16 chromatic options across 2 rows of 8; neutral grey is reserved for offline). */
 export const DEVICE_COLOR_PALETTE: readonly DeviceColorSwatch[] = [
-  { id: "emerald", dotClass: "bg-series-3", labelKey: "device.color.emerald" },
-  { id: "blue", dotClass: "bg-series-1", labelKey: "device.color.blue" },
-  { id: "violet", dotClass: "bg-series-7", labelKey: "device.color.violet" },
-  { id: "amber", dotClass: "bg-series-4", labelKey: "device.color.amber" },
-  { id: "rose", dotClass: "bg-series-5", labelKey: "device.color.rose" },
-  { id: "orange", dotClass: "bg-series-2", labelKey: "device.color.orange" },
-  { id: "green", dotClass: "bg-series-6", labelKey: "device.color.green" },
-  { id: "crimson", dotClass: "bg-series-8", labelKey: "device.color.crimson" },
-  { id: "teal", dotClass: "bg-device-teal", labelKey: "device.color.teal" },
-  { id: "cyan", dotClass: "bg-device-cyan", labelKey: "device.color.cyan" },
-  { id: "sky", dotClass: "bg-device-sky", labelKey: "device.color.sky" },
-  { id: "indigo", dotClass: "bg-device-indigo", labelKey: "device.color.indigo" },
-  { id: "purple", dotClass: "bg-device-purple", labelKey: "device.color.purple" },
-  { id: "fuchsia", dotClass: "bg-device-fuchsia", labelKey: "device.color.fuchsia" },
-  { id: "lime", dotClass: "bg-device-lime", labelKey: "device.color.lime" },
-  { id: "yellow", dotClass: "bg-device-yellow", labelKey: "device.color.yellow" },
+  { id: "emerald", dotClass: "bg-series-3", textClass: "text-series-3", labelKey: "device.color.emerald" },
+  { id: "blue", dotClass: "bg-series-1", textClass: "text-series-1", labelKey: "device.color.blue" },
+  { id: "violet", dotClass: "bg-series-7", textClass: "text-series-7", labelKey: "device.color.violet" },
+  { id: "amber", dotClass: "bg-series-4", textClass: "text-series-4", labelKey: "device.color.amber" },
+  { id: "rose", dotClass: "bg-series-5", textClass: "text-series-5", labelKey: "device.color.rose" },
+  { id: "orange", dotClass: "bg-series-2", textClass: "text-series-2", labelKey: "device.color.orange" },
+  { id: "green", dotClass: "bg-series-6", textClass: "text-series-6", labelKey: "device.color.green" },
+  { id: "crimson", dotClass: "bg-series-8", textClass: "text-series-8", labelKey: "device.color.crimson" },
+  { id: "teal", dotClass: "bg-device-teal", textClass: "text-device-teal", labelKey: "device.color.teal" },
+  { id: "cyan", dotClass: "bg-device-cyan", textClass: "text-device-cyan", labelKey: "device.color.cyan" },
+  { id: "sky", dotClass: "bg-device-sky", textClass: "text-device-sky", labelKey: "device.color.sky" },
+  { id: "indigo", dotClass: "bg-device-indigo", textClass: "text-device-indigo", labelKey: "device.color.indigo" },
+  { id: "purple", dotClass: "bg-device-purple", textClass: "text-device-purple", labelKey: "device.color.purple" },
+  { id: "fuchsia", dotClass: "bg-device-fuchsia", textClass: "text-device-fuchsia", labelKey: "device.color.fuchsia" },
+  { id: "lime", dotClass: "bg-device-lime", textClass: "text-device-lime", labelKey: "device.color.lime" },
+  { id: "yellow", dotClass: "bg-device-yellow", textClass: "text-device-yellow", labelKey: "device.color.yellow" },
 ]
 
 export function resolveDeviceColor(deviceId: string, customColorId?: string | null): DeviceColorSwatch {
@@ -218,12 +226,26 @@ export function resolveDeviceError({
 
 /** The device's state, with the last status/mesh/session read's error (nothing is fetched here). */
 export function useDeviceState(
-  device: Pick<DeviceRecord, "id" | "presence" | "mode_hint" | "is_local" | "color" | "ownership" | "owner_display_name">
+  device: Pick<
+    DeviceRecord,
+    | "id"
+    | "presence"
+    | "mode_hint"
+    | "is_local"
+    | "is_lan"
+    | "lan_via_cloud"
+    | "lan_relay_host_name"
+    | "color"
+    | "ownership"
+    | "owner_display_name"
+  >
 ): {
   state: DeviceState
   label: string
   color: DeviceColorSwatch
   shared: boolean
+  lan: boolean
+  cloudRelayed: boolean
 } {
   const { t } = useI18n()
   const { tunnelManager, deviceTrusts, encryptedMeshStates, mergeState, isLocalDevice, preferences } = useWorkbench()
@@ -238,8 +260,10 @@ export function useDeviceState(
     mergeSlice: mergeState.byDevice[device.id] ?? null,
   })
   const shared = isSharedDevice(device)
+  const lan = isLanDevice(device)
+  const cloudRelayed = isCloudRelayedLanDevice(device)
   const local = Boolean(device.is_local || isLocalDevice(device.id))
-  const paired = Boolean(deviceTrusts[device.id]) || (local && device.mode_hint === "encrypted")
+  const paired = Boolean(deviceTrusts[device.id]) || lan || (local && device.mode_hint === "encrypted")
   const state = deviceState(device, { paired, error })
   // Collaborators personalize shared device colors locally without mutating the owner's device color.
   const persistedColor = shared
@@ -259,22 +283,39 @@ export function useDeviceState(
               ? `${t("devices.stateProblem")}: ${error.message}`
               : t("devices.stateProblemPinned")
   const owner = device.owner_display_name?.trim()
-  const label = shared
-    ? owner
-      ? `${t("devices.sharedBy", { owner })} · ${baseLabel}`
-      : `${t("devices.sharedBadge")} · ${baseLabel}`
-    : baseLabel
-  return { state, label, color, shared }
+  const lanPrefix = device.lan_relay_host_name
+    ? t(cloudRelayed ? "lan.badgeCloudRelayed" : "lan.badgeRelayed", { host: device.lan_relay_host_name })
+    : t("lan.badgeDirect")
+  const label = lan
+    ? `${lanPrefix} · ${state === "offline" ? t("devices.offline") : t("devices.online")}`
+    : shared
+      ? owner
+        ? `${t("devices.sharedBy", { owner })} · ${baseLabel}`
+        : `${t("devices.sharedBadge")} · ${baseLabel}`
+      : baseLabel
+  return { state, label, color, shared, lan, cloudRelayed }
 }
 
 export function DeviceStatusIcon({
   device,
   className,
 }: {
-  device: Pick<DeviceRecord, "id" | "presence" | "mode_hint" | "is_local" | "color" | "ownership" | "owner_display_name">
+  device: Pick<
+    DeviceRecord,
+    | "id"
+    | "presence"
+    | "mode_hint"
+    | "is_local"
+    | "is_lan"
+    | "lan_via_cloud"
+    | "lan_relay_host_name"
+    | "color"
+    | "ownership"
+    | "owner_display_name"
+  >
   className?: string
 }) {
-  const { state, label, color, shared } = useDeviceState(device)
+  const { state, label, color, shared, lan, cloudRelayed } = useDeviceState(device)
   return (
     <span
       role="img"
@@ -282,9 +323,35 @@ export function DeviceStatusIcon({
       title={label}
       data-state={state}
       data-shared={shared ? "true" : undefined}
+      data-lan={lan ? "true" : undefined}
+      data-lan-via-cloud={cloudRelayed ? "true" : undefined}
       className={cn("relative flex size-4 shrink-0 items-center justify-center", className)}
     >
-      {shared ? (
+      {cloudRelayed ? (
+        <WaypointsIcon
+          className={cn(
+            "size-3.5!",
+            state === "offline"
+              ? "text-muted-foreground/45"
+              : state === "problem"
+                ? "text-warning"
+                : color.textClass
+          )}
+          strokeWidth={2.2}
+        />
+      ) : lan ? (
+        <WifiIcon
+          className={cn(
+            "size-3.5!",
+            state === "offline"
+              ? "text-muted-foreground/45"
+              : state === "problem"
+                ? "text-warning"
+                : color.textClass
+          )}
+          strokeWidth={2.2}
+        />
+      ) : shared ? (
         <>
           <UsersIcon className={cn("size-3.5!", state === "offline" ? "text-muted-foreground" : "text-foreground")} />
           <span

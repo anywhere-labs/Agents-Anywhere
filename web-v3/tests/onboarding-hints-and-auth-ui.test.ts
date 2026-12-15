@@ -10,101 +10,130 @@ import {
   resolveDshDownloadUrl,
 } from "@/lib/workbench/dsh-download"
 import {
+  buildDisableAllHintsPatch,
   buildDismissHintPatch,
+  getEligibleHints,
   GITHUB_STAR_MIN_CONVERSATIONS,
-  HINT_COOLDOWN_MS,
   selectActiveHint,
+  WORKBENCH_HINTS,
 } from "@/lib/workbench/hints"
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
-describe("WorkbenchHint progressive selection & anti-spam rules", () => {
-  const baseNow = 1_800_000_000_000
+describe("WorkbenchHint auto-rotation, Got it, and first-close dialog rules", () => {
+  it("rotates cleanly through all eligible hints on every visit and wraps around", () => {
+    const base = {
+      showHints: true,
+      suppressed: false,
+      dismissedHints: [] as string[],
+      desktopMode: true,
+      localDeviceId: "dev_local",
+      signedIn: false,
+      conversationCount: 0,
+    }
+    const eligible = getEligibleHints(base)
+    expect(eligible.length).toBeGreaterThanOrEqual(8)
 
-  it("shows feature hints sequentially, respects permanent dismissal and 24h cooldown", () => {
-    const first = selectActiveHint({
+    const seen: string[] = []
+    let lastShown: string | undefined
+    for (let i = 0; i < eligible.length; i += 1) {
+      const next = selectActiveHint({ ...base, lastHintShownId: lastShown })
+      expect(next).not.toBeNull()
+      seen.push(next!.id)
+      lastShown = next!.id
+    }
+    expect(seen).toEqual(eligible.map((h) => h.id))
+
+    // Wraps back to the first eligible hint on the next visit
+    expect(selectActiveHint({ ...base, lastHintShownId: lastShown })?.id).toBe(eligible[0]!.id)
+  })
+
+  it("permanently dismisses a single hint via Got it or first-close choice, or disables all tips on device", () => {
+    const gotItPatch = buildDismissHintPatch([], "mention-at")
+    expect(gotItPatch).toEqual({ dismissedHints: ["mention-at"] })
+    expect(gotItPatch.hintDismissPrompted).toBeUndefined()
+
+    const firstCloseSingle = buildDismissHintPatch(gotItPatch.dismissedHints, "preview-cmdk", {
+      markPrompted: true,
+    })
+    expect(firstCloseSingle).toEqual({
+      dismissedHints: ["mention-at", "preview-cmdk"],
+      hintDismissPrompted: true,
+    })
+
+    // Next visit skips both dismissed tips and immediately rotates to the next eligible tip (no 24h blackout)
+    const next = selectActiveHint({
+      showHints: true,
+      suppressed: false,
+      dismissedHints: firstCloseSingle.dismissedHints,
+      lastHintShownId: "preview-cmdk",
+      desktopMode: true,
+      localDeviceId: "dev_local",
+      signedIn: true,
+      conversationCount: 0,
+    })
+    expect(next?.id).toBe("local-direct")
+
+    // Choosing "Don't show on this device" sets showHints=false and marks prompted
+    const disableAll = buildDisableAllHintsPatch()
+    expect(disableAll).toEqual({ showHints: false, hintDismissPrompted: true })
+    expect(
+      selectActiveHint({
+        showHints: disableAll.showHints,
+        suppressed: false,
+        dismissedHints: [],
+        desktopMode: true,
+        localDeviceId: "dev_local",
+        signedIn: false,
+        conversationCount: 10,
+      })
+    ).toBeNull()
+  })
+
+  it("gates local-direct, mobile-continuity, and github-star to their intended environments", () => {
+    // Web (non-desktop): no local-direct, no mobile-continuity
+    const webEligible = getEligibleHints({
+      showHints: true,
+      suppressed: false,
+      dismissedHints: [],
+      desktopMode: false,
+      localDeviceId: null,
+      signedIn: true,
+      conversationCount: 0,
+    }).map((h) => h.id)
+    expect(webEligible).not.toContain("local-direct")
+    expect(webEligible).not.toContain("mobile-continuity")
+    expect(webEligible).not.toContain("github-star")
+
+    // Unsigned-in desktop with localDeviceId gets both local-direct & mobile-continuity
+    const offlineDesktop = getEligibleHints({
       showHints: true,
       suppressed: false,
       dismissedHints: [],
       desktopMode: true,
+      localDeviceId: "dev_local",
       signedIn: false,
-      conversationCount: 0,
-      now: baseNow,
-    })
-    expect(first?.id).toBe("mention-at")
+      conversationCount: 2,
+    }).map((h) => h.id)
+    expect(offlineDesktop).toContain("local-direct")
+    expect(offlineDesktop).toContain("mobile-continuity")
+    expect(offlineDesktop).not.toContain("github-star")
 
-    const patch = buildDismissHintPatch([], "mention-at", baseNow)
-    expect(patch).toEqual({ dismissedHints: ["mention-at"], lastHintDismissedAt: baseNow })
-
-    // Within 24h cooldown -> suppressed completely
-    expect(
-      selectActiveHint({
-        showHints: true,
-        suppressed: false,
-        dismissedHints: patch.dismissedHints,
-        lastHintDismissedAt: patch.lastHintDismissedAt,
-        desktopMode: true,
-        signedIn: false,
-        conversationCount: 10,
-        now: baseNow + HINT_COOLDOWN_MS - 1_000,
-      })
-    ).toBeNull()
-
-    // After 24h cooldown -> advances to next eligible hint
-    const second = selectActiveHint({
+    // Signed-in desktop with >= 5 conversations gets github-star (with dismissOnAction) and skips mobile-continuity
+    const matureDesktop = getEligibleHints({
       showHints: true,
       suppressed: false,
-      dismissedHints: patch.dismissedHints,
-      lastHintDismissedAt: patch.lastHintDismissedAt,
+      dismissedHints: [],
       desktopMode: true,
-      signedIn: false,
-      conversationCount: 1,
-      now: baseNow + HINT_COOLDOWN_MS + 1_000,
-    })
-    expect(second?.id).toBe("preview-cmdk")
-  })
-
-  it("gates mobile-continuity to unsigned-in Desktop and github-star to >= 5 conversations", () => {
-    const dismissedCore = ["mention-at", "preview-cmdk"]
-
-    // Signed-in desktop skips mobile-continuity; < 5 conversations skips github-star -> null
-    expect(
-      selectActiveHint({
-        showHints: true,
-        suppressed: false,
-        dismissedHints: dismissedCore,
-        desktopMode: true,
-        signedIn: true,
-        conversationCount: GITHUB_STAR_MIN_CONVERSATIONS - 1,
-        now: baseNow,
-      })
-    ).toBeNull()
-
-    // Unsigned-in desktop gets mobile-continuity
-    expect(
-      selectActiveHint({
-        showHints: true,
-        suppressed: false,
-        dismissedHints: dismissedCore,
-        desktopMode: true,
-        signedIn: false,
-        conversationCount: 2,
-        now: baseNow,
-      })?.id
-    ).toBe("mobile-continuity")
-
-    // Signed-in with >= 5 conversations gets GitHub Star prompt once
-    const star = selectActiveHint({
-      showHints: true,
-      suppressed: false,
-      dismissedHints: dismissedCore,
-      desktopMode: true,
+      localDeviceId: "dev_local",
       signedIn: true,
       conversationCount: GITHUB_STAR_MIN_CONVERSATIONS,
-      now: baseNow,
     })
-    expect(star?.id).toBe("github-star")
-    expect(star?.dismissOnAction).toBe(true)
+    const ids = matureDesktop.map((h) => h.id)
+    expect(ids).toContain("local-direct")
+    expect(ids).not.toContain("mobile-continuity")
+    expect(ids).toContain("github-star")
+    expect(WORKBENCH_HINTS.find((h) => h.id === "github-star")?.dismissOnAction).toBe(true)
   })
 
   it("returns null immediately when showHints is false or suppressed is true", () => {
@@ -114,9 +143,9 @@ describe("WorkbenchHint progressive selection & anti-spam rules", () => {
         suppressed: false,
         dismissedHints: [],
         desktopMode: true,
+        localDeviceId: "dev_local",
         signedIn: false,
         conversationCount: 10,
-        now: baseNow,
       })
     ).toBeNull()
     expect(
@@ -125,11 +154,28 @@ describe("WorkbenchHint progressive selection & anti-spam rules", () => {
         suppressed: true,
         dismissedHints: [],
         desktopMode: true,
+        localDeviceId: "dev_local",
         signedIn: false,
         conversationCount: 10,
-        now: baseNow,
       })
     ).toBeNull()
+  })
+
+  it("wires Got it button, first-close dialog, Settings restore button, and offline bottom-left LAN QR button", () => {
+    const hintSrc = fs.readFileSync(path.join(ROOT, "components/workbench/workbench-hint.tsx"), "utf8")
+    expect(hintSrc).toContain('data-hint-acknowledge=""')
+    expect(hintSrc).toContain('t("hints.gotIt")')
+    expect(hintSrc).toContain('t("hints.dismissDialogTitle")')
+    expect(hintSrc).toContain('t("hints.dismissOnlyThis")')
+    expect(hintSrc).toContain('t("hints.disableAllOnDevice")')
+
+    const settingsSrc = fs.readFileSync(path.join(ROOT, "components/workbench/settings-dialog.tsx"), "utf8")
+    expect(settingsSrc).toContain('t("settings.general.showHints")')
+    expect(settingsSrc).toContain('t("settings.general.resetHints")')
+
+    const sidebarSrc = fs.readFileSync(path.join(ROOT, "components/workbench/workbench-sidebar.tsx"), "utf8")
+    expect(sidebarSrc).toContain('data-sidebar-lan-qr=""')
+    expect(sidebarSrc).toContain('buildDeviceSettingsDeepLink(localDeviceId, "lan")')
   })
 })
 

@@ -1,6 +1,9 @@
 "use client"
 
-import { AGENTS_ANYWHERE_WORDMARK } from "@/components/brand-wordmark-path"
+import {
+  AGENTS_ANYWHERE_WORDMARK,
+  TOKENS_ANYWHERE_WORDMARK,
+} from "@/components/brand-wordmark-path"
 import { cn } from "@/lib/utils"
 
 export const DEFAULT_BRAND_NAME = "Agents Anywhere"
@@ -12,9 +15,9 @@ const sizes = {
 }
 
 /**
- * The product's brand mark: "Agents Anywhere" renders from pre-shaped Caveat
- * 500 SVG outlines; any custom `name` falls back to `@fontsource/caveat`
- * script typography (`font-script`).
+ * The product's brand mark: "Agents Anywhere" and "Tokens Anywhere" render from
+ * pre-shaped Caveat 500 SVG outlines; any custom `name` falls back to
+ * `@fontsource/caveat` script typography (`font-script`).
  */
 export function BrandWordmark({
   size = "default",
@@ -25,8 +28,16 @@ export function BrandWordmark({
   name?: string
   className?: string
 }) {
-  if (name.trim().toLowerCase() === "agents anywhere") {
-    const { unitsPerEm, top, advance, path } = AGENTS_ANYWHERE_WORDMARK
+  const normalized = name.trim().toLowerCase()
+  const glyph =
+    normalized === "agents anywhere"
+      ? AGENTS_ANYWHERE_WORDMARK
+      : normalized === "tokens anywhere"
+        ? TOKENS_ANYWHERE_WORDMARK
+        : null
+
+  if (glyph) {
+    const { unitsPerEm, top, advance, path } = glyph
     return (
       <svg
         role="img"

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"crypto/rand"
 	"fmt"
 	"strconv"
 	"strings"
@@ -55,6 +56,8 @@ var valueFlags = map[string]bool{
 	"selection":        true,
 	"text":             true,
 	"delivery":         true,
+	"client-msg-id":    true,
+	"idempotency-key":  true,
 	"action":           true,
 	"decision":         true,
 	"answers":          true,
@@ -279,4 +282,46 @@ func parseIntFlag(p *parsedArgs, name string, min, max int) (int, bool, error) {
 		return 0, false, newUsageError(fmt.Sprintf("--%s must be an integer between %d and %d (got %q)", name, min, max, raw), "")
 	}
 	return n, true, nil
+}
+
+const maxIdempotencyKeyLen = 128
+
+func newIdempotencyKey(prefix string) string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return prefix + "fallback"
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%s%08x-%04x-%04x-%04x-%012x",
+		prefix, b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+func resolveIdempotencyKeyFlags(p *parsedArgs, prefix string) (string, bool, error) {
+	msgID, hasMsg := p.lastVal("client-msg-id")
+	idemKey, hasIdem := p.lastVal("idempotency-key")
+	msgID = strings.TrimSpace(msgID)
+	idemKey = strings.TrimSpace(idemKey)
+	if hasMsg && msgID == "" {
+		return "", false, newUsageError("--client-msg-id cannot be empty.", "")
+	}
+	if hasIdem && idemKey == "" {
+		return "", false, newUsageError("--idempotency-key cannot be empty.", "")
+	}
+	if hasMsg && hasIdem && msgID != idemKey {
+		return "", false, newUsageError("Conflicting --client-msg-id and --idempotency-key values.", "Pass only one or ensure both match.")
+	}
+	chosen := msgID
+	explicit := hasMsg
+	if chosen == "" && hasIdem {
+		chosen = idemKey
+		explicit = true
+	}
+	if explicit {
+		if len(chosen) > maxIdempotencyKeyLen {
+			return "", false, newUsageError(fmt.Sprintf("Idempotency key must be at most %d characters.", maxIdempotencyKeyLen), "")
+		}
+		return chosen, true, nil
+	}
+	return newIdempotencyKey(prefix), false, nil
 }

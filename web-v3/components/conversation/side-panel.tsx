@@ -103,11 +103,32 @@ export function computeHorizontalWheelDelta(
   return delta === 0 ? null : delta
 }
 
+/**
+ * Top offset for `SidePanel`'s floating `ScopedStatusCapsule`.
+ * Views that render their own flush header/toolbar inside `[data-slot="panel-body"]` (`file`, `files`, `browser`,
+ * `subagent`) push the capsule cleanly beneath that header so error/status pills never obscure filenames or action buttons.
+ */
+export function panelStatusCapsuleClass(activeKind: PanelViewKind | null | undefined): string {
+  switch (activeKind) {
+    case "file":
+      return "top-[3.25rem]"
+    case "files":
+      return "top-12"
+    case "browser":
+      return "top-14"
+    case "subagent":
+      return "top-16"
+    default:
+      return "top-2"
+  }
+}
+
 export const SidePanel = memo(function SidePanel({
   tunnelManager,
   device,
   sessionId,
   cwd,
+  cwdPending = false,
   messages,
   control,
   threadEnv,
@@ -139,6 +160,8 @@ export const SidePanel = memo(function SidePanel({
   deviceName?: string
   sessionId: string
   cwd?: string
+  /** True while session `cwd` is still hydrating so relative-path file tabs wait before calling `fs_stat`. */
+  cwdPending?: boolean
   messages: Message[]
   control: Control | null
   threadEnv?: ThreadEnv
@@ -418,7 +441,12 @@ export const SidePanel = memo(function SidePanel({
                   const allIds = tabs.map((item) => item.id)
                   const bridge = getDesktopBridge()
                   const hasBrowserUrl = tab.kind === "browser" && Boolean(tab.url && /^https?:\/\//i.test(tab.url))
-                  const localTabPath = tab.kind === "file" ? tab.path : tab.kind === "files" ? cwd : undefined
+                  const localTabPath =
+                    tab.kind === "file" && tab.path
+                      ? resolveDevicePath(tab.path, cwd)
+                      : tab.kind === "files"
+                        ? cwd
+                        : undefined
                   const localTabKind = tab.kind === "files" ? ("folder" as const) : ("file" as const)
                   openLocalPathContextMenu(e, {
                     path: localTabPath,
@@ -491,7 +519,7 @@ export const SidePanel = memo(function SidePanel({
                               label: t("panel.copyPath"),
                               icon: "copy" as const,
                               onSelect: () => {
-                                if (tab.path) copyText(tab.path)
+                                if (tab.path) copyText(resolveDevicePath(tab.path, cwd) || tab.path)
                               },
                             },
                             {
@@ -622,7 +650,7 @@ export const SidePanel = memo(function SidePanel({
       </div>
       <StatusCapsuleScope>
         <div data-slot="panel-body" className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-          <ScopedStatusCapsule className="top-2" />
+          <ScopedStatusCapsule className={panelStatusCapsuleClass(activeTab?.kind)} />
         {tabs.map((tab) => {
           const active = tab.id === activeId
           if (tab.kind === "terminal") {
@@ -679,6 +707,7 @@ export const SidePanel = memo(function SidePanel({
                   tunnelManager={tunnelManager}
                   device={device}
                   initialPath={cwd}
+                  active={active}
                   onOpenFile={onOpenPath}
                   onMissingInitialPath={onMissingCwd}
                   layout="stack"
@@ -703,10 +732,13 @@ export const SidePanel = memo(function SidePanel({
                   device={device}
                   path={tab.path ?? cwd ?? ""}
                   cwd={cwd}
+                  cwdPending={cwdPending}
                   active={active}
                   targetLine={tab.line}
                   lineNonce={tab.lineNonce}
                   changeVersion={active ? activeFileEditVersion : 0}
+                  onOpenPath={onOpenPath}
+                  threadEnv={threadEnv}
                   flush
                   className="min-h-0 flex-1"
                 />

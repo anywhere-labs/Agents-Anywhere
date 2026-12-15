@@ -21,6 +21,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -35,6 +37,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.core.aap.AapFormField
@@ -375,48 +378,7 @@ fun ApprovalDock(
                             }
                         }
 
-                        // `text_input` inline inputs
-                        for (txtAct in partition.textInputActions) {
-                            val currentVal = textInputs[txtAct.id].orEmpty()
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Box(
-                                    Modifier
-                                        .weight(1f)
-                                        .clip(continuousRect(14.dp))
-                                        .background(softFill)
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                ) {
-                                    if (currentVal.isEmpty()) {
-                                        AAText(txtAct.placeholder ?: txtAct.label, font = AAFonts.subheadline, color = c.tertiaryLabel)
-                                    }
-                                    BasicTextField(
-                                        value = currentVal,
-                                        onValueChange = { textInputs = textInputs + (txtAct.id to it) },
-                                        enabled = enabled,
-                                        singleLine = true,
-                                        textStyle = AAFonts.subheadline.style(color = c.label),
-                                        cursorBrush = SolidColor(c.label),
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                }
-                                GlassButton(
-                                    title = txtAct.label.ifBlank { "发送" },
-                                    prominent = true,
-                                    enabled = enabled && currentVal.isNotBlank(),
-                                    height = 40.dp,
-                                    font = AAFonts.footnote,
-                                    onClick = {
-                                        onInteract(interaction.id, txtAct.id, JsonPrimitive(currentVal.trim()))
-                                    },
-                                )
-                            }
-                        }
-
-                        // Plan A: Secondary options stacked in soft rounded list ABOVE bottom thumb pair
+                        // Plan A: Secondary options stacked in soft rounded list ABOVE feedback pill & thumb pair (1:1 iOS)
                         if (partition.secondaryButtons.isNotEmpty()) {
                             Column(
                                 Modifier
@@ -441,7 +403,7 @@ fun ApprovalDock(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
                                         AAText(
-                                            act.label,
+                                            localizeInteractionActionLabel(act.label),
                                             font = AAFonts.subheadline,
                                             color = if (act.tone == "danger") c.red else c.label,
                                             maxLines = 1,
@@ -449,6 +411,79 @@ fun ApprovalDock(
                                         )
                                         AASymbol("ChevronRight", size = 14.dp, tint = c.tertiaryLabel)
                                     }
+                                }
+                            }
+                        }
+
+                        // `text_input` inline feedback bar(s) — compact single-row Capsule matching iOS ApprovalDock.swift 1:1
+                        for (txtAct in partition.textInputActions) {
+                            val currentVal = textInputs[txtAct.id].orEmpty()
+                            val trimmedVal = currentVal.trim()
+                            val hasText = trimmedVal.isNotEmpty()
+                            val placeholderText = localizeInteractionPlaceholder(txtAct.id, txtAct.placeholder ?: txtAct.label)
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 38.dp)
+                                    .clip(CircleShape)
+                                    .background(softFill)
+                                    .padding(start = 13.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(
+                                    Modifier
+                                        .weight(1f)
+                                        .padding(vertical = 4.dp),
+                                    contentAlignment = Alignment.CenterStart,
+                                ) {
+                                    if (currentVal.isEmpty()) {
+                                        AAText(
+                                            placeholderText,
+                                            font = AAFonts.subheadline,
+                                            color = c.tertiaryLabel,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = currentVal,
+                                        onValueChange = { textInputs = textInputs + (txtAct.id to it) },
+                                        enabled = enabled,
+                                        singleLine = true,
+                                        textStyle = AAFonts.subheadline.style(color = c.label),
+                                        cursorBrush = SolidColor(c.label),
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                        keyboardActions = KeyboardActions(
+                                            onSend = {
+                                                if (enabled && hasText) {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    onInteract(interaction.id, txtAct.id, JsonPrimitive(trimmedVal))
+                                                }
+                                            },
+                                        ),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                                Box(
+                                    Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(if (hasText) c.primaryControlBackground else softFill)
+                                        .pressable(
+                                            Press.Scale,
+                                            enabled = enabled && hasText,
+                                            label = txtAct.submitLabel ?: "发送反馈",
+                                        ) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onInteract(interaction.id, txtAct.id, JsonPrimitive(trimmedVal))
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    AASymbol(
+                                        "ArrowUp",
+                                        size = 14.dp,
+                                        tint = if (hasText) c.primaryControlForeground else c.controlSecondaryLabel,
+                                    )
                                 }
                             }
                         }
@@ -465,7 +500,7 @@ fun ApprovalDock(
                             ) {
                                 partition.bottomLeadingButton?.let { leading ->
                                     GlassButton(
-                                        title = leading.label,
+                                        title = localizeInteractionActionLabel(leading.label),
                                         destructive = leading.tone == "danger",
                                         enabled = enabled,
                                         height = 44.dp,
@@ -479,7 +514,7 @@ fun ApprovalDock(
                                 }
                                 partition.bottomTrailingPrimary?.let { trailing ->
                                     GlassButton(
-                                        title = trailing.label,
+                                        title = localizeInteractionActionLabel(trailing.label),
                                         prominent = trailing.tone != "danger",
                                         destructive = trailing.tone == "danger",
                                         enabled = enabled,
@@ -833,5 +868,35 @@ private fun FormFieldInputView(
                 }
             }
         }
+    }
+}
+
+private fun localizeInteractionActionLabel(raw: String): String {
+    val trimmed = raw.trim()
+    return when {
+        trimmed.equals("Allow", ignoreCase = true) || trimmed.equals("Allow once", ignoreCase = true) -> "允许本次"
+        trimmed.equals("Deny", ignoreCase = true) || trimmed.equals("Reject", ignoreCase = true) -> "拒绝"
+        trimmed.equals("Always allow", ignoreCase = true) -> "始终允许"
+        trimmed.startsWith("Always allow in ", ignoreCase = true) ->
+            "始终允许在 ${trimmed.removePrefix("Always allow in ")} 中执行"
+        trimmed.startsWith("Always allow ", ignoreCase = true) ->
+            "始终允许 ${trimmed.removePrefix("Always allow ")}"
+        trimmed.startsWith("Allow and switch to ", ignoreCase = true) ->
+            "允许并切换至 ${trimmed.removePrefix("Allow and switch to ")}"
+        trimmed.equals("Keep planning", ignoreCase = true) -> "继续修改计划"
+        trimmed.equals("Decline", ignoreCase = true) -> "暂不回答"
+        else -> raw
+    }
+}
+
+private fun localizeInteractionPlaceholder(actionId: String, raw: String): String {
+    val trimmed = raw.trim()
+    return when {
+        actionId == "deny_feedback" && (
+            trimmed.equals("Tell Claude what to do instead", ignoreCase = true) ||
+                trimmed.equals("Deny with feedback", ignoreCase = true)
+            ) -> "告诉 Agent 为什么拒绝，或改用什么方案…"
+        trimmed.equals("What should change?", ignoreCase = true) -> "输入要调整的细节，发送反馈…"
+        else -> raw
     }
 }

@@ -781,6 +781,14 @@ export function OrchesWorkspace({
           else window.open(target.url, "_blank", "noopener,noreferrer")
         }
       },
+      canOpenMention: (mention) => mention.kind === "session" || mention.kind === "device",
+      openMention: (mention) => {
+        if (mention.kind === "session") {
+          router.push(`/sessions/${encodeURIComponent(mention.deviceId)}/${encodeURIComponent(mention.sessionId)}`)
+        } else if (mention.kind === "device") {
+          router.push(`/devices/${encodeURIComponent(mention.deviceId)}`)
+        }
+      },
       regenerate:
         conversation && !isRunning
           ? () => {
@@ -1592,7 +1600,7 @@ export function OrchesWorkspace({
                 {encryptionEnabled && (
                   <Badge variant="secondary" className="shrink-0 gap-1 text-xs text-muted-foreground">
                     <LockIcon className="size-3" />
-                    {encryptionUnlocked ? "E2EE" : t("assistant.e2eeLockedBadge")}
+                    {encryptionUnlocked ? t("assistant.vfsEncrypted") : t("assistant.e2eeLockedBadge")}
                   </Badge>
                 )}
                 {offlineLocal && (

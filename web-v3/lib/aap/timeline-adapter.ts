@@ -435,6 +435,27 @@ function compactionStatus(item: TimelineItem, turn: AapTurn): CompactionPart["st
   return "completed"
 }
 
+const CLAUDE_EDE_DIAGNOSTIC_BLOCK_RE = /\[ede_diagnostic\](?:\r?\n[a-z0-9_]+=[^\r\n]*)*/gi
+
+/**
+ * Claude Code CLI emits an internal `[ede_diagnostic]` error_during_execution block
+ * (`result_type=user`, `stop_reason=tool_use`) when a turn aborts right after a denied tool call.
+ * Older Connectors surfaced it directly as `turn.status = "error"`; treat it cleanly as interrupted.
+ */
+export function isClaudeEdeInterruptedMessage(message: string | undefined | null): boolean {
+  if (!message || !message.includes("[ede_diagnostic]")) return false
+  const hasUserToolUse = /\bresult_type=user\b/i.test(message) && /\bstop_reason=tool_use\b/i.test(message)
+  if (!hasUserToolUse) return false
+  return message.replace(CLAUDE_EDE_DIAGNOSTIC_BLOCK_RE, "").trim().length === 0
+}
+
+export function sanitizeTurnErrorMessage(message: string | undefined | null): string | undefined {
+  if (!message) return undefined
+  if (!message.includes("[ede_diagnostic]")) return message
+  const cleaned = message.replace(CLAUDE_EDE_DIAGNOSTIC_BLOCK_RE, "").trim()
+  return cleaned.length > 0 ? cleaned : undefined
+}
+
 export function mapAapItemToMessage(
   item: TimelineItem,
   turn: AapTurn,
@@ -443,7 +464,9 @@ export function mapAapItemToMessage(
   const seq = globalItemSeq(turn.seq, item.seq)
   const turnDone = turn.status !== "running"
   const streamDone = turnDone || turn.items.some((entry) => entry.seq > item.seq)
-  const interrupted = turn.status === "interrupted" ? true : undefined
+  const isEdeInterrupted =
+    turn.status === "error" && isClaudeEdeInterruptedMessage(turn.error?.message)
+  const interrupted = turn.status === "interrupted" || isEdeInterrupted ? true : undefined
 
   if (item.type === "user") {
     const ext = item.ext ?? {}
@@ -643,6 +666,8 @@ export function mapAapSnapshotToControl(snapshot: AapSnapshot): {
   const queueIdByClientMsgId = new Map<string, string>()
 
   const lastTurn = snapshot.turns[snapshot.turns.length - 1]
+  const lastTurnEdeInterrupted =
+    lastTurn?.status === "error" && isClaudeEdeInterruptedMessage(lastTurn.error?.message)
   let state: Control["state"] = "idle"
   // A history that could not be read wins over the session's own status: what is on screen is incomplete.
   if (snapshot.load.state === "failed" || snapshot.session.status === "error") {
@@ -652,15 +677,15 @@ export function mapAapSnapshotToControl(snapshot: AapSnapshot): {
     snapshot.session.status === "waiting_interaction"
   ) {
     state = "running"
-  } else if (lastTurn?.status === "error") {
+  } else if (lastTurn?.status === "error" && !lastTurnEdeInterrupted) {
     // Adapters reset `session.status` to `idle` once a turn stops, recording turn failures on `lastTurn`.
     state = "error"
   }
   const errorMessage =
     snapshot.load.state === "failed"
       ? snapshot.load.error?.message
-      : lastTurn?.status === "error"
-        ? lastTurn.error?.message
+      : lastTurn?.status === "error" && !lastTurnEdeInterrupted
+        ? sanitizeTurnErrorMessage(lastTurn.error?.message)
         : undefined
 
   const pending: PendingRequest[] = snapshot.interactions.map((inter) => {

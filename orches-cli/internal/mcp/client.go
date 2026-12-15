@@ -357,8 +357,14 @@ func (c *Client) ResolveEndpoint(ctx context.Context, forceRefresh bool) (*Endpo
 	if admin := c.localAdminClient(); admin != nil {
 		tok, err := admin.GetAccessToken(ctx, AccessTokenMinValiditySec)
 		if err == nil && tok.AccessToken != "" && tok.AccessLevel == "full" && tok.ServerURL != "" {
-			prov, provErr := provisionCloudMcpToken(ctx, c.httpClient, tok.ServerURL, tok.AccessToken, scopes)
+			existingClientID := config.GetOAuthClientID(c.opts.DataDir, tok.ServerURL)
+			deviceName := ""
+			if localMcp != nil {
+				deviceName = localMcp.DeviceName
+			}
+			prov, provErr := provisionCloudMcpToken(ctx, c.httpClient, tok.ServerURL, tok.AccessToken, scopes, existingClientID, deviceName)
 			if provErr == nil {
+				_ = config.SetOAuthClientID(c.opts.DataDir, tok.ServerURL, prov.ClientID)
 				_ = config.WriteCachedMcpAuth(c.opts.DataDir, config.CachedMcpAuth{
 					V:           1,
 					ServerURL:   config.CanonicalizeServerURL(tok.ServerURL),

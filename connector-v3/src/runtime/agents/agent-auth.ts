@@ -15,6 +15,11 @@ import { PI_ALL_PROVIDER_ENV_VARS } from "@anywhere-labs/aap-adapter-pi";
 import { killChildProcessTree, resolveWindowsSpawnCommand } from "@anywhere-labs/aap/adapters";
 
 import { inheritedEnv } from "../../common/child-env.js";
+import {
+  parseOmpModelsYaml,
+  readOmpSqliteAuthProviders,
+  resolveOmpAgentDir,
+} from "../agent-config/fs-utils.js";
 import { agentCanSignOut, resolveCompanionExecutable, type CatalogAgent } from "./agent-catalog.js";
 import { readSubscriptionUsage, type SubscriptionUsage } from "./subscription-usage.js";
 import { readWorkBuddyAccountViaWbipc } from "./workbuddy/index.js";
@@ -63,6 +68,7 @@ export interface ReadAgentAuthStatusOptions {
   homeDir?: string | undefined;
   execCommand?: AuthExecCommand | undefined;
   readTextFile?: ((filePath: string) => Promise<string | undefined>) | undefined;
+  readOmpDbProviders?: ((dbPath: string) => Array<{ provider: string; credentialType: string }>) | undefined;
   readUsage?: ((command?: string) => Promise<SubscriptionUsage>) | undefined;
   probeCodeBuddyAuthStatus?:
     | ((options: {
@@ -493,6 +499,7 @@ const AGENT_API_KEY_ENV_NAMES: Readonly<Record<string, readonly string[]>> = {
   codex: ["OPENAI_API_KEY", "CODEX_API_KEY"],
   opencode: ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "DEEPSEEK_API_KEY"],
   pi: PI_ALL_PROVIDER_ENV_VARS,
+  omp: PI_ALL_PROVIDER_ENV_VARS,
   qwen: ["DASHSCOPE_API_KEY", "OPENAI_API_KEY", "QWEN_API_KEY"],
   kimi: ["KIMI_API_KEY", "MOONSHOT_API_KEY"],
   copilot: ["GITHUB_TOKEN", "GH_TOKEN", "COPILOT_GITHUB_TOKEN"],
@@ -765,6 +772,119 @@ export async function readAgentAuthStatus(options: ReadAgentAuthStatusOptions): 
       });
     }
     if (firstNonEmptyEnv(env, AGENT_API_KEY_ENV_NAMES.pi!)) {
+      return finish({ status: "authenticated", account_label: "API Key", auth_method: "api_key", error: null });
+    }
+    if (sawExpiredOAuth) {
+      return finish({ status: "unauthenticated", account_label: null, auth_method: "oauth_expired", error: null });
+    }
+    return finish({ status: "unauthenticated", account_label: null, auth_method: null, error: null });
+  }
+
+  if (agentId === "omp") {
+    const ompDir = resolveOmpAgentDir(homeDir, env);
+    const activeProviders: string[] = [];
+    let authMethod: string | null = null;
+    let sawExpiredOAuth = false;
+
+    const readDbProviders = options.readOmpDbProviders ?? readOmpSqliteAuthProviders;
+    const dbCreds = readDbProviders(path.join(ompDir, "agent.db"));
+    for (const cred of dbCreds) {
+      if (!activeProviders.includes(cred.provider)) {
+        activeProviders.push(cred.provider);
+      }
+      if (!authMethod) {
+        authMethod = cred.credentialType === "oauth" ? "oauth" : "agent.db";
+      }
+    }
+
+    const rawAuth = await readTextFile(path.join(ompDir, "auth.json"));
+    const authJson = rawAuth ? parseJsonObject(rawAuth) : undefined;
+    if (authJson) {
+      const now = Date.now();
+      for (const [provider, rawCred] of Object.entries(authJson)) {
+        if (!provider.trim()) continue;
+        if (typeof rawCred === "object" && rawCred !== null && !Array.isArray(rawCred)) {
+          const cred = rawCred as Record<string, unknown>;
+          if (cred.type === "oauth") {
+            const access = nonEmptyString(cred.access);
+            const refresh = nonEmptyString(cred.refresh);
+            const expires = typeof cred.expires === "number" ? cred.expires : undefined;
+            if (expires !== undefined && expires < now && !refresh) {
+              sawExpiredOAuth = true;
+              continue;
+            }
+            if (access || refresh) {
+              if (!activeProviders.includes(provider)) activeProviders.push(provider);
+              authMethod ??= "auth.json";
+            }
+            continue;
+          }
+          if (nonEmptyString(cred.key) || Object.keys(cred).length > 0) {
+            if (!activeProviders.includes(provider)) activeProviders.push(provider);
+            authMethod ??= "auth.json";
+          }
+        } else if (rawCred) {
+          if (!activeProviders.includes(provider)) activeProviders.push(provider);
+          authMethod ??= "auth.json";
+        }
+      }
+    }
+
+    const rawModelsYml = await readTextFile(path.join(ompDir, "models.yml"));
+    if (rawModelsYml !== undefined) {
+      const providersMap = parseOmpModelsYaml(rawModelsYml);
+      for (const [providerId, prov] of Object.entries(providersMap)) {
+        const hasKey = Boolean(nonEmptyString(prov.apiKey));
+        const hasAuthHeader =
+          prov.headers !== undefined &&
+          Object.keys(prov.headers).some((k) => {
+            const lower = k.toLowerCase();
+            return (lower === "authorization" || lower === "x-api-key") && Boolean(nonEmptyString(prov.headers?.[k]));
+          });
+        if ((hasKey || hasAuthHeader) && !activeProviders.includes(providerId)) {
+          activeProviders.push(providerId);
+          authMethod ??= "models.yml";
+        }
+      }
+    } else {
+      const rawModelsJson = await readTextFile(path.join(ompDir, "models.json"));
+      const modelsJson = rawModelsJson ? parseJsonObject(rawModelsJson) : undefined;
+      const providersMap =
+        modelsJson && typeof modelsJson.providers === "object" && modelsJson.providers !== null && !Array.isArray(modelsJson.providers)
+          ? (modelsJson.providers as Record<string, unknown>)
+          : undefined;
+      if (providersMap) {
+        for (const [providerId, rawProv] of Object.entries(providersMap)) {
+          if (typeof rawProv !== "object" || rawProv === null || Array.isArray(rawProv)) continue;
+          const prov = rawProv as Record<string, unknown>;
+          const hasKey = Boolean(nonEmptyString(prov.apiKey));
+          const headers =
+            typeof prov.headers === "object" && prov.headers !== null && !Array.isArray(prov.headers)
+              ? (prov.headers as Record<string, unknown>)
+              : undefined;
+          const hasAuthHeader =
+            headers !== undefined &&
+            Object.keys(headers).some((k) => {
+              const lower = k.toLowerCase();
+              return (lower === "authorization" || lower === "x-api-key") && Boolean(nonEmptyString(headers[k]));
+            });
+          if ((hasKey || hasAuthHeader) && !activeProviders.includes(providerId)) {
+            activeProviders.push(providerId);
+            authMethod ??= "models.json";
+          }
+        }
+      }
+    }
+
+    if (activeProviders.length > 0) {
+      return finish({
+        status: "authenticated",
+        account_label: formatProviderNames(activeProviders),
+        auth_method: authMethod ?? "models.yml",
+        error: null,
+      });
+    }
+    if (firstNonEmptyEnv(env, AGENT_API_KEY_ENV_NAMES.omp!)) {
       return finish({ status: "authenticated", account_label: "API Key", auth_method: "api_key", error: null });
     }
     if (sawExpiredOAuth) {

@@ -51,6 +51,7 @@ COLLABORATOR_TUNNEL_SERVICE_METHODS: dict[str, tuple[str, ...]] = {
         "fs_stat",
         "fs_read",
         "fs_write",
+        "fs_mkdir",
         "git_status",
         "git_diff",
         "save_attachment",

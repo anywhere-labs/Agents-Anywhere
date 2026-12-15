@@ -83,7 +83,7 @@ import { SessionExpiredError } from "@/lib/auth/session"
 import { loadDeviceImage, sentPreview } from "@/lib/attachments/previews"
 import { driveRefHref } from "@/lib/drive/refs"
 import { inspectRpcError, isMissingCwdRpcError } from "@/lib/errors/rpc-error"
-import { fileRefOfUrl } from "@/lib/file-refs"
+import { resolveOpenTarget } from "@/lib/file-refs"
 import { PairingError } from "@/lib/mesh/pairing"
 import { isDesktopLocalTarget } from "@/lib/platform/local-file-actions"
 import { jitteredBackoffMs, sleepAbortableWithWake } from "@/lib/platform/network-wake"
@@ -124,7 +124,7 @@ import {
   toSessionLayoutTab,
   writeCachedSessionPanel,
 } from "@/lib/workbench/panel-tabs"
-import { canonicalFileTabPathKey, isUncPath, isWindowsPath, resolveDevicePath } from "@/lib/workbench/tree"
+import { canonicalFileTabPathKey, resolveDevicePath } from "@/lib/workbench/tree"
 import { randomUuid } from "@/lib/crypto/webcrypto"
 import { cn } from "@/lib/utils"
 import { signInNeeded, signInText } from "@/lib/workbench/sign-in"
@@ -558,6 +558,7 @@ export default function SessionWorkspacePage() {
     setDeviceSessionHidden,
     isLocalDevice,
     refreshSessions,
+    patchLocalSessionMeta,
   } = useWorkbench()
 
   const deviceId = decodeURIComponent(params.deviceId ?? "")
@@ -920,44 +921,66 @@ export default function SessionWorkspacePage() {
     if (!summary?.unread || !tunnelManager || !tunnelDevice || offline) return
     if (markedReadRef.current === key) return
     markedReadRef.current = key
+    patchLocalSessionMeta(deviceId, sessionId, { unread: false })
     void tunnelManager
       .markSessionRead(tunnelDevice, sessionId, false)
-      .then(() => refreshSessions())
       .catch(() => {
         if (markedReadRef.current === key) markedReadRef.current = null
+        void refreshSessions(deviceId)
       })
-  }, [deviceId, offline, refreshSessions, sessionId, summary?.unread, tunnelDevice, tunnelManager])
+  }, [deviceId, offline, patchLocalSessionMeta, refreshSessions, sessionId, summary?.unread, tunnelDevice, tunnelManager])
 
   const handleTogglePin = useCallback(() => {
     const nextPinned = !pinned
     const key = sessionKey({ device_id: deviceId, id: sessionId })
     setPrefs((p) => ({ pins: toggleIn(p.pins, key, nextPinned) }))
+    patchLocalSessionMeta(deviceId, sessionId, { pinned: nextPinned })
     if (tunnelManager && tunnelDevice && !offline) {
       void tunnelManager
         .setSessionPinned(tunnelDevice, sessionId, nextPinned)
-        .then(() => refreshSessions())
-        .catch(() => undefined)
+        .catch(() => {
+          void refreshSessions(deviceId)
+        })
     }
-  }, [deviceId, offline, pinned, refreshSessions, sessionId, setPrefs, tunnelDevice, tunnelManager])
+  }, [deviceId, offline, patchLocalSessionMeta, pinned, refreshSessions, sessionId, setPrefs, tunnelDevice, tunnelManager])
 
-  // Fall back to a refresh when the session list hasn't received the matching live update yet.
+  // Fall back to a single-device refresh only if `watch_sessions` hasn't caught up after 600ms.
   const liveState = control?.state
   const liveTitle = session?.title
   const liveBlockingCount = (control?.pending ?? []).filter((p) => p.blocking !== false).length
+  const summaryState = summary?.state
+  const summaryTitle = summary?.title
+  const summarySyncRef = useRef<{ state?: string; title?: string; hasSummary: boolean }>({
+    state: summaryState,
+    title: summaryTitle,
+    hasSummary: Boolean(summary),
+  })
+  useEffect(() => {
+    summarySyncRef.current = { state: summaryState, title: summaryTitle, hasSummary: Boolean(summary) }
+  }, [summary, summaryState, summaryTitle])
   useEffect(() => {
     if (!liveState) return
     const effectiveLiveState = liveBlockingCount > 0 ? "waiting" : liveState
     if (
       summary &&
-      effectiveLiveState === summary.state &&
-      (!liveTitle || title === summary.title)
+      effectiveLiveState === summaryState &&
+      (!liveTitle || title === summaryTitle)
     ) {
       return
     }
-    const timer = window.setTimeout(() => void refreshSessions(), 600)
+    const timer = window.setTimeout(() => {
+      const latest = summarySyncRef.current
+      if (
+        latest.hasSummary &&
+        effectiveLiveState === latest.state &&
+        (!liveTitle || title === latest.title)
+      ) {
+        return
+      }
+      void refreshSessions(deviceId)
+    }, 600)
     return () => window.clearTimeout(timer)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [liveState, liveTitle, liveBlockingCount])
+  }, [deviceId, liveBlockingCount, liveState, liveTitle, refreshSessions, summary, summaryState, summaryTitle, title])
 
   // ── Attachments ──
   const ports = useTransferPorts(tunnelManager, tunnelDevice)
@@ -1193,10 +1216,10 @@ export default function SessionWorkspacePage() {
       const updated = await call(() => tunnelManager.renameSession(tunnelDevice, sessionId, next))
       if (updated) {
         store.apply({ type: "session", session: updated })
-        void refreshSessions()
+        patchLocalSessionMeta(deviceId, sessionId, { title: updated.title || next })
       }
     },
-    [call, refreshSessions, sessionId, store, tunnelDevice, tunnelManager]
+    [call, deviceId, patchLocalSessionMeta, sessionId, store, tunnelDevice, tunnelManager]
   )
 
   const lastAssistantId = timelineMeta.lastAssistantId
@@ -1207,7 +1230,7 @@ export default function SessionWorkspacePage() {
       void call(async () => {
         const forked = await tunnelManager.forkSession(tunnelDevice, sessionId, messageId)
         toast.success(t("conv.forked"))
-        void refreshSessions()
+        void refreshSessions(deviceId)
         router.push(sessionHref(deviceId, forked.id))
       })
     },
@@ -1293,7 +1316,7 @@ export default function SessionWorkspacePage() {
           }
           const stillLocked = res.session ? isSessionLockedByOtherWriter(res.session.capabilities) : true
           if (!stillLocked) {
-            void refreshSessions()
+            void refreshSessions(deviceId)
             toast.success(t("conv.takeoverSucceeded"))
           } else if (manual) {
             toast.message(t("conv.takeoverStillLocked", { agent: agentName || "Agent" }))
@@ -1314,7 +1337,7 @@ export default function SessionWorkspacePage() {
         if (takeoverInflightRef.current === task) takeoverInflightRef.current = null
       }
     },
-    [agentName, refreshSessions, sessionId, showError, store, t, transportReadOnly, tunnelDevice, tunnelManager]
+    [agentName, deviceId, refreshSessions, sessionId, showError, store, t, transportReadOnly, tunnelDevice, tunnelManager]
   )
 
   useEffect(() => {
@@ -1390,7 +1413,7 @@ export default function SessionWorkspacePage() {
         store.apply({ type: "session", session: res.session })
       }
       setRetryNonce((n) => n + 1)
-      void refreshSessions()
+      void refreshSessions(deviceId)
       toast.success(res.notice || t("conv.reloaded"))
     } catch (err) {
       if (activeSessionRef.current !== targetSessionId) return
@@ -1405,6 +1428,7 @@ export default function SessionWorkspacePage() {
     }
   }, [
     control?.state,
+    deviceId,
     liveBlockingCount,
     lockedByOtherWriter,
     pollLockedSession,
@@ -2122,38 +2146,18 @@ export default function SessionWorkspacePage() {
         )
       },
       open: (target) => {
-        if (target.kind === "drive") {
-          router.push(driveRefHref(target.ref))
+        const resolved = resolveOpenTarget(target, cwd)
+        if (resolved.kind === "drive") {
+          router.push(driveRefHref(resolved.ref))
           return
         }
-        let path: string
-        let line: number | undefined
-        if (target.kind === "url") {
-          const url = target.url
-          const fileRef = fileRefOfUrl(url)
-          if (fileRef) {
-            path = resolveDevicePath(fileRef.path, cwd)
-            line = fileRef.line
-          } else {
-            let decodedUrl = url
-            try {
-              decodedUrl = decodeURIComponent(url)
-            } catch {
-              // Keep literal "%" in path as written.
-            }
-            const beforeHash = decodedUrl.split("#")[0] ?? ""
-            const isWinLocal = isWindowsPath(beforeHash) || (beforeHash.startsWith("\\\\") && isUncPath(beforeHash))
-            if (!isWinLocal && /^[a-z][a-z0-9+.-]*:/i.test(url)) {
-              openExternalUrl(url)
-              return
-            }
-            path = resolveDevicePath(beforeHash, cwd)
-          }
-        } else {
-          path = resolveDevicePath(target.path, cwd)
-          line = target.line
+        if (resolved.kind === "url") {
+          openExternalUrl(resolved.url)
+          return
         }
-        panelOpenRef.current.openPath(path, line)
+        if (resolved.path) {
+          panelOpenRef.current.openPath(resolved.path, resolved.line)
+        }
       },
       openSubagent: (subagentId, title) => {
         panelOpenRef.current.openSubagent(subagentId, title)
@@ -2165,6 +2169,19 @@ export default function SessionWorkspacePage() {
           },
       openThread: (threadId) => {
         router.push(sessionHref(deviceId, threadId))
+      },
+      canOpenMention: (mention) =>
+        mention.kind === "session" ||
+        mention.kind === "device" ||
+        (mention.kind === "file" && !mention.isDir && mention.deviceId === deviceId),
+      openMention: (mention) => {
+        if (mention.kind === "session") {
+          router.push(sessionHref(mention.deviceId, mention.sessionId))
+        } else if (mention.kind === "device") {
+          router.push(`/devices/${encodeURIComponent(mention.deviceId)}`)
+        } else if (mention.kind === "file" && !mention.isDir && mention.deviceId === deviceId) {
+          panelOpenRef.current.openPath(resolveDevicePath(mention.path, cwd))
+        }
       },
       copy,
       rewind: canRewind
@@ -2419,6 +2436,7 @@ export default function SessionWorkspacePage() {
         deviceName={device?.name ?? deviceId}
         sessionId={sessionId}
         cwd={cwd}
+        cwdPending={Boolean(!cwd && connecting)}
         control={control}
         threadEnv={threadEnv}
         detail={prefs.subagentDetail ?? DEFAULT_SUBAGENT_DETAIL}

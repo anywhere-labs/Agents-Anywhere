@@ -1,10 +1,13 @@
 import os from "node:os";
 
-import { MeshCallError, mutates, query, service, stream, z, type RpcContext } from "meshcall";
+import { MeshCallError, mutates, query, service, stream, z, type DuplexChannel, type RpcContext } from "meshcall";
 
 import {
   collaboratorForbiddenError,
   defaultResolveCaller,
+  lanRelayHopLimitError,
+  lanRelayNotPermittedError,
+  lanScopeForbiddenError,
   mcpForbiddenError,
   type CallerIdentity,
 } from "../common/caller.js";
@@ -54,6 +57,7 @@ import {
   devicePlatform,
   fetchDriveFile,
   fsList,
+  fsMkdir,
   fsRead,
   fsSearch,
   fsStat,
@@ -66,7 +70,24 @@ import {
   saveAttachment,
   toDeviceMeshCallError,
 } from "../runtime/device/device-ops.js";
+import {
+  LanEndpointSpecSchema,
+  LanRelayedPeerInfoSchema,
+  type LanEndpointSpec,
+  type LanRelayedPeerInfo,
+} from "../runtime/lan/types.js";
+import type { LanPeerPool } from "../runtime/lan/lan-peer-pool.js";
+import { AttachModeSchema } from "./terminals-service.js";
+import type { AttachMode } from "../runtime/terminal/terminal-manager.js";
 import type { StateDb } from "../storage/state-db.js";
+
+const LanRelayTerminalInputFrameSchema = z
+  .record(z.string(), z.unknown())
+  .meta({ id: "LanRelayTerminalInputFrame" });
+
+const LanRelayTerminalOutputFrameSchema = z
+  .record(z.string(), z.unknown())
+  .meta({ id: "LanRelayTerminalOutputFrame" });
 
 export const DeviceSettingsSchema = z
   .object({
@@ -102,8 +123,30 @@ export const DeviceInfoSchema = z
     /** Root directory under AA's user directory where no-project temporary conversations get their cwd. */
     scratch_root: z.string(),
     settings: DeviceSettingsSchema,
+    /** Optional advertised LAN/VPN endpoints for clients connected over `LanMesh` (v3.0.0-beta.9+). */
+    lan_endpoints: z.array(LanEndpointSpecSchema).optional(),
+    /** Optional flag indicating whether this host allows 1-hop LAN jump relay (v3.0.0-beta.9+). */
+    lan_relay_enabled: z.boolean().optional(),
   })
   .meta({ id: "DeviceInfo" });
+
+export const LanListPeersResponseSchema = z
+  .object({
+    peers: z.array(LanRelayedPeerInfoSchema),
+  })
+  .meta({ id: "LanListPeersResponse" });
+
+export const LanSetPeerRelayResponseSchema = z
+  .object({
+    peer: LanRelayedPeerInfoSchema,
+  })
+  .meta({ id: "LanSetPeerRelayResponse" });
+
+export const LanRelayPayloadSchema = z
+  .object({
+    payload: z.record(z.string(), z.unknown()),
+  })
+  .meta({ id: "LanRelayPayload" });
 
 export const ProjectsListResponseSchema = z
   .object({
@@ -182,6 +225,15 @@ export const FsWriteResponseSchema = z
     sha256: z.string(),
   })
   .meta({ id: "FsWriteResponse" });
+
+export const FsMkdirResponseSchema = z
+  .object({
+    path: z.string(),
+    name: z.string(),
+    created: z.boolean(),
+    mtime: z.string(),
+  })
+  .meta({ id: "FsMkdirResponse" });
 
 export const GitStatusEntrySchema = z
   .object({
@@ -317,6 +369,10 @@ export interface DeviceServiceOptions {
     totalBytes: number;
     bytesPerSecond: number | null;
   }) => void;
+  /** Optional LAN peer pool backing 1-hop LAN jump relay and Desktop direct LAN peer calls. */
+  lanPeers?: LanPeerPool;
+  /** Optional getter for active LAN advertised endpoints (included in `Device/info` over `LanMesh`). */
+  getLanEndpoints?: () => LanEndpointSpec[];
   fetchImpl?: typeof fetch;
 }
 
@@ -366,6 +422,8 @@ export class DeviceService {
     totalBytes: number;
     bytesPerSecond: number | null;
   }) => void;
+  private readonly lanPeers?: LanPeerPool;
+  private readonly getLanEndpointsFn?: () => LanEndpointSpec[];
   private readonly fetchImpl?: typeof fetch;
   private readonly watchers = new Set<DeviceWatcher>();
 
@@ -384,6 +442,8 @@ export class DeviceService {
     this.getRemoteUpdateStateFn = options.getRemoteUpdateState;
     this.onRemoteUpdateCommandFn = options.onRemoteUpdateCommand;
     this.onDriveUploadProgressFn = options.onDriveUploadProgress;
+    this.lanPeers = options.lanPeers;
+    this.getLanEndpointsFn = options.getLanEndpoints;
     this.fetchImpl = options.fetchImpl;
   }
 
@@ -433,17 +493,21 @@ export class DeviceService {
       : createUnsupportedRemoteUpdateState(this.connectorVersion);
   }
 
-  private buildInfo() {
-    const activeProfileId = this.stateDb.getActiveProfileId();
+  private buildInfo(caller?: CallerIdentity) {
+    const isLan = caller?.surface === "lan";
+    const activeProfileId = isLan ? null : this.stateDb.getActiveProfileId();
     const activeProfile = activeProfileId ? this.stateDb.getProfile(activeProfileId) : null;
     const binding = activeProfile?.binding ?? null;
     const settings = this.stateDb.getSettings();
+    const lanSettings = this.stateDb.getLanSettings();
+    const lanIdentity = isLan ? this.stateDb.getOrCreateLanIdentity() : null;
+    const lanEndpoints = this.getLanEndpointsFn ? this.getLanEndpointsFn() : undefined;
 
     return {
-      device_id: binding?.deviceId ?? this.stateDb.getMachineId(),
+      device_id: isLan ? lanIdentity!.deviceId : (binding?.deviceId ?? this.stateDb.getMachineId()),
       device_name: resolveOnlineDeviceName({
         localDeviceName: settings.deviceName,
-        bindingDeviceName: binding?.deviceName,
+        bindingDeviceName: isLan ? null : binding?.deviceName,
         optionDeviceName: this.deviceName,
       }),
       device_color: settings.deviceColor,
@@ -455,10 +519,10 @@ export class DeviceService {
       uptime_seconds: Math.max(0, Math.floor(process.uptime())),
       max_rpc_file_bytes: MAX_ATTACHMENT_BYTES,
       connector_version: this.connectorVersion,
-      mode: binding?.mode ?? null,
-      allow_mcp: this.stateDb.getEffectiveAllowMcp(binding),
-      allow_local_mcp: this.stateDb.getEffectiveAllowLocalMcp(binding),
-      allow_cloud_mcp: this.stateDb.getEffectiveAllowCloudMcp(binding),
+      mode: isLan ? ("encrypted" as const) : (binding?.mode ?? null),
+      allow_mcp: isLan ? false : this.stateDb.getEffectiveAllowMcp(binding),
+      allow_local_mcp: isLan ? false : this.stateDb.getEffectiveAllowLocalMcp(binding),
+      allow_cloud_mcp: isLan ? false : this.stateDb.getEffectiveAllowCloudMcp(binding),
       scratch_root: resolveScratchWorkspacesDir(this.dataDir),
       settings: {
         idle_sleep_seconds: settings.idleSleepSeconds,
@@ -468,6 +532,10 @@ export class DeviceService {
         device_color: settings.deviceColor,
         terminal_proxy: proxyConfigToWire(settings.terminalProxy),
       },
+      ...(lanEndpoints && lanEndpoints.length > 0 ? { lan_endpoints: lanEndpoints } : {}),
+      ...(isLan || (caller?.surface === "remote" && caller.role !== "collaborator")
+        ? { lan_relay_enabled: lanSettings.allowJumpRelay }
+        : {}),
     };
   }
 
@@ -516,8 +584,9 @@ export class DeviceService {
       "Return device identity, platform metadata, active mode, MCP policy, and global settings.",
     output: DeviceInfoSchema,
   })
-  async info(_ctx: RpcContext) {
-    return this.buildInfo();
+  async info(ctx: RpcContext) {
+    const caller = this.resolveCaller(ctx);
+    return this.buildInfo(caller);
   }
 
   @mutates({
@@ -1193,6 +1262,27 @@ export class DeviceService {
     }
   }
 
+  @mutates({
+    description: "Create a new directory on this device.",
+    input: {
+      dir_path: z.string().min(1),
+      recursive: z.boolean().optional(),
+    },
+    output: FsMkdirResponseSchema,
+  })
+  async fs_mkdir(
+    dir_path: string,
+    recursive: boolean | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertClientOrMcpAllowed(ctx);
+    try {
+      return await fsMkdir(dir_path, { recursive: recursive === true });
+    } catch (err) {
+      throw toDeviceMeshCallError(err);
+    }
+  }
+
   @query({
     description: "Inspect Git branch, tracking status, and working tree changes for a directory.",
     input: {
@@ -1469,6 +1559,286 @@ export class DeviceService {
     return { accepted: true as const, state };
   }
 
+  // ── 1-hop LAN / Cloud-Account jump relay (local Desktop UI, owner Cloud tunnel, and direct hop=0 LanMesh clients) ──
+
+  private resolveRelayHostDeviceId(caller: CallerIdentity): string {
+    if (caller.surface === "lan") {
+      return this.stateDb.getOrCreateLanIdentity().deviceId;
+    }
+    const activeProfileId = this.stateDb.getActiveProfileId();
+    const binding = activeProfileId ? this.stateDb.getProfile(activeProfileId)?.binding ?? null : null;
+    return binding?.deviceId ?? this.stateDb.getMachineId();
+  }
+
+  private assertLanRelayCaller(
+    ctx: RpcContext,
+    methodName: string,
+    peerDeviceId?: string,
+  ): { caller: CallerIdentity; forwardHop: number } {
+    const caller = this.resolveCaller(ctx);
+    if (caller.kind === "mcp" || caller.kind === "control_plane") {
+      throw mcpForbiddenError("aa.v3.Device");
+    }
+    if (caller.surface === "remote") {
+      if (caller.role === "collaborator") {
+        throw collaboratorForbiddenError("aa.v3.Device", methodName);
+      }
+      const lanSettings = this.stateDb.getLanSettings();
+      if (!lanSettings.allowJumpRelay) {
+        throw lanRelayNotPermittedError("lan_relay_disabled", "Remote access to local direct devices is disabled on this host");
+      }
+      if (peerDeviceId !== undefined) {
+        const peer = this.stateDb.getLanPeer(peerDeviceId);
+        if (!peer || !peer.allowRelay) {
+          throw lanRelayNotPermittedError(
+            "lan_relay_disabled",
+            "Remote access is not enabled for the requested local direct device",
+          );
+        }
+      }
+      return { caller, forwardHop: 1 };
+    }
+    if (caller.surface === "lan") {
+      if ((caller.lanHop ?? 0) >= 1) {
+        throw lanRelayHopLimitError();
+      }
+      const lanSettings = this.stateDb.getLanSettings();
+      if (!lanSettings.allowJumpRelay) {
+        throw lanRelayNotPermittedError("lan_relay_disabled", "Jump-host relay is disabled on this device");
+      }
+      if (peerDeviceId !== undefined) {
+        const peer = this.stateDb.getLanPeer(peerDeviceId);
+        if (!peer || !peer.allowRelay) {
+          throw lanRelayNotPermittedError(
+            "lan_relay_disabled",
+            "Jump-host relay is not enabled for the requested LAN peer",
+          );
+        }
+      }
+      return { caller, forwardHop: 1 };
+    }
+    // surface === "local": machine's own Desktop UI directly reaching its paired LAN peers (hop 0)
+    return { caller, forwardHop: 0 };
+  }
+
+  @query({
+    description:
+      "List local direct peers added on this machine (local Desktop UI & remote owner with include_disabled=true see all; remote owner default and direct hop=0 LAN clients see only relay-enabled peers; collaborators, MCP, and chained hop>=1 callers are always rejected).",
+    input: {
+      include_disabled: z.boolean().optional(),
+    },
+    output: LanListPeersResponseSchema,
+  })
+  async lan_list_peers(
+    include_disabled: boolean | undefined,
+    ctx: RpcContext,
+  ): Promise<{ peers: LanRelayedPeerInfo[] }> {
+    const caller = this.resolveCaller(ctx);
+    if (caller.kind === "mcp" || caller.kind === "control_plane") {
+      throw mcpForbiddenError("aa.v3.Device");
+    }
+    const relayHostDeviceId = this.resolveRelayHostDeviceId(caller);
+    if (caller.surface === "remote") {
+      if (caller.role === "collaborator") {
+        throw collaboratorForbiddenError("aa.v3.Device", "lan_list_peers");
+      }
+      if (include_disabled === true) {
+        return {
+          peers: this.lanPeers ? this.lanPeers.listRelayedPeers({ includeDisabled: true, relayHostDeviceId }) : [],
+        };
+      }
+      if (!this.stateDb.getLanSettings().allowJumpRelay) {
+        return { peers: [] };
+      }
+      return {
+        peers: this.lanPeers ? this.lanPeers.listRelayedPeers({ includeDisabled: false, relayHostDeviceId }) : [],
+      };
+    }
+    if (caller.surface === "lan") {
+      if ((caller.lanHop ?? 0) >= 1) {
+        throw lanRelayHopLimitError();
+      }
+      if (!this.stateDb.getLanSettings().allowJumpRelay) {
+        return { peers: [] };
+      }
+      return {
+        peers: this.lanPeers ? this.lanPeers.listRelayedPeers({ includeDisabled: false, relayHostDeviceId }) : [],
+      };
+    }
+    return {
+      peers: this.lanPeers
+        ? this.lanPeers.listRelayedPeers({ includeDisabled: include_disabled !== false, relayHostDeviceId })
+        : [],
+    };
+  }
+
+  @mutates({
+    description:
+      "Toggle whether other devices may remotely access a local direct peer through this host (owner-only: local Desktop UI or remote cloud owner; never exposed to collaborators, MCP, or LAN-only clients).",
+    idempotent: true,
+    input: {
+      peer_device_id: z.string().min(1),
+      allow_relay: z.boolean(),
+    },
+    output: LanSetPeerRelayResponseSchema,
+  })
+  async lan_set_peer_relay(
+    peer_device_id: string,
+    allow_relay: boolean,
+    ctx: RpcContext,
+  ): Promise<{ peer: LanRelayedPeerInfo }> {
+    const caller = this.resolveCaller(ctx);
+    if (caller.kind === "mcp" || caller.kind === "control_plane") {
+      throw mcpForbiddenError("aa.v3.Device");
+    }
+    if (caller.surface === "lan") {
+      throw lanScopeForbiddenError("aa.v3.Device", "lan_set_peer_relay");
+    }
+    if (caller.surface === "remote" && caller.role === "collaborator") {
+      throw collaboratorForbiddenError("aa.v3.Device", "lan_set_peer_relay");
+    }
+    if (!this.lanPeers) {
+      throw new MeshCallError("unimplemented", "LAN peer pool is not configured", { retryable: false });
+    }
+    const peer = this.lanPeers.setPeerAllowRelay(peer_device_id, allow_relay, this.resolveRelayHostDeviceId(caller));
+    return { peer };
+  }
+
+  @mutates({
+    description:
+      "Forward a unary business RPC to a directly paired LAN peer (strictly 1 hop; never chains relay/admin/cloud methods).",
+    idempotent: false,
+    input: {
+      peer_device_id: z.string().min(1),
+      service: z.string().min(1),
+      method: z.string().min(1),
+      payload: z.record(z.string(), z.unknown()).optional(),
+      timeout_ms: z.number().int().min(500).max(300_000).optional(),
+    },
+    output: LanRelayPayloadSchema,
+  })
+  async lan_relay_unary(
+    peer_device_id: string,
+    serviceName: string,
+    methodName: string,
+    payload: Record<string, unknown> | undefined,
+    timeout_ms: number | undefined,
+    ctx: RpcContext,
+  ): Promise<{ payload: Record<string, unknown> }> {
+    const { forwardHop } = this.assertLanRelayCaller(ctx, "lan_relay_unary", peer_device_id);
+    if (!this.lanPeers) {
+      throw new MeshCallError("unimplemented", "LAN peer pool is not configured", { retryable: false });
+    }
+    const result = await this.lanPeers.relayUnary({
+      peerDeviceId: peer_device_id,
+      service: serviceName,
+      method: methodName,
+      payload: payload ?? {},
+      hop: forwardHop,
+      ...(timeout_ms !== undefined ? { timeoutMs: timeout_ms } : {}),
+      callerMetadata: ctx.metadata,
+      signal: ctx.signal,
+    });
+    return {
+      payload:
+        result && typeof result === "object" && !Array.isArray(result)
+          ? (result as Record<string, unknown>)
+          : { value: result },
+    };
+  }
+
+  @stream({
+    description:
+      "Forward a server-streaming business RPC to a directly paired LAN peer (strictly 1 hop; never chains relay/admin/cloud methods).",
+    input: {
+      peer_device_id: z.string().min(1),
+      service: z.string().min(1),
+      method: z.string().min(1),
+      payload: z.record(z.string(), z.unknown()).optional(),
+    },
+    output: LanRelayPayloadSchema,
+  })
+  async *lan_relay_stream(
+    peer_device_id: string,
+    serviceName: string,
+    methodName: string,
+    payload: Record<string, unknown> | undefined,
+    ctx: RpcContext,
+  ): AsyncIterable<{ payload: Record<string, unknown> }> {
+    const { forwardHop } = this.assertLanRelayCaller(ctx, "lan_relay_stream", peer_device_id);
+    if (!this.lanPeers) {
+      throw new MeshCallError("unimplemented", "LAN peer pool is not configured", { retryable: false });
+    }
+    for await (const item of this.lanPeers.relayStream({
+      peerDeviceId: peer_device_id,
+      service: serviceName,
+      method: methodName,
+      payload: payload ?? {},
+      hop: forwardHop,
+      callerMetadata: ctx.metadata,
+      signal: ctx.signal,
+    })) {
+      yield {
+        payload:
+          item && typeof item === "object" && !Array.isArray(item)
+            ? (item as Record<string, unknown>)
+            : { value: item },
+      };
+    }
+  }
+
+  @mutates({
+    description:
+      "Attach interactively to a terminal on a directly paired LAN peer over a 1-hop relayed duplex stream.",
+    reason: "Interactive terminal I/O requires concurrent low-latency interleaving of input and PTY output frames.",
+    destructive: false,
+    input: {
+      peer_device_id: z.string().min(1),
+      terminal_id: z.string().min(1),
+      mode: AttachModeSchema.optional(),
+      cols: z.number().int().min(1).max(1000).optional(),
+      rows: z.number().int().min(1).max(1000).optional(),
+      resume_seq: z.number().int().nonnegative().optional(),
+      label: z.string().max(80).optional(),
+    },
+    streamInput: LanRelayTerminalInputFrameSchema,
+    streamOutput: LanRelayTerminalOutputFrameSchema,
+  })
+  async lan_relay_terminal_attach(
+    peer_device_id: string,
+    terminal_id: string,
+    mode: AttachMode | undefined,
+    cols: number | undefined,
+    rows: number | undefined,
+    resume_seq: number | undefined,
+    label: string | undefined,
+    channel: DuplexChannel<
+      z.infer<typeof LanRelayTerminalInputFrameSchema>,
+      z.infer<typeof LanRelayTerminalOutputFrameSchema>
+    >,
+    ctx: RpcContext,
+  ): Promise<void> {
+    const { forwardHop } = this.assertLanRelayCaller(ctx, "lan_relay_terminal_attach", peer_device_id);
+    if (!this.lanPeers) {
+      throw new MeshCallError("unimplemented", "LAN peer pool is not configured", { retryable: false });
+    }
+    await this.lanPeers.relayTerminalAttach({
+      peerDeviceId: peer_device_id,
+      request: {
+        terminal_id,
+        ...(mode !== undefined ? { mode } : {}),
+        ...(cols !== undefined ? { cols } : {}),
+        ...(rows !== undefined ? { rows } : {}),
+        ...(resume_seq !== undefined ? { resume_seq } : {}),
+        ...(label !== undefined ? { label } : {}),
+      },
+      hop: forwardHop,
+      callerMetadata: ctx.metadata,
+      channel,
+      signal: ctx.signal,
+    });
+  }
+
   @stream({
     description:
       "Stream live device state updates: an initial snapshot of device info, persistent projects, and (for owners) remote update state, followed by coalesced settings_updated, projects_updated, paired_clients_updated, and update_updated events.",
@@ -1477,6 +1847,7 @@ export class DeviceService {
   async *watch(ctx: RpcContext) {
     const caller = this.assertWriteAllowed(ctx);
     const isCollaborator = caller.role === "collaborator";
+    const isLan = caller.surface === "lan";
     if (ctx.signal.aborted) return;
     const watcher: DeviceWatcher = {
       settingsDirty: false,
@@ -1495,14 +1866,14 @@ export class DeviceService {
     try {
       yield {
         type: "snapshot" as const,
-        info: this.buildInfo(),
+        info: this.buildInfo(caller),
         projects: this.stateDb.listProjects({ includeArchived: true }),
-        ...(!isCollaborator ? { update: this.buildUpdateState() } : {}),
+        ...(!isCollaborator && !isLan ? { update: this.buildUpdateState() } : {}),
       };
       while (!ctx.signal.aborted) {
         if (watcher.settingsDirty) {
           watcher.settingsDirty = false;
-          yield { type: "settings_updated" as const, info: this.buildInfo() };
+          yield { type: "settings_updated" as const, info: this.buildInfo(caller) };
           continue;
         }
         if (watcher.projectsDirty) {
@@ -1515,7 +1886,7 @@ export class DeviceService {
         }
         if (watcher.pairedClientsDirty) {
           watcher.pairedClientsDirty = false;
-          if (!isCollaborator) {
+          if (!isCollaborator && !isLan) {
             yield {
               type: "paired_clients_updated" as const,
               paired_clients: this.buildPairedClients(),

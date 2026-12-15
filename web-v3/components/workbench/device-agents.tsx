@@ -16,6 +16,7 @@ import { AgentIcon } from "@/components/workbench/agent-icon"
 import { AgentInstallDialog } from "@/components/workbench/agent-install-dialog"
 import { AgentSettingsDialog } from "@/components/workbench/agent-settings-dialog"
 import { AgentSignInDialog, type SignInTarget } from "@/components/workbench/agent-sign-in-dialog"
+import { InstallProgressBar, installStageLabelKey } from "@/components/workbench/install-progress-bar"
 import { SectionLabel } from "@/components/workbench/section-label"
 import { Skeleton } from "@/components/ui/skeleton"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
@@ -24,6 +25,11 @@ import { isNativeConfigurableAgent } from "@/lib/providers/vendor-models"
 import type { AgentAuthStatus, AgentEntry, AgentUpdateInfo, DeviceRecord } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { isInstalling, splitAgents, type ListedAgent } from "@/lib/workbench/agents"
+import {
+  getTrackedAgentInstall,
+  useAnyTrackedAgentInstall,
+  useTrackedAgentInstall,
+} from "@/lib/workbench/agent-install-tracker"
 import { agentUpdatesStore, useDeviceAgentUpdates } from "@/lib/workbench/agent-updates"
 import { deviceInfoCache } from "@/lib/workbench/device-info"
 import type { DeviceAgentsState } from "@/lib/workbench/use-device-agents"
@@ -44,6 +50,8 @@ export function DeviceAgents({
   showErrorRetry = true,
   refreshing,
   readOnly = false,
+  defaultUnfolded = false,
+  hideSectionHeader = false,
   onRefresh,
   onOpenTerminal,
 }: {
@@ -61,11 +69,15 @@ export function DeviceAgents({
   refreshing: boolean
   /** Collaborator read-only mode: hides install, add, toggle, restart, and settings controls. */
   readOnly?: boolean
+  /** Expand the uninstalled agents list immediately (e.g. inside Onboarding's "More agents" modal). */
+  defaultUnfolded?: boolean
+  /** Omit the outer "Agents" SectionLabel when hosted inside a titled modal header. */
+  hideSectionHeader?: boolean
   onRefresh: () => void
-  onOpenTerminal: () => void
+  onOpenTerminal?: () => void
 }) {
   const { t } = useI18n()
-  const [unfolded, setUnfolded] = useState<boolean | null>(null)
+  const [unfolded, setUnfolded] = useState<boolean | null>(defaultUnfolded ? true : null)
   const [settings, setSettings] = useState<{ id: string; name: string } | null>(null)
   const [signInTarget, setSignInTarget] = useState<SignInTarget | null>(null)
   const [installId, setInstallId] = useState<string | null>(null)
@@ -77,7 +89,14 @@ export function DeviceAgents({
 
   const { usable, more } = splitAgents(agents)
   const open = unfolded ?? usable.length === 0
-  const shownMore = open ? more : more.filter((a) => isInstalling(a.entry?.install?.job))
+  const anyTrackedInstall = useAnyTrackedAgentInstall(device?.id)
+  const shownMore = open
+    ? more
+    : more.filter(
+        (a) =>
+          isInstalling(a.entry?.install?.job) ||
+          (anyTrackedInstall && getTrackedAgentInstall(device?.id, a.id) !== null)
+      )
   const updatesSnap = useDeviceAgentUpdates(device?.id)
   const installedIdsKey = usable
     .filter((a) => a.installed && !a.entry?.missing)
@@ -207,37 +226,39 @@ export function DeviceAgents({
 
   return (
     <section>
-      <SectionLabel
-        action={
-          <div className="flex items-center gap-1">
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={refreshing || !online}
-              onClick={handleRefresh}
-              className="text-muted-foreground hover:text-foreground"
-            >
-              <RefreshCwIcon className={cn("size-3.5", refreshing && "animate-spin")} />
-              {t("common.refresh")}
-            </Button>
-            {state.managed && !readOnly && (
+      {!hideSectionHeader && (
+        <SectionLabel
+          action={
+            <div className="flex items-center gap-1">
               <Button
                 variant="ghost"
-                size="icon-sm"
-                disabled={!online || Boolean(error)}
-                onClick={() => setAdding(true)}
-                aria-label={t("addAgent.title")}
-                title={t("addAgent.title")}
+                size="sm"
+                disabled={refreshing || !online}
+                onClick={handleRefresh}
                 className="text-muted-foreground hover:text-foreground"
               >
-                <PlusIcon className="size-4" />
+                <RefreshCwIcon className={cn("size-3.5", refreshing && "animate-spin")} />
+                {t("common.refresh")}
               </Button>
-            )}
-          </div>
-        }
-      >
-        {t("device.agents")}
-      </SectionLabel>
+              {state.managed && !readOnly && (
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  disabled={!online || Boolean(error)}
+                  onClick={() => setAdding(true)}
+                  aria-label={t("addAgent.title")}
+                  title={t("addAgent.title")}
+                  className="text-muted-foreground hover:text-foreground"
+                >
+                  <PlusIcon className="size-4" />
+                </Button>
+              )}
+            </div>
+          }
+        >
+          {t("device.agents")}
+        </SectionLabel>
+      )}
 
       {!online ? (
         <p className="px-2 py-2 text-sm text-muted-foreground">{t("newConv.offline")}</p>
@@ -323,7 +344,7 @@ export function DeviceAgents({
             <ul className="mt-1 grid gap-2 sm:grid-cols-2">
               {shownMore.map((a) => (
                 <li key={a.id}>
-                  <InstallableAgent agent={a} onOpen={() => setInstallId(a.id)} />
+                  <InstallableAgent deviceId={device?.id} agent={a} onOpen={() => setInstallId(a.id)} />
                 </li>
               ))}
             </ul>
@@ -375,10 +396,14 @@ export function DeviceAgents({
         entry={installId ? state.entryOf(installId) : null}
         onEntry={state.put}
         onSearch={state.search}
-        onOpenTerminal={() => {
-          setInstallId(null)
-          onOpenTerminal()
-        }}
+        onOpenTerminal={
+          onOpenTerminal
+            ? () => {
+                setInstallId(null)
+                onOpenTerminal()
+              }
+            : undefined
+        }
       />
       <AddAgentDialog
         open={adding}
@@ -691,29 +716,52 @@ function UsableAgent({
 }
 
 /** An agent that can be installed. */
-function InstallableAgent({ agent: a, onOpen }: { agent: ListedAgent; onOpen: () => void }) {
+function InstallableAgent({
+  deviceId,
+  agent: a,
+  onOpen,
+}: {
+  deviceId?: string
+  agent: ListedAgent
+  onOpen: () => void
+}) {
   const { t } = useI18n()
   const job = a.entry?.install?.job
-  const busy = isInstalling(job)
-  const meta = [
-    ...(job?.state === "failed" ? [t("device.agentInstallFailed")] : []),
-    ...(a.count > 0 ? [t("device.agentConversations", { count: a.count })] : []),
-  ].join(" · ")
+  const tracked = useTrackedAgentInstall(deviceId, a.id)
+  const busy = isInstalling(job) || tracked !== null
+  const progress =
+    busy && typeof job?.progress === "number" && Number.isFinite(job.progress) ? job.progress : null
+  const stageLabel = busy ? t(installStageLabelKey(job?.stage)) : null
+  const meta = busy
+    ? stageLabel ?? t("install.running")
+    : [
+        ...(job?.state === "failed" ? [t("device.agentInstallFailed")] : []),
+        ...(a.count > 0 ? [t("device.agentConversations", { count: a.count })] : []),
+      ].join(" · ")
   return (
     <button
       type="button"
       onClick={onOpen}
-      className="flex min-h-12 w-full min-w-0 items-center gap-3 rounded-xl bg-card px-3 py-2 text-left transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+      className="flex h-full min-h-12 w-full min-w-0 flex-col justify-center gap-2 rounded-xl bg-card px-3 py-2 text-left transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
     >
-      <AgentIcon agent={a.id} name={a.name} className="size-5 text-foreground" />
-      <span className="min-w-0 flex-1">
-        <span className="block truncate text-sm text-foreground">{a.name}</span>
-        {meta && <span className="block truncate text-xs text-muted-foreground">{meta}</span>}
+      <span className="flex w-full min-w-0 items-center gap-3">
+        <AgentIcon agent={a.id} name={a.name} className="size-5 shrink-0 text-foreground" />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm text-foreground">{a.name}</span>
+          {meta && <span className="block truncate text-xs text-muted-foreground">{meta}</span>}
+        </span>
+        <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
+          {busy && <LoaderCircleIcon className="size-3.5 animate-spin" />}
+          {busy ? (progress !== null ? `${Math.round(progress)}%` : t("install.inProgress")) : t("device.agentInstall")}
+        </span>
       </span>
-      <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-        {busy && <LoaderCircleIcon className="size-3.5 animate-spin" />}
-        {busy ? t("install.running") : t("device.agentInstall")}
-      </span>
+      {busy && (
+        <InstallProgressBar
+          value={progress}
+          size="sm"
+          ariaLabel={stageLabel ?? t("install.running")}
+        />
+      )}
     </button>
   )
 }

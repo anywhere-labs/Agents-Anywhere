@@ -486,11 +486,30 @@ object QueuedMessageRecall {
     }
 
     fun previewText(queued: AapQueuedMessage): String {
-        val text = queued.parts.firstOrNull { it.type == "text" && !it.text.isNullOrBlank() }?.text?.trim()
-        if (!text.isNullOrEmpty()) return text
+        val raw = queued.parts.firstOrNull { it.type == "text" && !it.text.isNullOrBlank() }?.text?.trim()
+        if (!raw.isNullOrEmpty()) {
+            val readable = ComposerMentions.parseCompiledComposerPrompt(raw)?.displayText ?: raw
+            val singleLine = readable.replace("\r\n", " ").replace("\n", " ").trim()
+            if (singleLine.isNotEmpty()) return singleLine
+        }
         queued.command?.let { return "/${it.name}" }
         val attCount = queued.parts.count { it.type == "attachment" || it.type == "file_ref" }
         return if (attCount > 0) "已附带 $attCount 个附件" else "排队消息"
+    }
+
+    fun copyableText(queued: AapQueuedMessage): String {
+        val chunks = mutableListOf<String>()
+        queued.command?.let { cmd ->
+            val line = if (!cmd.args.isNullOrBlank()) "/${cmd.name} ${cmd.args}" else "/${cmd.name}"
+            chunks.add(line)
+        }
+        for (part in queued.parts) {
+            if (part.type == "text") {
+                val t = part.text?.takeIf { it.isNotEmpty() } ?: continue
+                chunks.add(ComposerMentions.parseCompiledComposerPrompt(t)?.displayText ?: t)
+            }
+        }
+        return chunks.joinToString("\n")
     }
 
     fun attachmentCount(queued: AapQueuedMessage): Int =

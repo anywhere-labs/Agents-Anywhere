@@ -273,6 +273,7 @@ export interface AgentConfigEnvOptions {
   geminiDir?: string;
   agyConfigPath?: string;
   piAgentDir?: string;
+  ompAgentDir?: string;
   opencodeConfigPath?: string;
   kiloConfigPath?: string;
   kimiConfigPath?: string;

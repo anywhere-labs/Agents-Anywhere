@@ -217,6 +217,24 @@ export interface DeviceRecord {
   e2e_public_key_hint?: string | null
   /** True when this device is the local machine running Desktop's Connector (always local tunnel, zero pairing). */
   is_local?: boolean
+  /** True when this device is connected over LAN/VPN (direct LAN peer or 1-hop jump peer). */
+  is_lan?: boolean
+  /** True when this local-direct device is reached via an owned cloud host (1-hop cloud account relay). */
+  lan_via_cloud?: boolean
+  /** Active LAN/VPN endpoint (`host:port`) when connected over LAN. */
+  lan_endpoint?: string | null
+  /** Endpoint kind (`"lan" | "vpn" | "mdns" | "custom"`). */
+  lan_endpoint_kind?: "lan" | "vpn" | "mdns" | "custom" | null
+  /** Jump host device id when reached via a 1-hop jump relay. */
+  lan_relay_host_id?: string | null
+  /** Jump host display name when reached via a 1-hop jump relay. */
+  lan_relay_host_name?: string | null
+  /** Whether the local host permits relaying this LAN peer to connected LAN clients. */
+  lan_allow_relay?: boolean
+  /** Pinned endpoint (`host:port`) if user fixed a specific LAN/VPN address. */
+  lan_pinned_endpoint?: string | null
+  /** Optional cloud device id reported by `/lan/hello` for anti-detour deduplication. */
+  lan_cloud_device_id?: string | null
   ownership?: DeviceOwnership | null
   share_id?: string | null
   share_role?: ShareRole | null
@@ -227,6 +245,18 @@ export interface DeviceRecord {
 
 export function isSharedDevice(device?: Pick<DeviceRecord, "ownership"> | null): boolean {
   return device?.ownership === "shared"
+}
+
+export function isLanDevice(device?: Pick<DeviceRecord, "is_lan"> | null): boolean {
+  return Boolean(device?.is_lan)
+}
+
+export function isLanRelayedDevice(device?: Pick<DeviceRecord, "is_lan" | "lan_relay_host_name"> | null): boolean {
+  return Boolean(device?.is_lan && device?.lan_relay_host_name)
+}
+
+export function isCloudRelayedLanDevice(device?: Pick<DeviceRecord, "is_lan" | "lan_via_cloud"> | null): boolean {
+  return Boolean(device?.is_lan && device?.lan_via_cloud)
 }
 
 export interface DeviceShareMemberView {
@@ -873,16 +903,31 @@ export interface AgentInstall {
   job?: AgentInstallJob
 }
 
+export type AgentInstallJobStage =
+  | "preparing"
+  | "probing_registry"
+  | "bootstrapping_runtime"
+  | "downloading"
+  | "installing"
+  | "verifying"
+  | "succeeded"
+  | "failed"
+
 /** The newest install of an agent since its Connector started. */
 export interface AgentInstallJob {
   method: string
-  command: string
+  command?: string
   state: "waiting" | "running" | "succeeded" | "failed" | "cancelled"
+  stage?: AgentInstallJobStage
+  /** 0..100 when determinate; `null` / omitted when indeterminate. */
+  progress?: number | null
+  /** Optional contextual source label such as the chosen npm registry host. */
+  detail?: string | null
   started_at: Instant
-  ended_at?: Instant
-  exit_code?: number
+  ended_at?: Instant | null
+  exit_code?: number | null
   /** Why it failed, when it was not its exit code. */
-  error?: string
+  error?: string | null
   /** The end of what it printed. */
   output: string
 }

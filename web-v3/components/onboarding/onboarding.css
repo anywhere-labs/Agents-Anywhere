@@ -5,7 +5,8 @@
   inset: 0;
   z-index: 45;
   height: 100dvh;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   overscroll-behavior: contain;
   background: var(--background);
   color: var(--foreground);
@@ -69,10 +70,15 @@
 
   .slide-layout-with-panel {
     display: grid;
-    grid-template-columns: minmax(0, 1.12fr) minmax(320px, 0.96fr);
+    grid-template-columns: minmax(0, 1.08fr) minmax(320px, 0.96fr);
     grid-template-areas: "copy panel" "actions panel";
     align-content: center;
     column-gap: clamp(32px, 5vw, 80px);
+  }
+
+  .slide-layout[data-slide="welcome"].slide-layout-with-panel {
+    grid-template-columns: minmax(0, 0.84fr) minmax(380px, 1.24fr);
+    column-gap: clamp(32px, 4.5vw, 72px);
   }
 
   .slide-layout-with-panel > .slide-copy {
@@ -86,6 +92,34 @@
   .slide-panel {
     grid-area: panel;
     min-width: 0;
+  }
+
+  .onboarding-welcome-media {
+    margin: 0;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    width: 100%;
+  }
+
+  .onboarding-welcome-shot {
+    display: block;
+    width: 100%;
+    max-width: 740px;
+    height: auto;
+    user-select: none;
+    filter: drop-shadow(0 28px 56px rgba(0, 0, 0, 0.16));
+  }
+
+  .dark .onboarding-welcome-shot {
+    filter: none;
+  }
+
+  .onboarding-panel-plain {
+    width: 100%;
+    max-height: min(560px, calc(100dvh - 180px));
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   .onboarding-panel-card {
@@ -225,13 +259,26 @@
     min-height: 360px;
   }
 
-  .slide-layout-with-panel {
+  .slide-layout-with-panel,
+  .slide-layout[data-slide="welcome"].slide-layout-with-panel {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas: "copy" "panel" "actions";
   }
 
   .slide-panel {
     margin-top: 28px;
+  }
+
+  .onboarding-welcome-media {
+    justify-content: center;
+  }
+
+  .onboarding-welcome-shot {
+    max-width: 560px;
+  }
+
+  .onboarding-panel-plain {
+    max-height: none;
   }
 
   .onboarding-panel-card {
