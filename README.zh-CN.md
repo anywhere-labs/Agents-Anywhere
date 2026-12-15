@@ -86,12 +86,12 @@
 ## 移动端：iOS、iPadOS 与 Android
 
 <p align="center">
-  <img src="docs/images/readme-mobile.webp" alt="iOS、iPadOS 与 Android 原生客户端真实截图：居中为 iPad Pro 高风险命令审批卡片，左侧为 iPhone，右侧为像素级 1:1 复刻液态玻璃的 Android 手机界面。" width="100%">
+  <img src="docs/images/readme-mobile.webp" alt="iPhone、iPad、Android 手机、iPhone Duo 折叠屏与 Android 平板原生客户端真实截图：覆盖对话、高风险命令审批卡片与跨设备 Agent 管理。" width="100%">
 </p>
 
-离开工位后用手机跟进进度、批准命令或审阅实现计划，在 iPad 分栏或 **iPhone Duo** / Android 折叠屏展开态下对照日志与代码，回到电脑继续接着做。**手机负责控制，工作电脑负责执行。**
+离开工位后用手机跟进进度、批准命令或审阅实现计划，在 iPad、**iPhone Duo** 折叠屏或 **Android 平板**分栏工作区对照日志与管理设备 Agent，回到电脑继续接着做。**手机负责控制，工作电脑负责执行。**
 
-> 顺便一提——上面右侧的 **Android 客户端** 并不是放错了图：我们用 Jetpack Compose 为 Android 做了像素级 1:1 校准的 iOS 液态玻璃光学材质、柔和边缘与跟手手势，让双端手感同样顺滑。
+> 也许你发现了，我们的 Android 和 iOS 看起来「一模一样」，了解更多请见 [Android 客户端说明](android-v3/README.md#ios-parity)。
 
 ## Orches 多 Agent 编排与 `@` 跨设备协同
 

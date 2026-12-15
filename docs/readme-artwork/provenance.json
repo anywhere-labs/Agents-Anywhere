@@ -1,7 +1,7 @@
 {
   "version": "v3",
   "generatedAt": "2026-12-15",
-  "notes": "All product captures are real Agents Anywhere v3 screens with personal account email and shared-device emoji replaced with alex@example.com and studio. Apple hardware bezels (MacBook Pro M5 14\" Space Black, iPhone 17 Black Portrait, iPad Pro M5 11\" Space Black Landscape) originate from Apple Design Resources (https://developer.apple.com/design/resources/) and are committed only as finished framed product composites, never as standalone raw bezel templates.",
+  "notes": "All product captures are real Agents Anywhere v3 screens with personal account email, hostname, and shared-device emoji replaced with alex@example.com, studio-mac.local, and studio. Apple hardware bezels (MacBook Pro M5 14\" Space Black, iPhone 17 Black Portrait, iPad Pro M5 11\" Space Black Landscape, iPhone Duo Night Sky Inner Open Landscape) originate from Apple Design Resources (https://developer.apple.com/design/resources/) and are committed only as finished framed product composites, never as standalone raw bezel templates.",
   "appleDesignResourcesReference": {
     "source": "https://developer.apple.com/design/resources/",
     "bezels": [
@@ -16,6 +16,10 @@
       {
         "name": "ipad-pro-m5-11-space-black-landscape.png",
         "sourceSha256": "28b1fd8588ebd69fe746294b462457ba7ba509f58d33f2b23f2ca6f20580a544"
+      },
+      {
+        "name": "PNG/iPhone Duo - Night Sky - Inner Open Landscape.png",
+        "sourceSha256": "bd684d4cd2b68756ca008c158b9c0cbfeeb134bf3b5e481b3d0dd02d783211f1"
       }
     ]
   },
@@ -61,9 +65,19 @@
       "sha256": "9a6094c3488589e32d39b9c4df5e654e04f198252e0e6c85825dc50b56b1bd0b"
     },
     {
+      "file": "iphone-duo-v3.webp",
+      "source": "Finished product composite: real Agents Anywhere iOS v3 simulator capture (iPhone Duo unfolded split-view chat, shared-device label de-identified) inside Apple Design Resources iPhone Duo Night Sky Inner Open Landscape bezel",
+      "sha256": "6d60fea01c001f61173b2bf9599c1b1536b3b4584d101b6078642a4cd1e9e221"
+    },
+    {
       "file": "android-chat.webp",
       "source": "Real Agents Anywhere Android v3 capture (Jetpack Compose 1:1 Liquid Glass conversation, status bar hidden, unframed)",
       "sha256": "c0dcf7a46a65a376e6919258892f70e8f5fbd92fac7217a7a669809905a023a5"
+    },
+    {
+      "file": "android-tablet-device.webp",
+      "source": "Real Agents Anywhere Android v3 tablet capture (Jetpack Compose split-view multi-agent device management, hostname & shared-device label de-identified, status bar hidden, unframed)",
+      "sha256": "2a7bb49479d344ca24095ec18d20b190c1e82e533c90fcaa81b480bc908955e3"
     },
     {
       "file": "caveat.woff2",

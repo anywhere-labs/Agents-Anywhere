@@ -58,7 +58,9 @@ const [
   iphoneChat,
   iphoneMentionPicker,
   ipadApproval,
+  iphoneDuo,
   androidChat,
+  androidTablet,
 ] = await Promise.all(
   [
     "macbook-v3.webp",
@@ -69,7 +71,9 @@ const [
     "iphone-chat-v3.webp",
     "iphone-mention-picker-v3.webp",
     "ipad-approval-v3.webp",
+    "iphone-duo-v3.webp",
     "android-chat.webp",
+    "android-tablet-device.webp",
   ].map(source),
 );
 
@@ -126,7 +130,6 @@ h1 span { color:#9c9ca4; }
 }
 .device-label {
   position:absolute;
-  bottom:38px;
   color:#a8a8b2;
   font-size:21px;
   font-weight:500;
@@ -225,22 +228,31 @@ try {
     `,
   );
 
-  // 3. Mobile & Tablet Clients: Official Apple iPad Pro + iPhone + clean unframed Android (1:1 Liquid Glass parity)
+  // 3. Mobile, Tablet & Foldable Clients:
+  //    Row 1: Official Apple iPhone + iPad Pro + clean unframed Android phone
+  //    Row 2: Official Apple iPhone Duo (Night Sky) + clean unframed Android Tablet
   await render(
     "readme-mobile",
-    1060,
+    1634,
     `
-    <div class="eyebrow">IOS · IPADOS · ANDROID</div>
-    <div class="kicker">Spot the Android — iPhone, iPad, iPhone Duo &amp; Android</div>
+    <div class="eyebrow">IOS · IPADOS · IPHONE DUO · ANDROID</div>
+    <div class="kicker">Phone · Tablet · Foldable</div>
     <img src="${ipadApproval}" alt="iPad Pro workspace with native high-risk command approval card"
-         style="position:absolute;left:382px;top:138px;width:1036px;">
+         style="position:absolute;left:382px;top:120px;width:1036px;">
     <img src="${iphoneChat}" alt="iPhone native Liquid Glass conversation"
-         style="position:absolute;left:64px;top:210px;width:294px;filter:drop-shadow(0 18px 28px rgba(0,0,0,0.65));">
-    <img src="${androidChat}" alt="Android native Liquid Glass conversation matching iOS 1:1"
-         style="position:absolute;right:70px;top:212px;width:274px;border-radius:24px;box-shadow:0 0 0 1px rgba(255,255,255,0.22), 0 18px 28px rgba(0,0,0,0.65);">
-    <div class="device-label" style="left:64px;width:294px;">iOS</div>
-    <div class="device-label" style="left:382px;width:1036px;">iPadOS</div>
-    <div class="device-label" style="right:70px;width:274px;">Android <span>(really.)</span></div>
+         style="position:absolute;left:64px;top:185px;width:294px;filter:drop-shadow(0 18px 28px rgba(0,0,0,0.65));">
+    <img src="${androidChat}" alt="Android phone native Liquid Glass conversation"
+         style="position:absolute;right:70px;top:186px;width:274px;border-radius:24px;box-shadow:0 0 0 1px rgba(255,255,255,0.22), 0 18px 28px rgba(0,0,0,0.65);">
+    <div class="device-label" style="left:64px;top:882px;width:294px;">iPhone</div>
+    <div class="device-label" style="left:382px;top:882px;width:1036px;">iPad</div>
+    <div class="device-label" style="right:70px;top:882px;width:274px;">Android</div>
+
+    <img src="${iphoneDuo}" alt="iPhone Duo unfolded split workspace inside official Apple Night Sky bezel"
+         style="position:absolute;left:69px;top:970px;width:768px;filter:drop-shadow(0 20px 32px rgba(0,0,0,0.7));">
+    <img src="${androidTablet}" alt="Android tablet split workspace showing multi-agent device management"
+         style="position:absolute;right:69px;top:990px;width:830px;border-radius:22px;box-shadow:0 0 0 1px rgba(255,255,255,0.22), 0 20px 32px rgba(0,0,0,0.7);">
+    <div class="device-label" style="left:69px;top:1554px;width:768px;">iPhone Duo</div>
+    <div class="device-label" style="right:69px;top:1554px;width:830px;">Android Tablet</div>
     `,
   );
 

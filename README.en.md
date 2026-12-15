@@ -86,12 +86,12 @@ Model accounts and usage charges follow the rules of the agent or provider you u
 ## Mobile: iOS, iPadOS, and Android
 
 <p align="center">
-  <img src="docs/images/readme-mobile.webp" alt="Real native iOS, iPadOS, and Android clients: iPad Pro displaying a high-risk command approval card in the center, flanked by iPhone on the left and Android running the exact same calibrated Liquid Glass interface on the right." width="100%">
+  <img src="docs/images/readme-mobile.webp" alt="Real native iPhone, iPad, Android phone, iPhone Duo foldable, and Android tablet clients showing conversations, high-risk command approvals, and multi-agent device management." width="100%">
 </p>
 
-Follow long-running tasks, approve risky commands, or review implementation plans from your phone; open a split workspace on iPad, **iPhone Duo**, or Android foldables to read logs alongside code; then pick right back up at your desk. **Your phone controls the work; your connected machine runs it.**
+Follow long-running tasks, approve risky commands, or review implementation plans from your phone; open a split workspace on iPad, **iPhone Duo**, or **Android tablets** to read logs and manage device agents; then pick right back up at your desk. **Your phone controls the work; your connected machine runs it.**
 
-> And yes — the phone on the right really is **Android**. We calibrated our Jetpack Compose Liquid Glass optics, dual-scale soft edges, and gestures to match iOS 1:1.
+> You may have noticed our Android and iOS apps look practically identical — learn more in [the Android v3 guide](android-v3/README.md#ios-parity).
 
 ## Orches multi-agent orchestration & `@` mentions
 
