@@ -1701,3 +1701,66 @@ html[data-mobile-embed="true"] .animate-spin {
     transform: none;
   }
 }
+
+/* Native `<progress>` bar for agent installation (Modern Web Guidance: determinate + cqi/translate indeterminate). */
+progress.aa-install-progress {
+  appearance: none;
+  border: 0 solid;
+  overflow: clip;
+  container-type: inline-size;
+  --aa-progress-radius: 9999px;
+  --aa-progress-indeterminate-size: 32%;
+  --aa-progress-indeterminate-duration: 1.45s;
+  border-radius: var(--aa-progress-radius);
+  background: color-mix(in srgb, var(--foreground) 14%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  progress.aa-install-progress {
+    --aa-progress-indeterminate-duration: 10s;
+  }
+}
+
+progress.aa-install-progress:dir(rtl) {
+  --aa-progress-indeterminate-animation: aa-install-progress-indeterminate
+    var(--aa-progress-indeterminate-duration) infinite linear reverse;
+}
+
+progress.aa-install-progress:indeterminate {
+  --aa-progress-animation: var(
+    --aa-progress-indeterminate-animation,
+    aa-install-progress-indeterminate var(--aa-progress-indeterminate-duration) infinite linear
+  );
+}
+
+progress.aa-install-progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+progress.aa-install-progress::-webkit-progress-value {
+  background: var(--primary);
+  border-radius: var(--aa-progress-radius);
+  transition: inline-size 360ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: var(--aa-progress-animation, revert-rule);
+}
+
+progress.aa-install-progress::-moz-progress-bar {
+  background: var(--primary);
+  border-radius: var(--aa-progress-radius);
+  transition: inline-size 360ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: var(--aa-progress-animation, revert-rule);
+}
+
+@keyframes aa-install-progress-indeterminate {
+  from,
+  to {
+    inline-size: var(--aa-progress-indeterminate-size);
+    margin-right: auto;
+  }
+  from {
+    translate: -100%;
+  }
+  to {
+    translate: 100cqi;
+  }
+}

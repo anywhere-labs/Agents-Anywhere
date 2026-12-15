@@ -782,7 +782,9 @@ export class TerminalManager {
         delete env.COLUMNS;
         delete env.LINES;
         try {
-          const ptyCmd = IS_WINDOWS ? resolveSpawnCommand(executable, shellArgs, env) : null;
+          const ptyCmd = IS_WINDOWS
+            ? resolveSpawnCommand(executable, shellArgs, env, "win32", { windowsHidePreload: false })
+            : null;
           const ptyFile = ptyCmd && !ptyCmd.windowsVerbatimArguments ? ptyCmd.file : ptyCmd ? ptyCmd.file : executable;
           const ptyArgs =
             ptyCmd && !ptyCmd.windowsVerbatimArguments
