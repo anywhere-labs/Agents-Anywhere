@@ -15,6 +15,7 @@ import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { PendingPairingsList } from "@/components/desktop/pending-pairings-list"
+import { DropdownSelect } from "@/components/dropdown-select"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -811,22 +812,20 @@ export function LanPeerConnectionSection({
           label={t("lan.peerPinnedEndpoint")}
           hint={peer.active_endpoint ? `${t("lan.detailDirectHint")} · ${peer.active_endpoint}` : t("lan.detailDirectHint")}
         >
-          <select
-            value={peer.pinned_endpoint ?? ""}
+          <DropdownSelect
+            value={peer.pinned_endpoint ?? "__auto__"}
+            options={[
+              { value: "__auto__", label: t("lan.peerAutoEndpoint") },
+              ...peer.endpoints.map((ep) => {
+                const key = `${ep.host}:${ep.port}`
+                return { value: key, label: key }
+              }),
+            ]}
             disabled={busy}
-            onChange={(e) => void handlePinEndpoint(e.target.value || null)}
-            className="h-8 max-w-[220px] rounded-lg border border-border bg-background px-2 font-mono text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-          >
-            <option value="">{t("lan.peerAutoEndpoint")}</option>
-            {peer.endpoints.map((ep) => {
-              const key = `${ep.host}:${ep.port}`
-              return (
-                <option key={key} value={key}>
-                  {key}
-                </option>
-              )
-            })}
-          </select>
+            onChange={(val) => void handlePinEndpoint(val === "__auto__" ? null : val)}
+            label={t("lan.peerPinnedEndpoint")}
+            align="end"
+          />
         </Row>
         <Row label={t("lan.peerRelayToggle")} hint={t("lan.peerRelayToggleHint")}>
           <Switch

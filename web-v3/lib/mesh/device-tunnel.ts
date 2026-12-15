@@ -258,15 +258,20 @@ function mergeCallOpts(base: CallOptions, extra?: CallOptions): CallOptions {
 
 type LocalDuplexOptions = Parameters<NonNullable<MeshCallRpc["duplex"]>>[3]
 
-function createLocalLanRelayRpc(
+export function createLocalLanRelayRpc(
   localMesh: MeshCallRpc,
   localDeviceId: string,
   peerDeviceId: string,
   baseOptions: CallOptions = {}
 ): MeshCallRpc {
-  const forwardOpts = (opts?: CallOptions): CallOptions => {
+  const forwardOpts = (opts?: CallOptions, stripSchemas: { response?: boolean; item?: boolean } = {}): CallOptions => {
     const merged = mergeCallOpts(baseOptions, opts)
-    return { ...merged, instance: localDeviceId }
+    const out: CallOptions = { ...merged, instance: localDeviceId }
+    // `lan_relay_unary` / `lan_relay_stream` wrap responses in `{ payload }`; forwarding the inner
+    // method's `responseSchema` / `itemSchema` would make MeshCall reject the `{ payload }` envelope.
+    if (stripSchemas.response) delete out.responseSchema
+    if (stripSchemas.item) delete out.itemSchema
+    return out
   }
   const rpc: MeshCallRpc = {
     async unary<Request, Response>(
@@ -275,7 +280,7 @@ function createLocalLanRelayRpc(
       request: Request,
       options?: CallOptions
     ): Promise<Response> {
-      const merged = forwardOpts(options)
+      const merged = forwardOpts(options, { response: true, item: true })
       const res = await localMesh.unary<Record<string, unknown>, { payload: Response }>(
         "aa.v3.Device",
         "lan_relay_unary",
@@ -296,7 +301,7 @@ function createLocalLanRelayRpc(
       request: Request,
       options?: CallOptions
     ): RpcStream<Item> {
-      const merged = forwardOpts(options)
+      const merged = forwardOpts(options, { response: true, item: true })
       const inner = localMesh.serverStream<Record<string, unknown>, { payload: Item }>(
         "aa.v3.Device",
         "lan_relay_stream",
@@ -338,7 +343,7 @@ function createLocalLanRelayRpc(
           retryable: false,
         })
       }
-      const merged = forwardOpts(options) as LocalDuplexOptions
+      const merged = forwardOpts(options, { response: true }) as LocalDuplexOptions
       const reqObj = (request ?? {}) as Record<string, unknown>
       return localMesh.duplex<Record<string, unknown>, InputItem, OutputItem>(
         "aa.v3.Device",

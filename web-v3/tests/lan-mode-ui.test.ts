@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest"
+import type { CallOptions, MeshCallRpc, RpcStream } from "meshcall/web"
 
 import { DEVICE_COLOR_PALETTE, resolveDeviceColor } from "@/components/workbench/device-status"
 import { enV3 } from "@/lib/locales/en-v3"
 import { zhCNV3 } from "@/lib/locales/zh-CN-v3"
+import { createLocalLanRelayRpc } from "@/lib/mesh/device-tunnel"
 import { isLanDevice, isLanRelayedDevice, type DeviceRecord } from "@/lib/types/v3"
 import { isRemoteEncryptedDevice } from "@/lib/workbench/tree"
 
@@ -84,5 +86,63 @@ describe("LAN Mode UI helpers & invariants", () => {
       expect(zh, `zh-CN ${key}`).not.toMatch(forbiddenJargon)
       expect(en, `en ${key}`).not.toMatch(forbiddenJargon)
     }
+  })
+
+  it("strips inner responseSchema & itemSchema when forwarding via lan_relay_unary and lan_relay_stream", async () => {
+    let seenUnaryOpts: CallOptions | undefined
+    let seenStreamOpts: CallOptions | undefined
+    const fakeLocalMesh: MeshCallRpc = {
+      async unary<Request, Response>(_service: string, _method: string, _req: Request, options?: CallOptions) {
+        seenUnaryOpts = options
+        return { payload: { ok: true } } as unknown as Response
+      },
+      serverStream<Request, Item>(_service: string, _method: string, _req: Request, options?: CallOptions): RpcStream<Item> {
+        seenStreamOpts = options
+        let yielded = false
+        return {
+          trailers: {},
+          cancel: async () => {},
+          next: async () => {
+            if (yielded) return { done: true, value: undefined }
+            yielded = true
+            return { done: false, value: { payload: { type: "snapshot" } } as unknown as Item }
+          },
+          [Symbol.asyncIterator]() {
+            return this
+          },
+        }
+      },
+      async clientStream() {
+        throw new Error("unused")
+      },
+      withOptions() {
+        return this
+      },
+      async close() {},
+    }
+
+    const relay = createLocalLanRelayRpc(fakeLocalMesh, "local-dev", "peer-dev")
+    const res = await relay.unary<Record<string, unknown>, { ok: boolean }>(
+      "aa.v3.Device",
+      "info",
+      {},
+      { instance: "peer-dev", responseSchema: { type: "object", required: ["device_id"] } }
+    )
+    expect(res).toEqual({ ok: true })
+    expect(seenUnaryOpts?.instance).toBe("local-dev")
+    expect(seenUnaryOpts?.responseSchema).toBeUndefined()
+    expect(seenUnaryOpts?.itemSchema).toBeUndefined()
+
+    const stream = relay.serverStream<Record<string, unknown>, { type: string }>(
+      "aa.v3.Device",
+      "watch",
+      {},
+      { instance: "peer-dev", itemSchema: { type: "object", required: ["type"] } }
+    )
+    const first = await stream.next()
+    expect(first.done).toBe(false)
+    expect(first.value).toEqual({ type: "snapshot" })
+    expect(seenStreamOpts?.instance).toBe("local-dev")
+    expect(seenStreamOpts?.itemSchema).toBeUndefined()
   })
 })

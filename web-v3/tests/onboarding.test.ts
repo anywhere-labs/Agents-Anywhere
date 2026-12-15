@@ -107,6 +107,12 @@ describe("v2-style onboarding flow", () => {
 
     const onboardingSrc = fs.readFileSync(path.join(ROOT, "components/workbench/onboarding-dialog.tsx"), "utf8")
     expect(onboardingSrc).toContain("commitIdentity({ forceName: true, forceColor: true })")
+    // Continuing offline still goes through Step 3 (Set up this device) so device name & color are always configured.
+    const continueOfflineIdx = onboardingSrc.indexOf('t("onboarding.continueOffline")')
+    expect(continueOfflineIdx).toBeGreaterThan(-1)
+    const continueOfflineBlock = onboardingSrc.slice(Math.max(0, continueOfflineIdx - 220), continueOfflineIdx)
+    expect(continueOfflineBlock).toContain("setEnteredIdentityStep(true)")
+    expect(continueOfflineBlock).toContain("void navigate(3)")
 
     const ctxSrc = fs.readFileSync(path.join(ROOT, "lib/state/workbench-context.tsx"), "utf8")
     expect(ctxSrc).not.toContain('desktopStatusDeviceName || "This Computer"')

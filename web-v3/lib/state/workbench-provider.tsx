@@ -1404,7 +1404,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         .join("|"),
     [lanPeers]
   )
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!tunnelManager) return
     tunnelManager.setLanPeerIds(lanPeers.map((p) => p.peer_device_id))
   }, [tunnelManager, lanPeers])

@@ -112,7 +112,7 @@ function FloatingTopLeftControls({ singleDevice }: { singleDevice: DeviceRecord 
   const { state, isMobile } = useSidebar()
   if (isMobile) return null
   const showReopen = state === "collapsed"
-  if (!showReopen && !singleDevice) return null
+  if (!showReopen) return null
   return (
     <div
       className={cn(
@@ -120,7 +120,7 @@ function FloatingTopLeftControls({ singleDevice }: { singleDevice: DeviceRecord 
         showReopen && "desktop-mac-floating-reopen"
       )}
     >
-      {showReopen && <SidebarReopen />}
+      <SidebarReopen />
       {singleDevice && <SingleDeviceTopLink device={singleDevice} />}
     </div>
   )
