@@ -34,14 +34,12 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -70,6 +68,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -77,9 +76,58 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import androidx.compose.ui.zIndex
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+/** Pure, unit-testable detent & dismissal decision rules shared by tablet and phone [AASheetOverlay]. */
+internal object SheetDismissPolicy {
+    fun phoneAtRestDetent(
+        heightPx: Float,
+        mediumPx: Float,
+        largePx: Float,
+        effectiveAllowsMedium: Boolean,
+        allowsLarge: Boolean,
+        tolerancePx: Float = 0.5f,
+    ): Boolean {
+        val atMedium = effectiveAllowsMedium && abs(heightPx - mediumPx) < tolerancePx
+        val atLarge = (allowsLarge || !effectiveAllowsMedium) && abs(heightPx - largePx) < tolerancePx
+        return atMedium || atLarge
+    }
+
+    fun phoneSettleTargetPx(
+        currentHeightPx: Float,
+        velocityYPxPerSec: Float,
+        mediumPx: Float,
+        largePx: Float,
+        effectiveAllowsMedium: Boolean,
+        allowsLarge: Boolean,
+    ): Float {
+        val maxH = if (allowsLarge || !effectiveAllowsMedium) largePx else mediumPx * 1.04f
+        val curH = currentHeightPx.coerceIn(0f, maxH)
+        val projected = curH - velocityYPxPerSec * 0.22f
+        return when {
+            !effectiveAllowsMedium -> if (projected < largePx * 0.72f) 0f else largePx
+            allowsLarge -> listOf(0f, mediumPx, largePx).minBy { abs(it - projected) }
+            else -> listOf(0f, mediumPx).minBy { abs(it - projected) }
+        }
+    }
+
+    fun tabletShouldDismiss(
+        currentOffsetYPx: Float,
+        velocityYPxPerSec: Float,
+        cardHeightPx: Float,
+        flickVelocityPxPerSec: Float,
+    ): Boolean {
+        val projected = currentOffsetYPx + velocityYPxPerSec * 0.18f
+        val dismissThresholdPx = cardHeightPx * 0.28f
+        return projected > dismissThresholdPx || velocityYPxPerSec > flickVelocityPxPerSec
+    }
+}
 
 /** SwiftUI `Spring(response:dampingRatio:)` as a Compose spring (mass 1). */
 fun <T> iosSpring(response: Float, dampingRatio: Float = 1f, visibilityThreshold: T? = null) =
@@ -92,6 +140,12 @@ internal class SheetHeaderDragController(
 
 internal val LocalSheetHeaderDrag = staticCompositionLocalOf<SheetHeaderDragController?> { null }
 internal val LocalSheetIsTabletCard = staticCompositionLocalOf { false }
+/**
+ * Immediate overlay-level dismiss notifier invoked by `[×]` close buttons alongside their caller
+ * `onClose`/`onDismiss` callback so in-flight drag/settle coroutines are cancelled on frame 0 and
+ * the sheet begins closing immediately without waiting for any parent recomposition race.
+ */
+internal val LocalSheetNotifyDismissing = staticCompositionLocalOf<(() -> Unit)?> { null }
 
 private fun Modifier.sheetHeaderDrag(controller: SheetHeaderDragController?): Modifier =
     if (controller == null) this
@@ -312,7 +366,13 @@ private fun AASheetOverlay(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     var shown by remember { mutableStateOf(false) }
+    val latestOnHidden by rememberUpdatedState(onHidden)
     if (visible) shown = true
+    LaunchedEffect(visible, shown) {
+        if (!visible && !shown) {
+            latestOnHidden()
+        }
+    }
     if (!shown) return
     RegisterOverlay()
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -323,16 +383,15 @@ private fun AASheetOverlay(
         val isTabletCard = maxWidth >= 600.dp
         val isLandscapeCompact = maxHeight < 500.dp
         val statusTopDp = with(density) { WindowInsets.statusBars.getTop(density).toDp() }
-        val navBottomDp = with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
+        val navBottomDp = rememberRestingBottomSafeInset()
         val spec = iosSpring<Float>(AAMotion.sheetSpring.response, AAMotion.sheetSpring.dampingRatio, 0.5f)
-
-        BackHandler(enabled = visible) { onDismiss() }
 
         // 1:1 iPadOS `UIModalPresentationPageSheet` (`AppSheetPresentation.swift` on tablets):
         // centered floating rounded card that SLIDES UP FROM THE BOTTOM (and dismisses back down
         // off the bottom — including interactive swipe-down from header or scrolled-to-top content).
         if (isTabletCard) {
-            val cardShape = RoundedCornerShape(28.dp)
+            val systemCardRadii = rememberSystemSheetCornerRadii(isTabletCard = true)
+            val cardShape = remember(systemCardRadii) { systemCardRadii.toShape() }
             val isWideSheet = tabletWide || !allowsMedium
             val safeW = (maxWidth - 64.dp).coerceAtLeast(360.dp)
             val safeH = (maxHeight - statusTopDp - navBottomDp - 32.dp).coerceAtLeast(360.dp)
@@ -351,6 +410,8 @@ private fun AASheetOverlay(
             var dragDeltaY by remember { mutableFloatStateOf(0f) }
             var dismissing by remember { mutableStateOf(false) }
             var settlingBack by remember { mutableStateOf(false) }
+            var entryAnimating by remember { mutableStateOf(false) }
+            var settleJob by remember { mutableStateOf<Job?>(null) }
             var wasVisible by remember { mutableStateOf(visible) }
             if (visible && !wasVisible) {
                 dismissing = false
@@ -364,27 +425,52 @@ private fun AASheetOverlay(
             val scope = rememberCoroutineScope()
             var pendingExitVelocity by remember { mutableFloatStateOf(0f) }
 
+            fun cancelTabletSettle() {
+                settleJob?.cancel()
+                settleJob = null
+                settlingBack = false
+            }
+
+            fun notifyTabletDismissing() {
+                cancelTabletSettle()
+                dismissing = true
+            }
+
+            fun requestTabletDismiss() {
+                notifyTabletDismissing()
+                latestOnDismiss()
+            }
+
+            BackHandler(enabled = shouldBeOpen) { requestTabletDismiss() }
+
             LaunchedEffect(shouldBeOpen) {
+                cancelTabletSettle()
                 if (shouldBeOpen) {
                     pendingExitVelocity = 0f
-                    settlingBack = false
-                    val startY = (animOffsetY.value + dragDeltaY).coerceAtMost(offscreenY)
-                    animOffsetY.snapTo(startY)
-                    dragDeltaY = 0f
-                    animOffsetY.animateTo(0f, spec)
+                    entryAnimating = true
+                    try {
+                        val startY = (animOffsetY.value + dragDeltaY).coerceAtMost(offscreenY)
+                        animOffsetY.snapTo(startY)
+                        dragDeltaY = 0f
+                        animOffsetY.animateTo(0f, spec)
+                    } finally {
+                        entryAnimating = false
+                    }
                 } else {
-                    settlingBack = false
+                    entryAnimating = false
                     val startY = (animOffsetY.value + dragDeltaY).coerceIn(0f, offscreenY)
                     val v = pendingExitVelocity
                     pendingExitVelocity = 0f
                     animOffsetY.snapTo(startY)
                     dragDeltaY = 0f
                     try {
-                        animOffsetY.animateTo(offscreenY, spec, initialVelocity = v)
+                        withTimeoutOrNull(900L) {
+                            animOffsetY.animateTo(offscreenY, spec, initialVelocity = v)
+                        }
                     } finally {
                         if (!latestShouldBeOpen) {
                             shown = false
-                            onHidden()
+                            latestOnHidden()
                         }
                     }
                 }
@@ -392,7 +478,15 @@ private fun AASheetOverlay(
 
             fun applyDragDelta(delta: Float): Float {
                 if (!latestShouldBeOpen) return 0f
-                settlingBack = false
+                cancelTabletSettle()
+                if (entryAnimating) {
+                    val curVisual = animOffsetY.value + dragDeltaY
+                    entryAnimating = false
+                    scope.launch {
+                        if (latestShouldBeOpen) animOffsetY.stop()
+                    }
+                    dragDeltaY = curVisual - animOffsetY.value
+                }
                 val cur = animOffsetY.value + dragDeltaY
                 val next = if (cur + delta < 0f) {
                     (cur + delta * 0.18f).coerceAtLeast(-maxRubberBandUpPx)
@@ -406,15 +500,13 @@ private fun AASheetOverlay(
             fun settleTablet(velocityPxPerSec: Float) {
                 if (!latestShouldBeOpen) return
                 val currentY = animOffsetY.value + dragDeltaY
-                val projected = currentY + velocityPxPerSec * 0.18f
-                val dismissThresholdPx = cardHeightPx * 0.28f
-                if (projected > dismissThresholdPx || velocityPxPerSec > flickVelocityPx) {
+                if (SheetDismissPolicy.tabletShouldDismiss(currentY, velocityPxPerSec, cardHeightPx, flickVelocityPx)) {
                     pendingExitVelocity = velocityPxPerSec.coerceAtLeast(0f)
-                    dismissing = true
-                    latestOnDismiss()
+                    requestTabletDismiss()
                 } else {
+                    cancelTabletSettle()
                     settlingBack = true
-                    scope.launch {
+                    settleJob = scope.launch {
                         try {
                             if (!latestShouldBeOpen) return@launch
                             val startY = animOffsetY.value + dragDeltaY
@@ -428,19 +520,23 @@ private fun AASheetOverlay(
                 }
             }
 
+            val latestApplyTabletDrag by rememberUpdatedState(::applyDragDelta)
+            val latestSettleTablet by rememberUpdatedState(::settleTablet)
+            val latestNotifyTabletDismissing by rememberUpdatedState(::notifyTabletDismissing)
+
             val tabletDrag = rememberDraggableState { delta ->
-                applyDragDelta(delta)
+                latestApplyTabletDrag(delta)
             }
-            val tabletHeaderDrag = remember(tabletDrag, cardHeightPx, offscreenY) {
-                SheetHeaderDragController(drag = tabletDrag, onDragStopped = { settleTablet(it) })
+            val tabletHeaderDrag = remember(tabletDrag) {
+                SheetHeaderDragController(drag = tabletDrag, onDragStopped = { latestSettleTablet(it) })
             }
-            val tabletNested = remember(cardHeightPx, offscreenY) {
+            val tabletNested = remember(offscreenY) {
                 object : NestedScrollConnection {
                     override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                         if (!latestShouldBeOpen) return Offset.Zero
                         val cur = animOffsetY.value + dragDeltaY
                         if (available.y < 0f && cur > 0.5f) {
-                            settlingBack = false
+                            cancelTabletSettle()
                             val next = (cur + available.y).coerceAtLeast(0f)
                             dragDeltaY = next - animOffsetY.value
                             return Offset(0f, next - cur)
@@ -450,7 +546,7 @@ private fun AASheetOverlay(
                     override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                         if (!latestShouldBeOpen) return Offset.Zero
                         if (available.y > 0f && source == NestedScrollSource.UserInput) {
-                            settlingBack = false
+                            cancelTabletSettle()
                             val cur = animOffsetY.value + dragDeltaY
                             val next = (cur + available.y).coerceAtMost(offscreenY)
                             dragDeltaY = next - animOffsetY.value
@@ -460,8 +556,8 @@ private fun AASheetOverlay(
                     }
                     override suspend fun onPreFling(available: Velocity): Velocity {
                         val cur = animOffsetY.value + dragDeltaY
-                        if (latestShouldBeOpen && cur > 0.5f) {
-                            settleTablet(available.y)
+                        if (latestShouldBeOpen && abs(cur) > 0.5f) {
+                            latestSettleTablet(available.y)
                             return available
                         }
                         return Velocity.Zero
@@ -479,11 +575,20 @@ private fun AASheetOverlay(
                     }
                     .background(c.sheetScrim)
                     .clickable(remember { MutableInteractionSource() }, null) {
-                        dismissing = true
-                        latestOnDismiss()
+                        requestTabletDismiss()
                     },
             )
-            Column(
+            val sheetBg = if (opaqueCanvas) c.background else c.sheetBackgroundOpaque
+            val sheetCanvasBackdrop = if (showGrabberHeader && LocalGlassMode.current == GlassMode.Blur) {
+                rememberLayerBackdrop()
+            } else {
+                null
+            }
+            val sheetFreeze = remember { BackdropFreezeState() }
+            SideEffect {
+                sheetFreeze.frozen = entryAnimating || dismissing || abs(dragDeltaY) > 0.5f
+            }
+            Box(
                 Modifier
                     .align(Alignment.Center)
                     .padding(top = statusTopDp + 16.dp, bottom = navBottomDp + 16.dp)
@@ -497,7 +602,7 @@ private fun AASheetOverlay(
                         color = Color.Black.copy(alpha = if (dark) 0.44f else 0.18f),
                         punchOutInterior = false,
                     )
-                    .background(if (opaqueCanvas) c.background else c.sheetBackgroundOpaque, cardShape)
+                    .background(sheetBg, cardShape)
                     .border(0.75.dp, rimColor, cardShape)
                     .clip(cardShape)
                     .nestedScroll(tabletNested)
@@ -508,15 +613,19 @@ private fun AASheetOverlay(
                         awaitPointerEventScope {
                             while (true) {
                                 val event = awaitPointerEvent(PointerEventPass.Final)
+                                val cur = animOffsetY.value + dragDeltaY
+                                val stranded = abs(dragDeltaY) > 0.5f || (!entryAnimating && abs(cur) > 0.5f)
                                 if (event.changes.none { it.pressed } &&
                                     latestShouldBeOpen &&
                                     !settlingBack &&
-                                    abs(dragDeltaY) > 0.5f
+                                    stranded
                                 ) {
                                     scope.launch {
                                         withFrameNanos { }
-                                        if (latestShouldBeOpen && !settlingBack && abs(dragDeltaY) > 0.5f) {
-                                            settleTablet(0f)
+                                        val curNow = animOffsetY.value + dragDeltaY
+                                        val stillStranded = abs(dragDeltaY) > 0.5f || (!entryAnimating && abs(curNow) > 0.5f)
+                                        if (latestShouldBeOpen && !settlingBack && stillStranded) {
+                                            latestSettleTablet(0f)
                                         }
                                     }
                                 }
@@ -524,11 +633,25 @@ private fun AASheetOverlay(
                         }
                     },
             ) {
+                // Disjoint Layer-0 backdrop records the sheet's opaque canvas so every `GlassCircleButton`
+                // (`[<]`, `[×]`) and `GlassButton` inside the sheet runs the full AGSL Liquid Glass shader
+                // with zero cyclic RenderNode self-sampling.
+                if (sheetCanvasBackdrop != null) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .layerBackdrop(sheetCanvasBackdrop)
+                            .background(sheetBg),
+                    )
+                }
                 CompositionLocalProvider(
-                    LocalWebBackdrop provides null,
+                    LocalWebBackdrop provides sheetCanvasBackdrop,
+                    LocalBackdropFreeze provides sheetFreeze,
+                    LocalIsSidebarBackdropScope provides false,
                     LocalNestedGlass provides false,
                     LocalSheetHeaderDrag provides tabletHeaderDrag,
                     LocalSheetIsTabletCard provides true,
+                    LocalSheetNotifyDismissing provides latestNotifyTabletDismissing,
                 ) {
                     Column(Modifier.fillMaxSize()) { content() }
                 }
@@ -545,73 +668,158 @@ private fun AASheetOverlay(
         val maxOpenHeight = if (allowsLarge || !effectiveAllowsMedium) large else medium * 1.04f
         val targetOpenHeight = if (initialLarge || !effectiveAllowsMedium) large else medium
         val height = remember { Animatable(0f) }
+        var dragDeltaH by remember { mutableFloatStateOf(0f) }
         var phoneDismissing by remember { mutableStateOf(false) }
+        var phoneSettling by remember { mutableStateOf(false) }
+        var phoneEntryAnimating by remember { mutableStateOf(false) }
+        var phoneSettleJob by remember { mutableStateOf<Job?>(null) }
         var phoneWasVisible by remember { mutableStateOf(visible) }
+        // Lock initial height during entry/exit slide so `initialLarge` sheets (`SettingsSheet`,
+        // `DeviceSettingsSheet`) slide purely on GPU `translationY` with ZERO per-frame relayouts
+        // or BlurMaskFilter SW mask re-uploads!
+        var activeDetentFloor by remember(targetOpenHeight, minOpenHeight) {
+            mutableFloatStateOf(targetOpenHeight.coerceAtLeast(minOpenHeight))
+        }
         if (visible && !phoneWasVisible) {
             phoneDismissing = false
+            phoneSettling = false
+            activeDetentFloor = targetOpenHeight.coerceAtLeast(minOpenHeight)
         }
         phoneWasVisible = visible
         val phoneShouldBeOpen = visible && !phoneDismissing
         val latestPhoneOpen by rememberUpdatedState(phoneShouldBeOpen)
         val latestPhoneOnDismiss by rememberUpdatedState(onDismiss)
+        val latestOnDetentChanged by rememberUpdatedState(onDetentChanged)
         val scope = rememberCoroutineScope()
 
+        fun cancelPhoneSettle() {
+            phoneSettleJob?.cancel()
+            phoneSettleJob = null
+            phoneSettling = false
+        }
+
+        fun notifyPhoneDismissing() {
+            cancelPhoneSettle()
+            phoneDismissing = true
+        }
+
+        fun requestPhoneDismiss() {
+            notifyPhoneDismissing()
+            latestPhoneOnDismiss()
+        }
+
+        BackHandler(enabled = phoneShouldBeOpen) { requestPhoneDismiss() }
+
         LaunchedEffect(phoneShouldBeOpen, effectiveAllowsMedium) {
+            cancelPhoneSettle()
             if (phoneShouldBeOpen) {
-                height.animateTo(targetOpenHeight, spec)
-            } else {
+                phoneEntryAnimating = true
                 try {
-                    height.animateTo(0f, spec)
+                    val startH = (height.value + dragDeltaH).coerceIn(0f, maxOpenHeight)
+                    height.snapTo(startH)
+                    dragDeltaH = 0f
+                    height.animateTo(targetOpenHeight, spec)
+                    activeDetentFloor = minOpenHeight
+                } finally {
+                    phoneEntryAnimating = false
+                }
+            } else {
+                phoneEntryAnimating = false
+                val startH = (height.value + dragDeltaH).coerceIn(0f, maxOpenHeight)
+                // Keep current visual height locked while sliding down so exit is 100% pure GPU translate!
+                activeDetentFloor = maxOf(startH, minOpenHeight)
+                height.snapTo(startH)
+                dragDeltaH = 0f
+                try {
+                    withTimeoutOrNull(900L) {
+                        height.animateTo(0f, spec)
+                    }
                 } finally {
                     if (!latestPhoneOpen) {
                         shown = false
-                        onHidden()
+                        latestOnHidden()
                     }
                 }
             }
         }
         fun settle(velocity: Float) {
             if (!latestPhoneOpen) return
-            val projected = height.value - velocity * 0.22f
-            val target = when {
-                !effectiveAllowsMedium -> if (projected < large * 0.72f) 0f else large
-                allowsLarge -> listOf(0f, medium, large).minBy { abs(it - projected) }
-                else -> listOf(0f, medium).minBy { abs(it - projected) }
-            }
+            val curH = (height.value + dragDeltaH).coerceIn(0f, maxOpenHeight)
+            val target = SheetDismissPolicy.phoneSettleTargetPx(
+                currentHeightPx = curH,
+                velocityYPxPerSec = velocity,
+                mediumPx = medium,
+                largePx = large,
+                effectiveAllowsMedium = effectiveAllowsMedium,
+                allowsLarge = allowsLarge,
+            )
             if (target == 0f) {
-                phoneDismissing = true
-                latestPhoneOnDismiss()
+                requestPhoneDismiss()
             } else {
-                scope.launch {
-                    if (!latestPhoneOpen) return@launch
-                    if (effectiveAllowsMedium && allowsLarge) {
-                        onDetentChanged?.invoke(abs(target - large) < abs(target - medium))
+                cancelPhoneSettle()
+                phoneSettling = true
+                phoneSettleJob = scope.launch {
+                    try {
+                        if (!latestPhoneOpen) return@launch
+                        if (effectiveAllowsMedium && allowsLarge) {
+                            latestOnDetentChanged?.invoke(abs(target - large) < abs(target - medium))
+                        }
+                        val startH = (height.value + dragDeltaH).coerceIn(0f, maxOpenHeight)
+                        height.snapTo(startH)
+                        dragDeltaH = 0f
+                        height.animateTo(target, spec, -velocity)
+                    } finally {
+                        phoneSettling = false
                     }
-                    height.animateTo(target, spec, -velocity)
                 }
             }
         }
+        fun isPhoneAtRestDetent(curH: Float): Boolean =
+            SheetDismissPolicy.phoneAtRestDetent(
+                heightPx = curH,
+                mediumPx = medium,
+                largePx = large,
+                effectiveAllowsMedium = effectiveAllowsMedium,
+                allowsLarge = allowsLarge,
+            )
+
+        val latestPhoneSettle by rememberUpdatedState(::settle)
+        val latestPhoneAtRest by rememberUpdatedState(::isPhoneAtRestDetent)
+        val latestNotifyPhoneDismissing by rememberUpdatedState(::notifyPhoneDismissing)
+        val latestMaxOpenHeight by rememberUpdatedState(maxOpenHeight)
+        val latestMinOpenHeight by rememberUpdatedState(minOpenHeight)
+
         val drag = rememberDraggableState { delta ->
             if (!latestPhoneOpen) return@rememberDraggableState
-            scope.launch {
-                if (latestPhoneOpen) {
-                    height.snapTo((height.value - delta).coerceIn(0f, maxOpenHeight))
+            cancelPhoneSettle()
+            if (phoneEntryAnimating) {
+                val curVisual = height.value + dragDeltaH
+                phoneEntryAnimating = false
+                scope.launch {
+                    if (latestPhoneOpen) height.stop()
                 }
+                dragDeltaH = curVisual - height.value
             }
+            activeDetentFloor = latestMinOpenHeight
+            val cur = height.value + dragDeltaH
+            val next = (cur - delta).coerceIn(0f, latestMaxOpenHeight)
+            dragDeltaH = next - height.value
         }
-        val headerDragController = remember(drag, effectiveAllowsMedium, allowsLarge, medium, large) {
-            SheetHeaderDragController(drag = drag, onDragStopped = { settle(it) })
+        val headerDragController = remember(drag) {
+            SheetHeaderDragController(drag = drag, onDragStopped = { latestPhoneSettle(it) })
         }
         val nested = remember(medium, large, effectiveAllowsMedium, allowsLarge) {
             object : NestedScrollConnection {
                 override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                     if (!latestPhoneOpen) return Offset.Zero
+                    val cur = height.value + dragDeltaH
                     // Pull up: grow to large before the content scrolls.
-                    if (available.y < 0 && allowsLarge && height.value < large - 0.5f) {
-                        val next = (height.value - available.y).coerceAtMost(large)
-                        val used = next - height.value
-                        scope.launch { if (latestPhoneOpen) height.snapTo(next) }
-                        return Offset(0f, -used)
+                    if (available.y < 0 && allowsLarge && cur < large - 0.5f) {
+                        cancelPhoneSettle()
+                        activeDetentFloor = minOpenHeight
+                        val next = (cur - available.y).coerceAtMost(large)
+                        dragDeltaH = next - height.value
+                        return Offset(0f, -(next - cur))
                     }
                     return Offset.Zero
                 }
@@ -619,47 +827,68 @@ private fun AASheetOverlay(
                     if (!latestPhoneOpen) return Offset.Zero
                     // Content at its top and still pulling down: the sheet follows.
                     if (available.y > 0 && source == NestedScrollSource.UserInput) {
-                        scope.launch { if (latestPhoneOpen) height.snapTo((height.value - available.y).coerceAtLeast(0f)) }
-                        return Offset(0f, available.y)
+                        cancelPhoneSettle()
+                        activeDetentFloor = minOpenHeight
+                        val cur = height.value + dragDeltaH
+                        val next = (cur - available.y).coerceAtLeast(0f)
+                        dragDeltaH = next - height.value
+                        return Offset(0f, cur - next)
                     }
                     return Offset.Zero
                 }
                 override suspend fun onPreFling(available: Velocity): Velocity {
                     if (!latestPhoneOpen) return Velocity.Zero
-                    val h = height.value
-                    val atStop = (effectiveAllowsMedium && abs(h - medium) < 0.5f) ||
-                        ((allowsLarge || !effectiveAllowsMedium) && abs(h - large) < 0.5f)
-                    if (!atStop && h > 0f) { settle(available.y); return available }
+                    val h = (height.value + dragDeltaH).coerceIn(0f, maxOpenHeight)
+                    if (!latestPhoneAtRest(h)) {
+                        latestPhoneSettle(available.y)
+                        return available
+                    }
                     return Velocity.Zero
                 }
             }
         }
-        val progress = (height.value / minOpenHeight).coerceIn(0f, 1f)
-        val toLarge = if (effectiveAllowsMedium && large > medium) {
-            ((height.value - medium) / (large - medium)).coerceIn(0f, 1f)
-        } else {
-            1f
-        }
-        val scrimAlpha = progress * lerp(0.60f, 1f, toLarge)
-        Box(Modifier.fillMaxSize().graphicsLayer { alpha = scrimAlpha }.background(c.sheetScrim)
-            .clickable(remember { MutableInteractionSource() }, null) {
-                phoneDismissing = true
-                latestPhoneOnDismiss()
-            })
-        val panelH = maxOf(height.value, minOpenHeight)
-        val panelHDp = with(density) { panelH.toDp() }
-        val shape = RoundedCornerShape(
-            topStart = AAMetrics.sheetCornerRadius,
-            topEnd = AAMetrics.sheetCornerRadius,
-            bottomStart = 0.dp,
-            bottomEnd = 0.dp,
+        // Read `height.value + dragDeltaH` strictly inside GPU `graphicsLayer` and `layout` phases
+        // so opening, dragging, and closing phone sheets trigger ZERO content recompositions!
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val curH = (height.value + dragDeltaH).coerceIn(0f, maxOpenHeight)
+                    val progress = (curH / minOpenHeight.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    val toLarge = if (effectiveAllowsMedium && large > medium) {
+                        ((curH - medium) / (large - medium)).coerceIn(0f, 1f)
+                    } else {
+                        1f
+                    }
+                    alpha = progress * lerp(0.60f, 1f, toLarge)
+                }
+                .background(c.sheetScrim)
+                .clickable(remember { MutableInteractionSource() }, null) {
+                    requestPhoneDismiss()
+                },
         )
+        val systemPhoneRadii = rememberSystemSheetCornerRadii(isTabletCard = false)
+        val shape = remember(systemPhoneRadii) { systemPhoneRadii.toTopOnlyShape() }
         Column(
             Modifier
                 .align(Alignment.BottomCenter)
-                .offset { IntOffset(0, (maxOf(0f, minOpenHeight - height.value)).roundToInt()) }
                 .fillMaxWidth()
-                .height(panelHDp)
+                .graphicsLayer {
+                    val curH = (height.value + dragDeltaH).coerceIn(0f, maxOpenHeight)
+                    val floorH = activeDetentFloor.coerceAtLeast(minOpenHeight)
+                    translationY = maxOf(0f, floorH - curH)
+                }
+                .layout { measurable, constraints ->
+                    val curH = (height.value + dragDeltaH).coerceIn(0f, maxOpenHeight)
+                    val floorH = activeDetentFloor.coerceAtLeast(minOpenHeight)
+                    val panelHPx = maxOf(curH, floorH).roundToInt().coerceIn(0, constraints.maxHeight)
+                    val placeable = measurable.measure(
+                        constraints.copy(minHeight = panelHPx, maxHeight = panelHPx),
+                    )
+                    layout(placeable.width, panelHPx) {
+                        placeable.place(0, 0)
+                    }
+                }
                 .iosDropShadow(
                     shape = shape,
                     radius = if (dark) 20.dp else 18.dp,
@@ -672,34 +901,82 @@ private fun AASheetOverlay(
                 .border(0.75.dp, rimColor, shape)
                 // Everything inside stays within the card (pages moving in from the side, scrolled rows).
                 .clip(shape)
-                .nestedScroll(nested),
+                .nestedScroll(nested)
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Final)
+                            val curH = (height.value + dragDeltaH).coerceIn(0f, latestMaxOpenHeight)
+                            val stranded = abs(dragDeltaH) > 0.5f || (!phoneEntryAnimating && !latestPhoneAtRest(curH))
+                            if (event.changes.none { it.pressed } &&
+                                latestPhoneOpen &&
+                                !phoneSettling &&
+                                stranded
+                            ) {
+                                scope.launch {
+                                    withFrameNanos { }
+                                    val hNow = (height.value + dragDeltaH).coerceIn(0f, latestMaxOpenHeight)
+                                    val stillStranded = abs(dragDeltaH) > 0.5f || (!phoneEntryAnimating && !latestPhoneAtRest(hNow))
+                                    if (latestPhoneOpen && !phoneSettling && stillStranded) {
+                                        latestPhoneSettle(0f)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
         ) {
+            val sheetBg = if (opaqueCanvas) c.background else c.sheetBackgroundOpaque
+            val sheetCanvasBackdrop = if (showGrabberHeader && LocalGlassMode.current == GlassMode.Blur) {
+                rememberLayerBackdrop()
+            } else {
+                null
+            }
+            val sheetFreeze = remember { BackdropFreezeState() }
+            SideEffect {
+                sheetFreeze.frozen = phoneEntryAnimating || phoneDismissing || abs(dragDeltaH) > 0.5f
+            }
             Box(Modifier.fillMaxSize()) {
                 // Content NEVER wrapped in `.draggable(...)` so `[<]` and `[×]` receive instant 0ms
                 // press animations and never lose clicks to slight vertical finger jitter.
-                // Drag-to-dismiss lives cleanly on the top grabber strip, header center title bar, and
+                // Drag-to-dismiss lives cleanly on the centered top grabber strip, header center title bar, and
                 // scrolled-to-top `.nestedScroll(nested)`.
                 if (showGrabberHeader) {
+                    // Disjoint Layer-0 backdrop records the sheet's opaque canvas so every `GlassCircleButton`
+                    // (`[<]`, `[×]`) and `GlassButton` inside the sheet runs the full AGSL Liquid Glass shader.
+                    if (sheetCanvasBackdrop != null) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .layerBackdrop(sheetCanvasBackdrop)
+                                .background(sheetBg),
+                        )
+                    }
                     Column(
                         Modifier
                             .fillMaxSize()
-                            .windowInsetsPadding(WindowInsets.navigationBars),
+                            .padding(bottom = navBottomDp),
                     ) {
                         CompositionLocalProvider(
-                            LocalWebBackdrop provides null,
+                            LocalWebBackdrop provides sheetCanvasBackdrop,
+                            LocalBackdropFreeze provides sheetFreeze,
+                            LocalIsSidebarBackdropScope provides false,
                             LocalNestedGlass provides false,
                             LocalSheetHeaderDrag provides headerDragController,
                             LocalSheetIsTabletCard provides false,
+                            LocalSheetNotifyDismissing provides latestNotifyPhoneDismissing,
                         ) {
                             Column(Modifier.fillMaxWidth().weight(1f)) { content() }
                         }
                     }
+                    // Centered grabber drag strip leaves 72dp on both sides 100% clear for `[<]` and `[×]`.
                     Box(
                         Modifier
                             .align(Alignment.TopCenter)
                             .fillMaxWidth()
+                            .padding(horizontal = 72.dp)
                             .height(AAMetrics.sheetGrabberTop + AAMetrics.sheetGrabberHeight + 4.dp)
-                            .draggable(drag, Orientation.Vertical, onDragStopped = { settle(it) }),
+                            .draggable(drag, Orientation.Vertical, onDragStopped = { latestPhoneSettle(it) }),
                         contentAlignment = Alignment.TopCenter,
                     ) {
                         Box(
@@ -714,8 +991,12 @@ private fun AASheetOverlay(
                     // Full-bleed Web panel sheet (1:1 iOS `ConversationPanelSheet`): grabber floats subtly at the very top
                     // over the opaque Web canvas without eating vertical height above Web's tab strip.
                     CompositionLocalProvider(
+                        LocalBackdropFreeze provides sheetFreeze,
+                        LocalIsSidebarBackdropScope provides false,
+                        LocalNestedGlass provides false,
                         LocalSheetHeaderDrag provides headerDragController,
                         LocalSheetIsTabletCard provides false,
+                        LocalSheetNotifyDismissing provides latestNotifyPhoneDismissing,
                     ) {
                         Column(Modifier.fillMaxSize()) { content() }
                     }
@@ -724,7 +1005,7 @@ private fun AASheetOverlay(
                             .align(Alignment.TopCenter)
                             .width(140.dp)
                             .height(26.dp)
-                            .draggable(drag, Orientation.Vertical, onDragStopped = { settle(it) }),
+                            .draggable(drag, Orientation.Vertical, onDragStopped = { latestPhoneSettle(it) }),
                         contentAlignment = Alignment.TopCenter,
                     ) {
                         Box(
@@ -750,6 +1031,7 @@ private fun sheetHeaderTopInset(): Dp =
 fun SheetHeader(title: String, back: Boolean = false, onLeading: () -> Unit) {
     val topInset = sheetHeaderTopInset()
     val headerDrag = LocalSheetHeaderDrag.current
+    val notifyDismissing = LocalSheetNotifyDismissing.current
     Box(Modifier.fillMaxWidth().padding(top = topInset).height(AAMetrics.sheetHeaderHeight - 15.dp)) {
         // Center title strip owns vertical sheet drag; buttons sit cleanly outside it.
         Box(
@@ -764,21 +1046,40 @@ fun SheetHeader(title: String, back: Boolean = false, onLeading: () -> Unit) {
             AAText(title, font = AAFonts.headline, maxLines = 1)
         }
         if (back) {
-            GlassCircleButton(
-                "BackChevron",
-                "返回",
-                iconSize = AAMetrics.sheetBackIcon,
-                modifier = Modifier.align(Alignment.TopStart).offset(x = 16.dp),
-                onClick = onLeading,
-            )
+            Box(
+                Modifier
+                    .align(Alignment.TopStart)
+                    .zIndex(100f)
+                    .padding(start = 14.dp)
+                    .size(48.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                GlassCircleButton(
+                    "BackChevron",
+                    "返回",
+                    iconSize = AAMetrics.sheetBackIcon,
+                    onClick = onLeading,
+                )
+            }
         } else {
-            GlassCircleButton(
-                "X",
-                "关闭",
-                iconSize = AAMetrics.sheetCloseIcon,
-                modifier = Modifier.align(Alignment.TopEnd).offset(x = (-16).dp),
-                onClick = onLeading,
-            )
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .zIndex(100f)
+                    .padding(end = 14.dp)
+                    .size(48.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                GlassCircleButton(
+                    "X",
+                    "关闭",
+                    iconSize = AAMetrics.sheetCloseIcon,
+                    onClick = {
+                        notifyDismissing?.invoke()
+                        onLeading()
+                    },
+                )
+            }
         }
     }
 }
@@ -793,6 +1094,7 @@ fun SheetLargeTitleHeader(title: String, showCloseButton: Boolean = true, onClos
     val c = AA.colors
     val topInset = sheetHeaderTopInset()
     val headerDrag = LocalSheetHeaderDrag.current
+    val notifyDismissing = LocalSheetNotifyDismissing.current
     Column(Modifier.fillMaxWidth().padding(top = topInset)) {
         Box(Modifier.fillMaxWidth().height(48.dp)) {
             Box(
@@ -804,13 +1106,24 @@ fun SheetLargeTitleHeader(title: String, showCloseButton: Boolean = true, onClos
                     .sheetHeaderDrag(headerDrag),
             )
             if (showCloseButton) {
-                GlassCircleButton(
-                    symbol = "X",
-                    label = "关闭",
-                    iconSize = AAMetrics.sheetCloseIcon,
-                    modifier = Modifier.align(Alignment.CenterEnd).offset(x = (-16).dp),
-                    onClick = onClose,
-                )
+                Box(
+                    Modifier
+                        .align(Alignment.CenterEnd)
+                        .zIndex(100f)
+                        .padding(end = 14.dp)
+                        .size(48.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    GlassCircleButton(
+                        symbol = "X",
+                        label = "关闭",
+                        iconSize = AAMetrics.sheetCloseIcon,
+                        onClick = {
+                            notifyDismissing?.invoke()
+                            onClose()
+                        },
+                    )
+                }
             }
         }
         AAText(
@@ -917,10 +1230,15 @@ fun <T> AASheetNavStack(
     )
     val fadeSpec = AAMotion.iosTween<Float>(200)
 
+    val navContentBackdrop = if (LocalGlassMode.current == GlassMode.Blur) rememberLayerBackdrop() else null
+    val sheetFreeze = LocalBackdropFreeze.current
+
     Box(modifier.fillMaxSize()) {
         AnimatedContent(
             targetState = Pair(depth, currentPage),
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .let { if (navContentBackdrop != null) it.layerBackdrop(navContentBackdrop) else it },
             transitionSpec = {
                 val pushing = targetState.first >= initialState.first
                 if (pushing) {
@@ -951,25 +1269,35 @@ fun <T> AASheetNavStack(
             }
         }
 
-        // Pinned top-right `44.dp` Liquid Glass `[×]` (or custom page actions) stays rock-solid above pushed/popped pages.
+        // Pinned top-right `44.dp` Liquid Glass `[×]` (or custom page actions) stays rock-solid above pushed/popped pages
+        // and live-refracts the sliding `AnimatedContent` stack via `navContentBackdrop`.
         val topInset = sheetHeaderTopInset()
-        Box(
-            Modifier
-                .align(Alignment.TopEnd)
-                .zIndex(100f)
-                .padding(top = topInset, end = 16.dp)
-                .height(48.dp),
-            contentAlignment = Alignment.CenterEnd,
+        val notifyDismissing = LocalSheetNotifyDismissing.current
+        CompositionLocalProvider(
+            LocalWebBackdrop provides (navContentBackdrop ?: LocalWebBackdrop.current),
+            LocalBackdropFreeze provides sheetFreeze,
         ) {
-            if (trailingContent != null) {
-                trailingContent()
-            } else {
-                GlassCircleButton(
-                    symbol = "X",
-                    label = "关闭",
-                    iconSize = AAMetrics.sheetCloseIcon,
-                    onClick = onClose,
-                )
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .zIndex(100f)
+                    .padding(top = topInset, end = 16.dp)
+                    .height(48.dp),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                if (trailingContent != null) {
+                    trailingContent()
+                } else {
+                    GlassCircleButton(
+                        symbol = "X",
+                        label = "关闭",
+                        iconSize = AAMetrics.sheetCloseIcon,
+                        onClick = {
+                            notifyDismissing?.invoke()
+                            onClose()
+                        },
+                    )
+                }
             }
         }
     }

@@ -38,7 +38,13 @@ class MainActivity : ComponentActivity() {
         )
         appInstance.glass.refreshAccessibility()
         appInstance.webPool.attachActivity(this)
-        appInstance.webPool.startMain()
+        // Defer Chromium WebView bootstrap past frame 1 so cold start paints immediately without
+        // blocking Activity.onCreate() on WebViewFactory / native library loading.
+        window.decorView.post {
+            if (!isDestroyed && !isFinishing) {
+                appInstance.webPool.startMain()
+            }
+        }
         handleIncomingIntent(intent)
 
         // Observe foldable hinge posture (capability-driven adaptive shell, zero hardcoded device models).

@@ -367,4 +367,54 @@ class SecurityCacheAndTunnelTest {
         val turns = env.raw.asObj?.get("snapshot").asObj?.get("turns").asArr
         assertEquals(1, turns?.size)
     }
+
+    @Test
+    fun trustStoreAndIdentityStoreServeReadsFromMemoryCacheWithoutRepeatedBackingStoreReads() {
+        var getCount = 0
+        var putCount = 0
+        val delegate = InMemorySecureStore()
+        val countingStore = object : dev.agentsanywhere.v3.core.security.SecureStore {
+            override fun get(key: String): String? {
+                getCount += 1
+                return delegate.get(key)
+            }
+            override fun put(key: String, value: String) {
+                putCount += 1
+                delegate.put(key, value)
+            }
+            override fun remove(key: String) {
+                delegate.remove(key)
+            }
+        }
+
+        val trust = TrustStore(countingStore, "acct-cache")
+        val pub = Base64Url.encode(ByteArray(32) { (it + 5).toByte() })
+        trust.warmCache()
+        assertEquals(1, getCount)
+        repeat(50) {
+            assertEquals(null, trust.record("dev-1"))
+            assertTrue(trust.localE2eeDeviceIds().isEmpty())
+        }
+        assertEquals(1, getCount, "Repeated TrustStore reads must hit RAM cache with zero extra backing reads")
+
+        trust.save(DeviceTrustRecord(deviceId = "dev-1", devicePub = pub, deviceNameHint = "Mac"))
+        assertEquals(1, putCount)
+        assertEquals("Mac", trust.record("dev-1")?.deviceNameHint)
+        // Unchanged name hint must skip both lock write and backing put.
+        assertEquals(false, trust.updateNameHint("dev-1", "Mac"))
+        assertEquals(1, putCount)
+        assertEquals(true, trust.updateNameHint("dev-1", "Mac Studio"))
+        assertEquals(2, putCount)
+        assertEquals("Mac Studio", trust.record("dev-1")?.deviceNameHint)
+        assertEquals(1, getCount)
+
+        val identity = ClientIdentityStore(countingStore)
+        val firstPair = identity.getOrCreateKeyPair()
+        val getsAfterIdentityInit = getCount
+        repeat(20) {
+            assertEquals(firstPair.publicKey, identity.publicKey())
+            assertEquals(firstPair.privateKey, identity.privateKey())
+        }
+        assertEquals(getsAfterIdentityInit, getCount, "Repeated identity lookups must hit RAM cache")
+    }
 }

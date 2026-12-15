@@ -37,15 +37,24 @@ class ClientIdentityStore(
     private val storageKey: String = DEFAULT_KEY,
 ) {
     private val lock = Any()
+    @Volatile
+    private var cachedKeyPair: E2EKeyPair? = null
 
-    fun getOrCreateKeyPair(): E2EKeyPair = synchronized(lock) {
-        val existingPrivate = secureStore.get(storageKey)?.takeIf { Base64Url.isValidKey32(it) }
-        if (existingPrivate != null) {
-            return E2EKeyPair(existingPrivate, E2EKeyPair.publicKey(existingPrivate))
+    fun getOrCreateKeyPair(): E2EKeyPair {
+        cachedKeyPair?.let { return it }
+        return synchronized(lock) {
+            cachedKeyPair?.let { return it }
+            val existingPrivate = secureStore.get(storageKey)?.takeIf { Base64Url.isValidKey32(it) }
+            val resolved = if (existingPrivate != null) {
+                E2EKeyPair(existingPrivate, E2EKeyPair.publicKey(existingPrivate))
+            } else {
+                E2EKeyPair.generate().also { fresh ->
+                    secureStore.put(storageKey, fresh.privateKey)
+                }
+            }
+            cachedKeyPair = resolved
+            resolved
         }
-        val fresh = E2EKeyPair.generate()
-        secureStore.put(storageKey, fresh.privateKey)
-        fresh
     }
 
     fun privateKey(): String = getOrCreateKeyPair().privateKey
@@ -56,6 +65,7 @@ class ClientIdentityStore(
     fun reset(): E2EKeyPair = synchronized(lock) {
         val fresh = E2EKeyPair.generate()
         secureStore.put(storageKey, fresh.privateKey)
+        cachedKeyPair = fresh
         fresh
     }
 

@@ -404,6 +404,8 @@ internal object IOSLiquidGlass {
         frost: Float,
         isSheet: Boolean,
         pressed: Float,
+        refractShader: RuntimeShader = newRefractShader(),
+        postInteriorShader: RuntimeShader = newPostInteriorShader(),
     ): DownsampledGlassPlan? {
         if (!size.width.isFinite() || !size.height.isFinite() || size.width <= 1f || size.height <= 1f) return null
         val blurSz = visibleSize?.takeIf { it.width.isFinite() && it.height.isFinite() && it.width > 0f && it.height > 0f } ?: size
@@ -455,7 +457,7 @@ internal object IOSLiquidGlass {
         val recW = kotlin.math.ceil(wS).toInt().coerceAtLeast(1) + padInt * 2
         val recH = kotlin.math.ceil(hS).toInt().coerceAtLeast(1) + padInt * 2
 
-        val refractShader = RuntimeShader(REFRACT_AGSL).apply {
+        refractShader.apply {
             setFloatUniform("size", wS, hS)
             setFloatUniform("offset", padS, padS)
             setFloatUniform("cornerRadii", radiiScaled)
@@ -481,7 +483,7 @@ internal object IOSLiquidGlass {
         } else {
             0f
         }
-        val postInteriorShader = RuntimeShader(POST_INTERIOR_AGSL).apply {
+        postInteriorShader.apply {
             setFloatUniform("size", wS, hS)
             setFloatUniform("offset", padS, padS)
             setFloatUniform("cornerRadii", radiiScaled)
@@ -538,10 +540,36 @@ internal object IOSLiquidGlass {
     }
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    fun newRefractShader(): RuntimeShader = RuntimeShader(REFRACT_AGSL)
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    fun newPostInteriorShader(): RuntimeShader = RuntimeShader(POST_INTERIOR_AGSL)
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     fun newRimSpecShader(): RuntimeShader = RuntimeShader(RIM_SPEC_AGSL)
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     fun newRimHairShader(): RuntimeShader = RuntimeShader(RIM_HAIR_AGSL)
+
+    /** Pre-warms Skia's SkSL compiler path on a background daemon thread at app launch (API 33+). */
+    fun prewarmShadersAsync() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        Thread(
+            {
+                runCatching {
+                    RuntimeShader(REFRACT_AGSL)
+                    RuntimeShader(POST_INTERIOR_AGSL)
+                    RuntimeShader(RIM_SPEC_AGSL)
+                    RuntimeShader(RIM_HAIR_AGSL)
+                }
+            },
+            "aa-agsl-prewarm",
+        ).apply {
+            isDaemon = true
+            priority = Thread.NORM_PRIORITY - 1
+            start()
+        }
+    }
 
     /**
      * Constructs Apple's exact polarity-enveloped hardware `RenderEffect` DAG on [warpedInput]:

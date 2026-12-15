@@ -1,6 +1,11 @@
 package dev.agentsanywhere.v3.ui
 
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsAnimationCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -25,25 +30,24 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,9 +66,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
+import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.PanelSheetState
+import dev.agentsanywhere.v3.bridge.ConversationBottomInsetPolicy
+import dev.agentsanywhere.v3.bridge.ImeGlideAction
+import dev.agentsanywhere.v3.bridge.WebViewImeGlideEngine
 import dev.agentsanywhere.v3.core.bridge.NativeToWebMessage
 import dev.agentsanywhere.v3.core.composer.ComposerPlaceholderPolicy
 import dev.agentsanywhere.v3.core.composer.ComposerSessionAccess
@@ -80,22 +88,28 @@ import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
 import dev.agentsanywhere.v3.design.AgentIcon
+import dev.agentsanywhere.v3.design.BottomSafeAreaPolicy
 import dev.agentsanywhere.v3.design.GlassCircleButton
 import dev.agentsanywhere.v3.design.GlassMode
 import dev.agentsanywhere.v3.design.GlassToolbarAction
 import dev.agentsanywhere.v3.design.GlassToolbarGroup
 import dev.agentsanywhere.v3.design.LocalDark
 import dev.agentsanywhere.v3.design.LocalGlassMode
+import dev.agentsanywhere.v3.design.LocalSheetNotifyDismissing
 import dev.agentsanywhere.v3.design.LocalWebBackdrop
 import dev.agentsanywhere.v3.design.MenuItem
 import dev.agentsanywhere.v3.design.MenuRequest
 import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.SheetHeader
 import dev.agentsanywhere.v3.design.claimTouches
+import dev.agentsanywhere.v3.design.continuousCapsule
 import dev.agentsanywhere.v3.design.glass
+import dev.agentsanywhere.v3.design.imeAwareBottomPadding
 import dev.agentsanywhere.v3.design.pressable
+import dev.agentsanywhere.v3.design.rememberRestingBottomSafeInset
 import dev.agentsanywhere.v3.platform.CustomTabsLauncher
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlin.math.abs
 
 /**
  * 1:1 Android counterpart to iOS `ConversationChrome.swift`:
@@ -128,21 +142,254 @@ fun ConversationScreen(
     val backdrop = if (LocalGlassMode.current == GlassMode.Blur) rememberLayerBackdrop() else null
 
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val restingBottomSafe = rememberRestingBottomSafeInset()
     val headerHeight = statusTop + AAMetrics.toolbarHeight + 12.dp
-    var bottomChromeDp by remember { mutableFloatStateOf(96f) }
+    // Resting floor = resting bottom safe area + resting 12dp gap + 48dp collapsed Composer pill.
+    val restingBottomInsetFloorDp = restingBottomSafe.value + 60f
+    val densityScale = density.density
+    val isCompactPortrait = BottomSafeAreaPolicy.isCompactPortraitPhone(
+        screenWidthDp = config.screenWidthDp,
+        screenHeightDp = config.screenHeightDp,
+    )
+    // Hold persistent docked bottom chrome height & transient Composer popover overhead inside
+    // mutableFloatStates so 120Hz IME glides, Composer morph springs, `[↓ 到底部]` show/hide, and
+    // Todo expansion trigger ZERO recompositions of `ConversationScreen`.
+    val dockedChromeDpState = remember { mutableFloatStateOf(restingBottomInsetFloorDp) }
+    val composerPopoverDpState = remember { mutableFloatStateOf(0f) }
+    val imeGlideEngine = remember(deviceId, sessionId) {
+        WebViewImeGlideEngine(initialBottomDp = restingBottomInsetFloorDp)
+    }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val pendingDeferredShrinkRef = remember { arrayOfNulls<Runnable>(1) }
+    val pendingLayoutSyncRef = remember { arrayOfNulls<Runnable>(1) }
     var isTodoExpanded by remember(sessionId, state.debugTodoExpanded) { mutableStateOf(state.debugTodoExpanded) }
+
+    fun currentPersistentBottomDp(): Float = ConversationBottomInsetPolicy.effectiveBottomInsetDp(
+        dockedColumnHeightDp = dockedChromeDpState.floatValue,
+        floatingPopoverHeightDp = composerPopoverDpState.floatValue,
+        minFloorDp = restingBottomInsetFloorDp,
+    )
+
+    fun cancelDeferredShrink() {
+        pendingDeferredShrinkRef[0]?.let { mainHandler.removeCallbacks(it) }
+        pendingDeferredShrinkRef[0] = null
+    }
+
+    fun cancelPendingLayoutSync() {
+        pendingLayoutSyncRef[0]?.let { mainHandler.removeCallbacks(it) }
+        pendingLayoutSyncRef[0] = null
+    }
+
+    fun dispatchGlideAction(action: ImeGlideAction?) {
+        if (action == null) return
+        if (action.cancelDeferredShrink) {
+            cancelDeferredShrink()
+        }
+        bridge.applyImeGlideAction(action)
+        val deferMs = action.scheduleDeferredShrinkMs
+        if (deferMs != null && deferMs > 0L) {
+            cancelDeferredShrink()
+            val r = Runnable {
+                pendingDeferredShrinkRef[0] = null
+                val settled = imeGlideEngine.onDeferredSettle(
+                    finalBottomPx = currentPersistentBottomDp() * densityScale,
+                    currentScrollYPx = bridge.currentScrollYPx(),
+                    atBottom = bridge.atBottom,
+                    density = densityScale,
+                )
+                if (settled != null) {
+                    bridge.applyImeGlideAction(settled)
+                }
+            }
+            pendingDeferredShrinkRef[0] = r
+            mainHandler.postDelayed(r, deferMs)
+        }
+    }
+
+    /**
+     * Coalesces parent docked `Column` and child `Composer` popover `onGloballyPositioned` callbacks
+     * within the SAME layout pass so opening/closing `@` or `/` popovers cancels out to `0.0dp`
+     * before ever reaching [imeGlideEngine].
+     */
+    fun scheduleLayoutSync() {
+        if (pendingLayoutSyncRef[0] != null) return
+        val r = Runnable {
+            pendingLayoutSyncRef[0] = null
+            val persistentDp = currentPersistentBottomDp()
+            dispatchGlideAction(
+                imeGlideEngine.onLiveBottomPxChanged(
+                    liveBottomPx = persistentDp * densityScale,
+                    currentScrollYPx = bridge.currentScrollYPx(),
+                    atBottom = bridge.atBottom,
+                    density = densityScale,
+                ),
+            )
+        }
+        pendingLayoutSyncRef[0] = r
+        mainHandler.post(r)
+    }
+
+    // Track manual WebView drags AND leaving bottom while keyboard/Composer is expanded so closing
+    // the keyboard later NEVER yanks the reader out of history (iOS Invariant 3).
+    DisposableEffect(bridge, imeGlideEngine) {
+        bridge.onUserTouchDrag = { imeGlideEngine.onUserTouchedOrLeftBottom() }
+        onDispose {
+            bridge.onUserTouchDrag = null
+            cancelDeferredShrink()
+            cancelPendingLayoutSync()
+        }
+    }
+    LaunchedEffect(bridge.atBottom, deviceId, sessionId) {
+        if (!bridge.atBottom) {
+            imeGlideEngine.onUserTouchedOrLeftBottom()
+        }
+    }
+
+    // True 120Hz `WindowInsetsAnimationCompat` callback installed directly on `WebViewHost`'s
+    // FrameLayout (`DISPATCH_MODE_CONTINUE_ON_SUBTREE`, zero conflict with Compose's decorView
+    // listener): pre-expands `--aa-inset-bottom` on frame 0 (`onStart`), drives synchronous native
+    // `webView.scrollTo` every VSYNC frame (`onProgress` + docked layout sync), and defers CSS
+    // shrink until `onEnd` (1:1 iOS `WebViewPool.swift:422-495`).
+    val latestRestingSafeDp = remember { mutableFloatStateOf(restingBottomSafe.value) }
+    val latestDensityScale = remember { mutableFloatStateOf(densityScale) }
+    val latestIsCompactPortrait = remember { mutableStateOf(isCompactPortrait) }
+    latestRestingSafeDp.floatValue = restingBottomSafe.value
+    latestDensityScale.floatValue = densityScale
+    latestIsCompactPortrait.value = isCompactPortrait
+
+    val imeAnimationCallback = remember(bridge, imeGlideEngine) {
+        object : WindowInsetsAnimationCompat.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+            private var startImePx = 0
+            private var currentOpening = true
+            private var baseBarWithoutPaddingDp = 48f
+
+            override fun onPrepare(animation: WindowInsetsAnimationCompat) {
+                if ((animation.typeMask and WindowInsetsCompat.Type.ime()) == 0) return
+                val d = latestDensityScale.floatValue
+                val liveRootIme = bridge.webView?.let { v ->
+                    ViewCompat.getRootWindowInsets(v)?.getInsets(WindowInsetsCompat.Type.ime())?.bottom
+                }
+                if (liveRootIme != null) startImePx = liveRootIme
+                val curPadDp = BottomSafeAreaPolicy.imeAwareBottomPaddingDp(
+                    navBottomDp = latestRestingSafeDp.floatValue,
+                    imeBottomDp = startImePx / d,
+                    isCompactPortraitPhone = latestIsCompactPortrait.value,
+                )
+                baseBarWithoutPaddingDp = (currentPersistentBottomDp() - curPadDp).coerceAtLeast(48f)
+            }
+
+            override fun onStart(
+                animation: WindowInsetsAnimationCompat,
+                bounds: WindowInsetsAnimationCompat.BoundsCompat,
+            ): WindowInsetsAnimationCompat.BoundsCompat {
+                if ((animation.typeMask and WindowInsetsCompat.Type.ime()) == 0) return bounds
+                val d = latestDensityScale.floatValue
+                val upperImePx = bounds.upperBound.bottom
+                val lowerImePx = bounds.lowerBound.bottom
+                val rootVisible = bridge.webView?.let { v ->
+                    ViewCompat.getRootWindowInsets(v)?.isVisible(WindowInsetsCompat.Type.ime())
+                }
+                val opening = rootVisible ?: (startImePx < upperImePx)
+                currentOpening = opening
+                val targetImePx = if (opening) upperImePx else lowerImePx
+                val targetPadDp = BottomSafeAreaPolicy.imeAwareBottomPaddingDp(
+                    navBottomDp = latestRestingSafeDp.floatValue,
+                    imeBottomDp = targetImePx / d,
+                    isCompactPortraitPhone = latestIsCompactPortrait.value,
+                )
+                // When opening from collapsed resting Composer (~48dp), predict expanded Composer (~112dp)
+                // so Frame-0 pre-expand covers BOTH keyboard + Composer morph in one CSS update.
+                val predictedBarDp = if (opening) maxOf(baseBarWithoutPaddingDp, 112f) else baseBarWithoutPaddingDp
+                val predictedTotalBottomDp = targetPadDp + predictedBarDp
+                val curBottomPx = currentPersistentBottomDp() * d
+                dispatchGlideAction(
+                    imeGlideEngine.onImeAnimationStart(
+                        opening = opening,
+                        currentBottomPx = curBottomPx,
+                        predictedTargetBottomDp = predictedTotalBottomDp,
+                        currentScrollYPx = bridge.currentScrollYPx(),
+                        atBottom = bridge.atBottom,
+                        density = d,
+                    ),
+                )
+                return bounds
+            }
+
+            override fun onProgress(
+                insets: WindowInsetsCompat,
+                runningAnimations: MutableList<WindowInsetsAnimationCompat>,
+            ): WindowInsetsCompat {
+                val hasIme = runningAnimations.any { (it.typeMask and WindowInsetsCompat.Type.ime()) != 0 }
+                if (!hasIme) return insets
+                val d = latestDensityScale.floatValue
+                val liveImePx = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+                startImePx = liveImePx
+                val livePadDp = BottomSafeAreaPolicy.imeAwareBottomPaddingDp(
+                    navBottomDp = latestRestingSafeDp.floatValue,
+                    imeBottomDp = liveImePx / d,
+                    isCompactPortraitPhone = latestIsCompactPortrait.value,
+                )
+                val measuredTotalDp = currentPersistentBottomDp()
+                val liveTotalDp = if (currentOpening) {
+                    maxOf(measuredTotalDp, livePadDp + baseBarWithoutPaddingDp)
+                } else {
+                    minOf(measuredTotalDp, livePadDp + baseBarWithoutPaddingDp)
+                }
+                dispatchGlideAction(
+                    imeGlideEngine.onLiveBottomPxChanged(
+                        liveBottomPx = liveTotalDp * d,
+                        currentScrollYPx = bridge.currentScrollYPx(),
+                        atBottom = bridge.atBottom,
+                        density = d,
+                    ),
+                )
+                return insets
+            }
+
+            override fun onEnd(animation: WindowInsetsAnimationCompat) {
+                if ((animation.typeMask and WindowInsetsCompat.Type.ime()) == 0) return
+                val d = latestDensityScale.floatValue
+                // Wait 1 frame so Compose finishes placing final resting/expanded docked bar height.
+                mainHandler.post {
+                    val liveRootIme = bridge.webView?.let { v ->
+                        ViewCompat.getRootWindowInsets(v)?.getInsets(WindowInsetsCompat.Type.ime())?.bottom
+                    }
+                    if (liveRootIme != null) startImePx = liveRootIme
+                    val finalDp = currentPersistentBottomDp()
+                    val finalPadDp = BottomSafeAreaPolicy.imeAwareBottomPaddingDp(
+                        navBottomDp = latestRestingSafeDp.floatValue,
+                        imeBottomDp = startImePx / d,
+                        isCompactPortraitPhone = latestIsCompactPortrait.value,
+                    )
+                    baseBarWithoutPaddingDp = (finalDp - finalPadDp).coerceAtLeast(48f)
+                    dispatchGlideAction(
+                        imeGlideEngine.onImeAnimationEnd(
+                            finalBottomPx = finalDp * d,
+                            currentScrollYPx = bridge.currentScrollYPx(),
+                            atBottom = bridge.atBottom,
+                            density = d,
+                        ),
+                    )
+                }
+            }
+        }
+    }
 
     val reduceMotion = remember(config) {
         Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
     }
 
-    // Debounce `chrome.theme` inset updates during rapid IME keyboard motion to keep 120Hz frame pacing smooth.
-    LaunchedEffect(dark, headerHeight, bottomChromeDp, config.fontScale, state.chatFontSize, state.chatDetail, reduceMotion, bridge.isReady) {
-        delay(16L)
+    // Reset glide engine cleanly on session switch.
+    LaunchedEffect(deviceId, sessionId, restingBottomInsetFloorDp) {
+        imeGlideEngine.reset(currentPersistentBottomDp(), densityScale)
+    }
+
+    // Static theme / typography / safe-top / detail preference sync — NEVER re-runs on scroll or IME ticks.
+    LaunchedEffect(dark, headerHeight, statusTop, config.fontScale, state.chatFontSize, state.chatDetail, reduceMotion, bridge.isReady) {
         bridge.setTheme(
             dark = dark,
             topDp = headerHeight.value,
-            bottomDp = bottomChromeDp,
+            bottomDp = currentPersistentBottomDp(),
             fontScale = dev.agentsanywhere.v3.bridge.NativeWebViewBridge.bodyAnchoredWebFontScale(
                 systemFontScale = config.fontScale,
                 multiplier = state.chatFontScaleMultiplier,
@@ -238,19 +485,27 @@ fun ConversationScreen(
 
     CompositionLocalProvider(LocalWebBackdrop provides backdrop) {
         Box(Modifier.fillMaxSize().background(c.background)) {
-            // Full-bleed conversation thread WebView
+            // Full-bleed conversation thread WebView with 120Hz `WindowInsetsAnimationCompat` glide
             WebViewHost(
                 bridge = bridge,
                 owner = "chat:$deviceId:$sessionId",
                 modifier = Modifier.fillMaxSize(),
                 backdrop = backdrop,
+                imeAnimationCallback = imeAnimationCallback,
             )
 
-            // Top soft scroll-edge blur + Native Liquid Glass TopBar + Status Banner
-            // Floating Liquid Glass buttons sample `LocalWebBackdrop` (`backdrop`) directly so scrolled
-            // text, code blocks, and images refract crisply through the toolbar capsules without double-scrimming.
+            // Top soft scroll-edge blur + Native Liquid Glass TopBar + Status Banner:
+            // Floating toolbar buttons & top status banners sample `topBarBackdrop` (`WebView + TopEdge`)
+            // so Liquid Glass refracts the already-softened scroll edge rather than x-raying straight through
+            // `TopEdge` to raw sharp WebView content (1:1 iOS `ScrollEdgeEffectView` → `.glassEffect()`).
+            val topBarBackdrop = rememberSoftEdgeBackdrop(backdrop)
             Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
-                TopEdge(start = headerHeight + AAMetrics.topEdgeBelowHeader, safeInset = statusTop)
+                TopEdge(
+                    start = headerHeight + AAMetrics.topEdgeBelowHeader,
+                    safeInset = statusTop,
+                    compositeBackdrop = topBarBackdrop,
+                )
+                CompositionLocalProvider(LocalWebBackdrop provides (topBarBackdrop ?: backdrop)) {
                 Column(Modifier.fillMaxWidth()) {
                     run {
                         Row(
@@ -444,7 +699,7 @@ fun ConversationScreen(
                         Box(
                             Modifier
                                 .claimTouches()
-                                .glass(RoundedCornerShape(50))
+                                .glass(continuousCapsule)
                                 .padding(horizontal = 16.dp, vertical = 9.dp),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -567,20 +822,20 @@ fun ConversationScreen(
                         }
                     }
                 }
+                }
             }
 
-            // Bottom floating chrome: Todo + ScrollToBottom -> QueuedMessageBar -> Non-blocking Dock -> Blocking Dock OR Composer
+            // Bottom floating chrome split cleanly into TWO measurement zones (1:1 iOS `ConversationChrome`):
+            // 1. `ConversationFloatingPillRow` (`[↓ 到底部]` + Todo pill/card): floats ABOVE the docked bar
+            //    and is NEVER measured into WebView `--aa-inset-bottom`, preventing post-bottom -38dp/-240dp
+            //    shrinkage and `[↓ 到底部]` oscillation.
+            // 2. Persistent docked bar (`QueuedMessageBar` + `ApprovalDock` + `Composer` + `imeAwareBottomPadding`):
+            //    measured outside `.imeAwareBottomPadding()` and minus transient Composer `/` `@` popover height.
             Column(
                 Modifier
                     .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
-                    .onGloballyPositioned { coords ->
-                        bottomChromeDp = with(density) { coords.size.height.toDp().value }
-                    }
-                    .padding(bottom = 10.dp),
+                    .fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 ConversationFloatingPillRow(
                     showsTodo = state.showsTodoPill,
@@ -595,54 +850,41 @@ fun ConversationScreen(
                     onScrollToBottom = { bridge.scrollToBottom() },
                 )
 
-                if (state.activeQueued.isNotEmpty()) {
-                    QueuedMessageBar(
-                        items = state.activeQueued,
-                        canSteer = canSteer,
-                        onSteer = { state.promoteQueued(it.id, "steer") },
-                        onEdit = { state.recallQueuedForEdit(it) },
-                        onCancel = { state.cancelQueued(it.id) },
-                        onCopy = {
-                            state.copyToClipboard(it)
-                            state.showToast("已复制")
-                        },
-                    )
-                }
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .onGloballyPositioned { coords ->
+                            val next = with(density) { coords.size.height.toDp().value }
+                            if (abs(dockedChromeDpState.floatValue - next) >= 0.5f) {
+                                dockedChromeDpState.floatValue = next
+                                scheduleLayoutSync()
+                            }
+                        }
+                        .imeAwareBottomPadding(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (state.activeQueued.isNotEmpty()) {
+                        QueuedMessageBar(
+                            items = state.activeQueued,
+                            canSteer = canSteer,
+                            onSteer = { state.promoteQueued(it.id, "steer") },
+                            onEdit = { state.recallQueuedForEdit(it) },
+                            onCancel = { state.cancelQueued(it.id) },
+                            onCopy = {
+                                state.copyToClipboard(it)
+                                state.showToast("已复制")
+                            },
+                        )
+                    }
 
-                if (nonBlockingInteraction != null) {
-                    ApprovalDock(
-                        interaction = nonBlockingInteraction,
-                        toolContext = state.toolContextFor(nonBlockingInteraction),
-                        agentLabel = agentLabel,
-                        totalCount = state.activeInteractions.size,
-                        isBlocking = false,
-                        enabled = canInteract,
-                        onInteract = { id, actId, input -> state.respondInteraction(id, actId, input) },
-                        onOpenUrl = { url -> CustomTabsLauncher.open(context, url, darkTheme = dark) },
-                        onOpenSlot = { slotId -> state.openPanelSheet(tab = "subagent", slotId = slotId) },
-                        onCopy = {
-                            state.copyToClipboard(it)
-                            state.showToast("已复制命令")
-                        },
-                    )
-                }
-
-                // Plan A: Blocking ApprovalDock morphs cleanly IN PLACE of Composer!
-                AnimatedContent(
-                    targetState = blockingInteraction,
-                    transitionSpec = {
-                        (slideInVertically(iosSpring(0.25f, 0.92f)) { it / 4 } + fadeIn(AAMotion.iosTween(170))) togetherWith
-                            fadeOut(AAMotion.iosTween(120))
-                    },
-                    label = "primaryBottomDock",
-                ) { blocking ->
-                    if (blocking != null) {
+                    if (nonBlockingInteraction != null) {
                         ApprovalDock(
-                            interaction = blocking,
-                            toolContext = state.toolContextFor(blocking),
+                            interaction = nonBlockingInteraction,
+                            toolContext = state.toolContextFor(nonBlockingInteraction),
                             agentLabel = agentLabel,
                             totalCount = state.activeInteractions.size,
-                            isBlocking = true,
+                            isBlocking = false,
                             enabled = canInteract,
                             onInteract = { id, actId, input -> state.respondInteraction(id, actId, input) },
                             onOpenUrl = { url -> CustomTabsLauncher.open(context, url, darkTheme = dark) },
@@ -652,43 +894,77 @@ fun ConversationScreen(
                                 state.showToast("已复制命令")
                             },
                         )
-                    } else {
-                        Composer(
-                            agentLabel = agentLabel,
-                            running = isRunning,
-                            sending = state.isSendingMessage,
-                            uploading = state.isUploadingAttachment,
-                            disabled = composerDisabled,
-                            placeholderCandidates = composerPlaceholderCandidates,
-                            disabledPlaceholder = composerDisabledPlaceholder,
-                            canQueue = canQueue,
-                            canSteer = canSteer,
-                            canCompact = canCompact,
-                            selections = session?.selections.orEmpty(),
-                            commands = session?.commands.orEmpty(),
-                            usage = session?.usage,
-                            recalledDraft = state.pendingRecalledDraft,
-                            onConsumeRecalledDraft = { state.pendingRecalledDraft = null },
-                            pickedAttachments = state.pendingPickedAttachments,
-                            onConsumePickedAttachments = { state.pendingPickedAttachments = emptyList() },
-                            onSend = { text, atts, delivery -> state.sendMessage(text, atts, delivery) },
-                            onInterrupt = { state.interruptActiveTurn() },
-                            onPickPhotos = onPickPhotos,
-                            onPickFiles = onPickFiles,
-                            onSearchWorkspaceFiles = { q ->
-                                val cwd = session?.cwd.orEmpty()
-                                if (cwd.isBlank()) emptyList() else state.searchDeviceFiles(deviceId, cwd, q)
-                            },
-                            onUpdateSelection = { selId, upd -> state.updateSelection(selId, upd) },
-                            onExecuteSlashCommand = { cmd, args -> state.executeSlashCommand(cmd, args) },
-                            onCompactContext = { state.compactActiveContext() },
-                            state = state,
-                            deviceId = deviceId,
-                            sessionId = sessionId,
-                            agentId = session?.agent?.id,
-                            cwd = session?.cwd,
-                            draftKey = "conv:$deviceId:$sessionId",
-                        )
+                    }
+
+                    // Plan A: Blocking ApprovalDock morphs cleanly IN PLACE of Composer!
+                    AnimatedContent(
+                        targetState = blockingInteraction,
+                        transitionSpec = {
+                            (slideInVertically(iosSpring(0.25f, 0.92f)) { it / 4 } + fadeIn(AAMotion.iosTween(170))) togetherWith
+                                fadeOut(AAMotion.iosTween(120))
+                        },
+                        label = "primaryBottomDock",
+                    ) { blocking ->
+                        if (blocking != null) {
+                            ApprovalDock(
+                                interaction = blocking,
+                                toolContext = state.toolContextFor(blocking),
+                                agentLabel = agentLabel,
+                                totalCount = state.activeInteractions.size,
+                                isBlocking = true,
+                                enabled = canInteract,
+                                onInteract = { id, actId, input -> state.respondInteraction(id, actId, input) },
+                                onOpenUrl = { url -> CustomTabsLauncher.open(context, url, darkTheme = dark) },
+                                onOpenSlot = { slotId -> state.openPanelSheet(tab = "subagent", slotId = slotId) },
+                                onCopy = {
+                                    state.copyToClipboard(it)
+                                    state.showToast("已复制命令")
+                                },
+                            )
+                        } else {
+                            Composer(
+                                agentLabel = agentLabel,
+                                running = isRunning,
+                                sending = state.isSendingMessage,
+                                uploading = state.isUploadingAttachment,
+                                disabled = composerDisabled,
+                                placeholderCandidates = composerPlaceholderCandidates,
+                                disabledPlaceholder = composerDisabledPlaceholder,
+                                canQueue = canQueue,
+                                canSteer = canSteer,
+                                canCompact = canCompact,
+                                selections = session?.selections.orEmpty(),
+                                commands = session?.commands.orEmpty(),
+                                usage = session?.usage,
+                                recalledDraft = state.pendingRecalledDraft,
+                                onConsumeRecalledDraft = { state.pendingRecalledDraft = null },
+                                pickedAttachments = state.pendingPickedAttachments,
+                                onConsumePickedAttachments = { state.pendingPickedAttachments = emptyList() },
+                                onSend = { text, atts, delivery -> state.sendMessage(text, atts, delivery) },
+                                onInterrupt = { state.interruptActiveTurn() },
+                                onPickPhotos = onPickPhotos,
+                                onPickFiles = onPickFiles,
+                                onSearchWorkspaceFiles = { q ->
+                                    val cwd = session?.cwd.orEmpty()
+                                    if (cwd.isBlank()) emptyList() else state.searchDeviceFiles(deviceId, cwd, q)
+                                },
+                                onUpdateSelection = { selId, upd -> state.updateSelection(selId, upd) },
+                                onExecuteSlashCommand = { cmd, args -> state.executeSlashCommand(cmd, args) },
+                                onCompactContext = { state.compactActiveContext() },
+                                onFloatingPopoverHeightDp = { h ->
+                                    if (abs(composerPopoverDpState.floatValue - h) >= 0.5f) {
+                                        composerPopoverDpState.floatValue = h
+                                        scheduleLayoutSync()
+                                    }
+                                },
+                                state = state,
+                                deviceId = deviceId,
+                                sessionId = sessionId,
+                                agentId = session?.agent?.id,
+                                cwd = session?.cwd,
+                                draftKey = "conv:$deviceId:$sessionId",
+                            )
+                        }
                     }
                 }
             }
@@ -723,36 +999,47 @@ fun ConversationPanelSheet(
         onDetentChanged = { state.updatePanelSheetPrefersLarge(it) },
     ) {
         val current = panel ?: return@AASheet
+        val notifyDismissing = LocalSheetNotifyDismissing.current
         val sheetBridge = remember(current.deviceId, current.sessionId) { state.acquireSheetBridge() }
         val dark = LocalDark.current
         val config = LocalConfiguration.current
         val density = LocalDensity.current
         val haptics = LocalHapticFeedback.current
-        val panelBackdrop = if (LocalGlassMode.current == GlassMode.Blur) rememberLayerBackdrop() else null
+        // Disjoint static monochrome backdrop for `[+ ×]` and `TerminalExtraKeysBar`: preserves the
+        // exact AGSL Liquid Glass shader (bevel, specular rim, frost tint, press grow) without ever
+        // recording `SheetWV` into a live `layerBackdrop` offscreen texture.
+        val staticPanelBackdrop = if (LocalGlassMode.current == GlassMode.Blur) rememberLayerBackdrop() else null
 
         val activeTab = sheetBridge.barSubtitle?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: current.tab
         val showTerminalExtraKeys = activeTab == "terminal"
-        val navBottom = WindowInsets.navigationBars.union(WindowInsets.ime).asPaddingValues().calculateBottomPadding()
+        val restingBottomSafe = rememberRestingBottomSafeInset()
+        val terminalBarHeightDpState = remember { mutableFloatStateOf(0f) }
         var controlsClearanceDp by remember { mutableFloatStateOf(116f) }
         val panelTopDp = 16f
         val panelTabHeightDp = AAMetrics.toolbarButtonDiameter.value // 44dp matching [+ ×] pill height
 
-        LaunchedEffect(dark, config.fontScale, navBottom, showTerminalExtraKeys, sheetBridge.isReady) {
-            val extraBarDp = if (showTerminalExtraKeys) 54f else 0f
-            sheetBridge.setTheme(
-                dark = dark,
-                topDp = panelTopDp,
-                bottomDp = navBottom.value + extraBarDp,
-                fontScale = dev.agentsanywhere.v3.bridge.NativeWebViewBridge.bodyAnchoredWebFontScale(config.fontScale),
-                reduceMotion = false,
-                highContrast = false,
-            )
-            if (sheetBridge.isReady) {
-                sheetBridge.setPanelHeaderMetrics(
+        LaunchedEffect(dark, config.fontScale, restingBottomSafe, showTerminalExtraKeys, sheetBridge.isReady) {
+            snapshotFlow { terminalBarHeightDpState.floatValue }.collectLatest { barH ->
+                val bottomDp = if (showTerminalExtraKeys) {
+                    barH.takeIf { it > 0f } ?: (restingBottomSafe.value + 54f)
+                } else {
+                    restingBottomSafe.value
+                }
+                sheetBridge.setTheme(
+                    dark = dark,
                     topDp = panelTopDp,
-                    heightDp = panelTabHeightDp,
-                    clearanceDp = controlsClearanceDp,
+                    bottomDp = bottomDp,
+                    fontScale = dev.agentsanywhere.v3.bridge.NativeWebViewBridge.bodyAnchoredWebFontScale(config.fontScale),
+                    reduceMotion = false,
+                    highContrast = false,
                 )
+                if (sheetBridge.isReady) {
+                    sheetBridge.setPanelHeaderMetrics(
+                        topDp = panelTopDp,
+                        heightDp = panelTabHeightDp,
+                        clearanceDp = controlsClearanceDp,
+                    )
+                }
             }
         }
         LaunchedEffect(controlsClearanceDp, sheetBridge.isReady) {
@@ -765,13 +1052,21 @@ fun ConversationPanelSheet(
             }
         }
 
-        CompositionLocalProvider(LocalWebBackdrop provides panelBackdrop) {
+        CompositionLocalProvider(LocalWebBackdrop provides staticPanelBackdrop) {
             Box(Modifier.fillMaxSize().background(AA.colors.background)) {
+                if (staticPanelBackdrop != null) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .layerBackdrop(staticPanelBackdrop)
+                            .background(AA.colors.background),
+                    )
+                }
                 WebViewHost(
                     bridge = sheetBridge,
                     owner = "panel:${current.deviceId}:${current.sessionId}",
                     modifier = Modifier.fillMaxSize(),
-                    backdrop = panelBackdrop,
+                    backdrop = null,
                 )
 
                 // Top-right floating Liquid Glass [+ ×] pill aligned pixel-for-pixel with Web's panel tab strip.
@@ -792,6 +1087,7 @@ fun ConversationPanelSheet(
                         }
                         GlassToolbarAction("xmark", "关闭面板", interaction) {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            notifyDismissing?.invoke()
                             state.closePanelSheet()
                         }
                     }
@@ -803,8 +1099,14 @@ fun ConversationPanelSheet(
                         Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .onGloballyPositioned { coords ->
+                                val next = with(density) { coords.size.height.toDp().value }
+                                if (abs(terminalBarHeightDpState.floatValue - next) >= 1f) {
+                                    terminalBarHeightDpState.floatValue = next
+                                }
+                            }
+                            .imeAwareBottomPadding(restingGap = 10.dp, imeGap = 8.dp)
+                            .padding(start = 12.dp, end = 12.dp, top = 8.dp)
                             .claimTouches(),
                     ) {
                         TerminalExtraKeysBar(
@@ -848,13 +1150,13 @@ fun TerminalExtraKeysBar(
     Box(
         Modifier
             .fillMaxWidth()
-            .glass(RoundedCornerShape(50))
+            .glass(continuousCapsule)
             .padding(horizontal = 6.dp),
     ) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(50))
+                .clip(continuousCapsule)
                 .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                 .drawWithContent {
                     drawContent()

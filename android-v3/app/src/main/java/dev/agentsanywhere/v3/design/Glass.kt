@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.CornerBasedShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -72,6 +71,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
+import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
@@ -160,7 +160,7 @@ enum class GlassKind {
  * The thread recorded for glass over it (Kyant `layerBackdrop` on the WebView host, the WebView drawing into its own
  * hardware layer). Null when glass is off: then nothing is recorded.
  */
-val LocalWebBackdrop = staticCompositionLocalOf<LayerBackdrop?> { null }
+val LocalWebBackdrop = staticCompositionLocalOf<Backdrop?> { null }
 
 /** How many sheets/menus/dialogs are on screen; SidebarDrawer pauses hidden spinners while above zero. */
 class OverlayCount { var value by mutableIntStateOf(0) }
@@ -391,7 +391,7 @@ fun Modifier.glass(shape: Shape, kind: GlassKind = GlassKind.Regular, pressed: F
 @androidx.annotation.RequiresApi(Build.VERSION_CODES.TIRAMISU)
 @Composable
 private fun Modifier.downsampledLiquidGlass(
-    web: LayerBackdrop,
+    web: Backdrop,
     shape: Shape,
     dark: Boolean,
     frost: Float,
@@ -405,12 +405,21 @@ private fun Modifier.downsampledLiquidGlass(
     val opticalLayer = rememberGraphicsLayer()
     val coordsHolder = remember { arrayOfNulls<LayoutCoordinates>(1) }
     var coordsReady by remember { mutableStateOf(false) }
+    // Track `positionInRoot` in Snapshot State read ONLY inside `drawBehind` (Draw-phase invalidation,
+    // zero recomposition!) so translating glass controls (`Composer` / `[↓ 到底部]` / `TodoDockPill`
+    // sliding with IME, Composer morph, or Sheet drag) ALWAYS re-record `opticalLayer` at the live
+    // screen offset instead of reusing a stale `translate(-oldX, -oldY)` baked into the RenderNode!
+    var positionInRoot by remember { mutableStateOf(Offset.Unspecified) }
 
     val cache = remember { DownsampledGlassCache() }
+    val refractShader = remember { IOSLiquidGlass.newRefractShader() }
+    val postInteriorShader = remember { IOSLiquidGlass.newPostInteriorShader() }
     val rimSpecShader = remember { IOSLiquidGlass.newRimSpecShader() }
     val rimHairShader = remember { IOSLiquidGlass.newRimHairShader() }
     val rimSpecBrush = remember(rimSpecShader) { ShaderBrush(rimSpecShader) }
     val rimHairBrush = remember(rimHairShader) { ShaderBrush(rimHairShader) }
+    val pressedTint = AA.colors.glassPressed
+    val initialFallbackTint = AA.colors.glassTintOpaque
 
     val shadowSpec = IOSLiquidGlass.outerShadow(dark, isSheet)
     return this
@@ -423,20 +432,29 @@ private fun Modifier.downsampledLiquidGlass(
         )
         .onGloballyPositioned { coords ->
             coordsHolder[0] = coords
+            val pos = coords.positionInRoot()
+            if (positionInRoot != pos) positionInRoot = pos
             if (!coordsReady) coordsReady = true
         }
         .drawBehind {
             @Suppress("UNUSED_VARIABLE") val ready = coordsReady
-            val coords = coordsHolder[0] ?: return@drawBehind
-            if (!coords.isAttached) return@drawBehind
+            val currentPos = positionInRoot
             val w = size.width
             val h = size.height
             if (!w.isFinite() || !h.isFinite() || w <= 1f || h <= 1f) return@drawBehind
+            val coords = coordsHolder[0]
+            if (coords == null || !coords.isAttached) {
+                // Prevent a 1-frame transparent naked-icon flash on freshly mounted animated glass pills.
+                drawOutline(shape.createOutline(size, layoutDirection, this), initialFallbackTint)
+                return@drawBehind
+            }
 
             val vis = blurSize?.invoke()
             val visW = vis?.width ?: w
             val visH = vis?.height ?: h
 
+            // Exclude `pressed` from interior `RenderEffect` invalidation so touching/releasing buttons
+            // never rebuilds the multi-stage blur DAG or triggers an offscreen backdrop re-record.
             val keyChanged = !cache.matches(
                 w = w,
                 h = h,
@@ -446,10 +464,10 @@ private fun Modifier.downsampledLiquidGlass(
                 dark = dark,
                 frost = frost,
                 isSheet = isSheet,
-                pressed = pressed,
                 shape = shape,
                 layoutDirection = layoutDirection,
             )
+            val pressedChanged = abs(cache.rimPressed - pressed) >= 0.005f
             if (keyChanged || cache.plan == null) {
                 val plan = IOSLiquidGlass.buildDownsampledInteriorPlan(
                     size = size,
@@ -460,7 +478,9 @@ private fun Modifier.downsampledLiquidGlass(
                     dark = dark,
                     frost = frost,
                     isSheet = isSheet,
-                    pressed = pressed,
+                    pressed = 0f,
+                    refractShader = refractShader,
+                    postInteriorShader = postInteriorShader,
                 ) ?: return@drawBehind
                 cache.update(
                     w = w,
@@ -471,7 +491,6 @@ private fun Modifier.downsampledLiquidGlass(
                     dark = dark,
                     frost = frost,
                     isSheet = isSheet,
-                    pressed = pressed,
                     shape = shape,
                     layoutDirection = layoutDirection,
                     plan = plan,
@@ -494,7 +513,29 @@ private fun Modifier.downsampledLiquidGlass(
                     dark = dark,
                     pressed = pressed,
                 )
+                cache.rimPressed = pressed
                 cache.hasRecorded = false
+            } else if (pressedChanged) {
+                val plan = cache.plan
+                if (plan != null) {
+                    IOSLiquidGlass.updateRimSpecShader(
+                        shader = rimSpecShader,
+                        size = size,
+                        cornerRadiiPx = plan.cornerRadiiFullPx,
+                        density = density,
+                        dark = dark,
+                        pressed = pressed,
+                    )
+                    IOSLiquidGlass.updateRimHairShader(
+                        shader = rimHairShader,
+                        size = size,
+                        cornerRadiiPx = plan.cornerRadiiFullPx,
+                        density = density,
+                        dark = dark,
+                        pressed = pressed,
+                    )
+                    cache.rimPressed = pressed
+                }
             }
 
             val plan = cache.plan ?: return@drawBehind
@@ -502,12 +543,14 @@ private fun Modifier.downsampledLiquidGlass(
             val isFrozen = freeze?.frozen == true
             val currentEpoch = freeze?.openEpoch ?: 0
             val needsEpochRefresh = inSidebar && cache.recordedEpoch != currentEpoch
+            val needsPosRefresh = currentPos != cache.recordedPos
             val nowNs = System.nanoTime()
             val idleSidebarThrottle = inSidebar &&
                 !isFrozen &&
                 freeze?.sidebarScrolling != true &&
                 cache.hasRecorded &&
                 !needsEpochRefresh &&
+                !needsPosRefresh &&
                 (nowNs - cache.lastRecordNs) < 250_000_000L
             val shouldRecord = (!isFrozen && !idleSidebarThrottle) || !cache.hasRecorded || needsEpochRefresh
 
@@ -531,6 +574,7 @@ private fun Modifier.downsampledLiquidGlass(
                 }
                 cache.hasRecorded = true
                 cache.recordedEpoch = currentEpoch
+                cache.recordedPos = currentPos
                 cache.lastRecordNs = nowNs
             }
 
@@ -540,6 +584,9 @@ private fun Modifier.downsampledLiquidGlass(
                     translate(-plan.padScaledPx, -plan.padScaledPx) {
                         drawLayer(opticalLayer)
                     }
+                }
+                if (pressed > 0.005f) {
+                    drawRect(pressedTint.copy(alpha = pressedTint.alpha * pressed.coerceIn(0f, 1f)))
                 }
                 // Analytical 1.0x native-resolution specular rim (`Screen`) + jewel hairline contour (`Multiply`)!
                 drawRect(brush = rimSpecBrush, blendMode = BlendMode.Screen)
@@ -557,13 +604,14 @@ private class DownsampledGlassCache {
     var dark: Boolean = false
     var frost: Float = -1f
     var isSheet: Boolean = false
-    var pressed: Float = -1f
+    var rimPressed: Float = -1f
     var shape: Shape? = null
     var layoutDirection: LayoutDirection? = null
     var plan: IOSLiquidGlass.DownsampledGlassPlan? = null
     var outlinePath: Path? = null
     var hasRecorded: Boolean = false
     var recordedEpoch: Int = -1
+    var recordedPos: Offset = Offset.Unspecified
     var lastRecordNs: Long = 0L
 
     fun matches(
@@ -575,7 +623,6 @@ private class DownsampledGlassCache {
         dark: Boolean,
         frost: Float,
         isSheet: Boolean,
-        pressed: Float,
         shape: Shape,
         layoutDirection: LayoutDirection,
     ): Boolean =
@@ -587,7 +634,6 @@ private class DownsampledGlassCache {
             this.dark == dark &&
             abs(this.frost - frost) < 0.002f &&
             this.isSheet == isSheet &&
-            abs(this.pressed - pressed) < 0.005f &&
             this.shape == shape &&
             this.layoutDirection == layoutDirection
 
@@ -600,7 +646,6 @@ private class DownsampledGlassCache {
         dark: Boolean,
         frost: Float,
         isSheet: Boolean,
-        pressed: Float,
         shape: Shape,
         layoutDirection: LayoutDirection,
         plan: IOSLiquidGlass.DownsampledGlassPlan,
@@ -614,7 +659,6 @@ private class DownsampledGlassCache {
         this.dark = dark
         this.frost = frost
         this.isSheet = isSheet
-        this.pressed = pressed
         this.shape = shape
         this.layoutDirection = layoutDirection
         this.plan = plan
@@ -783,7 +827,7 @@ fun GlassButton(
         destructive -> c.red
         else -> c.label
     }
-    val shape = if (title == null) CircleShape else RoundedCornerShape(50)
+    val shape = if (title == null) CircleShape else continuousCapsule
     Box(
         modifier
             .height(height)
@@ -843,7 +887,7 @@ fun GlassToolbarGroup(content: @Composable RowScope.(MutableInteractionSource) -
             .height(AAMetrics.toolbarButtonDiameter)
             .observeImmediatePress(true) { immediateDown = it }
             .graphicsLayer { liquidScale(progress) }
-            .glass(RoundedCornerShape(50), pressed = if (pressed) 1f else 0f),
+            .glass(continuousCapsule, pressed = if (pressed) 1f else 0f),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) { content(interaction) }
@@ -876,7 +920,7 @@ fun GlassToolbarAction(
 @Composable
 fun GlassCapsule(modifier: Modifier = Modifier, minHeight: Dp, horizontal: Dp, vertical: Dp = 0.dp, content: @Composable () -> Unit) {
     Box(
-        modifier.defaultMinSize(minHeight = minHeight).glass(RoundedCornerShape(50)).padding(horizontal = horizontal, vertical = vertical),
+        modifier.defaultMinSize(minHeight = minHeight).glass(continuousCapsule).padding(horizontal = horizontal, vertical = vertical),
         contentAlignment = Alignment.Center,
     ) { content() }
 }

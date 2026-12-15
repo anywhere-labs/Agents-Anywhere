@@ -46,52 +46,47 @@ class InMemoryCacheStore : CacheStore {
 class LocalCache(
     private val store: CacheStore,
 ) {
-    private val lock = Any()
-
-    fun saveDevices(devices: List<ListDevicesResponseDeviceRecord>) = synchronized(lock) {
+    fun saveDevices(devices: List<ListDevicesResponseDeviceRecord>) {
         runCatching {
-            store.write(
-                DEVICES_KEY,
-                AAJsonWithDefaults.encodeToString(ListSerializer(ListDevicesResponseDeviceRecord.serializer()), devices),
+            val encoded = AAJsonWithDefaults.encodeToString(
+                ListSerializer(ListDevicesResponseDeviceRecord.serializer()),
+                devices,
             )
+            store.write(DEVICES_KEY, encoded)
         }
     }
 
-    fun devices(): List<ListDevicesResponseDeviceRecord> = synchronized(lock) {
+    fun devices(): List<ListDevicesResponseDeviceRecord> {
         val raw = store.read(DEVICES_KEY) ?: return emptyList()
-        runCatching {
+        return runCatching {
             AAJson.decodeFromString(ListSerializer(ListDevicesResponseDeviceRecord.serializer()), raw)
         }.getOrDefault(emptyList())
     }
 
-    fun saveSessionSlice(deviceId: String, slice: DeviceSessionSlicePayload) = synchronized(lock) {
+    fun saveSessionSlice(deviceId: String, slice: DeviceSessionSlicePayload) {
         runCatching {
-            store.write(
-                sliceKey(deviceId),
-                AAJsonWithDefaults.encodeToString(DeviceSessionSlicePayload.serializer(), slice),
-            )
+            val encoded = AAJsonWithDefaults.encodeToString(DeviceSessionSlicePayload.serializer(), slice)
+            store.write(sliceKey(deviceId), encoded)
         }
     }
 
-    fun sessionSlice(deviceId: String): DeviceSessionSlicePayload? = synchronized(lock) {
+    fun sessionSlice(deviceId: String): DeviceSessionSlicePayload? {
         val raw = store.read(sliceKey(deviceId)) ?: return null
-        runCatching { AAJson.decodeFromString(DeviceSessionSlicePayload.serializer(), raw) }.getOrNull()
+        return runCatching { AAJson.decodeFromString(DeviceSessionSlicePayload.serializer(), raw) }.getOrNull()
     }
 
-    fun allSessionSlices(deviceIds: Collection<String>): Map<String, DeviceSessionSlicePayload> = synchronized(lock) {
-        buildMap {
-            for (id in deviceIds) {
-                sessionSlice(id)?.let { put(id, it) }
-            }
+    fun allSessionSlices(deviceIds: Collection<String>): Map<String, DeviceSessionSlicePayload> = buildMap {
+        for (id in deviceIds) {
+            sessionSlice(id)?.let { put(id, it) }
         }
     }
 
-    fun removeSessionSlice(deviceId: String) = synchronized(lock) {
+    fun removeSessionSlice(deviceId: String) {
         store.delete(sliceKey(deviceId))
     }
 
     /** Deletes any legacy conversation timeline snapshot keys written by earlier prototype builds. */
-    fun purgeLegacySnapshots() = synchronized(lock) {
+    fun purgeLegacySnapshots() {
         val raw = store.read(LEGACY_SNAPSHOT_INDEX_KEY)
         if (raw != null) {
             val keys = runCatching {
@@ -104,7 +99,7 @@ class LocalCache(
         }
     }
 
-    fun clear() = synchronized(lock) {
+    fun clear() {
         store.clear()
     }
 

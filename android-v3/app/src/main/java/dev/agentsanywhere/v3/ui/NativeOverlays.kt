@@ -32,7 +32,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -40,7 +39,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +50,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -85,6 +87,7 @@ import dev.agentsanywhere.v3.design.MenuRequest
 import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.RegisterGlassOverlay
 import dev.agentsanywhere.v3.design.SheetHeader
+import dev.agentsanywhere.v3.design.continuousCapsule
 import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.glass
 import dev.agentsanywhere.v3.design.iosDropShadow
@@ -94,6 +97,7 @@ import dev.agentsanywhere.v3.design.style
 import dev.agentsanywhere.v3.platform.FileIntentLauncher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -274,7 +278,7 @@ internal fun AAAlertActionButton(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed && enabled) 0.97f else 1f, AAMotion.liquidPress, label = "alertBtnScale")
-    val pillShape = RoundedCornerShape(50)
+    val pillShape = continuousCapsule
 
     val bgColor = when (role) {
         AlertButtonRole.Cancel -> if (dark) {
@@ -672,11 +676,15 @@ private fun NativeImageViewer(
         }
     }
 
-    val bitmap = remember(rawBytes) {
-        rawBytes?.let { bytes ->
-            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+    val scope = rememberCoroutineScope()
+    val bitmapState = produceState<ImageBitmap?>(initialValue = null, rawBytes) {
+        value = rawBytes?.let { bytes ->
+            withContext(Dispatchers.Default) {
+                runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+            }
         }
     }
+    val bitmap = bitmapState.value
 
     Box(Modifier.fillMaxSize()) {
         Box(
@@ -767,9 +775,13 @@ private fun NativeImageViewer(
                             else -> "image/png"
                         }
                         val safeName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "image.$ext" }
-                        val dir = java.io.File(context.cacheDir, "shared").apply { mkdirs() }
-                        val file = java.io.File(dir, safeName).apply { writeBytes(bytes) }
-                        FileIntentLauncher.shareFile(context, file, mime)
+                        scope.launch {
+                            val file = withContext(Dispatchers.IO) {
+                                val dir = java.io.File(context.cacheDir, "shared").apply { mkdirs() }
+                                java.io.File(dir, safeName).apply { writeBytes(bytes) }
+                            }
+                            FileIntentLauncher.shareFile(context, file, mime)
+                        }
                     },
                 )
             }
