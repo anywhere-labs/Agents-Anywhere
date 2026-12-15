@@ -5,6 +5,15 @@ import path from "node:path";
 import test from "node:test";
 
 import { LocalRouter, Mesh } from "meshcall";
+import {
+  AapSessionEngine,
+  cap,
+  type AapHandler,
+  type Session,
+  type SessionCapabilities,
+  type SessionsWatchEvent,
+  type WatchEvent,
+} from "@anywhere-labs/aap";
 
 import { DeviceClient } from "../generated/clients/device.js";
 import {
@@ -14,8 +23,10 @@ import {
   applyUpdateSessionTab,
   sanitizeBrowserSyncUrl,
 } from "../src/contracts/timeline-types.js";
+import { AA_EXT, MultiAgentAapHub } from "../src/runtime/agents/multi-agent-aap-hub.js";
 import { DeviceGate } from "../src/security/device-gate.js";
 import { DeviceService } from "../src/services/device-service.js";
+import { CacheDb } from "../src/storage/cache-db.js";
 import { StateDb } from "../src/storage/state-db.js";
 
 test("SessionLayout atomic tab helpers support browser URL sync, auth stripping, concurrent opens, and client-local focus", () => {
@@ -196,6 +207,194 @@ test("DeviceService atomic tab RPCs persist, bump revision, broadcast onSessionM
     await serving.close().catch(() => undefined);
     await serverMesh.close().catch(() => undefined);
     await router.stop().catch(() => undefined);
+    stateDb.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("MultiAgentAapHub suppresses watchSessions broadcasts on layout-only tab updates while still notifying per-session watchSession", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-hub-layout-quiet-"));
+  const stateDb = new StateDb(path.join(tmpDir, "state.db"));
+  const cacheDb = new CacheDb(path.join(tmpDir, "cache.db"));
+
+  stateDb.upsertAgentConfig("codex", { enabled: true });
+  stateDb.upsertSessionMeta({
+    id: "codex:s1",
+    nativeSessionId: "s1",
+    agentId: "codex",
+    cwd: tmpDir,
+    title: "Layout Quiet Test",
+  });
+
+  const caps: SessionCapabilities = {
+    send: cap(true, true),
+    steer: cap(true, true),
+    queue: cap(true, true),
+    interrupt: cap(true, true),
+    rename: cap(true, true),
+    delete: cap(false, false),
+    fork: cap(true, true),
+    rewind: cap(false, false),
+    set_selections: cap(true, true),
+    run_command: cap(true, true),
+    input_image: cap(true, true),
+    input_audio: cap(false, false),
+    input_file: cap(true, true),
+  };
+
+  const childSession: Session = {
+    id: "s1",
+    agent: { id: "codex", title: "Codex" },
+    cwd: tmpDir,
+    title: "Layout Quiet Test",
+    status: "idle",
+    created_at: "2026-12-15T10:00:00.000Z",
+    updated_at: "2026-12-15T10:00:00.000Z",
+    selections: [],
+    commands: [],
+    actions: [],
+    capabilities: caps,
+  };
+
+  const engine = new AapSessionEngine();
+  engine.upsertAgent({
+    id: "codex",
+    title: "Codex",
+    protocol_version: "0.1",
+    status: "ready",
+    auth: { status: "authenticated", methods: [] },
+    capabilities: {
+      create_session: cap(true, true),
+      get_sessions: cap(true, true),
+      watch_sessions: cap(true, true),
+      inspect_context: cap(true, true),
+    },
+  });
+  engine.registerSession(childSession);
+
+  const unsupported = async () => {
+    throw new Error("unsupported in test");
+  };
+  const handler: AapHandler = {
+    getAgents: async () => ({ agents: engine.getAgents() }),
+    watchAgents: (_p, ctx) => engine.watchAgents(ctx.signal),
+    authenticate: unsupported,
+    inspectContext: unsupported,
+    getSessions: async (p) => ({ sessions: engine.listSessions({ ...p, summaryOnly: p.summary_only }) }),
+    watchSessions: (p, ctx) => engine.watchSessions({ ...p, summaryOnly: p.summary_only }, ctx.signal),
+    getSession: async ({ session_id }) => ({ session: engine.getSession(session_id) }),
+    createSession: unsupported,
+    renameSession: unsupported,
+    deleteSession: unsupported,
+    forkSession: unsupported,
+    rewindSession: unsupported,
+    runSessionAction: unsupported,
+    getSnapshot: async ({ session_id, max_turns }) => engine.getSnapshot(session_id, max_turns),
+    getTimeline: async (p) => engine.getTimeline(p),
+    watchSession: ({ session_id, max_turns }, ctx) => engine.watchSession(session_id, max_turns, ctx.signal),
+    send: unsupported,
+    cancelQueued: unsupported,
+    promoteQueued: unsupported,
+    interrupt: unsupported,
+    setSelections: unsupported,
+    runCommand: unsupported,
+    interact: unsupported,
+    getCommands: async ({ session_id }) => ({ commands: engine.getCommands(session_id) }),
+    getSlots: async ({ session_id, kinds }) => ({ slots: engine.getSlots(session_id, kinds) }),
+    watchSlots: ({ session_id, kinds }, ctx) => engine.watchSlots(session_id, kinds, ctx.signal),
+    getSlot: async ({ session_id, slot_id, max_turns }) => engine.getSlotSnapshot(session_id, slot_id, max_turns),
+    watchSlot: ({ session_id, slot_id, max_turns }, ctx) =>
+      engine.watchSlot(session_id, slot_id, max_turns, ctx.signal),
+  };
+
+  const hub = new MultiAgentAapHub({
+    stateDb,
+    cacheDb,
+    dataDir: tmpDir,
+    tickIntervalMs: 0,
+    probeBinary: async () => ({ path: "/usr/bin/codex", version: "1.0.0" }),
+    handlerFactory: async () => ({
+      handler,
+      close: async () => undefined,
+      onExit: () => () => undefined,
+    }),
+  });
+
+  const sessionsAc = new AbortController();
+  const sessionAc = new AbortController();
+  const listEvents: SessionsWatchEvent[] = [];
+  const detailEvents: WatchEvent[] = [];
+
+  const listLoop = (async () => {
+    for await (const ev of hub.watchSessions({}, { signal: sessionsAc.signal })) {
+      listEvents.push(ev);
+    }
+  })();
+
+  const detailLoop = (async () => {
+    for await (const ev of hub.watchSession({ session_id: "codex:s1" }, { signal: sessionAc.signal })) {
+      detailEvents.push(ev);
+    }
+  })();
+
+  const waitFor = async (predicate: () => boolean, label: string, timeoutMs = 3000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (predicate()) return;
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    throw new Error(`Timed out waiting for ${label}`);
+  };
+
+  try {
+    // Wait for both initial snapshots to settle (including initial child start).
+    await waitFor(() => listEvents.some((e) => e.type === "sessions_snapshot"), "watchSessions snapshot");
+    await waitFor(() => detailEvents.some((e) => e.type === "snapshot"), "watchSession snapshot");
+    await new Promise((r) => setTimeout(r, 80));
+
+    const listCountBeforeLayout = listEvents.length;
+    const detailCountBeforeLayout = detailEvents.length;
+
+    // 1. Layout-only tab update MUST reach watchSession (metaBus), MUST NOT emit on watchSessions (sessionsBus).
+    const nextLayout = applyOpenSessionTab(null, {
+      tab: { id: "tab-file-1", kind: "file", path: "/repo/README.md" },
+    });
+    stateDb.updateSessionMeta("codex:s1", { layout: nextLayout });
+    hub.notifySessionMetaChanged("codex:s1");
+
+    await waitFor(
+      () =>
+        detailEvents.slice(detailCountBeforeLayout).some(
+          (e) =>
+            e.type === "session_upsert" &&
+            (e.session.ext?.[AA_EXT.layout] as { revision?: number } | undefined)?.revision === 1,
+        ),
+      "watchSession layout upsert",
+    );
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(
+      listEvents.length,
+      listCountBeforeLayout,
+      "layout-only tab change must not emit a session_upsert on watchSessions",
+    );
+
+    // 2. Pinning a session MUST still emit on watchSessions so sidebars stay in sync.
+    stateDb.updateSessionMeta("codex:s1", { pinned: true });
+    hub.notifySessionMetaChanged("codex:s1");
+
+    await waitFor(
+      () =>
+        listEvents.slice(listCountBeforeLayout).some(
+          (e) => e.type === "session_upsert" && e.session.ext?.[AA_EXT.pinned] === true,
+        ),
+      "watchSessions pinned upsert",
+    );
+  } finally {
+    sessionsAc.abort();
+    sessionAc.abort();
+    await Promise.allSettled([listLoop, detailLoop]);
+    await hub.dispose();
+    cacheDb.close();
     stateDb.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
