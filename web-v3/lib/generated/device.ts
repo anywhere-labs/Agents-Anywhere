@@ -1175,6 +1175,42 @@ export const FsWriteResponseSchema: JsonSchema = {
   ]
 };
 
+export interface DeviceServiceFsMkdirRequest {
+  dir_path: string;
+  recursive?: boolean;
+}
+
+export interface FsMkdirResponse {
+  path: string;
+  name: string;
+  created: boolean;
+  mtime: string;
+}
+
+export const FsMkdirResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "path": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "created": {
+      "type": "boolean"
+    },
+    "mtime": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "path",
+    "name",
+    "created",
+    "mtime"
+  ]
+};
+
 export interface DeviceServiceGitStatusRequest {
   cwd: string;
 }
@@ -3157,6 +3193,25 @@ export class DeviceClient {
         encoding: encoding,
       },
       { ...options, instance: this.#instance, responseSchema: FsWriteResponseSchema },
+    );
+  }
+
+  /**
+   * Create a new directory on this device.
+   */
+  public fs_mkdir(
+    dir_path: string,
+    recursive?: boolean,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<FsMkdirResponse> {
+    return this.rpc.unary<DeviceServiceFsMkdirRequest, FsMkdirResponse>(
+      "aa.v3.Device",
+      "fs_mkdir",
+      {
+        dir_path: dir_path,
+        recursive: recursive,
+      },
+      { ...options, instance: this.#instance, responseSchema: FsMkdirResponseSchema },
     );
   }
 
