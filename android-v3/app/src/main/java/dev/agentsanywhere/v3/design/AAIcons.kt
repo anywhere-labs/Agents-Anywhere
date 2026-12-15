@@ -100,6 +100,10 @@ object AAIcons {
         "AgentMinimax" to Spec(14.286f, 14.286f, 1f, StrokeCap.Butt, StrokeJoin.Miter, listOf(
             P("M2 3h3l3 5 3-5h3v10h-2V6.5l-4 6-4-6V13H2V3Z", fill = true, stroke = false),
         ), minX = 0.857f, minY = 0.857f),
+        "AgentOmp" to Spec(120f, 120f, 1f, StrokeCap.Butt, StrokeJoin.Miter, listOf(
+            P("M11 14H109Q112 14 112 17V29Q112 32 109 32H11Q8 32 8 29V17Q8 14 11 14ZM24 32H42V103Q42 106 39 106H27Q24 106 24 103V32ZM76 32H94V60H76V32Z", fill = true, stroke = false),
+            P("M72 66H98Q103 66 103 71V91Q103 96 98 96H72Q67 96 67 91V71Q67 66 72 66ZM76.5 73H79.5Q81 73 81 74.5V87.5Q81 89 79.5 89H76.5Q75 89 75 87.5V74.5Q75 73 76.5 73ZM90.5 73H93.5Q95 73 95 74.5V87.5Q95 89 93.5 89H90.5Q89 89 89 87.5V74.5Q89 73 90.5 73Z", fill = true, stroke = false, evenOdd = true),
+        )),
         "AgentOpencode" to Spec(14.286f, 14.286f, 1f, StrokeCap.Butt, StrokeJoin.Miter, listOf(
             P("M13 14H3V2H13V14ZM10.5 4.4H5.5V11.6H10.5V4.4Z", fill = true, stroke = false, evenOdd = true),
         ), minX = 0.857f, minY = 0.857f),

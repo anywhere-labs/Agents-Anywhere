@@ -104,7 +104,7 @@ function npmReadme(version) {
 
 Agents Anywhere CLI (\`anywhere-cli\`) and Orches cross-device agent orchestration CLI (\`orches\`).
 
-- Manage native model configurations directly across Claude Code, Codex, Gemini CLI, Pi, OpenCode, Kimi, Qwen, Goose, MiniMax, Kilo, and Copilot with zero daemon or proxy required (\`anywhere-cli config\` & \`anywhere-cli profile\`).
+- Manage native model configurations directly across Claude Code, Codex, Gemini CLI, Pi, Oh My Pi, OpenCode, Kimi, Qwen, Goose, MiniMax, Kilo, and Copilot with zero daemon or proxy required (\`anywhere-cli config\` & \`anywhere-cli profile\`).
 - Connect your machine to Agents Anywhere for remote control, files, terminals, previews, and local/cloud MCP (\`anywhere-cli login\`, \`anywhere-cli serve\`).
 - Orchestrate coding agents across connected devices (\`orches\`).
 
