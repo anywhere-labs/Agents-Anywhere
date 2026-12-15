@@ -432,6 +432,20 @@ func TestCloud401TransparentPKCERefresh(t *testing.T) {
 	if cached == nil || cached.AccessToken != "aamcp_fresh_tok" {
 		t.Fatalf("expected refreshed token saved to disk, got %+v", cached)
 	}
+	if got := config.GetOAuthClientID(env.dataDir, env.cloudSrv.URL+"/api/control"); got != "cid-1" {
+		t.Fatalf("expected OAuth client_id cid-1 persisted in orches-config.json, got %q", got)
+	}
+
+	// Second refresh reuses persisted client_id -> only /oauth/authorize + /oauth/token (2 calls, NO /oauth/register!).
+	oauthBefore := env.oauthCalls.Load()
+	env.rejectFirst401.Store(true)
+	code, out, stderr = env.run("devices", "--json")
+	if code != 0 {
+		t.Fatalf("expected second 401 refresh to succeed, got code=%d stderr=%q out=%q", code, stderr, out)
+	}
+	if delta := env.oauthCalls.Load() - oauthBefore; delta != 2 {
+		t.Fatalf("expected 2 OAuth calls (reusing persisted client_id without /oauth/register), got %d", delta)
+	}
 }
 
 func TestExecExitCodeTimeoutAndSkillInstall(t *testing.T) {

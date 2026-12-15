@@ -4,7 +4,7 @@
 // own sign-in (when supported), and first-party native direct model configuration (atomic native file writes,
 // immutable first-takeover backups, vendor/model filtering, dead-proxy cleanup; automatic `beta.7` fallback).
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   AlertTriangleIcon,
   ArrowRightIcon,
@@ -355,27 +355,44 @@ function NativeAgentConfigGroup({
   const [unlockPassword, setUnlockPassword] = useState("")
   const [unlocking, setUnlocking] = useState(false)
 
-  const load = useCallback(async () => {
-    if (!tunnelManager || !device || !online) return
-    setLoading(true)
-    try {
-      const res = await tunnelManager.inspectAgentConfig(device, agentId)
-      setInspection(res)
-      setFailure(null)
-    } catch (err) {
-      if (isAgentConfigUnsupportedError(err)) {
-        onUnsupported()
-        return
+  const deviceRef = useRef(device)
+  deviceRef.current = device
+  const onUnsupportedRef = useRef(onUnsupported)
+  onUnsupportedRef.current = onUnsupported
+  const hasLoadedOnceRef = useRef(false)
+  const deviceId = device?.id ?? null
+  const deviceModeHint = device?.mode_hint ?? null
+
+  const load = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      const targetDevice = deviceRef.current
+      if (!tunnelManager || !targetDevice || !online) return
+      if (!opts?.silent && !hasLoadedOnceRef.current) {
+        setLoading(true)
       }
-      setFailure(inspectRpcError(err).message)
-    } finally {
-      setLoading(false)
-    }
-  }, [agentId, device, onUnsupported, online, tunnelManager])
+      try {
+        const res = await tunnelManager.inspectAgentConfig(targetDevice, agentId)
+        hasLoadedOnceRef.current = true
+        setInspection(res)
+        setFailure(null)
+      } catch (err) {
+        if (isAgentConfigUnsupportedError(err)) {
+          onUnsupportedRef.current()
+          return
+        }
+        setFailure(inspectRpcError(err).message)
+      } finally {
+        setLoading(false)
+      }
+    },
+    [agentId, online, tunnelManager]
+  )
 
   useEffect(() => {
+    hasLoadedOnceRef.current = false
+    if (!deviceId || !online || !tunnelManager) return
     queueMicrotask(() => void load())
-  }, [load])
+  }, [agentId, deviceId, deviceModeHint, load, online, tunnelManager])
 
   const supportedFormatSet = useMemo(
     () => new Set<ProviderApiFormat>(inspection?.supported_formats ?? []),
@@ -1051,19 +1068,26 @@ function ProvidersGroup({
   const [unlocking, setUnlocking] = useState(false)
   const [driftByProfileId, setDriftByProfileId] = useState<Record<string, BindingDriftResult | null>>({})
 
+  const deviceRef = useRef(device)
+  deviceRef.current = device
+  const deviceId = device?.id ?? null
+  const deviceModeHint = device?.mode_hint ?? null
+
   const load = useCallback(async () => {
-    if (!tunnelManager || !device || !online) return
+    const targetDevice = deviceRef.current
+    if (!tunnelManager || !targetDevice || !online) return
     try {
-      setList(await tunnelManager.listProviders(device, agentId))
+      setList(await tunnelManager.listProviders(targetDevice, agentId))
       setFailure(null)
     } catch (err) {
       setFailure(err instanceof Error ? err.message : String(err))
     }
-  }, [agentId, device, online, tunnelManager])
+  }, [agentId, online, tunnelManager])
 
   useEffect(() => {
+    if (!deviceId || !online || !tunnelManager) return
     queueMicrotask(() => void load())
-  }, [load])
+  }, [agentId, deviceId, deviceModeHint, load, online, tunnelManager])
 
   const capabilities = useMemo(
     () => list?.capabilities ?? fallbackProviderCapabilities(agentId),

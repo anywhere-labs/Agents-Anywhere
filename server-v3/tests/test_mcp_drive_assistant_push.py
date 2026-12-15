@@ -1062,6 +1062,119 @@ def test_fanout_normalizes_aap_agent_ref_dict() -> None:
     assert [s.agent for s in payload.sessions] == ["antigravity", "codex"]
 
 
+async def test_mcp_grants_filters_inactive_and_dedups_orches_cli(app, http_client) -> None:
+    import time as _time
+
+    u = (
+        await http_client.post(
+            "/auth/register",
+            json={"email": "grants-dedup@example.test", "password": "password-1234", "display_name": "Grants"},
+        )
+    ).json()
+    hdr = {"Authorization": f"Bearer {u['access_token']}"}
+    user_id = u["user"]["id"]
+
+    async def issue_token(client_id: str, redirect_uri: str) -> dict:
+        verifier, challenge = _pkce_pair()
+        approved = (
+            await http_client.post(
+                "/oauth/authorize",
+                json={
+                    "client_id": client_id,
+                    "redirect_uri": redirect_uri,
+                    "code_challenge": challenge,
+                    "code_challenge_method": "S256",
+                    "scopes": ["devices:read", "sessions:read"],
+                    "device_ids": [],
+                },
+                headers=hdr,
+            )
+        ).json()
+        return (
+            await http_client.post(
+                "/oauth/token",
+                data={
+                    "grant_type": "authorization_code",
+                    "client_id": client_id,
+                    "code": approved["code"],
+                    "redirect_uri": redirect_uri,
+                    "code_verifier": verifier,
+                },
+            )
+        ).json()
+
+    redirect = "https://agents-anywhere.local/orches-cli"
+
+    # 1. Legacy bare "Orches CLI" re-registrations reuse a single canonical client_id and don't break concurrent machines.
+    legacy1 = (
+        await http_client.post("/oauth/register", json={"client_name": "Orches CLI", "redirect_uris": [redirect]})
+    ).json()
+    legacy2 = (
+        await http_client.post("/oauth/register", json={"client_name": "Orches CLI", "redirect_uris": [redirect]})
+    ).json()
+    assert legacy1["client_id"] == legacy2["client_id"]
+
+    # 2. Per-machine Orches CLI gets its own client_id and supersedes prior active grants on token refresh.
+    mac_client = (
+        await http_client.post(
+            "/oauth/register",
+            json={"client_name": "Orches CLI (MacBook)", "redirect_uris": [redirect]},
+        )
+    ).json()
+    win_client = (
+        await http_client.post(
+            "/oauth/register",
+            json={"client_name": "Orches CLI (Windows)", "redirect_uris": [redirect]},
+        )
+    ).json()
+    assert mac_client["client_id"] != win_client["client_id"]
+
+    mac_tok1 = await issue_token(mac_client["client_id"], redirect)
+    win_tok1 = await issue_token(win_client["client_id"], redirect)
+    # Refresh MacBook token -> supersedes mac_tok1, leaves win_tok1 active!
+    mac_tok2 = await issue_token(mac_client["client_id"], redirect)
+
+    # Also insert an already-expired grant directly to verify GET /mcp/grants excludes expired rows.
+    await app.state.repo.create_mcp_grant(
+        user_id=user_id,
+        client_id=legacy1["client_id"],
+        client_name="Orches CLI",
+        scopes=["devices:read"],
+        device_ids=[],
+        access_token_hash="expired-hash-for-test",
+        expires_at=int(_time.time()) - 10,
+    )
+
+    grants_before = (await http_client.get("/mcp/grants", headers=hdr)).json()["grants"]
+    assert {g["id"] for g in grants_before} == {mac_tok2["grant_id"], win_tok1["grant_id"]}
+
+    # Old MacBook token is rejected; new MacBook token & Windows token both stay valid!
+    res_old = await http_client.post(
+        "/mcp",
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+        headers={"Authorization": f"Bearer {mac_tok1['access_token']}"},
+    )
+    assert res_old.status_code == 401
+    res_new_mac = await http_client.post(
+        "/mcp",
+        json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        headers={"Authorization": f"Bearer {mac_tok2['access_token']}"},
+    )
+    assert res_new_mac.status_code == 200
+    res_win = await http_client.post(
+        "/mcp",
+        json={"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}},
+        headers={"Authorization": f"Bearer {win_tok1['access_token']}"},
+    )
+    assert res_win.status_code == 200
+
+    # 3. Revoking a grant immediately removes it from GET /mcp/grants.
+    rev = await http_client.delete(f"/mcp/grants/{win_tok1['grant_id']}", headers=hdr)
+    assert rev.status_code == 200 and rev.json()["ok"] is True
+    grants_after = (await http_client.get("/mcp/grants", headers=hdr)).json()["grants"]
+    assert [g["id"] for g in grants_after] == [mac_tok2["grant_id"]]
+
+
 async def test_mcp_create_and_send_idempotency_dedup_and_backward_compat(app, http_client, router_pool) -> None:
     u = (
         await http_client.post(
