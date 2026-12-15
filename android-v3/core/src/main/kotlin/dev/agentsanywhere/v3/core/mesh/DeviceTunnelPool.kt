@@ -571,8 +571,12 @@ class DeviceTunnelPool(
             throw PermissionDeniedException("Service '$service' is not permitted over the mobile bridge")
         }
         val baseOpts = mergePlatformMetadata(options).let { opts ->
-            if (opts.timeoutMs == null && service == "aa.v3.Agents" && method == "subscription_usage") {
-                opts.withTimeoutMs(60_000L)
+            if (opts.timeoutMs == null && service == "aa.v3.Agents") {
+                when (method) {
+                    "subscription_usage" -> opts.withTimeoutMs(60_000L)
+                    "apply_agent_config", "restore_agent_config" -> opts.withTimeoutMs(30_000L)
+                    else -> opts
+                }
             } else {
                 opts
             }
@@ -593,7 +597,17 @@ class DeviceTunnelPool(
         if (!DeviceBusinessServices.isAllowed(service)) {
             throw PermissionDeniedException("Service '$service' is not permitted over the mobile bridge")
         }
-        val baseOpts = mergePlatformMetadata(options)
+        val baseOpts = mergePlatformMetadata(options).let { opts ->
+            if (opts.timeoutMs == null && service == "aa.v3.Agents") {
+                when (method) {
+                    "subscription_usage" -> opts.withTimeoutMs(60_000L)
+                    "apply_agent_config", "restore_agent_config" -> opts.withTimeoutMs(30_000L)
+                    else -> opts
+                }
+            } else {
+                opts
+            }
+        }
         val callOpts = if (baseOpts.instance == null) baseOpts.withInstance(deviceId) else baseOpts
         val pooled = tunnel(deviceId)
         return pooled.mesh.serverStream(service, method, payload, callOpts)

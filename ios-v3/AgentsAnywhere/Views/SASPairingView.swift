@@ -136,13 +136,13 @@ struct AddDeviceGuideSheet: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Label("通过命令行接入远程主机", appSymbol: "terminal")
                             .font(.title3.weight(.bold))
-                        Text("在无图形界面的服务器或开发机终端运行：")
+                        Text("在无图形界面的服务器或开发机安装 anywhere-cli（npm install -g anywhere-cli）后运行：")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
 
                         let cmd = model.serverURLText.isEmpty
-                            ? "aa-connector login"
-                            : "aa-connector login --server \(model.serverURLText)"
+                            ? "anywhere-cli login"
+                            : "anywhere-cli login --server \(model.serverURLText)"
                         HStack(spacing: 10) {
                             Text(cmd)
                                 .font(.system(.footnote, design: .monospaced))

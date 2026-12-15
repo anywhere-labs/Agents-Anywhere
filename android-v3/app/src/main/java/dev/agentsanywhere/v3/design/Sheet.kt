@@ -827,23 +827,38 @@ fun SheetLargeTitleHeader(title: String, showCloseButton: Boolean = true, onClos
     }
 }
 
-/** Inline pushed subpage header bar inside [AASheetNavStack] (leading `44dp` `[<]`, centered `17sp` title, space reserved on right for pinned `[×]`). */
+/** Inline pushed subpage header bar inside [AASheetNavStack] (leading `44dp` `[<]`, centered `17sp` title, space reserved on right for pinned `[×]` or custom trailing toolbar actions). */
 @Composable
-fun SheetSubpageHeader(title: String, onBack: () -> Unit) {
+fun SheetSubpageHeader(
+    title: String,
+    onBack: () -> Unit,
+    subtitle: String? = null,
+    trailingClearance: Dp = 72.dp,
+) {
     val c = AA.colors
     val topInset = sheetHeaderTopInset()
     val headerDrag = LocalSheetHeaderDrag.current
+    val asymmetric = trailingClearance > 72.dp
     Box(Modifier.fillMaxWidth().padding(top = topInset).height(48.dp)) {
         Box(
             Modifier
                 .align(Alignment.Center)
                 .fillMaxWidth()
-                .padding(horizontal = 72.dp)
+                .padding(start = 72.dp, end = trailingClearance)
                 .height(48.dp)
                 .sheetHeaderDrag(headerDrag),
-            contentAlignment = Alignment.Center,
+            contentAlignment = if (asymmetric) Alignment.CenterStart else Alignment.Center,
         ) {
-            AAText(title, font = AAFonts.headline, color = c.label, maxLines = 1)
+            if (!subtitle.isNullOrBlank()) {
+                Column(
+                    horizontalAlignment = if (asymmetric) Alignment.Start else Alignment.CenterHorizontally,
+                ) {
+                    AAText(title, font = AAFonts.headline, color = c.label, maxLines = 1)
+                    AAText(subtitle, font = AAFonts.caption2, color = c.secondaryLabel, maxLines = 1)
+                }
+            } else {
+                AAText(title, font = AAFonts.headline, color = c.label, maxLines = 1)
+            }
         }
         GlassCircleButton(
             symbol = "BackChevron",
@@ -891,6 +906,7 @@ fun <T> AASheetNavStack(
     depth: Int,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    trailingContent: (@Composable () -> Unit)? = null,
     pageContent: @Composable (T) -> Unit,
 ) {
     val c = AA.colors
@@ -935,7 +951,7 @@ fun <T> AASheetNavStack(
             }
         }
 
-        // Pinned top-right `44.dp` Liquid Glass `[×]` button stays rock-solid above pushed/popped pages.
+        // Pinned top-right `44.dp` Liquid Glass `[×]` (or custom page actions) stays rock-solid above pushed/popped pages.
         val topInset = sheetHeaderTopInset()
         Box(
             Modifier
@@ -945,12 +961,16 @@ fun <T> AASheetNavStack(
                 .height(48.dp),
             contentAlignment = Alignment.CenterEnd,
         ) {
-            GlassCircleButton(
-                symbol = "X",
-                label = "关闭",
-                iconSize = AAMetrics.sheetCloseIcon,
-                onClick = onClose,
-            )
+            if (trailingContent != null) {
+                trailingContent()
+            } else {
+                GlassCircleButton(
+                    symbol = "X",
+                    label = "关闭",
+                    iconSize = AAMetrics.sheetCloseIcon,
+                    onClick = onClose,
+                )
+            }
         }
     }
 }

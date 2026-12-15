@@ -60,10 +60,12 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.BuildConfig
+import dev.agentsanywhere.v3.bridge.NativeWebViewBridge
 import dev.agentsanywhere.v3.core.auth.AuthState
 import dev.agentsanywhere.v3.core.auth.DriveQuotaResponse
 import dev.agentsanywhere.v3.core.auth.McpGrantItem
 import dev.agentsanywhere.v3.core.bridge.BridgeRoute
+import dev.agentsanywhere.v3.core.bridge.NativeBarAction
 import dev.agentsanywhere.v3.core.push.PushAvailability
 import dev.agentsanywhere.v3.core.security.SasCrypto
 import dev.agentsanywhere.v3.core.sync.DeviceSync
@@ -116,7 +118,9 @@ private sealed interface SettingsPage {
 
     data object Root : SettingsPage { override val title = "设置" }
     data object Account : SettingsPage { override val title = "账号" }
-    data object Providers : SettingsPage { override val title = "模型凭据" }
+    data object Providers : SettingsPage { override val title = "模型网关" }
+    data object ProviderNewCustom : SettingsPage { override val title = "新建自定义配置" }
+    data class ProviderEdit(val profileId: String, override val title: String) : SettingsPage
     data object SyncPin : SettingsPage { override val title = "同步加密（PIN）" }
     data object Drive : SettingsPage { override val title = "云端服务" }
     data object Apps : SettingsPage { override val title = "授权应用" }
@@ -132,10 +136,18 @@ private sealed interface SettingsPage {
     data object About : SettingsPage { override val title = "关于" }
 }
 
+private fun SettingsPage.providersTabAndPath(): Pair<String, String?>? = when (this) {
+    SettingsPage.Providers -> "providers" to null
+    SettingsPage.ProviderNewCustom -> "new-custom" to null
+    is SettingsPage.ProviderEdit -> "edit" to profileId
+    SettingsPage.SyncPin -> "syncPin" to null
+    else -> null
+}
+
 /**
  * 1:1 Android counterpart to iOS `AccountSettingsSheet.swift`:
  * - Hierarchical Liquid Glass Settings sheet with smooth iOS push/pop stack navigation:
- *   Account Hero (`账号`), Group 1 `账号与云端` (`模型凭据` WebView / `云端服务` / `授权应用` /
+ *   Account Hero (`账号`), Group 1 `账号与云端` (`模型网关` WebView / `云端服务` / `授权应用` /
  *   `同步加密（PIN）` WebView), Group 2 `此应用` (`通用` -> `显示与亮度` + `聊天字体大小` +
  *   `新对话输入框位置` + `步骤展开程度` + `运行中发送方式`, `通知`, `高级`, `关于`), and centered
  *   `Agents Anywhere · <BuildConfig.VERSION_NAME>` footer.
@@ -166,6 +178,7 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
 
         var driveQuota by remember(visible) { mutableStateOf<DriveQuotaResponse?>(null) }
         var driveQuotaSummary by remember(visible) { mutableStateOf<String?>(null) }
+        var providersBridge by remember { mutableStateOf<NativeWebViewBridge?>(null) }
 
         fun push(page: SettingsPage) {
             if (stack.lastOrNull() != page) stack.add(page)
@@ -173,6 +186,73 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
 
         fun pop() {
             if (stack.size > 1) stack.removeAt(stack.lastIndex)
+        }
+
+        val currentProvidersTarget = currentPage.providersTabAndPath()
+        LaunchedEffect(visible, currentProvidersTarget != null) {
+            if (visible && currentProvidersTarget != null && providersBridge == null) {
+                providersBridge = state.acquireSheetBridge()
+            }
+        }
+
+        DisposableEffect(visible) {
+            if (visible) {
+                state.onSettingsWebNav = { tab, routePath, slotId ->
+                    when (tab) {
+                        "syncPin" -> {
+                            push(SettingsPage.SyncPin)
+                            true
+                        }
+                        "new-custom" -> {
+                            push(SettingsPage.ProviderNewCustom)
+                            true
+                        }
+                        "edit" -> {
+                            if (!routePath.isNullOrBlank()) {
+                                push(
+                                    SettingsPage.ProviderEdit(
+                                        profileId = routePath,
+                                        title = slotId?.takeIf { it.isNotBlank() } ?: "编辑配置",
+                                    ),
+                                )
+                            }
+                            true
+                        }
+                        "replace_edit" -> {
+                            if (!routePath.isNullOrBlank()) {
+                                val target = SettingsPage.ProviderEdit(
+                                    profileId = routePath,
+                                    title = slotId?.takeIf { it.isNotBlank() } ?: "编辑配置",
+                                )
+                                if (stack.lastOrNull() == SettingsPage.ProviderNewCustom) {
+                                    stack[stack.lastIndex] = target
+                                } else {
+                                    push(target)
+                                }
+                            }
+                            true
+                        }
+                        "pop" -> {
+                            pop()
+                            true
+                        }
+                        else -> false
+                    }
+                }
+            }
+            onDispose {
+                state.onSettingsWebNav = null
+            }
+        }
+
+        DisposableEffect(Unit) {
+            onDispose {
+                state.onSettingsWebNav = null
+                if (providersBridge != null) {
+                    providersBridge = null
+                    state.releaseSettingsSheetBridgeIfIdle()
+                }
+            }
         }
 
         LaunchedEffect(visible, signedIn) {
@@ -189,16 +269,87 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
 
         BackHandler(enabled = stack.size > 1) { pop() }
 
+        fun isLiveBridgeRouteFor(page: SettingsPage): Boolean {
+            val target = page.providersTabAndPath() ?: return false
+            val active = providersBridge?.activeRoute ?: return false
+            return active.kind == "providers" && active.tab == target.first && active.path == target.second
+        }
+
+        val liveEditorActions: List<NativeBarAction> = remember(
+            currentPage,
+            providersBridge?.activeRoute,
+            providersBridge?.barActions,
+        ) {
+            if (isLiveBridgeRouteFor(currentPage)) providersBridge?.barActions.orEmpty() else emptyList()
+        }
+
+        val editorTrailingContent: (@Composable () -> Unit)? = if (liveEditorActions.isNotEmpty() && providersBridge != null) {
+            {
+                val bridge = providersBridge!!
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    for (act in liveEditorActions) {
+                        if (act.id == "profile.save") {
+                            GlassButton(
+                                title = act.label,
+                                prominent = true,
+                                enabled = act.disabled != true,
+                                font = AAFonts.subheadline,
+                                height = AAMetrics.toolbarButtonDiameter,
+                                onClick = { bridge.triggerAction(act.id) },
+                            )
+                        } else {
+                            GlassButton(
+                                title = null,
+                                symbol = act.symbol,
+                                enabled = act.disabled != true,
+                                height = AAMetrics.toolbarButtonDiameter,
+                                onClick = { bridge.triggerAction(act.id) },
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            null
+        }
+
         AASheetNavStack(
             currentPage = currentPage,
             depth = stack.size - 1,
             onClose = { state.settingsOpen = false },
             modifier = Modifier.fillMaxWidth().weight(1f),
+            trailingContent = editorTrailingContent,
         ) { page ->
             if (page == SettingsPage.Root) {
                 SheetLargeTitleHeader(title = page.title, showCloseButton = false)
             } else {
-                SheetSubpageHeader(title = page.title, onBack = ::pop)
+                val liveForPage = isLiveBridgeRouteFor(page)
+                val isEditorPage = page is SettingsPage.ProviderNewCustom || page is SettingsPage.ProviderEdit
+                val resolvedTitle = if (liveForPage && isEditorPage) {
+                    providersBridge?.barTitle?.takeIf { it.isNotBlank() } ?: page.title
+                } else {
+                    page.title
+                }
+                val resolvedSubtitle = if (liveForPage && isEditorPage) {
+                    providersBridge?.barSubtitle?.takeIf { it.isNotBlank() }
+                } else {
+                    null
+                }
+                val trailingClearance = when {
+                    !isEditorPage -> 72.dp
+                    liveEditorActions.size >= 2 -> 156.dp
+                    liveEditorActions.size == 1 -> 104.dp
+                    else -> 72.dp
+                }
+                SheetSubpageHeader(
+                    title = resolvedTitle,
+                    onBack = ::pop,
+                    subtitle = resolvedSubtitle,
+                    trailingClearance = trailingClearance,
+                )
             }
             when (page) {
                 SettingsPage.Root -> SettingsRootPage(
@@ -218,11 +369,26 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
 
                 SettingsPage.Providers -> SettingsProvidersWebPage(
                     state = state,
+                    sheetBridge = providersBridge,
                     tab = "providers",
+                )
+
+                SettingsPage.ProviderNewCustom -> SettingsProvidersWebPage(
+                    state = state,
+                    sheetBridge = providersBridge,
+                    tab = "new-custom",
+                )
+
+                is SettingsPage.ProviderEdit -> SettingsProvidersWebPage(
+                    state = state,
+                    sheetBridge = providersBridge,
+                    tab = "edit",
+                    path = page.profileId,
                 )
 
                 SettingsPage.SyncPin -> SettingsProvidersWebPage(
                     state = state,
+                    sheetBridge = providersBridge,
                     tab = "syncPin",
                 )
 
@@ -386,7 +552,7 @@ private fun SettingsRootPage(
 
             // Group 1: 账号与云端
             SettingsSection(title = "账号与云端") {
-                SettingsNavRow("模型凭据", "Layers", onClick = { onNavigate(SettingsPage.Providers) })
+                SettingsNavRow("模型网关", "Layers", onClick = { onNavigate(SettingsPage.Providers) })
                 SettingsDivider(hairline)
                 SettingsNavRow("云端服务", "Cloud", value = driveQuotaSummary, onClick = { onNavigate(SettingsPage.Drive) })
                 SettingsDivider(hairline)
@@ -571,28 +737,39 @@ private fun SettingsAccountPage(
 // ── Embedded Providers & Sync PIN WebView Subpage (`chrome.route.kind == "providers"`) ──
 
 @Composable
-private fun SettingsProvidersWebPage(state: AppState, tab: String) {
-    val sheetBridge = remember(tab) { state.acquireSheetBridge() }
+private fun SettingsProvidersWebPage(
+    state: AppState,
+    sheetBridge: NativeWebViewBridge?,
+    tab: String,
+    path: String? = null,
+) {
+    if (sheetBridge == null) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            AASpinner(20.dp)
+        }
+        return
+    }
     val dark = LocalDark.current
     val config = LocalConfiguration.current
 
-    LaunchedEffect(dark, config.fontScale, sheetBridge.isReady) {
+    LaunchedEffect(sheetBridge, dark, config.fontScale, sheetBridge.isReady) {
         sheetBridge.setTheme(
             dark = dark,
             topDp = 0f,
             bottomDp = 0f,
-            fontScale = dev.agentsanywhere.v3.bridge.NativeWebViewBridge.bodyAnchoredWebFontScale(config.fontScale),
+            fontScale = NativeWebViewBridge.bodyAnchoredWebFontScale(config.fontScale),
             reduceMotion = false,
             highContrast = false,
         )
         if (sheetBridge.isReady) sheetBridge.setSafeTop(0f)
     }
 
-    LaunchedEffect(tab) {
+    LaunchedEffect(sheetBridge, tab, path) {
         sheetBridge.navigate(
             BridgeRoute(
                 kind = "providers",
                 tab = tab,
+                path = path,
                 userId = state.auth.currentUser?.id,
                 devices = state.devicesJsonForBridge(),
             ),
@@ -602,7 +779,7 @@ private fun SettingsProvidersWebPage(state: AppState, tab: String) {
     CompositionLocalProvider(LocalWebBackdrop provides null) {
         WebViewHost(
             bridge = sheetBridge,
-            owner = "settings_providers:$tab",
+            owner = "settings_providers:$tab:${path.orEmpty()}",
             modifier = Modifier.fillMaxSize(),
             backdrop = null,
         )

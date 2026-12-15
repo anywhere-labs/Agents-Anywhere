@@ -29,7 +29,7 @@ import {
   isNativeConfigurableAgent,
   profileToApplyConfigInput,
 } from "@/lib/providers/vendor-models"
-import { useAssistant } from "@/lib/state/assistant-context"
+import { useOptionalAssistant } from "@/lib/state/assistant-context"
 import { clientLabel } from "@/lib/terminal/label"
 import { createMeshTerminalTransport } from "@/lib/terminal/mesh-transport"
 import type { DeviceRecord, SignInMethod, TerminalInfo } from "@/lib/types/v3"
@@ -108,7 +108,9 @@ function SignInBody({
 }) {
   const { t } = useI18n()
   const { openSettings } = useWorkbenchUi()
-  const { tokensStatus, tokensProfile } = useAssistant()
+  const assistant = useOptionalAssistant()
+  const tokensStatus = assistant?.tokensStatus ?? null
+  const tokensProfile = assistant?.tokensProfile ?? null
   const [methods, setMethods] = useState<SignInMethod[]>(target.methods)
   const [loadingMethods, setLoadingMethods] = useState(true)
   const [selectedFormMethod, setSelectedFormMethod] = useState<SignInMethod | null>(null)
