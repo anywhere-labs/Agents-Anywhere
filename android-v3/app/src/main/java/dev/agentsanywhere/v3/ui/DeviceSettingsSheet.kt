@@ -750,7 +750,7 @@ private fun CollaboratorEncryptionSection(
             }
             AAText(
                 if (isPaired) {
-                    "本机已钉扎该设备的端到端公钥。退出共享或对方撤销你的访问权限时，本机信任记录会自动清除。"
+                    "此手机已记住这台电脑的加密身份。退出共享或对方移除你的权限时，信任记录会自动清除。"
                 } else {
                     "这台共享设备已开启端到端加密。点击下方按钮发起配对后，请设备所有者在电脑上核对 8 位安全码并批准。"
                 },
@@ -761,7 +761,7 @@ private fun CollaboratorEncryptionSection(
                 val fp = remember(trust.devicePub) {
                     runCatching { SasCrypto.formatKeyFingerprint(trust.devicePub) }.getOrDefault(trust.devicePub)
                 }
-                AAText("设备公钥指纹：$fp", font = AAFonts.caption, color = c.secondaryLabel, mono = true)
+                AAText("安全指纹：$fp", font = AAFonts.caption, color = c.secondaryLabel, mono = true)
             }
             if (!isPaired && isEncrypted && deviceOnline) {
                 GlassButton(
@@ -1805,8 +1805,8 @@ private fun LanRelayedConnectionSection(
                     AAText(
                         when {
                             !hostOnline -> "中转主机「${entry.relayHostName}」当前离线"
-                            effectiveOnline && entry.viaCloud -> "账号中转 · 单跳加密 · 在线"
-                            effectiveOnline -> "局域网单跳中转 · 在线"
+                            effectiveOnline && entry.viaCloud -> "账号中转 · 加密连接 · 在线"
+                            effectiveOnline -> "局域网中转 · 在线"
                             else -> "目标设备当前离线"
                         },
                         font = AAFonts.footnote,
@@ -1837,7 +1837,7 @@ private fun LanRelayedConnectionSection(
                 if (!hostOnline) {
                     "中转主机「${entry.relayHostName}」已离线，因此暂时无法访问这台设备。待中转主机恢复在线后会自动重连。"
                 } else {
-                    "这台设备经由「${entry.relayHostName}」提供远程访问，可在中转主机的「本地直连」设置中随时开启或关闭。仅支持单跳中转。"
+                    "这台设备经由「${entry.relayHostName}」提供远程访问，可在中转主机的「本地直连」设置中随时开启或关闭。"
                 },
                 font = AAFonts.footnote,
                 color = c.secondaryLabel,
@@ -1857,7 +1857,7 @@ private fun LanRelayedConnectionSection(
         ) {
             DeviceInfoKeyValueRow("中转主机", entry.relayHostName)
             AAHairline(indent = 18.dp)
-            DeviceInfoKeyValueRow("连接方式", if (entry.viaCloud) "账号中转（1 跳）" else "局域网中转（1 跳）")
+            DeviceInfoKeyValueRow("连接方式", if (entry.viaCloud) "账号中转" else "局域网中转")
             AAHairline(indent = 18.dp)
             DeviceInfoKeyValueRow("主机状态", if (hostOnline) "在线" else "离线")
             entry.activeEndpoint?.let { ep ->

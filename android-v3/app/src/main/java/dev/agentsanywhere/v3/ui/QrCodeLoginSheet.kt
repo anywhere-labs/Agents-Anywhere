@@ -376,7 +376,7 @@ fun QrCodeLoginSheet(
                             AASpinner(28.dp, color = c.label)
                             AAText("请在网页上确认", font = AAFonts.headline, align = TextAlign.Center)
                             AAText(
-                                "已在「${payload.resolvedUserLabel}」的网页或桌面端弹出确认提示，点击「允许登录」即可完成。",
+                                "已在「${payload.resolvedUserLabel}」的网页或桌面端弹出确认提示，点击「批准登录」即可完成。",
                                 font = AAFonts.subheadline,
                                 color = c.secondaryLabel,
                                 align = TextAlign.Center,

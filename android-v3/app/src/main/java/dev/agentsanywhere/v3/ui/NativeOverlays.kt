@@ -614,7 +614,7 @@ private fun NativePromptDialog(
                 onClick = { onResolve(null) },
             )
             AAAlertActionButton(
-                title = ov.confirmLabel ?: "确定",
+                title = ov.confirmLabel ?: "继续",
                 role = AlertButtonRole.Primary,
                 modifier = Modifier.weight(1f),
                 onClick = { onResolve(input) },

@@ -121,7 +121,7 @@ class LanPairingCoordinator(
                 val msg = if (probe.mismatchDetected) {
                     "目标地址返回的设备身份与二维码不符，请确认两台设备在同一网络并重新扫描。"
                 } else {
-                    "无法连接到目标地址，请确认电脑已开启内网服务且与手机在同一局域网或 VPN 中。"
+                    "无法连接到目标地址，请确认电脑已开启「允许局域网连接」，且与手机保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）。"
                 }
                 throw PairingException(
                     if (probe.mismatchDetected) PairingErrorCode.DEVICE_PUB_MISMATCH else PairingErrorCode.DEVICE_OFFLINE,

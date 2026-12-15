@@ -67,6 +67,19 @@ class BridgeProtocolTest {
         val trigger = NativeToWebMessage.ChromeActionTrigger("new_folder").toJsonObject()
         assertEquals("chrome.action_trigger", trigger["type"].str)
         assertEquals("new_folder", trigger["action_id"].str)
+
+        val prefs = NativeToWebMessage.ChromePrefs(
+            mapOf(
+                "detail" to JsonPrimitive("normal"),
+                "subagent_detail" to JsonPrimitive("verbose"),
+                "send_while_running" to JsonPrimitive("steer"),
+            ),
+        ).toJsonObject()
+        assertEquals(3, prefs["v"].int)
+        assertEquals("chrome.prefs", prefs["type"].str)
+        assertEquals("normal", prefs["detail"].str)
+        assertEquals("verbose", prefs["subagent_detail"].str)
+        assertEquals("steer", prefs["send_while_running"].str)
     }
 
     @Test

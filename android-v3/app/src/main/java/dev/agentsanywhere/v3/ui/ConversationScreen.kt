@@ -129,6 +129,9 @@ fun ConversationScreen(
     val backdrop = if (LocalGlassMode.current == GlassMode.Blur) rememberLayerBackdrop() else null
 
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
+    val imeVisible = imeBottom > 4.dp
     val headerHeight = statusTop + AAMetrics.toolbarHeight + 12.dp
     var bottomChromeDp by remember { mutableFloatStateOf(96f) }
     var isTodoExpanded by remember(sessionId, state.debugTodoExpanded) { mutableStateOf(state.debugTodoExpanded) }
@@ -137,13 +140,37 @@ fun ConversationScreen(
         Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
     }
 
-    // Debounce `chrome.theme` inset updates during rapid IME keyboard motion to keep 120Hz frame pacing smooth.
-    LaunchedEffect(dark, headerHeight, bottomChromeDp, config.fontScale, state.chatFontSize, state.chatDetail, reduceMotion, bridge.isReady) {
-        delay(16L)
+    val restingCollapsedChromeDp = navBottom.value +
+        dev.agentsanywhere.v3.core.bridge.SendFollowBottomController.RESTING_COLLAPSED_BAR_DP +
+        (if (state.activeQueued.isNotEmpty()) 56f else 0f)
+    val effectiveBottomInsetDp = bridge.effectiveConversationBottomInsetDp(
+        measuredChromeDp = bottomChromeDp,
+        restingCollapsedChromeDp = restingCollapsedChromeDp,
+        imeVisible = imeVisible,
+    )
+
+    // Debounce `chrome.theme` inset updates during rapid IME keyboard motion to keep 120Hz frame pacing smooth,
+    // while applying frame-0 send-collapse forecasts immediately so collapse & scroll-to-bottom glide in one pass.
+    LaunchedEffect(
+        dark,
+        headerHeight,
+        effectiveBottomInsetDp,
+        bridge.sendCollapseForecastActive,
+        config.fontScale,
+        state.chatFontSize,
+        state.chatDetail,
+        state.subagentDetail,
+        state.sendWhileRunning,
+        reduceMotion,
+        bridge.isReady,
+    ) {
+        if (!bridge.sendCollapseForecastActive) {
+            delay(16L)
+        }
         bridge.setTheme(
             dark = dark,
             topDp = headerHeight.value,
-            bottomDp = bottomChromeDp,
+            bottomDp = effectiveBottomInsetDp,
             fontScale = dev.agentsanywhere.v3.bridge.NativeWebViewBridge.bodyAnchoredWebFontScale(
                 systemFontScale = config.fontScale,
                 multiplier = state.chatFontScaleMultiplier,
@@ -153,7 +180,7 @@ fun ConversationScreen(
         )
         if (bridge.isReady) {
             bridge.setSafeTop(statusTop.value)
-            bridge.send(NativeToWebMessage.ChromePrefs(mapOf("chat_detail" to kotlinx.serialization.json.JsonPrimitive(state.chatDetail))))
+            bridge.send(NativeToWebMessage.ChromePrefs(state.chromePrefsPayload()))
         }
     }
 
@@ -668,6 +695,10 @@ fun ConversationScreen(
                             pickedAttachments = state.pendingPickedAttachments,
                             onConsumePickedAttachments = { state.pendingPickedAttachments = emptyList() },
                             onSend = { text, atts, delivery -> state.sendMessage(text, atts, delivery) },
+                            onBeforeSend = { bridge.beginSendFollowToBottom() },
+                            onSendWithRestore = { text, atts, delivery, restore ->
+                                state.sendMessage(text, atts, delivery, restoreOnFailure = restore)
+                            },
                             onInterrupt = { state.interruptActiveTurn() },
                             onPickPhotos = onPickPhotos,
                             onPickFiles = onPickFiles,
@@ -733,7 +764,16 @@ fun ConversationPanelSheet(
         val panelTopDp = 16f
         val panelTabHeightDp = AAMetrics.toolbarButtonDiameter.value // 44dp matching [+ ×] pill height
 
-        LaunchedEffect(dark, config.fontScale, navBottom, showTerminalExtraKeys, sheetBridge.isReady) {
+        LaunchedEffect(
+            dark,
+            config.fontScale,
+            navBottom,
+            showTerminalExtraKeys,
+            state.chatDetail,
+            state.subagentDetail,
+            state.sendWhileRunning,
+            sheetBridge.isReady,
+        ) {
             val extraBarDp = if (showTerminalExtraKeys) 54f else 0f
             sheetBridge.setTheme(
                 dark = dark,
@@ -744,6 +784,7 @@ fun ConversationPanelSheet(
                 highContrast = false,
             )
             if (sheetBridge.isReady) {
+                sheetBridge.send(NativeToWebMessage.ChromePrefs(state.chromePrefsPayload()))
                 sheetBridge.setPanelHeaderMetrics(
                     topDp = panelTopDp,
                     heightDp = panelTabHeightDp,

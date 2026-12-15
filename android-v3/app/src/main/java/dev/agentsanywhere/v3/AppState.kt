@@ -305,6 +305,14 @@ data class LocalDraftAttachment(
     val sizeBytes: Long = bytes?.size?.toLong() ?: 0L,
 )
 
+data class PendingRestoredDraft(
+    val draftKey: String,
+    val text: String,
+    val mentions: List<dev.agentsanywhere.v3.core.composer.ComposerMention>,
+    val attachments: List<LocalDraftAttachment>,
+    val nonce: Long = System.nanoTime(),
+)
+
 /**
  * Application-wide reactive coordinator uniting `:core` protocols with Jetpack Compose,
  * single persistent WebView, live per-device `watch_sessions`, unified hide/recovery,
@@ -433,6 +441,8 @@ class AppState(
     var appearance by mutableStateOf(prefs.getString("appearance", "system") ?: "system")
     var chatFontSize by mutableStateOf(prefs.getString("chat_font_size", "standard") ?: "standard")
     var chatDetail by mutableStateOf(prefs.getString("chat_detail", "normal") ?: "normal")
+    /** Independent step detail level for Subagent tabs inside the workspace panel (defaults to `verbose`, matching Web/iOS PR #1118). */
+    var subagentDetail by mutableStateOf(prefs.getString("subagent_detail", "verbose") ?: "verbose")
     var composerPlacement by mutableStateOf(prefs.getString("composer_placement", "auto") ?: "auto")
     var sendWhileRunning by mutableStateOf(prefs.getString("send_while_running", "queue") ?: "queue")
     var mainHasActiveTerminals by mutableStateOf(false); private set
@@ -467,6 +477,8 @@ class AppState(
     var isUploadingAttachment by mutableStateOf(false); private set
     /** Consumed once by `Composer` when user taps ✏️ Edit on a queued message (`6a2e873cd`). */
     var pendingRecalledDraft by mutableStateOf<RecalledQueuedDraft?>(null)
+    /** Consumed once by `Composer` to restore an optimistically cleared draft if uploading/sending fails (iOS PR #1121). */
+    var pendingRestoredDraft by mutableStateOf<PendingRestoredDraft?>(null)
     /** Consumed once by `Composer` when user picks photos or files via system picker. */
     var pendingPickedAttachments by mutableStateOf<List<LocalDraftAttachment>>(emptyList())
 
@@ -500,6 +512,7 @@ class AppState(
     var debugForceScrollToBottom by mutableStateOf(false); private set
     var debugTodoExpanded by mutableStateOf(false); private set
     var debugSettingsInitialAbout by mutableStateOf(false); private set
+    var debugSettingsInitialPage by mutableStateOf<String?>(null); private set
 
     // In-app version check & direct-APK auto-updater state
     private val appStartedAtMs: Long = System.currentTimeMillis()
@@ -1280,7 +1293,7 @@ class AppState(
                     pendingOidcServerUrl = null
                     pendingOidcState = null
                 } catch (err: Throwable) {
-                    showToast(err.message ?: "OIDC 登录失败", "danger")
+                    showToast(err.message ?: "登录未完成，请重试", "danger")
                 }
             }
         }
@@ -2095,7 +2108,7 @@ class AppState(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (err: Throwable) {
-                    val msg = err.message ?: "无法连接控制面"
+                    val msg = err.message ?: "无法连接到服务器"
                     lastError = msg
                     devicesError = msg
                     delay((1_500L shl attempt.coerceAtMost(4)).coerceAtMost(20_000L))
@@ -3899,11 +3912,13 @@ class AppState(
         text: String,
         attachments: List<LocalDraftAttachment> = emptyList(),
         delivery: String = "auto",
+        restoreOnFailure: PendingRestoredDraft? = null,
     ) {
         val conv = destination as? PrimaryDestination.Conversation ?: return
         val trimmed = text.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) return
         if (debugDemoActive) {
+            webPool.main.extendSendFollowToBottomIfActive()
             showToast("演示模式下已模拟发送", "success")
             return
         }
@@ -3921,7 +3936,7 @@ class AppState(
                             parts += AapContentPart.fileRef(path = wp, label = att.filename)
                         } else if (att.bytes != null) {
                             if (isLanDevice(conv.deviceId) && att.bytes.size > AttachmentTransferService.DEFAULT_INLINE_MAX_BYTES) {
-                                throw IllegalStateException("内网连接暂支持不超过 10 MB 的单个附件，较大的文件请直接放到电脑工作目录中。")
+                                throw IllegalStateException("局域网连接暂支持不超过 10 MB 的单个附件，较大的文件请直接放到电脑工作目录中。")
                             }
                             val saved = attachmentTransfer.upload(
                                 input = AttachmentUploadInput(
@@ -3942,7 +3957,12 @@ class AppState(
                 tunnelPool.withAapSessions(conv.deviceId) {
                     it.send(sessionId = conv.sessionId, parts = parts, delivery = delivery)
                 }
+                webPool.main.extendSendFollowToBottomIfActive()
             } catch (err: Throwable) {
+                webPool.main.cancelSendFollowToBottom()
+                if (restoreOnFailure != null) {
+                    pendingRestoredDraft = restoreOnFailure
+                }
                 showToast(err.message ?: "发送失败", "danger")
             } finally {
                 isUploadingAttachment = false
@@ -5054,12 +5074,28 @@ class AppState(
         prefs.edit().putString("chat_font_size", value).apply()
     }
 
+    fun chromePrefsPayload(): Map<String, JsonElement> = mapOf(
+        "detail" to JsonPrimitive(chatDetail),
+        "subagent_detail" to JsonPrimitive(subagentDetail),
+        "send_while_running" to JsonPrimitive(sendWhileRunning),
+    )
+
+    fun broadcastChromePrefs() {
+        val msg = NativeToWebMessage.ChromePrefs(chromePrefsPayload())
+        webPool.main.send(msg)
+        webPool.sheetIfCreated?.send(msg)
+    }
+
     fun updateChatDetail(value: String) {
         chatDetail = value
         prefs.edit().putString("chat_detail", value).apply()
-        val payload = mapOf("chat_detail" to JsonPrimitive(value))
-        webPool.main.send(NativeToWebMessage.ChromePrefs(payload))
-        webPool.sheetIfCreated?.send(NativeToWebMessage.ChromePrefs(payload))
+        broadcastChromePrefs()
+    }
+
+    fun updateSubagentDetail(value: String) {
+        subagentDetail = value
+        prefs.edit().putString("subagent_detail", value).apply()
+        broadcastChromePrefs()
     }
 
     suspend fun fetchDriveQuota(): dev.agentsanywhere.v3.core.auth.DriveQuotaResponse {
@@ -5100,6 +5136,7 @@ class AppState(
     fun updateSendWhileRunning(mode: String) {
         sendWhileRunning = mode
         prefs.edit().putString("send_while_running", mode).apply()
+        broadcastChromePrefs()
     }
 
     fun updatePushEnabled(enabled: Boolean) {
@@ -5888,6 +5925,7 @@ class AppState(
         debugForceScrollToBottom = false
         debugTodoExpanded = false
         debugSettingsInitialAbout = false
+        debugSettingsInitialPage = null
         debugLanConnectInitialMode = null
         activeMenu = null
         drawerOpen = false
@@ -6174,6 +6212,14 @@ class AppState(
             "drawer", "sidebar" -> drawerOpen = true
             "new_session" -> destination = PrimaryDestination.NewSession("dev-mac")
             "settings" -> settingsOpen = true
+            "settings_general" -> {
+                debugSettingsInitialPage = "general"
+                settingsOpen = true
+            }
+            "settings_subagent_detail" -> {
+                debugSettingsInitialPage = "subagent_detail"
+                settingsOpen = true
+            }
             "settings_about" -> {
                 debugSettingsInitialAbout = true
                 settingsOpen = true

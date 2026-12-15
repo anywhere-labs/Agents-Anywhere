@@ -342,7 +342,7 @@ fun AddLanDeviceSheet(
                     pairingPhase = LanPairingPhase.Failed(
                         title = "无法完成连接",
                         message = err.message?.takeIf { it.isNotBlank() }
-                            ?: "请确认电脑已开启内网服务且与手机在同一局域网或虚拟内网中。",
+                            ?: "请确认电脑已开启「允许局域网连接」，且与手机保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）。",
                     )
                 }
             }
@@ -496,7 +496,7 @@ fun AddLanDeviceSheet(
             when (page) {
                 LanConnectPage.NearbyRoot -> {
                     SheetLargeTitleHeader(
-                        title = if (fromSignIn) "在局域网内使用" else "添加内网设备",
+                        title = "在局域网内使用",
                         showCloseButton = false,
                     )
                     LanNearbyRootContent(
@@ -826,7 +826,7 @@ private fun LanNearbyRootContent(
                         align = TextAlign.Center,
                     )
                     AAText(
-                        "在电脑端的「设备设置 › 本地直连」开启「允许局域网连接」后会自动出现；也可点下方扫码或手动添加。",
+                        "离线模式下也可使用，需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）。在电脑端的「设备设置 › 本地直连」开启「允许局域网连接」后会自动出现；也可点下方扫码或手动添加。",
                         font = AAFonts.footnote,
                         color = c.secondaryLabel,
                         align = TextAlign.Center,
@@ -1033,7 +1033,7 @@ private fun LanScannerSubpageContent(
                     horizontal = 14.dp,
                     modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
                 ) {
-                    AAText("支持局域网与 Tailscale / ZeroTier 等虚拟内网", font = AAFonts.caption, color = c.label)
+                    AAText("需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）", font = AAFonts.caption, color = c.label)
                 }
             }
 
@@ -1082,7 +1082,7 @@ private fun LanManualSubpageContent(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             AAText(
-                "输入电脑的局域网或虚拟内网地址与端口；首次连接需在电脑上核对 8 位安全码。",
+                "输入电脑地址与端口，离线模式下也可使用，需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）；首次连接需在电脑上核对 8 位安全码。",
                 font = AAFonts.subheadline,
                 color = c.secondaryLabel,
             )
@@ -1357,7 +1357,7 @@ private fun LanConfirmUriSubpageContent(
             }
 
             AAText(
-                "仅在当前局域网或虚拟内网内直连这台电脑，无需登录云端账号；之后随时可在设置中断开连接。",
+                "离线模式下也可使用，需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）；无需登录云端账号，之后随时可在设置中断开连接。",
                 font = AAFonts.footnote,
                 color = c.secondaryLabel,
             )
@@ -1422,7 +1422,7 @@ private fun LanPairingSubpageContent(
                         align = TextAlign.Center,
                     )
                     AAText(
-                        "电脑屏幕上会弹出内网配对提示，点击「允许」后会显示 8 位安全码。",
+                        "电脑屏幕上会弹出配对提示，点击「允许配对」后会显示 8 位安全码。",
                         font = AAFonts.subheadline,
                         color = c.secondaryLabel,
                         align = TextAlign.Center,
@@ -1497,7 +1497,7 @@ private fun LanPairingSubpageContent(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             AAText(
-                                if (showFingerprint) "收起设备公钥指纹" else "查看设备公钥指纹",
+                                if (showFingerprint) "收起安全指纹" else "查看安全指纹",
                                 font = AAFonts.caption,
                                 color = c.secondaryLabel,
                             )
@@ -1533,7 +1533,7 @@ private fun LanPairingSubpageContent(
                         }
                     } else {
                         GlassButton(
-                            title = "安全码一致，确认配对",
+                            title = "安全码一致，允许连接",
                             symbol = "ShieldCheck",
                             prominent = true,
                             modifier = Modifier.fillMaxWidth(),

@@ -7,8 +7,10 @@ import android.content.MutableContextWrapper
 import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.Choreographer
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
@@ -34,6 +36,7 @@ import dev.agentsanywhere.v3.core.bridge.BridgeRoute
 import dev.agentsanywhere.v3.core.bridge.BridgeTheme
 import dev.agentsanywhere.v3.core.bridge.NativeBarAction
 import dev.agentsanywhere.v3.core.bridge.NativeToWebMessage
+import dev.agentsanywhere.v3.core.bridge.SendFollowBottomController
 import dev.agentsanywhere.v3.core.bridge.WebToNativeMessage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -69,6 +72,7 @@ class NativeWebViewBridge(
 
     var phase by mutableStateOf<Phase>(Phase.Loading); private set
     var atBottom by mutableStateOf(true); private set
+    var sendCollapseForecastActive by mutableStateOf(false); private set
     var canGoBack by mutableStateOf(false); private set
     var chromeModalOpen by mutableStateOf(false); private set
     var barTitle by mutableStateOf<String?>(null); private set
@@ -86,10 +90,12 @@ class NativeWebViewBridge(
     @Volatile var deviceFileReader: (suspend (deviceId: String, path: String) -> ByteArray?)? = null
 
     private val outbox = BridgeOutboundQueue()
+    private val sendFollow = SendFollowBottomController()
     private val contextWrapper = MutableContextWrapper(app)
     private val main = Handler(Looper.getMainLooper())
     private val encodeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var frameScheduled = false
+    private var sendFollowTickRunnable: Runnable? = null
 
     @Volatile private var lastTheme: BridgeTheme = BridgeTheme(scheme = "light", fontScale = BODY_ANCHORED_DEFAULT_SCALE)
     @Volatile private var lastLocale: String = "zh-CN"
@@ -115,6 +121,7 @@ class NativeWebViewBridge(
 
     fun destroy() {
         main.post {
+            cancelSendFollowToBottom()
             val view = webView ?: return@post
             webView = null
             host = null
@@ -127,7 +134,7 @@ class NativeWebViewBridge(
         }
     }
 
-    @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
+    @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface", "ClickableViewAccessibility")
     private fun create() {
         if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)
         val view = WebView(contextWrapper)
@@ -180,6 +187,12 @@ class NativeWebViewBridge(
             }
         }
         view.addJavascriptInterface(LegacyJsInterface(), "AndroidAA")
+        view.setOnTouchListener { _, ev ->
+            if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                cancelSendFollowToBottom()
+            }
+            false
+        }
         view.webViewClient = BridgeWebViewClient()
         view.webChromeClient = BridgeWebChromeClient()
 
@@ -192,6 +205,7 @@ class NativeWebViewBridge(
 
     fun load() {
         val view = webView ?: return
+        cancelSendFollowToBottom()
         readyTimeoutRunnable?.let { main.removeCallbacks(it) }
         readyTimeoutRunnable = null
         phase = Phase.Loading
@@ -266,6 +280,13 @@ class NativeWebViewBridge(
     }
 
     fun navigate(route: BridgeRoute) {
+        val isSameChat = lastRoute?.kind == "chat" &&
+            route.kind == "chat" &&
+            lastRoute?.deviceId == route.deviceId &&
+            lastRoute?.sessionId == route.sessionId
+        if (!isSameChat) {
+            cancelSendFollowToBottom()
+        }
         lastRoute = route
         activeRoute = route
         barTitle = null
@@ -322,6 +343,98 @@ class NativeWebViewBridge(
             }
             send(NativeToWebMessage.Scroll("bottom"))
         }
+    }
+
+    /**
+     * Arms frame-0 collapsed bottom-inset forecasting + 2.2s smooth follow-to-bottom retargeting
+     * upon sending a message (1:1 iOS PR #1121). Cancelled immediately if the user touches the thread,
+     * switches routes, or if sending fails.
+     */
+    fun beginSendFollowToBottom(durationMs: Long = SendFollowBottomController.DEFAULT_FOLLOW_DURATION_MS) {
+        main.post {
+            val nowMs = SystemClock.uptimeMillis()
+            sendFollow.beginSend(nowMs, durationMs)
+            sendCollapseForecastActive = true
+            atBottom = true
+            webView?.let { v ->
+                runCatching { v.flingScroll(0, 0) }
+                runCatching { v.stopNestedScroll() }
+                if (isReady) {
+                    v.evaluateJavascript(
+                        "(function(){var e=document.scrollingElement||document.documentElement;window.__aaSendFollowLastH=e?e.scrollHeight:0;window.__aaSuppressScrollIntentUntil=Math.max(window.__aaSuppressScrollIntentUntil||0,performance.now()+360);})();",
+                        null,
+                    )
+                }
+            }
+            send(NativeToWebMessage.Scroll("bottom"))
+            scheduleSendFollowTick()
+        }
+    }
+
+    fun extendSendFollowToBottomIfActive(extendMs: Long = SendFollowBottomController.EXTEND_AFTER_SEND_SUCCESS_MS) {
+        main.post {
+            val nowMs = SystemClock.uptimeMillis()
+            sendFollow.extendAfterSendSuccess(nowMs, extendMs)
+            if (sendFollow.isFollowing(nowMs)) {
+                scheduleSendFollowTick()
+            }
+        }
+    }
+
+    fun cancelSendFollowToBottom() {
+        main.post {
+            sendFollow.cancel()
+            sendCollapseForecastActive = false
+            sendFollowTickRunnable?.let { main.removeCallbacks(it) }
+            sendFollowTickRunnable = null
+        }
+    }
+
+    fun effectiveConversationBottomInsetDp(
+        measuredChromeDp: Float,
+        restingCollapsedChromeDp: Float,
+        imeVisible: Boolean,
+    ): Float {
+        val nowMs = SystemClock.uptimeMillis()
+        val effective = sendFollow.effectiveBottomInsetDp(
+            measuredChromeDp = measuredChromeDp,
+            restingCollapsedChromeDp = restingCollapsedChromeDp,
+            imeVisible = imeVisible,
+            nowMs = nowMs,
+        )
+        val forecastStillActive = sendFollow.isCollapseForecastActive(nowMs)
+        if (sendCollapseForecastActive != forecastStillActive) {
+            sendCollapseForecastActive = forecastStillActive
+        }
+        return effective
+    }
+
+    private fun scheduleSendFollowTick() {
+        sendFollowTickRunnable?.let { main.removeCallbacks(it) }
+        val tick = object : Runnable {
+            override fun run() {
+                val nowMs = SystemClock.uptimeMillis()
+                if (!sendFollow.isFollowing(nowMs)) {
+                    sendFollowTickRunnable = null
+                    sendCollapseForecastActive = false
+                    // Re-arm JS `stickRef = true` once the 2.2s follow window settles.
+                    if (isReady) {
+                        send(NativeToWebMessage.Scroll("bottom"))
+                    }
+                    return
+                }
+                val view = webView
+                if (view != null && isReady) {
+                    view.evaluateJavascript(
+                        "(function(){var e=document.scrollingElement||document.documentElement;if(!e)return;var h=e.scrollHeight;var ch=e.clientHeight||window.innerHeight||800;var gap=h-ch-e.scrollTop;var prev=window.__aaSendFollowLastH||0;if(h>prev+1||gap>2){window.__aaSendFollowLastH=h;if(gap<=ch*3.5){window.scrollTo({top:h,behavior:'smooth'});}else{window.scrollTo(0,h);}}})();",
+                        null,
+                    )
+                }
+                main.postDelayed(this, SEND_FOLLOW_TICK_MS)
+            }
+        }
+        sendFollowTickRunnable = tick
+        main.postDelayed(tick, SEND_FOLLOW_TICK_MS)
     }
 
     private fun scheduleFlush() {
@@ -381,7 +494,8 @@ class NativeWebViewBridge(
                 onReady()
             }
             is WebToNativeMessage.ScrollState -> {
-                atBottom = msg.atBottom || msg.distance < 24.0
+                val suppressed = sendFollow.shouldSuppressScrollToBottomButton(SystemClock.uptimeMillis())
+                atBottom = suppressed || msg.atBottom || msg.distance < 24.0
             }
             is WebToNativeMessage.ChromeModal -> {
                 chromeModalOpen = msg.open
@@ -487,6 +601,7 @@ class NativeWebViewBridge(
 
     companion object {
         private const val READY_TIMEOUT_MS = 15_000L
+        private const val SEND_FOLLOW_TICK_MS = 120L
         /** Default `17 / 16 = 1.0625` rounded to 3 decimals, matching iOS `WebViewPool.bodyAnchoredWebFontScale`. */
         private const val BODY_ANCHORED_DEFAULT_SCALE = 1.063
 

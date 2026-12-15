@@ -362,7 +362,7 @@ private fun ManualLoginSheet(
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
                             AAText(
-                                "选择要连接的控制面服务器，或输入你自己的自托管地址。",
+                                "选择官方服务，或输入你的自托管服务器地址。",
                                 font = AAFonts.subheadline,
                                 color = c.secondaryLabel,
                             )
@@ -743,7 +743,7 @@ fun PrivacyPolicySheet(
         ) {
             PrivacySection(
                 "本地凭证与加密隔离",
-                "账号令牌、设备 X25519 私钥和公钥钉扎仅保存在本机 Android Keystore 加密存储中，绝不写入网页存储或离开设备。",
+                "登录凭据、本机加密密钥与已配对设备信任记录仅保存在系统安全存储中，不会同步到云端或离开这台手机。",
             )
             PrivacySection(
                 "端到端加密设备",

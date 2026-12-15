@@ -549,7 +549,7 @@ fun NewSessionScreen(
                                 state.devicesError ?: if (state.isSignedInCloud) {
                                     "在电脑上打开 Agents Anywhere 桌面客户端并登录同一账号即可自动连接。"
                                 } else {
-                                    "扫描电脑端内网配对二维码、从局域网发现，或输入内网地址即可直连工作电脑。"
+                                    "离线模式下也可使用，需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网），扫码或输入地址即可连接工作电脑。"
                                 },
                                 font = AAFonts.footnote,
                                 color = c.secondaryLabel,
@@ -562,7 +562,7 @@ fun NewSessionScreen(
                             ) {
                                 if (!state.isSignedInCloud) {
                                     GlassButton(
-                                        title = "连接内网设备",
+                                        title = "连接局域网电脑",
                                         symbol = "Wifi",
                                         prominent = true,
                                         height = 38.dp,
@@ -828,7 +828,7 @@ fun NewSessionScreen(
                 title = "输入工作目录",
                 initialValue = directoryChoice.rpcCwd.orEmpty(),
                 placeholder = "~/code/project",
-                confirmLabel = "确定",
+                confirmLabel = "使用此目录",
                 onConfirm = { entered ->
                     directoryChoice = NewSessionDirectoryChoice.fromPreset(entered)
                     activePicker = null

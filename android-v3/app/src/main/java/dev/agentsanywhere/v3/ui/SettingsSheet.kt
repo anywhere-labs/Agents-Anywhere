@@ -131,6 +131,7 @@ private sealed interface SettingsPage {
     data object ChatFontSize : SettingsPage { override val title = "聊天字体大小" }
     data object NewSessionComposer : SettingsPage { override val title = "新对话输入框位置" }
     data object ChatDetail : SettingsPage { override val title = "步骤展开程度" }
+    data object SubagentDetail : SettingsPage { override val title = "侧栏子代理展开程度" }
     data object SendWhileRunning : SettingsPage { override val title = "运行中发送方式" }
     data object Notifications : SettingsPage { override val title = "通知与后台" }
     data object Encryption : SettingsPage { override val title = "高级" }
@@ -168,11 +169,16 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
         val dark = LocalDark.current
         val hairline = if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.07f)
         val signedIn = state.authState as? AuthState.SignedIn
-        val stack = remember(visible, state.debugSettingsInitialAbout) {
-            if (state.debugSettingsInitialAbout) {
-                mutableStateListOf<SettingsPage>(SettingsPage.Root, SettingsPage.About)
-            } else {
-                mutableStateListOf<SettingsPage>(SettingsPage.Root)
+        val stack = remember(visible, state.debugSettingsInitialAbout, state.debugSettingsInitialPage) {
+            when {
+                state.debugSettingsInitialAbout -> mutableStateListOf<SettingsPage>(SettingsPage.Root, SettingsPage.About)
+                state.debugSettingsInitialPage == "general" -> mutableStateListOf<SettingsPage>(SettingsPage.Root, SettingsPage.General)
+                state.debugSettingsInitialPage == "subagent_detail" -> mutableStateListOf<SettingsPage>(
+                    SettingsPage.Root,
+                    SettingsPage.General,
+                    SettingsPage.SubagentDetail,
+                )
+                else -> mutableStateListOf<SettingsPage>(SettingsPage.Root)
             }
         }
         val currentPage = stack.lastOrNull() ?: SettingsPage.Root
@@ -446,7 +452,21 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
                     ),
                     selected = state.chatDetail,
                     hairline = hairline,
+                    footer = "控制主对话步骤组和工具详情的默认展开层级；手动展开或收起过的步骤会保留你的选择。",
                     onSelect = { state.updateChatDetail(it) },
+                )
+
+                SettingsPage.SubagentDetail -> SettingsChoiceListPage(
+                    options = listOf(
+                        Triple("minimal", "极简", "仅保留子代理最终回复，折叠全部工具与思考步骤。"),
+                        Triple("compact", "紧凑", "已完成轮次单行紧凑展示，点按展开工具详情。"),
+                        Triple("normal", "标准", "运行中展开实时步骤，完成后折叠为摘要。"),
+                        Triple("verbose", "详细", "始终完整展开思考过程、差异对比和工具输出。"),
+                    ),
+                    selected = state.subagentDetail,
+                    hairline = hairline,
+                    footer = "在工作区面板查看子代理时，步骤默认展开多少（默认「详细」，与主对话独立）；手动展开或收起过的步骤会保留你的选择。",
+                    onSelect = { state.updateSubagentDetail(it) },
                 )
 
                 SettingsPage.SendWhileRunning -> SettingsChoiceListPage(
@@ -1080,6 +1100,12 @@ private fun SettingsGeneralPage(
         "verbose" -> "详细"
         else -> "标准"
     }
+    val subagentDetailLabel = when (state.subagentDetail) {
+        "minimal" -> "极简"
+        "compact" -> "紧凑"
+        "normal" -> "标准"
+        else -> "详细"
+    }
     val sendRunningLabel = if (state.sendWhileRunning == "steer") "立即引导" else "排队等待"
 
     Column(
@@ -1101,6 +1127,8 @@ private fun SettingsGeneralPage(
             SettingsNavRow("新对话输入框位置", "MessageSquareText", value = placementLabel, onClick = { onNavigate(SettingsPage.NewSessionComposer) })
             SettingsDivider(hairline)
             SettingsNavRow("步骤展开程度", "SlidersHorizontal", value = detailLabel, onClick = { onNavigate(SettingsPage.ChatDetail) })
+            SettingsDivider(hairline)
+            SettingsNavRow("侧栏子代理展开程度", "GitBranch", value = subagentDetailLabel, onClick = { onNavigate(SettingsPage.SubagentDetail) })
             SettingsDivider(hairline)
             SettingsNavRow("运行中发送方式", "Zap", value = sendRunningLabel, onClick = { onNavigate(SettingsPage.SendWhileRunning) })
         }
@@ -1664,6 +1692,7 @@ private fun SettingsChoiceListPage(
     options: List<Triple<String, String, String>>,
     selected: String,
     hairline: Color,
+    footer: String? = null,
     onSelect: (String) -> Unit,
 ) {
     val c = AA.colors
@@ -1673,6 +1702,7 @@ private fun SettingsChoiceListPage(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(
             Modifier
@@ -1701,6 +1731,14 @@ private fun SettingsChoiceListPage(
                     if (active) AASymbol("Check", size = 16.dp, tint = c.label)
                 }
             }
+        }
+        footer?.takeIf { it.isNotBlank() }?.let { note ->
+            AAText(
+                note,
+                font = AAFonts.footnote,
+                color = c.secondaryLabel,
+                modifier = Modifier.padding(horizontal = 8.dp),
+            )
         }
     }
 }
@@ -1867,7 +1905,7 @@ private fun SettingsEncryptionPage(state: AppState, hairline: Color) {
     ) {
         SettingsSection(title = "已配对加密设备（${trusted.size}）") {
             if (trusted.isEmpty()) {
-                AAText("暂无本地钉扎的端到端加密设备。", font = AAFonts.subheadline, color = c.secondaryLabel, modifier = Modifier.padding(16.dp))
+                AAText("还没有已配对的端到端加密设备。", font = AAFonts.subheadline, color = c.secondaryLabel, modifier = Modifier.padding(16.dp))
             } else {
                 trusted.forEachIndexed { idx, rec ->
                     if (idx > 0) SettingsDivider(hairline)

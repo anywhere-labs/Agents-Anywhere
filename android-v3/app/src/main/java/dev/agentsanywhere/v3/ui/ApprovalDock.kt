@@ -631,7 +631,7 @@ private fun ApprovalFormBody(
             if (formState.isLastStep) {
                 key("form_submit_${formState.currentStep}") {
                     GlassButton(
-                        title = formAction.label.ifBlank { "提交" },
+                        title = formAction.label.ifBlank { "发送回答" },
                         prominent = true,
                         enabled = enabled,
                         height = 44.dp,
