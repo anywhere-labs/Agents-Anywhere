@@ -2,24 +2,25 @@
 
 README 使用统一的纯色暗黑画布（`#080808`）与 Agents Anywhere v3 真实产品截图，针对 GitHub 正文宽度离线排版为 1800px 宽的轻量 WebP 展图。除对真实截图中的个人账号邮箱与共享设备昵称做无痕示例化脱敏（`alex@example.com` / `studio`）外，不篡改或生成产品界面。
 
-## 品牌规则
+## 品牌与构图规则
 
 - **Wordmark 表示 Agents Anywhere 品牌与项目。** 使用 Caveat、500 字重、原始字距，保持完整名称，不做拉伸或重新描绘。
 - **Icon 只在明确指代 App 时使用。** 不作为项目名称前的装饰，不与 wordmark 组合或并排出现。
 - README 主视觉只有 wordmark，没有额外 App icon。截图里原本存在的 App 图标属于真实界面，保持原样。
 - 正文使用普通文本书写产品名称；不要把每次品牌提及都替换成图片，也不在下载表的每一行重复放 icon。
 - 历史 `docs/brand/agents-anywhere-wordmark-*.png` 实际包含 icon 与文字组合，不用于本次 README 或新的品牌展示。
+- **真实边框与克制构图**：Apple 设备（MacBook Pro、iPhone、iPad Pro）使用 Apple Design Resources 官方硬件边框合成后的成品图（不旋转、不拼贴虚构边框）；非 Apple 设备（Windows、Android）直接以干净原图呈现，不强加仿制外框；除 Apple 经典设备家族组合（MacBook Pro + iPhone）外，各面板彼此留白、不互相遮挡。
 
 ## 文件与来源
 
 | 输出 | 内容 |
 | --- | --- |
-| `../images/readme-hero-zh.webp` / `readme-hero-en.webp` | 独立 Caveat wordmark、双语主标题、6 款主力 Agent 标识矩阵（含 18 款内置 Agent 说明）、Windows 11 Bloom 悬浮三栏工作台与 iPhone 计划审阅卡片。 |
-| `../images/readme-workbench.webp` | macOS 深色设备 18 款内置 Agent 管理页 + macOS 浅色毛玻璃三栏工作区与右侧预览叠层对照。 |
-| `../images/readme-mobile.webp` | iPadOS 横屏分栏高风险命令审批卡片 + iPhone 与像素级 1:1 液态玻璃复刻的 Android 手机同页面对照。 |
-| `../images/readme-orches.webp` | macOS Orches 一键安装与多 Agent 分工页 + 已发与排队中的内联 `@` 引用胶囊特写 + iPhone `@` 资源选择器浮层。 |
+| `../images/readme-hero-zh.webp` / `readme-hero-en.webp` | 独立 Caveat wordmark、双语主标题、6 款主力 Agent 标识矩阵（含 18 款内置 Agent 说明），搭配 MacBook Pro 14"（macOS 三栏工作区）与 iPhone（计划审阅卡片）Apple 设备家族组合。 |
+| `../images/readme-workbench.webp` | 完整无遮挡的 Windows 11 Bloom 深色三栏桌面工作台，呈现设备/会话侧栏、对话主区与代码预览。 |
+| `../images/readme-mobile.webp` | iPad Pro 11" 横屏分栏高风险命令审批卡片 + iPhone 与像素级 1:1 液态玻璃复刻的 Android 手机同页面并排对照（涵盖 iPhone、iPad、iPhone Duo 与 Android）。 |
+| `../images/readme-orches.webp` | 清晰双栏零遮挡布局：左上为 macOS Orches 一键安装与编排页，左下为已发与排队中的内联 `@` 引用胶囊特写，右侧为 iPhone `@` 资源选择器浮层。 |
 
-所有脱敏后的原始输入与 SHA-256 校验均保留在 `sources/` 与 `provenance.json` 中，复现不依赖外部仓库或本机路径。设备外框采用极简 CSS 圆角描边与阴影绘制，不复制任何第三方官方设备边框资源库。Caveat 字体及其 SIL Open Font License 保留在 `sources/`；Agent 单色标识取自本仓库 `web-v3/components/workbench/agent-marks.ts` 与既有 `sources/agents/`，名称与图形归各自权利人所有。
+所有脱敏后的原始输入与 SHA-256 校验均保留在 `sources/` 与 `provenance.json` 中，复现不依赖外部仓库或本机路径。Apple 硬件外框（MacBook Pro (M5) 14" Space Black、iPhone 17 Black、iPad Pro (M5) 11" Space Black Landscape）源自 [Apple Design Resources](https://developer.apple.com/design/resources/)，仅作为包含真实产品界面的成品展示图提交，仓库不分发独立的原始 Apple 边框模板库。Caveat 字体及其 SIL Open Font License 保留在 `sources/`；Agent 单色标识取自本仓库 `web-v3/components/workbench/agent-marks.ts` 与既有 `sources/agents/`，名称与图形归各自权利人所有。
 
 ## 离线渲染
 

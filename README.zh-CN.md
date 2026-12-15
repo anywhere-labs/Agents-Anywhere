@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://www.agents-anywhere.com"><img src="docs/images/readme-hero-zh.webp" alt="Agents Anywhere：跨设备的开源 Agent 工作台。内置 18 款主流 Agent，支持本地优先、可选端到端加密、多 Agent 协同与原生模型网关。" width="100%"></a>
+  <a href="https://www.agents-anywhere.com"><img src="docs/images/readme-hero-zh.webp" alt="Agents Anywhere：跨设备的开源 Agent 工作台，展示 MacBook Pro 三栏工作区与 iPhone 计划审阅卡片，内置 18 款主流 Agent。" width="100%"></a>
 </p>
 
 <p align="center">
@@ -46,8 +46,8 @@
 - **macOS**：Apple Silicon / Intel，已签名并公证；支持应用内静默更新。
 - **Windows**：x64 桌面工作台（内含托管 Connector 与 `anywhere-cli` / `orches` 一键安装到 PATH）；支持静默原位更新重启。
 - **Linux / 无界面服务器**：Node.js ≥ 22.5，运行 `npm install -g anywhere-cli@beta` 后执行 `anywhere-cli serve` 接入设备。
-- **iOS / iPadOS**：原生 SwiftUI 液态玻璃客户端（支持灵动岛与实时推送），iOS / iPadOS 26+；v3 测试版可通过 TestFlight 抢先体验。
-- **Android**：原生 Jetpack Compose 客户端（Android 10+ / API 29+），支持应用内更新检测与校验覆盖安装。
+- **iOS / iPadOS**：原生 SwiftUI 液态玻璃客户端，全面适配 iPhone、iPad 与 **iPhone Duo** 折叠屏（支持灵动岛与实时推送），iOS / iPadOS 26+；v3 测试版可通过 TestFlight 抢先体验。
+- **Android**：原生 Jetpack Compose 客户端，适配手机、平板与折叠屏（Android 10+ / API 29+），支持应用内更新检测与校验覆盖安装。
 - **版本说明与历史稳定线**：当前 `main` 为 v3 主线，最新预发布为 [v3.0.0-beta.8](docs/releases/3.0.0-beta.8.md)（完整改动见 [CHANGELOG.md](CHANGELOG.md)）。v3 与 v2.x 相互独立，不会覆盖原有 v2 数据；如需查阅或维护 v2.x 稳定线，见 [2.2.0 发布说明](docs/releases/2.2.0.md)、[2.0.3 发布说明](docs/releases/2.0.3.md) 与 [升级指南](docs/upgrading.md)。
 
 </details>
@@ -68,7 +68,7 @@
 ## 桌面工作台与多 Agent 管理
 
 <p align="center">
-  <img src="docs/images/readme-workbench.webp" alt="Agents Anywhere 桌面工作台：左侧为深色设备 18 款内置 Agent 管理页，右侧为 macOS 浅色毛玻璃三栏工作区与文档预览。" width="100%">
+  <img src="docs/images/readme-workbench.webp" alt="Agents Anywhere Windows 11 桌面工作台：深色三栏工作区，左侧切换设备与会话，中间进行多 Agent 对话，右侧实时浏览代码与文件。" width="100%">
 </p>
 
 <a id="可以做什么"></a>
@@ -86,17 +86,17 @@
 ## 移动端：iOS、iPadOS 与 Android
 
 <p align="center">
-  <img src="docs/images/readme-mobile.webp" alt="iOS、iPadOS 与 Android 原生客户端真实截图：iPadOS 展示高风险命令审批卡片，左右分别为 iPhone 与像素级 1:1 复刻液态玻璃的 Android 手机界面。" width="100%">
+  <img src="docs/images/readme-mobile.webp" alt="iOS、iPadOS 与 Android 原生客户端真实截图：居中为 iPad Pro 高风险命令审批卡片，左侧为 iPhone，右侧为像素级 1:1 复刻液态玻璃的 Android 手机界面。" width="100%">
 </p>
 
-离开工位后用手机跟进进度、批准命令或审阅实现计划，在 iPad 分栏工作区对照日志与代码，回到电脑继续接着做。**手机负责控制，工作电脑负责执行。**
+离开工位后用手机跟进进度、批准命令或审阅实现计划，在 iPad 分栏或 **iPhone Duo** / Android 折叠屏展开态下对照日志与代码，回到电脑继续接着做。**手机负责控制，工作电脑负责执行。**
 
 > 顺便一提——上面右侧的 **Android 客户端** 并不是放错了图：我们用 Jetpack Compose 为 Android 做了像素级 1:1 校准的 iOS 液态玻璃光学材质、柔和边缘与跟手手势，让双端手感同样顺滑。
 
 ## Orches 多 Agent 编排与 `@` 跨设备协同
 
 <p align="center">
-  <img src="docs/images/readme-orches.webp" alt="Orches 一键安装页、对话中已发与排队中的内联 @ 引用胶囊（覆盖会话、文件、项目、Agent 与加密设备），以及手机端 @ 资源引用选择器。" width="100%">
+  <img src="docs/images/readme-orches.webp" alt="macOS Orches 一键安装与配置页、对话中已发与排队中的内联 @ 引用胶囊（覆盖会话、文件、项目、Agent 与加密设备），以及右侧 iPhone 端 @ 资源引用选择器。" width="100%">
 </p>
 
 让你的编码 Agent 彼此分工与接力：

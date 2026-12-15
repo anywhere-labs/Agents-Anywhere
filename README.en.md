@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://www.agents-anywhere.com/en"><img src="docs/images/readme-hero-en.webp" alt="Agents Anywhere: an open-source agent workbench across your devices. 18 built-in agents, local-first with optional E2EE, multi-agent orchestration, and a native Model Gateway." width="100%"></a>
+  <a href="https://www.agents-anywhere.com/en"><img src="docs/images/readme-hero-en.webp" alt="Agents Anywhere: an open-source agent workbench across your devices, showing the macOS three-pane workspace on MacBook Pro and plan review on iPhone, with 18 built-in agents." width="100%"></a>
 </p>
 
 <p align="center">
@@ -46,8 +46,8 @@ The desktop client works **locally out of the box without creating an account**.
 - **macOS**: Apple Silicon / Intel, signed and notarized, with silent in-app updates.
 - **Windows**: x64 desktop workbench (with managed local Connector and one-click `anywhere-cli` / `orches` PATH installation) and silent in-place updates.
 - **Linux / headless servers**: Node.js ≥ 22.5; install with `npm install -g anywhere-cli@beta` and connect via `anywhere-cli serve`.
-- **iOS / iPadOS**: Native SwiftUI Liquid Glass app (Live Activities & push notifications), iOS / iPadOS 26+; try v3 builds on TestFlight.
-- **Android**: Native Jetpack Compose app (Android 10+ / API 29+) with in-app update checking and verified direct-APK upgrades.
+- **iOS / iPadOS**: Native SwiftUI Liquid Glass app tailored for iPhone, iPad, and **iPhone Duo** foldables (with Live Activities & push notifications), iOS / iPadOS 26+; try v3 builds on TestFlight.
+- **Android**: Native Jetpack Compose app for phones, tablets, and foldables (Android 10+ / API 29+), with in-app update checking and verified direct-APK upgrades.
 - **Release tracks**: `main` tracks v3; the latest pre-release is [v3.0.0-beta.8](docs/releases/3.0.0-beta.8.md) (see [CHANGELOG.md](CHANGELOG.md)). v3 is separate from v2.x and does not overwrite v2 data. For legacy v2.x releases, see [2.2.0](docs/releases/2.2.0.md), [2.0.3](docs/releases/2.0.3.md), and the [upgrade guide](docs/upgrading.md).
 
 </details>
@@ -68,7 +68,7 @@ The desktop client works **locally out of the box without creating an account**.
 ## Desktop workbench and multi-agent management
 
 <p align="center">
-  <img src="docs/images/readme-workbench.webp" alt="Agents Anywhere desktop workbench: dark-mode device page managing 18 built-in agents on the left, paired with a native light-mode macOS three-pane workspace and document preview on the right." width="100%">
+  <img src="docs/images/readme-workbench.webp" alt="Agents Anywhere desktop workbench on Windows 11: dark three-pane layout with devices and sessions on the left, live agent timeline in the center, and file & code preview on the right." width="100%">
 </p>
 
 <a id="features"></a>
@@ -86,17 +86,17 @@ Model accounts and usage charges follow the rules of the agent or provider you u
 ## Mobile: iOS, iPadOS, and Android
 
 <p align="center">
-  <img src="docs/images/readme-mobile.webp" alt="Real native iOS, iPadOS, and Android clients: iPadOS split workspace showing a high-risk command approval card, flanked by iPhone and Android running the exact same calibrated Liquid Glass interface." width="100%">
+  <img src="docs/images/readme-mobile.webp" alt="Real native iOS, iPadOS, and Android clients: iPad Pro displaying a high-risk command approval card in the center, flanked by iPhone on the left and Android running the exact same calibrated Liquid Glass interface on the right." width="100%">
 </p>
 
-Follow long-running tasks, approve risky commands, or review implementation plans from your phone; open a full split workspace on your iPad; then pick right back up at your desk. **Your phone controls the work; your connected machine runs it.**
+Follow long-running tasks, approve risky commands, or review implementation plans from your phone; open a split workspace on iPad, **iPhone Duo**, or Android foldables to read logs alongside code; then pick right back up at your desk. **Your phone controls the work; your connected machine runs it.**
 
 > And yes — the phone on the right really is **Android**. We calibrated our Jetpack Compose Liquid Glass optics, dual-scale soft edges, and gestures to match iOS 1:1.
 
 ## Orches multi-agent orchestration & `@` mentions
 
 <p align="center">
-  <img src="docs/images/readme-orches.webp" alt="Orches one-click setup on macOS, inline @ mention pills rendered inside sent and queued messages (sessions, files, projects, agents, and encrypted devices), and the mobile @ resource picker." width="100%">
+  <img src="docs/images/readme-orches.webp" alt="Orches one-click setup on macOS, inline @ mention pills rendered inside sent and queued messages (sessions, files, projects, agents, and encrypted devices), and the iPhone @ resource picker on the right." width="100%">
 </p>
 
 Let your coding agents delegate to and hand off work across machines:
