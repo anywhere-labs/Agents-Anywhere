@@ -14,7 +14,14 @@ describe("Panel command logs, Git failure disclosure, and floating status capsul
     // Collapsed log rows render from slot summary (ScrollTextIcon unless slot.status === 'running')
     expect(src).toContain('if (slot.kind === "log")')
     expect(src).toContain('slot.status === "running"')
+    expect(src).toContain("slot.capabilities?.interrupt?.available")
+    expect(src).toContain("tunnelManager")
+    expect(src).toContain(".stopSlot(device, sessionId, slot.id)")
     expect(src).toContain("setRetryNonce")
+
+    const tunnelSrc = readFileSync(path.join(root, "lib/mesh/device-tunnel.ts"), "utf8")
+    expect(tunnelSrc).toContain("async stopSlot(")
+    expect(tunnelSrc).toContain(".interrupt(sessionId, slotId)")
   })
 
   it("prevents side-panel tab-bar horizontal shift and new-tab remount jitter across tab switches", () => {
@@ -83,6 +90,9 @@ describe("Panel command logs, Git failure disclosure, and floating status capsul
       "panel.gitFailureReason",
       "panel.copyReason",
       "panel.slotEmpty",
+      "panel.stopTask",
+      "panel.stoppingTask",
+      "panel.stopTaskFailed",
       "statusCapsule.detailTitle",
       "statusCapsule.noticesTitle",
       "statusCapsule.networkOffline",

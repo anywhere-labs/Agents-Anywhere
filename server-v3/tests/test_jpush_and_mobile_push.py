@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 from dataclasses import replace
+from pathlib import Path
 
 import httpx
 import pytest
@@ -16,8 +17,11 @@ from aa_control.core.config import (
 )
 from aa_control.core.models import PushNotificationRequest
 from aa_control.core.push import (
+    DEFAULT_DEVICE_COLOR_COUNT,
+    DEVICE_COLOR_PALETTE,
     ENCRYPTED_PUSH_TITLE,
     GENERIC_ENCRYPTED_ALERTS,
+    resolve_device_color_id,
     validate_mobile_push_token,
 )
 from aa_control.infra.push import (
@@ -29,7 +33,7 @@ from aa_control.infra.push import (
     PushRetryableError,
     PushTokenInvalidError,
 )
-from aa_control.infra.push.payload import build_jpush_payload, build_notice
+from aa_control.infra.push.payload import build_apns_payload, build_jpush_payload, build_notice
 
 
 def _sample_envelope(
@@ -141,6 +145,78 @@ def test_build_jpush_payload_android_and_ios_including_encrypted_redline() -> No
     assert android_payload["options"]["time_to_live"] == 86400
     assert android_payload["options"]["classification"] == 1
     assert android_payload["options"]["third_party_channel"] == {"xiaomi": {"channel_id": "mi_alerts"}}
+
+    # 1b) Agent ID + device color propagate into Android/iOS JPush extras, APNs payload, and Web Push,
+    #     and enable iOS mutable-content so UNNotificationServiceExtension can render the Agent+color icon.
+    rich_env = PushDeliveryEnvelope(
+        job_id="push_job_rich",
+        client_id="client_ios_rich",
+        platform="ios",
+        push_token="jpush_reg_rich",
+        device_id="dev_abc",
+        event_type="activity",
+        encrypted_device=False,
+        title="回复已完成",
+        body="Antigravity · mac",
+        session_id="antigravity:s1",
+        attempt=1,
+        agent_id="antigravity",
+        device_color="crimson",
+    )
+    rich_notice = build_notice(rich_env)
+    jpush_ios = build_jpush_payload(
+        rich_notice,
+        platform="ios",
+        registration_id=rich_env.push_token,
+        job_id=rich_env.job_id,
+    )
+    assert jpush_ios["notification"]["ios"]["mutable-content"] is True
+    assert jpush_ios["notification"]["ios"]["extras"]["aa_agent_id"] == "antigravity"
+    assert jpush_ios["notification"]["ios"]["extras"]["aa_device_color"] == "crimson"
+
+    jpush_android = build_jpush_payload(
+        rich_notice,
+        platform="android",
+        registration_id="jpush_reg_android_rich",
+        job_id=rich_env.job_id,
+    )
+    assert jpush_android["notification"]["android"]["extras"]["aa_agent_id"] == "antigravity"
+    assert jpush_android["notification"]["android"]["extras"]["aa_device_color"] == "crimson"
+
+    apns_rich = build_apns_payload(rich_notice)
+    assert apns_rich["aps"]["mutable-content"] == 1
+    assert apns_rich["aa"]["agent_id"] == "antigravity"
+    assert apns_rich["aa"]["device_color"] == "crimson"
+
+    # Encrypted devices MUST strip agent_id even if present on envelope, while retaining non-sensitive device_color.
+    enc_rich_env = PushDeliveryEnvelope(
+        job_id="push_job_enc_rich",
+        client_id="client_ios_enc",
+        platform="ios",
+        push_token="jpush_reg_enc",
+        device_id="dev_enc",
+        event_type="approval",
+        encrypted_device=True,
+        title="SECRET",
+        body="SECRET",
+        session_id="secret:1",
+        attempt=1,
+        agent_id="antigravity",
+        device_color="rose",
+    )
+    enc_rich_notice = build_notice(enc_rich_env)
+    assert enc_rich_notice.agent_id is None
+    assert enc_rich_notice.device_color == "rose"
+    enc_apns = build_apns_payload(enc_rich_notice)
+    assert "agent_id" not in enc_apns["aa"]
+    assert enc_apns["aa"]["device_color"] == "rose"
+    assert enc_apns["aps"]["mutable-content"] == 1
+    assert resolve_device_color_id("dev_abc", "crimson") == "crimson"
+    assert resolve_device_color_id("dev_abc", "teal") == "teal"
+    assert resolve_device_color_id("dev_abc", "yellow") == "yellow"
+    assert resolve_device_color_id("dev_abc", None) in {
+        "emerald", "blue", "violet", "amber", "rose", "orange", "green", "crimson"
+    }
 
     # 2) Normal Android activity uses default channel and lower TTL.
     activity_env = _sample_envelope(platform="android", event_type="activity", encrypted=False)
@@ -491,3 +567,25 @@ async def test_mobile_push_token_http_api_and_end_to_end_jpush_delivery(
             del_again = await client.delete("/push/token", headers=h1, params={"client_id": "cli_ios_1"})
             assert del_again.status_code == 200
             assert del_again.json() == {"ok": True, "removed": False}
+
+            # GET /push/config exposes active ios_route / android_route so mobile clients register the matching token.
+            cfg_res = await client.get("/push/config")
+            assert cfg_res.status_code == 200
+            assert cfg_res.json() == {
+                "ios_route": "jpush",
+                "android_route": "jpush",
+                "web_push_enabled": False,
+                "vapid_public_key": None,
+                "apns_live_activity_enabled": False,
+            }
+
+
+def test_device_palette_matches_shared_contract() -> None:
+    contract_path = Path(__file__).resolve().parents[2] / "contracts" / "aa-v3" / "device-palette.json"
+    contract = json.loads(contract_path.read_text(encoding="utf-8"))
+    assert contract["schema_version"] == 1
+    assert contract["contract"] == "aa-v3/device-palette"
+    assert DEFAULT_DEVICE_COLOR_COUNT == contract["default_fallback_count"]
+    assert list(DEVICE_COLOR_PALETTE) == [s["id"] for s in contract["swatches"]]
+    for vec in contract["hash_vectors"]:
+        assert resolve_device_color_id(vec["device_id"], None) == vec["expected_id"]

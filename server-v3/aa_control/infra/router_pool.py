@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -25,15 +26,17 @@ from aa_control.core.models import (
     DeviceAdminCloseTunnelSessionsResponse,
     DeviceAdminForceLogoutRequest,
     DeviceAdminForceLogoutResponse,
+    DeviceAdminPairingStartRequest,
     DeviceAdminPingResponse,
     DeviceAdminRenameRequest,
     DeviceAdminRenameResponse,
+    DeviceAdminRevokeCollaboratorClientsRequest,
+    DeviceAdminRevokeCollaboratorClientsResponse,
     DeviceAdminSetColorRequest,
     DeviceAdminSetColorResponse,
     DeviceAdminUpdateInfo,
     EmptyRequest,
     PairingRevealRequest,
-    PairingStartRequest,
     PairingStartResponse,
     PairingStatusRequest,
     PairingStatusResponse,
@@ -72,6 +75,15 @@ class OpenedRouterTunnel:
     expires_at: str
 
 
+@dataclass(frozen=True)
+class ActiveRouterTunnel:
+    tunnel_id: str
+    instance_id: str
+    principal: str
+    connections: int
+    online: bool
+
+
 class _DynamicPayload(BaseModel):
     model_config = {"extra": "allow"}
 
@@ -107,9 +119,12 @@ class RouterPoolPort(Protocol):
         ttl_seconds: int,
         e2e_key: str | None = None,
         preferred_router_ids: tuple[str, ...] = (),
+        service_methods: Mapping[str, tuple[str, ...]] | None = None,
     ) -> OpenedRouterTunnel: ...
 
     async def revoke_tunnel(self, tunnel_id: str) -> bool: ...
+
+    async def list_tunnels(self) -> list[ActiveRouterTunnel]: ...
 
     async def call_device_admin(
         self,
@@ -138,6 +153,7 @@ _DEFAULT_ROUTER_RPC_TIMEOUT_SECONDS = 10.0
 _REGISTRY_LIST_TIMEOUT_SECONDS = 8.0
 _OPEN_TUNNEL_TIMEOUT_SECONDS = 12.0
 _REVOKE_TUNNEL_TIMEOUT_SECONDS = 5.0
+_LIST_TUNNELS_TIMEOUT_SECONDS = 3.0
 _SERVE_DRAIN_TIMEOUT_SECONDS = 5.0
 _OFFLINE_REASONS = frozenset({"instance_unknown", "instance_offline", "instance_draining", "instance_lost"})
 
@@ -480,6 +496,7 @@ class MeshCallRouterPool:
         ttl_seconds: int,
         e2e_key: str | None = None,
         preferred_router_ids: tuple[str, ...] = (),
+        service_methods: Mapping[str, tuple[str, ...]] | None = None,
     ) -> OpenedRouterTunnel:
         candidates = self._ordered_endpoints(preferred_router_ids)
         last_router_error: Exception | None = None
@@ -491,8 +508,8 @@ class MeshCallRouterPool:
             mesh = self._meshes.get(ep.id)
             if mesh is None:
                 continue
-            # Intersect requested 7 business services with those currently registered by this instance
-            # so headless/partial Connectors can still accept tunnels cleanly.
+            # Intersect requested 7 business services (or collaborator method allowlist) with those
+            # currently registered by this instance so headless/partial Connectors accept tunnels cleanly.
             try:
                 registered_services = await asyncio.wait_for(
                     mesh.registry.list(),
@@ -504,11 +521,29 @@ class MeshCallRouterPool:
                 last_router_id = ep.id
                 continue
             checked_any_registry = True
-            active_scopes = [
-                TunnelScope(service=svc.name, methods=["*"])
-                for svc in registered_services
-                if svc.name in TUNNEL_SCOPES and any(inst.id == device_id for inst in svc.instances)
-            ]
+            if service_methods is not None:
+                active_scopes = []
+                for svc in registered_services:
+                    allowed = service_methods.get(svc.name)
+                    if not allowed or not any(inst.id == device_id for inst in svc.instances):
+                        continue
+                    if "*" in allowed:
+                        active_scopes.append(TunnelScope(service=svc.name, methods=["*"]))
+                        continue
+                    served = {
+                        m.name
+                        for m in svc.methods
+                        if (not m.instances) or (device_id in m.instances)
+                    }
+                    matched = [m for m in allowed if m in served] if svc.methods else list(allowed)
+                    if matched:
+                        active_scopes.append(TunnelScope(service=svc.name, methods=matched))
+            else:
+                active_scopes = [
+                    TunnelScope(service=svc.name, methods=["*"])
+                    for svc in registered_services
+                    if svc.name in TUNNEL_SCOPES and any(inst.id == device_id for inst in svc.instances)
+                ]
             if not active_scopes:
                 continue
             try:
@@ -575,6 +610,48 @@ class MeshCallRouterPool:
         )
         return any(results)
 
+    async def list_tunnels(self) -> list[ActiveRouterTunnel]:
+        """List currently open tunnels across router clusters (best-effort; degrades gracefully on timeout)."""
+        groups = self._endpoint_cluster_groups()
+        if not groups:
+            return []
+
+        async def _list_group(group: list[RouterEndpoint]) -> list[ActiveRouterTunnel]:
+            for ep in group:
+                mesh = self._meshes.get(ep.id)
+                if mesh is None:
+                    continue
+                try:
+                    tunnels = await asyncio.wait_for(
+                        mesh.tunnels.list(),
+                        timeout=_LIST_TUNNELS_TIMEOUT_SECONDS,
+                    )
+                    return [
+                        ActiveRouterTunnel(
+                            tunnel_id=t.tunnel_id,
+                            instance_id=t.instance_id,
+                            principal=t.principal,
+                            connections=max(0, int(getattr(t, "connections", 0) or 0)),
+                            online=bool(getattr(t, "online", True)),
+                        )
+                        for t in tunnels
+                    ]
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("list_tunnels failed on router={}: {}", ep.id, exc)
+                    continue
+            return []
+
+        per_group = await asyncio.gather(*(_list_group(g) for g in groups), return_exceptions=False)
+        deduped: dict[str, ActiveRouterTunnel] = {}
+        for batch in per_group:
+            for item in batch:
+                existing = deduped.get(item.tunnel_id)
+                if existing is None or item.connections > existing.connections:
+                    deduped[item.tunnel_id] = item
+        return list(deduped.values())
+
     async def call_device_admin(
         self,
         *,
@@ -603,8 +680,11 @@ class MeshCallRouterPool:
         elif method == "force_logout":
             req_model = DeviceAdminForceLogoutRequest.model_validate(payload)
             resp_cls = DeviceAdminForceLogoutResponse
+        elif method == "revoke_collaborator_clients":
+            req_model = DeviceAdminRevokeCollaboratorClientsRequest.model_validate(payload)
+            resp_cls = DeviceAdminRevokeCollaboratorClientsResponse
         elif method == "pairing_start":
-            req_model = PairingStartRequest.model_validate(payload)
+            req_model = DeviceAdminPairingStartRequest.model_validate(payload)
             resp_cls = PairingStartResponse
         elif method == "pairing_reveal":
             req_model = PairingRevealRequest.model_validate(payload)

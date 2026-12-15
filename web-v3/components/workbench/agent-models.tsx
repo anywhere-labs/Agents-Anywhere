@@ -31,6 +31,7 @@ import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Textarea } from "@/components/ui/textarea"
 import { Card, Group, Row } from "@/components/workbench/settings-parts"
+import { MagpieAgentModelGroup } from "@/components/workbench/magpie-agent-models"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
@@ -44,6 +45,7 @@ import {
   type BindingDriftResult,
   type ModelProviderProfile,
 } from "@/lib/providers/gateway"
+import { isMagpieSupportedAgent } from "@/lib/providers/magpie"
 import { useOptionalAssistant } from "@/lib/state/assistant-context"
 import type {
   AgentEntry,
@@ -56,7 +58,14 @@ import type {
   ProviderList,
 } from "@/lib/types/v3"
 import { isGatewayUrl } from "@/lib/workbench/agents"
-import { formatUsageReset, subscriptionUsageCache, usageWindowKey, useSubscriptionUsage } from "@/lib/workbench/subscription-usage"
+import {
+  formatUsageAge,
+  formatUsageReset,
+  subscriptionUsageCache,
+  usageWindowKey,
+  useSubscriptionUsage,
+  useUsageClock,
+} from "@/lib/workbench/subscription-usage"
 import { cn } from "@/lib/utils"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
@@ -241,6 +250,13 @@ export function AgentModels({
   onSignIn?: () => void
 }) {
   const [usageNonce, setUsageNonce] = useState(0)
+  const [magpieUnsupported, setMagpieUnsupported] = useState(false)
+
+  useEffect(() => {
+    setMagpieUnsupported(false)
+  }, [agentId, device?.id])
+
+  const useMagpie = isMagpieSupportedAgent(agentId) && !magpieUnsupported
 
   const handleSwitched = (providerId: string | null) => {
     if (device) subscriptionUsageCache.invalidate(tunnelManager, device.id, agentId)
@@ -261,15 +277,27 @@ export function AgentModels({
           onSignIn={onSignIn}
         />
       )}
-      {entry.cc_switch && (
-        <ProvidersGroup
+      {useMagpie ? (
+        <MagpieAgentModelGroup
           tunnelManager={tunnelManager}
           device={device}
           agentId={agentId}
           entry={entry}
           online={online}
           onSwitched={handleSwitched}
+          onUnsupported={() => setMagpieUnsupported(true)}
         />
+      ) : (
+        entry.cc_switch && (
+          <ProvidersGroup
+            tunnelManager={tunnelManager}
+            device={device}
+            agentId={agentId}
+            entry={entry}
+            online={online}
+            onSwitched={handleSwitched}
+          />
+        )
       )}
     </>
   )
@@ -295,7 +323,7 @@ function UsageGroup({
   onSignIn?: () => void
 }) {
   const { t, locale } = useI18n()
-  const { usage, loading, error: failure, refresh } = useSubscriptionUsage({
+  const { usage, loading, error: failure, fetchedAt, liveAt, refresh } = useSubscriptionUsage({
     tunnelManager,
     device,
     agentId,
@@ -303,9 +331,15 @@ function UsageGroup({
     refreshNonce,
   })
 
+  const hasValidUsage = Boolean(usage && usage.status === "ok")
+  const clockNow = useUsageClock(hasValidUsage)
+  const referenceNow = usage ? Math.max(clockNow, usage.queried_at, fetchedAt, liveAt) : Math.max(clockNow, fetchedAt)
+  const ageLabel =
+    hasValidUsage && usage ? formatUsageAge(usage.queried_at, referenceNow, locale, t("models.usageAgeJustNow")) : null
+
   let body: React.ReactNode
   if (!online && !usage) body = <p className="py-3 text-sm text-muted-foreground">{t("newConv.offline")}</p>
-  else if (failure) body = <p className="py-3 text-sm text-muted-foreground">{t("models.usageError", { error: failure })}</p>
+  else if (failure && !hasValidUsage) body = <p className="py-3 text-sm text-muted-foreground">{t("models.usageError", { error: failure })}</p>
   else if (!usage) {
     body = (
       <>
@@ -347,7 +381,7 @@ function UsageGroup({
         {usage.windows.map((window) => {
           const percent = Math.min(100, Math.max(0, window.used_percent))
           const resets = window.resets_at
-            ? formatUsageReset(window.resets_at, usage.queried_at, locale, (when) => t("models.resetsIn", { when }))
+            ? formatUsageReset(window.resets_at, referenceNow, locale, (when) => t("models.resetsIn", { when }))
             : null
           const key = usageWindowKey(window.name)
           return (
@@ -367,7 +401,13 @@ function UsageGroup({
                 aria-valuemin={0}
                 aria-valuemax={100}
               >
-                <div className={cn("h-full rounded-full bg-foreground/70", percent >= 90 && "bg-destructive")} style={{ width: `${percent}%` }} />
+                <div
+                  className={cn(
+                    "h-full rounded-full transition-[width] duration-200 motion-reduce:transition-none",
+                    percent >= 90 ? "bg-destructive" : "bg-foreground/80"
+                  )}
+                  style={{ width: `${percent}%` }}
+                />
               </div>
             </div>
           )
@@ -387,6 +427,9 @@ function UsageGroup({
             </span>
           </Row>
         )}
+        {failure && (
+          <p className="py-2 text-xs text-muted-foreground">{t("models.usageError", { error: failure })}</p>
+        )}
       </>
     )
   }
@@ -395,9 +438,16 @@ function UsageGroup({
     <Group
       title={t("models.usage")}
       action={
-        <Button variant="ghost" size="icon-xs" aria-label={t("common.refresh")} disabled={!online || loading} onClick={() => void refresh()}>
-          <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
-        </Button>
+        <>
+          {ageLabel && (
+            <span className="text-xs tabular-nums text-muted-foreground" data-slot="usage-updated-age">
+              {ageLabel}
+            </span>
+          )}
+          <Button variant="ghost" size="icon-xs" aria-label={t("common.refresh")} disabled={!online || loading} onClick={() => void refresh()}>
+            <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
+          </Button>
+        </>
       }
     >
       <Card>{body}</Card>

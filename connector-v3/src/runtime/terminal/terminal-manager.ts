@@ -165,6 +165,7 @@ export interface CreateTerminalOptions {
   rows?: number;
   shell?: string;
   args?: string[];
+  baseEnv?: Record<string, string>;
   env?: Record<string, string>;
   title?: string;
   owner?: TerminalOwner;
@@ -721,7 +722,7 @@ export class TerminalManager {
     const owner: TerminalOwner = opts.owner ?? "user";
     const requestedMode: TerminalMode = opts.mode ?? "pty";
 
-    const baseEnv: Record<string, string> = inheritedEnv();
+    const baseEnv: Record<string, string> = opts.baseEnv ? { ...opts.baseEnv } : inheritedEnv();
     if (opts.env) {
       for (const [k, v] of Object.entries(opts.env)) {
         if (typeof v !== "string") {
@@ -781,8 +782,16 @@ export class TerminalManager {
         delete env.COLUMNS;
         delete env.LINES;
         try {
+          const ptyCmd = IS_WINDOWS ? resolveSpawnCommand(executable, shellArgs, env) : null;
+          const ptyFile = ptyCmd && !ptyCmd.windowsVerbatimArguments ? ptyCmd.file : ptyCmd ? ptyCmd.file : executable;
+          const ptyArgs =
+            ptyCmd && !ptyCmd.windowsVerbatimArguments
+              ? ptyCmd.args
+              : ptyCmd
+                ? ["/d", "/s", "/c", executable, ...shellArgs]
+                : shellArgs;
           proc = wrapPty(
-            pty.spawn(executable, shellArgs, {
+            pty.spawn(ptyFile, ptyArgs, {
               name: env.TERM ?? "xterm-256color",
               cols,
               rows,

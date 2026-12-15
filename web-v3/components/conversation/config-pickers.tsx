@@ -43,10 +43,12 @@ import type { SelectionValue } from "@/lib/aap/web-client"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { ConfigOption } from "@/lib/types/v3"
 import {
+  formatUsageAge,
   formatUsageReset,
   usageWindowKey,
   usePickerUsageExpanded,
   useSubscriptionUsage,
+  useUsageClock,
   type UsageTunnelDevice,
 } from "@/lib/workbench/subscription-usage"
 import { cn } from "@/lib/utils"
@@ -515,18 +517,25 @@ function PickerUsageSection({
   const online = usageContext.device?.presence === "online"
   const active = usageContext.supported && online && Boolean(usageContext.agentId)
   const [expanded, setExpanded] = usePickerUsageExpanded(deviceId, usageContext.agentId)
-  const { usage, loading, error, refresh } = useSubscriptionUsage({
+  const { usage, loading, error, fetchedAt, liveAt, refresh } = useSubscriptionUsage({
     tunnelManager: usageContext.tunnelManager,
     device: usageContext.device,
     agentId: usageContext.agentId,
     enabled: open && active && expanded,
   })
 
+  const hasValidUsage = Boolean(usage && usage.status === "ok")
+  const clockNow = useUsageClock(open && active && expanded && hasValidUsage)
+
   if (!active) return null
+
+  const referenceNow = usage ? Math.max(clockNow, usage.queried_at, fetchedAt, liveAt) : Math.max(clockNow, fetchedAt)
+  const ageLabel =
+    hasValidUsage && usage ? formatUsageAge(usage.queried_at, referenceNow, locale, t("models.usageAgeJustNow")) : null
 
   let body: React.ReactNode = null
   if (expanded) {
-    if (error) {
+    if (error && !hasValidUsage) {
       body = <p className="text-xs text-muted-foreground">{t("models.usageError", { error })}</p>
     } else if (!usage) {
       body = (
@@ -553,14 +562,19 @@ function PickerUsageSection({
     } else if (usage.status === "error") {
       body = <p className="text-xs text-muted-foreground">{t("models.usageError", { error: usage.error ?? "" })}</p>
     } else if (usage.windows.length === 0) {
-      body = <p className="text-xs text-muted-foreground">{t("models.noWindows")}</p>
+      body = (
+        <div className="space-y-1">
+          <p className="text-xs text-muted-foreground">{t("models.noWindows")}</p>
+          {error && <p className="text-[11px] text-muted-foreground">{t("models.usageError", { error })}</p>}
+        </div>
+      )
     } else {
       body = (
         <div className="space-y-2">
           {usage.windows.map((window) => {
             const percent = Math.min(100, Math.max(0, window.used_percent))
             const resets = window.resets_at
-              ? formatUsageReset(window.resets_at, usage.queried_at, locale, (when) => t("models.resetsIn", { when }))
+              ? formatUsageReset(window.resets_at, referenceNow, locale, (when) => t("models.resetsIn", { when }))
               : null
             const key = usageWindowKey(window.name)
             return (
@@ -582,8 +596,8 @@ function PickerUsageSection({
                 >
                   <div
                     className={cn(
-                      "h-full rounded-full bg-foreground/70 transition-[width] duration-200",
-                      percent >= 90 && "bg-destructive"
+                      "h-full rounded-full transition-[width] duration-200 motion-reduce:transition-none",
+                      percent >= 90 ? "bg-destructive" : "bg-foreground/80"
                     )}
                     style={{ width: `${percent}%` }}
                   />
@@ -591,6 +605,7 @@ function PickerUsageSection({
               </div>
             )
           })}
+          {error && <p className="text-[11px] text-muted-foreground">{t("models.usageError", { error })}</p>}
         </div>
       )
     }
@@ -621,21 +636,28 @@ function PickerUsageSection({
             {expanded && usage?.plan && <span className="truncate font-normal opacity-80">· {usage.plan}</span>}
           </button>
           {expanded && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              className="mr-1 size-6 shrink-0 text-muted-foreground hover:text-foreground"
-              aria-label={t("common.refresh")}
-              disabled={loading}
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation()
-                void refresh()
-              }}
-            >
-              <RefreshCwIcon className={cn("size-3", loading && "animate-spin")} />
-            </Button>
+            <div className="mr-1 flex shrink-0 items-center gap-1">
+              {ageLabel && (
+                <span className="text-[11px] tabular-nums text-muted-foreground" data-slot="usage-updated-age">
+                  {ageLabel}
+                </span>
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                className="size-6 shrink-0 text-muted-foreground hover:text-foreground"
+                aria-label={t("common.refresh")}
+                disabled={loading}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  void refresh()
+                }}
+              >
+                <RefreshCwIcon className={cn("size-3", loading && "animate-spin")} />
+              </Button>
+            </div>
           )}
         </div>
         <div

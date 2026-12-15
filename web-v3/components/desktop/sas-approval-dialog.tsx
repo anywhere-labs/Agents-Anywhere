@@ -6,10 +6,11 @@
 //   Stage 2 (`awaiting_approval`): Displays generated 8-char `XXXX-XXXX` code -> "Reject" or "Code matches, confirm" (`decision="approve"`).
 
 import { useEffect, useState } from "react"
-import { LoaderCircleIcon, ShieldAlertIcon, ShieldCheckIcon, ShieldXIcon } from "lucide-react"
+import { LoaderCircleIcon, ShieldAlertIcon, ShieldCheckIcon, ShieldXIcon, UsersIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { useI18n } from "@/components/i18n-provider"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -105,6 +106,15 @@ export function SasApprovalDialog() {
   }
 
   const stage = awaiting.status
+  const isCollaborator = awaiting.role === "collaborator"
+  const requesterLabel =
+    awaiting.requester_display_name?.trim() ||
+    awaiting.requester_email?.trim() ||
+    t("desktop.sasCollaboratorRequester")
+  const requesterDetail =
+    awaiting.requester_display_name?.trim() && awaiting.requester_email?.trim()
+      ? `${awaiting.requester_display_name.trim()} (${awaiting.requester_email.trim()})`
+      : requesterLabel
 
   return (
     <Dialog
@@ -115,24 +125,53 @@ export function SasApprovalDialog() {
         }
       }}
     >
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-md" data-pairing-role={isCollaborator ? "collaborator" : "owner"}>
         <DialogHeader>
+          {isCollaborator && (
+            <div className="mb-1">
+              <Badge variant="warning">
+                <UsersIcon className="size-3" />
+                {t("desktop.sasCollaboratorBadge")}
+              </Badge>
+            </div>
+          )}
           <DialogTitle className="flex items-center gap-2">
-            <ShieldCheckIcon className="size-5 text-success" />
+            {isCollaborator ? (
+              <UsersIcon className="size-5 text-warning" />
+            ) : (
+              <ShieldCheckIcon className="size-5 text-success" />
+            )}
             {stage === "awaiting_approval"
-              ? t("desktop.sasApprovalTitle")
-              : t("desktop.sasRequestTitle")}
+              ? isCollaborator
+                ? t("desktop.sasCollaboratorApprovalTitle")
+                : t("desktop.sasApprovalTitle")
+              : isCollaborator
+                ? t("desktop.sasCollaboratorRequestTitle")
+                : t("desktop.sasRequestTitle")}
           </DialogTitle>
           <DialogDescription>
             {stage === "awaiting_approval"
-              ? t("desktop.sasApprovalDesc", { client: awaiting.client_label })
-              : t("desktop.sasRequestDesc", { client: awaiting.client_label })}
+              ? isCollaborator
+                ? t("desktop.sasCollaboratorApprovalDesc", { requester: requesterLabel })
+                : t("desktop.sasApprovalDesc", { client: awaiting.client_label })
+              : isCollaborator
+                ? t("desktop.sasCollaboratorRequestDesc", {
+                    requester: requesterLabel,
+                    client: awaiting.client_label,
+                  })
+                : t("desktop.sasRequestDesc", { client: awaiting.client_label })}
           </DialogDescription>
         </DialogHeader>
 
         {stage === "awaiting_allow" ? (
           <div className="min-w-0 space-y-4">
             <div className="space-y-2 rounded-2xl bg-background p-4 text-xs">
+              {isCollaborator && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-muted-foreground">{t("desktop.sasCollaboratorRequester")}</span>
+                  <span className="truncate font-medium text-foreground">{requesterDetail}</span>
+                </div>
+              )}
               <div className="flex items-center justify-between gap-2">
                 <span className="text-muted-foreground">{t("desktop.sasClientLabel")}</span>
                 <span className="truncate font-medium text-foreground">{awaiting.client_label}</span>
@@ -166,7 +205,7 @@ export function SasApprovalDialog() {
                 ) : (
                   <ShieldCheckIcon className="size-4" />
                 )}
-                {t("desktop.sasAllow")}
+                {isCollaborator ? t("desktop.sasAllowCollaborator") : t("desktop.sasAllow")}
               </Button>
             </DialogFooter>
           </div>
@@ -228,7 +267,7 @@ export function SasApprovalDialog() {
                 ) : (
                   <ShieldCheckIcon className="size-4" />
                 )}
-                {t("desktop.sasApprove")}
+                {isCollaborator ? t("desktop.sasApproveCollaborator") : t("desktop.sasApprove")}
               </Button>
             </DialogFooter>
           </div>

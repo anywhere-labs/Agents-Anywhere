@@ -1,22 +1,26 @@
 "use client"
 
 // Device Settings (the gear on a device page, also reached directly from Global Settings signposts & ⌘K):
-// Three orthogonal tabs, zero duplication with Global Settings (⌘,):
+// Four orthogonal tabs, zero duplication with Global Settings (⌘,):
 //   1. General: name, device color, idle sleep, sidebar sort mode, default workspace folder, hardware info, sign-out/unbind
 //   2. Remote & Encryption: (local Desktop) allow remote access toggle + Standard vs End-to-End protection level +
 //      pending pairings + approved devices + collapsible security fingerprint; (remote) protection status / pairing / approved devices
 //   3. External Control: MCP access (shown on normal devices AND on local encrypted devices for loopback-only Local MCP;
 //      remote encrypted devices never open external cloud MCP)
+//   4. Hidden: recover hidden projects and hidden conversations for this device
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import {
   ChevronRightIcon,
+  EyeIcon,
+  EyeOffIcon,
   FolderIcon,
   LoaderCircleIcon,
   LockIcon,
   LogOutIcon,
   ShieldCheckIcon,
   SlidersHorizontalIcon,
+  UsersIcon,
   ZapIcon,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -27,27 +31,51 @@ import { DetailList, type DetailItem } from "@/components/console/detail-list"
 import { LocalMcpRows } from "@/components/desktop/local-mcp-panel"
 import { isActionablePairingStatus, PendingPairingsList } from "@/components/desktop/pending-pairings-list"
 import { DropdownSelect } from "@/components/dropdown-select"
+import { HelpLearnMoreLink } from "@/components/help/help-learn-more-link"
 import { useI18n } from "@/components/i18n-provider"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
+import { AgentIcon } from "@/components/workbench/agent-icon"
+import { DeviceRemoteUpdateCard } from "@/components/workbench/device-remote-update-card"
+import { DeviceSharePanel } from "@/components/workbench/device-share-panel"
 import { DEVICE_COLOR_PALETTE, DeviceColorSwatchGroup, resolveDeviceColor } from "@/components/workbench/device-status"
 import { FolderPickerDialog } from "@/components/workbench/folder-picker"
+import { ProxyConfigCard, validateProxyUrlClient } from "@/components/workbench/proxy-controls"
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
 import { SplitDialog, type SplitSection } from "@/components/workbench/split-dialog"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
+import { leaveSharedDevice } from "@/lib/api/control-http"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { formatKeyFingerprint } from "@/lib/mesh/pairing"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
-import type { DeviceMode, DeviceRecord, DeviceSettings, PairedClientEntry } from "@/lib/types/v3"
+import {
+  isSharedDevice,
+  type DeviceMode,
+  type DeviceRecord,
+  type DeviceSettings,
+  type PairedClientEntry,
+  type ProxyMode,
+} from "@/lib/types/v3"
 import { isImeComposing } from "@/lib/ui/ime"
 import { cn } from "@/lib/utils"
-import { deviceInfoCache } from "@/lib/workbench/device-info"
-import { tildePath } from "@/lib/workbench/tree"
+import { deviceInfoCache, useTemporarySessionContext } from "@/lib/workbench/device-info"
+import { useLocalPrefs } from "@/lib/workbench/local-prefs"
+import { shortAgo } from "@/lib/workbench/time"
+import {
+  agentLabel,
+  collectHiddenItemsForDevice,
+  formatProjectDisplayName,
+  tildePath,
+} from "@/lib/workbench/tree"
 
-type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence" | "color">
-export type DeviceSection = "general" | "encryption" | "permissions"
+type TunnelDevice = Pick<
+  DeviceRecord,
+  "id" | "mode_hint" | "presence" | "color" | "ownership" | "owner_display_name" | "share_id"
+>
+export type DeviceSection = "general" | "encryption" | "permissions" | "sharing" | "hidden"
 
 const IDLE_SLEEP_OPTIONS: (number | null)[] = [900, 1800, 3600, 7200, null]
 
@@ -81,6 +109,9 @@ export function DeviceSettingsDialog({
   onPair,
   onUnpin,
   onDelete,
+  onLeftShare,
+  inline = false,
+  hideInlineHeader = false,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -101,31 +132,138 @@ export function DeviceSettingsDialog({
   onPair: () => void
   onUnpin: () => Promise<void>
   onDelete?: () => void
+  onLeftShare?: () => void
+  inline?: boolean
+  hideInlineHeader?: boolean
 }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const { openSignIn } = useWorkbenchUi()
   const {
+    activeAccount,
     preferences,
     desktopState,
-    devices,
+    sessions,
+    deviceProjectsMap,
+    getFreshAccessToken,
+    updatePreferences,
     updateDeviceAppearance,
+    updateDeviceProject,
+    setDeviceSessionHidden,
     refreshDeviceProjects,
     refreshDesktopState,
     refreshDevices,
   } = useWorkbench()
+  const [prefs, setPrefs] = useLocalPrefs(activeAccount?.accountId)
+  const localPins = useMemo(() => new Set(prefs.pins), [prefs.pins])
+  const deviceIdsForTemp = useMemo(() => (device ? [device.id] : []), [device])
+  const tempContext = useTemporarySessionContext(deviceIdsForTemp)
+  const [restoringKey, setRestoringKey] = useState<string | null>(null)
+  const isShared = Boolean(device && isSharedDevice(device))
+  const sharedOwner = device?.owner_display_name?.trim() || t("devices.sharedBadge")
+  const [leaveOpen, setLeaveOpen] = useState(false)
+  const [leaving, setLeaving] = useState(false)
   const online = device?.presence === "online"
   const deviceColorId = device
-    ? device.color ?? settings?.device_color ?? preferences.deviceColors?.[device.id]
+    ? isShared
+      ? (preferences.deviceColors?.[device.id] ?? device.color)
+      : device.color !== undefined
+        ? device.color
+        : settings?.device_color !== undefined
+          ? settings.device_color
+          : preferences.deviceColors?.[device.id]
     : undefined
   const activeColor = device ? resolveDeviceColor(device.id, deviceColorId) : DEVICE_COLOR_PALETTE[0]!
   const [draftName, setDraftName] = useState(name)
+  const [lastSyncedName, setLastSyncedName] = useState(name)
   const [renaming, setRenaming] = useState(false)
+  const savedTermProxyMode: ProxyMode = settings?.terminal_proxy?.mode ?? "system"
+  const savedTermProxyUrl = settings?.terminal_proxy?.url ?? ""
+  const savedTermProxyNoProxy = settings?.terminal_proxy?.no_proxy ?? ""
+  const [termProxyMode, setTermProxyMode] = useState<ProxyMode>(savedTermProxyMode)
+  const [termProxyUrl, setTermProxyUrl] = useState(savedTermProxyUrl)
+  const [termProxyNoProxy, setTermProxyNoProxy] = useState(savedTermProxyNoProxy)
+  const [termProxyError, setTermProxyError] = useState<string | null>(null)
+  const [savingTermProxy, setSavingTermProxy] = useState(false)
+  const [lastTermProxySync, setLastTermProxySync] = useState(
+    `${savedTermProxyMode}|${savedTermProxyUrl}|${savedTermProxyNoProxy}`
+  )
+  const termProxySyncKey = `${savedTermProxyMode}|${savedTermProxyUrl}|${savedTermProxyNoProxy}`
+  if (termProxySyncKey !== lastTermProxySync && !savingTermProxy) {
+    setLastTermProxySync(termProxySyncKey)
+    setTermProxyMode(savedTermProxyMode)
+    setTermProxyUrl(savedTermProxyUrl)
+    setTermProxyNoProxy(savedTermProxyNoProxy)
+    setTermProxyError(null)
+  }
+  const termProxyCustomDirty =
+    termProxyMode === "custom" &&
+    (savedTermProxyMode !== "custom" ||
+      termProxyUrl.trim() !== savedTermProxyUrl.trim() ||
+      termProxyNoProxy.trim() !== savedTermProxyNoProxy.trim())
+
+  const saveTerminalProxy = async (next: { mode: ProxyMode; url: string; noProxy: string }) => {
+    if (!tunnelManager || !device) return
+    setSavingTermProxy(true)
+    setTermProxyError(null)
+    try {
+      const updated = await tunnelManager.updateDeviceSettings(device, {
+        terminal_proxy: {
+          mode: next.mode,
+          url: next.url.trim() ? next.url.trim() : null,
+          no_proxy: next.noProxy.trim() ? next.noProxy.trim() : null,
+        },
+      })
+      onSettings(updated)
+      const persisted = updated.terminal_proxy
+      const finalMode: ProxyMode = persisted?.mode ?? next.mode
+      const finalUrl = persisted?.url ?? next.url.trim()
+      const finalNoProxy = persisted?.no_proxy ?? next.noProxy.trim()
+      setTermProxyMode(finalMode)
+      setTermProxyUrl(finalUrl)
+      setTermProxyNoProxy(finalNoProxy)
+      setLastTermProxySync(`${finalMode}|${finalUrl}|${finalNoProxy}`)
+      toast.success(t("proxy.saved"))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+      setTermProxyMode(savedTermProxyMode)
+      setTermProxyUrl(savedTermProxyUrl)
+      setTermProxyNoProxy(savedTermProxyNoProxy)
+    } finally {
+      setSavingTermProxy(false)
+    }
+  }
+
+  const handleTermProxyModeChange = (nextMode: ProxyMode) => {
+    setTermProxyError(null)
+    setTermProxyMode(nextMode)
+    if (nextMode === "custom") return
+    if (nextMode === savedTermProxyMode) return
+    void saveTerminalProxy({ mode: nextMode, url: savedTermProxyUrl, noProxy: savedTermProxyNoProxy })
+  }
+
+  const handleSaveTermCustomProxy = () => {
+    const invalid = validateProxyUrlClient(termProxyUrl)
+    if (invalid === "required") {
+      setTermProxyError(t("proxy.urlRequired"))
+      return
+    }
+    if (invalid === "invalid") {
+      setTermProxyError(t("proxy.urlInvalid"))
+      return
+    }
+    void saveTerminalProxy({
+      mode: "custom",
+      url: termProxyUrl.trim(),
+      noProxy: termProxyNoProxy.trim(),
+    })
+  }
   const [folderOpen, setFolderOpen] = useState(false)
   const [unpinOpen, setUnpinOpen] = useState(false)
   const [unpinning, setUnpinning] = useState(false)
   const [confirmMode, setConfirmMode] = useState<"encrypted" | "normal" | null>(null)
   const [switchingMode, setSwitchingMode] = useState(false)
   const [remoteBusy, setRemoteBusy] = useState(false)
+  const [cloudMcpBusy, setCloudMcpBusy] = useState(false)
   const [preferMode, setPreferMode] = useState<DeviceMode>("normal")
   const [localOnlyProfiles, setLocalOnlyProfiles] = useState<string[]>([])
   const [revokeTarget, setRevokeTarget] = useState<PairedClientEntry | null>(null)
@@ -137,6 +275,12 @@ export function DeviceSettingsDialog({
   if (open !== wasOpen) {
     setWasOpen(open)
     if (open) {
+      setDraftName(name)
+      setLastSyncedName(name)
+    }
+  } else if (name !== lastSyncedName) {
+    setLastSyncedName(name)
+    if (draftName === lastSyncedName && !renaming) {
       setDraftName(name)
     }
   }
@@ -157,22 +301,82 @@ export function DeviceSettingsDialog({
     ? (localStatus?.mode ?? "normal")
     : preferMode
 
-  // External Control tab is shown on all normal devices AND on local encrypted Desktop devices
+  // External Control tab is shown on all owned normal devices AND on local encrypted Desktop devices
   // (where it controls loopback `127.0.0.1` Local MCP only; Cloud MCP remains strictly blocked).
-  const showPermissionsTab = !encrypted || Boolean(isLocal && bridge)
+  const showPermissionsTab = !isShared && (!encrypted || Boolean(isLocal && bridge))
+  const showEncryptionTab = !isShared || encrypted
+  const showSharingTab = !isShared && Boolean(activeAccount)
 
   const sections: SplitSection<DeviceSection>[] = [
     { id: "general", label: t("settings.nav.general"), Icon: SlidersHorizontalIcon },
-    {
-      id: "encryption",
-      label: t("device.navRemoteEncryption"),
-      Icon: encrypted ? LockIcon : ShieldCheckIcon,
-    },
+    ...(showEncryptionTab
+      ? [
+          {
+            id: "encryption" as const,
+            label: t("device.navRemoteEncryption"),
+            Icon: encrypted ? LockIcon : ShieldCheckIcon,
+          },
+        ]
+      : []),
     ...(showPermissionsTab
       ? [{ id: "permissions" as const, label: t("device.permissions"), Icon: ZapIcon }]
       : []),
+    ...(showSharingTab
+      ? [{ id: "sharing" as const, label: t("device.navSharing"), Icon: UsersIcon }]
+      : []),
+    { id: "hidden", label: t("device.navHidden"), Icon: EyeOffIcon },
   ]
   const shown = (sections.find((s) => s.id === section) ?? sections[0]).id
+
+  const hiddenItems = useMemo(() => {
+    if (!device) return { hiddenProjects: [], hiddenSessions: [] }
+    return collectHiddenItemsForDevice(device.id, sessions, deviceProjectsMap[device.id] ?? [], {
+      tempContext,
+      localPins,
+    })
+  }, [device, deviceProjectsMap, localPins, sessions, tempContext])
+
+  useEffect(() => {
+    if (!open || shown !== "hidden" || !device || !online) return
+    void refreshDeviceProjects(device.id)
+  }, [device, online, open, refreshDeviceProjects, shown])
+
+  const restoreProject = async (projectId: string) => {
+    if (!device) return
+    const key = `proj:${projectId}`
+    setRestoringKey(key)
+    try {
+      await updateDeviceProject(device.id, projectId, { archived: false })
+      toast.success(t("device.unhiddenToast"))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setRestoringKey((prev) => (prev === key ? null : prev))
+    }
+  }
+
+  const restoreSession = async (sessionId: string) => {
+    if (!device) return
+    const key = `sess:${sessionId}`
+    setRestoringKey(key)
+    try {
+      const res = await setDeviceSessionHidden(device.id, sessionId, false)
+      if (res.unhidParentProject) {
+        const projLabel = formatProjectDisplayName(
+          res.unhidParentProject.cwd,
+          res.unhidParentProject.name,
+          t("newConv.homeDirectory")
+        )
+        toast.success(t("conv.unhiddenWithProjectToast", { project: projLabel }))
+      } else {
+        toast.success(t("conv.unhiddenToast"))
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setRestoringKey((prev) => (prev === key ? null : prev))
+    }
+  }
 
   const call = async (task: () => Promise<unknown>, ok?: string) => {
     try {
@@ -203,7 +407,7 @@ export function DeviceSettingsDialog({
     localBridge && desktopState?.pendingPairings.some((p) => isActionablePairingStatus(p.status))
   )
 
-  const canReadPaired = Boolean(trust || isLocal)
+  const canReadPaired = !isShared && Boolean(trust || isLocal)
   const [pairedLoading, setPairedLoading] = useState(false)
   const [pairedError, setPairedError] = useState<string | null>(null)
   const loadPaired = useCallback(async () => {
@@ -224,6 +428,10 @@ export function DeviceSettingsDialog({
                 label: c.client_label,
                 platform,
                 paired_at: c.paired_at,
+                ...(c.role ? { role: c.role } : {}),
+                ...(c.share_id !== undefined ? { share_id: c.share_id } : {}),
+                ...(c.user_id !== undefined ? { user_id: c.user_id } : {}),
+                ...(c.user_display_name !== undefined ? { user_display_name: c.user_display_name } : {}),
               }
             })
           )
@@ -245,13 +453,26 @@ export function DeviceSettingsDialog({
     }
   }, [canReadPaired, device, encrypted, localBridge, online, tunnelManager])
 
-  const refreshLocalAfterModeChange = async () => {
+  const refreshLocalAfterModeChange = async (
+    nextStatus?: { device_id?: string | null; mode?: DeviceMode | null; e2e_public_key?: string | null } | null
+  ) => {
     await refreshDesktopState()
     await refreshDevices()
-    const localId = localConn?.deviceId ?? device?.id
-    const localDev = localId ? devices.find((d) => d.id === localId) : null
-    if (tunnelManager && localDev && localDev.presence === "online") {
-      void deviceInfoCache.load(tunnelManager, localDev, true)
+    const localId = nextStatus?.device_id ?? localConn?.deviceId ?? device?.id
+    if (tunnelManager && localId) {
+      const nextMode: DeviceMode = nextStatus?.mode ?? device?.mode_hint ?? "normal"
+      void deviceInfoCache.load(
+        tunnelManager,
+        {
+          id: localId,
+          mode_hint: nextMode,
+          presence: "online",
+          ...(nextStatus?.e2e_public_key !== undefined
+            ? { e2e_public_key_hint: nextStatus.e2e_public_key }
+            : {}),
+        },
+        true
+      )
     }
   }
 
@@ -262,21 +483,22 @@ export function DeviceSettingsDialog({
       if (localConn?.deviceId && tunnelManager) {
         await tunnelManager.closeDevice(localConn.deviceId).catch(() => undefined)
       }
+      let nextStatus: Awaited<ReturnType<typeof localBridge.auth.goOnline>> | null = null
       if (checked) {
         if (localEnrolled) {
-          await localBridge.auth.goOnline()
+          nextStatus = await localBridge.auth.goOnline()
         } else {
           if (activeProfileId && localOnlyProfiles.includes(activeProfileId)) {
             const next = localOnlyProfiles.filter((id) => id !== activeProfileId)
             setLocalOnlyProfiles(next)
             await localBridge.settings.update?.({ localOnlyProfiles: next }).catch(() => undefined)
           }
-          await localBridge.auth.enrollOnline(preferMode)
+          nextStatus = await localBridge.auth.enrollOnline(preferMode)
         }
       } else {
-        await localBridge.auth.goOffline()
+        nextStatus = await localBridge.auth.goOffline()
       }
-      await refreshLocalAfterModeChange()
+      await refreshLocalAfterModeChange(nextStatus)
       toast.success(t("common.saved"))
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
@@ -292,8 +514,8 @@ export function DeviceSettingsDialog({
       if (localConn?.deviceId && tunnelManager) {
         await tunnelManager.closeDevice(localConn.deviceId).catch(() => undefined)
       }
-      await localBridge.auth.switchMode(nextMode)
-      await refreshLocalAfterModeChange()
+      const nextStatus = await localBridge.auth.switchMode(nextMode)
+      await refreshLocalAfterModeChange(nextStatus)
       setConfirmMode(null)
       toast.success(t("common.saved"))
     } catch (err) {
@@ -302,6 +524,12 @@ export function DeviceSettingsDialog({
       setSwitchingMode(false)
     }
   }
+
+  const pairedClientsRevision = useSyncExternalStore(
+    deviceInfoCache.subscribe,
+    () => deviceInfoCache.getPairedClientsRevision(tunnelManager, device?.id),
+    () => 0
+  )
 
   useEffect(() => {
     if (!open || shown !== "encryption") return
@@ -312,7 +540,7 @@ export function DeviceSettingsDialog({
     return () => {
       alive = false
     }
-  }, [loadPaired, open, shown])
+  }, [loadPaired, open, pairedClientsRevision, shown])
 
   useEffect(() => {
     let alive = true
@@ -367,7 +595,47 @@ export function DeviceSettingsDialog({
   })()
 
   const fingerprintValue = fingerprint ?? trust?.device_pub ?? ""
-  const effectiveLocalAllowMcp = localStatus ? Boolean(localStatus.allow_mcp) : Boolean(settings?.allow_mcp)
+  const effectiveLocalAllowLocalMcp = localStatus
+    ? typeof localStatus.allow_local_mcp === "boolean"
+      ? localStatus.allow_local_mcp
+      : Boolean(localStatus.allow_mcp)
+    : Boolean(settings?.allow_local_mcp ?? settings?.allow_mcp)
+  const effectiveLocalAllowCloudMcp = encrypted || !localEnrolled
+    ? false
+    : localStatus
+      ? typeof localStatus.allow_cloud_mcp === "boolean"
+        ? localStatus.allow_cloud_mcp
+        : Boolean(localStatus.allow_mcp)
+      : Boolean(settings?.allow_cloud_mcp ?? settings?.allow_mcp)
+
+  const handleCloudMcpToggle = async (checked: boolean) => {
+    if (!bridge || !localStatus || encrypted || !localEnrolled) return
+    setCloudMcpBusy(true)
+    try {
+      const res = bridge.auth.setMcpPolicy
+        ? await bridge.auth.setMcpPolicy({ allowCloudMcp: checked })
+        : await bridge.auth.setMcp(checked)
+      const actual =
+        typeof res?.allow_cloud_mcp === "boolean"
+          ? res.allow_cloud_mcp
+          : Boolean(res?.allow_mcp)
+      await refreshDesktopState()
+      if (tunnelManager && device && online) {
+        void tunnelManager
+          .getDeviceSettings(device)
+          .then(onSettings)
+          .catch(() => undefined)
+      }
+      if (actual !== checked) {
+        throw new Error(t("devices.mcpToggleFailed"))
+      }
+      toast.success(t("common.saved"))
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setCloudMcpBusy(false)
+    }
+  }
 
   return (
     <>
@@ -379,54 +647,80 @@ export function DeviceSettingsDialog({
         sections={sections}
         section={section}
         onSection={onSection}
+        inline={inline}
+        hideInlineHeader={hideInlineHeader}
       >
         <div className="space-y-6">
           {shown === "general" && (
             <>
               <Group>
                 <Card>
-                  <div className="space-y-1.5 py-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <label className="text-sm text-foreground" htmlFor="device-name">
-                        {t("devices.deviceName")}
-                      </label>
-                      {renaming && <LoaderCircleIcon className="size-3.5 animate-spin text-muted-foreground" />}
+                  {isShared ? (
+                    <Row
+                      label={t("devices.deviceName")}
+                      hint={t("devices.sharedBy", { owner: sharedOwner })}
+                    >
+                      <span className="truncate text-sm font-medium text-foreground">{name}</span>
+                    </Row>
+                  ) : (
+                    <div className="space-y-1.5 py-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-sm text-foreground" htmlFor="device-name">
+                          {t("devices.deviceName")}
+                        </label>
+                        {renaming && <LoaderCircleIcon className="size-3.5 animate-spin text-muted-foreground" />}
+                      </div>
+                      <Input
+                        id="device-name"
+                        value={draftName}
+                        maxLength={120}
+                        disabled={renaming}
+                        onChange={(e) => setDraftName(e.target.value)}
+                        onBlur={saveName}
+                        onKeyDown={(e) => {
+                          if (isImeComposing(e)) return
+                          if (e.key === "Enter") {
+                            e.currentTarget.blur()
+                          } else if (e.key === "Escape") {
+                            e.stopPropagation()
+                            setDraftName(name)
+                            e.currentTarget.blur()
+                          }
+                        }}
+                        autoComplete="off"
+                      />
                     </div>
-                    <Input
-                      id="device-name"
-                      value={draftName}
-                      maxLength={120}
-                      disabled={renaming}
-                      onChange={(e) => setDraftName(e.target.value)}
-                      onBlur={saveName}
-                      onKeyDown={(e) => {
-                        if (isImeComposing(e)) return
-                        if (e.key === "Enter") {
-                          e.currentTarget.blur()
-                        } else if (e.key === "Escape") {
-                          e.stopPropagation()
-                          setDraftName(name)
-                          e.currentTarget.blur()
-                        }
-                      }}
-                      autoComplete="off"
-                    />
-                  </div>
+                  )}
                   {device && (
-                    <Row label={t("device.color")} hint={t("device.colorHint")}>
+                    <div className="space-y-2.5 py-3">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <div>
+                          <div className="text-sm text-foreground">{t("device.color")}</div>
+                          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                            {isShared ? t("device.colorLocalHint") : t("device.colorHint")}
+                          </p>
+                        </div>
+                        <span className="shrink-0 text-xs text-muted-foreground">{t(activeColor.labelKey)}</span>
+                      </div>
                       <DeviceColorSwatchGroup
                         value={activeColor.id}
                         ariaLabel={t("device.color")}
                         onChange={(colorId) =>
                           void call(
-                            () => updateDeviceAppearance(device.id, { color: colorId }),
+                            () =>
+                              isShared
+                                ? updatePreferences({
+                                    deviceColors: { ...(preferences.deviceColors ?? {}), [device.id]: colorId },
+                                  }).then(() => undefined)
+                                : updateDeviceAppearance(device.id, { color: colorId }),
                             t("common.saved")
                           )
                         }
                       />
-                    </Row>
+                    </div>
                   )}
-                  {settings ? (
+                  {!isShared &&
+                    (settings ? (
                     <>
                       <Row label={t("device.idleSleep")} hint={t("device.idleSleepHint")}>
                         <DropdownSelect
@@ -455,11 +749,15 @@ export function DeviceSettingsDialog({
                           onChange={(val) =>
                             void call(async () => {
                               if (!tunnelManager || !device) return
+                              const nextSortMode = val === "manual" ? "manual" : "recent"
                               onSettings(
                                 await tunnelManager.updateDeviceSettings(device, {
-                                  sort_mode: val === "manual" ? "manual" : "recent",
+                                  sort_mode: nextSortMode,
                                 })
                               )
+                              if (nextSortMode === "recent" && (prefs.projectOrder?.length ?? 0) > 0) {
+                                setPrefs({ projectOrder: [] })
+                              }
                               void refreshDeviceProjects(device.id)
                             }, t("common.saved"))
                           }
@@ -503,28 +801,95 @@ export function DeviceSettingsDialog({
                     </>
                   ) : (
                     <Note>{online ? t("common.loading") : t("device.settingsOffline")}</Note>
-                  )}
+                  ))}
                 </Card>
               </Group>
+              {!isShared && settings && (
+                <Group
+                  title={t("proxy.terminalTitle")}
+                  description={
+                    <>
+                      {t("proxy.terminalDesc")}
+                      <HelpLearnMoreLink
+                        href="/help/proxies#why-isolated"
+                        onNavigate={() => onOpenChange(false)}
+                      />
+                    </>
+                  }
+                >
+                  <ProxyConfigCard
+                    idPrefix={`device-${device?.id ?? "current"}-terminal`}
+                    mode={termProxyMode}
+                    url={termProxyUrl}
+                    noProxy={termProxyNoProxy}
+                    disabled={!online || !tunnelManager || !device}
+                    saving={savingTermProxy}
+                    dirty={termProxyCustomDirty}
+                    error={termProxyError}
+                    directLabel={t("proxy.terminalModeDirect")}
+                    modeHint={
+                      termProxyMode === "system"
+                        ? t("proxy.terminalHintSystem")
+                        : termProxyMode === "direct"
+                          ? t("proxy.terminalHintDirect")
+                          : t("proxy.terminalHintCustom")
+                    }
+                    onModeChange={handleTermProxyModeChange}
+                    onUrlChange={(nextUrl) => {
+                      setTermProxyUrl(nextUrl)
+                      if (termProxyError) setTermProxyError(null)
+                    }}
+                    onNoProxyChange={setTermProxyNoProxy}
+                    onSaveCustom={handleSaveTermCustomProxy}
+                  />
+                </Group>
+              )}
+              {!isShared && device && (
+                <DeviceRemoteUpdateCard
+                  open={open && shown === "general"}
+                  deviceName={name}
+                  tunnelManager={tunnelManager}
+                  device={device}
+                  online={online}
+                />
+              )}
               <Group title={t("device.info")}>
                 <div className="rounded-2xl bg-card px-4 py-3">
                   <DetailList items={details} />
                 </div>
               </Group>
-              {onDelete && (
+              {isShared && device && activeAccount ? (
                 <Group>
                   <Card>
-                    <Row
-                      label={isLocal ? t("desktop.unbindDevice") : t("device.delete")}
-                      hint={isLocal ? t("desktop.unbindConfirmDesc") : t("devices.deleteConfirmDesc")}
-                    >
-                      <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" onClick={onDelete}>
+                    <Row label={t("sharing.leaveTitle")} hint={t("sharing.leaveHint")}>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="text-destructive hover:text-destructive"
+                        onClick={() => setLeaveOpen(true)}
+                      >
                         <LogOutIcon className="size-3.5" />
-                        {isLocal ? t("desktop.unbindDevice") : t("device.delete")}
+                        {t("sharing.leaveAction")}
                       </Button>
                     </Row>
                   </Card>
                 </Group>
+              ) : (
+                onDelete && (
+                  <Group>
+                    <Card>
+                      <Row
+                        label={isLocal ? t("desktop.unbindDevice") : t("device.delete")}
+                        hint={isLocal ? t("desktop.unbindConfirmDesc") : t("devices.deleteConfirmDesc")}
+                      >
+                        <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" onClick={onDelete}>
+                          <LogOutIcon className="size-3.5" />
+                          {isLocal ? t("desktop.unbindDevice") : t("device.delete")}
+                        </Button>
+                      </Row>
+                    </Card>
+                  </Group>
+                )
               )}
             </>
           )}
@@ -569,9 +934,15 @@ export function DeviceSettingsDialog({
                     <Row
                       label={t("device.protectionLevel")}
                       hint={
-                        effectiveLocalMode === "encrypted"
-                          ? t("device.protectionEncryptedHint")
-                          : t("device.protectionStandardHint")
+                        <>
+                          {effectiveLocalMode === "encrypted"
+                            ? t("device.protectionEncryptedHint")
+                            : t("device.protectionStandardHint")}
+                          <HelpLearnMoreLink
+                            href="/help/security#protection-levels"
+                            onNavigate={() => onOpenChange(false)}
+                          />
+                        </>
                       }
                     >
                       <div className="flex max-w-full flex-wrap gap-1 rounded-2xl bg-background p-1">
@@ -642,17 +1013,29 @@ export function DeviceSettingsDialog({
                         const verified = isVerifiedAppPlatform(client.platform)
                         const pairedDate = formatPairedDate(client.paired_at)
                         const fp = clientFingerprints[client.client_pub]
-                        const hintText = pairedDate
-                          ? t("device.pairedOnDate", { date: pairedDate })
-                          : fp
-                            ? `${t("settings.fingerprint")} ${fp}`
-                            : undefined
+                        const collaborator = client.role === "collaborator"
+                        const collaboratorLabel = client.user_display_name?.trim()
+                        const hintParts = [
+                          collaborator && collaboratorLabel ? collaboratorLabel : null,
+                          pairedDate
+                            ? t("device.pairedOnDate", { date: pairedDate })
+                            : fp
+                              ? `${t("settings.fingerprint")} ${fp}`
+                              : null,
+                        ].filter(Boolean)
+                        const hintText = hintParts.length > 0 ? hintParts.join(" · ") : undefined
                         return (
                           <Row
                             key={client.client_pub}
                             label={
                               <span className="inline-flex flex-wrap items-center gap-2">
                                 <span>{client.label || client.platform}</span>
+                                {collaborator && (
+                                  <Badge variant="warning">
+                                    <UsersIcon className="size-3" />
+                                    {t("device.pairedRoleCollaborator")}
+                                  </Badge>
+                                )}
                                 <span
                                   className={cn(
                                     "inline-flex items-center gap-1 text-xs font-normal",
@@ -711,7 +1094,17 @@ export function DeviceSettingsDialog({
           )}
 
           {shown === "encryption" && !(isLocal && localBridge) && !encrypted && (
-            <Group description={t("e2ee.offDesc")}>
+            <Group
+              description={
+                <>
+                  {t("e2ee.offDesc")}
+                  <HelpLearnMoreLink
+                    href="/help/security#protection-levels"
+                    onNavigate={() => onOpenChange(false)}
+                  />
+                </>
+              }
+            >
               <Card>
                 <Row label={t("e2ee.offTitle")} hint={t("e2ee.offHow")} />
               </Card>
@@ -720,7 +1113,17 @@ export function DeviceSettingsDialog({
 
           {shown === "encryption" && !(isLocal && localBridge) && encrypted && (
             <>
-              <Group description={t(desktop ? "devices.greenLockDesc" : "devices.greyLockDesc")}>
+              <Group
+                description={
+                  <>
+                    {t(desktop ? "devices.greenLockDesc" : "devices.greyLockDesc")}
+                    <HelpLearnMoreLink
+                      href="/help/security#pairing"
+                      onNavigate={() => onOpenChange(false)}
+                    />
+                  </>
+                }
+              >
                 <Card>
                   <Row
                     label={trust ? t(desktop ? "e2ee.pairedDesktop" : "e2ee.paired") : t("devices.unpaired")}
@@ -764,17 +1167,29 @@ export function DeviceSettingsDialog({
                         const verified = isVerifiedAppPlatform(client.platform)
                         const pairedDate = formatPairedDate(client.paired_at)
                         const fp = clientFingerprints[client.client_pub]
-                        const hintText = pairedDate
-                          ? t("device.pairedOnDate", { date: pairedDate })
-                          : fp
-                            ? `${t("settings.fingerprint")} ${fp}`
-                            : undefined
+                        const collaborator = client.role === "collaborator"
+                        const collaboratorLabel = client.user_display_name?.trim()
+                        const hintParts = [
+                          collaborator && collaboratorLabel ? collaboratorLabel : null,
+                          pairedDate
+                            ? t("device.pairedOnDate", { date: pairedDate })
+                            : fp
+                              ? `${t("settings.fingerprint")} ${fp}`
+                              : null,
+                        ].filter(Boolean)
+                        const hintText = hintParts.length > 0 ? hintParts.join(" · ") : undefined
                         return (
                           <Row
                             key={client.client_pub}
                             label={
                               <span className="inline-flex flex-wrap items-center gap-2">
                                 <span>{client.label || client.platform}</span>
+                                {collaborator && (
+                                  <Badge variant="warning">
+                                    <UsersIcon className="size-3" />
+                                    {t("device.pairedRoleCollaborator")}
+                                  </Badge>
+                                )}
                                 <span
                                   className={cn(
                                     "inline-flex items-center gap-1 text-xs font-normal",
@@ -834,34 +1249,256 @@ export function DeviceSettingsDialog({
           )}
 
           {shown === "permissions" && (
-            <Group description={encrypted && isLocal ? t("device.localMcpEncryptedOnlyNote") : undefined}>
-              <Card>
-                {isLocal && bridge ? (
-                  <LocalMcpRows
-                    bridge={bridge}
-                    allowMcp={effectiveLocalAllowMcp}
-                    disabled={!localStatus}
-                    defaultDetailsOpen
-                    onToggle={async (checked) => {
-                      await bridge.auth.setMcp(checked)
-                      await refreshDesktopState()
-                      if (tunnelManager && device && online) {
-                        onSettings(await tunnelManager.getDeviceSettings(device))
+            isLocal && bridge ? (
+              <div className="space-y-6" data-slot="device-external-control-panel">
+                <Group>
+                  <Card>
+                    <LocalMcpRows
+                      bridge={bridge}
+                      allowMcp={effectiveLocalAllowLocalMcp}
+                      disabled={!localStatus}
+                      label={t("devices.allowLocalMcp")}
+                      hint={t("devices.allowLocalMcpDesc")}
+                      onToggle={async (checked) => {
+                        const res = bridge.auth.setMcpPolicy
+                          ? await bridge.auth.setMcpPolicy({ allowLocalMcp: checked })
+                          : await bridge.auth.setMcp(checked)
+                        const actual =
+                          typeof res?.allow_local_mcp === "boolean"
+                            ? res.allow_local_mcp
+                            : Boolean(res?.allow_mcp)
+                        await refreshDesktopState()
+                        if (tunnelManager && device && online) {
+                          void tunnelManager
+                            .getDeviceSettings(device)
+                            .then(onSettings)
+                            .catch(() => undefined)
+                        }
+                        if (actual !== checked) {
+                          throw new Error(t("devices.mcpToggleFailed"))
+                        }
+                        toast.success(t("common.saved"))
+                      }}
+                    />
+                  </Card>
+                </Group>
+
+                <Group>
+                  <Card>
+                    <Row
+                      label={t("devices.allowCloudMcp")}
+                      hint={
+                        encrypted
+                          ? t("devices.allowCloudMcpEncryptedHint")
+                          : !localEnrolled
+                            ? t("devices.allowCloudMcpOfflineHint")
+                            : t("devices.allowCloudMcpDesc")
                       }
-                      toast.success(t("common.saved"))
-                    }}
-                  />
-                ) : !settings ? (
-                  <Note>{online ? t("common.loading") : t("newConv.offline")}</Note>
-                ) : (
-                  <Row label={t("devices.allowMcp")} hint={t("device.allowMcpRemoteHint")}>
-                    <span className="text-sm text-muted-foreground">
-                      {settings.allow_mcp ? t("device.allowMcpEnabled") : t("device.allowMcpDisabled")}
-                    </span>
-                  </Row>
-                )}
-              </Card>
-            </Group>
+                    >
+                      <Switch
+                        checked={effectiveLocalAllowCloudMcp}
+                        disabled={!localStatus || encrypted || !localEnrolled || cloudMcpBusy}
+                        aria-label={t("devices.allowCloudMcp")}
+                        onCheckedChange={(checked) => void handleCloudMcpToggle(Boolean(checked))}
+                      />
+                    </Row>
+                  </Card>
+                </Group>
+              </div>
+            ) : (
+              <Group description={t("device.allowMcpRemoteHint")}>
+                <Card>
+                  {!settings ? (
+                    <Note>{online ? t("common.loading") : t("newConv.offline")}</Note>
+                  ) : (
+                    <>
+                      <Row label={t("devices.allowLocalMcp")} hint={t("devices.allowLocalMcpDesc")}>
+                        <span className="text-sm text-muted-foreground">
+                          {(settings.allow_local_mcp ?? settings.allow_mcp)
+                            ? t("device.allowMcpEnabled")
+                            : t("device.allowMcpDisabled")}
+                        </span>
+                      </Row>
+                      <Row label={t("devices.allowCloudMcp")} hint={t("devices.allowCloudMcpDesc")}>
+                        <span className="text-sm text-muted-foreground">
+                          {(settings.allow_cloud_mcp ?? (encrypted ? false : settings.allow_mcp))
+                            ? t("device.allowMcpEnabled")
+                            : t("device.allowMcpDisabled")}
+                        </span>
+                      </Row>
+                    </>
+                  )}
+                </Card>
+              </Group>
+            )
+          )}
+
+          {shown === "sharing" && !isShared && device && (
+            <DeviceSharePanel
+              deviceId={device.id}
+              encrypted={encrypted}
+              onRevokedMember={() => void loadPaired()}
+              onNavigateHelp={() => onOpenChange(false)}
+            />
+          )}
+
+          {shown === "hidden" && (
+            <div className="space-y-6" data-slot="device-hidden-panel">
+              <p className="text-xs leading-relaxed text-muted-foreground">{t("device.hiddenIntro")}</p>
+              {!online && (
+                <Card>
+                  <Note>{t("device.hiddenOfflineHint")}</Note>
+                </Card>
+              )}
+              {hiddenItems.hiddenProjects.length === 0 && hiddenItems.hiddenSessions.length === 0 ? (
+                <Card>
+                  <div className="flex flex-col items-center gap-2 py-8 text-center">
+                    <EyeOffIcon className="size-5 text-muted-foreground/70" aria-hidden="true" />
+                    <p className="text-sm text-muted-foreground">{t("device.hiddenEmpty")}</p>
+                  </div>
+                </Card>
+              ) : (
+                <>
+                  {hiddenItems.hiddenProjects.length > 0 && (
+                    <Group title={t("device.hiddenProjectsTitle", { count: hiddenItems.hiddenProjects.length })}>
+                      <Card>
+                        {hiddenItems.hiddenProjects.map((entry) => {
+                          const projLabel = formatProjectDisplayName(
+                            entry.canonicalCwd,
+                            entry.record.name,
+                            t("newConv.homeDirectory")
+                          )
+                          const key = `proj:${entry.record.id}`
+                          const busy = restoringKey === key
+                          return (
+                            <div
+                              key={entry.record.id}
+                              data-slot="hidden-project-row"
+                              className="flex min-w-0 items-center justify-between gap-3 py-3"
+                            >
+                              <div className="flex min-w-0 flex-1 items-center gap-3">
+                                <FolderIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                                <div className="min-w-0 flex-1">
+                                  <p className="truncate text-sm font-medium text-foreground">{projLabel}</p>
+                                  <div
+                                    className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground tabular-nums"
+                                    title={entry.record.cwd}
+                                  >
+                                    <span className="min-w-0 truncate">{tildePath(entry.canonicalCwd)}</span>
+                                    {entry.hiddenSessionCount > 0 && (
+                                      <span className="shrink-0">
+                                        ·{" "}
+                                        {t("device.hiddenProjectSessionsCount", {
+                                          count: entry.hiddenSessionCount,
+                                        })}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                disabled={!online || busy}
+                                onClick={() => void restoreProject(entry.record.id)}
+                              >
+                                {busy ? (
+                                  <LoaderCircleIcon className="size-3.5 animate-spin" />
+                                ) : (
+                                  <EyeIcon className="size-3.5" />
+                                )}
+                                {t("device.unhide")}
+                              </Button>
+                            </div>
+                          )
+                        })}
+                      </Card>
+                    </Group>
+                  )}
+
+                  {hiddenItems.hiddenSessions.length > 0 && (
+                    <Group
+                      title={t("device.hiddenConversationsTitle", {
+                        count: hiddenItems.hiddenSessions.length,
+                      })}
+                    >
+                      <Card>
+                        {hiddenItems.hiddenSessions.map((entry) => {
+                          const s = entry.session
+                          const key = `sess:${s.id}`
+                          const busy = restoringKey === key
+                          const parentLabel = entry.parentProjectName
+                            ? formatProjectDisplayName(
+                                entry.projectCwd ?? s.cwd,
+                                entry.parentProjectName,
+                                t("newConv.homeDirectory")
+                              )
+                            : null
+                          const locationPath = entry.projectCwd ?? (s.cwd || null)
+                          const locationLabel = locationPath
+                            ? formatProjectDisplayName(
+                                locationPath,
+                                entry.parentProjectName ?? undefined,
+                                t("newConv.homeDirectory")
+                              )
+                            : null
+                          return (
+                            <div
+                              key={s.id}
+                              data-slot="hidden-session-row"
+                              className="flex min-w-0 items-center justify-between gap-3 py-3"
+                            >
+                              <div className="flex min-w-0 flex-1 items-center gap-3">
+                                <AgentIcon
+                                  agent={s.agent}
+                                  name={agentLabel(s.agent)}
+                                  className="shrink-0 text-muted-foreground"
+                                />
+                                <div className="min-w-0 flex-1">
+                                  <p className="truncate text-sm font-medium text-foreground">
+                                    {s.title || t("wb.untitled")}
+                                  </p>
+                                  <div
+                                    className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground tabular-nums"
+                                    title={locationPath ? tildePath(locationPath) : undefined}
+                                  >
+                                    <span className="shrink-0">{agentLabel(s.agent)}</span>
+                                    {locationLabel && (
+                                      <span className="min-w-0 truncate">· {locationLabel}</span>
+                                    )}
+                                    <span className="shrink-0">· {shortAgo(s.updated_at, locale)}</span>
+                                  </div>
+                                  {parentLabel && (
+                                    <p className="mt-0.5 truncate text-xs text-muted-foreground/80">
+                                      {t("device.hiddenSessionParentNote", { name: parentLabel })}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                disabled={!online || busy}
+                                onClick={() => void restoreSession(s.id)}
+                              >
+                                {busy ? (
+                                  <LoaderCircleIcon className="size-3.5 animate-spin" />
+                                ) : (
+                                  <EyeIcon className="size-3.5" />
+                                )}
+                                {t("device.unhide")}
+                              </Button>
+                            </div>
+                          )
+                        })}
+                      </Card>
+                    </Group>
+                  )}
+                </>
+              )}
+            </div>
           )}
         </div>
       </SplitDialog>
@@ -960,6 +1597,38 @@ export function DeviceSettingsDialog({
             setRevokeTarget(null)
           } finally {
             setRevoking(false)
+          }
+        }}
+      />
+      <ConfirmDialog
+        open={leaveOpen}
+        onOpenChange={(next) => {
+          if (!leaving) setLeaveOpen(next)
+        }}
+        title={t("sharing.leaveConfirmTitle", { name })}
+        description={t("sharing.leaveConfirmDesc")}
+        confirmLabel={t("sharing.leaveConfirmAction")}
+        cancelLabel={t("common.cancel")}
+        destructive
+        pending={leaving}
+        onConfirm={async () => {
+          if (!activeAccount || !device) return
+          setLeaving(true)
+          try {
+            const token = await getFreshAccessToken()
+            await leaveSharedDevice(activeAccount.serverUrl, token, device.id)
+            if (trust) {
+              await onUnpin().catch(() => undefined)
+            }
+            await refreshDevices()
+            setLeaveOpen(false)
+            onOpenChange(false)
+            toast.success(t("sharing.leftDone", { name }))
+            onLeftShare?.()
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : String(err))
+          } finally {
+            setLeaving(false)
           }
         }}
       />

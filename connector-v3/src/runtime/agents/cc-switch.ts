@@ -648,6 +648,34 @@ export class CcSwitchStore {
     }
   }
 
+  /**
+   * Managed model-ID prefix written to an agent's native config when a non-official AA provider is active
+   * (e.g. `custom_provider:aa-active/` for MiniMax Code, `aa-active/` for Pi / OpenCode / Kilo / Kimi).
+   * Returns `undefined` when the official provider is active or when the agent does not prefix model IDs.
+   */
+  activeManagedModelPrefix(agentId: string): string | undefined {
+    const app = ccSwitchAppOf(agentId);
+    if (!app) return undefined;
+    const prefix =
+      app === "minimax"
+        ? `custom_provider:${AA_MANAGED_PROVIDER_KEY}/`
+        : app === "pi" || app === "opencode" || app === "kilo" || app === "kimi"
+          ? `${AA_MANAGED_PROVIDER_KEY}/`
+          : undefined;
+    if (!prefix || !this.available) return undefined;
+    try {
+      return this.#read((db) => {
+        const activeId = this.#currentIdIn(db, app);
+        if (!activeId) return undefined;
+        const row = this.#rowIn(db, app, activeId);
+        if (!row || isOfficialRow(app, row)) return undefined;
+        return prefix;
+      });
+    } catch {
+      return undefined;
+    }
+  }
+
   /** Add a provider (no `id`) or change one of the user's own; re-applies live config when editing the active one. */
   save(app: CcSwitchApp, input: CcSwitchProviderInput, id?: string): CcSwitchProvider {
     const caps = providerCapabilitiesForApp(app);

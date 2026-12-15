@@ -43,12 +43,13 @@ import {
   type DriftChangeKind,
   type ModelProviderProfile,
 } from "@/lib/providers/gateway"
-import type {
-  DeviceProviderBindings,
-  DeviceRecord,
-  ProviderApiFormat,
-  ProviderBindingAgentState,
-  ProviderBindingInfo,
+import {
+  isSharedDevice,
+  type DeviceProviderBindings,
+  type DeviceRecord,
+  type ProviderApiFormat,
+  type ProviderBindingAgentState,
+  type ProviderBindingInfo,
 } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 
@@ -129,7 +130,7 @@ export function ModelGatewayApplyDialog({
 
   const sortedOnlineDevices = useMemo(() => {
     return devices
-      .filter((d) => d.presence === "online")
+      .filter((d) => !isSharedDevice(d) && d.presence === "online")
       .sort((a, b) => {
         if (a.id === preferredDeviceId) return -1
         if (b.id === preferredDeviceId) return 1
@@ -138,7 +139,10 @@ export function ModelGatewayApplyDialog({
   }, [devices, preferredDeviceId])
 
   const offlineDevices = useMemo(
-    () => devices.filter((d) => d.presence !== "online").sort((a, b) => a.name.localeCompare(b.name)),
+    () =>
+      devices
+        .filter((d) => !isSharedDevice(d) && d.presence !== "online")
+        .sort((a, b) => a.name.localeCompare(b.name)),
     [devices]
   )
 
@@ -673,18 +677,18 @@ export function ModelGatewayApplyDialog({
                   {offlineDevices.map((device) => (
                     <div
                       key={device.id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border/60 bg-card/50 px-4 py-3 opacity-65"
+                      className="space-y-1 rounded-2xl border border-border/60 bg-card/50 px-4 py-3 opacity-65"
                     >
-                      <div className="flex min-w-0 items-center gap-2">
+                      <div className="flex min-w-0 flex-wrap items-center gap-2">
                         <LaptopIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                        <span className="truncate text-sm text-foreground">{device.name}</span>
-                        <Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal text-muted-foreground">
+                        <span className="min-w-0 break-words text-sm text-foreground">{device.name}</span>
+                        <Badge variant="outline" className="h-4.5 shrink-0 px-1.5 text-[10px] font-normal text-muted-foreground">
                           {t("providers.matrixOfflineTag")}
                         </Badge>
                       </div>
-                      <span className="text-xs text-muted-foreground">
+                      <p className="text-xs leading-relaxed text-muted-foreground">
                         {t("providers.matrixOfflineHint")}
-                      </span>
+                      </p>
                     </div>
                   ))}
                 </div>

@@ -6,6 +6,7 @@
  *   dev.agentsanywhere.desktop.v3://claim?code=XXXX-XXXX              device claim page
  *   dev.agentsanywhere.desktop.v3://settings                          open settings
  *   dev.agentsanywhere.desktop.v3://auth/oidc/callback?code=...       OIDC callback
+ *   dev.agentsanywhere.desktop.v3://auth/desktop-login?server=...     Web-to-Desktop handoff login
  *   dev.agentsanywhere.desktop.v3://oauth/tokens/callback?code=...    Tokens Anywhere PKCE callback
  */
 
@@ -20,6 +21,7 @@ const ALLOWED: ReadonlyArray<RegExp> = [
   /^\/devices\/[^/]+$/u,
   /^\/sessions\/[^/]+\/[^/]+$/u,
   /^\/auth\/oidc\/callback$/u,
+  /^\/auth\/desktop-login$/u,
   /^\/oauth\/tokens\/callback$/u,
 ];
 

@@ -4,8 +4,10 @@
 // Matches `anywhere-tokenhub/docs/oauth-provider-design.md` & `oauth-web-apps.md`.
 
 import {
+  ControlApiError,
   deleteAssistantTokens,
   fetchAssistantTokens,
+  fetchAssistantTokensBalance,
   putAssistantTokens,
   putAssistantTokensOverrides,
 } from "@/lib/api/control-http"
@@ -22,6 +24,7 @@ import {
 } from "@/lib/providers/gateway"
 import type { AssistantModelPref } from "@/lib/storage/idb"
 import type {
+  AssistantTokensBalanceView,
   AssistantTokensView,
   ProfileModelEntry,
   ProviderApiFormat,
@@ -71,6 +74,20 @@ export function tokensHostLabel(tokensUrl: string | null | undefined): string {
   } catch {
     return tokensUrl.replace(/^https?:\/\//i, "").replace(/\/+$/, "")
   }
+}
+
+export function tokensBillingUrl(tokensUrl: string | null | undefined): string {
+  const base = (tokensUrl?.trim() || TOKENS_SITES.cn).replace(/\/+$/, "")
+  return `${base}/console/settings/billing/`
+}
+
+export function formatTokensUsdBalance(raw: string | null | undefined): string | null {
+  if (raw == null) return null
+  const num = Number(raw)
+  if (!Number.isFinite(num)) return null
+  if (num === 0) return "$0.00"
+  if (Math.abs(num) < 0.01) return `$${num.toFixed(4)}`
+  return `$${num.toFixed(2)}`
 }
 
 /** Return the deduplicated list of Tokens Anywhere site origins advertised by the control plane. */
@@ -533,6 +550,71 @@ export async function completeTokensCallback(params: {
 
 export async function loadAccountTokens(serverUrl: string, userToken: string) {
   return fetchAssistantTokens(serverUrl, userToken)
+}
+
+/**
+ * Fetch the signed-in Tokens Anywhere balance through `server-v3 /assistant/tokens/balance`.
+ * Tolerates 404/405 cleanly for backward compatibility with older `server-v3` deployments.
+ */
+export async function loadAccountTokensBalance(
+  serverUrl: string,
+  userToken: string
+): Promise<AssistantTokensBalanceView | null> {
+  try {
+    return await fetchAssistantTokensBalance(serverUrl, userToken)
+  } catch (err) {
+    if (err instanceof ControlApiError && (err.status === 404 || err.status === 405)) {
+      return null
+    }
+    throw err
+  }
+}
+
+/**
+ * Fetch Tokens Anywhere balance directly via an OAuth access token (used by Desktop offline/local
+ * connections through `/api/remote`).
+ */
+export async function fetchTokensBalanceWithAccessToken(
+  tokensUrl: string,
+  accessToken: string
+): Promise<AssistantTokensBalanceView> {
+  const base = tokensUrl.replace(/\/+$/, "")
+  const url = `${base}/api/v1/balance`
+  await ensureDesktopAllowedOrigin(url)
+  const res = await fetch(controlFetchUrl(url), {
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      Accept: "application/json",
+    },
+  })
+  if (res.status === 401 || res.status === 403) {
+    throw new TokensAuthError(`Tokens access token rejected (${res.status})`, res.status)
+  }
+  const data = (await res.json().catch(() => ({}))) as {
+    balance?: string | number
+    held?: string | number
+    available?: string | number
+    bonus?: string | number
+  }
+  if (!res.ok) {
+    return {
+      connected: true,
+      currency: "USD",
+      tokens_url: base,
+      billing_url: tokensBillingUrl(base),
+      reason: "upstream_unavailable",
+    }
+  }
+  return {
+    connected: true,
+    balance: data.balance != null ? String(data.balance) : null,
+    held: data.held != null ? String(data.held) : null,
+    available: data.available != null ? String(data.available) : null,
+    bonus: data.bonus != null ? String(data.bonus) : null,
+    currency: "USD",
+    tokens_url: base,
+    billing_url: tokensBillingUrl(base),
+  }
 }
 
 export async function saveAccountTokensOverrides(

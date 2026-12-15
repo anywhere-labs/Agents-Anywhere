@@ -12,10 +12,13 @@ function markFor(agent: string): AgentMark | undefined {
   if (Object.hasOwn(AGENT_MARKS, id)) return AGENT_MARKS[id]
   // Other ways the same agents are named in a Connector's own list.
   if (id.startsWith("claude")) return AGENT_MARKS.claude
+  if (id.startsWith("codebuddy") || id === "cbc") return AGENT_MARKS.codebuddy
   if (id.startsWith("codex")) return AGENT_MARKS.codex
   if (id.startsWith("antigravity") || id === "agy") return AGENT_MARKS.antigravity
   if (id.startsWith("dsh") || id === "deepseek" || id === "deepseekharness") return AGENT_MARKS.dsh
   if (id.startsWith("minimax") || id === "mcode") return AGENT_MARKS.minimax
+  if (id.startsWith("qoder")) return AGENT_MARKS.qoder
+  if (id.startsWith("workbuddy") || id === "wb") return AGENT_MARKS.workbuddy
   if (id.startsWith("pi-")) return AGENT_MARKS.pi
   return undefined
 }

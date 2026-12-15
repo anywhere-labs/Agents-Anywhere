@@ -21,7 +21,6 @@ import type * as React from "react"
 import { LaptopIcon, LoaderCircleIcon, LockIcon, RefreshCwIcon } from "lucide-react"
 import { toast } from "sonner"
 
-import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { ApprovalDock } from "@/components/conversation/approval-dock"
 import { DropOverlay, useDraftAttachments, useDropZone, useTransferPorts } from "@/components/conversation/attachments"
 import { Composer, type ComposerCommand, type Delivery } from "@/components/conversation/composer"
@@ -94,19 +93,21 @@ import { pushRecentFile } from "@/lib/workbench/recent-files"
 import { stashContextHandoff } from "@/lib/workbench/context-handoff"
 import { didOlderHistoryAdvance, shouldAutoFillOlderHistory } from "@/lib/timeline/auto-fill"
 import { TimelineStore, type TimelineState } from "@/lib/timeline/store"
-import type {
-  CommandDescriptorView,
-  Control,
-  FilePart,
-  ImagePart,
-  Message,
-  QueuedMessage,
-  Session,
-  ToolPart,
+import {
+  isSharedDevice,
+  type CommandDescriptorView,
+  type Control,
+  type FilePart,
+  type ImagePart,
+  type Message,
+  type QueuedMessage,
+  type Session,
+  type ToolPart,
 } from "@/lib/types/v3"
 import { applyAutoReorderOnSend } from "@/lib/workbench/auto-reorder"
+import { conversationTitle } from "@/lib/workbench/title"
 import { useDevice, useDriveQuota, useTemporarySessionContext } from "@/lib/workbench/device-info"
-import { toggleIn, useLocalPrefs } from "@/lib/workbench/local-prefs"
+import { DEFAULT_CHAT_DETAIL, DEFAULT_SUBAGENT_DETAIL, toggleIn, useLocalPrefs } from "@/lib/workbench/local-prefs"
 import {
   addBrowserTab,
   addFileTab,
@@ -554,6 +555,7 @@ export default function SessionWorkspacePage() {
     ensureDeviceProject,
     reorderDeviceProject,
     reorderDeviceSession,
+    setDeviceSessionHidden,
     isLocalDevice,
     refreshSessions,
   } = useWorkbench()
@@ -583,8 +585,6 @@ export default function SessionWorkspacePage() {
   const [retryNonce, setRetryNonce] = useState(0)
   useForegroundWake()
   const [pairOpen, setPairOpen] = useState(false)
-  const [deleteOpen, setDeleteOpen] = useState(false)
-  const [deleting, setDeleting] = useState(false)
   const [reloadingSessionId, setReloadingSessionId] = useState<string | null>(null)
   const reloading = reloadingSessionId === sessionId
   const activeSessionRef = useRef(sessionId)
@@ -768,7 +768,7 @@ export default function SessionWorkspacePage() {
   const agentId = session?.agent || summary?.agent || ""
   const agentName = agentLabel(agentId, info.status?.runtimes)
   const cwd = session?.cwd || summary?.cwd
-  const title = session?.title || summary?.title || t("wb.untitled")
+  const title = conversationTitle(session?.title, summary?.title) || t("wb.untitled")
   const running = control?.state === "running"
   const offline = device?.presence === "offline"
   const transportReadOnly = !device || offline || Boolean(connectError)
@@ -940,8 +940,7 @@ export default function SessionWorkspacePage() {
     }
   }, [deviceId, offline, pinned, refreshSessions, sessionId, setPrefs, tunnelDevice, tunnelManager])
 
-  // The sidebar's list is a fan-out snapshot: when this conversation's state or title changes, refresh it so its
-  // running / waiting marks and title follow (the Connector's watch_list stream is not wired to the Web yet).
+  // Fall back to a refresh when the session list hasn't received the matching live update yet.
   const liveState = control?.state
   const liveTitle = session?.title
   const liveBlockingCount = (control?.pending ?? []).filter((p) => p.blocking !== false).length
@@ -951,7 +950,7 @@ export default function SessionWorkspacePage() {
     if (
       summary &&
       effectiveLiveState === summary.state &&
-      (!liveTitle || liveTitle === summary.title)
+      (!liveTitle || title === summary.title)
     ) {
       return
     }
@@ -1421,25 +1420,59 @@ export default function SessionWorkspacePage() {
     tunnelManager,
   ])
 
-  const handleDelete = async () => {
-    if (!tunnelManager || !tunnelDevice) return
-    setDeleting(true)
+  const sessionHidden = Boolean(summary?.archived)
+  const canHideSession = Boolean(
+    tunnelManager && tunnelDevice && !offline && (!encrypted || paired || isLocalDevice(deviceId))
+  )
+  const handleToggleHide = useCallback(async () => {
+    if (!canHideSession) return
+    const nextHidden = !sessionHidden
+    const key = `${deviceId}:${sessionId}`
+    const wasPinned = Boolean(summary?.pinned || prefs.pins.includes(key))
     try {
-      await tunnelManager.deleteSession(tunnelDevice, sessionId)
-      const deletedKey = `${deviceId}:${sessionId}`
-      if (prefs.pins.includes(deletedKey)) {
-        setPrefs((p) => ({ pins: p.pins.filter((k) => k !== deletedKey) }))
+      if (nextHidden && prefs.pins.includes(key)) {
+        setPrefs((p) => ({ pins: p.pins.filter((k) => k !== key) }))
       }
-      toast.success(t("conv.deleted"))
-      setDeleteOpen(false)
-      void refreshSessions()
-      router.replace("/")
+      const res = await setDeviceSessionHidden(deviceId, sessionId, nextHidden, { unpin: wasPinned })
+      if (nextHidden) {
+        toast.success(t("conv.hiddenToast"), {
+          action: {
+            label: t("common.undo"),
+            onClick: () => {
+              void setDeviceSessionHidden(deviceId, sessionId, false)
+                .then(() => toast.success(t("conv.unhiddenToast")))
+                .catch((err) => toast.error(errorText(err)))
+            },
+          },
+        })
+        router.replace("/")
+      } else if (res.unhidParentProject) {
+        toast.success(
+          t("conv.unhiddenWithProjectToast", {
+            project: res.unhidParentProject.name || res.unhidParentProject.cwd,
+          })
+        )
+      } else {
+        toast.success(t("conv.unhiddenToast"))
+      }
     } catch (err) {
+      if (nextHidden && wasPinned) {
+        setPrefs((p) => ({ pins: p.pins.includes(key) ? p.pins : [...p.pins, key] }))
+      }
       toast.error(errorText(err))
-    } finally {
-      setDeleting(false)
     }
-  }
+  }, [
+    canHideSession,
+    deviceId,
+    prefs.pins,
+    router,
+    sessionHidden,
+    sessionId,
+    setDeviceSessionHidden,
+    setPrefs,
+    summary?.pinned,
+    t,
+  ])
 
   const exportJson = useCallback(() => {
     const snap = store.get()
@@ -2038,7 +2071,6 @@ export default function SessionWorkspacePage() {
 
   const caps = session?.capabilities
   const canRename = caps?.rename ? caps.rename.available : true
-  const canDelete = caps?.delete ? caps.delete.available : true
   const canFork = caps?.fork ? caps.fork.available : true
   const canRewind = caps?.rewind ? caps.rewind.available : true
   const canQueue = caps?.queue ? caps.queue.available : true
@@ -2058,10 +2090,12 @@ export default function SessionWorkspacePage() {
   const threadEnv = useMemo<ThreadEnv>(
     () => ({
       me: myName,
-      whoIs: (author, authorPlatform) =>
+      whoIs: (author, authorPlatform, authorUserId, authorName) =>
         resolveMessageAuthorLabel({
           author,
           authorPlatform,
+          authorUserId,
+          authorName,
           currentPlatform: currentAuthorPlatform,
           myUserId: myId,
           myClientId: clientIdentity?.clientId,
@@ -2347,11 +2381,13 @@ export default function SessionWorkspacePage() {
       copyId: () => copy(sessionId),
       exportContext: () => setExportContextOpen(true),
       exportJson,
-      remove: () => setDeleteOpen(true),
+      toggleHide: () => void handleToggleHide(),
     }),
-    [canFork, compact, copy, exportJson, forkAt, handleTogglePin, lastAssistantId, reload, rename, sessionId]
+    [canFork, compact, copy, exportJson, forkAt, handleToggleHide, handleTogglePin, lastAssistantId, reload, rename, sessionId]
   )
-  const runtimeSupportsUsage = Boolean(info.status?.runtimes.find((r) => r.id === agentId)?.usage)
+  const runtimeSupportsUsage = Boolean(
+    (!device || !isSharedDevice(device)) && info.status?.runtimes.find((r) => r.id === agentId)?.usage
+  )
   const composerUsageContext = useMemo(
     () => ({
       tunnelManager,
@@ -2385,7 +2421,7 @@ export default function SessionWorkspacePage() {
         cwd={cwd}
         control={control}
         threadEnv={threadEnv}
-        detail={prefs.detail ?? "normal"}
+        detail={prefs.subagentDetail ?? DEFAULT_SUBAGENT_DETAIL}
         tabs={panelTabs}
         activeId={panelActiveId}
         onActivate={handleActivatePanelTab}
@@ -2553,7 +2589,7 @@ export default function SessionWorkspacePage() {
                       ref={viewportRef}
                       className="scroll-pt-[calc(4.5rem+env(safe-area-inset-top,0px))] px-4 pt-[calc(4.5rem+env(safe-area-inset-top,0px))] sm:px-6"
                     >
-                      <MessageScrollerContent className="mx-auto w-full max-w-3xl pb-[calc(var(--composer-h,0px)+1.5rem)]">
+                      <MessageScrollerContent className="mx-auto w-full max-w-3xl pb-[calc(var(--composer-h,0px)+4.5rem)]">
                         {timelineMeta.loadingOlder ? (
                           <div className="flex justify-center py-2">
                             <LoaderCircleIcon className="size-4 animate-spin text-muted-foreground" />
@@ -2593,7 +2629,7 @@ export default function SessionWorkspacePage() {
                                 : t("common.loading")}
                           </p>
                         ) : (
-                          <ConnectedThread store={store} detail={prefs.detail ?? "normal"} />
+                          <ConnectedThread store={store} detail={prefs.detail ?? DEFAULT_CHAT_DETAIL} />
                         )}
                       </MessageScrollerContent>
                     </MessageScrollerViewport>
@@ -2700,6 +2736,7 @@ export default function SessionWorkspacePage() {
                           canQueue={canQueue}
                           canSetSelections={canSetSelections}
                           onAttachDeviceFile={!readOnly ? handleAttachDeviceFile : undefined}
+                          mentionContext={{ deviceId, cwd, sessionId }}
                           context={composerContext}
                           above={queueTray}
                           onSubmit={handleSubmit}
@@ -2727,11 +2764,12 @@ export default function SessionWorkspacePage() {
             encrypted={encrypted}
             paired={Boolean(trust || isLocalDevice(deviceId))}
             pinned={pinned}
+            hidden={sessionHidden}
             panelOpen={panelOpen}
             onTogglePanel={handleTogglePanel}
             canCompact={canCompact}
             canRename={canRename}
-            canDelete={canDelete}
+            canHide={canHideSession}
             reloading={reloading || retryingTakeover}
             pendingCount={blockingPendingCount}
             readOnly={readOnly}
@@ -2863,18 +2901,6 @@ export default function SessionWorkspacePage() {
           nextParams.set("handoff", handoffId)
           router.push(`/new?${nextParams.toString()}`)
         }}
-      />
-
-      <ConfirmDialog
-        open={deleteOpen}
-        onOpenChange={setDeleteOpen}
-        title={t("conv.deleteTitle", { title })}
-        description={t("conv.deleteDesc")}
-        confirmLabel={t("common.delete")}
-        cancelLabel={t("common.cancel")}
-        destructive
-        pending={deleting}
-        onConfirm={() => void handleDelete()}
       />
 
       <Dialog

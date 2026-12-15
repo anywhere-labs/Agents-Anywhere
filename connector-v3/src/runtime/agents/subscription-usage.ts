@@ -60,11 +60,15 @@ export interface SubscriptionUsageOptions {
   codexHome?: string;
   /** Override `agy` executable path for Antigravity usage lookup. */
   agyCommand?: string;
+  /** Optional subprocess environment for CLI-backed usage lookups (e.g. per-agent proxy env). */
+  env?: NodeJS.ProcessEnv;
   /** Read macOS's keychain (default: on macOS). */
   keychain?: boolean;
   fetch?: typeof fetch;
   timeoutMs?: number;
 }
+
+const DEFAULT_USAGE_TIMEOUT_MS = 45_000;
 
 export async function readSubscriptionUsage(agent: UsageAgent, options: SubscriptionUsageOptions = {}): Promise<SubscriptionUsage> {
   try {
@@ -302,9 +306,13 @@ function classifyAgyUsageFailure(message: string): SubscriptionUsage["status"] {
   return "error";
 }
 
-function execAgyUsage(command: string, timeoutMs: number): Promise<{ stdout: string; stderr: string; error: Error | null }> {
+function execAgyUsage(
+  command: string,
+  timeoutMs: number,
+  overrideEnv?: NodeJS.ProcessEnv,
+): Promise<{ stdout: string; stderr: string; error: Error | null }> {
   return new Promise((resolve) => {
-    const env = inheritedEnv();
+    const env = overrideEnv ?? inheritedEnv();
     const resolved = resolveWindowsSpawnCommand(command, ["usage", "--json"], { env });
     execFile(
       resolved.command,
@@ -325,7 +333,7 @@ function execAgyUsage(command: string, timeoutMs: number): Promise<{ stdout: str
 
 async function agyUsage(options: SubscriptionUsageOptions): Promise<SubscriptionUsage> {
   const command = options.agyCommand ?? findExecutable(["agy"], { folders: ["%LOCALAPPDATA%/agy/bin"] }) ?? "agy";
-  const { stdout, stderr, error } = await execAgyUsage(command, options.timeoutMs ?? 15_000);
+  const { stdout, stderr, error } = await execAgyUsage(command, options.timeoutMs ?? DEFAULT_USAGE_TIMEOUT_MS, options.env);
   const body = parseJsonFromOutput(stdout) ?? parseJsonFromOutput(stderr);
   if (body !== undefined) {
     const statusText = typeof body.status === "string" ? body.status.toUpperCase() : undefined;
@@ -428,7 +436,7 @@ function keychain(service: string, account: string | undefined): Promise<string 
 
 async function get(options: SubscriptionUsageOptions, url: string, headers: Record<string, string>): Promise<Response> {
   const doFetch = options.fetch ?? fetch;
-  return doFetch(url, { headers, signal: AbortSignal.timeout(options.timeoutMs ?? 15_000) });
+  return doFetch(url, { headers, signal: AbortSignal.timeout(options.timeoutMs ?? DEFAULT_USAGE_TIMEOUT_MS) });
 }
 
 function parse(text: string): Record<string, unknown> | undefined {

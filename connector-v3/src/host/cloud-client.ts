@@ -82,6 +82,26 @@ export type DeviceLoginPoll =
   | { status: "denied" }
   | { status: "expired" };
 
+export interface HandoffLoginRequestResult {
+  status: string;
+  requestSecret: string;
+  expiresAt: string;
+}
+
+export type HandoffLoginStatus =
+  | "pending_scan"
+  | "pending_web_confirm"
+  | "approved"
+  | "rejected"
+  | "expired"
+  | "consumed";
+
+export interface HandoffLoginStatusResult {
+  status: HandoffLoginStatus;
+  deviceName?: string;
+  expiresAt?: string;
+}
+
 export interface RouterTokenEntry {
   router_id: string;
   router_url: string;
@@ -94,6 +114,8 @@ export interface DeviceRouterTokens {
   device_id: string;
   principal: string;
   tokens: RouterTokenEntry[];
+  device_name?: string | null;
+  device_color?: string | null;
 }
 
 export interface CloudDeviceRecord {
@@ -405,6 +427,95 @@ export class CloudClient {
     );
   }
 
+  /**
+   * `POST /auth/mobile-login/request`: claims a Web-issued single-use login token (from a Desktop
+   * deep link or mobile QR) so the signed-in browser tab can confirm or reject sign-in.
+   */
+  async requestHandoffLogin(
+    serverUrl: string,
+    input: {
+      userId: string;
+      loginToken: string;
+      deviceName: string;
+      clientPlatform?: "desktop" | "ios" | "android" | "web";
+    },
+  ): Promise<HandoffLoginRequestResult> {
+    const { body } = await this.#request("POST", `${baseUrl(serverUrl)}/auth/mobile-login/request`, {
+      body: {
+        user_id: input.userId,
+        login_token: input.loginToken,
+        device_name: input.deviceName,
+        client_platform: input.clientPlatform ?? "desktop",
+      },
+    });
+    const rec = asRecord(body);
+    return {
+      status: typeof rec.status === "string" ? rec.status : "pending_web_confirm",
+      requestSecret: requireString(body, "request_secret", "/auth/mobile-login/request"),
+      expiresAt: expiryIso(rec, this.#now()) ?? new Date(this.#now() + 5 * 60_000).toISOString(),
+    };
+  }
+
+  /**
+   * `POST /auth/mobile-login/status`: checks whether the signed-in browser tab has approved or
+   * rejected the Desktop handoff login request.
+   */
+  async pollHandoffLoginStatus(
+    serverUrl: string,
+    input: { loginToken: string; requestSecret: string },
+  ): Promise<HandoffLoginStatusResult> {
+    const { status, body } = await this.#request("POST", `${baseUrl(serverUrl)}/auth/mobile-login/status`, {
+      body: {
+        login_token: input.loginToken,
+        request_secret: input.requestSecret,
+      },
+      allowStatus: [401, 404, 410],
+    });
+    if (status === 401 || status === 404 || status === 410) {
+      return { status: "expired" };
+    }
+    const rec = asRecord(body);
+    const raw = typeof rec.status === "string" ? rec.status : "expired";
+    const allowed: ReadonlySet<string> = new Set([
+      "pending_scan",
+      "pending_web_confirm",
+      "approved",
+      "rejected",
+      "expired",
+      "consumed",
+    ]);
+    const normalized = (allowed.has(raw) ? raw : "expired") as HandoffLoginStatus;
+    const deviceName = optionalString(body, "device_name");
+    const expiresAt = optionalString(body, "expires_at");
+    return {
+      status: normalized,
+      ...(deviceName !== undefined ? { deviceName } : {}),
+      ...(expiresAt !== undefined ? { expiresAt } : {}),
+    };
+  }
+
+  /**
+   * `POST /auth/mobile-login/exchange`: exchanges an approved handoff login token + claimant
+   * secret for full-access user credentials.
+   */
+  async exchangeHandoffLogin(
+    serverUrl: string,
+    input: { userId: string; loginToken: string; requestSecret: string },
+  ): Promise<CloudAuthTokens & { user: CloudUser }> {
+    const { body } = await this.#request("POST", `${baseUrl(serverUrl)}/auth/mobile-login/exchange`, {
+      body: {
+        user_id: input.userId,
+        login_token: input.loginToken,
+        request_secret: input.requestSecret,
+      },
+    });
+    const tokens = parseTokens(body, "full", this.#now());
+    if (tokens.user === undefined) {
+      throw new CloudHttpError(502, "/auth/mobile-login/exchange approved without a user", undefined);
+    }
+    return { ...tokens, user: tokens.user };
+  }
+
   /** `POST /auth/refresh`. A rotated refresh token is returned when the server issues one. */
   async refreshAccessToken(
     serverUrl: string,
@@ -450,6 +561,23 @@ export class CloudClient {
       throw new CloudHttpError(502, "/devices/register answered without device / device_secret", undefined);
     }
     return rec as unknown as RegisteredDevice;
+  }
+
+  /** `GET /devices/:id`. */
+  async getDevice(
+    serverUrl: string,
+    accessToken: string,
+    deviceId: string,
+  ): Promise<CloudDeviceRecord | undefined> {
+    const { body } = await this.#request(
+      "GET",
+      `${baseUrl(serverUrl)}/devices/${encodeURIComponent(deviceId)}`,
+      {
+        headers: this.#bearer(accessToken),
+      },
+    );
+    const device = asRecord(body).device ?? body;
+    return typeof asRecord(device).id === "string" ? (device as CloudDeviceRecord) : undefined;
   }
 
   /** `PATCH /devices/:id`. */
@@ -521,6 +649,47 @@ export class CloudClient {
       throw new CloudHttpError(502, "download-url answered without a file / link", undefined);
     }
     return rec as unknown as DriveDownload;
+  }
+
+  /** `POST /drive/uploads/:fileId/progress` as this device (`X-AA-Device-Id` / `X-AA-Device-Secret`). */
+  async reportDriveUploadProgress(
+    serverUrl: string,
+    input: {
+      deviceId: string;
+      deviceSecret: string;
+      fileId: string;
+      phase?: "hashing" | "uploading" | "completing";
+      transferredBytes: number;
+      totalBytes?: number;
+      bytesPerSecond?: number | null;
+    },
+  ): Promise<void> {
+    const payload: Record<string, unknown> = {
+      phase: input.phase ?? "uploading",
+      transferred_bytes: Math.max(0, Math.floor(input.transferredBytes)),
+    };
+    if (input.totalBytes !== undefined && Number.isFinite(input.totalBytes) && input.totalBytes >= 0) {
+      payload.total_bytes = Math.floor(input.totalBytes);
+    }
+    if (
+      input.bytesPerSecond !== undefined &&
+      input.bytesPerSecond !== null &&
+      Number.isFinite(input.bytesPerSecond) &&
+      input.bytesPerSecond >= 0
+    ) {
+      payload.bytes_per_second = Math.floor(input.bytesPerSecond);
+    }
+    await this.#request(
+      "POST",
+      `${baseUrl(serverUrl)}/drive/uploads/${encodeURIComponent(input.fileId)}/progress`,
+      {
+        headers: {
+          "X-AA-Device-Id": input.deviceId,
+          "X-AA-Device-Secret": input.deviceSecret,
+        },
+        body: payload,
+      },
+    );
   }
 
   // ── previews ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -608,6 +777,8 @@ export interface PresenceSessionDigest {
   agent_id?: string;
   cwd?: string;
   title?: string;
+  pinned?: boolean;
+  archived?: boolean;
   updated_at?: string;
 }
 
@@ -625,6 +796,7 @@ export interface PresenceReport extends PresenceSnapshot {
   mode_hint: DeviceMode;
   sent_at: string;
   color?: string;
+  clear_color?: boolean;
   e2e_public_key_hint?: string;
 }
 
@@ -636,6 +808,8 @@ export interface PresenceLoopOptions {
   getMode: () => DeviceMode;
   /** Read at every report: device indicator color (UI chrome metadata, safe in both modes). */
   getColor?: () => string | null;
+  /** Optional: true when local color was explicitly cleared and should clear server color too. */
+  shouldClearColor?: () => boolean;
   /** Normal mode only. Never called in encrypted mode. */
   getSnapshot?: () => PresenceSnapshot;
   /** Sent as a hint in encrypted mode only. */
@@ -743,6 +917,7 @@ export class PresenceLoop {
   buildReport(): PresenceReport {
     const mode = this.#options.getMode();
     const color = this.#options.getColor?.() ?? null;
+    const clearColor = !color && Boolean(this.#options.shouldClearColor?.());
     const report: PresenceReport = {
       device_id: this.#options.deviceId,
       platform: this.#options.platform,
@@ -750,6 +925,7 @@ export class PresenceLoop {
       mode_hint: mode,
       sent_at: new Date().toISOString(),
       ...(color ? { color } : {}),
+      ...(clearColor ? { clear_color: true } : {}),
     };
     if (mode === "encrypted") {
       if (this.#options.e2ePublicKey) report.e2e_public_key_hint = this.#options.e2ePublicKey;

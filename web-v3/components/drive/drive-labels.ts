@@ -51,6 +51,10 @@ const ERROR_MESSAGES: Record<string, MessageKey> = {
   upload_expired: "drive.errorUpload",
   upload_not_found: "drive.errorUpload",
   upload_size_mismatch: "drive.errorUpload",
+  drive_encrypted_file_no_public_link: "drive.shareLinkEncryptedError",
+  drive_share_link_limit_reached: "drive.shareLinkLimitError",
+  drive_share_link_not_found: "drive.shareLinkGoneError",
+  drive_file_expired: "drive.errorGone",
 }
 
 /** A drive error in the user's words; `name` is the name the action was about. */

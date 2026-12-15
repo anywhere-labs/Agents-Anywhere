@@ -32,14 +32,15 @@ describe("Windows titlebar clearance & steer attachments regressions", () => {
     expect(orchesSidePanel).toContain('clearWinTitlebar && "desktop-win-floating-end"')
   })
 
-  it("renders attachments on steered messages and omits empty text bubbles for attachment-only steers", () => {
+  it("renders steered messages via shared UserTurn (attachments, empty-text omission, and long-text collapsing)", () => {
     const thread = readFileSync(path.join(root, "components/conversation/thread.tsx"), "utf8")
     const steerBlockMatch = thread.match(/case 'steer':\s*\{[\s\S]*?\n\s{12}\}/)
     expect(steerBlockMatch).not.toBeNull()
-    const steerBlock = steerBlockMatch![0]
-    expect(steerBlock).toContain("const steerFiles = s.message.parts.filter")
-    expect(steerBlock).toContain("<UserAttachment")
-    expect(steerBlock).toContain("{steerText && (")
+    expect(steerBlockMatch![0]).toContain("<UserTurn key={s.key} message={s.message} steer />")
+    expect(thread).toContain("const files = message.parts.filter")
+    expect(thread).toContain("<UserAttachment")
+    expect(thread).toContain("{text && (")
+    expect(thread).toContain("data-user-text-collapsed=")
   })
 
   it("keeps conversation header title non-clickable (rename via menu only) and distinguishes device via agent icon + color dot", () => {

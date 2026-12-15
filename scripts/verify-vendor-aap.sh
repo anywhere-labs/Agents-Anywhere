@@ -8,7 +8,22 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-(cd "$src" && yarn --silent build >"$work/build.log" 2>&1) || { cat "$work/build.log" >&2; echo "build of $src failed" >&2; exit 1; }
+run_yarn() {
+  if command -v yarn >/dev/null 2>&1; then
+    yarn "$@"
+  elif command -v corepack >/dev/null 2>&1; then
+    corepack yarn "$@"
+  else
+    echo "neither yarn nor corepack found on PATH" >&2
+    return 1
+  fi
+}
+
+(cd "$src" && run_yarn --silent build >"$work/build.log" 2>&1) || {
+  cat "$work/build.log" >&2
+  echo "build of $src failed" >&2
+  exit 1
+}
 
 check() { # <tarball> <dist dir in the checkout>
   mkdir -p "$work/$1"

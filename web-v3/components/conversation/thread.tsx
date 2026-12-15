@@ -4,7 +4,7 @@
 // Bubble, Attachment and the step patterns. Items become turns (turns.ts); each turn is one scroller item, anchored on
 // the person's message as Chat says. Who scrolls is the caller's: the web wraps these in Message Scroller, the renderer
 // in the document scroller (renderer/document-scroller.tsx). Everything that acts goes out through ThreadEnv.
-import { memo, useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type * as React from 'react'
 import { ChevronRightIcon, CopyIcon, FileIcon, GitForkIcon, ImageIcon, RefreshCwIcon, Undo2Icon, XIcon } from 'lucide-react'
 import { useI18n } from '@/components/i18n-provider'
@@ -19,6 +19,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { Trace, TraceLine, TraceTitle } from '@/components/ui/trace'
 import { openDesktopContextMenu, selectedPageText } from '@/lib/platform/context-menu'
 import { isDesktopLocalTarget, openLocalPathContextMenu } from '@/lib/platform/local-file-actions'
+import { blobUrlToBase64, isNativeMobileBridgeActive, nativeImageViewer } from '@/lib/mobile-embed/native-ui'
 import { LocalFileOpenButton } from '@/components/workbench/local-file-actions'
 import { cn } from '@/lib/utils'
 import { resolveDevicePath, tildePath } from '@/lib/workbench/tree'
@@ -72,7 +73,17 @@ export function Thread({
           const remembered = state.requests[a.request_id]
           if (remembered) {
             return forThis(remembered)
-              ? [{ request: remembered, by: a.by, by_platform: a.by_platform, device: a.device, option_id: a.option_id }]
+              ? [
+                  {
+                    request: remembered,
+                    by: a.by,
+                    by_platform: a.by_platform,
+                    by_user_id: a.by_user_id,
+                    by_user_name: a.by_user_name,
+                    device: a.device,
+                    option_id: a.option_id,
+                  },
+                ]
               : []
           }
           // After a page reload, historical answered items are keyed by the tool item ID without an in-memory pending copy.
@@ -88,6 +99,8 @@ export function Thread({
                 },
                 by: a.by,
                 by_platform: a.by_platform,
+                by_user_id: a.by_user_id,
+                by_user_name: a.by_user_name,
                 device: a.device,
                 option_id: a.option_id,
               },
@@ -101,11 +114,17 @@ export function Thread({
     }),
     [control?.pending, control?.answered, state.requests],
   )
+  const pendingControl = control?.pending
   const waiting = useMemo(
-    () => (control?.pending?.length ? new Set(control.pending.map((p) => p.message_id)) : EMPTY_STRING_SET),
-    [control?.pending],
+    () => (pendingControl?.length ? new Set(pendingControl.map((p) => p.message_id)) : EMPTY_STRING_SET),
+    [pendingControl],
   )
+  const isMobileEmbed =
+    typeof document !== 'undefined' && document.documentElement.dataset.mobileEmbed === 'true'
   const rem = typeof document !== 'undefined' ? parseFloat(document.documentElement.style.fontSize) || 16 : 16
+  // On mobile embed, measure the initial 16-turn window eagerly so LazyTurn's first IntersectionObserver pass
+  // caches exact 0.01px heights before off-screen turns dehydrate (eliminating mid-fling ±800px estimate jumps).
+  const initialNearTail = isMobileEmbed ? 16 : 5
   return (
     <InitialSnapshotIdsContext.Provider value={state.initialMessageIds}>
     <DetailProvider detail={detail}>
@@ -114,16 +133,31 @@ export function Thread({
         const last = i === turns.length - 1
         const live = last && running
         const pinned = live || (waiting.size > 0 && t.items.some((m) => waiting.has(m.id)))
+        // On mobile embed, mount newly prepended older turns eagerly on frame 0 so `settle()` measures
+        // their exact real height in the same layout pass (eliminating blank placeholder flashes and
+        // 1-frame-later IntersectionObserver ±800px height jumps); far off-screen turns still dehydrate
+        // right after recording their exact 0.01px height in `threadMemory`.
+        const isRecentlyPrepended =
+          isMobileEmbed &&
+          state.recentPrependedBeforeSeq !== undefined &&
+          t.firstSeq < state.recentPrependedBeforeSeq
         return (
           <Item key={t.key} id={t.key} anchor={!!t.user}>
             <LazyTurn
               id={t.key}
               firstSeq={t.firstSeq}
               pinned={pinned}
-              initiallyNear={i >= turns.length - 3}
+              initiallyNear={i >= turns.length - initialNearTail || isRecentlyPrepended}
               estimate={threadMemory.heights.get(t.key) ?? estimateHeight(t, rem)}
             >
-              <Turn turn={t} live={live} last={last} control={last ? control : null} ctx={ctx} />
+              <Turn
+                turn={t}
+                live={live}
+                last={last}
+                control={last ? control : null}
+                ctx={ctx}
+                eagerSegments={isRecentlyPrepended}
+              />
             </LazyTurn>
           </Item>
         )
@@ -168,7 +202,11 @@ function estimateHeight(t: TurnData, rem: number) {
 function estimateSegmentHeight(s: Segment, rem: number): number {
   if (s.kind === 'text') return Math.round((3 + Math.min(40, s.text.length / 24)) * rem)
   if (s.kind === 'steps') return Math.round((2.5 + Math.min(16, s.steps.length * 1.8)) * rem)
-  if (s.kind === 'steer') return Math.round(4.5 * rem)
+  if (s.kind === 'steer') {
+    const len = userText(s.message).length
+    const hasFiles = s.message.parts.some((p) => p.type !== 'text')
+    return Math.round((4.5 + Math.min(16, len / 60) + (hasFiles ? 10 : 0)) * rem)
+  }
   return Math.round(3 * rem)
 }
 
@@ -176,38 +214,144 @@ function estimateSegmentHeight(s: Segment, rem: number): number {
  * One turn. Memoised: a push changes one turn's TurnData, so only that turn re-renders. `control` is passed to the
  * last turn only (its working line and error).
  */
-const Turn = memo(function Turn({ turn, live, last, control, ctx }: { turn: TurnData; live: boolean; last: boolean; control: Control | null; ctx: StepContext }) {
+const Turn = memo(function Turn({
+  turn,
+  live,
+  last,
+  control,
+  ctx,
+  eagerSegments = false,
+}: {
+  turn: TurnData
+  live: boolean
+  last: boolean
+  control: Control | null
+  ctx: StepContext
+  eagerSegments?: boolean
+}) {
   const showReply = turn.items.length > 0 || live || (last && control?.state === 'error')
   return (
     <div className="flex min-w-0 flex-col gap-6">
       {turn.user && <UserTurn message={turn.user} outgoing={turn.outgoing} />}
-      {showReply && <AgentTurn turn={turn} live={live} last={last} control={control} ctx={ctx} />}
+      {showReply && (
+        <AgentTurn turn={turn} live={live} last={last} control={control} ctx={ctx} eagerSegments={eagerSegments} />
+      )}
     </div>
   )
 })
 
 // ── The person's message ───────────────────────────────────────────────────────────────────────────────────────────
 
-function UserTurn({ message, outgoing }: { message: UserMessage; outgoing?: boolean }) {
+const MOBILE_USER_FOLD_TRIGGER_LINES = 6
+const MOBILE_USER_FOLD_VISIBLE_LINES = 5
+const DESKTOP_USER_FOLD_MAX_PX = 256
+const DESKTOP_USER_FOLD_TRIGGER_PX = DESKTOP_USER_FOLD_MAX_PX + 16
+
+function UserTurn({
+  message,
+  outgoing,
+  steer = false,
+}: {
+  message: UserMessage
+  outgoing?: boolean
+  steer?: boolean
+}) {
   const env = useThreadEnv()
   const { t } = useI18n()
   const text = userText(message)
-  // A pasted log or a long brief folds to a readable block; the whole thing stays one tap away.
-  const long = text.length > 900 || text.split('\n').length > 14
+  const isMobileEmbed =
+    typeof document !== 'undefined' && document.documentElement.dataset.mobileEmbed === 'true'
+  // Desktop keeps character/newline heuristic AND measures rendered height so wrapped CJK / narrow-pane
+  // messages exceeding max-h-64 (256px) fold cleanly too; mobile embed measures exact rendered lines
+  // (> 6 rendered lines folds cleanly to 5 visible lines so long prompts never swallow the screen).
+  const desktopHeuristicLong = !isMobileEmbed && (text.length > 900 || text.split('\n').length > 14)
+  const [desktopMeasuredLong, setDesktopMeasuredLong] = useState(false)
+  // Short messages (<= 100 chars and <= 4 explicit newlines) cannot wrap past 6 lines on any phone/tablet;
+  // skipping DOM measurement & ResizeObserver eliminates forced synchronous layouts while scrolling.
+  const newlineCount = isMobileEmbed ? text.split('\n').length - 1 : 0
+  const mayNeedMobileFold = isMobileEmbed && (text.length > 100 || newlineCount >= 4)
+  // Start clearly-long user prompts pre-collapsed on frame 0 (mirroring desktop's `desktopHeuristicLong`)
+  // so prepending an older turn with a huge prompt never spikes `scrollHeight` by +5,000px on frame 0 and
+  // collapses a frame later (which otherwise makes the browser clamp `scrollTop` straight to the bottom).
+  const mobileHeuristicLong =
+    mayNeedMobileFold && (text.length > 260 || newlineCount >= MOBILE_USER_FOLD_TRIGGER_LINES)
+  const foldCacheKey = message.id
+  const [mobileFoldMetrics, setMobileFoldMetrics] = useState<{ long: boolean; collapsedMaxPx: number }>(() => {
+    if (!mayNeedMobileFold) return { long: false, collapsedMaxPx: 145 }
+    return threadMemory.userFold.get(foldCacheKey) ?? { long: mobileHeuristicLong, collapsedMaxPx: 145 }
+  })
+  const textMeasureRef = useRef<HTMLDivElement | null>(null)
   const [expanded, setExpanded] = useState(false)
+  const expandedRef = useRef(expanded)
+  expandedRef.current = expanded
+
+  useLayoutEffect(() => {
+    if (!text) return
+    if (isMobileEmbed && !mayNeedMobileFold) return
+    const el = textMeasureRef.current
+    if (!el) return
+    const measure = () => {
+      if (isMobileEmbed) {
+        const style = window.getComputedStyle(el)
+        const parsedLH = parseFloat(style.lineHeight)
+        const fontSize = parseFloat(style.fontSize) || 17
+        const lineHeight = Number.isFinite(parsedLH) && parsedLH > 0 ? parsedLH : fontSize * 1.7
+        const isLong = el.scrollHeight > lineHeight * (MOBILE_USER_FOLD_TRIGGER_LINES + 0.35)
+        const collapsedMaxPx = Math.ceil(lineHeight * MOBILE_USER_FOLD_VISIBLE_LINES)
+        // Child `useLayoutEffect` runs BEFORE parent `EmbedChatView`'s `useLayoutEffect` (`settle()`).
+        // Syncing `maxHeight`/`overflow` synchronously on the DOM node guarantees `settle()` reads the
+        // exact final folded height on frame 0 even for borderline 6–7 line prompts.
+        if (!expandedRef.current) {
+          if (isLong) {
+            el.style.maxHeight = `${collapsedMaxPx}px`
+            el.style.overflow = 'hidden'
+          } else {
+            el.style.maxHeight = ''
+            el.style.overflow = ''
+          }
+        } else {
+          el.style.maxHeight = ''
+          el.style.overflow = ''
+        }
+        const next = { long: isLong, collapsedMaxPx }
+        threadMemory.setUserFold(foldCacheKey, next)
+        setMobileFoldMetrics((prev) =>
+          prev.long === isLong && Math.abs(prev.collapsedMaxPx - collapsedMaxPx) < 1
+            ? prev
+            : next
+        )
+      } else {
+        const isLong = el.scrollHeight > DESKTOP_USER_FOLD_TRIGGER_PX
+        setDesktopMeasuredLong((prev) => (prev === isLong ? prev : isLong))
+      }
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [expanded, foldCacheKey, isMobileEmbed, mayNeedMobileFold, text])
+
+  const long = isMobileEmbed ? mobileFoldMetrics.long : desktopHeuristicLong || desktopMeasuredLong
   const authorName =
-    !message.author && !message.author_platform
+    !message.author && !message.author_platform && !message.author_user_id && !message.author_name
       ? null
       : env.whoIs
-        ? env.whoIs(message.author ?? '', message.author_platform)
+        ? env.whoIs(message.author ?? '', message.author_platform, message.author_user_id, message.author_name)
         : message.author && message.author !== env.me
           ? message.author
           : null
+  const headerLabel = steer
+    ? authorName
+      ? `${authorName} · ${t('conv.steerLabel')}`
+      : t('conv.steerLabel')
+    : authorName
+  const canRewind = !steer && !outgoing && message.rewindable && Boolean(env.rewind)
   const files = message.parts.filter((p): p is ImagePart | FilePart => p.type === 'image' || p.type === 'file')
   return (
-    <Message align="end" className="group/user">
+    <Message align="end" className="group/user" data-steer={steer ? 'true' : undefined}>
       <MessageContent>
-        {authorName && <MessageHeader className="justify-end">{authorName}</MessageHeader>}
+        {headerLabel && <MessageHeader className="justify-end">{headerLabel}</MessageHeader>}
         {files.length > 0 && (
           <div className="flex max-w-[80%] flex-wrap justify-end gap-2 self-end">
             {files.map((f, i) => (
@@ -233,10 +377,8 @@ function UserTurn({ message, outgoing }: { message: UserMessage; outgoing?: bool
                   icon: 'copy',
                   onSelect: () => env.copy(text),
                 },
-                !outgoing && message.rewindable && env.rewind
-                  ? { type: 'separator' }
-                  : null,
-                !outgoing && message.rewindable && env.rewind
+                canRewind ? { type: 'separator' } : null,
+                canRewind
                   ? {
                       id: 'rewind',
                       label: t('conv.rewindBefore'),
@@ -247,13 +389,25 @@ function UserTurn({ message, outgoing }: { message: UserMessage; outgoing?: bool
               ])
             }}
           >
-            <BubbleContent
-              className={cn(
-                'px-4 py-2.5 text-reading whitespace-pre-wrap',
-                !expanded && long && 'max-h-64 overflow-hidden [mask-image:linear-gradient(to_bottom,black_72%,transparent)]'
-              )}
-            >
-              {text}
+            <BubbleContent className="px-4 py-2.5 text-reading whitespace-pre-wrap">
+              <div
+                ref={textMeasureRef}
+                data-user-text-collapsed={!expanded && long ? 'true' : 'false'}
+                className={cn(
+                  !expanded &&
+                    long &&
+                    (isMobileEmbed
+                      ? 'overflow-hidden [mask-image:linear-gradient(to_bottom,black_68%,transparent)]'
+                      : 'max-h-64 overflow-hidden [mask-image:linear-gradient(to_bottom,black_72%,transparent)]')
+                )}
+                style={
+                  !expanded && long && isMobileEmbed
+                    ? { maxHeight: `${mobileFoldMetrics.collapsedMaxPx}px` }
+                    : undefined
+                }
+              >
+                {text}
+              </div>
             </BubbleContent>
           </Bubble>
         )}
@@ -276,7 +430,7 @@ function UserTurn({ message, outgoing }: { message: UserMessage; outgoing?: bool
                   <CopyIcon />
                 </MessageAction>
               )}
-              {message.rewindable && env.rewind && (
+              {canRewind && (
                 <MessageAction label={t('conv.rewindBefore')} onClick={() => env.rewind!(message.id, message.files_restorable)}>
                   <Undo2Icon />
                 </MessageAction>
@@ -329,6 +483,37 @@ function UserAttachment({ part }: { part: ImagePart | FilePart }) {
           aria-label={t('conv.openAttachment', { name: part.name })}
           onClick={() => {
             env.haptic?.('light')
+            if (isNativeMobileBridgeActive()) {
+              const immediate = env.imageSrc(part.path, part.mime, part.name)
+              if (immediate && immediate.startsWith('aa-app://')) {
+                // Native host already cached this image in `NativeBlobStore`; skip Base64 round-trip completely.
+                nativeImageViewer({ title: part.name, path: resolvedPath })
+              } else if (immediate) {
+                void blobUrlToBase64(immediate).then((dataBase64) => {
+                  nativeImageViewer({
+                    title: part.name,
+                    path: resolvedPath,
+                    ...(dataBase64 ? { dataBase64 } : {}),
+                  })
+                })
+              } else if (env.loadImage) {
+                void env.loadImage(part.path, part.mime).then(async (url) => {
+                  if (url && url.startsWith('aa-app://')) {
+                    nativeImageViewer({ title: part.name, path: resolvedPath })
+                    return
+                  }
+                  const dataBase64 = url ? await blobUrlToBase64(url) : null
+                  nativeImageViewer({
+                    title: part.name,
+                    path: resolvedPath,
+                    ...(dataBase64 ? { dataBase64 } : {}),
+                  })
+                })
+              } else {
+                nativeImageViewer({ title: part.name, path: resolvedPath })
+              }
+              return
+            }
             setZoomed(true)
           }}
           onContextMenu={(e) =>
@@ -462,7 +647,21 @@ function UserAttachment({ part }: { part: ImagePart | FilePart }) {
 
 // ── The agent's reply ──────────────────────────────────────────────────────────────────────────────────────────────
 
-function AgentTurn({ turn, live, last, control, ctx: base }: { turn: TurnData; live: boolean; last: boolean; control: Control | null; ctx: StepContext }) {
+function AgentTurn({
+  turn,
+  live,
+  last,
+  control,
+  ctx: base,
+  eagerSegments = false,
+}: {
+  turn: TurnData
+  live: boolean
+  last: boolean
+  control: Control | null
+  ctx: StepContext
+  eagerSegments?: boolean
+}) {
   const env = useThreadEnv()
   const { t } = useI18n()
   const segments = useMemo(() => segmentsOf(turn.items), [turn.items])
@@ -472,7 +671,7 @@ function AgentTurn({ turn, live, last, control, ctx: base }: { turn: TurnData; l
   const lastSegment = segments.at(-1)
   // Between items (the agent is working, nothing streams yet): one running line, like the patterns' "Thinking" — unless
   // the running step group's own line already says so.
-  const idleWhileRunning = live && !assistant.some((m) => !m.done) && !control?.pending.length && lastSegment?.kind !== 'steps'
+  const idleWhileRunning = live && !assistant.some((m) => !m.done) && !control?.pending.some((p) => p.blocking !== false) && lastSegment?.kind !== 'steps'
   const text = useMemo(() => (live ? '' : replyText(turn.items)), [live, turn.items])
   const error = last && control?.state === 'error' ? (control.error ?? t('conv.turnFailed')) : null
   // How long the turn took, on its last step group once it is done (from its first item to its last).
@@ -554,57 +753,7 @@ function AgentTurn({ turn, live, last, control, ctx: base }: { turn: TurnData; l
               content = <Compaction key={s.key} part={s.message.parts[0] as CompactPart} />
               break
             case 'steer': {
-              const steerText = userText(s.message)
-              const steerFiles = s.message.parts.filter(
-                (p): p is ImagePart | FilePart => p.type === 'image' || p.type === 'file',
-              )
-              const steerAuthor =
-                !s.message.author && !s.message.author_platform
-                  ? null
-                  : env.whoIs
-                    ? env.whoIs(s.message.author ?? '', s.message.author_platform)
-                    : s.message.author && s.message.author !== env.me
-                      ? s.message.author
-                      : null
-              content = (
-                <Message key={s.key} align="end">
-                  <MessageContent>
-                    <MessageHeader className="justify-end">
-                      {steerAuthor ? `${steerAuthor} · ${t('conv.steerLabel')}` : t('conv.steerLabel')}
-                    </MessageHeader>
-                    {steerFiles.length > 0 && (
-                      <div className="flex max-w-[80%] flex-wrap justify-end gap-2 self-end">
-                        {steerFiles.map((f, i) => (
-                          <UserAttachment key={i} part={f} />
-                        ))}
-                      </div>
-                    )}
-                    {steerText && (
-                      <Bubble
-                        align="end"
-                        variant="muted"
-                        onContextMenu={(e) => {
-                          const hasSelection = selectedPageText().length > 0
-                          openDesktopContextMenu(e, [
-                            hasSelection
-                              ? { id: 'copy-selected', label: t('contextMenu.copySelected'), icon: 'copy', role: 'copy' }
-                              : null,
-                            hasSelection ? { type: 'separator' } : null,
-                            {
-                              id: 'copy-message',
-                              label: t('contextMenu.copyMessage'),
-                              icon: 'copy',
-                              onSelect: () => env.copy(steerText),
-                            },
-                          ])
-                        }}
-                      >
-                        <BubbleContent className="px-4 py-2.5 text-reading whitespace-pre-wrap">{steerText}</BubbleContent>
-                      </Bubble>
-                    )}
-                  </MessageContent>
-                </Message>
-              )
+              content = <UserTurn key={s.key} message={s.message} steer />
               break
             }
           }
@@ -616,7 +765,7 @@ function AgentTurn({ turn, live, last, control, ctx: base }: { turn: TurnData; l
               key={segId}
               id={segId}
               pinned={segPinned || (live && segIdx === segments.length - 1)}
-              initiallyNear={segIdx < 2 || segIdx >= segments.length - 3}
+              initiallyNear={eagerSegments || segIdx < 2 || segIdx >= segments.length - 3}
               anchorable={segAnchorable}
               estimate={estimateSegmentHeight(s, remPx)}
             >
@@ -687,7 +836,9 @@ function Compaction({ part }: { part: CompactPart }) {
       ? ` · ${formatTokens(part.tokens_before)} → ${formatTokens(part.tokens_after)}`
       : part.compacted_tokens
         ? ` · ~${formatTokens(part.compacted_tokens)}`
-        : ''
+        : part.tokens_before
+          ? ` · ${formatTokens(part.tokens_before)}`
+          : ''
   const title = running
     ? t('conv.compacting')
     : failed

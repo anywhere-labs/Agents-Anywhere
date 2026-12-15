@@ -6,7 +6,7 @@
 //       2) Connector CLI (servers / SSH — copy login command & enter the 8-char code inline without leaving workbench)
 //   - Collapsible headless/scripted registration (`POST /devices/register`) tucked at the bottom of the CLI step.
 
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import {
   ArrowLeftIcon,
   CheckCircle2Icon,
@@ -15,6 +15,7 @@ import {
   LaptopIcon,
   LoaderCircleIcon,
   LockIcon,
+  RefreshCwIcon,
   ShieldAlertIcon,
   ShieldCheckIcon,
   ShieldOffIcon,
@@ -39,21 +40,34 @@ import {
 import { Input } from "@/components/ui/input"
 import {
   claimDeviceAuthorization,
+  confirmMobileLogin,
+  ControlApiError,
+  createMobileLoginQr,
+  fetchMobileLoginStatus,
   previewDeviceAuthorization,
   registerDevice,
+  resolveQrServerUrl,
 } from "@/lib/api/control-http"
+import {
+  buildDesktopLoginDeepLink,
+  triggerCustomProtocolUrl,
+} from "@/lib/auth/desktop-handoff"
 import { formatCliLoginCommand } from "@/lib/cli-commands"
 import { formatCrockfordCode8, normalizeCrockfordCode8 } from "@/lib/mesh/pairing"
+import { isDesktopApp } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type {
   DeviceAuthPreview,
   DeviceMode,
   DevicePlatform,
+  MobileLoginQrCreateResponse,
+  MobileLoginStatus,
   RegisterDeviceResponse,
 } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 
 export const DESKTOP_DOWNLOAD_URL = "https://github.com/anywhere-labs/Agents-Anywhere/releases/latest"
+const HANDOFF_POLL_INTERVAL_MS = 1500
 
 export type RegisterDeviceMethod = "choose" | "desktop" | "cli"
 
@@ -68,14 +82,182 @@ export function RegisterDeviceDialog({
 }) {
   const { t } = useI18n()
   const { activeAccount, getFreshAccessToken, refreshDevices } = useWorkbench()
+  const desktopApp = isDesktopApp()
 
   const [method, setMethod] = useState<RegisterDeviceMethod>(initialMethod)
-
-  useEffect(() => {
+  const [prevOpenKey, setPrevOpenKey] = useState<string | null>(open ? initialMethod : null)
+  const openKey = open ? initialMethod : null
+  if (openKey !== prevOpenKey) {
+    setPrevOpenKey(openKey)
     if (open) {
       setMethod(initialMethod)
     }
-  }, [open, initialMethod])
+  }
+
+  // Web -> local offline Desktop Deep Link handoff login state
+  const [handoffRecord, setHandoffRecord] = useState<MobileLoginQrCreateResponse | null>(null)
+  const [handoffDeepLink, setHandoffDeepLink] = useState<string | null>(null)
+  const [handoffStatus, setHandoffStatus] = useState<"idle" | "starting" | MobileLoginStatus>("idle")
+  const [handoffDeviceName, setHandoffDeviceName] = useState<string | null>(null)
+  const [handoffError, setHandoffError] = useState<string | null>(null)
+  const [handoffConfirmBusy, setHandoffConfirmBusy] = useState(false)
+  const handoffAbortRef = useRef<AbortController | null>(null)
+
+  const resetHandoff = useCallback(() => {
+    handoffAbortRef.current?.abort()
+    handoffAbortRef.current = null
+    setHandoffRecord(null)
+    setHandoffDeepLink(null)
+    setHandoffStatus("idle")
+    setHandoffDeviceName(null)
+    setHandoffError(null)
+    setHandoffConfirmBusy(false)
+  }, [])
+
+  useEffect(() => {
+    if (!open) {
+      handoffAbortRef.current?.abort()
+      handoffAbortRef.current = null
+    }
+  }, [open])
+
+  // Wall-clock expiry guard for Desktop Deep Link handoff (re-arms if setTimeout wakes early).
+  useEffect(() => {
+    if (!open || method !== "desktop" || !handoffRecord) return
+    if (handoffStatus !== "pending_scan" && handoffStatus !== "pending_web_confirm") return
+    const deadlineMs = Date.parse(handoffRecord.expires_at)
+    if (!Number.isFinite(deadlineMs)) return
+
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const arm = () => {
+      const remaining = deadlineMs - Date.now()
+      if (remaining <= 0) {
+        setHandoffStatus("expired")
+        return
+      }
+      timer = setTimeout(arm, Math.min(remaining + 25, 30_000))
+    }
+    arm()
+    return () => {
+      if (timer !== null) clearTimeout(timer)
+    }
+  }, [handoffRecord, handoffStatus, method, open])
+
+  // Poll `/auth/mobile-login/status` while waiting for local Desktop to claim & user to confirm.
+  useEffect(() => {
+    if (!open || method !== "desktop" || !activeAccount || !handoffRecord) return
+    if (handoffStatus !== "pending_scan" && handoffStatus !== "pending_web_confirm") return
+
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const pollCtrl = new AbortController()
+
+    const tick = async () => {
+      if (cancelled) return
+      try {
+        const token = await getFreshAccessToken()
+        const res = await fetchMobileLoginStatus(
+          activeAccount.serverUrl,
+          token,
+          handoffRecord.login_token,
+          pollCtrl.signal
+        )
+        if (cancelled) return
+        if (res.device_name) setHandoffDeviceName(res.device_name)
+        setHandoffStatus(res.status)
+        if (res.status === "approved" || res.status === "consumed") {
+          void refreshDevices().catch(() => undefined)
+          return
+        }
+        if (res.status !== "pending_scan" && res.status !== "pending_web_confirm") {
+          return
+        }
+      } catch (err) {
+        if (cancelled) return
+        if (err instanceof ControlApiError && (err.status === 410 || err.status === 401)) {
+          setHandoffStatus("expired")
+          return
+        }
+      }
+      if (!cancelled) {
+        timer = setTimeout(() => {
+          void tick()
+        }, HANDOFF_POLL_INTERVAL_MS)
+      }
+    }
+
+    timer = setTimeout(() => {
+      void tick()
+    }, HANDOFF_POLL_INTERVAL_MS)
+
+    return () => {
+      cancelled = true
+      pollCtrl.abort()
+      if (timer !== null) clearTimeout(timer)
+    }
+  }, [activeAccount, getFreshAccessToken, handoffRecord, handoffStatus, method, open, refreshDevices])
+
+  const startDesktopHandoff = useCallback(async () => {
+    if (!activeAccount) return
+    handoffAbortRef.current?.abort()
+    const ctrl = new AbortController()
+    handoffAbortRef.current = ctrl
+
+    setHandoffStatus("starting")
+    setHandoffError(null)
+    setHandoffRecord(null)
+    setHandoffDeepLink(null)
+    setHandoffDeviceName(null)
+
+    try {
+      const token = await getFreshAccessToken()
+      const created = await createMobileLoginQr(activeAccount.serverUrl, token, ctrl.signal)
+      if (ctrl.signal.aborted) return
+      const serverUrl = resolveQrServerUrl(activeAccount.serverUrl)
+      const labelParts = [created.display_name.trim(), created.user_email?.trim()].filter(Boolean)
+      const deepLink = buildDesktopLoginDeepLink({
+        serverUrl,
+        userId: created.user_id,
+        loginToken: created.login_token,
+        userLabel: labelParts.join(" · ") || created.user_id,
+      })
+      setHandoffRecord(created)
+      setHandoffDeepLink(deepLink)
+      setHandoffStatus("pending_scan")
+      triggerCustomProtocolUrl(deepLink)
+    } catch (err) {
+      if (ctrl.signal.aborted) return
+      setHandoffError(err instanceof Error ? err.message : String(err))
+      setHandoffStatus("idle")
+    }
+  }, [activeAccount, getFreshAccessToken])
+
+  const handleDesktopConfirm = async (approved: boolean) => {
+    if (!activeAccount || !handoffRecord || handoffConfirmBusy) return
+    setHandoffConfirmBusy(true)
+    try {
+      const token = await getFreshAccessToken()
+      const res = await confirmMobileLogin(
+        activeAccount.serverUrl,
+        token,
+        handoffRecord.login_token,
+        approved
+      )
+      if (res.device_name) setHandoffDeviceName(res.device_name)
+      setHandoffStatus(res.status)
+      if (res.status === "approved" || res.status === "consumed") {
+        void refreshDevices().catch(() => undefined)
+      }
+    } catch (err) {
+      if (err instanceof ControlApiError && err.status === 410) {
+        setHandoffStatus("expired")
+      } else {
+        toast.error(err instanceof Error ? err.message : String(err))
+      }
+    } finally {
+      setHandoffConfirmBusy(false)
+    }
+  }
 
   // Inline CLI 8-character Device Flow claim
   const [codeInput, setCodeInput] = useState("")
@@ -99,6 +281,7 @@ export function RegisterDeviceDialog({
 
   const resetAll = () => {
     setMethod("choose")
+    resetHandoff()
     setCodeInput("")
     setPreview(null)
     setLoadingPreview(false)
@@ -112,6 +295,7 @@ export function RegisterDeviceDialog({
   }
 
   const handleClose = (nextOpen: boolean) => {
+    if (!nextOpen && handoffConfirmBusy) return
     if (!nextOpen) resetAll()
     onOpenChange(nextOpen)
   }
@@ -184,6 +368,7 @@ export function RegisterDeviceDialog({
                 aria-label={t("devices.addBack")}
                 onClick={() => {
                   setMethod("choose")
+                  resetHandoff()
                   setClaimError(null)
                 }}
               >
@@ -249,32 +434,230 @@ export function RegisterDeviceDialog({
             </button>
           </div>
         ) : method === "desktop" ? (
-          <div className="space-y-4">
-            <ol className="space-y-2.5 rounded-2xl bg-background p-4 text-sm text-foreground">
-              <li className="flex gap-2.5">
-                <span className="font-mono text-xs font-medium text-muted-foreground">1.</span>
-                <span>{t("devices.addDesktopStep1")}</span>
-              </li>
-              <li className="flex gap-2.5">
-                <span className="font-mono text-xs font-medium text-muted-foreground">2.</span>
-                <span>{t("devices.addDesktopStep2")}</span>
-              </li>
-            </ol>
-            <DialogFooter>
-              <Button variant="outline" onClick={() => handleClose(false)}>
-                {t("common.close")}
-              </Button>
-              <Button
-                nativeButton={false}
-                render={
-                  <a href={DESKTOP_DOWNLOAD_URL} target="_blank" rel="noreferrer" />
-                }
-              >
-                <ExternalLinkIcon className="size-4" />
-                {t("devices.addDesktopDownload")}
-              </Button>
-            </DialogFooter>
-          </div>
+          (() => {
+            const resolvedDesktopName = handoffDeviceName?.trim() || t("devices.addDesktopDefaultName")
+            const handoffApproved = handoffStatus === "approved" || handoffStatus === "consumed"
+
+            if (handoffStatus === "starting") {
+              return (
+                <div className="space-y-4">
+                  <div
+                    role="status"
+                    aria-busy="true"
+                    className="flex flex-col items-center gap-3 rounded-2xl bg-background px-5 py-7 text-center"
+                  >
+                    <LoaderCircleIcon className="size-6 animate-spin text-muted-foreground" />
+                    <p className="text-sm text-muted-foreground">{t("devices.addDesktopStarting")}</p>
+                  </div>
+                  <DialogFooter>
+                    <Button variant="outline" onClick={resetHandoff}>
+                      {t("common.cancel")}
+                    </Button>
+                  </DialogFooter>
+                </div>
+              )
+            }
+
+            if (handoffError) {
+              return (
+                <div className="space-y-4">
+                  <div
+                    role="alert"
+                    className="flex flex-col items-center gap-3 rounded-2xl bg-background px-5 py-6 text-center"
+                  >
+                    <p className="text-sm text-destructive">{handoffError}</p>
+                    <Button type="button" variant="outline" size="sm" onClick={() => void startDesktopHandoff()}>
+                      <RefreshCwIcon className="size-3.5" />
+                      {t("wb.retry")}
+                    </Button>
+                  </div>
+                  <DialogFooter>
+                    <Button variant="outline" onClick={resetHandoff}>
+                      {t("devices.addBack")}
+                    </Button>
+                  </DialogFooter>
+                </div>
+              )
+            }
+
+            if (handoffStatus === "pending_web_confirm") {
+              return (
+                <div className="space-y-4" data-add-desktop-confirm="">
+                  <div className="flex flex-col items-center gap-3 rounded-2xl bg-background px-5 py-6 text-center">
+                    <div className="flex size-11 items-center justify-center rounded-full bg-card ring-1 ring-border">
+                      <LaptopIcon className="size-5 text-foreground" />
+                    </div>
+                    <div className="space-y-1.5">
+                      <p className="text-base font-semibold text-foreground">
+                        {t("devices.addDesktopConfirmHeading", { device: resolvedDesktopName })}
+                      </p>
+                      <p className="text-xs leading-relaxed text-muted-foreground">
+                        {t("devices.addDesktopConfirmDesc")}
+                      </p>
+                    </div>
+                  </div>
+                  <DialogFooter>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={handoffConfirmBusy}
+                      onClick={() => void handleDesktopConfirm(false)}
+                    >
+                      {t("devices.addDesktopReject")}
+                    </Button>
+                    <Button
+                      type="button"
+                      data-add-desktop-approve=""
+                      disabled={handoffConfirmBusy}
+                      onClick={() => void handleDesktopConfirm(true)}
+                    >
+                      {handoffConfirmBusy && <LoaderCircleIcon className="size-4 animate-spin" />}
+                      {t("devices.addDesktopApprove")}
+                    </Button>
+                  </DialogFooter>
+                </div>
+              )
+            }
+
+            if (handoffApproved) {
+              return (
+                <div className="space-y-4" data-add-desktop-approved="">
+                  <div className="flex flex-col items-center gap-3 rounded-2xl bg-background px-5 py-6 text-center">
+                    <CheckCircle2Icon className="size-10 text-success" />
+                    <div className="space-y-1.5">
+                      <p className="text-base font-semibold text-foreground">
+                        {t("devices.addDesktopApprovedTitle", { device: resolvedDesktopName })}
+                      </p>
+                      <p className="text-xs leading-relaxed text-muted-foreground">
+                        {t("devices.addDesktopApprovedDesc")}
+                      </p>
+                    </div>
+                  </div>
+                  <DialogFooter>
+                    <Button onClick={() => handleClose(false)}>{t("devices.addDesktopDone")}</Button>
+                  </DialogFooter>
+                </div>
+              )
+            }
+
+            if (handoffStatus === "rejected" || handoffStatus === "expired") {
+              return (
+                <div className="space-y-4">
+                  <div className="flex flex-col items-center gap-3 rounded-2xl bg-background px-5 py-6 text-center">
+                    <p className="text-sm text-muted-foreground">
+                      {handoffStatus === "rejected"
+                        ? t("devices.addDesktopRejected")
+                        : t("devices.addDesktopExpired")}
+                    </p>
+                    <Button type="button" variant="outline" size="sm" onClick={() => void startDesktopHandoff()}>
+                      <RefreshCwIcon className="size-3.5" />
+                      {t("wb.retry")}
+                    </Button>
+                  </div>
+                  <DialogFooter>
+                    <Button variant="outline" onClick={() => handleClose(false)}>
+                      {t("common.close")}
+                    </Button>
+                  </DialogFooter>
+                </div>
+              )
+            }
+
+            if (handoffStatus === "pending_scan") {
+              return (
+                <div className="space-y-4" data-add-desktop-waiting="">
+                  <div className="flex flex-col items-center gap-3 rounded-2xl bg-background px-5 py-6 text-center">
+                    <LoaderCircleIcon className="size-7 animate-spin text-muted-foreground" />
+                    <div className="space-y-1.5">
+                      <p className="text-sm font-medium text-foreground">
+                        {t("devices.addDesktopWaitingTitle")}
+                      </p>
+                      <p className="text-xs leading-relaxed text-muted-foreground">
+                        {t("devices.addDesktopWaitingDesc")}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      {handoffDeepLink && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => triggerCustomProtocolUrl(handoffDeepLink)}
+                        >
+                          <LaptopIcon className="size-3.5" />
+                          {t("devices.addDesktopReopen")}
+                        </Button>
+                      )}
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        nativeButton={false}
+                        render={<a href={DESKTOP_DOWNLOAD_URL} target="_blank" rel="noreferrer" />}
+                      >
+                        <ExternalLinkIcon className="size-3.5" />
+                        {t("devices.addDesktopDownload")}
+                      </Button>
+                    </div>
+                  </div>
+                  <DialogFooter>
+                    <Button variant="outline" onClick={resetHandoff}>
+                      {t("common.cancel")}
+                    </Button>
+                  </DialogFooter>
+                </div>
+              )
+            }
+
+            return (
+              <div className="space-y-4">
+                <ol className="space-y-2.5 rounded-2xl bg-background p-4 text-sm text-foreground">
+                  <li className="flex gap-2.5">
+                    <span className="font-mono text-xs font-medium text-muted-foreground">1.</span>
+                    <span>{t("devices.addDesktopStep1")}</span>
+                  </li>
+                  <li className="flex gap-2.5">
+                    <span className="font-mono text-xs font-medium text-muted-foreground">2.</span>
+                    <span>{t("devices.addDesktopStep2")}</span>
+                  </li>
+                </ol>
+                <DialogFooter>
+                  {!desktopApp && activeAccount ? (
+                    <>
+                      <Button
+                        variant="outline"
+                        nativeButton={false}
+                        render={<a href={DESKTOP_DOWNLOAD_URL} target="_blank" rel="noreferrer" />}
+                      >
+                        <ExternalLinkIcon className="size-4" />
+                        {t("devices.addDesktopDownload")}
+                      </Button>
+                      <Button
+                        type="button"
+                        data-add-desktop-deeplink=""
+                        onClick={() => void startDesktopHandoff()}
+                      >
+                        <LaptopIcon className="size-4" />
+                        {t("devices.addDesktopOpenLocal")}
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      <Button variant="outline" onClick={() => handleClose(false)}>
+                        {t("common.close")}
+                      </Button>
+                      <Button
+                        nativeButton={false}
+                        render={<a href={DESKTOP_DOWNLOAD_URL} target="_blank" rel="noreferrer" />}
+                      >
+                        <ExternalLinkIcon className="size-4" />
+                        {t("devices.addDesktopDownload")}
+                      </Button>
+                    </>
+                  )}
+                </DialogFooter>
+              </div>
+            )
+          })()
         ) : (
           <div className="space-y-4">
             <div className="space-y-2">

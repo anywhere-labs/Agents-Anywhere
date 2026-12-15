@@ -82,6 +82,11 @@ import {
   openLocalPathContextMenu,
   runOpenLocalPath,
 } from "@/lib/platform/local-file-actions"
+import {
+  isNativeExternalDocumentPath,
+  isNativeMobileBridgeActive,
+  nativeOpenFile,
+} from "@/lib/mobile-embed/native-ui"
 import { useOptionalWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceRecord, ListDirsResult, ReadFileResult } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
@@ -1458,13 +1463,17 @@ export function FileBrowser({
 
   const openEntryFile = useCallback(
     (entryPath: string) => {
+      if (isNativeMobileBridgeActive() && device && isNativeExternalDocumentPath(entryPath)) {
+        nativeOpenFile(device.id, entryPath)
+        return
+      }
       if (onOpenFile) {
         onOpenFile(entryPath)
       } else {
         setFile(entryPath)
       }
     },
-    [onOpenFile]
+    [device, onOpenFile]
   )
 
   const fileBrowserErrorItems = useMemo<StatusCapsuleItem[]>(() => {
@@ -1998,11 +2007,11 @@ export function FileBrowser({
   return (
     <div
       className={cn(
-        "grid min-h-0 overflow-hidden rounded-card bg-card lg:grid-cols-[minmax(16rem,22rem)_1fr] lg:grid-rows-[minmax(0,1fr)]",
+        "grid min-h-0 min-w-0 max-w-full grid-cols-1 overflow-hidden rounded-card bg-card lg:grid-cols-[minmax(16rem,22rem)_1fr] lg:grid-rows-[minmax(0,1fr)]",
         className
       )}
     >
-      <div className={cn("flex min-h-64 flex-col p-3 lg:min-h-0 lg:border-r lg:border-border", file && "max-lg:hidden")}>
+      <div className={cn("flex min-h-64 min-w-0 flex-col p-3 lg:min-h-0 lg:border-r lg:border-border", file && "max-lg:hidden")}>
         {list}
       </div>
       <div className={cn("flex min-h-64 min-w-0 flex-col gap-2 p-4 lg:min-h-0", !file && "max-lg:hidden")}>

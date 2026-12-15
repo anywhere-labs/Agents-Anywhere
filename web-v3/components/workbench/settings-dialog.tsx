@@ -8,20 +8,24 @@
 // Per-device settings (Remote Access, E2EE protection level, Approved Devices, External Tool Control / MCP,
 // Idle Sleep, Default Folder) live uniquely in DeviceSettingsDialog, bridged via cross-layer signposts.
 
+import { useRouter } from "next/navigation"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import {
+  ArrowUpRightIcon,
   BellIcon,
   CloudIcon,
   ExternalLinkIcon,
   InfoIcon,
   KeyRoundIcon,
+  LaptopIcon,
   LayersIcon,
   ListPlusIcon,
   LockIcon,
   LogOutIcon,
   MonitorIcon,
   MoonIcon,
+  QrCodeIcon,
   SlidersHorizontalIcon,
   SunIcon,
   TerminalIcon,
@@ -36,6 +40,8 @@ import { toast } from "sonner"
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { DetailList, type DetailItem } from "@/components/console/detail-list"
 import { UserAvatar } from "@/components/console/user-avatar"
+import { DesktopServiceProxyGroup } from "@/components/desktop/desktop-service-proxy-group"
+import { DesktopSidebarTranslucencyRows } from "@/components/desktop/desktop-sidebar-translucency"
 import { DesktopStartupGroup } from "@/components/desktop/desktop-startup-group"
 import { FactoryResetDialog } from "@/components/desktop/factory-reset-dialog"
 import { DropdownSelect } from "@/components/dropdown-select"
@@ -45,7 +51,10 @@ import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { AccountProvidersSettings } from "@/components/workbench/account-providers-settings"
-import { DeviceSettingsSignpost } from "@/components/workbench/device-settings-signpost"
+import {
+  buildDeviceSettingsDeepLink,
+  DeviceSettingsSignpost,
+} from "@/components/workbench/device-settings-signpost"
 import { NotificationsSettingsSection } from "@/components/workbench/notifications-settings"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
 import { OrchesSettings } from "@/components/workbench/orches-settings"
@@ -71,7 +80,14 @@ import { useWorkbench } from "@/lib/state/workbench-context"
 import type { ClientDeviceTrustRecord, DriveQuotaView, McpGrantView } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { deviceInfoCache, useDriveQuota } from "@/lib/workbench/device-info"
-import { useLocalPrefs, type WorkbenchLocalPrefs } from "@/lib/workbench/local-prefs"
+import { resolveDesktopLocalDeviceId } from "@/lib/workbench/desktop-single-device"
+import { resolveTrustedDeviceLabel } from "@/lib/workbench/device-sync"
+import {
+  DEFAULT_CHAT_DETAIL,
+  DEFAULT_SUBAGENT_DETAIL,
+  useLocalPrefs,
+  type WorkbenchLocalPrefs,
+} from "@/lib/workbench/local-prefs"
 import { MCP_SCOPE_LABELS } from "@/lib/workbench/mcp-scopes"
 import { formatSize } from "@/lib/workbench/time"
 
@@ -99,6 +115,8 @@ export interface SettingsSectionMeta {
   Icon: typeof UserIcon
   keywords: string
   cloudOnly?: boolean
+  /** Visible under `app` group in Desktop offline mode even when signed out (syncs under `cloud` once signed in). */
+  offlineDesktopApp?: boolean
   cloudServicesOnly?: boolean
 }
 
@@ -109,7 +127,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     group: "cloud",
     label: "settings.nav.account",
     Icon: UserIcon,
-    keywords: "account profile role limits quota sign out 账号 资料 配额 退出登录",
+    keywords: "account profile role limits quota sign out mobile phone qr scan login 账号 资料 配额 退出登录 手机 扫码",
     cloudOnly: true,
   },
   {
@@ -119,6 +137,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     Icon: LayersIcon,
     keywords: "providers models credentials api key byok openai anthropic gemini 模型 凭据 供应商 密钥",
     cloudOnly: true,
+    offlineDesktopApp: true,
   },
   {
     id: "cloudServices",
@@ -199,6 +218,18 @@ export function visibleSettingsSections(opts: {
   previewEnabled?: boolean
 }): SettingsSectionMeta[] {
   const previewEnabled = opts.previewEnabled ?? opts.signedIn
+  if (!opts.signedIn && opts.desktop) {
+    const appSections: SettingsSectionMeta[] = []
+    const offlineProviders = SETTINGS_SECTIONS.find((s) => s.id === "providers" && s.offlineDesktopApp)
+    for (const s of SETTINGS_SECTIONS) {
+      if (s.cloudOnly) continue
+      appSections.push(s)
+      if (s.id === "general" && offlineProviders) {
+        appSections.push({ ...offlineProviders, group: "app" })
+      }
+    }
+    return appSections
+  }
   return SETTINGS_SECTIONS.filter((s) => {
     if (s.cloudOnly && !opts.signedIn) return false
     if (s.cloudServicesOnly && !opts.driveEnabled && !previewEnabled) return false
@@ -272,12 +303,24 @@ export function SettingsDialog({
   onSection: (section: SettingsSection | null) => void
 }) {
   const { t } = useI18n()
-  const { activeAccount } = useWorkbench()
+  const router = useRouter()
+  const { activeAccount, desktopState, devices, isLocalDevice } = useWorkbench()
   const cachedDriveQuota = useDriveQuota()
   const signedIn = Boolean(activeAccount)
   const driveEnabled = Boolean(signedIn && cachedDriveQuota?.enabled)
   const previewEnabled = Boolean(signedIn && isPreviewServiceEnabled(activeAccount?.user))
   const desktop = isDesktopApp()
+  const localDeviceId = useMemo(
+    () =>
+      desktop
+        ? resolveDesktopLocalDeviceId({
+            desktopState,
+            devices,
+            isLocalDevice,
+          })
+        : null,
+    [desktop, desktopState, devices, isLocalDevice]
+  )
 
   const sections = useMemo<SplitSection<SettingsSection>[]>(
     () =>
@@ -298,6 +341,23 @@ export function SettingsDialog({
 
   const defaultSection = sections[0]?.id ?? "general"
   const shown = section !== null && !sections.some((x) => x.id === section) ? defaultSection : section
+  const navFooter =
+    desktop && localDeviceId ? (
+      <button
+        type="button"
+        data-settings-device-shortcut=""
+        onClick={() => {
+          onOpenChange(false)
+          router.push(buildDeviceSettingsDeepLink(localDeviceId, "general"))
+        }}
+        className="flex h-9 w-full items-center gap-2.5 rounded-full px-3 text-left text-sm text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+      >
+        <LaptopIcon className="size-4 shrink-0" aria-hidden="true" />
+        <span className="min-w-0 flex-1 truncate">{t("settings.openThisDeviceSettings")}</span>
+        <ArrowUpRightIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+      </button>
+    ) : undefined
+
   return (
     <SplitDialog
       open={open}
@@ -307,6 +367,7 @@ export function SettingsDialog({
       sections={sections}
       section={shown}
       onSection={onSection}
+      navFooter={navFooter}
     >
       <SettingsBody
         section={shown ?? defaultSection}
@@ -341,7 +402,7 @@ function SettingsBody({
   const { t, locale, setLocale } = useI18n()
   const { theme, setTheme } = useTheme()
   const queryClient = useQueryClient()
-  const { openOnboarding } = useWorkbenchUi()
+  const { openMobileLoginQr, openOnboarding } = useWorkbenchUi()
   const {
     activeAccount,
     clientIdentity,
@@ -356,7 +417,8 @@ function SettingsBody({
     signOutAccount,
   } = useWorkbench()
   const [localPrefs, setLocalPrefs] = useLocalPrefs(activeAccount?.accountId)
-  const detail = localPrefs.detail ?? "normal"
+  const detail = localPrefs.detail ?? DEFAULT_CHAT_DETAIL
+  const subagentDetail = localPrefs.subagentDetail ?? DEFAULT_SUBAGENT_DETAIL
   const sendWhileRunning = localPrefs.sendWhileRunning ?? "queue"
   const headerBlur = localPrefs.headerBlur !== false
   const autoReorderSessionOnSend = localPrefs.autoReorderSessionOnSend !== false
@@ -577,6 +639,7 @@ function SettingsBody({
               <Row label={t("common.language")}>
                 <DropdownSelect value={locale} options={LOCALE_OPTIONS} onChange={setLocale} label={t("common.language")} align="end" />
               </Row>
+              {desktop && <DesktopSidebarTranslucencyRows />}
             </Card>
           </Group>
 
@@ -593,6 +656,26 @@ function SettingsBody({
                       className={cn(
                         "flex h-7 items-center rounded-full px-3 text-sm whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
                         detail === id ? "bg-secondary font-medium text-foreground" : "text-muted-foreground hover:text-foreground"
+                      )}
+                    >
+                      {t(label)}
+                    </button>
+                  ))}
+                </div>
+              </Row>
+              <Row label={t("settings.subagentDetail")} hint={t("settings.subagentDetailDesc")}>
+                <div className="flex max-w-full flex-wrap gap-1 rounded-2xl bg-background p-1">
+                  {DETAIL_OPTIONS.map(({ id, label }) => (
+                    <button
+                      key={id}
+                      type="button"
+                      aria-pressed={subagentDetail === id}
+                      onClick={() => setLocalPrefs({ subagentDetail: id })}
+                      className={cn(
+                        "flex h-7 items-center rounded-full px-3 text-sm whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                        subagentDetail === id
+                          ? "bg-secondary font-medium text-foreground"
+                          : "text-muted-foreground hover:text-foreground"
                       )}
                     >
                       {t(label)}
@@ -621,10 +704,19 @@ function SettingsBody({
                   ))}
                 </div>
               </Row>
+              <Row label={t("settings.general.showHints")} hint={t("settings.general.showHintsDesc")}>
+                <Switch
+                  checked={localPrefs.showHints !== false}
+                  aria-label={t("settings.general.showHints")}
+                  onCheckedChange={(checked) => setLocalPrefs({ showHints: Boolean(checked) })}
+                />
+              </Row>
             </Card>
           </Group>
 
           {desktop && <DesktopStartupGroup />}
+
+          {desktop && <DesktopServiceProxyGroup onNavigateHelp={onClose} />}
 
           <DeviceSettingsSignpost
             targetTab="general"
@@ -717,7 +809,7 @@ function SettingsBody({
                 trusts.map((trust) => (
                   <Row
                     key={trust.device_id}
-                    label={trust.device_name_hint || trust.device_id}
+                    label={resolveTrustedDeviceLabel(trust, devices)}
                     hint={fingerprints[trust.device_pub] ? `${t("settings.fingerprint")} ${fingerprints[trust.device_pub]}` : undefined}
                   >
                     <Button variant="outline" size="sm" className="text-destructive hover:text-destructive" onClick={() => setUnpairTarget(trust)}>
@@ -821,6 +913,12 @@ function SettingsBody({
                     : t("settings.authModeLocal")}
                 </span>
               </Row>
+              <Row label={t("settings.mobileLoginTitle")} hint={t("settings.mobileLoginDesc")}>
+                <Button type="button" variant="outline" size="sm" onClick={openMobileLoginQr}>
+                  <QrCodeIcon className="size-3.5" />
+                  {t("settings.mobileLoginAction")}
+                </Button>
+              </Row>
             </Card>
           </Group>
           {limits.length > 0 && (
@@ -866,7 +964,7 @@ function SettingsBody({
       )}
 
       {section === "providers" && (
-        <AccountProvidersSettings onOpenSyncPin={() => onSection("syncPin")} />
+        <AccountProvidersSettings onOpenSyncPin={() => onSection("syncPin")} onNavigateHelp={onClose} />
       )}
 
       {section === "cloudServices" && (

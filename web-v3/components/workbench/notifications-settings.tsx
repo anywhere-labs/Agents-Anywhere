@@ -10,7 +10,11 @@ import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Card, Group, Row } from "@/components/workbench/settings-parts"
-import { fetchWebPushVapidKey } from "@/lib/api/control-http"
+import {
+  fetchPushPreferences,
+  fetchWebPushVapidKey,
+  updatePushPreferences,
+} from "@/lib/api/control-http"
 import { deliverClientNotification } from "@/lib/notifications/dispatcher"
 import { resolveNotificationPrefs } from "@/lib/notifications/prefs"
 import { playNotificationChime } from "@/lib/notifications/sound"
@@ -59,6 +63,7 @@ export function NotificationsSettingsSection({ active }: { active: boolean }) {
     error: null,
   })
   const [testing, setTesting] = useState(false)
+  const [sharedPrefSaving, setSharedPrefSaving] = useState(false)
 
   const webPushSupported = useMemo(() => isWebPushSupported(), [])
   const iosNeedsHomeScreen = useMemo(() => isIosSafariNotStandalone(), [])
@@ -102,6 +107,45 @@ export function NotificationsSettingsSection({ active }: { active: boolean }) {
       alive = false
     }
   }, [active, desktop, loadWebPushState])
+
+  useEffect(() => {
+    if (!active || !serverUrl || !activeAccount) return
+    let alive = true
+    void (async () => {
+      try {
+        const token = await getFreshAccessToken()
+        const remote = await fetchPushPreferences(serverUrl, token)
+        if (!alive || !remote) return
+        setLocalPrefs({ notifySharedActivity: remote.notify_shared_activity })
+      } catch {
+        // Keep local cache silently if server is temporarily unreachable.
+      }
+    })()
+    return () => {
+      alive = false
+    }
+  }, [active, activeAccount, getFreshAccessToken, serverUrl, setLocalPrefs])
+
+  const handleToggleSharedActivity = async (checked: boolean) => {
+    const previous = prefs.notifySharedActivity
+    setLocalPrefs({ notifySharedActivity: checked })
+    if (!serverUrl || !activeAccount) return
+    setSharedPrefSaving(true)
+    try {
+      const token = await getFreshAccessToken()
+      const updated = await updatePushPreferences(serverUrl, token, {
+        notify_shared_activity: checked,
+      })
+      if (updated) {
+        setLocalPrefs({ notifySharedActivity: updated.notify_shared_activity })
+      }
+    } catch {
+      setLocalPrefs({ notifySharedActivity: previous })
+      toast.error(t("notifications.sharedActivitySyncFailed"))
+    } finally {
+      setSharedPrefSaving(false)
+    }
+  }
 
   const handleRequestPermission = async () => {
     const next = await requestBrowserNotificationPermission()
@@ -328,6 +372,25 @@ export function NotificationsSettingsSection({ active }: { active: boolean }) {
               disabled={!prefs.enabled}
               aria-label={t("notifications.onError")}
               onCheckedChange={(checked) => setLocalPrefs({ notifyOnError: Boolean(checked) })}
+            />
+          </Row>
+        </Card>
+      </Group>
+
+      <Group title={t("notifications.group.sharing")}>
+        <Card>
+          <Row
+            label={t("notifications.onSharedActivity")}
+            hint={t("notifications.onSharedActivityDesc")}
+          >
+            {sharedPrefSaving && (
+              <LoaderCircleIcon className="size-3.5 animate-spin text-muted-foreground" aria-hidden="true" />
+            )}
+            <Switch
+              checked={prefs.notifySharedActivity}
+              disabled={sharedPrefSaving}
+              aria-label={t("notifications.onSharedActivity")}
+              onCheckedChange={(checked) => void handleToggleSharedActivity(Boolean(checked))}
             />
           </Row>
         </Card>

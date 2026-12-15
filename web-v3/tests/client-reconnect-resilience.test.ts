@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { UnauthenticatedError, UnavailableError, type Mesh } from "meshcall/web"
+import { ErrorCode, MeshCallError, MethodNotFoundError, UnauthenticatedError, UnavailableError, type Mesh } from "meshcall/web"
 
+import { AapClientError, connectAapWeb } from "@/lib/aap/web-client"
 import { completeOidcCallback, startOidcLogin } from "@/lib/auth/oidc"
 import { ControlPlaneClient } from "@/lib/mesh/control-client"
-import { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import { DeviceTunnelManager, isUnsupportedSlotsMethodError } from "@/lib/mesh/device-tunnel"
 import { PairingError } from "@/lib/mesh/pairing"
 import { emitNetworkWake, sleepAbortableWithWake } from "@/lib/platform/network-wake"
 import type { RouterTokenEntry } from "@/lib/types/v3"
@@ -334,5 +335,78 @@ describe("sleepAbortableWithWake", () => {
     } finally {
       Object.defineProperty(globalThis, "window", { value: origWindow, configurable: true, writable: true })
     }
+  })
+})
+
+describe("legacy watch_slots / get_slots backward compatibility", () => {
+  it("maps MeshCall METHOD_NOT_FOUND to AapClientError(unsupported_capability) and recognizes legacy internal Unknown method errors", async () => {
+    const fakeRpc = {
+      unary: async () => {
+        throw new MethodNotFoundError("Unknown method aap.v1.Sessions.get_slots")
+      },
+      serverStream: () => ({
+        async *[Symbol.asyncIterator]() {
+          throw new MethodNotFoundError("Unknown method aap.v1.Sessions.watch_slots")
+        },
+        cancel: async () => undefined,
+      }),
+    }
+    const aap = connectAapWeb(fakeRpc as unknown as Mesh, { instance: "dev_1" })
+    await expect(aap.getSlots({ session_id: "dsh:s1" })).rejects.toMatchObject({
+      name: "AapClientError",
+      code: "unsupported_capability",
+      meshCode: ErrorCode.METHOD_NOT_FOUND,
+    })
+
+    // Also match older Connector v3.0.0-beta.7 forwarding `internal` Unknown method errors from DSH v1.1.0.
+    const legacyForwarded = new AapClientError("internal", "Unknown method aap.v1.Sessions.watch_slots", {
+      meshCode: ErrorCode.INTERNAL,
+    })
+    expect(isUnsupportedSlotsMethodError(legacyForwarded)).toBe(true)
+    expect(
+      isUnsupportedSlotsMethodError(
+        new MeshCallError(ErrorCode.INTERNAL, "Unknown method aap.v1.Sessions.watch_slots")
+      )
+    ).toBe(true)
+    expect(isUnsupportedSlotsMethodError(new AapClientError("internal", "network reset"))).toBe(false)
+  })
+
+  it("watchSessionSlots waits peacefully until abort on unsupported watch_slots instead of triggering premature EOF reconnect loop", async () => {
+    const fakeMesh = {
+      serverStream: () => ({
+        async *[Symbol.asyncIterator]() {
+          throw new MeshCallError(ErrorCode.INTERNAL, "Unknown method aap.v1.Sessions.watch_slots", {
+            details: { aap_code: "internal" },
+          })
+        },
+        cancel: async () => undefined,
+      }),
+      close: async () => undefined,
+    } as unknown as Mesh
+
+    const manager = new DeviceTunnelManager("acct_1", null)
+    ;(manager as unknown as { pool: Map<string, unknown> }).pool.set("dev_dsh", {
+      deviceId: "dev_dsh",
+      mode: "normal",
+      tunnelId: "tun_dsh",
+      expiresAtMs: Date.now() + 60_000,
+      mesh: fakeMesh,
+    })
+
+    const ac = new AbortController()
+    const iter = manager
+      .watchSessionSlots({ id: "dev_dsh", mode_hint: "normal", presence: "online" }, "dsh:s1", ["document"], ac.signal)
+      [Symbol.asyncIterator]()
+
+    const nextPromise = iter.next()
+    const raced = await Promise.race([
+      nextPromise.then((res) => ({ kind: "settled" as const, res })),
+      new Promise<{ kind: "still_open" }>((resolve) => setTimeout(() => resolve({ kind: "still_open" }), 50)),
+    ])
+    expect(raced.kind).toBe("still_open")
+
+    ac.abort()
+    const afterAbort = await nextPromise
+    expect(afterAbort.done).toBe(true)
   })
 })

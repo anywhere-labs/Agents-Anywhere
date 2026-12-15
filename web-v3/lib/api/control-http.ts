@@ -4,20 +4,25 @@
 
 import { sha256Base64Url } from "@/lib/crypto/webcrypto"
 import type {
+  AcceptShareInviteResponse,
   AdminDrivePolicyResponse,
   AssistantConversationDetail,
   AssistantConversationMeta,
   AssistantEncryptionStatusResponse,
   AssistantKeyEnvelopeView,
+  AssistantTokensBalanceView,
   AssistantTokensView,
   AuthConfigResponse,
   AuthTokenResponse,
   ClientRouterTokenResponse,
+  CreateShareInviteRequest,
+  CreateShareInviteResponse,
   DeviceAuthClaimResponse,
   DeviceAuthPreview,
   DeviceMode,
   DevicePlatform,
   DeviceRouterTokenResponse,
+  DeviceSharesListResponse,
   DriveConflictPolicy,
   DriveEncryptionMode,
   DriveEntriesResponse,
@@ -28,14 +33,25 @@ import type {
   DrivePurpose,
   DriveQuotaView,
   DriveResolveResponse,
+  DriveShareLinkView,
+  DriveTransferProgressPhase,
+  DriveTransferSourceKind,
+  DriveTransferSseEvent,
+  DriveTransferTaskView,
   ListAssistantConversationsResponse,
+  ListDriveShareLinksResponse,
+  ListDriveTransfersResponse,
   ListUserProvidersResponse,
   McpAuthorizeApproveResponse,
   McpConsentPreview,
   McpGrantView,
   McpScope,
+  MobileLoginQrCreateResponse,
+  MobileLoginStatusResponse,
   PresignedHttpTarget,
   RegisterDeviceResponse,
+  RevokeShareResponse,
+  ShareInvitePreviewResponse,
   TokensModelOverrides,
   UserProviderRecordView,
   UserView,
@@ -89,6 +105,35 @@ export function normalizeCustomServerUrl(raw: string): string {
   return cleanPath ? `${parsed.origin}${cleanPath}` : parsed.origin
 }
 
+export interface ControlHttpResponse {
+  ok: boolean
+  status: number
+  statusText: string
+  headers: Headers
+  text: () => Promise<string>
+}
+
+export type ControlHttpTransport = (
+  serverUrl: string,
+  relativePath: string,
+  init: RequestInit
+) => Promise<ControlHttpResponse>
+
+let customControlHttpTransport: ControlHttpTransport | null = null
+
+/**
+ * Override the HTTP transport for `control-http.ts` (used by `MobileControlHttpAdapter`
+ * to route relative paths through `aa.native/3` `http.request` without exposing tokens to WebView).
+ */
+export function setControlHttpTransport(transport: ControlHttpTransport | null): () => void {
+  customControlHttpTransport = transport
+  return () => {
+    if (customControlHttpTransport === transport) {
+      customControlHttpTransport = null
+    }
+  }
+}
+
 async function requestJson<T>(
   serverUrl: string,
   path: string,
@@ -102,12 +147,20 @@ async function requestJson<T>(
   }
   if (token) merged.set("Authorization", `Bearer ${token}`)
 
-  const rawTarget = `${normalizeServerUrl(serverUrl)}${path}`
-  await ensureDesktopAllowedOrigin(rawTarget)
-  const res = await fetch(controlFetchUrl(rawTarget), {
-    ...rest,
-    headers: merged,
-  })
+  let res: ControlHttpResponse
+  if (customControlHttpTransport) {
+    res = await customControlHttpTransport(serverUrl, path, {
+      ...rest,
+      headers: merged,
+    })
+  } else {
+    const rawTarget = `${normalizeServerUrl(serverUrl)}${path}`
+    await ensureDesktopAllowedOrigin(rawTarget)
+    res = await fetch(controlFetchUrl(rawTarget), {
+      ...rest,
+      headers: merged,
+    })
+  }
   const text = await res.text()
   let parsed: unknown = null
   if (text) {
@@ -249,6 +302,66 @@ export function claimDeviceAuthorization(
     method: "POST",
     token,
     body: JSON.stringify({ user_code: userCode }),
+  })
+}
+
+/**
+ * Resolves a control-plane `serverUrl` (which may be a relative path like `"/api/control"` in browser deployments)
+ * into an absolute `http(s)://...` URL suitable for a mobile app scanning a QR code on a separate device.
+ */
+export function resolveQrServerUrl(serverUrl: string, browserOrigin?: string): string {
+  const normalized = normalizeServerUrl(serverUrl)
+  if (normalized.startsWith("/")) {
+    const origin = (
+      browserOrigin ?? (typeof window !== "undefined" ? window.location.origin : "")
+    )
+      .trim()
+      .replace(/\/+$/, "")
+    if (!origin) throw new Error("missing_browser_origin")
+    return `${origin}${normalized}`
+  }
+  return normalizeCustomServerUrl(normalized)
+}
+
+export function createMobileLoginQr(
+  serverUrl: string,
+  token: string,
+  signal?: AbortSignal
+): Promise<MobileLoginQrCreateResponse> {
+  return requestJson<MobileLoginQrCreateResponse>(serverUrl, "/auth/mobile-login/qr", {
+    method: "POST",
+    token,
+    cache: "no-store",
+    signal,
+  })
+}
+
+export function fetchMobileLoginStatus(
+  serverUrl: string,
+  token: string,
+  loginToken: string,
+  signal?: AbortSignal
+): Promise<MobileLoginStatusResponse> {
+  return requestJson<MobileLoginStatusResponse>(serverUrl, "/auth/mobile-login/status", {
+    method: "POST",
+    token,
+    cache: "no-store",
+    signal,
+    body: JSON.stringify({ login_token: loginToken }),
+  })
+}
+
+export function confirmMobileLogin(
+  serverUrl: string,
+  token: string,
+  loginToken: string,
+  approved: boolean
+): Promise<MobileLoginStatusResponse> {
+  return requestJson<MobileLoginStatusResponse>(serverUrl, "/auth/mobile-login/confirm", {
+    method: "POST",
+    token,
+    cache: "no-store",
+    body: JSON.stringify({ login_token: loginToken, approved }),
   })
 }
 
@@ -937,6 +1050,10 @@ export function createDriveUpload(
     encryption_nonce?: string | null
     encryption_key_version?: number | null
     encrypted_meta?: string | null
+    source_kind?: DriveTransferSourceKind | null
+    source_device_id?: string | null
+    source_device_name?: string | null
+    source_path?: string | null
   }
 ): Promise<{ file: DriveFileView; upload: PresignedHttpTarget }> {
   return requestJson<{ file: DriveFileView; upload: PresignedHttpTarget }>(
@@ -948,6 +1065,143 @@ export function createDriveUpload(
       body: JSON.stringify(payload),
     }
   )
+}
+
+export function reportDriveUploadProgress(
+  serverUrl: string,
+  token: string,
+  fileId: string,
+  payload: {
+    phase?: DriveTransferProgressPhase
+    transferred_bytes: number
+    total_bytes?: number
+    bytes_per_second?: number | null
+  },
+  signal?: AbortSignal
+): Promise<DriveTransferTaskView> {
+  return requestJson<DriveTransferTaskView>(
+    serverUrl,
+    `/drive/uploads/${encodeURIComponent(fileId)}/progress`,
+    {
+      method: "POST",
+      token,
+      signal,
+      body: JSON.stringify({
+        phase: payload.phase ?? "uploading",
+        transferred_bytes: Math.max(0, Math.floor(payload.transferred_bytes)),
+        ...(payload.total_bytes !== undefined ? { total_bytes: Math.max(0, Math.floor(payload.total_bytes)) } : {}),
+        ...(payload.bytes_per_second !== undefined && payload.bytes_per_second !== null
+          ? { bytes_per_second: Math.max(0, Math.floor(payload.bytes_per_second)) }
+          : {}),
+      }),
+    }
+  )
+}
+
+export function listDriveTransfers(
+  serverUrl: string,
+  token: string
+): Promise<ListDriveTransfersResponse> {
+  return requestJson<ListDriveTransfersResponse>(serverUrl, "/drive/transfers", { token })
+}
+
+export function dismissDriveTransfer(
+  serverUrl: string,
+  token: string,
+  fileId: string
+): Promise<{ ok: boolean }> {
+  return requestJson<{ ok: boolean }>(serverUrl, `/drive/transfers/${encodeURIComponent(fileId)}`, {
+    method: "DELETE",
+    token,
+  })
+}
+
+export function clearFinishedDriveTransfers(
+  serverUrl: string,
+  token: string
+): Promise<{ ok: boolean }> {
+  return requestJson<{ ok: boolean }>(serverUrl, "/drive/transfers", {
+    method: "DELETE",
+    token,
+  })
+}
+
+/**
+ * Subscribe to `GET /drive/transfers/events` SSE over fetch (carries Authorization Bearer header).
+ */
+export async function streamDriveTransferEvents(
+  serverUrl: string,
+  token: string,
+  onEvent: (ev: DriveTransferSseEvent) => void,
+  signal: AbortSignal
+): Promise<void> {
+  const targetUrl = `${normalizeServerUrl(serverUrl)}/drive/transfers/events`
+  await ensureDesktopAllowedOrigin(targetUrl)
+  const res = await fetch(controlFetchUrl(targetUrl), {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "text/event-stream",
+    },
+    signal,
+  })
+  if (!res.ok || !res.body) {
+    throw new ControlApiError(res.status, "sse_failed", `Drive transfer SSE stream failed (${res.status})`)
+  }
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ""
+  let currentEvent = "message"
+  let dataLines: string[] = []
+
+  const onAbort = () => {
+    void reader.cancel().catch(() => undefined)
+  }
+  signal.addEventListener("abort", onAbort, { once: true })
+
+  const flush = () => {
+    if (!dataLines.length) {
+      currentEvent = "message"
+      return
+    }
+    const raw = dataLines.join("\n")
+    const ev = currentEvent
+    currentEvent = "message"
+    dataLines = []
+    try {
+      const parsed = JSON.parse(raw)
+      if (!parsed || typeof parsed !== "object") return
+      if (ev === "upsert" || ev === "remove" || ev === "cleared") {
+        onEvent({ event: ev, data: parsed } as DriveTransferSseEvent)
+      }
+    } catch {
+      // ignore malformed frames
+    }
+  }
+
+  try {
+    while (!signal.aborted) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split(/\r?\n/)
+      buffer = lines.pop() ?? ""
+      for (const line of lines) {
+        if (line === "") {
+          flush()
+        } else if (line.startsWith(":")) {
+          // comment / heartbeat
+        } else if (line.startsWith("event:")) {
+          currentEvent = line.slice(6).trim()
+        } else if (line.startsWith("data:")) {
+          dataLines.push(line.slice(5).trim())
+        }
+      }
+    }
+  } finally {
+    signal.removeEventListener("abort", onAbort)
+    await reader.cancel().catch(() => undefined)
+  }
 }
 
 export function completeDriveUpload(
@@ -977,12 +1231,64 @@ export function fetchDriveDownloadUrl(
   )
 }
 
-export function deleteDriveFile(
+export function listDriveShareLinks(
   serverUrl: string,
   token: string,
   fileId: string
+): Promise<ListDriveShareLinksResponse> {
+  return requestJson<ListDriveShareLinksResponse>(
+    serverUrl,
+    `/drive/files/${encodeURIComponent(fileId)}/share-links`,
+    { token }
+  )
+}
+
+export function createDriveShareLink(
+  serverUrl: string,
+  token: string,
+  fileId: string,
+  opts?: { expiresInSeconds?: number | null }
+): Promise<DriveShareLinkView> {
+  const body =
+    opts?.expiresInSeconds != null ? { expires_in_seconds: opts.expiresInSeconds } : {}
+  return requestJson<DriveShareLinkView>(
+    serverUrl,
+    `/drive/files/${encodeURIComponent(fileId)}/share-links`,
+    {
+      method: "POST",
+      token,
+      body: JSON.stringify(body),
+    }
+  )
+}
+
+export function revokeDriveShareLink(
+  serverUrl: string,
+  token: string,
+  fileId: string,
+  linkId: string
 ): Promise<{ ok: boolean }> {
-  return requestJson<{ ok: boolean }>(serverUrl, `/drive/files/${encodeURIComponent(fileId)}`, {
+  return requestJson<{ ok: boolean }>(
+    serverUrl,
+    `/drive/files/${encodeURIComponent(fileId)}/share-links/${encodeURIComponent(linkId)}`,
+    {
+      method: "DELETE",
+      token,
+    }
+  )
+}
+
+export function deleteDriveFile(
+  serverUrl: string,
+  token: string,
+  fileId: string,
+  opts?: { reason?: "cancelled" | "failed"; error?: string }
+): Promise<{ ok: boolean }> {
+  const qs = new URLSearchParams()
+  if (opts?.reason) qs.set("reason", opts.reason)
+  if (opts?.error) qs.set("error", opts.error.slice(0, 500))
+  const suffix = qs.toString() ? `?${qs.toString()}` : ""
+  return requestJson<{ ok: boolean }>(serverUrl, `/drive/files/${encodeURIComponent(fileId)}${suffix}`, {
     method: "DELETE",
     token,
   })
@@ -1298,6 +1604,13 @@ export function fetchAssistantTokens(
   return requestJson<AssistantTokensView>(serverUrl, "/assistant/tokens", { token })
 }
 
+export function fetchAssistantTokensBalance(
+  serverUrl: string,
+  token: string
+): Promise<AssistantTokensBalanceView> {
+  return requestJson<AssistantTokensBalanceView>(serverUrl, "/assistant/tokens/balance", { token })
+}
+
 export function putAssistantTokens(
   serverUrl: string,
   token: string,
@@ -1610,5 +1923,144 @@ export async function deleteWebPushSubscription(
       method: "DELETE",
       token,
     }
+  )
+}
+
+export interface PushPreferencesView {
+  notify_shared_activity: boolean
+}
+
+/**
+ * Fetch account-wide push notification preferences (`GET /push/preferences`).
+ * Returns `null` when the connected control plane does not implement this endpoint yet (404/405).
+ */
+export async function fetchPushPreferences(
+  serverUrl: string,
+  token: string
+): Promise<PushPreferencesView | null> {
+  try {
+    return await requestJson<PushPreferencesView>(serverUrl, "/push/preferences", {
+      method: "GET",
+      token,
+    })
+  } catch (err) {
+    if (err instanceof ControlApiError && (err.status === 404 || err.status === 405)) {
+      return null
+    }
+    throw err
+  }
+}
+
+/**
+ * Update account-wide push notification preferences (`PUT /push/preferences`).
+ * Returns `null` when the connected control plane does not implement this endpoint yet (404/405).
+ */
+export async function updatePushPreferences(
+  serverUrl: string,
+  token: string,
+  payload: PushPreferencesView
+): Promise<PushPreferencesView | null> {
+  try {
+    return await requestJson<PushPreferencesView>(serverUrl, "/push/preferences", {
+      method: "PUT",
+      token,
+      body: JSON.stringify(payload),
+    })
+  } catch (err) {
+    if (err instanceof ControlApiError && (err.status === 404 || err.status === 405)) {
+      return null
+    }
+    throw err
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Device Sharing (`/devices/{id}/shares*`, `/shares/invites/*`)
+// ---------------------------------------------------------------------------
+
+export async function listDeviceShares(
+  serverUrl: string,
+  token: string,
+  deviceId: string
+): Promise<DeviceSharesListResponse> {
+  return requestJson<DeviceSharesListResponse>(
+    serverUrl,
+    `/devices/${encodeURIComponent(deviceId)}/shares`,
+    { method: "GET", token }
+  )
+}
+
+export async function createDeviceShareInvite(
+  serverUrl: string,
+  token: string,
+  deviceId: string,
+  req: CreateShareInviteRequest
+): Promise<CreateShareInviteResponse> {
+  return requestJson<CreateShareInviteResponse>(
+    serverUrl,
+    `/devices/${encodeURIComponent(deviceId)}/shares/invites`,
+    { method: "POST", token, body: JSON.stringify(req) }
+  )
+}
+
+export async function revokeDeviceShareInvite(
+  serverUrl: string,
+  token: string,
+  deviceId: string,
+  inviteId: string
+): Promise<{ ok: boolean }> {
+  return requestJson<{ ok: boolean }>(
+    serverUrl,
+    `/devices/${encodeURIComponent(deviceId)}/shares/invites/${encodeURIComponent(inviteId)}`,
+    { method: "DELETE", token }
+  )
+}
+
+export async function revokeDeviceShare(
+  serverUrl: string,
+  token: string,
+  deviceId: string,
+  shareId: string
+): Promise<RevokeShareResponse> {
+  return requestJson<RevokeShareResponse>(
+    serverUrl,
+    `/devices/${encodeURIComponent(deviceId)}/shares/${encodeURIComponent(shareId)}`,
+    { method: "DELETE", token }
+  )
+}
+
+export async function leaveSharedDevice(
+  serverUrl: string,
+  token: string,
+  deviceId: string
+): Promise<RevokeShareResponse> {
+  return requestJson<RevokeShareResponse>(
+    serverUrl,
+    `/devices/${encodeURIComponent(deviceId)}/shares/me`,
+    { method: "DELETE", token }
+  )
+}
+
+export async function previewShareInvite(
+  serverUrl: string,
+  token: string,
+  inviteToken: string
+): Promise<ShareInvitePreviewResponse> {
+  return requestJson<ShareInvitePreviewResponse>(
+    serverUrl,
+    `/shares/invites/${encodeURIComponent(inviteToken)}`,
+    { method: "GET", token }
+  )
+}
+
+export async function acceptShareInvite(
+  serverUrl: string,
+  token: string,
+  inviteToken: string
+): Promise<AcceptShareInviteResponse> {
+  return requestJson<AcceptShareInviteResponse>(
+    serverUrl,
+    `/shares/invites/${encodeURIComponent(inviteToken)}/accept`,
+    { method: "POST", token }
   )
 }

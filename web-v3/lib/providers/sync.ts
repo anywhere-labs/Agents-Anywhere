@@ -684,3 +684,61 @@ export async function applyAccountProviderToDevice(
     switched,
   }
 }
+
+/**
+ * Idempotently merges any model credentials saved in Desktop offline mode (`local::offline`)
+ * into a signed-in account, deduplicating by provider ID and content hash, and cleans up the
+ * offline bucket so subsequent logins never duplicate entries.
+ */
+export async function mergeOfflineAccountProviders(
+  offlineAccountId: string,
+  targetAccountId: string
+): Promise<{ mergedCount: number; providers: LocalAccountProvider[] }> {
+  if (!offlineAccountId || !targetAccountId || offlineAccountId === targetAccountId) {
+    return { mergedCount: 0, providers: await vault.listAccountProviders(targetAccountId, false) }
+  }
+  const offlineRecords = await vault.listAccountProviders(offlineAccountId, false)
+  if (offlineRecords.length === 0) {
+    return { mergedCount: 0, providers: await vault.listAccountProviders(targetAccountId, false) }
+  }
+
+  const targetRecords = await vault.listAccountProviders(targetAccountId, false)
+  const existingIds = new Set(targetRecords.map((p) => p.id))
+  const existingHashes = new Set(targetRecords.map((p) => p.hash).filter(Boolean))
+
+  let mergedCount = 0
+  for (const offline of offlineRecords) {
+    const duplicate = existingIds.has(offline.id) || (Boolean(offline.hash) && existingHashes.has(offline.hash))
+    if (!duplicate) {
+      const migrated: LocalAccountProvider = {
+        ...offline,
+        key: `${targetAccountId}::${offline.id}`,
+        accountId: targetAccountId,
+        syncedHash: null,
+        deleted: false,
+      }
+      await vault.saveAccountProvider(migrated)
+      existingIds.add(migrated.id)
+      if (migrated.hash) existingHashes.add(migrated.hash)
+      mergedCount += 1
+    }
+    await vault.deleteAccountProviderRecord(offlineAccountId, offline.id)
+  }
+
+  // Also migrate any offline local Tokens Anywhere connection if the signed-in account lacks one.
+  try {
+    const offlineTokens = await vault.getLocalTokensConnection(offlineAccountId)
+    if (offlineTokens) {
+      const existingTokens = await vault.getLocalTokensConnection(targetAccountId)
+      if (!existingTokens) {
+        await vault.saveLocalTokensConnection(targetAccountId, offlineTokens)
+      }
+      await vault.clearLocalTokensConnection(offlineAccountId)
+    }
+  } catch {
+    // Best-effort local Tokens migration.
+  }
+
+  const updated = await vault.listAccountProviders(targetAccountId, false)
+  return { mergedCount, providers: updated }
+}

@@ -1,0 +1,1395 @@
+import { HELP_AGENT_ARTICLES_EN } from "./content-agents-en"
+import type { HelpArticle, HelpPageId } from "./types"
+
+export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
+  ...HELP_AGENT_ARTICLES_EN,
+  overview: {
+    id: "overview",
+    title: "Help Center",
+    description:
+      "User documentation for Agents Anywhere. Start here if you're new to the workbench, looking for where a setting lives, deciding between protection levels, or setting up a specific agent.",
+    keywords: ["overview", "help", "guide", "documentation", "start", "docs"],
+    actions: [
+      { href: "/help/settings", label: "Explore settings", variant: "default" },
+      { href: "/help/getting-started", label: "Quickstart", variant: "outline" },
+    ],
+    sections: [
+      {
+        id: "what-it-is",
+        title: "What Agents Anywhere Is",
+        keywords: ["workbench", "desktop", "web", "mobile", "how it works"],
+        blocks: [
+          {
+            type: "prose",
+            text: "Agents Anywhere is a cross-device workbench for coding agents. Run Claude Code, Codex, WorkBuddy, DeepSeek Harness, Antigravity, OpenCode, and other agents on your own computers, then continue conversations, approve actions, preview files, and use terminals from Desktop, Web, iOS, or Android.",
+          },
+          {
+            type: "prose",
+            text: "Your code and agent processes always stay on **your own computers**, never inside a hosted cloud sandbox. On Desktop, you can work completely offline without signing in.",
+          },
+        ],
+      },
+      {
+        id: "explore",
+        title: "Browse by Topic",
+        keywords: ["topics", "index", "sections"],
+        blocks: [
+          {
+            type: "cards",
+            items: [
+              {
+                href: "/help/getting-started",
+                title: "Quickstart & modes",
+                body: "Offline local mode vs. cloud account, connecting computers, and signing in on mobile or web.",
+              },
+              {
+                href: "/help/mobile",
+                title: "iOS & Android apps",
+                body: "Liquid Glass native apps, QR code sign-in, push alerts, Dynamic Island Live Activities, background limits, and tablet split view.",
+              },
+              {
+                href: "/help/settings",
+                title: "Settings",
+                body: "See what Global Settings, Device Settings, and Agent Settings each control and where to open them.",
+              },
+              {
+                href: "/help/proxies",
+                title: "Network proxies",
+                body: "How the isolated Service, Terminal, and per-Agent network proxies work and how to configure each one.",
+              },
+              {
+                href: "/help/security",
+                title: "Security & encryption",
+                body: "Standard Protection vs. End-to-End Encryption, 8-character security code pairing, and Sync Encryption (PIN).",
+              },
+              {
+                href: "/help/agents",
+                title: "Agents & updates",
+                body: "Automatic agent discovery, version checks and one-click updates, three model sources, and subscription usage.",
+              },
+              {
+                href: "/help/credentials",
+                title: "Model Gateway",
+                body: "Tokens Anywhere one-click template, custom multi-protocol profiles, model catalogs, and the unified Apply to Devices matrix.",
+              },
+              {
+                href: "/help/agents/claude",
+                title: "Claude Code",
+                body: "Install and use Claude Code with Plan mode, thinking effort, and subscription quota windows.",
+                agentIds: ["claude"],
+              },
+              {
+                href: "/help/agents/codex",
+                title: "Codex",
+                body: "Install and use Codex with reasoning effort, live steering, and ChatGPT subscription usage.",
+                agentIds: ["codex"],
+              },
+              {
+                href: "/help/agents/antigravity",
+                title: "Antigravity",
+                body: "Connect Antigravity and optionally share conversation storage with Antigravity Desktop.",
+                agentIds: ["antigravity"],
+              },
+              {
+                href: "/help/agents/dsh",
+                title: "DeepSeek Harness",
+                body: "Supports both DSH Next and official DSH Desktop—enable the plugin and toggle DSH on in Agents Anywhere.",
+                agentIds: ["dsh"],
+              },
+              {
+                href: "/help/agents/workbuddy",
+                title: "WorkBuddy",
+                body: "Connect WorkBuddy Desktop so its conversations and models are synced and managed alongside your other agents.",
+                agentIds: ["workbuddy"],
+              },
+              {
+                href: "/help/agents/more",
+                title: "More agents (ACP & AAP)",
+                body: "OpenCode, Cursor, Kilo Code, Goose, Pi, other built-in CLI agents, and how to add custom ACP or native AAP agents.",
+              },
+              {
+                href: "/help/workspace",
+                title: "Workspace & shortcuts",
+                body: "Projects, hiding and restoring items, Queue vs. Steer, image pinch zoom, Port Previews, Cloud Drive, and shortcuts.",
+              },
+              {
+                href: "/help/orches",
+                title: "Orches & @ mentions",
+                body: "Install once and type @ in chat to hand off conversations, run remote tasks, and pull files across computers.",
+              },
+              {
+                href: "/help/sharing",
+                title: "Sharing & troubleshooting",
+                body: "Share a computer with time-limited invite links and fix offline devices, yellow warnings, or proxy issues.",
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "quick-answers",
+        title: "Four Quick Answers",
+        keywords: ["faq", "common questions", "where is settings"],
+        blocks: [
+          {
+            type: "faq",
+            items: [
+              {
+                question: "Why are there multiple Settings places? Which one should I open?",
+                answer:
+                  "Settings are grouped strictly by scope into four layers: **Settings (⌘,)** from the bottom-left menu covers **This App** and **Account & Cloud**; opening a computer and clicking the top-right gear opens **Device Settings** (remote access, encryption, sharing, hidden items); and clicking the gear next to an agent on a device page opens **Agent Settings** (models, sign-in, and agent proxy).",
+                defaultOpen: true,
+              },
+              {
+                question: "Can I use Agents Anywhere without signing in?",
+                answer:
+                  "Yes. The Desktop app (macOS, Windows, Linux) works completely offline for local agents, conversations, files, and terminals. You only need a cloud account when you want remote access from another device, cross-device sync, or device sharing.",
+              },
+              {
+                question: "Why didn't changing my proxy affect my agent—or why did it break sign-in?",
+                answer:
+                  "Network proxies are separated into three completely isolated layers: the service proxy in **Settings › This App › General** only affects sign-in, tunnels, and Cloud Drive; the terminal proxy in **Device Settings › General** only affects interactive terminals; and the agent proxy in **Agent Settings › General › Network Proxy** only affects that specific agent.",
+              },
+              {
+                question: "Are my conversations and files stored in the cloud?",
+                answer:
+                  "No. With either Standard Protection or End-to-End Encryption, **the cloud never stores any of your conversation contents or code files**. Standard Protection uses transport-layer encryption for instant sign-in across devices; End-to-End Encryption uses a purpose-built cryptographic protocol designed to resist even a malicious server, keeping titles, folders, and contents completely unreadable. If you use our official cloud service, we guarantee we never store your private data.",
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  },
+
+  "getting-started": {
+    id: "getting-started",
+    title: "Quickstart & Modes",
+    description:
+      "This chapter introduces what Agents Anywhere does and what problems it solves, explains what works offline versus signed in to a cloud account, and walks through connecting your first computer, server, or phone.",
+    keywords: ["quickstart", "introduction", "purpose", "offline", "sign in", "desktop", "mobile", "qr", "headless", "server", "add device"],
+    sections: [
+      {
+        id: "what-it-solves",
+        title: "What Agents Anywhere Does & Why Use It",
+        keywords: ["introduction", "purpose", "workbench", "cross-device"],
+        blocks: [
+          {
+            type: "prose",
+            text: "When you use coding agents such as Claude Code, Codex, WorkBuddy, or DeepSeek Harness every day, they are usually scattered across separate terminals and desktop windows. Once you step away from your desk or switch machines, you lose sight of running tasks, can't approve commands, and end up copy-pasting context between chats.",
+          },
+          {
+            type: "prose",
+            text: "Agents Anywhere brings those tools together into one **cross-device coding agent workbench**:",
+          },
+          {
+            type: "bullets",
+            items: [
+              "**Manage your agents in one place**: Keep multiple coding agents across one or more computers organized under a single interface for projects, conversations, file diffs, and terminals.",
+              "**Stay in control away from your desk**: Sign in to check progress, answer questions, approve commands, preview code, and open local port previews from your phone, tablet, browser, or another laptop.",
+              "**Your code stays on your own machines**: Agents run locally on your computers or servers—the cloud never hosts your repositories or stores conversation contents.",
+            ],
+          },
+        ],
+      },
+      {
+        id: "offline-vs-cloud",
+        title: "Offline Local Mode vs. Cloud Account",
+        keywords: ["offline", "cloud", "comparison"],
+        blocks: [
+          {
+            type: "prose",
+            text: "Desktop works right away with zero account required. Sign in whenever you want to reach your computers from other devices:",
+          },
+          {
+            type: "table",
+            head: ["Capability", "Offline Local Mode (Desktop)", "Signed In to a Cloud Account"],
+            rows: [
+              ["Local agents, conversations, files, and terminals", "Full access", "Full access"],
+              ["Orches @ mentions across chats on this computer", "Available", "Available, plus cross-computer orchestration"],
+              ["Remote access from phone, web, or another laptop", "Not available", "Available (Standard Protection or End-to-End Encryption)"],
+              ["Synced Model Gateway and preferences", "Saved on this computer only", "Automatically synced across your clients"],
+              ["Cloud Drive transfers, Port Previews, and Device Sharing", "Not available", "Available"],
+            ],
+          },
+        ],
+      },
+      {
+        id: "connect-computer",
+        title: "Connect Your First Work Computer",
+        keywords: ["install", "desktop", "linux", "headless", "connector"],
+        blocks: [
+          {
+            type: "steps",
+            items: [
+              {
+                title: "Daily laptop or workstation: install Desktop",
+                body: "Install Agents Anywhere Desktop on macOS, Windows, or Linux. Its built-in connection service starts automatically and discovers installed agents such as Claude Code, Codex, WorkBuddy, DeepSeek Harness, and Antigravity.",
+              },
+              {
+                title: "Turn on remote access when ready",
+                body: "Open the bottom-left menu and click **Sign in** to connect to the official cloud or your self-hosted server. The first time you bring this computer online, choose **Standard Protection** or **End-to-End Encryption** (you can switch anytime in Device Settings).",
+              },
+              {
+                title: "Headless Linux server: connect from the terminal",
+                body: "For servers without a GUI, click **Add Device** in any signed-in client to get the setup and claim command. Run it on the server and it appears right alongside your laptops.",
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "mobile-and-web",
+        title: "Continue From Phone, Tablet, or Browser",
+        keywords: ["ios", "android", "web", "qr code", "mobile login"],
+        blocks: [
+          {
+            type: "prose",
+            text: "Sign in with the same account on Web, iOS, or Android to view all your online computers, answer approval prompts, and receive live completion alerts.",
+          },
+          {
+            type: "callout",
+            title: "Sign in on your phone with a QR code",
+            text: "When Desktop is already signed in, open the bottom-left account menu and choose **Mobile QR Sign-In** (or open **Settings › Account & Cloud › Account**). Scan the code with your phone to sign in without typing server URLs or passwords.",
+          },
+          {
+            type: "prose",
+            text: "If a work computer uses End-to-End Encryption, your new phone or browser will complete a quick 8-character security code check before connecting—see [Security & Encryption](/help/security#pairing). For iPhone, iPad, and Android app details, see [iOS & Android Apps](/help/mobile).",
+          },
+        ],
+      },
+    ],
+  },
+
+  mobile: {
+    id: "mobile",
+    title: "iOS & Android Apps",
+    description:
+      "Agents Anywhere ships native apps for iPhone, iPad, and Android phones, tablets, and foldables. This chapter covers system requirements, QR code sign-in, push notifications, Dynamic Island Live Activities, and how background updates work on mobile.",
+    keywords: [
+      "ios",
+      "ipad",
+      "android",
+      "phone",
+      "tablet",
+      "foldable",
+      "liquid glass",
+      "qr sign-in",
+      "push",
+      "dynamic island",
+      "live activities",
+      "background",
+      "split view",
+    ],
+    sections: [
+      {
+        id: "requirements",
+        title: "Supported Devices & OS Requirements",
+        keywords: ["minimum version", "ios 26", "android 10", "liquid glass", "requirements"],
+        blocks: [
+          {
+            type: "prose",
+            text: "The mobile apps are built natively for each platform with a Liquid Glass look and feel and system-native navigation:",
+          },
+          {
+            type: "table",
+            head: ["Platform", "Minimum OS", "Native Highlights"],
+            rows: [
+              [
+                "**iOS / iPadOS**",
+                "**iOS 26.0** or later",
+                "Native Liquid Glass chrome & haptics, Lock Screen & Dynamic Island Live Activities, adaptive iPad split view",
+              ],
+              [
+                "**Android**",
+                "**Android 10 (API 29)** or later",
+                "Adaptive Liquid Glass chrome, ongoing live notifications, tablet & foldable split view",
+              ],
+            ],
+          },
+        ],
+      },
+      {
+        id: "sign-in-and-pairing",
+        title: "QR Code Sign-In & End-to-End Pairing",
+        keywords: ["qr code", "sign in", "verified app", "green lock", "pairing"],
+        blocks: [
+          {
+            type: "prose",
+            text: "Besides signing in manually with your server URL and credentials, you can pair your phone in seconds from an already signed-in Desktop or Web session:",
+          },
+          {
+            type: "steps",
+            items: [
+              {
+                title: "Open “Mobile QR Sign-In” on Desktop or Web",
+                body: "Open the bottom-left account menu and choose **Mobile QR Sign-In** (or go to **Settings (⌘,) › Account & Cloud › Account**) to display a one-time QR code.",
+              },
+              {
+                title: "Scan from your phone and confirm",
+                body: "Scan the code with the iOS or Android app and tap confirm on Desktop—no typing server addresses or passwords.",
+              },
+              {
+                title: "Verify once for End-to-End Encrypted computers",
+                body: "Native iOS and Android apps are recognized as **Verified Apps (green lock)**. The first time you open an encrypted computer, verify the 8-character security code on that computer to approve the connection.",
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "notifications-and-live",
+        title: "Notifications, Live Activities & Background Limits",
+        keywords: ["notifications", "push permission", "dynamic island", "live activities", "ongoing notification", "background", "battery"],
+        blocks: [
+          {
+            type: "bullets",
+            items: [
+              "**Enable push notifications**: Allow notifications after sign-in so you hear right away when an agent finishes a long task, hits an error, or waits for command approval.",
+              "**iOS Dynamic Island & Lock Screen Live Activities**: On iPhone, pin an active conversation to a **Live Activity** so you can glance at task progress or pending approvals on your Lock Screen and Dynamic Island without unlocking.",
+              "**Android live ongoing notifications**: On Android, pin an active conversation to a live notification to track progress from the shade and jump straight back into the chat.",
+              "**Privacy on End-to-End Encrypted computers**: Push alerts from encrypted computers notify you that attention is needed without including conversation snippets.",
+            ],
+          },
+          {
+            type: "callout",
+            title: "How background connections work on mobile",
+            text: "To preserve battery life, iOS and Android pause background network connections shortly after you leave an app, so mobile clients don't hold live streams open indefinitely in the background. Push alerts wake you when tasks finish or need approval, and reopening the app immediately reconnects and refreshes the latest timeline. On Android, you can optionally exempt the app from battery optimization for steadier ongoing notifications.",
+          },
+        ],
+      },
+      {
+        id: "tablet-and-layout",
+        title: "iPad, Android Tablet & Foldable Split View",
+        keywords: ["ipad", "tablet", "foldable", "split view", "pinch zoom", "terminal"],
+        blocks: [
+          {
+            type: "prose",
+            text: "On larger screens, the native mobile apps automatically adapt into a desktop-class multi-column layout:",
+          },
+          {
+            type: "bullets",
+            items: [
+              "**Adaptive split view**: On iPad, Android tablets, and unfolded foldables, the sidebar device/project list and active conversation stay visible side by side for effortless multitasking.",
+              "**Touch-friendly files & terminals**: Image previews support smooth **two-finger pinch zoom**, paired with touch-ready interactive terminals and Cloud Drive uploads/downloads.",
+            ],
+          },
+        ],
+      },
+    ],
+  },
+
+  settings: {
+    id: "settings",
+    title: "Settings",
+    description:
+      "Agents Anywhere separates settings across Global Settings, Device Settings, and Agent Settings so options don't collide. This chapter maps out each entry point and what lives inside it so you can find any control quickly.",
+    keywords: ["settings", "this app", "account", "device settings", "agent settings", "sleep", "hidden"],
+    actions: [{ href: "/help/proxies", label: "Network proxies guide", variant: "outline" }],
+    sections: [
+      {
+        id: "overview-map",
+        title: "Where Each Setting Lives",
+        keywords: ["scope", "where to find", "sync", "overview"],
+        blocks: [
+          {
+            type: "prose",
+            text: "Every setting lives in the exact scope it affects so switches never silently override each other. Use this table to pick the right entry point:",
+          },
+          {
+            type: "table",
+            head: ["Scope", "Where to Open", "What It Affects", "Syncs Across Devices?"],
+            rows: [
+              [
+                "**This App**",
+                "Bottom-left menu › **Settings (⌘,)** › This App",
+                "Only this Desktop app or browser window",
+                "No (always available offline)",
+              ],
+              [
+                "**Account & Cloud**",
+                "Bottom-left menu › **Settings (⌘,)** › Account & Cloud",
+                "Your signed-in account across all clients",
+                "Yes (shown when signed in)",
+              ],
+              [
+                "**Device Settings**",
+                "Open a computer › top-right settings button (or **Open Device Settings** in Desktop's bottom-left menu)",
+                "Only that **one** work computer",
+                "Stays on that computer; each device is independent",
+              ],
+              [
+                "**Agent Settings**",
+                "Open a computer › gear next to a specific agent",
+                "Only that **one** agent on that computer",
+                "Per-agent on that computer",
+              ],
+            ],
+          },
+          {
+            type: "figure",
+            srcDark: "/help/img/settings-global-dark.png",
+            srcLight: "/help/img/settings-global-light.png",
+            alt: "Global Settings dialog showing Account & Cloud and This App",
+            caption:
+              "Bottom-left menu › Settings (⌘,): Account & Cloud appears when signed in; This App is always available offline and online.",
+            aspect: "dialog",
+          },
+        ],
+      },
+      {
+        id: "this-app",
+        title: "This App (Client-Local)",
+        keywords: ["theme", "language", "startup", "notifications", "detail", "queue", "steer", "developer", "about"],
+        blocks: [
+          {
+            type: "prose",
+            text: "The **This App** group in **Settings (⌘,)** is always available both offline and online and only affects this client:",
+          },
+          {
+            type: "bullets",
+            items: [
+              "**General**: Dark/Light/System theme, display language, Desktop launch at login and background tray behavior, sidebar translucency, Service Network Proxy, default step detail levels for the main conversation and side panel subagents (Minimal / Compact / Standard / Detailed; side panel subagents default to Detailed), and what `Enter` does while an agent is running (**Queue** or **Steer**).",
+              "**Notifications**: Completion and approval alerts, notification sounds, and web/system push settings.",
+              "**Advanced**: Header blur, sidebar drag-to-reorder, replay welcome tour, trusted device fingerprints stored in this client, cache cleanup, and Desktop factory reset.",
+              "**Developer**: Local connection service status, data directory path, experimental toggles including the built-in **Orches Assistant** (with optional homepage switch), and connection diagnostics.",
+              "**About**: App version, Desktop update check, release notes, and open-source notices.",
+            ],
+          },
+        ],
+      },
+      {
+        id: "account-and-cloud",
+        title: "Account & Cloud (Synced)",
+        keywords: ["account", "model gateway", "model credentials", "cloud services", "drive", "orches", "authorized apps", "sync pin"],
+        blocks: [
+          {
+            type: "prose",
+            text: "Shown at the top of **Settings (⌘,)** whenever you are signed in:",
+          },
+          {
+            type: "bullets",
+            items: [
+              "**Account**: Profile details, role, plan allowances (devices, Cloud Drive space, retention days, max file size), mobile QR sign-in, and sign-out.",
+              "**Model Gateway**: Manage Tokens Anywhere (with live balance & top-up) and custom multi-protocol providers (OpenAI / Responses / Anthropic / Gemini), sync them to online computers' local routing engines in one step, and switch models per agent; see [Model Gateway](/help/credentials).",
+              "**Cloud Services**: Cloud Drive storage summary and Port Previews status (when enabled by your server).",
+              "**Orches**: Toggle the Orches sidebar entry, install or update the local `orches` CLI and Agent Skills on Desktop, and mount external MCP tool servers. (The experimental built-in Orches Assistant toggle lives under **Settings › This App › Developer**.)",
+              "**Authorized Apps**: Review and revoke external apps or tools authorized to access your devices.",
+              "**Sync Encryption (PIN)**: Optional passphrase that locks your cloud-synced Model Gateway providers and Orches history.",
+            ],
+          },
+        ],
+      },
+      {
+        id: "device-settings",
+        title: "Device Settings (Per Computer)",
+        keywords: ["device name", "color", "idle sleep", "sort", "remote", "encryption", "external control", "sharing", "hidden"],
+        blocks: [
+          {
+            type: "prose",
+            text: "Select a computer in the sidebar and click the top-right settings button (or click **Open Device Settings** in Desktop's bottom-left menu):",
+          },
+          {
+            type: "bullets",
+            items: [
+              "**General**: Computer name, sidebar color swatch, idle sleep timeout, sidebar project sort order (Recent or Manual), default folder for temporary chats, Terminal Proxy, **Remote App Updates**, hardware summary, and sign-out / unbind.",
+              "**Remote & Encryption**: Turn remote access on or off, switch between **Standard Protection** and **End-to-End Encryption**, approve pending pairings, remove Approved Devices, and view the security fingerprint.",
+              "**External Control**: Separate toggles for **Local External Tools** and **Cloud External Tools** (Orches & MCP).",
+              "**Sharing**: Master sharing toggle, time-limited invite links, and collaborator management.",
+              "**Hidden**: View and restore any projects or conversations you hid on this computer.",
+            ],
+          },
+          {
+            type: "figure",
+            srcDark: "/help/img/settings-device-dark.png",
+            srcLight: "/help/img/settings-device-light.png",
+            alt: "Device Settings dialog showing General, Remote & Encryption, External Control, Hidden tabs, and Terminal Proxy",
+            caption:
+              "Device Settings: configure name, color, sleep, Terminal Proxy, Remote App Updates, protection level, external control, sharing, and hidden items per computer.",
+            aspect: "dialog",
+          },
+          {
+            type: "callout",
+            title: "Triggering Desktop app updates remotely",
+            text: "For any online Desktop computer, open its **Device Settings › General › Remote App Updates** from your phone, browser, or another laptop to check for updates and start a background download. Watch live download progress or click **Cancel Download** anytime; once ready, click **Restart to Latest** to silently restart and upgrade (the computer briefly goes offline and reconnects automatically; non-auto-installing builds note that the package was downloaded for manual installation).",
+          },
+        ],
+      },
+      {
+        id: "agent-settings",
+        title: "Agent Settings (Per Agent)",
+        keywords: ["agent", "restart", "sign in", "scratch dir", "models", "launch", "env"],
+        blocks: [
+          {
+            type: "prose",
+            text: "On a computer's device page, click the settings icon beside any agent to configure that agent alone:",
+          },
+          {
+            type: "bullets",
+            items: [
+              "**General**: Enable or disable the agent, inspect live process status and restart it, check its version and run **Check for updates / Update now**, sign in or out of the agent's own account, configure an Agent-only Network Proxy, manage scratch folders, and adjust agent-specific options like automatic titles (Codex) or conversation storage (Antigravity).",
+              "**Models & Usage (or Model Providers)**: View official subscription quotas and switch cleanly between **Official Sign-In** and **Model Gateway** (with native models first and an expandable full cross-protocol list).",
+              "**Launch**: Override the executable path, customize startup arguments, and set write-only environment variables.",
+            ],
+          },
+          {
+            type: "callout",
+            title: "Looking to configure network proxies?",
+            text: "Because the app service, interactive terminals, and individual agents each keep their own isolated proxy settings, see the dedicated Network Proxies chapter next.",
+          },
+        ],
+      },
+    ],
+  },
+
+  proxies: {
+    id: "proxies",
+    title: "Network Proxies",
+    description:
+      "If sign-in stalls, terminal commands time out, or one specific coding agent can't reach its model while a VPN or local proxy is active, the proxy scope usually doesn't match. This chapter explains the three isolated proxy settings, what each mode does, and how to troubleshoot common setups.",
+    keywords: ["proxy", "network proxy", "vpn", "direct", "system proxy", "custom proxy", "terminal proxy", "agent proxy", "no proxy"],
+    sections: [
+      {
+        id: "why-isolated",
+        title: "Three Isolated Proxy Controls",
+        keywords: ["isolated", "service proxy", "terminal proxy", "agent proxy"],
+        blocks: [
+          {
+            type: "prose",
+            text: "Developers often need different routing for different traffic—for example, connecting the app directly to a local or regional server while routing only one agent or terminal through a proxy. Agents Anywhere keeps three separate proxy scopes that never interfere with each other:",
+          },
+          {
+            type: "table",
+            head: ["Proxy Control", "Where to Configure", "What Uses It", "What It Never Touches"],
+            rows: [
+              [
+                "**Service Proxy**",
+                "Settings (⌘,) › **This App › General › Network Proxy**",
+                "Desktop sign-in, cloud tunnel connection, Cloud Drive transfers, app updates, and agent installer downloads",
+                "Running coding agents or interactive terminals",
+              ],
+              [
+                "**Terminal Proxy**",
+                "Device Settings › **General › Terminal Proxy**",
+                "Newly opened interactive terminals and one-shot commands on this computer (`git`, `npm`, `uv`, `curl`, etc.)",
+                "Agents Anywhere service or coding agents",
+              ],
+              [
+                "**Agent Proxy**",
+                "Device page › Agent Settings › **General › Network Proxy**",
+                "Outbound model requests, subscription usage checks, and tool traffic for that one agent only",
+                "Other agents, app sign-in, or interactive terminals",
+              ],
+            ],
+          },
+          {
+            type: "figure",
+            srcDark: "/help/img/settings-agent-dark.png",
+            srcLight: "/help/img/settings-agent-light.png",
+            alt: "Per-agent Network Proxy controls inside Agent Settings",
+            caption:
+              "Each agent has its own Network Proxy selector under General—completely independent of the app's service proxy.",
+            aspect: "dialog",
+          },
+        ],
+      },
+      {
+        id: "proxy-modes",
+        title: "Proxy Modes Explained",
+        keywords: ["system", "custom", "direct", "default", "socks5", "http", "bypass"],
+        blocks: [
+          {
+            type: "table",
+            head: ["Mode", "What It Does", "When to Pick It"],
+            rows: [
+              [
+                "**System**",
+                "Follows the operating system's active proxy configuration automatically",
+                "Your OS proxy or split-tunnel rules already route traffic the way you want",
+              ],
+              [
+                "**Custom**",
+                "Uses a proxy URL you specify (`http://`, `https://`, `socks5://`, `socks5h://`) plus an optional `No Proxy` bypass list",
+                "You want only a specific agent or terminal to use a local proxy port (e.g. `http://127.0.0.1:7890`)",
+              ],
+              [
+                "**Direct (Off)**",
+                "Connects directly and strips inherited `HTTP_PROXY` / `HTTPS_PROXY` variables",
+                "The app or a local/regional model endpoint should never go through a proxy",
+              ],
+              [
+                "**Keep Default (Terminal only)**",
+                "Doesn't inject proxy variables and lets your shell profile (`.zshrc`, `.bashrc`) stay in charge",
+                "You already manage proxy environment variables in your own shell scripts",
+              ],
+            ],
+          },
+          {
+            type: "callout",
+            title: "When do proxy changes take effect?",
+            text: "**Service Proxy** applies immediately. **Terminal Proxy** applies to newly opened terminals. After changing an **Agent Proxy**, click **Restart** in that agent's General tab so the running process picks up the new setting.",
+          },
+        ],
+      },
+      {
+        id: "proxy-recipes",
+        title: "Common Proxy Setups",
+        keywords: ["vpn", "direct", "regional", "troubleshooting"],
+        blocks: [
+          {
+            type: "bullets",
+            items: [
+              "**App sign-in or cloud connection stalls while your browser works**: Open **Settings (⌘,) › This App › General › Network Proxy** and try switching to **Direct** or checking your custom proxy port.",
+              "**Claude Code or Codex can't reach models or subscription usage**: Open only that agent's **Agent Settings › General › Network Proxy**, choose **System** or enter a working **Custom** URL, save, and click **Restart**.",
+              "**Mixing direct and proxied agents on one computer**: Give the proxied agent a **Custom** proxy while leaving local or direct agents on **Direct**—they never clash.",
+              "**`git pull` or `npm install` times out in terminals**: Set **Device Settings › General › Terminal Proxy** to **System** or **Custom**, then open a fresh terminal tab.",
+            ],
+          },
+        ],
+      },
+    ],
+  },
+
+  security: {
+    id: "security",
+    title: "Security, Encryption & Pairing",
+    description:
+      "This chapter explains what Standard Protection and End-to-End Encryption each protect against, how 8-character security code pairing works, and how Sync Encryption (PIN) differs from device encryption so you can choose the right setup.",
+    keywords: ["security", "encryption", "e2ee", "standard protection", "security code", "pairing", "verified app", "web browser", "pin"],
+    sections: [
+      {
+        id: "protection-levels",
+        title: "Standard Protection vs. End-to-End Encryption",
+        keywords: ["standard", "e2ee", "compare", "trade-offs"],
+        blocks: [
+          {
+            type: "prose",
+            text: "Each work computer chooses its own protection level, and you can switch anytime under **Device Settings › Remote & Encryption**. With either choice, **the cloud never stores any of your conversation contents or code files**.",
+          },
+          {
+            type: "table",
+            head: ["", "Standard Protection", "End-to-End Encryption"],
+            rows: [
+              [
+                "Encryption model",
+                "**Transport-layer encryption**—the server relays traffic in real time without storing conversations or code files",
+                "**End-to-end encryption**—a carefully designed protocol built to resist attacks even from a malicious server",
+              ],
+              [
+                "Best for",
+                "Instant access across devices, notification previews, and cross-device orchestration",
+                "Keeping conversation titles, folder names, and contents unreadable even against a hostile server",
+              ],
+              [
+                "Benefits",
+                "Sign in on any device and start right away; unified lists, rich notifications, and cloud Orches support",
+                "Only clients you approve with an 8-character security code can connect; revoke any device anytime",
+              ],
+              [
+                "Trade-offs",
+                "Connections relay through the server, which sees basic metadata like device and session names in transit",
+                "Each new phone, browser, or laptop must complete one-time pairing; notifications omit previews and cloud external tools stay off",
+              ],
+            ],
+          },
+          {
+            type: "callout",
+            title: "Official cloud service privacy guarantee",
+            text: "If you use our official cloud service, we guarantee we never store your private data—your conversation contents, repositories, and local files always remain on your own devices.",
+          },
+          {
+            type: "figure",
+            srcDark: "/help/img/security-encryption-dark.png",
+            srcLight: "/help/img/security-encryption-light.png",
+            alt: "Device Settings Remote & Encryption view showing Standard Protection and End-to-End Encryption",
+            caption:
+              "Device Settings › Remote & Encryption: choose a protection level per computer and manage Approved Devices.",
+            aspect: "dialog",
+          },
+        ],
+      },
+      {
+        id: "pairing",
+        title: "8-Character Security Code Pairing",
+        keywords: ["pairing", "security code", "approved devices", "green lock", "grey lock", "verified app"],
+        blocks: [
+          {
+            type: "prose",
+            text: "When a computer uses **End-to-End Encryption**, every new client completes a one-time pairing before connecting:",
+          },
+          {
+            type: "steps",
+            items: [
+              {
+                title: "Request pairing from your new client",
+                body: "Click the locked computer on your phone, browser, or second laptop and start pairing.",
+              },
+              {
+                title: "Compare the 8-character security code",
+                body: "Your work computer shows a confirmation prompt (also visible in **Device Settings › Remote & Encryption**). Verify that the 8 characters shown on both screens match exactly.",
+              },
+              {
+                title: "Approve the connection",
+                body: "Click **Codes Match, Allow**. That client is added to **Approved Devices** and reconnects automatically from then on. If a device is lost, click **Remove Device** to disconnect it immediately.",
+              },
+            ],
+          },
+          {
+            type: "callout",
+            title: "Verified App vs. Web Browser",
+            text: "In Approved Devices and the lock badge, **Verified App** (green lock) marks signed native clients (Desktop, iOS, Android) whose code runs locally, whereas **Web Browser** (grey lock) loads code from the web server each session. For your most sensitive machines, prefer Verified Apps.",
+          },
+        ],
+      },
+      {
+        id: "sync-pin",
+        title: "Sync Encryption (PIN) vs. Device Encryption",
+        keywords: ["pin", "passphrase", "sync encryption", "forgot passphrase"],
+        blocks: [
+          {
+            type: "prose",
+            text: "Agents Anywhere has two independent encryption controls that protect different data:",
+          },
+          {
+            type: "table",
+            head: ["Control", "Location", "What It Protects", "How You Unlock It"],
+            rows: [
+              [
+                "**Device End-to-End Encryption**",
+                "Computer's **Device Settings › Remote & Encryption**",
+                "Live conversations, files, and terminals between clients and that computer",
+                "One-time 8-character security code pairing per client",
+              ],
+              [
+                "**Sync Encryption (PIN)**",
+                "Settings (⌘,) › **Account & Cloud › Sync Encryption (PIN)**",
+                "Cloud-synced Model Gateway keys and Orches history / workspace files",
+                "Your personal sync passphrase or PIN",
+              ],
+            ],
+          },
+          {
+            type: "callout",
+            tone: "caution",
+            title: "Keep your sync passphrase safe",
+            text: "When Sync Encryption (PIN) is on, not even the server can read your encrypted sync data. If you forget your passphrase, we can't recover it for you—resetting permanently erases encrypted cloud sync data while leaving local files and already-configured device agents untouched.",
+          },
+        ],
+      },
+      {
+        id: "external-control",
+        title: "External Tool Control Boundaries",
+        keywords: ["external control", "mcp", "orches", "local", "cloud"],
+        blocks: [
+          {
+            type: "prose",
+            text: "Under **Device Settings › External Control**, automation access is split into two clear switches:",
+          },
+          {
+            type: "bullets",
+            items: [
+              "**Allow local external tools**: Lets Orches CLI and MCP-compatible tools running on this same computer delegate tasks and read/write files locally. Works even offline or when End-to-End Encryption is on.",
+              "**Allow cloud external tools**: Lets authorized cloud apps and cross-device Orches reach this computer remotely. Only available on Standard Protection devices with remote access turned on; encrypted computers never open cloud control.",
+            ],
+          },
+          {
+            type: "disclosure",
+            summary: "Technical security details (for security reviewers & engineers)",
+            paragraphs: [
+              "Device End-to-End Encryption tunnels are established using a Noise_IK handshake over X25519 with ChaCha20-Poly1305 authenticated encryption. The relay server only forwards opaque ciphertext and never holds session keys or indexes session titles and directory metadata.",
+              "New client pairing uses a commit-reveal 8-character Crockford Base32 security code bound to both peers' static identity keys to defend against man-in-the-middle substitution. Once approved, clients pin the device's public key; if a pinned encrypted device later advertises Standard Protection, the client halts connection and displays a downgrade warning.",
+              "Sync Encryption (PIN) derives keys locally from your passphrase and encrypts cloud sync payloads with authenticated encryption (AEAD) before upload, so the server stores only ciphertext and salt parameters.",
+            ],
+          },
+        ],
+      },
+    ],
+  },
+
+  agents: {
+    id: "agents",
+    title: "Agents & Updates",
+    description:
+      "This chapter explains how Agents Anywhere discovers, checks, and updates coding agents on your computers, compares the three ways to configure models, and covers subscription usage and process restarts.",
+    keywords: ["agents", "claude", "codex", "workbuddy", "deepseek harness", "antigravity", "opencode", "kilo code", "goose", "qoder", "codebuddy", "updates", "version check", "models", "credentials", "usage"],
+    actions: [{ href: "/help/credentials", label: "Model Gateway guide", variant: "outline" }],
+    sections: [
+      {
+        id: "supported-agents",
+        title: "Supported Agents & Auto-Discovery",
+        keywords: ["workbuddy", "claude code", "codex", "dsh", "antigravity", "opencode", "cursor", "pi", "custom"],
+        blocks: [
+          {
+            type: "prose",
+            text: "Agents Anywhere automatically detects coding agents installed on each work computer—no manual config files required. Five flagship agents ship with first-party native integrations, alongside a wide catalog of one-click CLI agents:",
+          },
+          {
+            type: "figure",
+            srcDark: "/help/img/device-agents-dark.png",
+            srcLight: "/help/img/device-agents-light.png",
+            alt: "Device overview page showing ready and installable built-in coding agents",
+            caption:
+              "The Device overview automatically lists ready agents on your computer alongside catalog agents you can install in one click.",
+          },
+          {
+            type: "cards",
+            items: [
+              {
+                href: "/help/agents/claude",
+                title: "Claude Code",
+                body: "One-click install, Plan review, thinking effort, subscription quotas, and terminal history sync.",
+                agentIds: ["claude"],
+              },
+              {
+                href: "/help/agents/codex",
+                title: "Codex",
+                body: "One-click install, reasoning effort, live steering, and ChatGPT subscription usage.",
+                agentIds: ["codex"],
+              },
+              {
+                href: "/help/agents/antigravity",
+                title: "Antigravity",
+                body: "Install, sign in, switch models, and share conversation storage with Antigravity Desktop.",
+                agentIds: ["antigravity"],
+              },
+              {
+                href: "/help/agents/dsh",
+                title: "DeepSeek Harness",
+                body: "Supports DSH Next (bundled plugin) and official DSH Desktop (manual npm install).",
+                agentIds: ["dsh"],
+              },
+              {
+                href: "/help/agents/workbuddy",
+                title: "WorkBuddy",
+                body: "Connect WorkBuddy Desktop and manage its conversations and models just like any other agent.",
+                agentIds: ["workbuddy"],
+              },
+              {
+                href: "/help/agents/more",
+                title: "More agents (ACP & AAP)",
+                body: "Other built-in catalog agents (OpenCode, Cursor, Kilo Code, Goose, Qoder, CodeBuddy, Pi, Qwen, Kimi, Copilot) plus custom ACP and native AAP setup.",
+              },
+            ],
+          },
+          {
+            type: "agentList",
+            items: [
+              {
+                id: "opencode",
+                name: "OpenCode",
+                summary: "One-click install with flexible multi-format provider switching across hosted and open models.",
+              },
+              {
+                id: "cursor",
+                name: "Cursor CLI",
+                summary: "Auto-detects `cursor-agent` with guided installation and account sign-in.",
+              },
+              {
+                id: "pi",
+                name: "Pi",
+                summary: "Lightweight coding agent with multi-provider support and quiet startup.",
+              },
+              {
+                id: "qwen",
+                name: "Qwen Code / Kimi Code / MiniMax Code",
+                summary: "Built into the device catalog with one-click script or npm installation and provider switching.",
+              },
+              {
+                id: "kilo",
+                name: "Kilo Code / Goose",
+                summary: "Included in the built-in catalog with one-click install; Goose supports the local Model Gateway while Kilo Code uses its own sign-in and config.",
+              },
+              {
+                id: "qoder",
+                name: "Qoder",
+                summary: "Auto-detects `qodercli` with one-click script or npm installation, account sign-in, and updates.",
+              },
+              {
+                id: "codebuddy",
+                name: "CodeBuddy",
+                summary: "Auto-detects `codebuddy` and `codebuddy-acp-server` with one-click npm installation, terminal sign-in, and updates.",
+              },
+              {
+                id: "copilot",
+                name: "GitHub Copilot / Amp / Auggie / Custom",
+                summary: "One-click catalog installation plus support for adding any compatible custom local agent.",
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "three-model-sources",
+        title: "Two Ways to Configure Models",
+        keywords: ["official sign-in", "model gateway", "model credentials", "magpie", "providers", "api key", "tokens anywhere", "sync to devices"],
+        blocks: [
+          {
+            type: "prose",
+            text: "Each agent can run on its own official subscription or route through your local Model Gateway:",
+          },
+          {
+            type: "table",
+            head: ["Method", "Where to Set It Up", "Best For"],
+            rows: [
+              [
+                "**1. Official Sign-In**",
+                "Device page › Agent Settings › **General** or **Models & Usage**",
+                "Using your existing Claude, ChatGPT / Codex, or WorkBuddy subscription along with live usage windows.",
+              ],
+              [
+                "**2. Model Gateway (Cloud-Synced + Local Engine)**",
+                "Settings (⌘,) › **Account & Cloud › Model Gateway**",
+                "Managing Tokens Anywhere or custom multi-protocol providers in one place, syncing once to online computers, and picking models across all 15 supported built-in agents.",
+              ],
+            ],
+          },
+          {
+            type: "callout",
+            title: "How edits reach your computers",
+            text: "Editing a key, endpoint, or model catalog under **Model Gateway** never silently overwrites running computers. Click **Sync to Devices** on a profile card to update selected online computers in one step, then pick models directly inside any agent's **Models** tab. See [Model Gateway](/help/credentials) for the full guide.",
+          },
+        ],
+      },
+      {
+        id: "agent-updates",
+        title: "Checking & Updating Built-In Agents",
+        keywords: ["version check", "check for updates", "update now", "upgrade", "update log", "remote update"],
+        blocks: [
+          {
+            type: "prose",
+            text: "For built-in CLI agents (such as Claude Code, Codex, and OpenCode), Agents Anywhere checks for newer versions and lets you upgrade in one click without switching to a terminal:",
+          },
+          {
+            type: "bullets",
+            items: [
+              "**Automatic checks with device caching**: Opening an online computer's device page checks installed built-in agents for updates (cached on the device for 6 hours to avoid redundant requests) and shows an inline **Update to vX.Y.Z** pill whenever a newer release is available.",
+              "**Manual refresh & one-click upgrade**: Under **Agent Settings › General › Version**, click **Check for updates** anytime or click **Update now** to upgrade and cleanly restart the agent.",
+              "**Expandable logs on failure**: If an upgrade fails due to network or permission issues, expand **Show update log** right inside the dialog to inspect the output (installer and updater network traffic follows **Settings › This App › General › Network Proxy**).",
+              "**Remote Desktop app updates**: To upgrade Agents Anywhere Desktop itself remotely on an online computer, open **Device Settings › General › Remote App Updates** (see [Settings](/help/settings#device-settings)).",
+            ],
+          },
+        ],
+      },
+      {
+        id: "subscription-usage",
+        title: "Subscription Usage & Restarting Agents",
+        keywords: ["subscription", "quota", "usage", "cache", "refresh", "restart"],
+        blocks: [
+          {
+            type: "prose",
+            text: "For agents that expose subscription quota windows (such as Claude Code and Codex), open **Models & Usage** (or expand usage in the composer model menu) to view remaining allowance and reset time. Devices cache the latest result to avoid long waits and show how many minutes ago it was fetched beside the refresh button.",
+          },
+          {
+            type: "prose",
+            text: "Whenever you change startup arguments, environment variables, or an agent's proxy, click **Restart** under **Agent Settings › General** so the agent reloads cleanly without losing conversation history.",
+          },
+        ],
+      },
+    ],
+  },
+
+  credentials: {
+    id: "credentials",
+    title: "Model Gateway",
+    description:
+      "This chapter walks through Settings (⌘,) › Account & Cloud › Model Gateway: connecting Tokens Anywhere (with live balance & top-up), setting up custom multi-protocol providers, syncing to online computers' local routing engines, and choosing native or cross-protocol models across 15 supported built-in agents.",
+    keywords: [
+      "model gateway",
+      "model credentials",
+      "magpie",
+      "tokens anywhere",
+      "balance",
+      "top up",
+      "multi-protocol",
+      "openai",
+      "responses",
+      "anthropic",
+      "gemini",
+      "api key",
+      "model catalog",
+      "display name",
+      "reasoning effort",
+      "sync to devices",
+      "apply to devices",
+      "show all models",
+    ],
+    sections: [
+      {
+        id: "workbench-overview",
+        title: "Model Gateway Workbench: Templates, Custom Providers & Local Engine",
+        keywords: ["tokens anywhere", "balance", "top up", "custom profile", "local engine", "magpie", "sync pin"],
+        blocks: [
+          {
+            type: "prose",
+            text: "Open **Settings (⌘,) › Account & Cloud › Model Gateway** (or **Settings › This App › Model Gateway** in offline desktop mode) to manage every API provider in one place and sync across devices when signed in (with an optional top bar linking to **Sync Encryption (PIN)**):",
+          },
+          {
+            type: "bullets",
+            items: [
+              "**Local Model Gateway status bar**: A quiet one-line bar shows whether this computer's local routing engine is **Running · Managed by this app**, **Connected to local Magpie**, **Stopped**, or **Local engine not set up**, with one-click setup, start, or stop controls. If you already run Magpie Desktop on your computer, Agents Anywhere attaches cleanly and never overwrites or stops your own setup.",
+              "**Tokens Anywhere (One-click + Balance & Top up)**: Authorize once to populate all endpoints and models with automatic renewal; the card also displays your **Available** balance and a **Top up** shortcut.",
+              "**Custom Configuration (Multi-protocol provider)**: Click **Add › Custom Configuration** to save your own gateway or third-party endpoint across `Anthropic`, `Responses`, `Chat`, and `Gemini` in a single card.",
+              "**Local Magpie providers (Read-only visibility)**: If you already maintain providers directly in Magpie on this computer, a collapsible section at the bottom lists them read-only so you can verify Agents Anywhere keeps them untouched.",
+            ],
+          },
+          {
+            type: "figure",
+            srcDark: "/help/img/settings-credentials-dark.png",
+            srcLight: "/help/img/settings-credentials-light.png",
+            alt: "Model Gateway two-column workbench showing Tokens Anywhere and custom multi-protocol profile cards with Edit and Sync to Devices actions",
+            caption:
+              "Settings (⌘,) › Account & Cloud › Model Gateway: manage Tokens Anywhere and custom multi-protocol providers in a two-column grid—click Edit to customize or Sync to Devices to push to your computers.",
+            aspect: "dialog",
+          },
+        ],
+      },
+      {
+        id: "profile-editor",
+        title: "Editing Protocols, Keys & Model Catalogs",
+        keywords: ["subpage editor", "per-protocol", "shared key", "separate key", "manual", "auto", "display name", "reasoning effort"],
+        blocks: [
+          {
+            type: "prose",
+            text: "Clicking **Edit** on any card (or creating a new custom configuration) navigates smoothly into an in-panel subpage editor with no stacked modal:",
+          },
+          {
+            type: "bullets",
+            items: [
+              "**Per-protocol endpoints**: Enable any mix of `OpenAI` (Chat Completions), `Responses` (OpenAI Responses), `Anthropic` (Messages), and `Gemini` (Google Generative AI) with their own base URLs.",
+              "**Shared or separate API keys**: Enter one default API key shared across all enabled protocols, or switch on a separate key for any individual protocol that needs its own key.",
+              "**Manual or auto-fetched model catalogs**: Add model IDs in **Manual** mode or switch to **Auto** to probe the provider's model list automatically (with optional manual additions).",
+              "**Display names, default effort & protocol scoping**: Toggle models on or off, assign readable **display names**, pick a **default thinking / reasoning effort**, and scope models to specific protocols.",
+              "**Tokens Anywhere overrides**: Inside the Tokens Anywhere editor, switch sites, disable specific protocols, customize model display names or effort, or disconnect while optionally switching online agents back to official sign-in.",
+            ],
+          },
+        ],
+      },
+      {
+        id: "apply-matrix",
+        title: "One-Step “Sync to Devices” & Desktop Quit Behavior",
+        keywords: ["sync to devices", "apply to devices", "offline", "quit desktop", "tray", "legacy"],
+        blocks: [
+          {
+            type: "prose",
+            text: "Click **Sync to Devices** on any card (or inside the editor) to push all enabled endpoints and models to selected online computers in one step—no manual per-agent protocol matching required:",
+          },
+          {
+            type: "steps",
+            items: [
+              {
+                title: "Select online computers to sync",
+                body: "The dialog lists all computers you own (this computer first, offline computers dimmed) and marks each as **Synced**, **Update available**, **Not synced**, or **Will set up local engine**.",
+              },
+              {
+                title: "Sync all endpoints and models in one click",
+                body: "Click **Sync to Selected**. If a computer does not have the local gateway engine yet, Agents Anywhere downloads, verifies, and prepares it automatically before syncing the provider.",
+              },
+              {
+                title: "Pick models inside any supported agent",
+                body: "Once synced, all 15 supported built-in agents on that computer (Claude Code, Codex, Antigravity, DeepSeek Harness, OpenCode, Pi, Cursor, Kimi, MiniMax, Copilot, Qwen, Goose, WorkBuddy, Qoder, and CodeBuddy) can use those models immediately.",
+              },
+            ],
+          },
+          {
+            type: "callout",
+            title: "Closing the window vs. fully quitting the desktop app",
+            text: "Closing the window to the system tray keeps the app-managed local Model Gateway running cleanly in the background. When you **fully quit** Agents Anywhere Desktop, the quit confirmation warns that the app-managed local Model Gateway will also stop (your own separately launched Magpie Desktop is never stopped). If an older computer hasn't updated yet, the dialog also provides a **Use legacy apply matrix…** fallback.",
+          },
+        ],
+      },
+      {
+        id: "per-agent-tier",
+        title: "Picking Models Per Agent (Native First + Show All Models)",
+        keywords: ["models & usage", "official sign-in", "model gateway", "native models", "show all models", "workbuddy"],
+        blocks: [
+          {
+            type: "prose",
+            text: "Open any computer's **Device page › Agent Settings › Models & Usage (or Model Providers)** to choose between two clear tiers:",
+          },
+          {
+            type: "bullets",
+            items: [
+              "**Official Sign-In**: Click once anytime to return that agent to its own official account or subscription.",
+              "**Model Gateway (Native-first)**: Models that match the agent's native API protocol appear first for zero-translation passthrough. Expand **Show all models** below to pick any other synced model—the local gateway translates protocols automatically.",
+              "**WorkBuddy one-click toggle**: WorkBuddy uses its own in-app model selector, so its tab shows a clean **Connect to Model Gateway** switch that exposes every synced model inside WorkBuddy or restores official sign-in.",
+            ],
+          },
+        ],
+      },
+    ],
+  },
+
+  workspace: {
+    id: "workspace",
+    title: "Workspace, Files & Shortcuts",
+    description:
+      "This chapter covers day-to-day workbench tools: organizing projects, recovering hidden chats, queuing or steering running turns, previewing files and images, terminals, Port Previews, Cloud Drive, and keyboard shortcuts.",
+    keywords: ["workspace", "projects", "hide", "restore", "queue", "steer", "preview", "image", "zoom", "terminal", "port preview", "drive", "shortcuts"],
+    sections: [
+      {
+        id: "projects-and-hide",
+        title: "Projects, Pinning & Recovering Hidden Items",
+        keywords: ["sidebar", "projects", "pin", "reorder", "hidden", "restore"],
+        blocks: [
+          {
+            type: "prose",
+            text: "Conversations are grouped automatically by project folder on each computer. Pin important chats or projects to the top, or switch to Manual sort order in **Device Settings › General** to drag them into any order you like.",
+          },
+          {
+            type: "callout",
+            title: "Hid a project or chat by accident?",
+            text: "Hiding never deletes code or conversation history—it only tucks items out of the sidebar. Open that computer's **Device Settings › Hidden** to restore any hidden project or conversation in one click.",
+          },
+        ],
+      },
+      {
+        id: "chat-controls",
+        title: "Sending While Running: Queue vs. Steer",
+        keywords: ["queue", "steer", "approvals", "slash commands"],
+        blocks: [
+          {
+            type: "prose",
+            text: "You can send follow-ups while an agent is still working. Pick your default `Enter` behavior under **Settings › This App › General**:",
+          },
+          {
+            type: "bullets",
+            items: [
+              "**Queue**: Holds your message and runs it automatically as soon as the current turn finishes.",
+              "**Steer**: Sends your guidance straight into the running turn so the agent adjusts course without canceling everything (`⌘Enter` / `Ctrl+Enter`).",
+              "**Approvals & questions**: Sensitive commands or clarifying questions appear as inline cards that you can approve or answer from desktop or phone.",
+              "**Slash commands**: Type `/` in the message box to see built-in commands supported by the active agent.",
+            ],
+          },
+        ],
+      },
+      {
+        id: "side-panel-and-drive",
+        title: "Files, Image Zoom, Terminals, Previews & Drive",
+        keywords: ["files", "git", "image", "trackpad", "pinch", "terminal", "port preview", "cloud drive"],
+        blocks: [
+          {
+            type: "bullets",
+            items: [
+              "**Right-hand Files & Git panel**: Browse project files, inspect Git diffs, and preview code, Markdown, PDFs, or images. Image previews support **trackpad pinch zoom** on laptops and **two-finger pinch zoom** on phones.",
+              "**Persistent terminals**: Open interactive shells on any online computer that keep running even when you switch views or check in from mobile.",
+              "**Port Previews**: When an agent starts a local web server (such as `localhost:3000`), open **Port Previews** to create a temporary preview link you can test from your phone or another computer.",
+              "**Cloud Drive**: Large attachments and artifacts saved by Orches are stored in **Cloud Drive** (including the Transfers folder) for easy cross-device download. Check space and retention limits in **Settings › Account & Cloud › Account**.",
+            ],
+          },
+          {
+            type: "figure",
+            srcDark: "/help/img/workspace-preview-dark.png",
+            srcLight: "/help/img/workspace-preview-light.png",
+            alt: "Workbench view showing the left sidebar navigation and right-hand file and image preview panel",
+            caption:
+              "Workbench workspace: open the file tree, Git diffs, pinch-zoomable image previews, and persistent terminals beside any chat.",
+          },
+        ],
+      },
+      {
+        id: "shortcuts",
+        title: "Keyboard Shortcuts",
+        keywords: ["shortcuts", "hotkeys", "cmd+k", "cmd+b", "esc"],
+        blocks: [
+          {
+            type: "prose",
+            text: "On Windows and Linux, replace `⌘` with `Ctrl` and `⇧` with `Shift`. Press `⌘/` anytime in the workbench to open the shortcuts sheet.",
+          },
+          {
+            type: "table",
+            head: ["Shortcut", "Action"],
+            rows: [
+              ["`⌘K`", "Open global search & command palette (chats, devices, projects, settings, help)"],
+              ["`⌘⇧O`", "Start a new conversation"],
+              ["`⌘B`", "Toggle the left sidebar"],
+              ["`⌘,`", "Open Global Settings"],
+              ["`⌘/`", "Open the keyboard shortcuts sheet"],
+              ["`Enter` / `⇧Enter`", "Send message (or default queue) / insert new line"],
+              ["`⌘Enter`", "Steer a running turn immediately"],
+              ["`Esc`", "Stop the active turn"],
+              ["`@` / `/`", "Reference a chat, project, computer, or file / open slash commands"],
+              ["`⌘V`", "Paste screenshots or files directly as attachments"],
+            ],
+          },
+        ],
+      },
+    ],
+  },
+
+  orches: {
+    id: "orches",
+    title: "Orches & @ Mentions",
+    description:
+      "When you want your active agent to pick up context from another chat, run tests on another computer, or ask another agent for a review, Orches handles the coordination behind the scenes. This chapter explains how to enable it and use @ mentions in chat.",
+    keywords: ["orches", "@", "mentions", "handoff", "delegate", "cross-device", "multi-agent", "skill", "assistant"],
+    actions: [{ href: "/orches", label: "Open Orches page for one-click setup", variant: "default" }],
+    sections: [
+      {
+        id: "how-it-works",
+        title: "What Orches Does (No Terminal Needed)",
+        keywords: ["one-click", "install", "cli"],
+        blocks: [
+          {
+            type: "prose",
+            text: "Orches is a CLI program—though you never have to memorize commands or run it yourself. After one-click install, your coding agent can operate other agents and conversations connected to Agents Anywhere just like you do, across any device and any network.",
+          },
+          {
+            type: "steps",
+            items: [
+              {
+                title: "Click “One-click install” on Desktop",
+                body: "Open **Orches** in the left sidebar and click **One-click install**. Desktop installs the background helper and syncs collaboration instructions to your installed agents (Claude Code, Codex CLI, WorkBuddy, Cursor, OpenCode, and more).",
+              },
+              {
+                title: "Type @ in any message box",
+                body: "Type `@` (or click `+` › **Reference resource**) to pick another conversation, project, online computer, or file as a clean inline pill.",
+              },
+              {
+                title: "Give instructions in plain language",
+                body: "Ask your agent to pick up where another chat left off, run tests on another computer, or ask another agent to review a plan.",
+              },
+            ],
+          },
+          {
+            type: "figure",
+            srcDark: "/help/img/orches-tutorial-dark.png",
+            srcLight: "/help/img/orches-tutorial-light.png",
+            alt: "Orches page showing one-click install and the interactive @ mention conversation showcase",
+            caption:
+              "Orches page: click One-click install once, then type @ in any chat to delegate tasks across chats and devices.",
+          },
+        ],
+      },
+      {
+        id: "recipes",
+        title: "Four Practical @ Mention Recipes",
+        keywords: ["examples", "handoff", "dispatch", "review", "files"],
+        blocks: [
+          {
+            type: "table",
+            head: ["Pattern", "What You Can Type"],
+            rows: [
+              [
+                "**@Chat handoff**",
+                "“Use the updated backend contract from `@Fix login redirect` to finish the frontend validation and unit tests.”",
+              ],
+              [
+                "**@Device task**",
+                "“Ask Codex on `@MacStudio` in `@backend` to run the full test suite and summarize any failures.”",
+              ],
+              [
+                "**Agent review**",
+                "“Hand this caching proposal to Claude in `@Architecture review` for a sanity check before editing code.”",
+              ],
+              [
+                "**Cross-device files & Drive**",
+                "“Check `@BuildServer` for `@perf-report.pdf`, summarize the top 3 bottlenecks, and save the latest build to Cloud Drive.”",
+              ],
+            ],
+          },
+        ],
+      },
+      {
+        id: "scope-and-assistant",
+        title: "Offline Use, Encrypted Devices & Built-in Assistant",
+        keywords: ["offline", "encrypted", "orches assistant", "experimental"],
+        blocks: [
+          {
+            type: "bullets",
+            items: [
+              "**Works offline too**: While signed out on Desktop, agents can still hand off work across conversations and files on this computer. Signing in unlocks cross-device delegation automatically.",
+              "**End-to-End Encryption boundary**: Cloud orchestration never accesses encrypted devices. To allow local-only `@` collaboration on that computer, turn on **Allow local external tools** under its **Device Settings › External Control**.",
+              "**Built-in Orches Assistant (experimental)**: Prefer a dedicated conversational orchestrator across your devices? Turn on **Enable Orches Assistant** under **Settings (⌘,) › This App › Developer** (with an optional homepage switch) to turn the Orches page into the Assistant workspace. Everyday sidebar visibility, local `orches` CLI & Skill installation, and external MCP mounting live under **Settings (⌘,) › Account & Cloud › Orches**.",
+            ],
+          },
+        ],
+      },
+    ],
+  },
+
+  sharing: {
+    id: "sharing",
+    title: "Device Sharing & Troubleshooting",
+    description:
+      "This chapter explains how to share a work computer with collaborators and revoke access anytime, alongside answers for common offline, encryption warning, hidden item, and proxy issues.",
+    keywords: ["sharing", "collaborators", "invite link", "revoke", "troubleshooting", "offline", "yellow dot", "proxy", "faq"],
+    sections: [
+      {
+        id: "device-sharing",
+        title: "How Device Sharing Works",
+        keywords: ["share", "invite", "expiry", "permissions", "remove"],
+        blocks: [
+          {
+            type: "prose",
+            text: "To collaborate with a teammate on the same work computer, open its **Device Settings › Sharing**:",
+          },
+          {
+            type: "steps",
+            items: [
+              {
+                title: "Turn on sharing and create a link",
+                body: "Sharing starts off by default. Turn on **Allow sharing this computer**, click **Create Share Link**, and choose how long the invite link stays valid (1 hour, 24 hours, 7 days, or 30 days).",
+              },
+              {
+                title: "Send the link only to people you trust",
+                body: "The expiry only limits how long the link can be accepted (up to 20 collaborators per device). Collaborators who have already joined **keep access** after the link expires until you remove them.",
+              },
+              {
+                title: "Extra check for End-to-End Encrypted computers",
+                body: "If the computer uses End-to-End Encryption, collaborators who accept the link also verify an 8-character security code with you on that computer before connecting.",
+              },
+            ],
+          },
+          {
+            type: "callout",
+            title: "What collaborators can and can't do, and instant revocation",
+            text: "Collaborators can view and participate in conversations, browse and edit workspace files, use interactive terminals, and open private port previews—but they **cannot** view runtime logs, install or manage agents, change Model Gateway settings, trigger remote app updates, change device settings, encryption, external control, or sharing rules, or remove the computer. You can remove individual collaborators, revoke links, or turn off the master toggle anytime to disconnect everyone immediately.",
+          },
+        ],
+      },
+      {
+        id: "troubleshooting",
+        title: "Troubleshooting",
+        keywords: ["offline", "warning", "yellow dot", "missing agent", "proxy", "hidden", "pin"],
+        blocks: [
+          {
+            type: "faq",
+            items: [
+              {
+                question: "My computer shows Offline on phone or web",
+                answer:
+                  "Confirm the computer isn't asleep, has internet access, and is running Agents Anywhere Desktop (or the headless connector service). If it drops after a short idle period, open **Device Settings › General** and increase **Idle Sleep** or set it to Never.",
+                defaultOpen: true,
+              },
+              {
+                question: "A computer shows a yellow warning dot (“Connection paused”)",
+                answer:
+                  "Your client previously paired with this computer using **End-to-End Encryption**, but the server now reports **Standard Protection**. To guard against silent downgrades, the client pauses automatically. If you intentionally turned encryption off, follow the prompt to confirm; otherwise inspect **Device Settings › Remote & Encryption** on the computer first.",
+              },
+              {
+                question: "An agent doesn't appear or says its sign-in expired",
+                answer:
+                  "Verify the agent is installed on that computer and starts cleanly in a terminal (for WorkBuddy or DeepSeek Harness, make sure its desktop app is open and signed in). If its account expired, re-authenticate under **Agent Settings › General** or click **Restart**.",
+              },
+              {
+                question: "Sign-in fails or an agent can't reach models when my VPN / proxy is on",
+                answer:
+                  "Check the right proxy layer from the Network Proxies chapter: adjust **Settings › This App › General › Network Proxy** if the app itself can't reach the server, **Agent Settings › General › Network Proxy** (and restart the agent) if only one agent can't reach models, or **Device Settings › General › Terminal Proxy** for interactive terminals.",
+              },
+              {
+                question: "I hid a project or conversation and want it back",
+                answer:
+                  "Hiding never deletes data. Open that computer's device page, click the top-right gear, and open **Device Settings › Hidden** to restore it.",
+              },
+              {
+                question: "I forgot my Sync Encryption (PIN) passphrase",
+                answer:
+                  "To protect your privacy, not even the server can read or recover your passphrase. Open **Settings › Account & Cloud › Sync Encryption (PIN)** and choose **Forgot Passphrase…** to erase encrypted cloud sync data and set a new passphrase. Local files and already-configured device agents remain intact.",
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  },
+}

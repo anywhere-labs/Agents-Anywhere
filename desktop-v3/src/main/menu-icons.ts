@@ -37,7 +37,7 @@ function tintPngToBitmap(
 
 export function resolveNativeMenuIcon(
   name: NativeContextMenuIcon | undefined,
-  opts?: { destructive?: boolean; enabled?: boolean },
+  opts?: { destructive?: boolean; enabled?: boolean; systemTheme?: boolean },
 ): NativeImage | undefined {
   if (!name) return undefined;
   const pair = MENU_ICON_PNGS[name];
@@ -64,7 +64,9 @@ export function resolveNativeMenuIcon(
     return img;
   }
 
-  const dark = nativeTheme.shouldUseDarkColors;
+  const dark = opts?.systemTheme
+    ? (nativeTheme.shouldUseDarkColorsForSystemIntegratedUI ?? nativeTheme.shouldUseDarkColors)
+    : nativeTheme.shouldUseDarkColors;
   const disabled = opts?.enabled === false;
   const destructive = Boolean(opts?.destructive);
   const key = `${name}:${dark ? "d" : "l"}:${destructive ? "r" : "n"}:${disabled ? "x" : "e"}`;

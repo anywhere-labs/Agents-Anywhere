@@ -73,7 +73,7 @@ export async function mountAgents(ctx: Context, adapter?: LlmAdapter,
   // 0.2.3 replaced tool executors with root tool registries; an Agent runs only with a root in scope.
   await ctx.plugin(NativeToolRegistry).await()
   await ctx.plugin(AgentRegistry).await()
-  await ctx.plugin(AgentLoop, { agents: [] }).await()
+  await ctx.plugin(AgentLoop).await()
   // rc.7 stores defaults in the composition; this fixture has no profile ConfigEditor.
   await ctx.plugin(AgentDefaultModel, defaultModel).await()
   if (adapter) ctx.llm.registerAdapter(['test'], adapter)

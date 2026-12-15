@@ -3,6 +3,7 @@ import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
 import { midpoint } from "../common/fractional-index.js";
+import { DEFAULT_PROXY_CONFIG, normalizeProxyConfig, type ProxyConfig } from "../common/network-proxy.js";
 import {
   ensureSecureDirSync,
   normalizeProjectCwd,
@@ -41,9 +42,22 @@ export interface GlobalSettings {
   deviceName: string | null;
   /** Semantic device indicator color id (e.g. "emerald", "blue"), or `null` for default hash color. */
   deviceColor: string | null;
-  /** Local/default MCP access preference (default `true`; in `encrypted` mode, gates only loopback Local MCP). */
+  /** Legacy alias kept in sync with `allowLocalMcp` for older readers. */
   allowMcp: boolean;
+  /** Local loopback (`127.0.0.1`) MCP preference (default `true`). */
+  allowLocalMcp: boolean;
+  /** Outbound proxy for connecting to Agents Anywhere services (login, tunnel, drive, previews — never Agents). */
+  serviceProxy: ProxyConfig;
+  /** Outbound proxy policy for newly opened terminals and one-shot terminal commands (`system` | `custom` | `direct` = do not inject). */
+  terminalProxy: ProxyConfig;
 }
+
+export interface PendingCloudAppearanceSync {
+  name: boolean;
+  color: boolean;
+}
+
+const PENDING_CLOUD_APPEARANCE_SYNC_KV_KEY = "pending_cloud_appearance_sync";
 
 const DEVICE_COLOR_RE = /^[a-z0-9_-]{1,32}$/;
 
@@ -71,6 +85,10 @@ export interface AgentConfigRecord {
   scratchDirs: string[] | null;
   /** Antigravity only: where newly created conversations are stored (`null` defaults to `"antigravity-cli"`). */
   agyAppDataDir: AgyAppDataDir | null;
+  /** Per-agent outbound proxy configuration (`null` defaults to `{ mode: "system", url: null, noProxy: null }`). */
+  proxy?: ProxyConfig | null;
+  /** Inherit the agent's default when unset. */
+  autoTitle?: boolean | null;
   updatedAt: string;
 }
 
@@ -86,6 +104,7 @@ export interface CustomAgentRecord {
   gateway: string | null;
   providerId: string | null;
   scratchDirs: string[];
+  proxy?: ProxyConfig | null;
   enabled: boolean;
   createdAt: string;
   updatedAt: string;
@@ -123,7 +142,12 @@ export interface ProfileBindingData {
   deviceSecret?: string;
   e2ePublicKey: string;
   e2ePrivateKey: string;
+  /** Legacy combined MCP flag kept populated for backwards compatibility (`allowLocalMcp || allowCloudMcp`). */
   allowMcp: boolean;
+  /** Independent loopback (`127.0.0.1`) Local MCP policy; falls back to legacy `allowMcp` when absent. */
+  allowLocalMcp?: boolean;
+  /** Independent Cloud (`/mcp`) policy in `normal` mode; always `false` in `encrypted` mode. */
+  allowCloudMcp?: boolean;
   deviceName: string;
 }
 
@@ -148,6 +172,8 @@ export interface ProfileRecord {
   updatedAt: string;
 }
 
+export type PairedClientRole = "owner" | "collaborator";
+
 export interface PairedClientRecord {
   profileId: string;
   clientPubKey: string;
@@ -155,6 +181,10 @@ export interface PairedClientRecord {
   platform: string | null;
   pairedAt: string;
   lastSeenAt: string | null;
+  role: PairedClientRole;
+  shareId: string | null;
+  userId: string | null;
+  userDisplayName: string | null;
 }
 
 export interface AppliedBindingSummary {
@@ -352,6 +382,10 @@ export class StateDb {
           platform TEXT,
           paired_at TEXT NOT NULL,
           last_seen_at TEXT,
+          role TEXT NOT NULL DEFAULT 'owner',
+          share_id TEXT,
+          user_id TEXT,
+          user_display_name TEXT,
           PRIMARY KEY (profile_id, client_pub_key),
           FOREIGN KEY (profile_id) REFERENCES profiles(profile_id) ON DELETE CASCADE
         );
@@ -383,13 +417,35 @@ export class StateDb {
     if (!agentConfigCols.some((c) => String(c.name) === "agy_app_data_dir")) {
       this.db.exec("ALTER TABLE agent_configs ADD COLUMN agy_app_data_dir TEXT;");
     }
+    if (!agentConfigCols.some((c) => String(c.name) === "proxy_json")) {
+      this.db.exec("ALTER TABLE agent_configs ADD COLUMN proxy_json TEXT;");
+    }
+    if (!agentConfigCols.some((c) => String(c.name) === "auto_title")) {
+      this.db.exec("ALTER TABLE agent_configs ADD COLUMN auto_title INTEGER;");
+    }
     const customAgentCols = this.db.prepare("PRAGMA table_info(custom_agents)").all() as SqlRow[];
     if (!customAgentCols.some((c) => String(c.name) === "scratch_dirs_json")) {
       this.db.exec("ALTER TABLE custom_agents ADD COLUMN scratch_dirs_json TEXT;");
     }
+    if (!customAgentCols.some((c) => String(c.name) === "proxy_json")) {
+      this.db.exec("ALTER TABLE custom_agents ADD COLUMN proxy_json TEXT;");
+    }
     const projectCols = this.db.prepare("PRAGMA table_info(projects)").all() as SqlRow[];
     if (!projectCols.some((c) => String(c.name) === "manual")) {
       this.db.exec("ALTER TABLE projects ADD COLUMN manual INTEGER NOT NULL DEFAULT 0;");
+    }
+    const pairedCols = this.db.prepare("PRAGMA table_info(paired_clients)").all() as SqlRow[];
+    if (!pairedCols.some((c) => String(c.name) === "role")) {
+      this.db.exec("ALTER TABLE paired_clients ADD COLUMN role TEXT NOT NULL DEFAULT 'owner';");
+    }
+    if (!pairedCols.some((c) => String(c.name) === "share_id")) {
+      this.db.exec("ALTER TABLE paired_clients ADD COLUMN share_id TEXT;");
+    }
+    if (!pairedCols.some((c) => String(c.name) === "user_id")) {
+      this.db.exec("ALTER TABLE paired_clients ADD COLUMN user_id TEXT;");
+    }
+    if (!pairedCols.some((c) => String(c.name) === "user_display_name")) {
+      this.db.exec("ALTER TABLE paired_clients ADD COLUMN user_display_name TEXT;");
     }
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS dismissed_sessions (
@@ -535,28 +591,53 @@ export class StateDb {
 
   getSettings(): GlobalSettings {
     const saved = this.getKv<Partial<GlobalSettings>>("settings") ?? {};
+    const allowLocalMcp =
+      typeof saved.allowLocalMcp === "boolean"
+        ? saved.allowLocalMcp
+        : typeof saved.allowMcp === "boolean"
+          ? saved.allowMcp
+          : true;
     return {
       idleSleepSeconds: saved.idleSleepSeconds === undefined ? 1800 : saved.idleSleepSeconds,
       sortMode: saved.sortMode === "manual" ? "manual" : "recent",
       defaultCwd: saved.defaultCwd ?? null,
       deviceName: typeof saved.deviceName === "string" && saved.deviceName.trim().length > 0 ? saved.deviceName.trim() : null,
       deviceColor: normalizeDeviceColor(saved.deviceColor),
-      allowMcp: typeof saved.allowMcp === "boolean" ? saved.allowMcp : true,
+      allowMcp: allowLocalMcp,
+      allowLocalMcp,
+      serviceProxy: normalizeProxyConfig(saved.serviceProxy, DEFAULT_PROXY_CONFIG),
+      terminalProxy: normalizeProxyConfig(saved.terminalProxy, DEFAULT_PROXY_CONFIG),
     };
   }
 
   /**
-   * Effective MCP policy across offline (`binding == null`), normal, and encrypted modes.
-   *
-   * Note: in `encrypted` mode, `RemoteMesh` `DeviceGate` still unconditionally rejects Cloud MCP
-   * and control-plane fanout before consulting `allowMcp`; `allowMcp` only gates loopback
-   * `127.0.0.1` Local MCP on this machine.
+   * Effective loopback (`127.0.0.1`) Local MCP policy across offline (`binding == null`),
+   * standard (`normal`), and end-to-end encrypted (`encrypted`) modes.
+   */
+  getEffectiveAllowLocalMcp(binding?: ProfileBindingData | null): boolean {
+    if (binding) {
+      return typeof binding.allowLocalMcp === "boolean" ? binding.allowLocalMcp : binding.allowMcp;
+    }
+    return this.getSettings().allowLocalMcp;
+  }
+
+  /**
+   * Effective Cloud (`/mcp`) policy. Always `false` when offline/unbound or in `encrypted` mode
+   * (zero-trust invariant: encrypted devices never accept Cloud MCP calls).
+   */
+  getEffectiveAllowCloudMcp(binding?: ProfileBindingData | null): boolean {
+    if (!binding || binding.mode === "encrypted") {
+      return false;
+    }
+    return typeof binding.allowCloudMcp === "boolean" ? binding.allowCloudMcp : binding.allowMcp;
+  }
+
+  /**
+   * Legacy combined MCP flag (`true` if either Local MCP or Cloud MCP is enabled).
+   * Prefer `getEffectiveAllowLocalMcp` / `getEffectiveAllowCloudMcp` for enforcement.
    */
   getEffectiveAllowMcp(binding?: ProfileBindingData | null): boolean {
-    if (binding) {
-      return binding.allowMcp;
-    }
-    return this.getSettings().allowMcp;
+    return this.getEffectiveAllowLocalMcp(binding) || this.getEffectiveAllowCloudMcp(binding);
   }
 
   getOrCreateLocalMcpToken(): string {
@@ -573,7 +654,43 @@ export class StateDb {
     return token;
   }
 
-  updateSettings(patch: Partial<GlobalSettings>): GlobalSettings {
+  getPendingCloudAppearanceSync(): PendingCloudAppearanceSync {
+    const raw = this.getKv<Partial<PendingCloudAppearanceSync>>(PENDING_CLOUD_APPEARANCE_SYNC_KV_KEY);
+    return {
+      name: raw?.name === true,
+      color: raw?.color === true,
+    };
+  }
+
+  markPendingCloudAppearanceSync(patch: Partial<PendingCloudAppearanceSync>): PendingCloudAppearanceSync {
+    const cur = this.getPendingCloudAppearanceSync();
+    const next: PendingCloudAppearanceSync = {
+      name: patch.name === undefined ? cur.name : Boolean(patch.name),
+      color: patch.color === undefined ? cur.color : Boolean(patch.color),
+    };
+    if (!next.name && !next.color) {
+      this.setKv(PENDING_CLOUD_APPEARANCE_SYNC_KV_KEY, null);
+    } else {
+      this.setKv(PENDING_CLOUD_APPEARANCE_SYNC_KV_KEY, next);
+    }
+    return next;
+  }
+
+  clearPendingCloudAppearanceSync(fields?: { name?: boolean; color?: boolean }): PendingCloudAppearanceSync {
+    if (!fields) {
+      this.setKv(PENDING_CLOUD_APPEARANCE_SYNC_KV_KEY, null);
+      return { name: false, color: false };
+    }
+    return this.markPendingCloudAppearanceSync({
+      ...(fields.name ? { name: false } : {}),
+      ...(fields.color ? { color: false } : {}),
+    });
+  }
+
+  updateSettings(
+    patch: Partial<GlobalSettings>,
+    options?: { markCloudSync?: boolean },
+  ): GlobalSettings {
     const current = this.getSettings();
     const normalizedName =
       patch.deviceName === undefined
@@ -587,6 +704,12 @@ export class StateDb {
         : patch.deviceColor === null
           ? null
           : normalizeDeviceColor(patch.deviceColor);
+    const nextAllowLocalMcp =
+      typeof patch.allowLocalMcp === "boolean"
+        ? patch.allowLocalMcp
+        : typeof patch.allowMcp === "boolean"
+          ? patch.allowMcp
+          : current.allowLocalMcp;
     const next: GlobalSettings = {
       idleSleepSeconds:
         patch.idleSleepSeconds === undefined ? current.idleSleepSeconds : patch.idleSleepSeconds,
@@ -594,9 +717,28 @@ export class StateDb {
       defaultCwd: patch.defaultCwd === undefined ? current.defaultCwd : patch.defaultCwd,
       deviceName: normalizedName,
       deviceColor: normalizedColor,
-      allowMcp: typeof patch.allowMcp === "boolean" ? patch.allowMcp : current.allowMcp,
+      allowMcp: nextAllowLocalMcp,
+      allowLocalMcp: nextAllowLocalMcp,
+      serviceProxy:
+        patch.serviceProxy === undefined
+          ? current.serviceProxy
+          : normalizeProxyConfig(patch.serviceProxy, DEFAULT_PROXY_CONFIG),
+      terminalProxy:
+        patch.terminalProxy === undefined
+          ? current.terminalProxy
+          : normalizeProxyConfig(patch.terminalProxy, DEFAULT_PROXY_CONFIG),
     };
     this.setKv("settings", next);
+    if (options?.markCloudSync !== false) {
+      const nameChanged = patch.deviceName !== undefined && normalizedName !== current.deviceName && normalizedName !== null;
+      const colorChanged = patch.deviceColor !== undefined && normalizedColor !== current.deviceColor;
+      if (nameChanged || colorChanged) {
+        this.markPendingCloudAppearanceSync({
+          ...(nameChanged ? { name: true } : {}),
+          ...(colorChanged ? { color: true } : {}),
+        });
+      }
+    }
     if (patch.deviceName !== undefined && normalizedName !== null) {
       const activeProfileId = this.getActiveProfileId();
       if (activeProfileId) {
@@ -631,9 +773,14 @@ export class StateDb {
       .run(agentId, JSON.stringify(config), nowIso());
   }
 
+  deleteLastSessionConfig(agentId: string): void {
+    this.db.prepare("DELETE FROM last_session_config WHERE agent_id = ?").run(agentId);
+  }
+
   // --- Agent configs & custom agents ---
 
   private mapAgentConfig(row: SqlRow): AgentConfigRecord {
+    const rawProxy = parseNullableJson<Partial<ProxyConfig>>(row.proxy_json);
     return {
       agentId: String(row.agent_id),
       enabled: Number(row.enabled) === 1,
@@ -644,6 +791,8 @@ export class StateDb {
       providerId: row.provider_id === null ? null : String(row.provider_id),
       scratchDirs: parseNullableJson<string[]>(row.scratch_dirs_json),
       agyAppDataDir: parseAgyAppDataDir(row.agy_app_data_dir),
+      proxy: rawProxy ? normalizeProxyConfig(rawProxy, DEFAULT_PROXY_CONFIG) : null,
+      autoTitle: row.auto_title == null ? null : Number(row.auto_title) === 1,
       updatedAt: String(row.updated_at),
     };
   }
@@ -678,12 +827,14 @@ export class StateDb {
       providerId: patch.providerId === undefined ? (existing?.providerId ?? null) : patch.providerId,
       scratchDirs: patch.scratchDirs === undefined ? (existing?.scratchDirs ?? null) : patch.scratchDirs,
       agyAppDataDir: patch.agyAppDataDir === undefined ? (existing?.agyAppDataDir ?? null) : patch.agyAppDataDir,
+      proxy: patch.proxy === undefined ? (existing?.proxy ?? null) : patch.proxy,
+      autoTitle: patch.autoTitle === undefined ? (existing?.autoTitle ?? null) : patch.autoTitle,
       updatedAt,
     };
     this.db
       .prepare(
-        `INSERT INTO agent_configs (agent_id, enabled, command, args_json, env_json, gateway, provider_id, scratch_dirs_json, agy_app_data_dir, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO agent_configs (agent_id, enabled, command, args_json, env_json, gateway, provider_id, scratch_dirs_json, agy_app_data_dir, proxy_json, auto_title, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(agent_id) DO UPDATE SET
            enabled = excluded.enabled,
            command = excluded.command,
@@ -693,6 +844,8 @@ export class StateDb {
            provider_id = excluded.provider_id,
            scratch_dirs_json = excluded.scratch_dirs_json,
            agy_app_data_dir = excluded.agy_app_data_dir,
+           proxy_json = excluded.proxy_json,
+           auto_title = excluded.auto_title,
            updated_at = excluded.updated_at`,
       )
       .run(
@@ -705,12 +858,15 @@ export class StateDb {
         merged.providerId,
         merged.scratchDirs === null ? null : JSON.stringify(merged.scratchDirs),
         merged.agyAppDataDir,
+        merged.proxy == null ? null : JSON.stringify(merged.proxy),
+        merged.autoTitle == null ? null : Number(merged.autoTitle),
         merged.updatedAt,
       );
     return merged;
   }
 
   private mapCustomAgent(row: SqlRow): CustomAgentRecord {
+    const rawProxy = parseNullableJson<Partial<ProxyConfig>>(row.proxy_json);
     return {
       agentId: String(row.agent_id),
       name: String(row.name),
@@ -721,6 +877,7 @@ export class StateDb {
       gateway: row.gateway === null ? null : String(row.gateway),
       providerId: row.provider_id === null ? null : String(row.provider_id),
       scratchDirs: parseJson<string[]>(row.scratch_dirs_json, []),
+      proxy: rawProxy ? normalizeProxyConfig(rawProxy, DEFAULT_PROXY_CONFIG) : null,
       enabled: Number(row.enabled) === 1,
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
@@ -742,11 +899,12 @@ export class StateDb {
   }
 
   upsertCustomAgent(
-    input: Omit<CustomAgentRecord, "createdAt" | "updatedAt" | "protocol" | "scratchDirs" | "gateway" | "providerId"> & {
+    input: Omit<CustomAgentRecord, "createdAt" | "updatedAt" | "protocol" | "scratchDirs" | "gateway" | "providerId" | "proxy"> & {
       protocol?: CustomAgentProtocol;
       scratchDirs?: string[];
       gateway?: string | null;
       providerId?: string | null;
+      proxy?: ProxyConfig | null;
     },
   ): CustomAgentRecord {
     const existing = this.getCustomAgent(input.agentId);
@@ -754,12 +912,13 @@ export class StateDb {
     const scratchDirs = input.scratchDirs ?? existing?.scratchDirs ?? [];
     const gateway = input.gateway === undefined ? (existing?.gateway ?? null) : input.gateway;
     const providerId = input.providerId === undefined ? (existing?.providerId ?? null) : input.providerId;
+    const proxy = input.proxy === undefined ? (existing?.proxy ?? null) : input.proxy;
     const now = nowIso();
     const createdAt = existing?.createdAt ?? now;
     this.db
       .prepare(
-        `INSERT INTO custom_agents (agent_id, name, protocol, command, args_json, env_json, gateway, provider_id, scratch_dirs_json, enabled, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO custom_agents (agent_id, name, protocol, command, args_json, env_json, gateway, provider_id, scratch_dirs_json, proxy_json, enabled, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(agent_id) DO UPDATE SET
            name = excluded.name,
            protocol = excluded.protocol,
@@ -769,6 +928,7 @@ export class StateDb {
            gateway = excluded.gateway,
            provider_id = excluded.provider_id,
            scratch_dirs_json = excluded.scratch_dirs_json,
+           proxy_json = excluded.proxy_json,
            enabled = excluded.enabled,
            updated_at = excluded.updated_at`,
       )
@@ -782,11 +942,12 @@ export class StateDb {
         gateway,
         providerId,
         JSON.stringify(scratchDirs),
+        proxy === null ? null : JSON.stringify(proxy),
         input.enabled ? 1 : 0,
         createdAt,
         now,
       );
-    return { ...input, protocol, scratchDirs, gateway, providerId, createdAt, updatedAt: now };
+    return { ...input, protocol, scratchDirs, gateway, providerId, proxy, createdAt, updatedAt: now };
   }
 
   removeCustomAgent(agentId: string): boolean {
@@ -898,13 +1059,19 @@ export class StateDb {
   ): ProjectRecord | null {
     const existing = this.getProject(id);
     if (!existing) return null;
-    const nextPinned = patch.pinned ?? existing.pinned;
+    const nextArchived = patch.archived ?? existing.archived;
+    // Hiding a project automatically unpins it unless the caller explicitly sets `pinned`.
+    const nextPinned =
+      patch.pinned !== undefined
+        ? patch.pinned
+        : patch.archived === true
+          ? false
+          : existing.pinned;
     let nextSortKey = existing.sort_key;
-    if (patch.pinned !== undefined && patch.pinned !== existing.pinned) {
+    if (nextPinned !== existing.pinned) {
       nextSortKey = midpoint(this.lastProjectSortKey(nextPinned), null);
     }
     const nextName = patch.name !== undefined ? patch.name.trim() || existing.name : existing.name;
-    const nextArchived = patch.archived ?? existing.archived;
     const nextManual =
       patch.manual ??
       (existing.manual || patch.name !== undefined || patch.pinned !== undefined || patch.archived !== undefined);
@@ -1019,6 +1186,10 @@ export class StateDb {
     };
   }
 
+  canAutoTitleSession(id: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM sessions_meta WHERE id = ? AND custom_title IS NULL").get(id);
+  }
+
   setSessionCustomTitle(id: string, customTitle: string): WorkbenchSessionMeta | null {
     const existing = this.getSessionMeta(id);
     if (!existing) return null;
@@ -1093,7 +1264,12 @@ export class StateDb {
           sortKey = midpoint(null, firstKey);
         }
       }
+      const incomingCreatedAt = nonEmptyIso(input.createdAt);
       const incomingUpdatedAt = nonEmptyIso(input.updatedAt);
+      const nextUpdatedAt = incomingUpdatedAt ?? (existing.updated_at || now);
+      let nextCreatedAt = existing.created_at || incomingCreatedAt || nextUpdatedAt;
+      if (incomingCreatedAt && incomingCreatedAt < nextCreatedAt) nextCreatedAt = incomingCreatedAt;
+      if (nextUpdatedAt < nextCreatedAt) nextCreatedAt = nextUpdatedAt;
       const updated: WorkbenchSessionMeta = {
         ...existing,
         cwd: normalizedCwd,
@@ -1101,7 +1277,8 @@ export class StateDb {
         pinned: nextPinned,
         sort_key: sortKey,
         unread: input.unread ?? existing.unread,
-        updated_at: incomingUpdatedAt ?? (existing.updated_at || now),
+        created_at: nextCreatedAt,
+        updated_at: nextUpdatedAt,
         selections: input.selections ?? existing.selections,
         ...(input.forkedFrom !== undefined
           ? input.forkedFrom
@@ -1114,7 +1291,7 @@ export class StateDb {
       this.db
         .prepare(
           `UPDATE sessions_meta
-           SET cwd = ?, title = ?, pinned = ?, sort_key = ?, unread = ?, updated_at = ?, selections_json = ?, forked_from = ?
+           SET cwd = ?, title = ?, pinned = ?, sort_key = ?, unread = ?, created_at = ?, updated_at = ?, selections_json = ?, forked_from = ?
            WHERE id = ?`,
         )
         .run(
@@ -1123,6 +1300,7 @@ export class StateDb {
           updated.pinned ? 1 : 0,
           updated.sort_key,
           updated.unread ? 1 : 0,
+          updated.created_at,
           updated.updated_at,
           JSON.stringify(updated.selections),
           updated.forked_from ?? null,
@@ -1139,8 +1317,8 @@ export class StateDb {
         : midpoint(this.lastSessionSortKey(pinned), null);
     const incomingCreated = nonEmptyIso(input.createdAt);
     const incomingUpdated = nonEmptyIso(input.updatedAt);
-    const createdAt = incomingCreated ?? incomingUpdated ?? now;
-    const updatedAt = incomingUpdated && incomingUpdated >= createdAt ? incomingUpdated : createdAt;
+    const updatedAt = incomingUpdated ?? incomingCreated ?? now;
+    const createdAt = incomingCreated && incomingCreated <= updatedAt ? incomingCreated : updatedAt;
     const selections = input.selections ?? {};
     const unread = input.unread ?? false;
     this.db
@@ -1235,9 +1413,16 @@ export class StateDb {
   ): WorkbenchSessionMeta | null {
     const existing = this.getSessionMeta(id);
     if (!existing) return null;
-    const nextPinned = patch.pinned ?? existing.pinned;
+    const nextArchived = patch.archived ?? existing.archived;
+    // Hiding a conversation automatically unpins it unless the caller explicitly sets `pinned`.
+    const nextPinned =
+      patch.pinned !== undefined
+        ? patch.pinned
+        : patch.archived === true
+          ? false
+          : existing.pinned;
     let sortKey = existing.sort_key;
-    if (patch.pinned !== undefined && patch.pinned !== existing.pinned) {
+    if (nextPinned !== existing.pinned) {
       sortKey = midpoint(this.lastSessionSortKey(nextPinned), null);
     }
     const updated: WorkbenchSessionMeta = {
@@ -1246,7 +1431,7 @@ export class StateDb {
       pinned: nextPinned,
       sort_key: sortKey,
       unread: patch.unread ?? existing.unread,
-      archived: patch.archived ?? existing.archived,
+      archived: nextArchived,
       hidden: patch.hidden ?? existing.hidden,
       updated_at: patch.updatedAt ?? existing.updated_at,
       selections: patch.selections ?? existing.selections,
@@ -1572,6 +1757,10 @@ export class StateDb {
       platform: row.platform === null ? null : String(row.platform),
       pairedAt: String(row.paired_at),
       lastSeenAt: row.last_seen_at === null ? null : String(row.last_seen_at),
+      role: row.role === "collaborator" ? "collaborator" : "owner",
+      shareId: row.share_id == null ? null : String(row.share_id),
+      userId: row.user_id == null ? null : String(row.user_id),
+      userDisplayName: row.user_display_name == null ? null : String(row.user_display_name),
     };
   }
 
@@ -1596,16 +1785,28 @@ export class StateDb {
     platform?: string | null;
     pairedAt?: string;
     lastSeenAt?: string | null;
+    role?: PairedClientRole;
+    shareId?: string | null;
+    userId?: string | null;
+    userDisplayName?: string | null;
   }): PairedClientRecord {
     const pairedAt = input.pairedAt ?? nowIso();
+    const role: PairedClientRole = input.role === "collaborator" ? "collaborator" : "owner";
     this.db
       .prepare(
-        `INSERT INTO paired_clients (profile_id, client_pub_key, client_label, platform, paired_at, last_seen_at)
-         VALUES (?, ?, ?, ?, ?, ?)
+        `INSERT INTO paired_clients (
+           profile_id, client_pub_key, client_label, platform, paired_at, last_seen_at,
+           role, share_id, user_id, user_display_name
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(profile_id, client_pub_key) DO UPDATE SET
            client_label = excluded.client_label,
            platform = excluded.platform,
-           last_seen_at = COALESCE(excluded.last_seen_at, paired_clients.last_seen_at)`,
+           last_seen_at = COALESCE(excluded.last_seen_at, paired_clients.last_seen_at),
+           role = excluded.role,
+           share_id = excluded.share_id,
+           user_id = excluded.user_id,
+           user_display_name = excluded.user_display_name`,
       )
       .run(
         input.profileId,
@@ -1614,6 +1815,10 @@ export class StateDb {
         input.platform ?? null,
         pairedAt,
         input.lastSeenAt ?? null,
+        role,
+        role === "collaborator" ? (input.shareId ?? null) : null,
+        input.userId ?? null,
+        input.userDisplayName ?? null,
       );
     return this.getPairedClient(input.profileId, input.clientPubKey)!;
   }
@@ -1631,6 +1836,36 @@ export class StateDb {
       .prepare("DELETE FROM paired_clients WHERE profile_id = ? AND client_pub_key = ?")
       .run(profileId, clientPubKey);
     return Number(res.changes) > 0;
+  }
+
+  /**
+   * Shrink-only revocation for shared-device collaborators: strictly requires `role = 'collaborator'`
+   * AND at least one selector (`shareId` or `userId`), so control-plane revocation signals can NEVER
+   * delete the device owner's paired clients.
+   */
+  revokeCollaboratorClients(
+    profileId: string,
+    filter: { shareId?: string; userId?: string },
+  ): string[] {
+    const clauses: string[] = [];
+    const params: string[] = [profileId];
+    if (filter.shareId && filter.shareId.trim().length > 0) {
+      clauses.push("share_id = ?");
+      params.push(filter.shareId.trim());
+    }
+    if (filter.userId && filter.userId.trim().length > 0) {
+      clauses.push("user_id = ?");
+      params.push(filter.userId.trim());
+    }
+    if (clauses.length === 0) return [];
+    const whereSql = `profile_id = ? AND role = 'collaborator' AND (${clauses.join(" OR ")})`;
+    const matching = this.db
+      .prepare(`SELECT client_pub_key FROM paired_clients WHERE ${whereSql}`)
+      .all(...params) as SqlRow[];
+    if (matching.length === 0) return [];
+    const keys = matching.map((r) => String(r.client_pub_key));
+    this.db.prepare(`DELETE FROM paired_clients WHERE ${whereSql}`).run(...params);
+    return keys;
   }
 
   // --- Model Gateway provider bindings (no raw secrets ever stored here) ---

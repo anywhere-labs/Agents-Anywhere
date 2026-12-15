@@ -923,7 +923,7 @@ export function evaluateWaitSnapshot(
 ): { settled: boolean; status: "idle" | "running" | "waiting" | "error" } {
   const session = raw.session && typeof raw.session === "object" ? (raw.session as Record<string, unknown>) : {};
   const status = normalizeSessionState(session.status ?? session.state);
-  if (Array.isArray(raw.interactions) && raw.interactions.length > 0) {
+  if (Array.isArray(raw.interactions) && raw.interactions.some((i) => i?.blocking !== false)) {
     return { settled: true, status: "waiting" };
   }
   if (status === "waiting") return { settled: true, status: "waiting" };
@@ -1514,7 +1514,7 @@ async function executeLocalMcpTool(
         hints.push(
           "Session is still running; call wait_session again to continue waiting or stop_session to interrupt.",
         );
-      } else if (latestInteractions.length > 0) {
+      } else if (status === "waiting" && latestInteractions.length > 0) {
         hints.push(
           "Session is waiting for user interaction; inspect pending_interactions and call answer_approval if authorized.",
         );

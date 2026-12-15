@@ -25,10 +25,13 @@ import { Mesh, Router } from "meshcall";
 
 import {
   LocalAdminClient,
+  type DeviceRemoteUpdateState,
   type LocalAdminAccessToken,
   type LocalAdminAuthStatus,
+  type LocalAdminHostUpdateCommand,
   type LocalAdminLocalMcpConfig,
   type LocalAdminLoginCancelResponse,
+  type LocalAdminLoginHandoffStart,
   type LocalAdminLoginStart,
   type LocalAdminLoginState,
   type LocalAdminLogoutResponse,
@@ -49,7 +52,7 @@ import type {
   DeviceMode,
 } from "../shared/bridge.js";
 
-export const EXPECTED_CONNECTOR_VERSION = "3.0.0-beta.4";
+export const EXPECTED_CONNECTOR_VERSION = "3.0.0-beta.7";
 
 const LOCAL_TUNNEL_TTL_SECONDS = 24 * 3600;
 const LOCAL_TUNNEL_REFRESH_MARGIN_MS = 5 * 60_000;
@@ -103,7 +106,7 @@ export interface ConnectorSupervisorOptions {
   dataDir: string;
   /** Environment supplier (evaluated at spawn time so login-shell PATH is included). */
   env: () => NodeJS.ProcessEnv;
-  /** Expected Connector version for attach compatibility (default `3.0.0-beta.4`). */
+  /** Expected Connector version for attach compatibility (default `3.0.0-beta.7`). */
   expectedVersion?: string;
   /** Extra CLI arguments appended to `serve --rpc --shutdown-on-stdin-close`. */
   extraServeArgs?: string[];
@@ -121,20 +124,53 @@ export interface ConnectorSupervisorOptions {
   openExternal?: (url: string) => Promise<void> | void;
   /** Optional fallback server URL when `loginStart` is called without an explicit `serverUrl`. */
   getDefaultServerUrl?: () => string;
+  /** Optional supplier for Desktop's Agents Anywhere service proxy config, synced to Connector on connect. */
+  getServiceProxy?: () => {
+    mode: "system" | "direct" | "custom";
+    url: string | null;
+    no_proxy: string | null;
+  };
+  /** Optional supplier for Desktop's current update state, reported to Connector for remote owner control. */
+  getHostUpdateState?: () => DeviceRemoteUpdateState | null;
+  /** Invoked when a remote device owner sends a Desktop update command (`check` | `start` | `cancel` | `install`). */
+  onHostUpdateCommand?: (command: LocalAdminHostUpdateCommand) => void | Promise<void>;
 }
 
-function parseMajorMinor(version: string): [number, number] | null {
-  const match = /^v?(\d+)\.(\d+)/u.exec(version.trim());
+interface ParsedSemver {
+  major: number;
+  minor: number;
+  patch: number;
+  prerelease: string | null;
+}
+
+function parseSemver(version: string): ParsedSemver | null {
+  const match = /^v?(\d+)\.(\d+)(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/u.exec(version.trim());
   if (!match) return null;
-  return [Number(match[1]), Number(match[2])];
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: match[3] ? Number(match[3]) : 0,
+    prerelease: match[4] ?? null,
+  };
 }
 
-/** Compatible iff both parse as semver with matching `major.minor` (e.g. `3.0.*`). */
+/**
+ * Compatible iff both parse as semver with matching `major.minor` AND:
+ * - both are stable releases (`3.0.x` <-> `3.0.y`), OR
+ * - `found` is a stable release with `patch >= expected.patch` (`3.0.4` satisfies `3.0.0-alpha.1`), OR
+ * - both are prereleases with the exact same `patch` and prerelease tag (`3.0.0-beta.7 === 3.0.0-beta.7`).
+ * Distinct prereleases (e.g. `3.0.0-beta.6` vs `3.0.0-beta.7`) are NEVER treated as compatible so Desktop
+ * does not silently attach to a stale pre-release Connector missing newer RPCs/policies.
+ */
 export function isCompatibleConnectorVersion(found: string, expected: string): boolean {
-  const f = parseMajorMinor(found);
-  const e = parseMajorMinor(expected);
+  const f = parseSemver(found);
+  const e = parseSemver(expected);
   if (!f || !e) return found.trim() === expected.trim();
-  return f[0] === e[0] && f[1] === e[1];
+  if (f.major !== e.major || f.minor !== e.minor) return false;
+  if (!f.prerelease && !e.prerelease) return true;
+  if (f.prerelease && !e.prerelease) return false;
+  if (!f.prerelease && e.prerelease) return f.patch >= e.patch;
+  return f.patch === e.patch && f.prerelease === e.prerelease;
 }
 
 function isPidAlive(pid: number): boolean {
@@ -230,6 +266,10 @@ export class ConnectorSupervisor extends EventEmitter {
   #refreshRetryAttempts = 0;
   #restartTimer: NodeJS.Timeout | null = null;
   #restartAttempts = 0;
+  #hostUpdateThrottleTimer: NodeJS.Timeout | null = null;
+  #hostUpdateLastSentAtMs = 0;
+  #pendingHostUpdateState: DeviceRemoteUpdateState | null = null;
+  #lastReportedHostUpdateStatus: DeviceRemoteUpdateState["status"] | null = null;
   #conflictLockNonce: string | null = null;
   #attachedPid: number | null = null;
   #attachedNonce: string | null = null;
@@ -415,6 +455,7 @@ export class ConnectorSupervisor extends EventEmitter {
     };
     this.#emitLocalConnection();
     this.#emitState();
+    void this.#syncServiceProxyBestEffort(admin);
     this.#startWatchLoops(generation);
     this.#scheduleTunnelRefresh(generation);
     return true;
@@ -604,8 +645,19 @@ export class ConnectorSupervisor extends EventEmitter {
     };
     this.#emitLocalConnection();
     this.#emitState();
+    void this.#syncServiceProxyBestEffort(admin);
     this.#startWatchLoops(generation);
     this.#scheduleTunnelRefresh(generation);
+  }
+
+  async #syncServiceProxyBestEffort(admin: LocalAdminClient): Promise<void> {
+    const proxy = this.options.getServiceProxy?.();
+    if (!proxy) return;
+    try {
+      await admin.set_service_proxy(proxy.mode, proxy.url, proxy.no_proxy);
+    } catch {
+      // Best-effort sync (older attached connectors or transient disconnect).
+    }
   }
 
   async #handleManagedCrash(
@@ -648,6 +700,83 @@ export class ConnectorSupervisor extends EventEmitter {
     this.#watchAbort = abort;
     void this.#runStatusWatch(generation, abort.signal);
     void this.#runPairingsWatch(generation, abort.signal);
+    void this.#runHostUpdateCommandsWatch(generation, abort.signal);
+  }
+
+  /**
+   * Pushes Desktop's latest update state to Connector `aa.v3.LocalAdmin/report_host_update_state`
+   * (immediately on status transitions, throttled to 250ms while downloading).
+   */
+  reportHostUpdateState(state: DeviceRemoteUpdateState): void {
+    this.#pendingHostUpdateState = { ...state };
+    const statusChanged = this.#lastReportedHostUpdateStatus !== state.status;
+    const now = Date.now();
+    const minIntervalMs = state.status === "downloading" ? 250 : 0;
+    const elapsed = now - this.#hostUpdateLastSentAtMs;
+
+    if (statusChanged || elapsed >= minIntervalMs) {
+      if (this.#hostUpdateThrottleTimer) {
+        clearTimeout(this.#hostUpdateThrottleTimer);
+        this.#hostUpdateThrottleTimer = null;
+      }
+      void this.#flushHostUpdateState();
+      return;
+    }
+
+    if (!this.#hostUpdateThrottleTimer) {
+      this.#hostUpdateThrottleTimer = setTimeout(() => {
+        this.#hostUpdateThrottleTimer = null;
+        void this.#flushHostUpdateState();
+      }, Math.max(20, minIntervalMs - elapsed));
+      this.#hostUpdateThrottleTimer.unref();
+    }
+  }
+
+  async #flushHostUpdateState(): Promise<void> {
+    const admin = this.#localAdmin;
+    const state = this.#pendingHostUpdateState;
+    if (!admin || !state || this.#stopping) return;
+    this.#hostUpdateLastSentAtMs = Date.now();
+    this.#lastReportedHostUpdateStatus = state.status;
+    try {
+      await admin.report_host_update_state(state);
+    } catch {
+      // Best-effort sync (e.g. older attached connector or transient reconnect).
+    }
+  }
+
+  async #runHostUpdateCommandsWatch(generation: number, signal: AbortSignal): Promise<void> {
+    if (!this.options.getHostUpdateState && !this.options.onHostUpdateCommand) return;
+    let retryAttempt = 0;
+    while (!signal.aborted && !this.#stopping && generation === this.#generation) {
+      const admin = this.#localAdmin;
+      if (!admin) return;
+      let receivedAny = false;
+      try {
+        const stream = admin.watch_host_update_commands({ signal });
+        // Push initial host update state right after opening the command stream so Connector
+        // marks this device as remote-update capable immediately.
+        const initialState = this.options.getHostUpdateState?.();
+        if (initialState) {
+          this.#pendingHostUpdateState = { ...initialState };
+          this.#lastReportedHostUpdateStatus = null;
+          void this.#flushHostUpdateState();
+        }
+        for await (const cmd of stream) {
+          if (signal.aborted || generation !== this.#generation) return;
+          receivedAny = true;
+          retryAttempt = 0;
+          void Promise.resolve(this.options.onHostUpdateCommand?.(cmd)).catch(() => undefined);
+        }
+      } catch {
+        if (signal.aborted || this.#stopping || generation !== this.#generation) return;
+      }
+
+      if (this.#ownership !== "managed" && this.#ownership !== "attached") return;
+      retryAttempt = receivedAny ? 1 : retryAttempt + 1;
+      const backoffMs = Math.min(15_000, 1_000 * 2 ** Math.min(retryAttempt - 1, 4));
+      await delay(backoffMs, undefined, { signal }).catch(() => undefined);
+    }
   }
 
   async #runStatusWatch(generation: number, signal: AbortSignal): Promise<void> {
@@ -1107,6 +1236,10 @@ export class ConnectorSupervisor extends EventEmitter {
       clearTimeout(this.#restartTimer);
       this.#restartTimer = null;
     }
+    if (this.#hostUpdateThrottleTimer) {
+      clearTimeout(this.#hostUpdateThrottleTimer);
+      this.#hostUpdateThrottleTimer = null;
+    }
   }
 
   async #teardownStreamsAndMesh(): Promise<void> {
@@ -1209,6 +1342,24 @@ export class ConnectorSupervisor extends EventEmitter {
       }
     }
     if (input?.watch !== false) {
+      this.#startLoginWatch(this.#generation);
+    }
+    return started;
+  }
+
+  async loginHandoffStart(input: {
+    serverUrl: string;
+    userId: string;
+    loginToken: string;
+    watch?: boolean;
+  }): Promise<LocalAdminLoginHandoffStart> {
+    const admin = this.#requireAdmin();
+    const started = await admin.login_handoff_start(
+      input.serverUrl.trim(),
+      input.userId.trim(),
+      input.loginToken.trim(),
+    );
+    if (input.watch !== false) {
       this.#startLoginWatch(this.#generation);
     }
     return started;
@@ -1325,6 +1476,17 @@ export class ConnectorSupervisor extends EventEmitter {
     return res;
   }
 
+  async setMcpPolicy(policy: {
+    allowLocalMcp?: boolean;
+    allowCloudMcp?: boolean;
+  }): Promise<LocalAdminMcpResponse> {
+    const admin = this.#requireAdmin();
+    const res = await admin.set_mcp_policy(policy.allowLocalMcp, policy.allowCloudMcp);
+    this.#status = await admin.status();
+    this.#emitState();
+    return res;
+  }
+
   async getLocalMcp(): Promise<LocalAdminLocalMcpConfig> {
     const admin = this.#requireAdmin();
     return admin.get_local_mcp();
@@ -1354,5 +1516,14 @@ export class ConnectorSupervisor extends EventEmitter {
 
   async revokeClient(clientPubKey: string): Promise<RevokePairedClientResponse> {
     return this.#requireAdmin().revoke_client(clientPubKey);
+  }
+
+  async setServiceProxy(input: {
+    mode: "system" | "direct" | "custom";
+    url: string | null;
+    no_proxy: string | null;
+  }): Promise<void> {
+    if (!this.#localAdmin) return;
+    await this.#localAdmin.set_service_proxy(input.mode, input.url, input.no_proxy);
   }
 }

@@ -432,7 +432,7 @@ async function readConnectorAuthSnapshot(
           accessLevel: auth.access_level,
           deviceId: st.device_id,
           mode: st.mode,
-          allowMcp: st.allow_mcp,
+          allowMcp: st.allow_local_mcp ?? st.allow_mcp,
           mcpUrl: st.mcp_url,
           getFreshAccessToken: async () => {
             if (cachedToken) return cachedToken;
@@ -467,7 +467,7 @@ async function readConnectorAuthSnapshot(
     const profile = activeId ? db.getProfile(activeId) : null;
     const binding = profile?.binding ?? null;
     const auth = profile?.auth ?? null;
-    const allowMcp = db.getEffectiveAllowMcp(binding);
+    const allowMcp = db.getEffectiveAllowLocalMcp(binding);
     const user: LocalAdminUser | null = auth
       ? {
           id: profile!.userId,

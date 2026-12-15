@@ -75,6 +75,9 @@ function TokensCallbackInner() {
 }
 
 export default function TokensCallbackPage() {
+  if (process.env.NEXT_PUBLIC_AA_MOBILE_EMBED === "1") {
+    return null
+  }
   return (
     <Suspense fallback={<FullPageSpinner />}>
       <TokensCallbackInner />

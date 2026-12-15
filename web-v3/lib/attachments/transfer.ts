@@ -17,8 +17,15 @@
 
 import { sha256HexOfBlob, sha256HexOfBytes } from "@/lib/crypto/sha256"
 import { requireSubtleCrypto } from "@/lib/crypto/webcrypto"
+import { createThrottledDriveProgressReporter } from "@/lib/drive/progress-reporter"
 import { isMethodNotFound } from "@/lib/errors/rpc-error"
-import type { DriveQuotaView, DriveFileView, PresignedHttpTarget } from "@/lib/types/v3"
+import type {
+  DriveFileView,
+  DriveQuotaView,
+  DriveTransferProgressPhase,
+  DriveTransferSourceKind,
+  PresignedHttpTarget,
+} from "@/lib/types/v3"
 
 export const DEFAULT_RPC_MAX_BYTES = 10 * 1024 * 1024
 export const MAX_ATTACHMENTS = 10
@@ -116,11 +123,23 @@ export interface TransferPorts {
     mime_type?: string | null
     encryption_mode: "none" | "ephemeral_key"
     encryption_nonce?: string | null
+    source_kind?: DriveTransferSourceKind | null
+    source_device_id?: string | null
+    source_device_name?: string | null
   }) => Promise<{ file: DriveFileView; upload: PresignedHttpTarget }>
+  reportProgress?: (
+    fileId: string,
+    payload: {
+      phase?: DriveTransferProgressPhase
+      transferred_bytes: number
+      total_bytes?: number
+      bytes_per_second?: number | null
+    }
+  ) => Promise<unknown>
   completeUpload?: (fileId: string, etag: string | null) => Promise<DriveFileView>
   createDownload?: (fileId: string) => Promise<{ file: DriveFileView; download: PresignedHttpTarget }>
   /** Removes a drive object the device never took (best effort; otherwise it waits for its TTL). */
-  deleteUpload?: (fileId: string) => Promise<unknown>
+  deleteUpload?: (fileId: string, opts?: { reason?: "cancelled" | "failed"; error?: string }) => Promise<unknown>
 }
 
 export type TransferPhase = "reading" | "uploading" | "saving"
@@ -294,18 +313,36 @@ export async function transferAttachment(
     ...(sealed ? {} : { filename: file.name, mime_type: mime }),
     encryption_mode: sealed ? "ephemeral_key" : "none",
     encryption_nonce: sealed?.nonce ?? null,
+    source_kind: "attachment",
   })
   // Whatever fails from here on leaves an object the device never took: remove it rather than let it hold quota.
-  const discard = () => void ports.deleteUpload?.(created.file.id)?.catch(() => undefined)
+  const discard = (err?: unknown) => {
+    const aborted =
+      Boolean(signal?.aborted) || (err instanceof TransferError && err.code === "aborted")
+    const reason: "cancelled" | "failed" = aborted ? "cancelled" : "failed"
+    const message = !aborted && err instanceof Error ? err.message : undefined
+    void ports.deleteUpload?.(created.file.id, { reason, ...(message ? { error: message } : {}) })?.catch(() => undefined)
+  }
+  const progressReporter = ports.reportProgress
+    ? createThrottledDriveProgressReporter({
+        totalBytes: uploadSize,
+        signal,
+        send: (payload) => ports.reportProgress!(created.file.id, payload),
+      })
+    : null
   onProgress?.({ phase: "uploading", sent: 0, total })
   let downloadUrl: string | undefined
   try {
     const put = await putWithProgress(
       created.upload,
       uploadBody,
-      (sent) => onProgress?.({ phase: "uploading", sent: Math.min(total, sent), total }),
+      (sent) => {
+        onProgress?.({ phase: "uploading", sent: Math.min(total, sent), total })
+        progressReporter?.report(sent, "uploading")
+      },
       signal
     )
+    progressReporter?.stop()
     check()
     await ports.completeUpload(created.file.id, put.etag)
     if (ports.createDownload) {
@@ -313,7 +350,8 @@ export async function transferAttachment(
       downloadUrl = dl.download.url
     }
   } catch (err) {
-    discard()
+    progressReporter?.stop()
+    discard(err)
     throw err
   }
   onProgress?.({ phase: "saving", sent: 0, total })

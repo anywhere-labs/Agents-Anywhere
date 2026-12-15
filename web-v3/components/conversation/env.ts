@@ -16,7 +16,12 @@ export interface ThreadEnv {
    * and source platform (`desktop` / `web` / `web_mobile` / `ios` / `android` / `cli` / `mcp`):
    * null when originating from the same platform as the viewer (nothing is shown), else a label to show.
    */
-  whoIs?: (author: string, authorPlatform?: string) => string | null
+  whoIs?: (
+    author: string,
+    authorPlatform?: string,
+    authorUserId?: string,
+    authorName?: string
+  ) => string | null
   /** `host`: the native app draws the approval buttons (its dock); the thread only marks the waiting call. */
   approvals: 'inline' | 'host'
   reduceMotion: boolean

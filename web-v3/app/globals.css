@@ -27,6 +27,14 @@
   --color-series-7: var(--series-7);
   --color-series-8: var(--series-8);
   --color-series-other: var(--series-other);
+  --color-device-teal: var(--device-teal);
+  --color-device-cyan: var(--device-cyan);
+  --color-device-sky: var(--device-sky);
+  --color-device-indigo: var(--device-indigo);
+  --color-device-purple: var(--device-purple);
+  --color-device-fuchsia: var(--device-fuchsia);
+  --color-device-lime: var(--device-lime);
+  --color-device-yellow: var(--device-yellow);
   --color-surface-hover: var(--surface-hover);
   --color-border-strong: var(--border-strong);
   --color-header-menu: var(--header-menu);
@@ -161,6 +169,15 @@
   --series-7: #6250d6;
   --series-8: #e34948;
   --series-other: #a3a3a3;
+  /* Extended device indicator colors (slots 9-16; all chromatic so none clash with offline grey). */
+  --device-teal: #0d9488;
+  --device-cyan: #0891b2;
+  --device-sky: #0284c7;
+  --device-indigo: #4f46e5;
+  --device-purple: #9333ea;
+  --device-fuchsia: #c026d3;
+  --device-lime: #65a30d;
+  --device-yellow: #ca8a04;
   --surface-raised: #ececec;
   --surface-hover: #e4e4e4;
   --border-strong: #d0d0d0;
@@ -248,6 +265,14 @@
   --series-7: #9085e9;
   --series-8: #e66767;
   --series-other: #5c5c5c;
+  --device-teal: #2dd4bf;
+  --device-cyan: #22d3ee;
+  --device-sky: #38bdf8;
+  --device-indigo: #818cf8;
+  --device-purple: #c084fc;
+  --device-fuchsia: #e879f9;
+  --device-lime: #a3e635;
+  --device-yellow: #facc15;
   --surface-raised: #191919;
   --surface-hover: #252525;
   --border-strong: #303030;
@@ -280,6 +305,25 @@
     #a89e8b 72%,
     #d8d3c9 100%
   );
+}
+
+@layer components {
+  /* Dual-scale iOS 27.2 `.soft` progressive edge theming (light vs dark halo weight & S-curve scrim). */
+  [data-slot="progressive-blur"] [data-soft-edge-layer="halo"] {
+    --soft-edge-halo-mask: var(--soft-edge-halo-mask-light);
+  }
+
+  .dark [data-slot="progressive-blur"] [data-soft-edge-layer="halo"] {
+    --soft-edge-halo-mask: var(--soft-edge-halo-mask-dark);
+  }
+
+  [data-slot="progressive-blur"] [data-soft-edge-layer="scrim"] {
+    --soft-edge-scrim: var(--soft-edge-scrim-light);
+  }
+
+  .dark [data-slot="progressive-blur"] [data-soft-edge-layer="scrim"] {
+    --soft-edge-scrim: var(--soft-edge-scrim-dark);
+  }
 }
 
 /* The public pages' content column. */
@@ -684,6 +728,134 @@ html[data-desktop-platform="win32"] [data-slot="dialog-content"][data-split-dial
 /* Suppress top-bar button tooltips on Windows Desktop so they never collide with native window controls. */
 html[data-desktop-platform="win32"] [data-slot="tooltip-content"][data-win-topbar-hidden="true"] {
   display: none;
+}
+
+/*
+ * Desktop native translucent sidebar (Windows 11 Mica / macOS under-window blur).
+ * Only activates inside the workbench (`:has([data-workbench-shell])`) so standalone pages stay opaque,
+ * and paints a single crisp 1px inset hairline inside `[data-slot="sidebar-inner"]` while removing the
+ * outer container border to guarantee zero unpainted 1px seam gap and zero duplicate/thickened dividers.
+ *
+ * Tint opacities are calibrated per OS backdrop material:
+ * - macOS `under-window` vibrancy already applies native frost, so lighter CSS tints (55% / 32% / 12%)
+ *   let the desktop blur read clearly while preserving crisp text contrast on bright/dark wallpapers.
+ * - Windows 11 Mica (default) carries a strong system mask (~80% neutral surface + blurred wallpaper chroma),
+ *   so `win32` uses much lighter CSS tints (40% / 18% / transparent) — with Airy (30) showing 100% pure Mica.
+ * - Windows 11 Acrylic (optional) blurs live behind-window content with a much lighter DWM tint than Mica,
+ *   so `[data-desktop-sidebar-material="acrylic"]` matches macOS's three-tier frosted tints (55% / 32% / 12%)
+ *   for consistent readability and depth across platforms.
+ */
+html[data-desktop-sidebar-translucent="true"]:has([data-workbench-shell]),
+html[data-desktop-sidebar-translucent="true"]:has([data-workbench-shell]) body {
+  background-color: transparent;
+}
+
+html[data-desktop-sidebar-translucent="true"] {
+  --sidebar: rgb(250 250 250 / 32%);
+  --sidebar-accent: rgb(0 0 0 / 7%);
+  --sidebar-seam: rgb(0 0 0 / 8%);
+}
+html[data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="10"] {
+  --sidebar: rgb(250 250 250 / 55%);
+}
+html[data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="20"] {
+  --sidebar: rgb(250 250 250 / 32%);
+}
+html[data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="30"] {
+  --sidebar: rgb(250 250 250 / 12%);
+}
+
+html.dark[data-desktop-sidebar-translucent="true"] {
+  --sidebar: rgb(0 0 0 / 32%);
+  --sidebar-accent: rgb(255 255 255 / 10%);
+  --sidebar-seam: rgb(255 255 255 / 9%);
+}
+html.dark[data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="10"] {
+  --sidebar: rgb(0 0 0 / 55%);
+}
+html.dark[data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="20"] {
+  --sidebar: rgb(0 0 0 / 32%);
+}
+html.dark[data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="30"] {
+  --sidebar: rgb(0 0 0 / 12%);
+}
+
+/* Windows 11 Mica carries its own built-in DWM surface mask — use lighter CSS overlays so each tier is distinct. */
+html[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"] {
+  --sidebar: rgb(250 250 250 / 18%);
+}
+html[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="10"] {
+  --sidebar: rgb(250 250 250 / 40%);
+}
+html[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="20"] {
+  --sidebar: rgb(250 250 250 / 18%);
+}
+html[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="30"] {
+  --sidebar: transparent;
+}
+
+html.dark[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"] {
+  --sidebar: rgb(0 0 0 / 18%);
+}
+html.dark[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="10"] {
+  --sidebar: rgb(0 0 0 / 40%);
+}
+html.dark[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="20"] {
+  --sidebar: rgb(0 0 0 / 18%);
+}
+html.dark[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-translucency="30"] {
+  --sidebar: transparent;
+}
+
+/* Windows 11 Acrylic blurs live behind-window content — match macOS three-tier frosted tints (55% / 32% / 12%). */
+html[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-material="acrylic"] {
+  --sidebar: rgb(250 250 250 / 32%);
+}
+html[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-material="acrylic"][data-desktop-sidebar-translucency="10"] {
+  --sidebar: rgb(250 250 250 / 55%);
+}
+html[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-material="acrylic"][data-desktop-sidebar-translucency="20"] {
+  --sidebar: rgb(250 250 250 / 32%);
+}
+html[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-material="acrylic"][data-desktop-sidebar-translucency="30"] {
+  --sidebar: rgb(250 250 250 / 12%);
+}
+
+html.dark[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-material="acrylic"] {
+  --sidebar: rgb(0 0 0 / 32%);
+}
+html.dark[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-material="acrylic"][data-desktop-sidebar-translucency="10"] {
+  --sidebar: rgb(0 0 0 / 55%);
+}
+html.dark[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-material="acrylic"][data-desktop-sidebar-translucency="20"] {
+  --sidebar: rgb(0 0 0 / 32%);
+}
+html.dark[data-desktop-platform="win32"][data-desktop-sidebar-translucent="true"][data-desktop-sidebar-material="acrylic"][data-desktop-sidebar-translucency="30"] {
+  --sidebar: rgb(0 0 0 / 12%);
+}
+
+html[data-desktop-sidebar-translucent="true"] [data-slot="sidebar-container"][data-side="left"] {
+  border-right-width: 0;
+}
+html[data-desktop-sidebar-translucent="true"] [data-slot="sidebar-container"][data-side="right"] {
+  border-left-width: 0;
+}
+html[data-desktop-sidebar-translucent="true"] [data-slot="sidebar-inner"] {
+  transition: background-color 180ms ease-out;
+}
+html[data-desktop-sidebar-translucent="true"] [data-slot="sidebar"][data-state="expanded"] [data-slot="sidebar-container"][data-side="left"] > [data-slot="sidebar-inner"] {
+  box-shadow: inset -1px 0 0 var(--sidebar-seam);
+}
+html[data-desktop-sidebar-translucent="true"] [data-slot="sidebar"][data-state="expanded"] [data-slot="sidebar-container"][data-side="right"] > [data-slot="sidebar-inner"] {
+  box-shadow: inset 1px 0 0 var(--sidebar-seam);
+}
+html[data-desktop-sidebar-translucent="true"] [data-slot="sidebar"][data-mobile="true"] {
+  background-color: var(--background);
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-desktop-sidebar-translucent="true"] [data-slot="sidebar-inner"] {
+    transition: none;
+  }
 }
 
 /* Desktop PWA Window Controls Overlay (WCO) — right overlay clearance (Windows controls + macOS/Win PWA menu strip). */
@@ -1193,5 +1365,332 @@ html:has([data-workbench-shell][data-mobile-shell="true"]) body {
   .aa-picker-view-forward,
   .aa-picker-view-back {
     animation: none;
+  }
+}
+
+/* ── Mobile Native WebView Embed (`AA_MOBILE_EMBED=1` / `/embed` / `aa.native/3`) ───────────────────────────────
+   Eliminates all web-wrapper tells:
+   - Single document-level scroller (never lock html/body with overflow-hidden or h-dvh).
+   - Transparent canvas so native `systemBackground` + Liquid Glass bars blend with zero seam.
+   - Native OS font stack (iOS SF Pro / PingFang SC, Android Roboto / Noto Sans CJK SC).
+   - Safe-area scroll padding (`--aa-inset-top/bottom/left/right`) so focused elements clear native chrome.
+   - No tap highlights, no long-press callouts, no accidental chrome text selection, no sticky touch hover. */
+html[data-mobile-embed="true"] {
+  --aa-inset-top: 0px;
+  --aa-inset-bottom: 0px;
+  --aa-inset-left: 0px;
+  --aa-inset-right: 0px;
+  --aa-font-scale: 1;
+  font-size: calc(16px * var(--aa-font-scale, 1));
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", Roboto,
+    "Noto Sans CJK SC", sans-serif;
+  --font-display:
+    -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", Roboto,
+    "Noto Sans CJK SC", sans-serif;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  overflow-anchor: none;
+  scroll-padding-top: calc(var(--aa-inset-top, 0px) + 1rem);
+  scroll-padding-bottom: calc(var(--aa-inset-bottom, 0px) + 1rem);
+  background: transparent;
+}
+
+html[data-mobile-embed="true"] body {
+  min-height: 100%;
+  background: transparent;
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  overscroll-behavior-x: none;
+  overflow-wrap: break-word;
+}
+
+html[data-mobile-embed="true"] button,
+html[data-mobile-embed="true"] a,
+html[data-mobile-embed="true"] [role="button"],
+html[data-mobile-embed="true"] [role="tab"],
+html[data-mobile-embed="true"] nav,
+html[data-mobile-embed="true"] header,
+html[data-mobile-embed="true"] label {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+html[data-mobile-embed="true"] .aa-md,
+html[data-mobile-embed="true"] pre,
+html[data-mobile-embed="true"] code,
+html[data-mobile-embed="true"] [data-mobile-selectable="true"] {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+html[data-mobile-embed="true"] input,
+html[data-mobile-embed="true"] textarea,
+html[data-mobile-embed="true"] select {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* Suppress sticky :hover backgrounds on touch screens while preserving responsive :active press feedback. */
+@media (hover: none) {
+  html[data-mobile-embed="true"] button:hover:not(:active),
+  html[data-mobile-embed="true"] a:hover:not(:active),
+  html[data-mobile-embed="true"] [role="button"]:hover:not(:active) {
+    filter: none;
+  }
+
+  html[data-mobile-embed="true"] button:active:not(:disabled),
+  html[data-mobile-embed="true"] [role="button"]:active:not([aria-disabled="true"]) {
+    opacity: 0.78;
+    transition: opacity 80ms ease-out;
+  }
+}
+
+html[data-mobile-embed="true"][data-reduce-motion="true"] *:not([data-sd-animate]):not([data-sd-animate-marker]),
+html[data-mobile-embed="true"][data-reduce-motion="true"] *::before,
+html[data-mobile-embed="true"][data-reduce-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+html[data-mobile-embed="true"][data-high-contrast="true"] {
+  --muted-foreground: var(--foreground);
+  --border: var(--border-strong);
+}
+
+/* Mobile embed safe-area containers live inside `@layer components` so Tailwind v4
+   `@layer utilities` (like `sm:*`, `px-*`, `py-*`) are never overridden by unlayered CSS.
+   - `.aa-mobile-embed-page` (chat, device, drive): 20px (1.25rem) horizontal gutters on phones
+     aligning with native Liquid Glass bar margins (24px / 1.5rem on tablets), plus generous
+     top (+0.75rem) and bottom (+1rem) breathing room past native floating chrome.
+   - `.aa-mobile-embed-sheet` (panel): flush to native Sheet insets (grabber only, no custom
+     native bar buttons) so SidePanel manages its own internal chrome cleanly. */
+html[data-mobile-embed="true"],
+html[data-mobile-embed="true"] body {
+  max-width: 100%;
+  overflow-x: clip;
+  overscroll-behavior-x: none;
+}
+
+/* Native-feeling horizontal tab strips on mobile embed: hide desktop ScrollArea track under pill tabs. */
+html[data-mobile-embed="true"] [data-slot="tabs"] [data-slot="scroll-area-scrollbar"] {
+  display: none !important;
+}
+
+html[data-mobile-embed="true"] [data-slot="tabs"] [data-slot="scroll-area-viewport"] {
+  padding-bottom: 0.25rem !important;
+}
+
+/* Keep centered modal dialogs (including Drive file preview) strictly inside iOS Dynamic Island and
+   home-indicator safe areas so close buttons never extend under native floating chrome or
+   top-edge blur. Exclude full-screen SplitDialogs (`data-phone-fullscreen="true"`, e.g. Agent
+   settings on iPhone / Duo / iPad split-view) which intentionally pin to `top: 0` with `translate-y-0`. */
+html[data-mobile-embed="true"] [data-slot="dialog-content"]:not([data-phone-fullscreen="true"]):not([data-top-anchored="true"]) {
+  max-height: calc(
+    100dvh - var(--aa-safe-top, env(safe-area-inset-top, 59px)) - env(safe-area-inset-bottom, 24px) - 24px
+  ) !important;
+  top: calc(
+    var(--aa-safe-top, env(safe-area-inset-top, 59px)) +
+      (100dvh - var(--aa-safe-top, env(safe-area-inset-top, 59px)) - env(safe-area-inset-bottom, 24px)) / 2
+  ) !important;
+}
+
+/* Softer iOS-native corner radius on user message bubbles matching the 24pt Liquid Glass composer. */
+html[data-mobile-embed="true"] [data-slot="bubble"][data-align="end"] [data-slot="bubble-content"] {
+  border-radius: 20px;
+}
+
+/* Compositor-only left-to-right metallic shimmer sweep for mobile WebView embed:
+   `tw-shimmer` animates `background-position` with `background-clip: text`, which is non-compositable
+   in WebKit and forces 60-120Hz full-TileGrid CPU repaints, `Document::updateEventRegions()`, GPU
+   glyph re-rasterization, and per-frame IOSurface commits behind native Liquid Glass bars.
+   Instead, render the running label in crisp `--foreground` and glide an isolated `::after` veil
+   tinted with `--aa-shimmer-surface` + a transparent 110deg highlight slot purely via CoreAnimation
+   GPU-composited `transform: translate3d(...)` (~0% WebContent CPU, visually matching desktop shimmer). */
+@keyframes aa-embed-shimmer-sweep {
+  from {
+    transform: translate3d(-66.6667%, 0, 0);
+  }
+  to {
+    transform: translate3d(0%, 0, 0);
+  }
+}
+
+html[data-mobile-embed="true"] {
+  --aa-shimmer-surface: var(--background);
+  --aa-shimmer-veil: color-mix(in srgb, var(--aa-shimmer-surface) 42%, transparent);
+}
+
+html[data-mobile-embed="true"].dark {
+  --aa-shimmer-veil: color-mix(in srgb, var(--aa-shimmer-surface) 46%, transparent);
+}
+
+html[data-mobile-embed="true"] .shimmer,
+html[data-mobile-embed="true"] [data-status="running"] > [data-slot="trace-title"],
+html[data-mobile-embed="true"] .group\/attachment[data-state="processing"] .group-data-\[state\=processing\]\/attachment\:shimmer,
+html[data-mobile-embed="true"] .group\/attachment[data-state="uploading"] .group-data-\[state\=uploading\]\/attachment\:shimmer {
+  -webkit-text-fill-color: currentColor;
+  background-image: none;
+  -webkit-background-clip: border-box;
+  background-clip: border-box;
+  animation: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) .shimmer,
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) [data-status="running"] > [data-slot="trace-title"],
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) .group\/attachment[data-state="processing"] .group-data-\[state\=processing\]\/attachment\:shimmer,
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) .group\/attachment[data-state="uploading"] .group-data-\[state\=uploading\]\/attachment\:shimmer {
+    position: relative;
+    overflow: hidden;
+    color: var(--foreground);
+    isolation: isolate;
+  }
+
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) .group\/attachment[data-state="processing"] .group-data-\[state\=processing\]\/attachment\:shimmer,
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) .group\/attachment[data-state="uploading"] .group-data-\[state\=uploading\]\/attachment\:shimmer {
+    --aa-shimmer-surface: var(--muted);
+  }
+
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) .shimmer::after,
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) [data-status="running"] > [data-slot="trace-title"]::after,
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) .group\/attachment[data-state="processing"] .group-data-\[state\=processing\]\/attachment\:shimmer::after,
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) .group\/attachment[data-state="uploading"] .group-data-\[state\=uploading\]\/attachment\:shimmer::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    width: 300%;
+    pointer-events: none;
+    background: linear-gradient(
+      110deg,
+      var(--aa-shimmer-veil) 0%,
+      var(--aa-shimmer-veil) 41%,
+      transparent 50%,
+      var(--aa-shimmer-veil) 59%,
+      var(--aa-shimmer-veil) 100%
+    );
+    will-change: transform;
+    animation: aa-embed-shimmer-sweep var(--shimmer-duration, 2s) linear infinite;
+  }
+
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) .shimmer:where([dir="rtl"], [dir="rtl"] *)::after,
+  html[data-mobile-embed="true"]:not([data-reduce-motion="true"]) [data-status="running"] > [data-slot="trace-title"]:where([dir="rtl"], [dir="rtl"] *)::after {
+    animation-direction: reverse;
+  }
+}
+
+/* Keep in-page spinning icons on their own compositor layer so they never dirty surrounding chat tiles. */
+html[data-mobile-embed="true"] .animate-spin {
+  will-change: transform;
+}
+
+@layer components {
+  .aa-mobile-embed-page {
+    min-height: 100%;
+    max-width: 100%;
+    overflow-x: clip;
+    overflow-anchor: none;
+    padding-top: calc(var(--aa-inset-top, 0px) + 12px);
+    padding-bottom: calc(var(--aa-inset-bottom, 0px) + 16px);
+    padding-left: calc(var(--aa-inset-left, 0px) + 20px);
+    padding-right: calc(var(--aa-inset-right, 0px) + 20px);
+  }
+
+  @media (min-width: 640px) {
+    .aa-mobile-embed-page {
+      padding-left: calc(var(--aa-inset-left, 0px) + 24px);
+      padding-right: calc(var(--aa-inset-right, 0px) + 24px);
+    }
+  }
+
+  .aa-mobile-embed-settings {
+    min-height: 100%;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: clip;
+    background-color: var(--background);
+    color: var(--foreground);
+  }
+
+  .aa-mobile-embed-sheet {
+    height: 100dvh;
+    max-height: 100dvh;
+    max-width: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+    background-color: var(--background);
+    color: var(--foreground);
+    padding-top: var(--aa-inset-top, 0px);
+    padding-bottom: 0;
+    padding-left: var(--aa-inset-left, 0px);
+    padding-right: var(--aa-inset-right, 0px);
+  }
+
+  .aa-mobile-embed-sheet[data-active-tab="terminal"] {
+    padding-bottom: var(--aa-inset-bottom, 0px);
+  }
+
+  .aa-mobile-embed-sheet[data-embed-view="panel"]:not([data-active-tab="terminal"]):not([data-active-tab="browser"])
+    [data-slot="panel-body"]::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: 18px;
+    z-index: 15;
+    pointer-events: none;
+    background: linear-gradient(
+      to bottom,
+      var(--background) 0%,
+      color-mix(in srgb, var(--background) 70%, transparent) 42%,
+      transparent 100%
+    );
+  }
+
+  .aa-mobile-embed-sheet [data-slot="panel-tabbar"] {
+    touch-action: pan-x;
+  }
+
+  .aa-mobile-embed-sheet * {
+    overscroll-behavior-y: contain;
+  }
+
+  .aa-mobile-embed-root {
+    min-height: 100%;
+    padding-top: var(--aa-inset-top, 0px);
+    padding-bottom: var(--aa-inset-bottom, 0px);
+    padding-left: var(--aa-inset-left, 0px);
+    padding-right: var(--aa-inset-right, 0px);
+  }
+}
+
+/* Ensure inner panel scrollers clear the iOS home indicator while bleeding visually to the bottom edge. */
+.aa-mobile-embed-sheet[data-embed-view="panel"]:not([data-active-tab="terminal"]):not([data-active-tab="browser"])
+  [data-slot="panel-body"] .flex-1.overflow-y-auto,
+.aa-mobile-embed-sheet[data-embed-view="panel"]:not([data-active-tab="terminal"]):not([data-active-tab="browser"])
+  [data-slot="panel-body"] .flex-1.overflow-auto {
+  padding-top: 0.75rem;
+  padding-bottom: calc(var(--aa-inset-bottom, 0px) + 1.5rem);
+}
+
+/* Quiet bottom-centered `/new` hint entry animation using CSS @starting-style (Modern Web Guidance). */
+.aa-workbench-hint {
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 220ms ease-out, transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  @starting-style {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aa-workbench-hint {
+    transition: none;
+    transform: none;
   }
 }

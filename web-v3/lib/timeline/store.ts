@@ -25,6 +25,8 @@ export interface TimelineState {
   initialMessageIds?: ReadonlySet<string>
   /** True while the first snapshot for this session was an empty `load.state === "loading"` placeholder awaiting hydration. */
   initialLoadPending?: boolean
+  /** Upper seq boundary of the most recently prepended older-history batch so seam-adjacent turns mount eagerly on frame 0. */
+  recentPrependedBeforeSeq?: number
 }
 
 export const EMPTY_TIMELINE: TimelineState = {
@@ -38,7 +40,9 @@ export const EMPTY_TIMELINE: TimelineState = {
   epoch: 0,
 }
 
-export const TIMELINE_WINDOW = { normal: 200, warning: 120, critical: 60 }
+export const TIMELINE_WINDOW = { normal: 600, warning: 240, critical: 100 }
+export const TIMELINE_MIN_TURNS = { normal: 6, warning: 3, critical: 1 }
+export const TIMELINE_HARD_CAP = { normal: 1800, warning: 700, critical: 240 }
 export const WINDOW = TIMELINE_WINDOW
 
 function startsTurn(list: Message[], i: number): boolean {
@@ -51,15 +55,38 @@ function startsTurn(list: Message[], i: number): boolean {
     : (prev.turn_id ?? prev.id) !== m.turn_id
 }
 
-export function headCut(list: Message[], limit: number, protectedSeq = Infinity): number {
+export function headCut(
+  list: Message[],
+  limit: number,
+  protectedSeq = Infinity,
+  minTurns = 1,
+  hardCap?: number
+): number {
   if (list.length <= limit) return 0
   let cut = list.length - limit
   const last = list.length - 1
   let stop = list.findIndex((m) => m.seq >= protectedSeq)
   if (stop < 0) stop = last
-  let newest = last
-  while (newest > 0 && !startsTurn(list, newest)) newest--
-  cut = Math.min(cut, stop, newest)
+
+  // Walk back `minTurns` turn boundaries from the tail so tool-heavy coding turns
+  // (which routinely emit 80–200 items in a single turn) never collapse the store to 1 turn
+  // and trigger immediate scroll-up flashes. Still respect `hardCap` to bound peak memory.
+  const targetTurns = Math.max(1, Math.floor(minTurns))
+  let turnStart = last
+  let turnsKept = 0
+  while (turnStart > 0) {
+    if (startsTurn(list, turnStart)) {
+      turnsKept++
+      if (turnsKept >= targetTurns) break
+    }
+    turnStart--
+  }
+  const effectiveHardCap = hardCap ?? Math.max(limit, limit * 3)
+  let hardFloor = list.length > effectiveHardCap ? list.length - effectiveHardCap : 0
+  while (hardFloor > 0 && !startsTurn(list, hardFloor)) hardFloor--
+
+  const minTurnBound = Math.max(turnStart, hardFloor)
+  cut = Math.min(cut, stop, minTurnBound)
   while (cut > 0 && !startsTurn(list, cut)) cut--
   return cut
 }
@@ -138,7 +165,13 @@ export function applyWatchEvent(s: TimelineState, e: WatchEvent): TimelineState 
   switch (e.type) {
     case "snapshot": {
       let messages = [...e.messages].sort((a, b) => a.seq - b.seq)
-      const cut = headCut(messages, TIMELINE_WINDOW.normal)
+      const cut = headCut(
+        messages,
+        TIMELINE_WINDOW.normal,
+        Infinity,
+        TIMELINE_MIN_TURNS.normal,
+        TIMELINE_HARD_CAP.normal
+      )
       if (cut > 0) messages = messages.slice(cut)
       const ids = new Set(
         messages.flatMap((m) => (m.role === "user" && m.client_msg_id ? [m.client_msg_id] : []))
@@ -196,6 +229,7 @@ export function prependOlderMessages(
   hasMore: boolean
 ): TimelineState {
   if (!older.length) return { ...s, has_more: hasMore, loadingOlder: false }
+  const prevFirstSeq = s.messages[0]?.seq
   const seen = new Set(s.messages.map((m) => m.id))
   const merged = [...older.filter((m) => !seen.has(m.id)), ...s.messages].sort(
     (a, b) => a.seq - b.seq
@@ -206,15 +240,18 @@ export function prependOlderMessages(
     has_more: hasMore,
     floorSeq: merged[0]?.seq,
     loadingOlder: false,
+    ...(prevFirstSeq !== undefined ? { recentPrependedBeforeSeq: prevFirstSeq } : {}),
   }
 }
 
 export function trimTimelineHead(
   s: TimelineState,
   limit = TIMELINE_WINDOW.normal,
-  protectedSeq = Infinity
+  protectedSeq = Infinity,
+  minTurns = TIMELINE_MIN_TURNS.normal,
+  hardCap?: number
 ): TimelineState {
-  const cut = headCut(s.messages, limit, protectedSeq)
+  const cut = headCut(s.messages, limit, protectedSeq, minTurns, hardCap)
   if (cut <= 0) return s
   const messages = s.messages.slice(cut)
   return {
@@ -346,12 +383,22 @@ export class TimelineStore {
     this.commit(prependOlderMessages(this.state, messages, hasMore))
   }
 
-  trim(limit = TIMELINE_WINDOW.normal, protectedSeq = Infinity) {
-    this.commit(trimTimelineHead(this.state, limit, protectedSeq))
+  trim(
+    limit = TIMELINE_WINDOW.normal,
+    protectedSeq = Infinity,
+    minTurns = TIMELINE_MIN_TURNS.normal,
+    hardCap?: number
+  ) {
+    this.commit(trimTimelineHead(this.state, limit, protectedSeq, minTurns, hardCap))
   }
 
-  trimHead(limit = TIMELINE_WINDOW.normal, protectedSeq = Infinity) {
-    this.trim(limit, protectedSeq)
+  trimHead(
+    limit = TIMELINE_WINDOW.normal,
+    protectedSeq = Infinity,
+    minTurns = TIMELINE_MIN_TURNS.normal,
+    hardCap?: number
+  ) {
+    this.trim(limit, protectedSeq, minTurns, hardCap)
   }
 
   reset() {

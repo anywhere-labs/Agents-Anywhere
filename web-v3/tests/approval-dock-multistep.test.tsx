@@ -71,6 +71,24 @@ function makeThreeQuestionRequest(): PendingRequest {
 }
 
 describe("ApprovalDock multi-step form navigation", () => {
+  it("shows a blocking approval ahead of an earlier async question, then returns to the question", () => {
+    const question = { ...makeThreeQuestionRequest(), blocking: false }
+    const approval: PendingRequest = {
+      request_id: "approval",
+      tool_call_id: "edit",
+      message_id: "msg_2",
+      role: "permission",
+      title: "Review changes",
+      options: [],
+      actions: [{ id: "allow", kind: "button", label: "Approve edit" }],
+    }
+    const render = (pending: PendingRequest[]) =>
+      renderToStaticMarkup(<ApprovalDock pending={pending} messages={[]} agent="Codex" onAnswer={async () => {}} />)
+    expect(render([question, approval])).toContain("Approve edit")
+    expect(render([question, { ...approval, blocking: true }])).toContain("Approve edit")
+    expect(render([question])).toContain("Question 1")
+  })
+
   it("renders a non-submit Next button on non-final steps and isolates Next vs Submit DOM keys", () => {
     setLocale("zh-CN")
     const html = renderToStaticMarkup(

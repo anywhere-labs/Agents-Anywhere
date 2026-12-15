@@ -21,13 +21,18 @@ export interface LastStart {
   configByDeviceAgent?: Record<string, Record<string, SelectionValue>>
 }
 
+export const DEFAULT_CHAT_DETAIL = "normal" as const
+export const DEFAULT_SUBAGENT_DETAIL = "verbose" as const
+
 export interface WorkbenchLocalPrefs {
   pins: string[]
   lastStart: LastStart | null
   /** The conversation side panel: whether it is open, which tabs it holds, and the active tab's id. */
   panel: { open: boolean; tabs: PanelTabSpec[]; active: string | null }
-  /** 展开程度 (Effi Cloud's chat preference): how much of a turn's steps starts unfolded. */
+  /** 展开程度 (Effi Cloud's chat preference): how much of a turn's steps starts unfolded (defaults to `"normal"`). */
   detail?: "minimal" | "compact" | "normal" | "verbose"
+  /** Side panel subagent 展开程度: how much of a subagent's steps starts unfolded in the right panel (defaults to `"verbose"`). */
+  subagentDetail?: "minimal" | "compact" | "normal" | "verbose"
   /** Default Enter behavior while a turn is running: queue after current turn (default) or steer immediately. */
   sendWhileRunning?: "queue" | "steer"
   /** Progressive frosted blur behind top overlay headers (defaults to true; false renders opacity gradient only). */
@@ -44,6 +49,8 @@ export interface WorkbenchLocalPrefs {
   notifyOnComplete?: boolean
   /** Notify when an Agent session or Orches run fails with an error (defaults to true). */
   notifyOnError?: boolean
+  /** Receive alerts & unread badges for collaborator activity on own devices and events on shared devices (defaults to false). */
+  notifySharedActivity?: boolean
   /** Play a subtle Web Audio chime on notifications (defaults to true). */
   notifySound?: boolean
   /** Suppress notifications for a conversation that is currently open in a focused window (defaults to true). */
@@ -58,6 +65,18 @@ export interface WorkbenchLocalPrefs {
   recentSectionOpen?: boolean
   unassignedSectionOpen?: boolean
   expandedProjects?: string[]
+  /** Cross-device manual ordering of regular sidebar project keys (`${deviceId}:${cwd}`). */
+  projectOrder?: string[]
+  /** Cross-device manual ordering of pinned sidebar project keys (`${deviceId}:${cwd}`). */
+  pinnedProjectOrder?: string[]
+  /** Master toggle for subtle bottom hints on `/new` (defaults to true). */
+  showHints?: boolean
+  /** Hint IDs permanently dismissed by the user. */
+  dismissedHints?: string[]
+  /** Epoch ms of the most recent hint dismissal (enforces 24h anti-spam cooldown). */
+  lastHintDismissedAt?: number
+  /** Local counter of conversations started from this client (combined with live session count for progressive hints). */
+  startedConversationsCount?: number
 }
 
 const DEFAULTS: WorkbenchLocalPrefs = {
@@ -72,6 +91,8 @@ const DEFAULTS: WorkbenchLocalPrefs = {
   recentSectionOpen: true,
   unassignedSectionOpen: true,
   expandedProjects: [],
+  projectOrder: [],
+  pinnedProjectOrder: [],
 }
 
 const listeners = new Set<() => void>()

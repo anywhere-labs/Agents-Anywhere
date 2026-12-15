@@ -124,4 +124,20 @@ describe("Anywhere UI design discipline", () => {
     const sidePanel = readFileSync(path.join(root, "components/conversation/side-panel.tsx"), "utf8")
     expect(sidePanel).toContain("overflow-y-auto overscroll-contain")
   })
+
+  it("keeps mobile-embed workarounds and descendant transition-killing rules out of shared UI primitives", () => {
+    const uiFiles = walk(path.join(root, "components/ui"), [".ts", ".tsx"])
+    const offenders: string[] = []
+    for (const file of uiFiles) {
+      const source = readFileSync(file, "utf8")
+      const rel = path.relative(root, file)
+      if (/data-mobile-embed/.test(source)) {
+        offenders.push(`${rel}: leaks mobile-embed selector into shared primitive (scope under html[data-mobile-embed="true"] in app/globals.css instead)`)
+      }
+      if (/\[\[data-instant\]_&\]:transition-none|\[data-instant\]\s+&/.test(source)) {
+        offenders.push(`${rel}: descendant [data-instant] transition suppression zeroes out nested desktop/web animations`)
+      }
+    }
+    expect(offenders).toEqual([])
+  })
 })

@@ -29,6 +29,8 @@ function makeStatus(overrides: Partial<LocalAdminStatus> = {}): LocalAdminStatus
     device_name: "This Computer",
     device_color: null,
     allow_mcp: true,
+    allow_local_mcp: true,
+    allow_cloud_mcp: false,
     mcp_url: "http://127.0.0.1:18940/mcp",
     e2e_public_key: null,
     connection: "offline",
@@ -39,16 +41,34 @@ function makeStatus(overrides: Partial<LocalAdminStatus> = {}): LocalAdminStatus
 }
 
 describe("local MCP availability & Orches auto-enablement", () => {
-  it("allows loopback local MCP in offline, normal, and opt-in encrypted modes (when allow_mcp is enabled)", () => {
-    const offlineOn = makeStatus({ mode: null, allow_mcp: true })
-    const offlineOff = makeStatus({ mode: null, allow_mcp: false, mcp_url: null })
-    const normalOn = makeStatus({ mode: "normal", allow_mcp: true, logged_in: true, online: true })
-    const encryptedOn = makeStatus({ mode: "encrypted", allow_mcp: true, logged_in: true, online: true })
-    const encryptedOff = makeStatus({ mode: "encrypted", allow_mcp: false, mcp_url: null, logged_in: true, online: true })
+  it("allows loopback local MCP in offline, normal, and opt-in encrypted modes (when allow_local_mcp is enabled)", () => {
+    const offlineOn = makeStatus({ mode: null, allow_mcp: true, allow_local_mcp: true, allow_cloud_mcp: false })
+    const offlineOff = makeStatus({ mode: null, allow_mcp: false, allow_local_mcp: false, allow_cloud_mcp: false, mcp_url: null })
+    const normalOn = makeStatus({ mode: "normal", allow_mcp: true, allow_local_mcp: true, allow_cloud_mcp: true, logged_in: true, online: true })
+    const normalLocalOffCloudOn = makeStatus({
+      mode: "normal",
+      allow_mcp: true,
+      allow_local_mcp: false,
+      allow_cloud_mcp: true,
+      mcp_url: null,
+      logged_in: true,
+      online: true,
+    })
+    const encryptedOn = makeStatus({ mode: "encrypted", allow_mcp: true, allow_local_mcp: true, allow_cloud_mcp: false, logged_in: true, online: true })
+    const encryptedOff = makeStatus({
+      mode: "encrypted",
+      allow_mcp: false,
+      allow_local_mcp: false,
+      allow_cloud_mcp: false,
+      mcp_url: null,
+      logged_in: true,
+      online: true,
+    })
 
     expect(isLocalMcpAvailable(offlineOn)).toBe(true)
     expect(isLocalMcpAvailable(offlineOff)).toBe(false)
     expect(isLocalMcpAvailable(normalOn)).toBe(true)
+    expect(isLocalMcpAvailable(normalLocalOffCloudOn)).toBe(false)
     expect(isLocalMcpAvailable(encryptedOn)).toBe(true)
     expect(isLocalMcpAvailable(encryptedOff)).toBe(false)
 

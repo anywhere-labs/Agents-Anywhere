@@ -14,7 +14,13 @@ import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { useWorkbench } from "@/lib/state/workbench-context"
-import { completeDriveUpload, createDriveUpload, deleteDriveFile, fetchDriveDownloadUrl } from "@/lib/api/control-http"
+import {
+  completeDriveUpload,
+  createDriveUpload,
+  deleteDriveFile,
+  fetchDriveDownloadUrl,
+  reportDriveUploadProgress,
+} from "@/lib/api/control-http"
 import {
   classifyIncomingAttachments,
   extractIncomingFromDataTransfer,
@@ -76,18 +82,27 @@ export function useTransferPorts(
   manager: DeviceTunnelManager | null,
   device: TunnelDevice | null
 ): TransferPorts | null {
-  const { activeAccount, getFreshAccessToken } = useWorkbench()
+  const { activeAccount, devices, getFreshAccessToken } = useWorkbench()
   const serverUrl = activeAccount?.serverUrl
   if (!manager || !device) return null
+  const deviceName = devices.find((d) => d.id === device.id)?.name ?? null
   return {
     saveAttachment: (payload, options) => manager.saveAttachment(device, payload, options),
     fetchDriveFile: (payload, options) => manager.fetchDriveFile(device, payload, options),
     ...(serverUrl
       ? {
-          createUpload: async (payload) => createDriveUpload(serverUrl, await getFreshAccessToken(), payload),
+          createUpload: async (payload) =>
+            createDriveUpload(serverUrl, await getFreshAccessToken(), {
+              ...payload,
+              source_kind: payload.source_kind ?? "attachment",
+              source_device_id: payload.source_device_id ?? device.id,
+              ...(deviceName ? { source_device_name: payload.source_device_name ?? deviceName } : {}),
+            }),
+          reportProgress: async (fileId, payload) =>
+            reportDriveUploadProgress(serverUrl, await getFreshAccessToken(), fileId, payload),
           completeUpload: async (fileId, etag) => completeDriveUpload(serverUrl, await getFreshAccessToken(), fileId, etag),
           createDownload: async (fileId) => fetchDriveDownloadUrl(serverUrl, await getFreshAccessToken(), fileId),
-          deleteUpload: async (fileId) => deleteDriveFile(serverUrl, await getFreshAccessToken(), fileId),
+          deleteUpload: async (fileId, opts) => deleteDriveFile(serverUrl, await getFreshAccessToken(), fileId, opts),
         }
       : {}),
   }

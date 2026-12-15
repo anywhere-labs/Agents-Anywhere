@@ -10,23 +10,26 @@
 
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { resolveWindowsSpawnCommand } from "@anywhere-labs/aap/adapters";
+import { inspectWindowsPeExecutable, resolveWindowsSpawnCommand } from "@anywhere-labs/aap/adapters";
 
 import type { AgentConfigRecord, AgyAppDataDir, CustomAgentRecord } from "../../storage/state-db.js";
 import type { CacheDb } from "../../storage/cache-db.js";
 import { inheritedEnv } from "../../common/child-env.js";
 import { findExecutable, findExecutableAsync, type AsyncDirEntriesCache } from "../../common/executable.js";
+import { DEFAULT_PROXY_CONFIG, type ProxyConfig } from "../../common/network-proxy.js";
 import { resolveScratchDir } from "../../common/paths.js";
 import { probeDshBridgeInstallation } from "./dsh-bridge.js";
+import { MANAGED_TOOLS_CATALOG_FOLDERS } from "./managed-npm.js";
+import { probeWorkBuddyInstallation } from "./workbuddy/index.js";
 
 export type AgentPlatform = "macos" | "linux" | "windows";
 export type AgentProtocol = "acp" | "aap";
 /** First-party native AAP adapters that can drive an agent instead of the generic ACP adapter. */
-export type NativeAdapterId = "agy" | "claude" | "codex" | "dsh";
+export type NativeAdapterId = "agy" | "claude" | "codex" | "dsh" | "workbuddy";
 
 export interface AgentInstallMethod {
   id: "script" | "npm" | "brew" | "winget" | "uv";
@@ -43,6 +46,14 @@ export interface CatalogAgent {
   protocol: AgentProtocol;
   /** Its own program, by the names it may have. */
   programs: readonly string[];
+  /**
+   * Optional companion ACP server binaries shipped alongside `programs` (e.g. `codebuddy-acp-server`).
+   * `programs` stays the primary CLI for `--version`, updates, and terminal sign-in, while ACP sessions
+   * spawn the companion server binary (resolved first from the same directory as `programs`).
+   */
+  serverPrograms?: readonly string[];
+  /** Optional ACP protocol version pin when a server closes on v2 probe (defaults to `"auto"`). */
+  acpPreferredVersion?: 1 | 2;
   /** Folders its installers use that are none of the usual ones (`~`: home). */
   folders?: readonly string[];
   /**
@@ -141,7 +152,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     folders: ["%LOCALAPPDATA%/agy/bin"],
     args: ["acp"],
     native: "agy",
-    login: ["acp", "--login"],
+    login: ["login"],
     scratchDirs: ["~/Documents/antigravity", "~/.gemini/antigravity"],
     install: [
       script("curl -fsSL https://antigravity.google/cli/install.sh | bash"),
@@ -150,13 +161,24 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
   },
   {
     id: "dsh",
-    name: "DSH",
+    name: "DeepSeek Harness",
     website: "https://github.com/anywhere-labs/dsh-agent-bridge",
     protocol: "aap",
     programs: ["dsh-agent-bridge"],
     folders: ["~/.agents-anywhere/dsh-agent-bridge/bin"],
     native: "dsh",
     scratchDirs: ["~/.dsh"],
+    install: [],
+  },
+  {
+    id: "workbuddy",
+    name: "WorkBuddy",
+    website: "https://www.workbuddy.cn",
+    protocol: "aap",
+    programs: ["workbuddy"],
+    native: "workbuddy",
+    supportsArgs: false,
+    scratchDirs: ["~/WorkBuddy", "~/.workbuddy", "~/.agents-anywhere/workbuddy-placeholder"],
     install: [],
   },
   {
@@ -169,6 +191,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     adapter: "@openma/pi-acp",
     // Pi prints a banner as plain agent text right after session/new; it would land in the conversation as a reply.
     args: ["--quiet-startup"],
+    login: [],
     scratchDirs: ["~/.pi"],
     install: [
       script("curl -fsSL https://pi.dev/install.sh | sh"),
@@ -183,6 +206,8 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     protocol: "acp",
     programs: ["amp"],
     adapter: "amp-acp",
+    login: ["login"],
+    logout: ["logout"],
     scratchDirs: ["~/.amp"],
     install: [script("curl -fsSL https://ampcode.com/install.sh | bash")],
   },
@@ -205,6 +230,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     protocol: "acp",
     programs: ["copilot"],
     args: ["--acp"],
+    login: ["login"],
     scratchDirs: ["~/.copilot"],
     install: [
       script("curl -fsSL https://gh.io/copilot-install | bash"),
@@ -250,6 +276,7 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     protocol: "acp",
     programs: ["qwen"],
     args: ["--acp"],
+    login: [],
     scratchDirs: ["~/.qwen"],
     install: [
       script("curl -fsSL https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.sh | bash"),
@@ -316,10 +343,44 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     scratchDirs: ["~/.kilocode"],
     install: [npm("@kilocode/cli")],
   },
+  {
+    id: "qoder",
+    name: "Qoder",
+    website: "https://qoder.com/cli",
+    protocol: "acp",
+    programs: ["qodercli", "qoder"],
+    folders: ["~/.local/bin", "~/.qoder/entry"],
+    args: ["--acp"],
+    login: ["login"],
+    scratchDirs: ["~/.qoder"],
+    install: [
+      script("curl -fsSL https://qoder.com/install | bash"),
+      powershell("irm https://qoder.com/install.ps1 | iex"),
+      npm("@qoder-ai/qodercli"),
+    ],
+  },
+  {
+    id: "codebuddy",
+    name: "CodeBuddy",
+    website: "https://www.codebuddy.ai/cli",
+    protocol: "acp",
+    programs: ["codebuddy", "codebuddy-code", "cbc"],
+    serverPrograms: ["codebuddy-acp-server"],
+    acpPreferredVersion: 1,
+    folders: ["~/.local/bin"],
+    login: [],
+    scratchDirs: ["~/.codebuddy"],
+    install: [npm("@tencent-ai/codebuddy-code")],
+  },
 ];
 
 export function findCatalogAgent(catalog: readonly CatalogAgent[], agentId: string): CatalogAgent | undefined {
   return catalog.find((agent) => agent.id === agentId);
+}
+
+/** Absent for agents that manage their own titles. */
+export function agentAutoTitle(agent: CatalogAgent | undefined, config: AgentConfigRecord | null): boolean | undefined {
+  return agent?.native === "codex" ? (config?.autoTitle ?? true) : undefined;
 }
 
 /** Resolved built-in temporary conversation subdirectories for a catalog agent (`[]` for unknown/custom). */
@@ -454,10 +515,141 @@ export function findProgram(
   return findExecutable(names, options);
 }
 
+interface BadExecutableRecord {
+  mtimeMs: number;
+  size: number;
+  reason: string;
+}
+
+const badExecutableCache = new Map<string, BadExecutableRecord>();
+
+/** Clears the stat-keyed cache of known-corrupted agent binaries (called before post-install/update rescans). */
+export function clearBadExecutableCache(): void {
+  badExecutableCache.clear();
+}
+
+export function isCorruptedExecutableError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const err = error as NodeJS.ErrnoException;
+  if (err.code === "ENOEXEC" || err.errno === 193 || err.errno === -4042) return true;
+  const msg = typeof err.message === "string" ? err.message : "";
+  return /not a valid Win32 application|ENOEXEC|Exec format error|ERROR_BAD_EXE_FORMAT/iu.test(msg);
+}
+
+function safeFileStamp(filePath: string): { mtimeMs: number; size: number } | null {
+  try {
+    const st = statSync(filePath);
+    if (!st.isFile()) return null;
+    return { mtimeMs: st.mtimeMs, size: st.size };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Checks whether a resolved executable on Windows has a corrupted or truncated PE image before
+ * spawning it. Returns `{ ok: true }` on non-Windows platforms, non-`.exe` targets, or missing files.
+ */
+export function verifyExecutableHealth(
+  program: string,
+  options: { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform } = {},
+): { ok: true; resolvedCommand: string } | { ok: false; resolvedCommand: string; reason: string } {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const resolved = resolveWindowsSpawnCommand(program, ["--version"], { env, platform });
+  if (platform === "win32" && /\.exe$/iu.test(resolved.command) && existsSync(resolved.command)) {
+    const pe = inspectWindowsPeExecutable(resolved.command);
+    if (!pe.valid) {
+      return { ok: false, resolvedCommand: resolved.command, reason: pe.reason };
+    }
+  }
+  return { ok: true, resolvedCommand: resolved.command };
+}
+
+function recordBadExecutable(targetPath: string, reason: string): void {
+  const stamp = safeFileStamp(targetPath);
+  if (!stamp) return;
+  badExecutableCache.set(targetPath, { ...stamp, reason });
+}
+
+function getCachedBadExecutable(targetPath: string): string | null {
+  const cached = badExecutableCache.get(targetPath);
+  if (!cached) return null;
+  const current = safeFileStamp(targetPath);
+  if (!current || current.mtimeMs !== cached.mtimeMs || current.size !== cached.size) {
+    badExecutableCache.delete(targetPath);
+    return null;
+  }
+  return cached.reason;
+}
+
+/**
+ * Verifies that an installed/updated agent executable is not corrupted (e.g. truncated Windows PE
+ * download or `ENOEXEC` / Win32 Error 193). Healthy binaries that simply exit non-zero on `--version`
+ * still pass.
+ */
+export async function verifyInstalledAgentBinary(
+  program: string,
+  options: { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform } = {},
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const platform = options.platform ?? process.platform;
+  const childEnv = inheritedEnv(options.env ?? process.env);
+  const health = verifyExecutableHealth(program, { env: childEnv, platform });
+  if (!health.ok) {
+    recordBadExecutable(health.resolvedCommand, health.reason);
+    return { ok: false, reason: health.reason };
+  }
+  if (platform !== process.platform || !existsSync(health.resolvedCommand)) {
+    return { ok: true };
+  }
+  const resolved = resolveWindowsSpawnCommand(program, ["--version"], { env: childEnv, platform });
+  return new Promise((resolve) => {
+    try {
+      execFile(
+        resolved.command,
+        resolved.args,
+        {
+          timeout: 3000,
+          env: childEnv,
+          windowsHide: true,
+          ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+        },
+        (error) => {
+          if (error && isCorruptedExecutableError(error)) {
+            const reason = error.message || "invalid executable format";
+            recordBadExecutable(resolved.command, reason);
+            resolve({ ok: false, reason });
+            return;
+          }
+          resolve({ ok: true });
+        },
+      );
+    } catch (err) {
+      if (isCorruptedExecutableError(err)) {
+        const reason = err instanceof Error ? err.message : String(err);
+        recordBadExecutable(resolved.command, reason);
+        resolve({ ok: false, reason });
+        return;
+      }
+      resolve({ ok: true });
+    }
+  });
+}
+
 function probeVersion(program: string, env: NodeJS.ProcessEnv): Promise<string | null> {
   return new Promise((resolve) => {
     const childEnv = inheritedEnv(env);
     const resolved = resolveWindowsSpawnCommand(program, ["--version"], { env: childEnv });
+    if (getCachedBadExecutable(resolved.command) !== null) {
+      resolve(null);
+      return;
+    }
+    const health = verifyExecutableHealth(program, { env: childEnv });
+    if (!health.ok) {
+      recordBadExecutable(health.resolvedCommand, health.reason);
+      resolve(null);
+      return;
+    }
     try {
       execFile(
         resolved.command,
@@ -470,6 +662,9 @@ function probeVersion(program: string, env: NodeJS.ProcessEnv): Promise<string |
         },
         (error, stdout) => {
           if (error) {
+            if (isCorruptedExecutableError(error)) {
+              recordBadExecutable(resolved.command, error.message || "invalid executable format");
+            }
             resolve(null);
             return;
           }
@@ -477,7 +672,10 @@ function probeVersion(program: string, env: NodeJS.ProcessEnv): Promise<string |
           resolve(line ? line.trim().slice(0, 120) : null);
         },
       );
-    } catch {
+    } catch (err) {
+      if (isCorruptedExecutableError(err)) {
+        recordBadExecutable(resolved.command, err instanceof Error ? err.message : String(err));
+      }
       resolve(null);
     }
   });
@@ -498,14 +696,89 @@ function createCachedDefaultProbe(dirCache: AsyncDirEntriesCache): ProbeBinary {
   };
 }
 
+function siblingDirsOfProgram(program: string | null | undefined): string[] {
+  if (!program || !path.isAbsolute(program)) return [];
+  const dirs = new Set<string>([path.dirname(program)]);
+  try {
+    const resolved = realpathSync(program);
+    if (resolved !== program) dirs.add(path.dirname(resolved));
+  } catch {
+    // keep original path when the launcher is synthetic or unreadable
+  }
+  return [...dirs];
+}
+
+/**
+ * Resolves a companion executable (such as `codebuddy-acp-server`) preferring the same bin directory as the
+ * detected main CLI `program`, then `folders` and `PATH`.
+ */
+export function resolveCompanionExecutable(
+  names: readonly string[],
+  options: {
+    program?: string | null;
+    folders?: readonly string[];
+    env?: NodeJS.ProcessEnv;
+    platform?: NodeJS.Platform;
+  } = {},
+): string | undefined {
+  const siblingDirs = siblingDirsOfProgram(options.program);
+  if (siblingDirs.length > 0) {
+    const sibling = findExecutable(names, {
+      folders: siblingDirs,
+      env: { ...options.env, PATH: "", Path: "" },
+      ...(options.platform ? { platform: options.platform } : {}),
+    });
+    if (sibling) return sibling;
+  }
+  return findExecutable(names, {
+    ...(options.folders ? { folders: options.folders } : {}),
+    ...(options.env ? { env: options.env } : {}),
+    ...(options.platform ? { platform: options.platform } : {}),
+  });
+}
+
+async function resolveCompanionExecutableAsync(
+  names: readonly string[],
+  options: {
+    program?: string | null;
+    folders?: readonly string[];
+    env?: NodeJS.ProcessEnv;
+    platform?: NodeJS.Platform;
+    dirCache?: AsyncDirEntriesCache;
+  } = {},
+): Promise<string | undefined> {
+  const siblingDirs = siblingDirsOfProgram(options.program);
+  if (siblingDirs.length > 0) {
+    const sibling = await findExecutableAsync(names, {
+      folders: siblingDirs,
+      env: { ...options.env, PATH: "", Path: "" },
+      ...(options.platform ? { platform: options.platform } : {}),
+      ...(options.dirCache ? { dirCache: options.dirCache } : {}),
+    });
+    if (sibling) return sibling;
+  }
+  return findExecutableAsync(names, {
+    ...(options.folders ? { folders: options.folders } : {}),
+    ...(options.env ? { env: options.env } : {}),
+    ...(options.platform ? { platform: options.platform } : {}),
+    ...(options.dirCache ? { dirCache: options.dirCache } : {}),
+  });
+}
+
 function scanEntryOfCatalog(
   agent: CatalogAgent,
   probe: ProbeResult,
   platform: AgentPlatform,
   toolAvail: ReadonlyMap<string, boolean>,
+  missingServerProgram?: string | null,
 ): AgentScanEntry {
   const installed = probe.path !== undefined;
-  const missing = installed && agent.adapter !== undefined && toolAvail.get("npx") === false ? "npx" : null;
+  const missing =
+    installed && agent.adapter !== undefined && toolAvail.get("npx") === false
+      ? "npx"
+      : installed && missingServerProgram
+        ? missingServerProgram
+        : null;
   return {
     agent_id: agent.id,
     name: agent.name,
@@ -558,9 +831,16 @@ export async function scanAgents(options: ScanAgentsOptions): Promise<AgentScanE
   const probe = options.probeBinary ?? createCachedDefaultProbe(dirCache);
   const probeTool: ProbeTool =
     options.probeTool ??
-    (async (tool, { env: e }) => (await findExecutableAsync([tool], { env: e, dirCache })) !== undefined);
+    (async (tool, { env: e }) => {
+      // Built-in managed npm runtime handles `npm` installs into `~/.agents-anywhere/tools/` even without system Node/npm.
+      if (tool === "npm") return true;
+      return (await findExecutableAsync([tool], { env: e, dirCache })) !== undefined;
+    });
   const platform = options.platform ?? platformOf();
-  const expectedIds = [...options.catalog.map((a) => a.id), ...options.customAgents.map((a) => a.agentId)];
+  // Built-in catalog entries take precedence if a legacy `custom_agents` row shares an ID that was later promoted to built-in.
+  const catalogIds = new Set(options.catalog.map((a) => a.id));
+  const customAgents = options.customAgents.filter((a) => !catalogIds.has(a.agentId));
+  const expectedIds = [...options.catalog.map((a) => a.id), ...customAgents.map((a) => a.agentId)];
 
   if (!options.forceRefresh) {
     const cached = options.cacheDb.getAgentsScan<AgentScanEntry>();
@@ -592,6 +872,7 @@ export async function scanAgents(options: ScanAgentsOptions): Promise<AgentScanE
 
   const entries = await Promise.all([
     ...options.catalog.map(async (agent) => {
+      const agentFolders = [...(agent.folders ?? []), ...MANAGED_TOOLS_CATALOG_FOLDERS];
       const probed =
         !options.probeBinary && agent.native === "dsh"
           ? await probeDshBridgeInstallation({
@@ -599,10 +880,28 @@ export async function scanAgents(options: ScanAgentsOptions): Promise<AgentScanE
               platform: nodePlatformOf(platform),
               dirCache,
             }).catch(() => ({ path: undefined, version: null }))
-          : await probe(agent.programs, { folders: agent.folders ?? [], env }).catch(() => ({ path: undefined }));
-      return scanEntryOfCatalog(agent, probed, platform, toolAvail);
+          : !options.probeBinary && agent.native === "workbuddy"
+            ? await probeWorkBuddyInstallation({
+                env,
+                platform: nodePlatformOf(platform),
+              }).catch(() => ({ path: undefined, version: null }))
+            : await probe(agent.programs, { folders: agentFolders, env }).catch(() => ({ path: undefined }));
+      let missingServerProgram: string | null = null;
+      if (!options.probeBinary && probed.path !== undefined && agent.serverPrograms && agent.serverPrograms.length > 0) {
+        const companion = await resolveCompanionExecutableAsync(agent.serverPrograms, {
+          program: probed.path,
+          folders: agentFolders,
+          env,
+          platform: nodePlatformOf(platform),
+          dirCache,
+        }).catch(() => undefined);
+        if (companion === undefined) {
+          missingServerProgram = agent.serverPrograms[0] ?? null;
+        }
+      }
+      return scanEntryOfCatalog(agent, probed, platform, toolAvail, missingServerProgram);
     }),
-    ...options.customAgents.map(async (agent) =>
+    ...customAgents.map(async (agent) =>
       scanEntryOfCustom(agent, await probe([agent.command], { folders: [], env }).catch(() => ({ path: undefined }))),
     ),
   ]);
@@ -618,10 +917,14 @@ export interface AgentLaunchSpec {
   protocol: AgentProtocol;
   /** Set when a first-party native AAP adapter drives the agent instead of the generic ACP/stdio path. */
   native: NativeAdapterId | null;
+  /** Optional ACP protocol version pin when an agent only speaks v1 or v2 on stdio. */
+  acpPreferredVersion?: 1 | 2;
   command: string;
   args: string[];
   /** Overlay on the connector's own environment. Contains secrets: never log the values. */
   env: Record<string, string>;
+  /** Per-agent outbound proxy configuration (isolated from Connector's service proxy). */
+  proxy?: ProxyConfig;
   /** Antigravity only: directory for newly created sessions (live-updatable, excluded from restart fingerprint). */
   agyAppDataDir?: AgyAppDataDir | null;
   /** Fingerprint of everything that, when changed, requires a restart (no secrets). */
@@ -804,12 +1107,14 @@ function windowsNpxLaunch(env: NodeJS.ProcessEnv): { command: string; entry: str
 
 /** catalog → `agent_configs` / `custom_agents`. Global providers live in native config via CC Switch. */
 export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): AgentLaunchResolution {
-  const { agentId, config, custom } = options;
+  const { agentId, config } = options;
   const catalogAgent = findCatalogAgent(options.catalog, agentId);
+  const custom = catalogAgent ? null : options.custom;
 
   let name: string;
   let protocol: AgentProtocol;
   let native: NativeAdapterId | null = null;
+  let acpPreferredVersion: 1 | 2 | undefined;
   let command: string;
   let args: string[];
   let env: Record<string, string> = {};
@@ -824,6 +1129,7 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
     name = catalogAgent.name;
     protocol = catalogAgent.protocol;
     native = catalogAgent.native ?? null;
+    acpPreferredVersion = catalogAgent.acpPreferredVersion;
     if (options.installed === false && !config?.command) {
       return { ok: false, error: `${name} is not installed on this device` };
     }
@@ -839,6 +1145,20 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
         command = "npx";
         args = mergeBuiltInArgs(["-y", catalogAgent.adapter, ...baseArgs], config?.args);
         if (catalogAgent.programEnv !== undefined && options.program) env[catalogAgent.programEnv] = options.program;
+      }
+    } else if (catalogAgent.serverPrograms && catalogAgent.serverPrograms.length > 0 && !config?.command) {
+      const platform = options.platform ?? platformOf();
+      const searchEnv = options.env ?? process.env;
+      const companion = resolveCompanionExecutable(catalogAgent.serverPrograms, {
+        program: options.program ?? null,
+        folders: catalogAgent.folders ?? [],
+        env: searchEnv,
+        platform: nodePlatformOf(platform),
+      });
+      command = companion ?? catalogAgent.serverPrograms[0]!;
+      args = supportsArgs ? mergeBuiltInArgs(baseArgs, config?.args) : [];
+      if (catalogAgent.programEnv !== undefined && options.program) {
+        env[catalogAgent.programEnv] = options.program;
       }
     } else {
       command = config?.command ?? own;
@@ -887,8 +1207,20 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
   if (!command || command.trim() === "") return { ok: false, error: `${name} has no command to start` };
 
   const agyAppDataDir = native === "agy" ? (config?.agyAppDataDir ?? null) : null;
+  const proxy: ProxyConfig = custom
+    ? (config?.proxy ?? custom.proxy ?? { ...DEFAULT_PROXY_CONFIG })
+    : (config?.proxy ?? { ...DEFAULT_PROXY_CONFIG });
   const fingerprint = createHash("sha256")
-    .update(JSON.stringify({ command, args, env: Object.entries(env).sort(([a], [b]) => a.localeCompare(b)), protocol }))
+    .update(
+      JSON.stringify({
+        command,
+        args,
+        env: Object.entries(env).sort(([a], [b]) => a.localeCompare(b)),
+        proxy,
+        protocol,
+        ...(acpPreferredVersion ? { acpPreferredVersion } : {}),
+      }),
+    )
     .digest("hex");
   return {
     ok: true,
@@ -897,9 +1229,11 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
       name,
       protocol,
       native,
+      ...(acpPreferredVersion ? { acpPreferredVersion } : {}),
       command,
       args,
       env,
+      proxy,
       ...(agyAppDataDir ? { agyAppDataDir } : {}),
       fingerprint,
     },

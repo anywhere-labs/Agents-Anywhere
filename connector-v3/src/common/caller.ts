@@ -28,7 +28,10 @@ export type ClientAuthorPlatform =
   | "cli"
   | "mcp";
 
+export type CallerRole = "owner" | "collaborator";
+
 export const CLIENT_PLATFORM_METADATA_KEY = "aa-client-platform";
+export const CLIENT_USER_NAME_METADATA_KEY = "aa-client-user-name";
 
 const ALLOWED_CLIENT_PLATFORMS: ReadonlySet<string> = new Set([
   "desktop",
@@ -46,6 +49,31 @@ export function parseClientAuthorPlatform(raw: unknown): ClientAuthorPlatform | 
   return ALLOWED_CLIENT_PLATFORMS.has(normalized) ? (normalized as ClientAuthorPlatform) : undefined;
 }
 
+export function parseClientUserName(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim().replace(/\s+/gu, " ");
+  if (!trimmed) return undefined;
+  return trimmed.slice(0, 64);
+}
+
+export interface ParsedSharePrincipal {
+  shareId: string;
+  userId: string;
+  clientId: string;
+}
+
+const SHARE_PRINCIPAL_RE = /^share:([^/]+)\/user:([^/]+)\/client:(.+)$/;
+
+/** Parse a router-verified collaborator tunnel principal (`share:<shareId>/user:<uid>/client:<cid>`). */
+export function parseSharePrincipal(principal: string | null | undefined): ParsedSharePrincipal | null {
+  if (typeof principal !== "string" || !principal.startsWith("share:")) return null;
+  const match = SHARE_PRINCIPAL_RE.exec(principal.trim());
+  if (!match) return null;
+  const [, shareId, userId, clientId] = match;
+  if (!shareId || !userId || !clientId) return null;
+  return { shareId, userId, clientId };
+}
+
 export interface CallerIdentity {
   surface: MeshSurface;
   kind: CallerKind;
@@ -54,10 +82,22 @@ export interface CallerIdentity {
   label?: string;
   /** Validated client surface that initiated this call (`desktop` / `web` / `web_mobile` / `ios` / `android` / `cli` / `mcp`). */
   clientPlatform?: ClientAuthorPlatform;
+  /** Authorization role (`owner` default; `collaborator` for shared-device access). */
+  role?: CallerRole;
+  /** Active device share id when `role === "collaborator"`. */
+  shareId?: string;
+  /** Account user id of the caller when known from router principal / paired client / profile. */
+  userId?: string;
+  /** Human-readable display name of the caller when known. */
+  userDisplayName?: string;
   e2ePeerKey?: string;
   tunnelId?: string;
   tunnelSealed?: boolean;
   tokenPrincipal?: string;
+}
+
+export function isCollaboratorCaller(caller: CallerIdentity | undefined): boolean {
+  return caller?.role === "collaborator";
 }
 
 const callerStorage = new AsyncLocalStorage<CallerIdentity>();
@@ -91,11 +131,21 @@ export function defaultResolveCaller(ctx: RpcContext): CallerIdentity {
   }
   const principal = ctx.tunnel?.principal || ctx.tokenPrincipal || undefined;
   if (principal) {
+    const parsedShare = ctx.tunnel ? parseSharePrincipal(ctx.tunnel.principal) : null;
+    const declaredUserName = parseClientUserName(ctx.metadata[CLIENT_USER_NAME_METADATA_KEY]);
     return {
       surface: ctx.tunnel ? "remote" : "local",
       kind: ctx.tunnel ? "remote_plain_client" : "local_client",
       clientId: `principal:${principal}`,
       ...(clientPlatform ? { clientPlatform } : {}),
+      ...(parsedShare
+        ? {
+            role: "collaborator" as const,
+            shareId: parsedShare.shareId,
+            userId: parsedShare.userId,
+            ...(declaredUserName ? { userDisplayName: declaredUserName } : {}),
+          }
+        : {}),
       ...(ctx.tunnel ? { tunnelId: ctx.tunnel.id, tunnelSealed: ctx.tunnel.sealed } : {}),
       tokenPrincipal: principal,
     };
@@ -179,4 +229,15 @@ export function pairingRateLimitedError(retryAfterSeconds: number): MeshCallErro
     retryable: true,
     details: { reason: "pairing_rate_limited", retry_after_seconds: retryAfterSeconds },
   });
+}
+
+export function collaboratorForbiddenError(serviceName: string, methodName: string): MeshCallError {
+  return new MeshCallError(
+    "permission_denied",
+    `Collaborator access does not permit ${serviceName}/${methodName}`,
+    {
+      retryable: false,
+      details: { reason: "collaborator_forbidden", service: serviceName, method: methodName },
+    },
+  );
 }

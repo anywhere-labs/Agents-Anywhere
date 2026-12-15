@@ -107,7 +107,8 @@ export const ApprovalDock = memo(function ApprovalDock({
   onOpenSlot?: (slotId: string) => void
   onAnswer: (requestId: string, optionId: string, input?: unknown) => Promise<void>
 }) {
-  const request = pending[0]
+  // While the composer is hidden, the front card must be one that can unblock the turn.
+  const request = pending.find((entry) => entry.blocking !== false) ?? pending[0]
   if (!request) return null
   return (
     <ApprovalDockCard
@@ -183,10 +184,6 @@ function ApprovalDockCard({
   const command = tool?.kind === "execute" ? commandOf(tool) : undefined
   const cwd = tool ? cwdOf(tool) : undefined
   const args = tool && !command && !tool.diffs?.length ? argumentsText(tool, request.title) : ""
-  const displayTitle = useMemo(
-    () => formatApprovalTitle(tool, request.title || t("conv.approvalAllow"), locale),
-    [locale, request.title, t, tool]
-  )
 
   const actions: InteractionAction[] = useMemo(
     () =>
@@ -849,7 +846,7 @@ function ApprovalDockCard({
               ) : (
                 <>
                   <p className="text-sm font-medium break-words text-foreground">
-                    {displayTitle}
+                    {formatApprovalTitle(tool, request.title || t("conv.approvalAllow"), locale)}
                   </p>
                   {request.summary && (
                     <p className="max-h-24 overflow-y-auto text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground">

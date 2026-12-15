@@ -87,30 +87,33 @@ export function DeviceSettingsSignpost({
       data-slot="device-settings-signpost"
       data-target-tab={targetTab}
       className={cn(
-        "flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-series-1/30 bg-series-1/8 px-4 py-3.5",
+        "flex flex-col gap-3 rounded-2xl border border-series-1/30 bg-series-1/8 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between",
         className
       )}
     >
       <div className="min-w-0 flex-1 space-y-1">
         <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-foreground">
           <LaptopIcon className="size-4 shrink-0 text-series-1" aria-hidden="true" />
-          <span className="truncate">{resolvedTitle}</span>
+          <span className="min-w-0 break-words">{resolvedTitle}</span>
           {statusPill && (
-            <Badge variant="secondary" className="gap-1.5 font-normal text-muted-foreground">
+            <Badge variant="secondary" className="shrink-0 gap-1.5 font-normal text-muted-foreground">
               <span className={cn("size-1.5 rounded-full", statusPill.dotClass)} aria-hidden="true" />
               {statusPill.text}
             </Badge>
           )}
         </div>
         <p className="text-xs leading-relaxed text-muted-foreground">{description}</p>
+        {!jumpDeviceId && (
+          <p className="pt-0.5 text-xs leading-relaxed text-muted-foreground/85">
+            {t("settings.signpost.multiDeviceHint")}
+          </p>
+        )}
       </div>
-      {jumpDeviceId ? (
-        <Button type="button" size="sm" onClick={handleJump}>
+      {jumpDeviceId && (
+        <Button type="button" size="sm" className="w-fit shrink-0" onClick={handleJump}>
           {resolvedActionLabel}
           <ArrowRightIcon data-icon="inline-end" className="size-3.5" aria-hidden="true" />
         </Button>
-      ) : (
-        <span className="text-xs text-muted-foreground">{t("settings.signpost.multiDeviceHint")}</span>
       )}
     </div>
   )

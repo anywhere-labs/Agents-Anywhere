@@ -12,7 +12,8 @@ from aa_control.core.errors import (
     ValidationError,
 )
 from aa_control.core.models import OpenTunnelRequest, OpenTunnelResponse, RevokeTunnelResponse
-from aa_control.infra.db.repositories import ControlRepository
+from aa_control.core.sharing import COLLABORATOR_TUNNEL_SERVICE_METHODS, format_share_principal
+from aa_control.infra.db.repositories import ControlRepository, DeviceShareRow
 from aa_control.infra.redis_store import RedisControlStore
 from aa_control.infra.router_pool import RouterPoolPort
 
@@ -51,8 +52,11 @@ class TunnelService:
         device = await self._repo.get_device(req.device_id)
         if device is None:
             raise NotFoundError(f"device {req.device_id} not found")
+        share: DeviceShareRow | None = None
         if device.user_id != user_id:
-            raise ForbiddenError("device belongs to another account")
+            share = await self._repo.get_active_share(device_id=device.id, guest_user_id=user_id)
+            if share is None:
+                raise ForbiddenError("device belongs to another account")
 
         presence = await self._redis.get_presence(device.id)
         if presence is None:
@@ -72,20 +76,38 @@ class TunnelService:
             e2e_key = req.e2e_key
 
         effective_client_id = req.client_id or client_id
-        principal = format_client_principal(user_id, effective_client_id)
+        if share is not None:
+            principal = format_share_principal(share.id, user_id, effective_client_id)
+            service_methods = COLLABORATOR_TUNNEL_SERVICE_METHODS
+        else:
+            principal = format_client_principal(user_id, effective_client_id)
+            service_methods = None
         opened = await self._routers.open_tunnel(
             device_id=device.id,
             principal=principal,
             ttl_seconds=self._settings.tunnel_ttl_seconds,
             e2e_key=e2e_key,
             preferred_router_ids=presence.router_ids,
+            service_methods=service_methods,
         )
+        if share is not None:
+            await self._redis.record_share_tunnel(
+                device_id=device.id,
+                guest_user_id=user_id,
+                tunnel_id=opened.tunnel_id,
+                ttl_seconds=self._settings.tunnel_ttl_seconds,
+            )
         await self._repo.record_audit(
-            user_id=user_id,
+            user_id=device.user_id,
             actor=principal,
             action="tunnel.open",
             device_id=device.id,
-            metadata={"tunnel_id": opened.tunnel_id, "mode": mode, "router_id": opened.router_id},
+            metadata={
+                "tunnel_id": opened.tunnel_id,
+                "mode": mode,
+                "router_id": opened.router_id,
+                **({"share_id": share.id, "guest_user_id": user_id} if share is not None else {}),
+            },
         )
         return OpenTunnelResponse(
             router_url=opened.router_url,
@@ -106,8 +128,18 @@ class TunnelService:
         device = await self._repo.get_device(device_id)
         if device is None:
             raise NotFoundError(f"device {device_id} not found")
+        share: DeviceShareRow | None = None
         if device.user_id != user_id:
-            raise ForbiddenError("device belongs to another account")
+            share = await self._repo.get_active_share(device_id=device.id, guest_user_id=user_id)
+            if share is None:
+                raise ForbiddenError("device belongs to another account")
+            owned_by_guest = await self._redis.remove_share_tunnel(
+                device_id=device.id,
+                guest_user_id=user_id,
+                tunnel_id=tunnel_id,
+            )
+            if not owned_by_guest:
+                raise ForbiddenError("tunnel does not belong to this collaborator")
 
         revoked = await self._routers.revoke_tunnel(tunnel_id)
         notified = False
@@ -127,10 +159,15 @@ class TunnelService:
                     exc,
                 )
         await self._repo.record_audit(
-            user_id=user_id,
+            user_id=device.user_id,
             actor=actor,
             action="tunnel.revoke",
             device_id=device.id,
-            metadata={"tunnel_id": tunnel_id, "revoked": revoked, "device_notified": notified},
+            metadata={
+                "tunnel_id": tunnel_id,
+                "revoked": revoked,
+                "device_notified": notified,
+                **({"share_id": share.id, "guest_user_id": user_id} if share is not None else {}),
+            },
         )
         return RevokeTunnelResponse(ok=revoked or notified, revoked=revoked, device_notified=notified)

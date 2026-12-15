@@ -33,6 +33,7 @@ import {
 } from "electron";
 import { chmodSync, readFileSync, statSync } from "node:fs";
 import fsPromises from "node:fs/promises";
+import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -62,7 +63,15 @@ import {
   type SideBrowserLayoutSync,
 } from "../shared/bridge.js";
 import { popupDefaultWebContextMenu, popupNativeContextMenu } from "./context-menu.js";
-import { resolveWindowChromeColors } from "./window-chrome.js";
+import { resolveNativeMenuIcon } from "./menu-icons.js";
+import {
+  applyWindowBackdrop,
+  resolveWindowBackdrop,
+  supportsNativeSidebarTranslucency,
+} from "./window-chrome.js";
+import { captureWindowBounds, clampBoundsToWorkAreas } from "./window-bounds.js";
+import { lockWindowZoom } from "./window-zoom.js";
+import { SplashOverlayController } from "./splash-overlay.js";
 import {
   APP_HOST,
   APP_ORIGIN,
@@ -91,6 +100,7 @@ import {
   type LocalFileHostDeps,
 } from "./file-open.js";
 import {
+  ActiveNotificationTracker,
   formatDockBadge,
   sanitizeNotificationCount,
   sanitizeNotificationPayload,
@@ -125,6 +135,12 @@ import {
   resolveDesktopExecutablePath,
 } from "./machine-state.js";
 import { MacKeychainNoticeGate } from "./keychain-notice.js";
+import {
+  applyDesktopServiceProxy,
+  buildElectronProxyPlan,
+  matchesDesktopProxyAuth,
+  type DesktopProxyAuth,
+} from "./network-proxy.js";
 import { createElectronKeychainCipher, SecureStore } from "./secure-store.js";
 import { SettingsStore } from "./settings-store.js";
 import { loginShellEnv } from "./shell-env.js";
@@ -133,6 +149,7 @@ import { SIDE_BROWSER_PARTITION } from "./side-browser-utils.js";
 import {
   createElectronAutoUpdaterAdapter,
   DesktopUpdateService,
+  toDeviceRemoteUpdateState,
   type DesktopUpdateConfig,
 } from "./update-service.js";
 
@@ -155,6 +172,9 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 let mainWindow: BrowserWindow | null = null;
+let splashOverlay: SplashOverlayController | null = null;
+let appRuntimeReady = false;
+let mainWindowAppLoaded = false;
 let tray: Tray | null = null;
 let lastTraySignature = "";
 let quitting = false;
@@ -166,6 +186,7 @@ const initialDeepLink = deepLinkFromArgv(process.argv);
 if (initialDeepLink) pendingDeepLinks.push(initialDeepLink);
 let rendererReadyForDeepLinks = false;
 let boundsSaveTimer: NodeJS.Timeout | null = null;
+const activeNotifications = new ActiveNotificationTracker<Notification>(64);
 
 /** Origins explicitly authorized for `/api/remote?url=...` proxy calls (never arbitrary localhost). */
 const allowedRemoteOrigins = new Set<string>();
@@ -181,6 +202,22 @@ let updates: DesktopUpdateService | null = null;
 let lastMenuUpdateSignature = "";
 let factoryResetRunning = false;
 let quitFlow: QuitFlowController;
+let activeProxyAuth: DesktopProxyAuth | null = null;
+
+function serviceProxySessions() {
+  return [
+    session.defaultSession,
+    session.fromPartition("electron-updater"),
+    session.fromPartition(SIDE_BROWSER_PARTITION, { cache: true }),
+  ];
+}
+
+async function applyCurrentServiceProxy(
+  nextSettings: Pick<DesktopSettings, "serviceProxyMode" | "serviceProxyUrl" | "serviceProxyNoProxy"> = settings.get(),
+): Promise<void> {
+  const plan = await applyDesktopServiceProxy(nextSettings, serviceProxySessions());
+  activeProxyAuth = plan.proxyAuth;
+}
 
 // ── Locale strings (main process menus, tray, dialogs & notifications) ───────────────────────────────────────────
 
@@ -332,8 +369,15 @@ function isAllowedMeshWsUrl(rawUrl: string): boolean {
   return allowedWsHosts.has(target);
 }
 
-function resolvedCanvasColors() {
-  return resolveWindowChromeColors(nativeTheme.shouldUseDarkColors);
+function resolvedWindowBackdrop() {
+  const stored = settings?.get();
+  return resolveWindowBackdrop({
+    platform: process.platform,
+    osRelease: os.release(),
+    isDark: nativeTheme.shouldUseDarkColors,
+    sidebarTranslucency: stored?.sidebarTranslucency !== false,
+    sidebarTranslucencyMaterial: stored?.sidebarTranslucencyMaterial ?? "mica",
+  });
 }
 
 function applyTheme(themeMode?: DesktopThemeMode): void {
@@ -343,17 +387,10 @@ function applyTheme(themeMode?: DesktopThemeMode): void {
 }
 
 function syncWindowChromeTheme(): void {
-  const { bg, titleBarOverlay } = resolvedCanvasColors();
+  const backdrop = resolvedWindowBackdrop();
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed()) continue;
-    win.setBackgroundColor(bg);
-    if (process.platform === "win32") {
-      try {
-        win.setTitleBarOverlay(titleBarOverlay);
-      } catch {
-        // Not supported on older Windows builds
-      }
-    }
+    applyWindowBackdrop(win, process.platform, backdrop);
   }
 }
 
@@ -364,54 +401,53 @@ function clampBoundsToScreen(bounds?: DesktopWindowBounds): {
   height: number;
   maximized: boolean;
 } {
-  const defaultWidth = 1320;
-  const defaultHeight = 860;
-  if (!bounds) {
-    return { width: defaultWidth, height: defaultHeight, maximized: false };
-  }
-  const width = Math.max(900, Math.round(bounds.width));
-  const height = Math.max(600, Math.round(bounds.height));
-  if (typeof bounds.x === "number" && typeof bounds.y === "number") {
-    const display = screen.getDisplayMatching({ x: bounds.x, y: bounds.y, width, height });
-    const area = display.workArea;
-    const clampedW = Math.min(width, area.width);
-    const clampedH = Math.min(height, area.height);
-    const clampedX = Math.max(area.x, Math.min(bounds.x, area.x + area.width - clampedW));
-    const clampedY = Math.max(area.y, Math.min(bounds.y, area.y + area.height - clampedH));
-    return {
-      x: clampedX,
-      y: clampedY,
-      width: clampedW,
-      height: clampedH,
-      maximized: Boolean(bounds.maximized),
-    };
-  }
-  return { width, height, maximized: Boolean(bounds.maximized) };
+  const displays = screen.getAllDisplays();
+  const matching =
+    bounds &&
+    typeof bounds.x === "number" &&
+    Number.isFinite(bounds.x) &&
+    typeof bounds.y === "number" &&
+    Number.isFinite(bounds.y) &&
+    typeof bounds.width === "number" &&
+    Number.isFinite(bounds.width) &&
+    typeof bounds.height === "number" &&
+    Number.isFinite(bounds.height)
+      ? screen.getDisplayMatching({
+          x: Math.round(bounds.x),
+          y: Math.round(bounds.y),
+          width: Math.max(900, Math.round(bounds.width)),
+          height: Math.max(600, Math.round(bounds.height)),
+        })
+      : null;
+  return clampBoundsToWorkAreas(bounds, displays, matching);
 }
 
 function saveWindowBoundsNow(win: BrowserWindow | null | undefined): void {
-  if (!win || win.isDestroyed()) return;
-  const maximized = win.isMaximized();
-  const b = maximized ? win.getNormalBounds() : win.getBounds();
+  const prev = settings?.get().windowBounds;
+  const captured = captureWindowBounds(win, prev);
+  if (!captured) return;
+  if (
+    prev &&
+    prev.x === captured.x &&
+    prev.y === captured.y &&
+    prev.width === captured.width &&
+    prev.height === captured.height &&
+    Boolean(prev.maximized) === Boolean(captured.maximized)
+  ) {
+    return;
+  }
   try {
-    settings.update({
-      windowBounds: {
-        x: b.x,
-        y: b.y,
-        width: b.width,
-        height: b.height,
-        maximized,
-      },
-    });
+    settings.update({ windowBounds: captured });
   } catch {
     // Ignore transient disk write errors
   }
 }
 
 function flushBoundsSave(win: BrowserWindow | null | undefined): void {
-  if (!boundsSaveTimer) return;
-  clearTimeout(boundsSaveTimer);
-  boundsSaveTimer = null;
+  if (boundsSaveTimer) {
+    clearTimeout(boundsSaveTimer);
+    boundsSaveTimer = null;
+  }
   saveWindowBoundsNow(win);
 }
 
@@ -440,12 +476,20 @@ function appIconPath(): string {
   });
 }
 
-function createWindow(): BrowserWindow {
-  const { bg, titleBarOverlay } = resolvedCanvasColors();
+function loadMainWindowApp(win: BrowserWindow): void {
+  if (mainWindowAppLoaded || win.isDestroyed()) return;
+  mainWindowAppLoaded = true;
+  const initialRoute = pendingDeepLinks.length > 0 ? pendingDeepLinks.shift()! : "/";
+  void win.loadURL(appUrl(initialRoute));
+}
+
+function createWindow(options?: { deferAppLoad?: boolean }): BrowserWindow {
+  const backdrop = resolvedWindowBackdrop();
   const initialBounds = clampBoundsToScreen(settings.get().windowBounds);
   const isMac = process.platform === "darwin";
   const isWin = process.platform === "win32";
   rendererReadyForDeepLinks = false;
+  mainWindowAppLoaded = false;
 
   const win = new BrowserWindow({
     width: initialBounds.width,
@@ -456,17 +500,24 @@ function createWindow(): BrowserWindow {
     minHeight: 600,
     title: APP_NAME,
     show: false,
-    backgroundColor: bg,
+    backgroundColor: backdrop.backgroundColor,
     ...(isMac
       ? {
           titleBarStyle: "hiddenInset" as const,
           // 14pt native traffic lights on macOS Tahoe centered inside the 56px (h-14) topbar: 21 + 7 = 28pt.
           trafficLightPosition: { x: 20, y: 21 },
+          ...(backdrop.macVibrancy
+            ? {
+                vibrancy: backdrop.macVibrancy,
+                visualEffectState: backdrop.macVisualEffectState,
+              }
+            : {}),
         }
       : isWin
         ? {
             titleBarStyle: "hidden" as const,
-            titleBarOverlay,
+            titleBarOverlay: backdrop.titleBarOverlay,
+            ...(backdrop.supported ? { backgroundMaterial: backdrop.winBackgroundMaterial } : {}),
             icon: appIconPath(),
           }
         : {
@@ -481,16 +532,29 @@ function createWindow(): BrowserWindow {
       spellcheck: true,
       // Enable native macOS elastic rubber-band overscroll matching Chrome/Safari defaults.
       scrollBounce: true,
+      zoomFactor: 1,
     },
   });
 
-  win.once("ready-to-show", () => {
+  lockWindowZoom(win.webContents);
+
+  let revealed = false;
+  const revealWindowOnce = (): void => {
+    if (revealed || win.isDestroyed() || quitting) return;
+    revealed = true;
     if (initialBounds.maximized) win.maximize();
     win.show();
-  });
+    splashOverlay?.syncBounds();
+  };
+
+  splashOverlay?.destroy();
+  splashOverlay = new SplashOverlayController(win, nativeTheme.shouldUseDarkColors, revealWindowOnce);
+  win.once("ready-to-show", revealWindowOnce);
 
   win.on("resize", () => scheduleBoundsSave(win));
   win.on("move", () => scheduleBoundsSave(win));
+  win.on("maximize", () => saveWindowBoundsNow(win));
+  win.on("unmaximize", () => saveWindowBoundsNow(win));
   win.on("focus", () => {
     if (process.platform === "win32" && !win.isDestroyed()) {
       win.flashFrame(false);
@@ -498,7 +562,7 @@ function createWindow(): BrowserWindow {
   });
 
   win.on("close", (event) => {
-    scheduleBoundsSave(win);
+    flushBoundsSave(win);
     if (quitting || quitFlow?.isQuitting) return;
     // Keep Connector running in the background (tray); closing only hides the window.
     // On macOS, keep the Dock icon visible so Cmd+Tab & Dock click restore the window naturally.
@@ -507,26 +571,61 @@ function createWindow(): BrowserWindow {
     win.hide();
   });
   win.on("closed", () => {
+    splashOverlay?.destroy();
+    splashOverlay = null;
     sideBrowser?.disposeAll();
     keychainNoticeGate?.cancel();
     if (mainWindow === win) {
       mainWindow = null;
       rendererReadyForDeepLinks = false;
+      mainWindowAppLoaded = false;
     }
-  });
-  win.webContents.on("did-start-loading", () => {
-    if (mainWindow === win) {
-      rendererReadyForDeepLinks = false;
-    }
-    keychainNoticeGate?.cancel();
-    sideBrowser?.hideAll();
   });
   win.webContents.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
     if (isMainFrame && !isInPlace) {
+      if (mainWindow === win) {
+        rendererReadyForDeepLinks = false;
+      }
+      keychainNoticeGate?.cancel();
       sideBrowser?.disposeAll();
     }
   });
+  win.webContents.on("did-finish-load", () => {
+    if (mainWindow === win && splashOverlay?.active) {
+      if (!isAppUrl(win.webContents.getURL())) {
+        splashOverlay.dismiss();
+      } else {
+        // Fallback if a static error/fallback page loads without invoking `IPC.deepLinkConsumePending`.
+        setTimeout(() => {
+          if (mainWindow === win && splashOverlay?.active) {
+            splashOverlay.dismiss();
+          }
+        }, 900);
+      }
+    }
+    if (
+      mainWindow === win &&
+      rendererReadyForDeepLinks &&
+      pendingDeepLinks.length > 0 &&
+      isAppUrl(win.webContents.getURL())
+    ) {
+      const latest = pendingDeepLinks.splice(0, pendingDeepLinks.length).at(-1);
+      if (latest) {
+        win.webContents.send(IPC.deepLinkEvent, latest);
+      }
+    }
+  });
+  win.webContents.on("did-fail-load", () => {
+    if (mainWindow === win) {
+      splashOverlay?.dismiss();
+    }
+  });
   win.webContents.on("render-process-gone", () => {
+    if (mainWindow === win) {
+      rendererReadyForDeepLinks = false;
+      splashOverlay?.destroy();
+      splashOverlay = null;
+    }
     keychainNoticeGate?.cancel();
     sideBrowser?.disposeAll();
   });
@@ -550,8 +649,9 @@ function createWindow(): BrowserWindow {
     });
   });
 
-  const initialRoute = pendingDeepLinks.length > 0 ? pendingDeepLinks.shift()! : "/";
-  void win.loadURL(appUrl(initialRoute));
+  if (!options?.deferAppLoad) {
+    loadMainWindowApp(win);
+  }
   return win;
 }
 
@@ -564,6 +664,10 @@ function effectiveSettingsForRenderer(): DesktopSettings {
   });
   return {
     ...stored,
+    sidebarTranslucency: stored.sidebarTranslucency !== false,
+    sidebarTranslucencyLevel: stored.sidebarTranslucencyLevel ?? 20,
+    sidebarTranslucencyMaterial: stored.sidebarTranslucencyMaterial ?? "mica",
+    sidebarTranslucencySupported: supportsNativeSidebarTranslucency(process.platform, os.release()),
     openAtLogin: osLogin.effectiveOpenAtLogin ?? Boolean(stored.openAtLogin),
     silentLaunch: stored.silentLaunch !== false,
     loginItemSupported: osLogin.supported,
@@ -574,31 +678,60 @@ function effectiveSettingsForRenderer(): DesktopSettings {
 function showWindow(route?: string): void {
   if (process.platform === "darwin") {
     app.setActivationPolicy?.("regular");
-    app.dock?.setIcon(appIconPath());
+    // In packaged macOS builds, let the native bundle icon (`Assets.car` / `icon.icns`)
+    // drive the Dock so Liquid Glass, Dark, Tinted, and Clear appearances work natively.
+    if (!app.isPackaged) {
+      app.dock?.setIcon(appIconPath());
+    }
     void app.dock?.show();
   }
   if (!mainWindow || mainWindow.isDestroyed()) {
     if (route) pendingDeepLinks.push(route);
-    mainWindow = createWindow();
+    mainWindow = createWindow({ deferAppLoad: !appRuntimeReady });
     return;
   }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+  if (process.platform === "darwin") {
+    app.focus({ steal: true });
+  }
   if (route) {
-    if (!mainWindow.webContents.getURL().startsWith(APP_ORIGIN)) {
+    if (!appRuntimeReady) {
+      pendingDeepLinks.push(route);
+    } else if (!mainWindow.webContents.getURL().startsWith(APP_ORIGIN)) {
       void mainWindow.loadURL(appUrl(route));
-    } else if (rendererReadyForDeepLinks && !mainWindow.webContents.isLoading()) {
+    } else if (rendererReadyForDeepLinks && !mainWindow.webContents.isLoadingMainFrame()) {
       mainWindow.webContents.send(IPC.deepLinkEvent, route);
     } else {
       pendingDeepLinks.push(route);
     }
   }
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.show();
-  mainWindow.focus();
+}
+
+function openMainWindowDevTools(): void {
+  showWindow();
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) return;
+  const open = (): void => {
+    if (win.isDestroyed()) return;
+    const wc = win.webContents;
+    if (wc.isDevToolsOpened()) {
+      wc.devToolsWebContents?.focus();
+    } else {
+      wc.openDevTools();
+    }
+  };
+  if (win.webContents.isLoading()) {
+    win.webContents.once("did-finish-load", open);
+  } else {
+    open();
+  }
 }
 
 function openSettingsInWindow(): void {
   showWindow();
-  if (mainWindow && !mainWindow.isDestroyed() && rendererReadyForDeepLinks && !mainWindow.webContents.isLoading()) {
+  if (mainWindow && !mainWindow.isDestroyed() && rendererReadyForDeepLinks && !mainWindow.webContents.isLoadingMainFrame()) {
     mainWindow.webContents.send(IPC.openSettingsEvent);
   } else {
     pendingDeepLinks.push("/settings");
@@ -639,7 +772,7 @@ function handlePairingApprovalNeeded(pairing: LocalAdminPairing): void {
       title: `${APP_NAME} — ${tr("跨设备配对请求", "Cross-device pairing request")}`,
       body,
     });
-    note.on("click", () => showWindow());
+    activeNotifications.track(note, () => showWindow());
     note.show();
   }
   showWindow();
@@ -655,7 +788,7 @@ function handlePairingLockout(event: Extract<LocalAdminPairingEvent, { type: "lo
         `Paused pairing for ${minutes} min after ${event.failure_count ?? 5} failed pairing attempts.`,
       ),
     });
-    note.on("click", () => showWindow());
+    activeNotifications.track(note, () => showWindow());
     note.show();
   }
 }
@@ -722,10 +855,25 @@ function ownershipLabel(state: DesktopStateSnapshot): string {
   }
 }
 
-function updateMenuItem(): MenuItemConstructorOptions {
+function systemDarkMode(): boolean {
+  return nativeTheme.shouldUseDarkColorsForSystemIntegratedUI ?? nativeTheme.shouldUseDarkColors;
+}
+
+function trayMenuIcon(
+  name: Parameters<typeof resolveNativeMenuIcon>[0],
+  opts?: { destructive?: boolean; enabled?: boolean },
+): { icon?: Electron.NativeImage } {
+  const icon = resolveNativeMenuIcon(name, { ...opts, systemTheme: true });
+  return icon ? { icon } : {};
+}
+
+function updateMenuItem(opts?: { withIcon?: boolean }): MenuItemConstructorOptions {
   const u = updates?.getState();
+  const icon = (name: Parameters<typeof resolveNativeMenuIcon>[0]) =>
+    opts?.withIcon ? trayMenuIcon(name) : {};
   if (u?.status === "ready" && u.latestVersion) {
     return {
+      ...icon("download"),
       label:
         u.mode === "auto"
           ? tr(`重启以更新至 v${u.latestVersion}…`, `Restart to Update to v${u.latestVersion}…`)
@@ -738,6 +886,7 @@ function updateMenuItem(): MenuItemConstructorOptions {
   if (u?.status === "downloading") {
     const pct = u.progressPercent !== null ? ` (${u.progressPercent}%)` : "";
     return {
+      ...icon("download"),
       label: tr(`正在下载更新${pct}…`, `Downloading Update${pct}…`),
       click: () => {
         showWindow();
@@ -747,6 +896,7 @@ function updateMenuItem(): MenuItemConstructorOptions {
   }
   if (u?.status === "available" && u.latestVersion) {
     return {
+      ...icon("download"),
       label: tr(`发现新版本 v${u.latestVersion}…`, `Update Available (v${u.latestVersion})…`),
       click: () => {
         showWindow();
@@ -755,12 +905,32 @@ function updateMenuItem(): MenuItemConstructorOptions {
     };
   }
   return {
+    ...icon("refresh"),
     label: tr("检查更新…", "Check for Updates…"),
     click: () => {
       showWindow();
       void updates?.check({ manual: true }).then((next) => {
-        if (next && (next.status === "available" || next.status === "ready" || next.status === "error")) {
+        if (!next) return;
+        if (next.status === "available" || next.status === "ready" || next.status === "error") {
           updates?.openDialog();
+          return;
+        }
+        if (next.status === "upToDate") {
+          const opts = {
+            type: "info" as const,
+            title: tr("检查更新", "Check for Updates"),
+            message: tr("已是最新版本", "You’re Up to Date"),
+            detail: tr(
+              `Agents Anywhere v${next.currentVersion} 已是当前最新版本。`,
+              `Agents Anywhere v${next.currentVersion} is currently the newest version available.`,
+            ),
+            buttons: [tr("好", "OK")],
+          };
+          if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+            void dialog.showMessageBox(mainWindow, opts);
+          } else {
+            void dialog.showMessageBox(opts);
+          }
         }
       });
     },
@@ -771,8 +941,12 @@ function refreshTray(state?: DesktopStateSnapshot, force = false): void {
   if (!tray) return;
   const s = state ?? supervisor.getState();
   const u = updates?.getState();
+  const allowDevTools = Boolean(settings.get().allowDevTools);
+  const sysDark = systemDarkMode();
   const signature = JSON.stringify([
     currentLocale(),
+    sysDark,
+    allowDevTools,
     s.ownership,
     s.status?.online ?? false,
     s.status?.mode ?? null,
@@ -793,16 +967,31 @@ function refreshTray(state?: DesktopStateSnapshot, force = false): void {
   tray.setToolTip(`${APP_NAME} — ${ownershipLabel(s)}`);
   tray.setContextMenu(
     Menu.buildFromTemplate([
-      { label: tr(`打开 ${APP_NAME}`, `Open ${APP_NAME}`), click: () => showWindow() },
-      updateMenuItem(),
+      {
+        ...trayMenuIcon("laptop"),
+        label: tr(`打开 ${APP_NAME}`, `Open ${APP_NAME}`),
+        click: () => showWindow(),
+      },
+      updateMenuItem({ withIcon: true }),
       { type: "separator" },
-      { label: ownershipLabel(s), enabled: false },
+      {
+        ...trayMenuIcon(active ? "check-circle" : "info", { enabled: false }),
+        label: ownershipLabel(s),
+        enabled: false,
+      },
       ...(s.localConnection
-        ? [{ label: `${tr("本机 Router", "Local Router")}: ${s.localConnection.routerUrl}`, enabled: false }]
+        ? [
+            {
+              ...trayMenuIcon("link", { enabled: false }),
+              label: `${tr("本机 Router", "Local Router")}: ${s.localConnection.routerUrl}`,
+              enabled: false,
+            },
+          ]
         : []),
       ...(s.pendingPairings.length > 0
         ? [
             {
+              ...trayMenuIcon("shield"),
               label: tr(`待审批配对：${s.pendingPairings.length} 个`, `Pending pairings: ${s.pendingPairings.length}`),
               click: () => showWindow(),
             },
@@ -810,37 +999,68 @@ function refreshTray(state?: DesktopStateSnapshot, force = false): void {
         : []),
       active
         ? {
+            ...trayMenuIcon("refresh"),
             label:
               s.ownership === "attached"
                 ? tr("重连外部 Connector", "Reconnect external Connector")
                 : tr("重启 Connector", "Restart Connector"),
             click: () => void supervisor.restart(),
           }
-        : { label: tr("启动 / 连接 Connector", "Start / Connect Connector"), click: () => void supervisor.start() },
-      { label: tr("打开日志目录", "Open logs folder"), click: () => void shell.openPath(resolveConnectorLogsDir(s.dataDir)) },
+        : {
+            ...trayMenuIcon("power"),
+            label: tr("启动 / 连接 Connector", "Start / Connect Connector"),
+            click: () => void supervisor.start(),
+          },
+      {
+        ...trayMenuIcon("folder-open"),
+        label: tr("打开日志目录", "Open logs folder"),
+        click: () => void shell.openPath(resolveConnectorLogsDir(s.dataDir)),
+      },
+      ...(allowDevTools
+        ? [
+            {
+              ...trayMenuIcon("code"),
+              label: tr("打开浏览器调试工具", "Open DevTools"),
+              click: () => openMainWindowDevTools(),
+            },
+          ]
+        : []),
       { type: "separator" },
-      { label: tr(`退出 ${APP_NAME}`, `Quit ${APP_NAME}`), click: () => void quitFlow.requestQuit({ confirm: true }) },
+      {
+        ...trayMenuIcon("power"),
+        label: tr(`退出 ${APP_NAME}`, `Quit ${APP_NAME}`),
+        click: () => void quitFlow.requestQuit({ confirm: true }),
+      },
     ]),
   );
 }
 
-function createTray(): void {
+function buildTrayIconImage(): Electron.NativeImage {
   const iconPath = resolveTrayIconPath(app.getAppPath(), {
     isPackaged: app.isPackaged,
     resourcesPath: process.resourcesPath,
+    dark: systemDarkMode(),
   });
-  let image: Electron.NativeImage | string;
-  if (process.platform === "win32") {
-    image = iconPath;
-  } else if (process.platform === "darwin") {
-    const raw = nativeImage.createFromPath(iconPath);
+  const raw = nativeImage.createFromPath(iconPath);
+  if (process.platform === "darwin") {
     const sized = raw.getSize().width > 22 ? raw.resize({ width: 18, height: 18 }) : raw;
     sized.setTemplateImage(true);
-    image = sized;
-  } else {
-    image = nativeImage.createFromPath(iconPath).resize({ width: 18, height: 18 });
+    return sized;
   }
-  tray = new Tray(image);
+  if (process.platform === "win32") {
+    // 64x64 crisp favicon PNG; Electron downscales cleanly for 100%-200% Windows taskbar DPI.
+    return raw;
+  }
+  return raw.getSize().width > 22 ? raw.resize({ width: 18, height: 18 }) : raw;
+}
+
+function refreshTrayIcon(): void {
+  if (!tray || tray.isDestroyed()) return;
+  tray.setImage(buildTrayIconImage());
+}
+
+function createTray(): void {
+  tray = new Tray(buildTrayIconImage());
   tray.on("click", () => {
     if (process.platform !== "darwin") showWindow();
   });
@@ -892,11 +1112,9 @@ function createMenu(): void {
       submenu: [
         { role: "reload" },
         { role: "forceReload" },
-        ...(!app.isPackaged || process.env.AA_DEBUG === "1" ? [{ role: "toggleDevTools" as const }] : []),
-        { type: "separator" },
-        { role: "resetZoom" },
-        { role: "zoomIn" },
-        { role: "zoomOut" },
+        ...(!app.isPackaged || process.env.AA_DEBUG === "1" || Boolean(settings.get().allowDevTools)
+          ? [{ role: "toggleDevTools" as const }]
+          : []),
         { type: "separator" },
         { role: "togglefullscreen" },
       ],
@@ -1003,6 +1221,26 @@ function installIpc(): void {
       (input ?? {}) as { serverUrl?: string; openBrowser?: boolean; watch?: boolean },
     ),
   );
+  handleIpc(IPC.authLoginHandoffStart, (rawInput) => {
+    const input = (rawInput ?? {}) as {
+      serverUrl?: unknown;
+      userId?: unknown;
+      loginToken?: unknown;
+      watch?: unknown;
+    };
+    const serverUrl = typeof input.serverUrl === "string" ? input.serverUrl.trim() : "";
+    const userId = typeof input.userId === "string" ? input.userId.trim() : "";
+    const loginToken = typeof input.loginToken === "string" ? input.loginToken.trim() : "";
+    if (!serverUrl || !userId || !loginToken) {
+      throw new Error("serverUrl, userId, and loginToken are required");
+    }
+    return supervisor.loginHandoffStart({
+      serverUrl,
+      userId,
+      loginToken,
+      ...(typeof input.watch === "boolean" ? { watch: input.watch } : {}),
+    });
+  });
   handleIpc(IPC.authLoginPoll, () => supervisor.loginPoll());
   handleIpc(IPC.authLoginCancel, () => supervisor.loginCancel());
   handleIpc(IPC.authGetAccessToken, (minValiditySeconds) =>
@@ -1018,6 +1256,13 @@ function installIpc(): void {
   handleIpc(IPC.authGoOffline, () => supervisor.goOffline());
   handleIpc(IPC.authSwitchMode, (mode) => supervisor.switchMode(mode as DeviceMode));
   handleIpc(IPC.authSetMcp, (allow) => supervisor.setMcp(Boolean(allow)));
+  handleIpc(IPC.authSetMcpPolicy, (rawPolicy) => {
+    const policy = (rawPolicy ?? {}) as { allowLocalMcp?: unknown; allowCloudMcp?: unknown };
+    return supervisor.setMcpPolicy({
+      ...(typeof policy.allowLocalMcp === "boolean" ? { allowLocalMcp: policy.allowLocalMcp } : {}),
+      ...(typeof policy.allowCloudMcp === "boolean" ? { allowCloudMcp: policy.allowCloudMcp } : {}),
+    });
+  });
   handleIpc(IPC.authGetLocalMcp, () => supervisor.getLocalMcp());
   handleIpc(IPC.authRotateLocalMcpToken, () => supervisor.rotateLocalMcpToken());
 
@@ -1041,16 +1286,67 @@ function installIpc(): void {
     settings.update({ controlUrl: String(url ?? "") });
     return effectiveSettingsForRenderer();
   });
-  handleIpc(IPC.settingsUpdate, (patch) => {
+  handleIpc(IPC.settingsUpdate, async (patch) => {
     const prev = settings.get();
     const typedPatch = (patch ?? {}) as Partial<DesktopSettings>;
-    const updated = settings.update(typedPatch);
+    const touchesServiceProxy =
+      typedPatch.serviceProxyMode !== undefined ||
+      typedPatch.serviceProxyUrl !== undefined ||
+      typedPatch.serviceProxyNoProxy !== undefined;
+    let validatedProxyPlan: ReturnType<typeof buildElectronProxyPlan> | null = null;
+    if (touchesServiceProxy) {
+      const candidate: Pick<DesktopSettings, "serviceProxyMode" | "serviceProxyUrl" | "serviceProxyNoProxy"> = {
+        serviceProxyMode:
+          typedPatch.serviceProxyMode !== undefined ? typedPatch.serviceProxyMode : prev.serviceProxyMode,
+        serviceProxyUrl:
+          typedPatch.serviceProxyUrl !== undefined ? typedPatch.serviceProxyUrl : prev.serviceProxyUrl,
+        serviceProxyNoProxy:
+          typedPatch.serviceProxyNoProxy !== undefined ? typedPatch.serviceProxyNoProxy : prev.serviceProxyNoProxy,
+      };
+      validatedProxyPlan = buildElectronProxyPlan(candidate, { strict: true });
+    }
+    const updated = settings.update(
+      validatedProxyPlan
+        ? {
+            ...typedPatch,
+            serviceProxyMode: validatedProxyPlan.mode,
+            serviceProxyUrl: validatedProxyPlan.url,
+            serviceProxyNoProxy: validatedProxyPlan.noProxy,
+          }
+        : typedPatch,
+    );
+    if (validatedProxyPlan) {
+      await applyCurrentServiceProxy(updated);
+      await supervisor
+        ?.setServiceProxy({
+          mode: validatedProxyPlan.mode,
+          url: validatedProxyPlan.url,
+          no_proxy: validatedProxyPlan.noProxy,
+        })
+        .catch(() => undefined);
+    }
     if (updated.theme !== prev.theme) {
       applyTheme(updated.theme);
+    } else if (
+      Boolean(updated.sidebarTranslucency !== false) !== Boolean(prev.sidebarTranslucency !== false) ||
+      (updated.sidebarTranslucencyMaterial ?? "mica") !== (prev.sidebarTranslucencyMaterial ?? "mica")
+    ) {
+      syncWindowChromeTheme();
     }
-    if (updated.locale !== prev.locale) {
+    if (updated.locale !== prev.locale || Boolean(updated.allowDevTools) !== Boolean(prev.allowDevTools)) {
       createMenu();
       refreshTray(undefined, true);
+    }
+    if (
+      Boolean(prev.allowDevTools) &&
+      !updated.allowDevTools &&
+      app.isPackaged &&
+      process.env.AA_DEBUG !== "1" &&
+      mainWindow &&
+      !mainWindow.isDestroyed() &&
+      mainWindow.webContents.isDevToolsOpened()
+    ) {
+      mainWindow.webContents.closeDevTools();
     }
     if (typedPatch.openAtLogin !== undefined || typedPatch.silentLaunch !== undefined) {
       const targetOpenAtLogin =
@@ -1086,6 +1382,8 @@ function installIpc(): void {
   });
   handleIpc(IPC.deepLinkConsumePending, () => {
     rendererReadyForDeepLinks = true;
+    // Allow one hydrated frame to paint before smoothly cross-fading the cold-start Wordmark Splash away.
+    splashOverlay?.dismiss(40);
     return pendingDeepLinks.splice(0, pendingDeepLinks.length);
   });
 
@@ -1096,6 +1394,7 @@ function installIpc(): void {
     updates?.syncSession(typeof serverUrl === "string" ? serverUrl : null) ?? null,
   );
   handleIpc(IPC.updatesDownload, () => updates?.download({ silent: false }) ?? null);
+  handleIpc(IPC.updatesCancel, () => updates?.cancel() ?? null);
   handleIpc(IPC.updatesInstall, () => updates?.install() ?? null);
   handleIpc(IPC.updatesIgnore, () => updates?.ignore() ?? null);
   handleIpc(IPC.updatesOpenDialog, () => updates?.openDialog() ?? null);
@@ -1331,13 +1630,26 @@ function installIpc(): void {
   handleIpc(IPC.notificationsShow, (rawPayload): boolean => {
     const payload = sanitizeNotificationPayload(rawPayload);
     if (!payload || !Notification.isSupported()) return false;
+    let customIcon: Electron.NativeImage | undefined;
+    if (payload.iconDataUrl) {
+      try {
+        const decoded = nativeImage.createFromDataURL(payload.iconDataUrl);
+        if (!decoded.isEmpty()) customIcon = decoded;
+      } catch {
+        // Fall back to app icon if decoding fails.
+      }
+    }
     const note = new Notification({
       title: payload.title,
       ...(payload.body ? { body: payload.body } : {}),
       silent: payload.silent ?? false,
-      ...(process.platform === "darwin" ? {} : { icon: appIconPath() }),
+      ...(customIcon
+        ? { icon: customIcon }
+        : process.platform === "darwin"
+          ? {}
+          : { icon: appIconPath() }),
     });
-    note.on("click", () => {
+    activeNotifications.track(note, () => {
       showWindow(payload.route);
     });
     note.show();
@@ -1449,6 +1761,12 @@ if (!app.requestSingleInstanceLock()) {
       locale: "zh-CN",
       openAtLogin: false,
       silentLaunch: true,
+      sidebarTranslucency: true,
+      sidebarTranslucencyLevel: 20,
+      sidebarTranslucencyMaterial: "mica",
+      serviceProxyMode: "system",
+      serviceProxyUrl: null,
+      serviceProxyNoProxy: null,
     });
     const initialOsLogin = readOsLoginItemState(app, {
       platform: process.platform,
@@ -1466,7 +1784,30 @@ if (!app.requestSingleInstanceLock()) {
       app.dock?.hide();
     }
     applyTheme(settings.get().theme);
-    nativeTheme.on("updated", () => syncWindowChromeTheme());
+    // For interactive launches, present the main window immediately at its remembered bounds with
+    // the lightweight Wordmark Splash before slow startup work (`loginShellEnv`, proxy, auto-updater).
+    // Silent launches (`--hidden` / login-at-startup) stay completely windowless.
+    if (!startSilently) {
+      if (process.platform === "darwin") {
+        app.setActivationPolicy?.("regular");
+        if (!app.isPackaged) {
+          app.dock?.setIcon(appIconPath());
+        }
+      }
+      mainWindow = createWindow({ deferAppLoad: true });
+    }
+    await applyCurrentServiceProxy(settings.get()).catch(() => undefined);
+    app.on("login", (event, _webContents, _details, authInfo, callback) => {
+      const matched = matchesDesktopProxyAuth(activeProxyAuth, authInfo);
+      if (!matched) return;
+      event.preventDefault();
+      callback(matched.username, matched.password);
+    });
+    nativeTheme.on("updated", () => {
+      syncWindowChromeTheme();
+      refreshTrayIcon();
+      refreshTray(undefined, true);
+    });
 
     keychainNoticeGate = new MacKeychainNoticeGate({
       platform: process.platform,
@@ -1544,6 +1885,24 @@ if (!app.requestSingleInstanceLock()) {
           : shellEnv,
       openExternal: (url) => safeOpenExternal(url),
       getDefaultServerUrl: () => effectiveControlUrl(),
+      getServiceProxy: () => {
+        const cur = settings.get();
+        const plan = buildElectronProxyPlan(cur, { strict: false });
+        return { mode: plan.mode, url: plan.url, no_proxy: plan.noProxy };
+      },
+      getHostUpdateState: () => (updates ? toDeviceRemoteUpdateState(updates.getState()) : null),
+      onHostUpdateCommand: (cmd) => {
+        if (!updates) return;
+        if (cmd.action === "check") {
+          void updates.check({ manual: true, silent: true });
+        } else if (cmd.action === "start") {
+          void updates.startRemoteUpdate();
+        } else if (cmd.action === "cancel") {
+          updates.cancel();
+        } else if (cmd.action === "install") {
+          void updates.install({ silent: true });
+        }
+      },
       onConflict: (conflict) => void handleConflictPrompt(conflict),
       onPairingApprovalNeeded: (pairing) => handlePairingApprovalNeeded(pairing),
       onPairingLockout: (ev) => handlePairingLockout(ev),
@@ -1595,8 +1954,13 @@ if (!app.requestSingleInstanceLock()) {
       },
       beforeQuitAndInstall: async () => {
         quitting = true;
+        keychainNoticeGate?.cancel();
+        splashOverlay?.destroy();
+        splashOverlay = null;
         sideBrowser?.disposeAll();
         flushBoundsSave(mainWindow);
+        tray?.destroy();
+        tray = null;
         if (!supervisorStopped && supervisor) {
           supervisorStopped = true;
           await supervisor.stopForQuit().catch(() => undefined);
@@ -1604,6 +1968,7 @@ if (!app.requestSingleInstanceLock()) {
       },
       onQuitAndInstallFailed: async () => {
         quitting = false;
+        if (!tray) createTray();
         if (supervisorStopped && supervisor) {
           supervisorStopped = false;
           void supervisor.start().catch(() => undefined);
@@ -1612,6 +1977,7 @@ if (!app.requestSingleInstanceLock()) {
       autoUpdater: autoUpdaterAdapter,
       onState: (state: DesktopUpdateState) => {
         broadcast(IPC.updatesStateEvent, state);
+        supervisor?.reportHostUpdateState(toDeviceRemoteUpdateState(state));
         refreshTray();
         const quantizedPct =
           state.status === "downloading" && state.progressPercent !== null
@@ -1627,12 +1993,17 @@ if (!app.requestSingleInstanceLock()) {
 
     installProtocol();
     installIpc();
+    appRuntimeReady = true;
     createMenu();
     createTray();
-    if (!startSilently) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      loadMainWindowApp(mainWindow);
+    } else if (!startSilently) {
       if (process.platform === "darwin") {
         app.setActivationPolicy?.("regular");
-        app.dock?.setIcon(appIconPath());
+        if (!app.isPackaged) {
+          app.dock?.setIcon(appIconPath());
+        }
       }
       mainWindow = createWindow();
     }
@@ -1644,8 +2015,11 @@ if (!app.requestSingleInstanceLock()) {
     platform: process.platform,
     isInstallingUpdate: () => updates?.getState().status === "installing",
     confirmQuit: async () => {
-      const ownership = supervisor?.getState().ownership ?? "stopped";
-      const options = buildQuitDialogContent(tr, ownership);
+      const state = supervisor?.getState();
+      const ownership = state?.ownership ?? "stopped";
+      const options = buildQuitDialogContent(tr, ownership, {
+        modelGatewayManaged: Boolean(state?.status?.model_gateway_managed),
+      });
       // A hidden window must not own a tray-triggered confirmation dialog.
       const result =
         mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()
@@ -1656,11 +2030,14 @@ if (!app.requestSingleInstanceLock()) {
     performShutdown: async () => {
       quitting = true;
       keychainNoticeGate?.cancel();
+      activeNotifications.clear();
       if (updates?.getState().status !== "installing") {
         updates?.dispose();
       }
       tray?.destroy();
       tray = null;
+      splashOverlay?.destroy();
+      splashOverlay = null;
       sideBrowser?.disposeAll();
       cleanupTempPreviewDir();
       flushBoundsSave(mainWindow);

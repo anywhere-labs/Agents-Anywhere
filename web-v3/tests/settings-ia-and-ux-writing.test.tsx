@@ -24,6 +24,7 @@ describe("Four-layer Settings IA, cross-layer wayfinding, and Apple UX copy", ()
     })
     expect(offlineDesktop.map((s) => s.id)).toEqual([
       "general",
+      "providers",
       "notifications",
       "advanced",
       "developer",
@@ -178,7 +179,9 @@ describe("Four-layer Settings IA, cross-layer wayfinding, and Apple UX copy", ()
       "utf8"
     )
     expect(deviceDialogSrc).toContain("!encrypted || Boolean(isLocal && bridge)")
-    expect(deviceDialogSrc).toContain("device.localMcpEncryptedOnlyNote")
+    expect(deviceDialogSrc).toContain("devices.allowLocalMcp")
+    expect(deviceDialogSrc).toContain("devices.allowCloudMcp")
+    expect(deviceDialogSrc).toContain("devices.allowCloudMcpEncryptedHint")
 
     const providersSrc = fs.readFileSync(
       path.join(ROOT, "components/workbench/account-providers-settings.tsx"),
@@ -194,6 +197,16 @@ describe("Four-layer Settings IA, cross-layer wayfinding, and Apple UX copy", ()
     expect(orchesSrc).toContain("DeviceSettingsSignpost")
     expect(orchesSrc).not.toContain("settings.jsExecution")
     expect(orchesSrc).not.toContain("settings.controlledMode")
+
+    // DeviceSettingsSignpost must stack on narrow viewports (mobile/iOS embed) and keep multiDeviceHint
+    // inside the text column so a long hint sentence never squeezes `min-w-0 flex-1` into 1-char vertical lines.
+    const signpostSrc = fs.readFileSync(
+      path.join(ROOT, "components/workbench/device-settings-signpost.tsx"),
+      "utf8"
+    )
+    expect(signpostSrc).toContain("flex flex-col gap-3")
+    expect(signpostSrc).toContain("sm:flex-row sm:items-center sm:justify-between")
+    expect(signpostSrc).not.toContain("flex flex-wrap items-center justify-between")
   })
 
   it("enforces Apple UX Writing guardrails across user-facing copy and preserves exact macOS Keychain notice", () => {
@@ -223,6 +236,9 @@ describe("Four-layer Settings IA, cross-layer wayfinding, and Apple UX copy", ()
       "previews.",
       "e2ee.",
       "device.",
+      "devices.allowLocalMcp",
+      "devices.allowCloudMcp",
+      "devices.mcpToggle",
       "desktop.enroll",
       "desktop.remoteControl",
       "desktop.switch",

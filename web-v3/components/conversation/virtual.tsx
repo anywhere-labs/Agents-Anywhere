@@ -9,13 +9,13 @@
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type * as React from 'react'
 import type { TimelineStore } from '@/lib/timeline/store'
-import { WINDOW } from '@/lib/timeline/store'
+import { TIMELINE_HARD_CAP, TIMELINE_MIN_TURNS, WINDOW } from '@/lib/timeline/store'
 import { clearDiffMemo } from './diff'
 
 export type PressureLevel = 'normal' | 'warning' | 'critical'
 
 /** How far from the viewport a turn keeps its DOM, in viewport heights, by memory level. */
-const NEAR = { normal: 1.5, warning: 0.5, critical: 0.1 } as const
+const NEAR = { normal: 2.0, warning: 0.75, critical: 0.2 } as const
 
 /** Maximum number of remembered step-group / step open flags before evicting oldest entries. */
 const MAX_OPENED_ENTRIES = 1000
@@ -27,11 +27,13 @@ export const threadMemory = {
   level: 'normal' as PressureLevel,
   heights: new Map<string, number>(),
   opened: new Map<string, boolean>(),
+  userFold: new Map<string, { long: boolean; collapsedMaxPx: number }>(),
   listeners: new Set<() => void>(),
   setHeight(key: string, value: number) {
     if (!(value > 0)) return
     if (this.heights.has(key)) this.heights.delete(key)
-    this.heights.set(key, Math.round(value))
+    // Keep 0.01px precision so @3x subpixel blocks unmount/remount at exact height without cumulative rounding drift.
+    this.heights.set(key, Math.round(value * 100) / 100)
     if (this.heights.size > MAX_HEIGHT_ENTRIES) {
       const oldest = this.heights.keys().next().value
       if (oldest !== undefined) this.heights.delete(oldest)
@@ -45,9 +47,18 @@ export const threadMemory = {
       if (oldest !== undefined) this.opened.delete(oldest)
     }
   },
+  setUserFold(key: string, value: { long: boolean; collapsedMaxPx: number }) {
+    if (this.userFold.has(key)) this.userFold.delete(key)
+    this.userFold.set(key, value)
+    if (this.userFold.size > MAX_OPENED_ENTRIES) {
+      const oldest = this.userFold.keys().next().value
+      if (oldest !== undefined) this.userFold.delete(oldest)
+    }
+  },
   reset() {
     this.heights.clear()
     this.opened.clear()
+    this.userFold.clear()
   },
   setLevel(level: PressureLevel) {
     this.level = level
@@ -186,8 +197,6 @@ export const LazyTurn = memo(function LazyTurn({
     if (!pinned || !ref.current) return
     return observePinnedHeight(ref.current, id)
   }, [id, pinned])
-  // Let go of the turn (the window moved past it): forget its height too.
-  useEffect(() => () => void threadMemory.heights.delete(id), [id])
   const drawn = pinned || near
   return (
     <div
@@ -252,8 +261,6 @@ export const LazyBlock = memo(function LazyBlock({
     if (!pinned || !ref.current) return
     return observePinnedHeight(ref.current, id)
   }, [id, pinned])
-
-  useEffect(() => () => void threadMemory.heights.delete(id), [id])
 
   const drawn = pinned || near
   const props = {
@@ -394,7 +401,8 @@ export function VirtualChunkList<T>({
  */
 export function trimWindow(store: TimelineStore, root: Element | null) {
   const s = store.get()
-  const limit = WINDOW[threadMemory.level]
+  const level = threadMemory.level
+  const limit = WINDOW[level]
   if (s.messages.length <= limit || s.loadingOlder) return
   const box = root ? root.getBoundingClientRect() : { top: 0, height: window.innerHeight }
   const scope = root ?? document
@@ -405,12 +413,13 @@ export function trimWindow(store: TimelineStore, root: Element | null) {
       break
     }
   }
-  store.trimHead(limit, protectedSeq)
+  store.trimHead(limit, protectedSeq, TIMELINE_MIN_TURNS[level], TIMELINE_HARD_CAP[level])
 }
 
 function atEnd(root: Element | null) {
   const el = root ?? document.scrollingElement ?? document.documentElement
-  return el.scrollHeight - el.scrollTop - el.clientHeight <= 24
+  if (el instanceof HTMLElement && el.dataset.stickToEnd === 'false') return false
+  return el.scrollHeight - el.scrollTop - el.clientHeight <= 8
 }
 
 /**
@@ -420,15 +429,53 @@ function atEnd(root: Element | null) {
  */
 export function useWindowTrimmer(store: TimelineStore, getRoot: () => Element | null) {
   useEffect(() => {
-    const t = setInterval(() => {
-      const root = getRoot()
-      if (atEnd(root)) trimWindow(store, root)
-    }, 1000)
-    const onLevel = () => trimWindow(store, getRoot())
+    let timer: ReturnType<typeof setInterval> | null = null
+
+    const stopTimer = () => {
+      if (timer !== null) {
+        clearInterval(timer)
+        timer = null
+      }
+    }
+
+    const syncTimer = () => {
+      const hidden = typeof document !== 'undefined' && document.hidden
+      const needsTrim = store.get().messages.length > WINDOW[threadMemory.level]
+      if (!needsTrim || hidden) {
+        stopTimer()
+        return
+      }
+      if (timer === null) {
+        timer = setInterval(() => {
+          const root = getRoot()
+          if (atEnd(root)) trimWindow(store, root)
+          if (store.get().messages.length <= WINDOW[threadMemory.level]) {
+            stopTimer()
+          }
+        }, 1000)
+      }
+    }
+
+    const onLevel = () => {
+      trimWindow(store, getRoot())
+      syncTimer()
+    }
+    const onVisibility = () => syncTimer()
+
+    const unsubscribe = store.subscribe(syncTimer)
     threadMemory.listeners.add(onLevel)
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility)
+    }
+    syncTimer()
+
     return () => {
-      clearInterval(t)
+      stopTimer()
+      unsubscribe()
       threadMemory.listeners.delete(onLevel)
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility)
+      }
     }
   }, [store, getRoot])
 }

@@ -1,0 +1,1014 @@
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+import { AapError, type CallOptions } from "@anywhere-labs/aap";
+
+import { offlineListAgents } from "../src/cli/offline-ops.js";
+import { AGENT_CATALOG, findCatalogAgent, resolveAgentLaunchSpec, scanAgents } from "../src/runtime/agents/agent-catalog.js";
+import { MultiAgentAapHub } from "../src/runtime/agents/multi-agent-aap-hub.js";
+import { CacheDb } from "../src/storage/cache-db.js";
+import { StateDb } from "../src/storage/state-db.js";
+import {
+  LocalWorkBuddyJsonlStore,
+  WbipcClient,
+  WbipcError,
+  WorkBuddyAgentAdapter,
+  WorkBuddyChannel,
+  WorkBuddyTimelineStore,
+  applyStreamChunkToTurn,
+  computeWbipcProof,
+  computeWbipcTicketId,
+  convertContentPartsToWorkBuddyBlocks,
+  mapPendingToInteraction,
+  mapPlanToChecklist,
+  mapQueueItemsToQueuedMessages,
+  mapRequestToTurn,
+  normalizeWbipcConnectPath,
+  openWorkBuddyEnvelope,
+  parseWorkBuddyJsonlTools,
+  probeWorkBuddyInstallation,
+  readWorkBuddyAccountViaWbipc,
+  resolveScopeKey,
+  sealWorkBuddyEnvelope,
+  type WorkBuddyChannelCredentials,
+  type WorkBuddyRemoteEvent,
+  type WorkBuddyTargetInfo,
+  type WorkBuddyTransport,
+} from "../src/runtime/agents/workbuddy/index.js";
+
+const CALL_OPTS: CallOptions = {};
+
+async function makeTempDir(prefix: string): Promise<string> {
+  return mkdtemp(path.join(os.tmpdir(), prefix));
+}
+
+function createMockWbipcServer(options: {
+  socketPath: string;
+  endpointLabel?: string;
+  ticket: string;
+  corruptServerProof?: boolean;
+  onHttpFetch?: (params: Record<string, unknown>) => Promise<Record<string, unknown>> | Record<string, unknown>;
+  onCancel?: (id: unknown) => void;
+}): Promise<{ server: net.Server; close: () => Promise<void> }> {
+  const endpointLabel = options.endpointLabel ?? options.socketPath;
+  const sockets = new Set<net.Socket>();
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+    let buf = "";
+    let authed = false;
+    let clientNonce = "";
+    let serverNonce = "";
+
+    const sendFrame = (obj: Record<string, unknown>) => {
+      if (!socket.destroyed) socket.write(`${JSON.stringify(obj)}\n`);
+    };
+
+    socket.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      while (true) {
+        const nl = buf.indexOf("\n");
+        if (nl < 0) break;
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line) as Record<string, unknown>;
+
+        if (!authed) {
+          if (msg.type === "session_hello") {
+            clientNonce = String(msg.client_nonce ?? "");
+            serverNonce = crypto.randomBytes(16).toString("base64url");
+            const expectedTicketId = computeWbipcTicketId(options.ticket);
+            if (msg.ticket_id !== expectedTicketId) {
+              sendFrame({ type: "session_hello_error", code: "ticket_invalid" });
+              socket.end();
+              return;
+            }
+            const proof = options.corruptServerProof
+              ? "bad-proof"
+              : computeWbipcProof(options.ticket, "server", 1, endpointLabel, clientNonce, serverNonce);
+            sendFrame({
+              type: "session_challenge",
+              protocol: 1,
+              server_nonce: serverNonce,
+              server_proof: proof,
+            });
+            continue;
+          }
+          if (msg.type === "session_prove") {
+            const expectedClientProof = computeWbipcProof(
+              options.ticket,
+              "client",
+              1,
+              endpointLabel,
+              clientNonce,
+              serverNonce,
+            );
+            if (msg.client_proof !== expectedClientProof) {
+              sendFrame({ type: "session_hello_error", code: "ticket_invalid" });
+              socket.end();
+              return;
+            }
+            authed = true;
+            sendFrame({
+              type: "session_hello_ack",
+              pipes: ["wb.request", "wb.entitlement"],
+              connection_epoch: "epoch_test_1",
+            });
+            continue;
+          }
+          continue;
+        }
+
+        if (msg.method === "$/cancel") {
+          const p = (msg.params ?? {}) as Record<string, unknown>;
+          options.onCancel?.(p.id);
+          continue;
+        }
+
+        const id = msg.id;
+        if (msg.method === "broker/GetPipe") {
+          sendFrame({
+            jsonrpc: "2.0",
+            id,
+            result: { channel: "wb.request", methods: ["http.fetch"] },
+          });
+          continue;
+        }
+
+        if (msg.method === "wb.request/http.fetch") {
+          Promise.resolve(options.onHttpFetch?.((msg.params ?? {}) as Record<string, unknown>))
+            .then((res) => {
+              if (res !== undefined) {
+                const status = typeof res.status === "number" ? res.status : 200;
+                const body = res.body !== undefined ? res.body : {};
+                sendFrame({
+                  jsonrpc: "2.0",
+                  id,
+                  result: {
+                    status,
+                    body_b64: Buffer.from(JSON.stringify(body), "utf8").toString("base64"),
+                  },
+                });
+              }
+            })
+            .catch((err) => {
+              sendFrame({
+                jsonrpc: "2.0",
+                id,
+                error: { code: -32000, message: err instanceof Error ? err.message : String(err) },
+              });
+            });
+          continue;
+        }
+
+        sendFrame({
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32601, message: "Method not found", data: { code: "E_METHOD_UNKNOWN" } },
+        });
+      }
+    });
+  });
+
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(options.socketPath, () => {
+      resolve({
+        server,
+        close: () =>
+          new Promise<void>((done) => {
+            for (const s of sockets) s.destroy();
+            sockets.clear();
+            server.close(() => done());
+          }),
+      });
+    });
+  });
+}
+
+test("AGENT_CATALOG registers workbuddy as native AAP without args or CLI installers", () => {
+  const entry = findCatalogAgent(AGENT_CATALOG, "workbuddy");
+  assert.ok(entry);
+  assert.equal(entry.protocol, "aap");
+  assert.equal(entry.native, "workbuddy");
+  assert.equal(entry.supportsArgs, false);
+  assert.deepEqual(entry.install, []);
+
+  const resolved = resolveAgentLaunchSpec({
+    agentId: "workbuddy",
+    catalog: AGENT_CATALOG,
+    config: null,
+    custom: null,
+    program: "/Applications/WorkBuddy.app",
+  });
+  assert.equal(resolved.ok, true);
+  if (resolved.ok) {
+    assert.equal(resolved.spec.native, "workbuddy");
+    assert.equal(resolved.spec.protocol, "aap");
+  }
+});
+
+test("normalizeWbipcConnectPath handles Windows unix: prefix and POSIX paths", () => {
+  assert.equal(normalizeWbipcConnectPath("unix:\\\\.\\pipe\\wbipc-1234", "win32"), "\\\\.\\pipe\\wbipc-1234");
+  assert.equal(normalizeWbipcConnectPath("\\\\.\\pipe\\wbipc-1234", "win32"), "\\\\.\\pipe\\wbipc-1234");
+  assert.equal(normalizeWbipcConnectPath("/tmp/wbipc.sock", "darwin"), "/tmp/wbipc.sock");
+  assert.equal(normalizeWbipcConnectPath("unix:/tmp/wbipc.sock", "linux"), "unix:/tmp/wbipc.sock");
+});
+
+test("probeWorkBuddyInstallation detects running endpoint and macOS app Info.plist version", async (t) => {
+  const tmp = await makeTempDir("aa-wb-probe-");
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+
+  const configDir = path.join(tmp, ".workbuddy");
+  const appPath = path.join(tmp, "WorkBuddy.app");
+  await mkdir(path.join(configDir, "wbipc"), { recursive: true });
+  await mkdir(path.join(appPath, "Contents"), { recursive: true });
+  await writeFile(
+    path.join(appPath, "Contents", "Info.plist"),
+    `<?xml version="1.0"?><plist><dict><key>CFBundleShortVersionString</key><string>5.12.3</string></dict></plist>`,
+    "utf8",
+  );
+  const sockPath = path.join(tmp, "wb.sock");
+  await writeFile(
+    path.join(configDir, "wbipc", "endpoint.json"),
+    JSON.stringify({ endpoint: sockPath, ticket: "secret-ticket" }),
+    "utf8",
+  );
+
+  // Stale discovery file without a live listener reports installed=true (app exists) and running=false.
+  const stale = await probeWorkBuddyInstallation({
+    platform: "darwin",
+    env: { WORKBUDDY_CONFIG_DIR: configDir },
+    appPaths: [appPath],
+  });
+  assert.equal(stale.path, appPath);
+  assert.equal(stale.version, "5.12.3");
+  assert.equal(stale.running, false);
+
+  // Once a live listener accepts connections on the socket, probe reports running=true.
+  const liveMock = await createMockWbipcServer({ socketPath: sockPath, ticket: "secret-ticket" });
+  t.after(() => liveMock.close());
+  const installed = await probeWorkBuddyInstallation({
+    platform: "darwin",
+    env: { WORKBUDDY_CONFIG_DIR: configDir },
+    appPaths: [appPath],
+  });
+  assert.equal(installed.path, appPath);
+  assert.equal(installed.version, "5.12.3");
+  assert.equal(installed.running, true);
+
+  const missing = await probeWorkBuddyInstallation({
+    platform: "darwin",
+    env: { WORKBUDDY_CONFIG_DIR: path.join(tmp, "missing") },
+    appPaths: [path.join(tmp, "Missing.app")],
+  });
+  assert.equal(missing.path, undefined);
+  assert.equal(missing.running, false);
+});
+
+test("WbipcClient completes mutual HMAC-SHA256 handshake, calls httpFetch, rejects bad server proof, and cancels on timeout", async (t) => {
+  const tmp = await makeTempDir("aa-wb-ipc-");
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+
+  const socketPath = path.join(tmp, "wbipc.sock");
+  const ticket = "test-ticket-value-0123456789";
+  let cancelledId: unknown = null;
+
+  const mock = await createMockWbipcServer({
+    socketPath,
+    ticket,
+    onCancel: (id) => {
+      cancelledId = id;
+    },
+    onHttpFetch: async (params) => {
+      if (params.path === "/console/accounts") {
+        return {
+          status: 200,
+          body: {
+            code: 0,
+            data: { accounts: [{ type: "personal", uid: "u_42", nickname: "Alice", email: "alice@example.com" }] },
+          },
+        };
+      }
+      if (params.path === "/slow") {
+        // Deliberately never resolve to trigger timeout + $/cancel.
+        await new Promise(() => {});
+      }
+      return { status: 401, body: { code: 401, message: "unauthorized" } };
+    },
+  });
+  t.after(() => mock.close());
+
+  const client = await WbipcClient.connect({ endpoint: socketPath, ticket });
+  t.after(() => client.close());
+  assert.deepEqual(client.pipes, ["wb.request", "wb.entitlement"]);
+  assert.equal(client.connectionEpoch, "epoch_test_1");
+
+  const account = await client.httpFetch<{ accounts: Array<{ uid: string; nickname: string }> }>(
+    "GET",
+    "/console/accounts",
+  );
+  assert.equal(account.accounts[0]?.uid, "u_42");
+  assert.equal(account.accounts[0]?.nickname, "Alice");
+
+  // 401 maps to E_CONSENT_REQUIRED.
+  await assert.rejects(
+    () => client.httpFetch("GET", "/protected"),
+    (err: unknown) => err instanceof WbipcError && err.code === "E_CONSENT_REQUIRED",
+  );
+
+  // Timeout emits $/cancel.
+  await assert.rejects(
+    () => client.httpFetch("GET", "/slow", undefined, { timeoutMs: 60 }),
+    (err: unknown) => err instanceof WbipcError && err.code === "E_TIMEOUT",
+  );
+  await new Promise((r) => setTimeout(r, 40));
+  assert.notEqual(cancelledId, null);
+
+  // Bad server proof must fail with E_ENDPOINT_UNTRUSTED.
+  const badSock = path.join(tmp, "wbipc-bad.sock");
+  const badMock = await createMockWbipcServer({
+    socketPath: badSock,
+    ticket,
+    corruptServerProof: true,
+  });
+  t.after(() => badMock.close());
+
+  await assert.rejects(
+    () => WbipcClient.connect({ endpoint: badSock, ticket }),
+    (err: unknown) => err instanceof WbipcError && err.code === "E_ENDPOINT_UNTRUSTED",
+  );
+
+  // readWorkBuddyAccountViaWbipc reads discovery file and reports authenticated label.
+  const configDir = path.join(tmp, ".workbuddy");
+  await mkdir(path.join(configDir, "wbipc"), { recursive: true });
+  await writeFile(path.join(configDir, "wbipc", "endpoint.json"), JSON.stringify({ endpoint: socketPath, ticket }), "utf8");
+  const auth = await readWorkBuddyAccountViaWbipc({ env: { WORKBUDDY_CONFIG_DIR: configDir } });
+  assert.equal(auth.status, "authenticated");
+  assert.equal(auth.accountLabel, "Alice");
+});
+
+test("WorkBuddy envelope AES-256-GCM + HMAC-SHA256 seal/open, tamper rejection, and scope key resolution", () => {
+  const encKey = crypto.randomBytes(32).toString("base64");
+  const signKey = crypto.randomBytes(32).toString("base64");
+  const creds: Pick<WorkBuddyChannelCredentials, "keyVersion" | "encryptionKeys" | "signingKeys"> = {
+    keyVersion: 7,
+    encryptionKeys: {
+      "executor:*": encKey,
+      "convmsg:#u_1": encKey,
+      "exact:chan": encKey,
+    },
+    signingKeys: {
+      "executor:*": signKey,
+      "convmsg:#u_1": signKey,
+      "exact:chan": signKey,
+    },
+  };
+
+  assert.equal(resolveScopeKey(creds.encryptionKeys, "exact:chan"), encKey);
+  assert.equal(resolveScopeKey(creds.encryptionKeys, "convmsg:room#u_1"), encKey);
+  assert.equal(resolveScopeKey(creds.encryptionKeys, "executor:dev_1"), encKey);
+  assert.throws(() => resolveScopeKey(creds.encryptionKeys, "other:room"), /CHANNEL_SCOPE_NOT_GRANTED/);
+
+  const payload = { id: "req_1", method: "wb:conversations:list", args: [{ limit: 20 }] };
+  const envelope = sealWorkBuddyEnvelope(payload, creds, "executor:dev_1", "client_dev_1");
+  const opened = openWorkBuddyEnvelope(envelope as unknown as Record<string, unknown>, creds, "executor:dev_1");
+  assert.deepEqual(JSON.parse(opened.toString("utf8")), payload);
+
+  // Tampered ciphertext must fail HMAC verification before decryption.
+  assert.throws(
+    () =>
+      openWorkBuddyEnvelope(
+        { ...envelope, ciphertext: Buffer.from("tampered").toString("base64") },
+        creds,
+        "executor:dev_1",
+      ),
+    /INVALID_SIGNATURE/,
+  );
+
+  // Wrong key version must fail fast.
+  assert.throws(
+    () => openWorkBuddyEnvelope({ ...envelope, keyVersion: 99 }, creds, "executor:dev_1"),
+    /INVALID_ENVELOPE/,
+  );
+});
+
+test("WorkBuddyChannel enforces www.workbuddy.cn host allowlist for WS and publish URLs", async () => {
+  const fakeWbipc = {
+    pipes: ["wb.request"],
+    connectionEpoch: "e1",
+    getPipe: async () => ({ channel: "wb.request", methods: ["http.fetch"] }),
+    httpFetch: async <T = Record<string, unknown>>(_m: string, urlPath: string): Promise<T> => {
+      if (urlPath === "/console/accounts") {
+        return { accounts: [{ type: "personal", uid: "u_1", nickname: "Bob" }] } as T;
+      }
+      if (urlPath.includes("/devices/online")) {
+        return { devices: [{ deviceId: "dev_local", displayName: "Mac", remoteViewFlag: 1, onlineFlag: 1 }] } as T;
+      }
+      if (urlPath === "/edge-cloud/credentials") {
+        return {
+          cfWsUrl: "wss://evil.example.com/ws",
+          apisixPublishUrl: "https://www.workbuddy.cn/publish",
+          connectToken: "tok",
+          publishToken: "pub",
+          keyVersion: 1,
+          encryptionKeys: {},
+          signingKeys: {},
+        } as T;
+      }
+      throw new Error(`unexpected ${urlPath}`);
+    },
+    close: () => {},
+  };
+
+  await assert.rejects(
+    () =>
+      WorkBuddyChannel.connect({
+        connectWbipc: async () => fakeWbipc,
+        targetDeviceId: "dev_local",
+      }),
+    (err: unknown) => err instanceof AapError && /Untrusted WorkBuddy channel host/u.test(err.message),
+  );
+});
+
+test("LocalWorkBuddyJsonlStore parses function_call/function_call_result and guards unsafe session IDs", async (t) => {
+  const tmp = await makeTempDir("aa-wb-jsonl-");
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+
+  const sample = [
+    JSON.stringify({ type: "function_call", callId: "call_1", name: "Bash", arguments: JSON.stringify({ command: "ls -la" }) }),
+    JSON.stringify({ type: "function_call_result", callId: "call_1", output: "README.md\nsrc\n", status: "success" }),
+    "not valid json",
+    JSON.stringify({ type: "function_call", callId: "call_2", name: "Read", arguments: "plain-arg" }),
+  ].join("\n");
+
+  const parsed = parseWorkBuddyJsonlTools(sample);
+  assert.equal(parsed.size, 2);
+  assert.deepEqual(parsed.get("call_1")?.input, { command: "ls -la" });
+  assert.equal(parsed.get("call_1")?.output, "README.md\nsrc\n");
+  assert.equal(parsed.get("call_2")?.input, "plain-arg");
+
+  const projDir = path.join(tmp, "projects", "-Users-me-repo");
+  await mkdir(projDir, { recursive: true });
+  await writeFile(path.join(projDir, "sess_abc.jsonl"), sample, "utf8");
+
+  const store = new LocalWorkBuddyJsonlStore(tmp, true);
+  const tools = await store.readToolDetails("sess_abc");
+  assert.deepEqual(tools.get("call_1")?.input, { command: "ls -la" });
+  // Path traversal sessionId must be rejected safely.
+  assert.equal((await store.readToolDetails("../etc/passwd")).size, 0);
+
+  // Disabled store returns empty map without touching disk.
+  const disabledStore = new LocalWorkBuddyJsonlStore(tmp, false);
+  assert.equal((await disabledStore.readToolDetails("sess_abc")).size, 0);
+});
+
+test("model projections handle thinking, local tool enrichment, stream chunks, pending forms, plans, queues, and timeline paging", async (t) => {
+  const tmp = await makeTempDir("aa-wb-model-");
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+
+  const localTools = parseWorkBuddyJsonlTools(
+    [
+      JSON.stringify({ type: "function_call", callId: "c1", name: "Bash", arguments: JSON.stringify({ command: "echo hi" }) }),
+      JSON.stringify({ type: "function_call_result", callId: "c1", output: "hi\n", status: "success" }),
+    ].join("\n"),
+  );
+
+  const turn = mapRequestToTurn({
+    sessionId: "s1",
+    seq: 100,
+    fallbackIso: "2026-12-14T00:00:00.000Z",
+    clientMsgId: "cm_1",
+    localTools,
+    request: {
+      id: "req_1",
+      state: "completed",
+      timestamp: 1_765_670_400_000,
+      userMessage: [{ type: "text", text: "Run echo hi" }],
+      assistantMessage: [
+        { type: "reasoning", text: "Need to run Bash." },
+        { type: "tool", toolCallId: "c1", toolName: "Bash", summary: "Ran bash", status: "success" },
+        { type: "tool", toolCallId: "c2", toolName: "Read", summary: "Read README.md", status: "success" },
+        { type: "text", text: "Done: hi" },
+      ],
+    },
+  });
+
+  assert.equal(turn.status, "completed");
+  assert.equal(turn.items.find((i) => i.type === "thinking")?.text, "Need to run Bash.");
+  const enrichedTool = turn.items.find((i) => i.type === "tool" && i.title === "Bash");
+  assert.ok(enrichedTool && enrichedTool.type === "tool");
+  assert.deepEqual(enrichedTool.input, { command: "echo hi" });
+  assert.equal(enrichedTool.output, "hi\n");
+  const fallbackTool = turn.items.find((i) => i.type === "tool" && i.title === "Read");
+  assert.ok(fallbackTool && fallbackTool.type === "tool");
+  assert.deepEqual(fallbackTool.input, { summary: "Read README.md" });
+
+  // Live stream deltas
+  let streamingTurn = mapRequestToTurn({
+    sessionId: "s1",
+    seq: 101,
+    fallbackIso: "2026-12-14T00:00:00.000Z",
+    request: { id: "req_2", state: "running", userMessage: "Hello" },
+  });
+  streamingTurn = applyStreamChunkToTurn(streamingTurn, {
+    update: { sessionUpdate: "agent_thought_chunk", content: { text: "Thinking..." } },
+  })!;
+  streamingTurn = applyStreamChunkToTurn(streamingTurn, {
+    update: { sessionUpdate: "agent_message_chunk", content: { text: "Hel" } },
+  })!;
+  streamingTurn = applyStreamChunkToTurn(streamingTurn, {
+    update: { sessionUpdate: "agent_message_chunk", content: { text: "lo!" } },
+  })!;
+  assert.equal(streamingTurn.items.find((i) => i.type === "thinking")?.text, "Thinking...");
+  const msg = streamingTurn.items.find((i) => i.type === "message");
+  assert.ok(msg && msg.type === "message");
+  assert.equal(msg.parts[0]?.type === "text" ? msg.parts[0].text : "", "Hello!");
+
+  // Pending interactions: approval, question form, and desktop-only notice
+  const approval = mapPendingToInteraction({
+    pendingId: "p_approve",
+    toolName: "Bash",
+    title: "Allow Bash?",
+    options: [
+      { optionId: "allow_once", label: "Allow once" },
+      { optionId: "reject", label: "Deny" },
+    ],
+  });
+  assert.equal(approval?.interaction.role, "approval");
+  assert.equal(approval?.desktopOnly, false);
+  assert.equal(approval?.interaction.actions.length, 2);
+
+  const form = mapPendingToInteraction({
+    pendingId: "p_q",
+    title: "Pick target",
+    questions: [
+      { id: "env", question: "Environment?", options: [{ label: "Staging", value: "staging" }, { label: "Prod", value: "prod" }] },
+      { id: "tags", question: "Tags?", multiSelect: true, options: ["a", "b"] },
+    ],
+  });
+  assert.equal(form?.interaction.role, "question");
+  assert.equal(form?.isQuestionForm, true);
+  assert.equal(form?.interaction.actions[0]?.kind, "form");
+
+  const desktopOnly = mapPendingToInteraction({
+    pendingId: "p_plugin",
+    inputType: "plugin_recommendation",
+    title: "Reconnect Feishu",
+  });
+  assert.equal(desktopOnly?.desktopOnly, true);
+  assert.equal(desktopOnly?.interaction.role, "notice");
+
+  // Plan checklist + native queue items + content parts conversion
+  const checklist = mapPlanToChecklist({
+    entries: [
+      { id: "1", content: "Read code", status: "completed" },
+      { id: "2", content: "Write tests", status: "in_progress" },
+    ],
+  });
+  assert.deepEqual(
+    checklist.map((c) => [c.id, c.status]),
+    [
+      ["1", "completed"],
+      ["2", "in_progress"],
+    ],
+  );
+
+  const queued = mapQueueItemsToQueuedMessages([{ id: "q1", text: "Follow up", createdAt: 1_765_670_400_000 }]);
+  assert.equal(queued.length, 1);
+  assert.equal(queued[0]?.id, "q1");
+
+  const imgFile = path.join(tmp, "dot.png");
+  await writeFile(imgFile, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  const blocks = await convertContentPartsToWorkBuddyBlocks([
+    { type: "text", text: "Inspect this" },
+    { type: "attachment", path: imgFile, media_type: "image/png", name: "dot.png" },
+    { type: "file_ref", path: "/tmp/example.ts", label: "example.ts" },
+  ]);
+  assert.equal(blocks.length, 3);
+  assert.equal(blocks[1]?.type, "image");
+  assert.equal(typeof blocks[1]?.data, "string");
+  assert.equal(blocks[2]?.type, "resource_link");
+
+  // TimelineStore prepending and divergence reset
+  const store = new WorkBuddyTimelineStore("s1");
+  const first = store.merge({ records: [{ id: "r2" }, { id: "r3" }], hasOlder: true }, false);
+  assert.equal(first.reset, false);
+  const older = store.merge({ records: [{ id: "r1" }], hasOlder: false }, true);
+  assert.equal(older.reset, false);
+  assert.equal(store.records.map((r) => r.id).join(","), "r1,r2,r3");
+  assert.equal(store.seqOf("r1") < store.seqOf("r2"), true);
+  const diverged = store.merge({ records: [{ id: "r99" }], hasOlder: false }, false);
+  assert.equal(diverged.reset, true);
+  assert.deepEqual(store.records.map((r) => r.id), ["r99"]);
+});
+
+test("WorkBuddyAgentAdapter drives full AAP session lifecycle, queue, selections, approvals, commands, and realtime push", async (t) => {
+  const tmp = await makeTempDir("aa-wb-adapter-");
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+
+  const eventListeners = new Set<(event: WorkBuddyRemoteEvent) => void>();
+  const calls: Array<{ method: string; args: readonly unknown[] }> = [];
+
+  const sessions = new Map<string, Record<string, unknown>>([
+    [
+      "conv_1",
+      {
+        id: "conv_1",
+        title: "Initial Task",
+        state: "idle",
+        updatedAt: 1_765_670_400_000,
+        createdAt: 1_765_670_300_000,
+        pinned: false,
+        unread: true,
+        space: { id: "ws_1", name: "repo", cwd: tmp },
+        configManager: {
+          modelId: "claude-sonnet",
+          permissionMode: "default",
+          thoughtLevel: "medium",
+          mode: "agent",
+          expertId: "",
+          workspaceId: "ws_1",
+        },
+      },
+    ],
+  ]);
+
+  const requestsByConv = new Map<string, Array<Record<string, unknown>>>([
+    [
+      "conv_1",
+      [
+        {
+          id: "req_init",
+          requestSeq: 1,
+          state: "completed",
+          timestamp: 1_765_670_350_000,
+          userMessage: [{ type: "text", text: "Hi WorkBuddy" }],
+          assistantMessage: [{ type: "text", text: "Hello!" }],
+        },
+      ],
+    ],
+  ]);
+
+  let queueItems: Array<Record<string, unknown>> = [];
+  let pendingInfo: Record<string, unknown> | null = null;
+
+  const target: WorkBuddyTargetInfo = {
+    uid: "u_1",
+    accountLabel: "Alice",
+    targetDeviceId: "dev_local",
+    targetDeviceName: "MacBook",
+    appVersion: "5.12.3",
+    isLocalMachine: true,
+    configDir: tmp,
+  };
+
+  const mockTransport: WorkBuddyTransport = {
+    target,
+    generation: 1,
+    connected: true,
+    ensureConnected: async () => {},
+    onEvent: (fn) => {
+      eventListeners.add(fn);
+      return () => eventListeners.delete(fn);
+    },
+    onDisconnect: () => () => {},
+    close: async () => {},
+    invoke: async <T = unknown>(method: string, args: readonly unknown[] = []): Promise<T> => {
+      calls.push({ method, args });
+      switch (method) {
+        case "wb:conversations:list":
+          return { items: [...sessions.values()] } as T;
+        case "wb:conversations:get": {
+          const sid = String(args[0]);
+          const row = sessions.get(sid);
+          if (!row) throw new AapError("not_found", "not found");
+          return row as T;
+        }
+        case "wb:conversations:requests": {
+          const sid = String(args[0]);
+          return { items: requestsByConv.get(sid) ?? [], hasOlder: false } as T;
+        }
+        case "wb:conversations:getPendingInfo":
+          return (pendingInfo ?? {}) as T;
+        case "wb:conversations:queueItems":
+          return { items: queueItems } as T;
+        case "wb:conversations:create": {
+          const created = {
+            id: "conv_new",
+            title: "新对话",
+            state: "idle",
+            updatedAt: Date.now(),
+            createdAt: Date.now(),
+            space: { id: "ws_1", cwd: tmp },
+            configManager: { modelId: "claude-sonnet", permissionMode: "default", thoughtLevel: "medium", mode: "agent" },
+          };
+          sessions.set("conv_new", created);
+          requestsByConv.set("conv_new", []);
+          return created as T;
+        }
+        case "wb:conversations:sendPrompt": {
+          const sid = String(args[0]);
+          const opts = (args[2] ?? {}) as Record<string, unknown>;
+          if (opts.queueDelivery === "queue") {
+            const qid = `q_${queueItems.length + 1}`;
+            queueItems.push({ id: qid, content: args[1], createdAt: Date.now() });
+            return { queued: true, queueItemId: qid } as T;
+          }
+          const reqId = `req_${Date.now()}`;
+          const row = sessions.get(sid);
+          if (row) row.state = "running";
+          const list = requestsByConv.get(sid) ?? [];
+          list.push({
+            id: reqId,
+            requestSeq: list.length + 1,
+            state: "running",
+            timestamp: Date.now(),
+            userMessage: args[1],
+            assistantMessage: [],
+          });
+          requestsByConv.set(sid, list);
+          return { requestId: reqId } as T;
+        }
+        case "wb:conversations:queueDelete": {
+          const qid = String(args[1]);
+          queueItems = queueItems.filter((q) => q.id !== qid);
+          return { ok: true } as T;
+        }
+        case "wb:conversations:queueSendNow": {
+          const qid = String(args[1]);
+          queueItems = queueItems.filter((q) => q.id !== qid);
+          return { ok: true } as T;
+        }
+        case "wb:conversations:cancelByUser":
+        case "wb:conversations:cancel": {
+          const row = sessions.get(String(args[0]));
+          if (row) row.state = "idle";
+          return { ok: true } as T;
+        }
+        case "wb:conversations:rename": {
+          const row = sessions.get(String(args[0]));
+          if (row) row.title = String(args[1]);
+          return { ok: true } as T;
+        }
+        case "wb:conversations:fork": {
+          const forked = { ...sessions.get(String(args[0]))!, id: "conv_forked", title: "Forked" };
+          sessions.set("conv_forked", forked);
+          requestsByConv.set("conv_forked", [...(requestsByConv.get(String(args[0])) ?? [])]);
+          return forked as T;
+        }
+        case "wb:conversations:delete": {
+          sessions.delete(String(args[0]));
+          return { ok: true } as T;
+        }
+        case "wb:conversations:pin":
+        case "wb:conversations:unpin": {
+          const row = sessions.get(String(args[0]));
+          if (row) row.pinned = method.endsWith(":pin");
+          return { ok: true } as T;
+        }
+        case "wb:conversations:markRead": {
+          const row = sessions.get(String(args[0]));
+          if (row) row.unread = false;
+          return { ok: true } as T;
+        }
+        case "wb:conversations:configSetModel":
+        case "wb:conversations:configSetPermissionMode":
+        case "wb:conversations:configSetThoughtLevel":
+        case "wb:conversations:configSetMode":
+        case "wb:conversations:configSetExpert":
+        case "wb:conversations:configSetWorkspace":
+          return { ok: true } as T;
+        case "wb:conversations:resolvePending":
+        case "wb:conversations:rejectPending":
+          pendingInfo = null;
+          return { ok: true } as T;
+        case "wb:models:list":
+          return {
+            items: [
+              { id: "claude-sonnet", name: "Claude Sonnet", supportsReasoning: true, supportsImages: true },
+              { id: "gpt-5", name: "GPT-5", supportsReasoning: true, supportsImages: true },
+            ],
+          } as T;
+        case "wb:models:listCustom":
+        case "wb:experts:list":
+        case "wb:skills:list":
+        case "wb:connectors:list":
+        case "wb:automations:list":
+        case "wb:artifacts:list":
+        case "wb:changes:manifests":
+          return { items: [] } as T;
+        case "wb:workspaces:list":
+          return { items: [{ id: "ws_1", name: "repo", cwd: tmp }] } as T;
+        default:
+          return {} as T;
+      }
+    },
+  };
+
+  const adapter = await WorkBuddyAgentAdapter.connect({
+    transport: mockTransport,
+    defaultCwd: tmp,
+    listPollMs: 60_000,
+    activePollMs: 60_000,
+    idlePollMs: 60_000,
+  });
+  t.after(() => adapter.close());
+
+  // 1. Agent descriptor & context
+  const { agents } = await adapter.getAgents({}, CALL_OPTS);
+  assert.equal(agents[0]?.id, "workbuddy");
+  assert.equal(agents[0]?.auth?.status, "authenticated");
+  assert.equal(agents[0]?.auth?.account_label, "Alice");
+
+  const ctx = await adapter.inspectContext({ agent: "workbuddy", cwd: tmp }, CALL_OPTS);
+  assert.equal(ctx.agent.id, "workbuddy");
+  assert.ok(ctx.selections.some((s) => s.id === "model"));
+  assert.ok(ctx.commands.some((c) => c.id === "wb-status"));
+
+  // 2. Sessions & snapshot
+  const listed = await adapter.getSessions({ agent: "workbuddy" }, CALL_OPTS);
+  assert.equal(listed.sessions.length, 1);
+  assert.equal(listed.sessions[0]?.id, "conv_1");
+
+  const snap = await adapter.getSnapshot({ session_id: "conv_1" }, CALL_OPTS);
+  assert.equal(snap.session.title, "Initial Task");
+  const timeline = await adapter.getTimeline({ session_id: "conv_1", max_turns: 20 }, CALL_OPTS);
+  assert.equal(timeline.turns.length, 1);
+
+  // 3. Selections
+  await adapter.setSelections(
+    { session_id: "conv_1", values: { model: "gpt-5", thought_level: "high", permission: "fullAccess" } },
+    CALL_OPTS,
+  );
+  assert.ok(calls.some((c) => c.method === "wb:conversations:configSetModel" && c.args[1] === "gpt-5"));
+  assert.ok(calls.some((c) => c.method === "wb:conversations:configSetThoughtLevel" && c.args[1] === "high"));
+  assert.ok(calls.some((c) => c.method === "wb:conversations:configSetPermissionMode" && c.args[1] === "fullAccess"));
+
+  // 4. Send, native queue, promote, cancel, interrupt
+  const sent = await adapter.send(
+    { session_id: "conv_1", client_msg_id: "cm_start", parts: [{ type: "text", text: "Start work" }] },
+    CALL_OPTS,
+  );
+  assert.equal(sent.outcome, "started");
+
+  const queuedRes = await adapter.send(
+    { session_id: "conv_1", client_msg_id: "cm_queue", parts: [{ type: "text", text: "Queued item" }], delivery: "queue" },
+    CALL_OPTS,
+  );
+  assert.equal(queuedRes.outcome, "queued");
+  assert.ok(queuedRes.queue_id);
+
+  await adapter.promoteQueued({ session_id: "conv_1", queue_id: queuedRes.queue_id!, mode: "steer" }, CALL_OPTS);
+  assert.ok(calls.some((c) => c.method === "wb:conversations:queueSendNow"));
+
+  await adapter.interrupt({ session_id: "conv_1" }, CALL_OPTS);
+  assert.ok(calls.some((c) => c.method === "wb:conversations:cancelByUser" || c.method === "wb:conversations:cancel"));
+
+  // 5. Pending approval + AskUserQuestion interact
+  pendingInfo = {
+    pendingId: "p_1",
+    toolName: "Bash",
+    title: "Run tests?",
+    options: [{ optionId: "allow_once", label: "Allow" }],
+  };
+  await adapter.runCommand({ session_id: "conv_1", command_id: "wb-refresh" }, CALL_OPTS);
+  const snapWithPending = await adapter.getSnapshot({ session_id: "conv_1" }, CALL_OPTS);
+  assert.equal(snapWithPending.interactions.length, 1);
+  const resolved = await adapter.interact(
+    { session_id: "conv_1", interaction_id: snapWithPending.interactions[0]!.id, action_id: "allow_once" },
+    CALL_OPTS,
+  );
+  assert.equal(resolved.resolved, true);
+  assert.ok(calls.some((c) => c.method === "wb:conversations:resolvePending" && c.args[1] === "p_1"));
+
+  // 6. Realtime push: planUpdate updates checklist slot
+  for (const fn of eventListeners) {
+    fn({
+      type: "wb.event.v1",
+      event: "wb:conversation:planUpdate",
+      deviceId: "dev_local",
+      conversationId: "conv_1",
+      payload: {
+        conversationId: "conv_1",
+        entries: [{ id: "step1", content: "Ship WorkBuddy", status: "in_progress" }],
+      },
+    });
+  }
+  const snapAfterPlan = await adapter.getSnapshot({ session_id: "conv_1" }, CALL_OPTS);
+  assert.equal(snapAfterPlan.slots.some((s) => s.kind === "checklist"), true);
+
+  // 7. Rename, action, command, fork, create & delete
+  await adapter.renameSession({ session_id: "conv_1", title: "Renamed Task" }, CALL_OPTS);
+  assert.equal(sessions.get("conv_1")?.title, "Renamed Task");
+
+  const statusCmd = await adapter.runCommand({ session_id: "conv_1", command_id: "wb-status" }, CALL_OPTS);
+  assert.ok(statusCmd.notice && statusCmd.notice.length > 0);
+
+  await adapter.runSessionAction({ session_id: "conv_1", action_id: "pin" }, CALL_OPTS);
+  assert.equal(sessions.get("conv_1")?.pinned, true);
+
+  const forked = await adapter.forkSession({ session_id: "conv_1" }, CALL_OPTS);
+  assert.equal(forked.session.id, "conv_forked");
+
+  const created = await adapter.createSession({ agent: "workbuddy", cwd: tmp }, CALL_OPTS);
+  assert.equal(created.session.id, "conv_new");
+
+  await adapter.deleteSession({ session_id: "conv_new" }, CALL_OPTS);
+  assert.equal(sessions.has("conv_new"), false);
+});
+
+test("legacy custom_agents row colliding with built-in catalog ID never crashes scanAgents or hijacks built-in WorkBuddy", async (t) => {
+  const dir = await makeTempDir("aa-workbuddy-collision-");
+  t.after(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const stateDb = new StateDb(dir);
+  const cacheDb = new CacheDb(dir);
+  t.after(() => {
+    cacheDb.close();
+    stateDb.close();
+  });
+
+  // Simulate a device that previously added a custom `workbuddy` wrapper before v3.0.0-beta.6 made it built-in.
+  stateDb.upsertCustomAgent({
+    agentId: "workbuddy",
+    name: "Legacy Custom WorkBuddy",
+    protocol: "aap",
+    command: "/nonexistent/legacy-workbuddy-aap",
+    args: ["aap", "--write"],
+    env: {},
+    enabled: false,
+  });
+  stateDb.upsertCustomAgent({
+    agentId: "my-custom",
+    name: "My Custom Agent",
+    protocol: "acp",
+    command: "/usr/bin/my-custom",
+    args: [],
+    env: {},
+    enabled: false,
+  });
+
+  const probeBinary = async () => ({ path: "/mock/bin" });
+  const probeTool = async () => false;
+
+  const scanned = await scanAgents({
+    catalog: AGENT_CATALOG,
+    customAgents: stateDb.listCustomAgents(),
+    cacheDb,
+    forceRefresh: true,
+    probeBinary,
+    probeTool,
+  });
+  assert.equal(scanned.filter((e) => e.agent_id === "workbuddy").length, 1);
+  assert.equal(scanned.find((e) => e.agent_id === "workbuddy")?.kind, "builtin");
+  assert.equal(scanned.filter((e) => e.agent_id === "my-custom").length, 1);
+  assert.equal(scanned.find((e) => e.agent_id === "my-custom")?.kind, "custom");
+
+  // Second scan hits cache without error or duplicate entries.
+  const cachedScan = await scanAgents({
+    catalog: AGENT_CATALOG,
+    customAgents: stateDb.listCustomAgents(),
+    cacheDb,
+    forceRefresh: false,
+    probeBinary,
+    probeTool,
+  });
+  assert.equal(cachedScan.filter((e) => e.agent_id === "workbuddy").length, 1);
+
+  const hub = new MultiAgentAapHub({
+    stateDb,
+    cacheDb,
+    catalog: AGENT_CATALOG,
+    probeBinary,
+    probeTool,
+  });
+  t.after(async () => {
+    await hub.dispose();
+  });
+
+  assert.equal(hub.knownAgentIds().filter((id) => id === "workbuddy").length, 1);
+  assert.equal(hub.runtimeInfo("workbuddy").kind, "builtin");
+  assert.equal(hub.runtimeInfo("workbuddy").name, "WorkBuddy");
+  assert.equal(hub.runtimeInfo("my-custom").kind, "custom");
+
+  const resolved = await hub.resolveSpec("workbuddy");
+  assert.equal(resolved.ok, true);
+  if (resolved.ok) {
+    assert.equal(resolved.spec.native, "workbuddy");
+    assert.notEqual(resolved.spec.command, "/nonexistent/legacy-workbuddy-aap");
+  }
+
+  const offline = await offlineListAgents({ dataDir: dir, probeBinary }, true);
+  assert.equal(offline.agents.filter((a) => a.agent_id === "workbuddy").length, 1);
+  assert.equal(offline.agents.find((a) => a.agent_id === "workbuddy")?.kind, "builtin");
+  assert.equal(offline.agents.find((a) => a.agent_id === "my-custom")?.kind, "custom");
+});

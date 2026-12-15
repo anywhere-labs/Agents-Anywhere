@@ -8,8 +8,18 @@ import { Button } from "@/components/ui/button"
 import { GLASS_PILL_SURFACE } from "@/components/ui/glass-pill"
 import { cn } from "@/lib/utils"
 
+const AT_END_UI_THRESHOLD_PX = 48
+const STICK_REENGAGE_PX = 8
+const SCROLLABLE_THRESHOLD_PX = 24
+
 function prefersReducedMotion(): boolean {
   return typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
+}
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!target || !(target instanceof HTMLElement)) return false
+  const tag = target.tagName
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable
 }
 
 interface ScrollerState {
@@ -23,6 +33,7 @@ interface ScrollerActions {
   onContentMutated: () => void
   registerViewport: (node: HTMLDivElement | null) => void
   onViewportScroll: (el: HTMLDivElement) => void
+  onUserScrollUpIntent: () => void
 }
 
 const MessageScrollerStateContext = React.createContext<ScrollerState | null>(null)
@@ -51,12 +62,40 @@ export function useMessageScrollerVisibility() {
 function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
   const viewportRef = React.useRef<HTMLDivElement | null>(null)
   const stickToEndRef = React.useRef(true)
+  const lastScrollTopRef = React.useRef(0)
+  const smoothScrollTokenRef = React.useRef(0)
+  const smoothScrollingToEndRef = React.useRef(false)
+  const smoothCleanupRef = React.useRef<(() => void) | null>(null)
+  const programmaticTargetRef = React.useRef<number | null>(null)
   const anchorRafRef = React.useRef<number | null>(null)
   const [atEnd, setAtEnd] = React.useState(true)
   const [scrollable, setScrollable] = React.useState(false)
-  // The first item (or virtual block within a long turn) in view and where it sits; content that changes size above it
-  // must not move it (see settle).
-  const anchorRef = React.useRef<{ key?: string; blockId?: string; node: HTMLElement; top: number } | null>(null)
+  // The first item (or virtual block within a long turn) in view and its scroll-invariant content offset
+  // (`scrollTop + (node.top - viewport.top)`). Storing the content offset ensures user scrolls between
+  // anchor capture and a ResizeObserver callback never produce a false snap-back delta.
+  const anchorRef = React.useRef<{ key?: string; blockId?: string; node: HTMLElement; contentTop: number } | null>(
+    null
+  )
+
+  const syncStickAttr = React.useCallback((stick: boolean) => {
+    const el = viewportRef.current
+    if (el) el.dataset.stickToEnd = stick ? "true" : "false"
+  }, [])
+
+  const setStickToEnd = React.useCallback(
+    (stick: boolean) => {
+      stickToEndRef.current = stick
+      syncStickAttr(stick)
+    },
+    [syncStickAttr]
+  )
+
+  const cancelSmoothTracking = React.useCallback(() => {
+    smoothScrollTokenRef.current += 1
+    smoothScrollingToEndRef.current = false
+    smoothCleanupRef.current?.()
+    smoothCleanupRef.current = null
+  }, [])
 
   const cancelAnchorCapture = React.useCallback(() => {
     if (anchorRafRef.current !== null && typeof cancelAnimationFrame === "function") {
@@ -65,7 +104,19 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
     anchorRafRef.current = null
   }, [])
 
-  React.useEffect(() => cancelAnchorCapture, [cancelAnchorCapture])
+  React.useEffect(() => {
+    return () => {
+      cancelAnchorCapture()
+      cancelSmoothTracking()
+    }
+  }, [cancelAnchorCapture, cancelSmoothTracking])
+
+  const writeScrollTop = React.useCallback((el: HTMLDivElement, nextTop: number) => {
+    el.scrollTop = nextTop
+    const actual = el.scrollTop
+    lastScrollTopRef.current = actual
+    programmaticTargetRef.current = actual
+  }, [])
 
   /**
    * Locate the first visible item in O(log N) layout reads via binary search (items are strictly ordered vertically
@@ -83,6 +134,7 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
       return
     }
     const top = el.getBoundingClientRect().top
+    const scrollTop = el.scrollTop
     let lo = 0
     let hi = items.length
     while (lo < hi) {
@@ -117,7 +169,7 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
           key: node.dataset.turnId,
           blockId: block.dataset.virtualAnchor,
           node: block,
-          top: block.getBoundingClientRect().top - top,
+          contentTop: scrollTop + (block.getBoundingClientRect().top - top),
         }
         return
       }
@@ -125,7 +177,7 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
     anchorRef.current = {
       key: node.dataset.turnId,
       node,
-      top: node.getBoundingClientRect().top - top,
+      contentTop: scrollTop + (node.getBoundingClientRect().top - top),
     }
   }, [])
 
@@ -147,17 +199,53 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
   }, [cancelAnchorCapture, captureAnchor])
 
   /**
-   * After the content changed size: stay at the end, or hold the reader's place. The browser anchors on its own, but
-   * not while a fling is running — scrolling fast up is exactly when it lets go — so the item in view is put back
-   * where it was on every resize (an older page inserted above, a lazily drawn turn taking its real height, a trim).
+   * Immediately release stick-to-end when the user initiates an upward scroll (wheel up, touch drag down,
+   * PageUp/ArrowUp/Home), even if they have only moved a few pixels away from the bottom.
+   */
+  const onUserScrollUpIntent = React.useCallback(() => {
+    const el = viewportRef.current
+    if (!el || el.scrollTop <= 0) return
+    programmaticTargetRef.current = null
+    if (smoothScrollingToEndRef.current) {
+      cancelSmoothTracking()
+    }
+    if (stickToEndRef.current) {
+      setStickToEnd(false)
+      captureAnchor()
+    }
+  }, [cancelSmoothTracking, captureAnchor, setStickToEnd])
+
+  /**
+   * After the content changed size: stay at the end, or hold the reader's place. Native CSS scroll anchoring is
+   * disabled on the viewport (`[overflow-anchor:none]`) so `settle` is the sole authority and `contentTop` deltas
+   * reflect only true layout shifts above the anchor (never the user's own upward scroll).
    */
   const settle = React.useCallback(() => {
     const el = viewportRef.current
     if (!el) return
-    const isScrollable = el.scrollHeight - el.clientHeight > 24
+    const isScrollable = el.scrollHeight - el.clientHeight > SCROLLABLE_THRESHOLD_PX
     setScrollable(isScrollable)
+    const distanceFromBottom = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight)
+    // If the viewport already scrolled upward before `onViewportScroll` fired (e.g. compositor scroll or
+    // scrollbar drag), respect the user's upward movement instead of snapping them back to the bottom.
+    if (
+      stickToEndRef.current &&
+      !smoothScrollingToEndRef.current &&
+      distanceFromBottom > 2 &&
+      el.scrollTop < lastScrollTopRef.current - 1
+    ) {
+      setStickToEnd(false)
+      lastScrollTopRef.current = el.scrollTop
+    }
     if (stickToEndRef.current) {
-      el.scrollTop = el.scrollHeight
+      if (smoothScrollingToEndRef.current) {
+        return
+      }
+      if (distanceFromBottom > 0.5) {
+        writeScrollTop(el, el.scrollHeight)
+      } else {
+        lastScrollTopRef.current = el.scrollTop
+      }
       setAtEnd(true)
       anchorRef.current = null
       return
@@ -173,49 +261,147 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
             : null
       : null
     if (a && node) {
-      const delta = node.getBoundingClientRect().top - el.getBoundingClientRect().top - a.top
-      if (Math.abs(delta) > 0.5) el.scrollTop += delta
+      const currentContentTop = el.scrollTop + (node.getBoundingClientRect().top - el.getBoundingClientRect().top)
+      const delta = currentContentTop - a.contentTop
+      if (Math.abs(delta) > 0.5) {
+        writeScrollTop(el, el.scrollTop + delta)
+      }
     }
-    setAtEnd(el.scrollHeight - el.scrollTop - el.clientHeight <= 48)
+    setAtEnd(el.scrollHeight - el.scrollTop - el.clientHeight <= AT_END_UI_THRESHOLD_PX)
     captureAnchor()
-  }, [captureAnchor])
+  }, [captureAnchor, setStickToEnd, writeScrollTop])
 
-  const registerViewport = React.useCallback((node: HTMLDivElement | null) => {
-    viewportRef.current = node
-  }, [])
+  const registerViewport = React.useCallback(
+    (node: HTMLDivElement | null) => {
+      const prev = viewportRef.current
+      viewportRef.current = node
+      if (node !== prev) {
+        cancelAnchorCapture()
+        cancelSmoothTracking()
+        programmaticTargetRef.current = null
+        anchorRef.current = null
+        lastScrollTopRef.current = node?.scrollTop ?? 0
+        stickToEndRef.current = true
+        if (node) {
+          node.dataset.stickToEnd = "true"
+        }
+      }
+    },
+    [cancelAnchorCapture, cancelSmoothTracking]
+  )
 
   const onViewportScroll = React.useCallback(
     (el: HTMLDivElement) => {
-      const nearEnd = el.scrollHeight - el.scrollTop - el.clientHeight <= 48
-      stickToEndRef.current = nearEnd
-      setAtEnd(nearEnd)
-      setScrollable(el.scrollHeight - el.clientHeight > 24)
-      if (nearEnd) {
+      const curTop = el.scrollTop
+      const prevTop = lastScrollTopRef.current
+      const distanceFromBottom = Math.max(0, el.scrollHeight - curTop - el.clientHeight)
+      const nearEndUi = distanceFromBottom <= AT_END_UI_THRESHOLD_PX
+      const isScrollable = el.scrollHeight - el.clientHeight > SCROLLABLE_THRESHOLD_PX
+
+      const programmaticTarget = programmaticTargetRef.current
+      programmaticTargetRef.current = null
+      const isProgrammatic =
+        programmaticTarget !== null && Math.abs(curTop - programmaticTarget) <= 1.5
+
+      lastScrollTopRef.current = curTop
+      setAtEnd(nearEndUi)
+      setScrollable(isScrollable)
+
+      if (!isProgrammatic) {
+        const scrolledUp = curTop < prevTop - 0.5
+        const scrolledDown = curTop > prevTop + 0.5
+        if (scrolledUp && distanceFromBottom > 1) {
+          if (smoothScrollingToEndRef.current) {
+            cancelSmoothTracking()
+          }
+          if (stickToEndRef.current) {
+            setStickToEnd(false)
+          }
+        } else if (!isScrollable && distanceFromBottom <= 1) {
+          setStickToEnd(true)
+        } else if (scrolledDown && distanceFromBottom <= STICK_REENGAGE_PX) {
+          setStickToEnd(true)
+        }
+      }
+
+      if (stickToEndRef.current) {
         cancelAnchorCapture()
         anchorRef.current = null
       } else {
         scheduleAnchorCapture()
       }
     },
-    [cancelAnchorCapture, scheduleAnchorCapture]
+    [cancelAnchorCapture, cancelSmoothTracking, scheduleAnchorCapture, setStickToEnd]
   )
 
-  const scrollToEnd = React.useCallback((smooth = true) => {
-    const el = viewportRef.current
-    if (!el) return
-    stickToEndRef.current = true
-    cancelAnchorCapture()
-    el.scrollTo({ top: el.scrollHeight, behavior: smooth && !prefersReducedMotion() ? "smooth" : "auto" })
-    setAtEnd(true)
-    anchorRef.current = null
-  }, [cancelAnchorCapture])
+  const scrollToEnd = React.useCallback(
+    (smooth = true) => {
+      const el = viewportRef.current
+      if (!el) return
+      cancelAnchorCapture()
+      cancelSmoothTracking()
+      setStickToEnd(true)
+      setAtEnd(true)
+      anchorRef.current = null
 
-  const scrollToStart = React.useCallback((smooth = true) => {
-    const el = viewportRef.current
-    if (!el) return
-    stickToEndRef.current = false
-    el.scrollTo({ top: 0, behavior: smooth && !prefersReducedMotion() ? "smooth" : "auto" })
-  }, [])
+      const useSmooth = smooth && !prefersReducedMotion()
+      if (!useSmooth) {
+        writeScrollTop(el, el.scrollHeight)
+        return
+      }
+
+      const token = ++smoothScrollTokenRef.current
+      smoothScrollingToEndRef.current = true
+      const finish = () => {
+        if (smoothScrollTokenRef.current !== token) return
+        smoothScrollingToEndRef.current = false
+        smoothCleanupRef.current?.()
+        smoothCleanupRef.current = null
+        if (stickToEndRef.current && viewportRef.current === el) {
+          writeScrollTop(el, el.scrollHeight)
+        }
+      }
+
+      const result = el.scrollTo({ top: el.scrollHeight, behavior: "smooth" }) as unknown
+      if (result instanceof Promise) {
+        void result.then(finish)
+        return
+      }
+
+      let idleTimer: ReturnType<typeof setTimeout> | null = null
+      const clearIdle = () => {
+        if (idleTimer !== null) {
+          clearTimeout(idleTimer)
+          idleTimer = null
+        }
+      }
+      const onScrollIdle = () => {
+        clearIdle()
+        idleTimer = setTimeout(finish, 120)
+      }
+      const cleanup = () => {
+        clearIdle()
+        el.removeEventListener("scrollend", finish)
+        el.removeEventListener("scroll", onScrollIdle)
+      }
+      smoothCleanupRef.current = cleanup
+      el.addEventListener("scrollend", finish, { once: true })
+      el.addEventListener("scroll", onScrollIdle, { passive: true })
+      idleTimer = setTimeout(finish, 120)
+    },
+    [cancelAnchorCapture, cancelSmoothTracking, setStickToEnd, writeScrollTop]
+  )
+
+  const scrollToStart = React.useCallback(
+    (smooth = true) => {
+      const el = viewportRef.current
+      if (!el) return
+      cancelSmoothTracking()
+      setStickToEnd(false)
+      el.scrollTo({ top: 0, behavior: smooth && !prefersReducedMotion() ? "smooth" : "auto" })
+    },
+    [cancelSmoothTracking, setStickToEnd]
+  )
 
   const state = React.useMemo<ScrollerState>(
     () => ({ atEnd, scrollable }),
@@ -229,8 +415,9 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
       onContentMutated: settle,
       registerViewport,
       onViewportScroll,
+      onUserScrollUpIntent,
     }),
-    [scrollToEnd, scrollToStart, settle, registerViewport, onViewportScroll]
+    [scrollToEnd, scrollToStart, settle, registerViewport, onViewportScroll, onUserScrollUpIntent]
   )
 
   return (
@@ -270,10 +457,15 @@ function MessageScroller({
 function MessageScrollerViewport({
   className,
   onScroll,
+  onWheel,
+  onTouchStart,
+  onTouchMove,
+  onKeyDown,
   ref,
   ...props
 }: React.ComponentProps<"div">) {
   const actions = React.useContext(MessageScrollerActionsContext)
+  const touchStartYRef = React.useRef<number | null>(null)
 
   const setRef = React.useCallback(
     (node: HTMLDivElement | null) => {
@@ -294,13 +486,61 @@ function MessageScrollerViewport({
     [actions, onScroll]
   )
 
+  const handleWheel = React.useCallback(
+    (e: React.WheelEvent<HTMLDivElement>) => {
+      if (e.deltaY < 0) {
+        actions?.onUserScrollUpIntent()
+      }
+      onWheel?.(e)
+    },
+    [actions, onWheel]
+  )
+
+  const handleTouchStart = React.useCallback(
+    (e: React.TouchEvent<HTMLDivElement>) => {
+      touchStartYRef.current = e.touches.length === 1 ? e.touches[0]!.clientY : null
+      onTouchStart?.(e)
+    },
+    [onTouchStart]
+  )
+
+  const handleTouchMove = React.useCallback(
+    (e: React.TouchEvent<HTMLDivElement>) => {
+      if (touchStartYRef.current !== null && e.touches.length === 1) {
+        // Finger dragging downward scrolls the thread upward toward earlier messages.
+        if (e.touches[0]!.clientY > touchStartYRef.current + 2) {
+          actions?.onUserScrollUpIntent()
+        }
+      }
+      onTouchMove?.(e)
+    },
+    [actions, onTouchMove]
+  )
+
+  const handleKeyDown = React.useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (
+        !isEditableElement(e.target) &&
+        (e.key === "ArrowUp" || e.key === "PageUp" || e.key === "Home" || (e.key === " " && e.shiftKey))
+      ) {
+        actions?.onUserScrollUpIntent()
+      }
+      onKeyDown?.(e)
+    },
+    [actions, onKeyDown]
+  )
+
   return (
     <div
       ref={setRef}
       data-slot="message-scroller-viewport"
       onScroll={handleScroll}
+      onWheel={handleWheel}
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onKeyDown={handleKeyDown}
       className={cn(
-        "size-full min-h-0 min-w-0 overflow-y-auto overscroll-contain [scrollbar-gutter:stable_both-edges]",
+        "size-full min-h-0 min-w-0 overflow-y-auto overscroll-contain [overflow-anchor:none] [scrollbar-gutter:stable_both-edges]",
         className
       )}
       {...props}

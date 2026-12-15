@@ -320,6 +320,52 @@ async def test_device_color_persists_across_register_patch_presence_and_control_
     )
     assert cleared.color is None
 
+    # Presence report with clear_color=True clears persisted color
+    await device_svc.set_device_color(
+        user_id=uid,
+        device_id=dev["id"],
+        color="emerald",
+        actor=f"user:{uid}/client:c1",
+    )
+    cleared_via_presence = await device_svc.handle_presence_report(
+        authenticated_device_id=dev["id"],
+        report=PresenceReport(
+            device_id=dev["id"],
+            platform="macos",
+            connector_version="3.0.0",
+            mode_hint="normal",
+            sent_at=utc_now_iso(),
+            clear_color=True,
+        ),
+    )
+    assert cleared_via_presence.color is None
+
+    # GET /devices/{id} and POST /devices/router-token both return authoritative name & color after rename
+    await device_svc.rename_device(
+        user_id=uid,
+        device_id=dev["id"],
+        name="Renamed Studio Mac",
+        actor=f"user:{uid}/client:c1",
+    )
+    await device_svc.set_device_color(
+        user_id=uid,
+        device_id=dev["id"],
+        color="violet",
+        actor=f"user:{uid}/client:c1",
+    )
+    fetched = await http_client.get(f"/devices/{dev['id']}", headers=hdr)
+    assert fetched.status_code == 200
+    assert fetched.json()["device"]["name"] == "Renamed Studio Mac"
+    assert fetched.json()["device"]["color"] == "violet"
+
+    rtok = await http_client.post(
+        "/devices/router-token",
+        json={"device_id": dev["id"], "device_secret": reg.json()["device_secret"]},
+    )
+    assert rtok.status_code == 200
+    assert rtok.json()["device_name"] == "Renamed Studio Mac"
+    assert rtok.json()["device_color"] == "violet"
+
 
 async def test_delete_device_pushes_force_logout_and_revokes_presence(app, http_client, router_pool) -> None:
     u = await _register_user(http_client, "forcelogout@example.test")
@@ -406,3 +452,65 @@ async def test_delete_device_pushes_force_logout_and_revokes_presence(app, http_
     assert len(admin_force_calls) == 1
     assert admin_force_calls[0].payload == {"reason": "admin_remote_logout"}
     assert await device_svc.list_devices(uid) == []
+
+
+def test_fanout_and_presence_preserve_archived_and_hidden_session_flags() -> None:
+    from aa_control.core.models import PresenceSessionDigest
+    from aa_control.services.device_service import _presence_to_digest
+    from aa_control.services.fanout_service import _normalize_aap_sessions
+
+    normalized = _normalize_aap_sessions(
+        device_id="dev_1",
+        raw_sessions={
+            "sessions": [
+                {
+                    "id": "codex:s1",
+                    "title": "Hidden by user",
+                    "agent": {"id": "codex"},
+                    "cwd": "/work/alpha",
+                    "status": "idle",
+                    "updated_at": "2026-12-12T00:00:00Z",
+                    "ext": {"aa/archived": True, "aa/pinned": False},
+                },
+                {
+                    "id": "codex:s2",
+                    "title": "System hidden",
+                    "agent": {"id": "codex"},
+                    "cwd": "/work/beta",
+                    "status": "idle",
+                    "updated_at": "2026-12-12T00:00:00Z",
+                    "ext": {"aa/hidden": True},
+                },
+            ]
+        },
+        raw_projects=None,
+    )
+    assert normalized.sessions[0].archived is True
+    assert normalized.sessions[0].hidden is False
+    assert normalized.sessions[1].hidden is True
+    assert normalized.projects == []
+
+    digest = _presence_to_digest(
+        "dev_1",
+        PresenceReport(
+            device_id="dev_1",
+            platform="macos",
+            connector_version="3.0.0",
+            mode_hint="normal",
+            sent_at="2026-12-12T00:00:00Z",
+            sessions=[
+                PresenceSessionDigest(
+                    id="codex:s1",
+                    agent_id="codex",
+                    cwd="/work/alpha",
+                    title="Hidden by user",
+                    archived=True,
+                    pinned=False,
+                    updated_at="2026-12-12T00:00:00Z",
+                )
+            ],
+        ),
+    )
+    assert digest is not None
+    assert digest.sessions[0].archived is True
+

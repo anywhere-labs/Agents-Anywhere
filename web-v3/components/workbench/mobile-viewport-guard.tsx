@@ -27,6 +27,7 @@ const EXEMPT_TOUCH_SELECTOR = [
   '[data-slot="drawer-popup"]',
   '[data-slot="drawer-viewport"]',
   '[data-slot="dialog-content"]',
+  '[data-slot="image-viewer-stage"]',
   ".xterm",
   '[role="slider"]',
   'input[type="range"]',

@@ -135,6 +135,12 @@ test("deepLinkRoute, parseEnvOutput, and version compatibility helpers", () => {
     deepLinkRoute("dev.agentsanywhere.desktop.v3://oauth/tokens/callback?code=abc&state=1"),
     "/oauth/tokens/callback?code=abc&state=1",
   );
+  assert.equal(
+    deepLinkRoute(
+      "dev.agentsanywhere.desktop.v3://auth/desktop-login?server=https%3A%2F%2Fv3.example.test%2Fapi%2Fcontrol&user_id=u1&token=aaml_12345678901234567890",
+    ),
+    "/auth/desktop-login?server=https%3A%2F%2Fv3.example.test%2Fapi%2Fcontrol&user_id=u1&token=aaml_12345678901234567890",
+  );
   assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://settings#encryption"), "/settings#encryption");
   assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://claim?code=K7M2-9P4X"), "/claim?code=K7M2-9P4X");
   assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://orches"), "/orches");
@@ -154,7 +160,11 @@ test("deepLinkRoute, parseEnvOutput, and version compatibility helpers", () => {
   assert.equal(env.FOO, "bar=baz");
 
   assert.equal(isCompatibleConnectorVersion("3.0.0-alpha.1", "3.0.0-alpha.1"), true);
+  assert.equal(isCompatibleConnectorVersion("3.0.0-beta.5", "3.0.0-beta.5"), true);
+  assert.equal(isCompatibleConnectorVersion("3.0.0-beta.3", "3.0.0-beta.5"), false);
+  assert.equal(isCompatibleConnectorVersion("3.0.0-beta.5", "3.0.0"), false);
   assert.equal(isCompatibleConnectorVersion("3.0.4", "3.0.0-alpha.1"), true);
+  assert.equal(isCompatibleConnectorVersion("3.0.1", "3.0.5"), true);
   assert.equal(isCompatibleConnectorVersion("3.1.0", "3.0.0-alpha.1"), false);
   assert.equal(isCompatibleConnectorVersion("2.2.0", "3.0.0-alpha.1"), false);
 });
@@ -170,7 +180,7 @@ test("preload.cts IPC channel map matches src/shared/bridge.ts verbatim", () => 
   assert.ok(!("connectorStop" in IPC));
 });
 
-test("resolveTrayIconPath uses macOS monochrome Template icons (1x + 2x) matching AA v2", () => {
+test("resolveTrayIconPath uses browser favicon (>_) across macOS, Windows, and Linux", () => {
   const macTray = resolveTrayIconPath(DESKTOP_ROOT, { platform: "darwin" });
   assert.equal(path.basename(macTray), "trayTemplate.png");
   assert.equal(existsSync(macTray), true, "trayTemplate.png must exist");
@@ -179,6 +189,22 @@ test("resolveTrayIconPath uses macOS monochrome Template icons (1x + 2x) matchin
     true,
     "trayTemplate@2x.png must exist for Retina menu bars",
   );
-  const winTray = resolveTrayIconPath(DESKTOP_ROOT, { platform: "win32" });
-  assert.equal(path.basename(winTray), "icon.ico");
+  const winDark = resolveTrayIconPath(DESKTOP_ROOT, { platform: "win32", dark: true });
+  assert.equal(path.basename(winDark), "tray-dark.png");
+  assert.equal(existsSync(winDark), true, "tray-dark.png must exist for dark Windows taskbars");
+
+  const winLight = resolveTrayIconPath(DESKTOP_ROOT, { platform: "win32", dark: false });
+  assert.equal(path.basename(winLight), "tray-light.png");
+  assert.equal(existsSync(winLight), true, "tray-light.png must exist for light Windows taskbars");
+
+  // Windows tray icons must match the browser favicon PNGs byte-for-byte.
+  const webPublic = path.resolve(DESKTOP_ROOT, "..", "web-v3", "public");
+  assert.deepEqual(
+    readFileSync(winDark),
+    readFileSync(path.join(webPublic, "favicon-dark-mode.png")),
+  );
+  assert.deepEqual(
+    readFileSync(winLight),
+    readFileSync(path.join(webPublic, "favicon-light-mode.png")),
+  );
 });

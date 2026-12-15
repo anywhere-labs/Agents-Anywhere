@@ -257,12 +257,12 @@ func (c *Client) buildLocalEndpoint(d *config.LocalMcpDiscovery, scopes []string
 func (c *Client) localUnavailableError(ctx context.Context) error {
 	if admin := c.localAdminClient(); admin != nil {
 		if st, err := admin.Status(ctx); err == nil {
-			if !st.AllowMcp {
+			if !st.LocalMcpAllowed() {
 				return &ClientError{
 					Code:     "local_mcp_disabled",
 					Message:  "Local MCP is disabled in Connector settings.",
 					ExitCode: ExitForbidden,
-					Hint:     "Enable local MCP via 'aa-connector mcp on' or Agents Anywhere Desktop -> Device Settings -> External Tool Control.",
+					Hint:     "Enable local MCP via 'aa-connector mcp local on' or Agents Anywhere Desktop -> Device Settings -> External Control.",
 				}
 			}
 			return &ClientError{

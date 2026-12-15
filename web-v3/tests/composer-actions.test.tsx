@@ -90,11 +90,12 @@ describe("Composer minimal Codex-style running actions", () => {
       "text-reading pointer-coarse:text-reading"
     )
     const html = renderComposer({ running: false })
-    const textareaTag = html.match(/<textarea[^>]*>/)?.[0] ?? ""
-    expect(textareaTag).toContain("text-reading")
-    expect(textareaTag).toContain("pointer-coarse:text-reading")
-    expect(textareaTag).not.toContain("text-base")
-    expect(textareaTag).not.toContain("text-sm")
+    const editorTag = html.match(/<div[^>]*data-composer-editor=""[^>]*>/)?.[0] ?? ""
+    expect(editorTag).toContain('role="textbox"')
+    expect(editorTag).toContain("text-reading")
+    expect(editorTag).toContain("pointer-coarse:text-reading")
+    expect(editorTag).not.toContain("text-base")
+    expect(editorTag).not.toContain("text-sm")
   })
 
   it("renders full model and permission labels without artificial max-w truncation and supports clean icon-only compact mode", () => {

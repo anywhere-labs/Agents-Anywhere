@@ -23,6 +23,7 @@ import { stripEphemeralPreviewAuth } from "@/lib/workbench/side-browser-url"
 import type {
   AssistantMessage,
   AssistantPart,
+  CompactionPart,
   ConfigOption,
   Control,
   FilePart,
@@ -220,6 +221,17 @@ export function mapAapSessionSummary(aap: AapSession, deviceId: string): Session
   const ext = aap.ext ?? {}
   const sortKey = typeof ext["aa/sort_key"] === "string" ? ext["aa/sort_key"] : undefined
   const layout = readSessionLayout(ext["aa/layout"])
+  const rawActorRole = ext["aa/last_actor_role"]
+  const lastActorRole =
+    rawActorRole === "owner" || rawActorRole === "collaborator" ? rawActorRole : undefined
+  const rawActorUserId = ext["aa/last_actor_user_id"]
+  const lastActorUserId =
+    typeof rawActorUserId === "string" && rawActorUserId.trim() ? rawActorUserId.trim() : undefined
+  const rawInterruptedAt = ext["aa/last_interrupted_at"]
+  const lastInterruptedAt =
+    typeof rawInterruptedAt === "string" && rawInterruptedAt.trim()
+      ? rawInterruptedAt.trim()
+      : undefined
   return {
     id: aap.id,
     title: aap.title,
@@ -229,8 +241,13 @@ export function mapAapSessionSummary(aap: AapSession, deviceId: string): Session
     state: mapAapSessionState(aap.status),
     unread: Boolean(ext["aa/unread"]),
     pinned: Boolean(ext["aa/pinned"]),
+    ...(ext["aa/archived"] ? { archived: true } : {}),
+    ...(ext["aa/hidden"] ? { hidden: true } : {}),
     ...(layout ? { layout } : {}),
     ...(sortKey ? { sort_key: sortKey } : {}),
+    ...(lastActorRole ? { last_actor_role: lastActorRole } : {}),
+    ...(lastActorUserId ? { last_actor_user_id: lastActorUserId } : {}),
+    ...(lastInterruptedAt ? { last_interrupted_at: lastInterruptedAt } : {}),
     updated_at: aap.updated_at,
   }
 }
@@ -360,6 +377,8 @@ export function mapSlotStatus(
 function readResolvedByExt(raw: unknown): {
   label?: string
   platform?: string
+  userId?: string
+  userName?: string
   actionId?: string
   at?: string
 } | null {
@@ -377,16 +396,43 @@ function readResolvedByExt(raw: unknown): {
         : undefined
   const platform =
     typeof obj.platform === "string" && obj.platform.trim() ? obj.platform.trim() : undefined
+  const userId =
+    typeof obj.user_id === "string" && obj.user_id.trim() ? obj.user_id.trim() : undefined
+  const userName =
+    typeof obj.user_name === "string" && obj.user_name.trim() ? obj.user_name.trim() : undefined
   const actionId =
     typeof obj.action_id === "string" && obj.action_id.trim() ? obj.action_id.trim() : undefined
   const at = typeof obj.at === "string" && obj.at.trim() ? obj.at.trim() : undefined
-  if (!label && !platform) return null
+  if (!label && !platform && !userId && !userName) return null
   return {
     ...(label ? { label } : {}),
     ...(platform ? { platform } : {}),
+    ...(userId ? { userId } : {}),
+    ...(userName ? { userName } : {}),
     ...(actionId ? { actionId } : {}),
     ...(at ? { at } : {}),
   }
+}
+
+// Older connectors omitted the compaction status. Subsequent agent output confirms it finished,
+// while a user's steer can arrive at any point during compaction.
+function isAgentProgress(item: TimelineItem): boolean {
+  return (
+    item.type === "message" ||
+    item.type === "thinking" ||
+    item.type === "tool" ||
+    (item.type === "notice" && item.kind === "compaction")
+  )
+}
+
+function compactionStatus(item: TimelineItem, turn: AapTurn): CompactionPart["status"] {
+  const status = item.ext?.["aap/status"]
+  if (status === "running" || status === "completed" || status === "failed" || status === "cancelled") return status
+  if (turn.items.some((entry) => entry.seq > item.seq && isAgentProgress(entry))) return "completed"
+  if (turn.status === "running") return "running"
+  if (turn.status === "error") return "failed"
+  if (turn.status === "interrupted") return "cancelled"
+  return "completed"
 }
 
 export function mapAapItemToMessage(
@@ -405,6 +451,10 @@ export function mapAapItemToMessage(
       typeof ext["aa/author_label"] === "string" ? ext["aa/author_label"] : undefined
     const authorPlatform =
       typeof ext["aa/author_platform"] === "string" ? ext["aa/author_platform"] : undefined
+    const authorUserId =
+      typeof ext["aa/author_user_id"] === "string" ? ext["aa/author_user_id"] : undefined
+    const authorName =
+      typeof ext["aa/author_name"] === "string" ? ext["aa/author_name"] : undefined
     const firstUser = turn.items.find((entry) => entry.type === "user")
     const steered = firstUser != null && firstUser.id !== item.id
     const msg: UserMessage = {
@@ -416,6 +466,8 @@ export function mapAapItemToMessage(
       created_at: turn.started_at,
       ...(author ? { author } : {}),
       ...(authorPlatform ? { author_platform: authorPlatform } : {}),
+      ...(authorUserId ? { author_user_id: authorUserId } : {}),
+      ...(authorName ? { author_name: authorName } : {}),
       ...(item.client_msg_id ? { client_msg_id: item.client_msg_id } : {}),
       ...(steered ? { steered: true } : {}),
       ...(turn.checkpoint?.files_restorable || snapshot.session.capabilities?.rewind?.available
@@ -505,17 +557,7 @@ export function mapAapItemToMessage(
     }
   } else if (item.type === "notice") {
     if (item.kind === "compaction") {
-      const extStatus = item.ext?.["aap/status"]
-      const status: "running" | "completed" | "failed" | "cancelled" =
-        extStatus === "running" || extStatus === "completed" || extStatus === "failed" || extStatus === "cancelled"
-          ? extStatus
-          : turn.status === "running"
-            ? "running"
-            : turn.status === "error"
-              ? "failed"
-              : turn.status === "interrupted"
-                ? "cancelled"
-                : "completed"
+      const status = compactionStatus(item, turn)
       const rawTrigger = item.ext?.["aap/compaction_trigger"] ?? item.ext?.["dsh/compaction_trigger"]
       const trigger = rawTrigger === "manual" || rawTrigger === "auto" ? rawTrigger : undefined
       const positiveFiniteNumber = (v: unknown): number | undefined =>
@@ -662,6 +704,8 @@ export function mapAapSnapshotToControl(snapshot: AapSnapshot): {
           request_id: item.id,
           by: resolvedMeta.label ?? "",
           ...(resolvedMeta.platform ? { by_platform: resolvedMeta.platform } : {}),
+          ...(resolvedMeta.userId ? { by_user_id: resolvedMeta.userId } : {}),
+          ...(resolvedMeta.userName ? { by_user_name: resolvedMeta.userName } : {}),
           option_id: optionId,
           at: resolvedMeta.at ?? turn.ended_at ?? turn.started_at,
         },
@@ -855,6 +899,13 @@ export function reduceAapWatchEventToUiEvents(
       const item = turn.items.find((i) => i.id === event.item.id)
       if (!item) return []
       const out: WatchEvent[] = []
+      if (turn.status === "running" && isAgentProgress(item)) {
+        const prev = prevTurn?.items.findLast(isAgentProgress)
+        if (prev?.type === "notice" && prev.seq < item.seq && !prev.ext?.["aap/status"]) {
+          const finalized = mapAapItemToMessage(prev, turn, next)
+          if (finalized) out.push({ type: "item", message: finalized })
+        }
+      }
       // When a later item arrives in a running turn, finalize the preceding thinking/message item(s)
       // whose `done` flag just transitioned from `false` -> `true` so earlier thoughts stop showing "Thinking".
       if (turn.status === "running" && item.seq > prevMaxSeq && prevMaxSeq > -Infinity) {

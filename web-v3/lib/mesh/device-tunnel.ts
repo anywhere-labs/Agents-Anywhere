@@ -13,9 +13,10 @@
 //      from Commit-Reveal + 8-char Crockford Base32 SAS pairing. Never downgrades to plaintext.
 //   4. All 7 services are `targeted: true` — every call passes `{ instance: device.id }`.
 
-import { Mesh, Router, UnavailableError, type RpcDuplex } from "meshcall/web"
+import { Mesh, Router, UnavailableError, type MeshCallRpc, type RpcDuplex } from "meshcall/web"
 
 import { buildAapContentParts } from "@/lib/aap/parts"
+import { clearSessionInterrupted, markSessionInterrupted } from "@/lib/notifications/dispatcher"
 import { randomUuid } from "@/lib/crypto/webcrypto"
 import {
   AapClientError,
@@ -51,11 +52,23 @@ import {
   type AgentsListResponseAgentInfo,
   type AgentSettings as GeneratedAgentSettings,
   type InstallAgentResponse,
+  type MagpieAgentState,
+  type MagpieInstallResponse,
+  type MagpieListAgentsResponse,
+  type MagpieListModelsResponse,
+  type MagpieListProvidersResponse,
+  type MagpieModelEntry,
+  type MagpieProviderSummary,
+  type MagpieRemoveProviderResponse,
+  type MagpieSetAgentModelResponse,
+  type MagpieStatus,
+  type MagpieSyncEndpointInput,
   type SignInResult,
 } from "@/lib/generated/agents"
 import {
   DeviceClient,
   type DeviceInfo,
+  type DeviceWatchEvent,
   type FsListResponse,
   type FsReadResponse,
   type FsWriteResponse,
@@ -65,7 +78,11 @@ import {
   type SessionLayoutTabPatch,
   type WorkbenchSessionMeta,
 } from "@/lib/generated/device"
-import { CLIENT_PLATFORM_METADATA_KEY, detectClientAuthorPlatform } from "@/lib/workbench/authors"
+import {
+  CLIENT_PLATFORM_METADATA_KEY,
+  CLIENT_USER_NAME_METADATA_KEY,
+  detectClientAuthorPlatform,
+} from "@/lib/workbench/authors"
 import { toSessionLayout, type PanelTabSpec } from "@/lib/workbench/panel-tabs"
 import { LogsClient, type LogEntry, type LogsListResponse } from "@/lib/generated/logs"
 import {
@@ -138,6 +155,7 @@ const SLOT_WATCH_MAX_TURNS = 10
 export type {
   AgentDescriptor,
   DeviceInfo,
+  DeviceWatchEvent,
   FsListResponse,
   FsReadResponse,
   FsWriteResponse,
@@ -160,6 +178,15 @@ export type {
 export interface LocalTunnelProvider {
   getConnection: () => DesktopLocalConnection | null
   refreshConnection: () => Promise<DesktopLocalConnection | null>
+}
+
+export interface BridgeTunnelTransport {
+  createRpc: (device: TunnelDeviceTarget) => MeshCallRpc
+  attachTerminal: (
+    device: TunnelDeviceTarget,
+    request: TerminalAttachRequest,
+    signal?: AbortSignal
+  ) => Promise<RpcDuplex<TerminalInputFrame, TerminalOutputFrame>>
 }
 
 export type TunnelDeviceTarget = Pick<DeviceRecord, "id" | "mode_hint" | "presence"> & {
@@ -197,10 +224,10 @@ export function isClientRevokedRpcError(
 
 interface PooledTunnel {
   deviceId: string
-  mode: DeviceMode | "local"
+  mode: DeviceMode | "local" | "bridge"
   tunnelId: string
   expiresAtMs: number
-  mesh: Mesh
+  mesh: MeshCallRpc
   pinnedPub?: string
 }
 
@@ -214,16 +241,16 @@ function toWebSocketUrl(url: string): string {
   return url
 }
 
-function mapGeneratedAgentToEntry(
+export function mapGeneratedAgentToEntry(
   info: AgentsListResponseAgentInfo,
   settings?: GeneratedAgentSettings | null
 ): AgentEntry {
   const signIn: SignInMethod[] | undefined =
-    info.login && info.login.length > 0
+    info.login !== null && info.login !== undefined
       ? [
           {
             id: "aa:program",
-            name: info.login.join(" "),
+            name: info.login.length > 0 ? info.login.join(" ") : info.name,
             kind: "terminal",
           },
         ]
@@ -286,6 +313,7 @@ function mapGeneratedAgentToEntry(
     scratch_dirs: settings?.scratch_dirs ?? info.scratch_dirs,
     default_scratch_dirs: settings?.default_scratch_dirs ?? info.default_scratch_dirs,
     agy_app_data_dir: settings?.agy_app_data_dir ?? info.agy_app_data_dir,
+    auto_title: settings?.auto_title ?? info.auto_title,
   }
 }
 
@@ -368,10 +396,25 @@ export function slugAgentId(name: string): string {
   return slug || `custom-${randomUuid().slice(0, 8)}`
 }
 
+export function isUnsupportedSlotsMethodError(err: unknown): boolean {
+  if (err instanceof AapClientError) {
+    if (err.meshCode === "method_not_found" || err.code === "unsupported_capability") {
+      return true
+    }
+    if (/unknown (?:unary |stream )?method.*(?:watch_slots|get_slots)/i.test(err.message)) {
+      return true
+    }
+  }
+  const msg = err instanceof Error ? err.message : String(err)
+  return /unknown (?:unary |stream )?method.*(?:watch_slots|get_slots)/i.test(msg)
+}
+
 export class DeviceTunnelManager {
   private readonly accountId: string
   private readonly control: ControlPlaneClient | null
   private readonly localProvider?: LocalTunnelProvider
+  private readonly bridgeTransport?: BridgeTunnelTransport
+  private readonly getUserDisplayName?: () => string | null | undefined
   private readonly pool = new Map<string, PooledTunnel>()
   private readonly connecting = new Map<string, { promise: Promise<PooledTunnel>; forced: boolean }>()
   private readonly connectGen = new Map<string, number>()
@@ -388,11 +431,15 @@ export class DeviceTunnelManager {
   constructor(
     accountId: string,
     control: ControlPlaneClient | null,
-    localProvider?: LocalTunnelProvider
+    localProvider?: LocalTunnelProvider,
+    bridgeTransport?: BridgeTunnelTransport,
+    getUserDisplayName?: () => string | null | undefined
   ) {
     this.accountId = accountId
     this.control = control
     this.localProvider = localProvider
+    this.bridgeTransport = bridgeTransport
+    this.getUserDisplayName = getUserDisplayName
   }
 
   onClientRevoked(listener: (deviceId: string) => void): () => void {
@@ -449,7 +496,7 @@ export class DeviceTunnelManager {
     const existing = this.pool.get(deviceId)
     this.pool.delete(deviceId)
     if (existing) {
-      await existing.mesh.close().catch(() => undefined)
+      await existing.mesh.close?.().catch(() => undefined)
     }
   }
 
@@ -463,7 +510,7 @@ export class DeviceTunnelManager {
     this.sessionBridges.clear()
     this.clientRevokedListeners.clear()
     this.connectGen.clear()
-    await Promise.all(entries.map((entry) => entry.mesh.close().catch(() => undefined)))
+    await Promise.all(entries.map((entry) => entry.mesh.close?.().catch(() => undefined)))
   }
 
   // ── 4-Stage Commit-Reveal + 8-char Crockford Base32 SAS Cross-Device Pairing (spec §1.9) ──
@@ -754,6 +801,19 @@ export class DeviceTunnelManager {
     if (this.closed) {
       throw new UnavailableError("Tunnel manager closed", { retryable: false })
     }
+    if (this.bridgeTransport) {
+      const existingBridge = this.pool.get(device.id)
+      if (existingBridge && !forceRefresh) return existingBridge
+      const pooled: PooledTunnel = {
+        deviceId: device.id,
+        mode: "bridge",
+        tunnelId: "bridge",
+        expiresAtMs: Number.POSITIVE_INFINITY,
+        mesh: this.bridgeTransport.createRpc(device),
+      }
+      this.pool.set(device.id, pooled)
+      return pooled
+    }
     const existing = this.pool.get(device.id)
     if (!forceRefresh) {
       if (existing) return existing
@@ -779,7 +839,7 @@ export class DeviceTunnelManager {
     const task = (async (): Promise<PooledTunnel> => {
       if (stale) {
         if (this.pool.get(device.id) === stale) this.pool.delete(device.id)
-        await stale.mesh.close().catch(() => undefined)
+        await stale.mesh.close?.().catch(() => undefined)
       }
 
       // 1. Local Desktop Connector ALWAYS wins: plain `mtun_...` on `127.0.0.1` LocalRouter, zero pairing.
@@ -1028,24 +1088,27 @@ export class DeviceTunnelManager {
     throw err
   }
 
-  private withClientPlatform(mesh: Mesh): Mesh {
+  private withClientPlatform(mesh: MeshCallRpc): MeshCallRpc {
     if (typeof mesh.withOptions !== "function") return mesh
-    return mesh.withOptions({
-      metadata: {
-        [CLIENT_PLATFORM_METADATA_KEY]: detectClientAuthorPlatform(),
-      },
-    })
+    const metadata: Record<string, string> = {
+      [CLIENT_PLATFORM_METADATA_KEY]: detectClientAuthorPlatform(),
+    }
+    const displayName = this.getUserDisplayName?.()?.trim()
+    if (displayName) {
+      metadata[CLIENT_USER_NAME_METADATA_KEY] = displayName.slice(0, 64)
+    }
+    return mesh.withOptions({ metadata })
   }
 
   private async withRefresh<T>(
     device: TunnelDeviceTarget,
-    fn: (mesh: Mesh) => Promise<T>
+    fn: (mesh: MeshCallRpc) => Promise<T>
   ): Promise<T> {
     let pooled = await this.openTunnelForDevice(device, false)
     try {
       return await fn(this.withClientPlatform(pooled.mesh))
     } catch (err) {
-      if (this.isTunnelRefreshableError(err, pooled)) {
+      if (pooled.mode !== "bridge" && this.isTunnelRefreshableError(err, pooled)) {
         pooled = await this.openTunnelForDevice(device, true, pooled)
         try {
           return await fn(this.withClientPlatform(pooled.mesh))
@@ -1059,7 +1122,7 @@ export class DeviceTunnelManager {
 
   private async *streamWithRefresh<T>(
     device: TunnelDeviceTarget,
-    open: (mesh: Mesh) => AsyncIterable<T>,
+    open: (mesh: MeshCallRpc) => AsyncIterable<T>,
     signal?: AbortSignal
   ): AsyncGenerator<T, void, void> {
     if (signal?.aborted) return
@@ -1075,7 +1138,7 @@ export class DeviceTunnelManager {
       return
     } catch (err) {
       if (signal?.aborted) return
-      if (!this.isTunnelRefreshableError(err, pooled)) {
+      if (pooled.mode === "bridge" || !this.isTunnelRefreshableError(err, pooled)) {
         await this.handlePossibleRevocation(device, pooled, err)
       }
       if (yielded) {
@@ -1168,7 +1231,6 @@ export class DeviceTunnelManager {
     payload: {
       agent: string
       cwd?: string
-      title?: string
       config?: Record<string, SelectionValue>
       prepared_id?: string
       initial_send?: {
@@ -1202,7 +1264,6 @@ export class DeviceTunnelManager {
         client_request_id: `req_${randomUuid()}`,
         agent: payload.agent,
         ...(payload.cwd ? { cwd: payload.cwd } : {}),
-        ...(payload.title ? { title: payload.title } : {}),
         ...(payload.config && Object.keys(payload.config).length > 0
           ? { selections: payload.config }
           : {}),
@@ -1335,6 +1396,7 @@ export class DeviceTunnelManager {
       file_refs?: { path: string; label?: string; start_line?: number; end_line?: number }[]
     }
   ): Promise<{ message_id: string; session_id: string; delivered: "started" | "steered" | "queued" }> {
+    clearSessionInterrupted(device.id, payload.id)
     const parts = buildAapContentParts(payload)
 
     return this.withRefresh(device, async (mesh) => {
@@ -1387,8 +1449,20 @@ export class DeviceTunnelManager {
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
     id: string
   ): Promise<{ ok: true }> {
+    // Arm local suppression BEFORE the RPC returns so fast `running -> idle` events stay silent.
+    markSessionInterrupted(device.id, id)
     return this.withRefresh(device, (mesh) =>
       connectAapWeb(mesh, { instance: device.id }).interrupt(id)
+    )
+  }
+
+  async stopSlot(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    sessionId: string,
+    slotId: string
+  ): Promise<{ ok: true }> {
+    return this.withRefresh(device, (mesh) =>
+      connectAapWeb(mesh, { instance: device.id }).interrupt(sessionId, slotId)
     )
   }
 
@@ -1556,10 +1630,7 @@ export class DeviceTunnelManager {
         )
         return res.slots
       } catch (err) {
-        if (
-          err instanceof AapClientError &&
-          (err.meshCode === "method_not_found" || err.code === "unsupported_capability")
-        ) {
+        if (isUnsupportedSlotsMethodError(err)) {
           return []
         }
         throw err
@@ -1588,11 +1659,14 @@ export class DeviceTunnelManager {
         yield ev
       }
     } catch (err) {
-      if (
-        err instanceof AapClientError &&
-        (err.meshCode === "method_not_found" || err.code === "unsupported_capability")
-      ) {
-        // Older Connector without `watch_slots` already delivered all slots on `watchSession`.
+      if (isUnsupportedSlotsMethodError(err)) {
+        // Older Connector or legacy DSH bridge without `watch_slots`: keep the generator open until
+        // the caller aborts so panel overview does not treat EOF as a disconnect reconnect loop.
+        if (signal && !signal.aborted) {
+          await new Promise<void>((resolve) => {
+            signal.addEventListener("abort", () => resolve(), { once: true })
+          })
+        }
         return
       }
       throw err
@@ -1641,6 +1715,21 @@ export class DeviceTunnelManager {
     return this.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).info())
   }
 
+  async *watchDevice(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    signal?: AbortSignal
+  ): AsyncGenerator<DeviceWatchEvent, void, void> {
+    const stream = this.streamWithRefresh(
+      device,
+      (mesh) => new DeviceClient(mesh, device.id).watch(signal ? { signal } : undefined),
+      signal
+    )
+    for await (const ev of stream) {
+      if (signal?.aborted) break
+      yield ev
+    }
+  }
+
   async getDeviceStatus(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
   ): Promise<DeviceStatus> {
@@ -1668,6 +1757,13 @@ export class DeviceTunnelManager {
         uptime_seconds: info.uptime_seconds ?? 0,
         mode: info.mode ?? device.mode_hint,
         allow_mcp: info.allow_mcp,
+        allow_local_mcp: typeof info.allow_local_mcp === "boolean" ? info.allow_local_mcp : info.allow_mcp,
+        allow_cloud_mcp:
+          (info.mode ?? device.mode_hint) === "encrypted"
+            ? false
+            : typeof info.allow_cloud_mcp === "boolean"
+              ? info.allow_cloud_mcp
+              : info.allow_mcp,
         scratch_root: info.scratch_root,
         ...(Object.keys(agentScratchDirs).length > 0 ? { agent_scratch_dirs: agentScratchDirs } : {}),
         runtimes,
@@ -1680,9 +1776,17 @@ export class DeviceTunnelManager {
   ): Promise<DeviceSettings> {
     return this.withRefresh(device, async (mesh) => {
       const info = await new DeviceClient(mesh, device.id).info()
+      const effectiveMode = info.mode ?? device.mode_hint
       return {
-        mode: info.mode ?? device.mode_hint,
+        mode: effectiveMode,
         allow_mcp: info.allow_mcp,
+        allow_local_mcp: typeof info.allow_local_mcp === "boolean" ? info.allow_local_mcp : info.allow_mcp,
+        allow_cloud_mcp:
+          effectiveMode === "encrypted"
+            ? false
+            : typeof info.allow_cloud_mcp === "boolean"
+              ? info.allow_cloud_mcp
+              : info.allow_mcp,
         require_pairing_confirm: true,
         max_rpc_file_bytes: info.max_rpc_file_bytes ?? DEFAULT_MAX_RPC_FILE_BYTES,
         device_name: info.device_name,
@@ -1690,6 +1794,7 @@ export class DeviceTunnelManager {
         idle_sleep_seconds: info.settings.idle_sleep_seconds,
         sort_mode: info.settings.sort_mode,
         default_cwd: info.settings.default_cwd,
+        terminal_proxy: info.settings.terminal_proxy ?? { mode: "system", url: null, no_proxy: null },
       }
     })
   }
@@ -1705,10 +1810,41 @@ export class DeviceTunnelManager {
         patch.sort_mode,
         patch.default_cwd,
         patch.device_name,
-        patch.device_color
+        patch.device_color,
+        patch.terminal_proxy
       )
       return this.getDeviceSettings(device)
     })
+  }
+
+  getDeviceUpdateState(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+  ): Promise<import("@/lib/types/v3").DeviceRemoteUpdateState> {
+    return this.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).get_update_state())
+  }
+
+  checkDeviceUpdate(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+  ): Promise<import("@/lib/types/v3").DeviceRemoteUpdateState> {
+    return this.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).check_update())
+  }
+
+  startDeviceUpdate(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+  ): Promise<import("@/lib/types/v3").DeviceRemoteUpdateState> {
+    return this.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).start_update())
+  }
+
+  cancelDeviceUpdate(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+  ): Promise<import("@/lib/types/v3").DeviceRemoteUpdateState> {
+    return this.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).cancel_update())
+  }
+
+  installDeviceUpdate(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+  ): Promise<{ accepted: true; state: import("@/lib/types/v3").DeviceRemoteUpdateState }> {
+    return this.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).install_update())
   }
 
   listProjects(
@@ -1767,6 +1903,22 @@ export class DeviceTunnelManager {
     return this.withRefresh(device, (mesh) =>
       new DeviceClient(mesh, device.id).set_session_pinned(sessionId, pinned)
     )
+  }
+
+  /** Hide or restore a conversation in AA metadata without touching the underlying agent session. */
+  setSessionHidden(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    sessionId: string,
+    hidden: boolean,
+    opts?: { unpin?: boolean }
+  ): Promise<WorkbenchSessionMeta> {
+    return this.withRefresh(device, async (mesh) => {
+      const client = new DeviceClient(mesh, device.id)
+      if (hidden && opts?.unpin) {
+        await client.set_session_pinned(sessionId, false).catch(() => undefined)
+      }
+      return client.set_session_archived(sessionId, hidden, false)
+    })
   }
 
   /** Save the conversation's side panel tabs on the device (legacy whole-layout fallback; active focus stays client-local). */
@@ -1969,6 +2121,36 @@ export class DeviceTunnelManager {
     })
   }
 
+  async checkAgentUpdates(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    options?: { agentId?: string; force?: boolean }
+  ): Promise<import("@/lib/types/v3").AgentUpdateInfo[]> {
+    return this.withRefresh(device, async (mesh) => {
+      const client = new AgentsClient(mesh, device.id)
+      const res = await client.check_updates(options?.agentId, options?.force, { timeoutMs: 30_000 })
+      return res.updates
+    })
+  }
+
+  async updateAgentPackage(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    agentId: string
+  ): Promise<{
+    result: import("@/lib/types/v3").UpdateAgentPackageResult
+    entry: AgentEntry | null
+  }> {
+    return this.withRefresh(device, async (mesh) => {
+      const client = new AgentsClient(mesh, device.id)
+      const result = await client.update(agentId, { timeoutMs: 30 * 60_000 })
+      const list = await client.list({ timeoutMs: 30_000 }).catch(() => null)
+      const found = list?.agents.find((a) => a.agent_id === agentId)
+      return {
+        result,
+        entry: found ? mapGeneratedAgentToEntry(found) : null,
+      }
+    })
+  }
+
   async addAgent(
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
     agent: NewAgent
@@ -1981,7 +2163,8 @@ export class DeviceTunnelManager {
         agent.command,
         agent.args,
         agent.env,
-        agent.enabled ?? false
+        agent.enabled ?? false,
+        agent.proxy
       )
       return mapGeneratedAgentToEntry(info)
     })
@@ -2039,6 +2222,8 @@ export class DeviceTunnelManager {
           update.args !== undefined ||
           update.scratch_dirs !== undefined ||
           update.agy_app_data_dir !== undefined ||
+          update.auto_title !== undefined ||
+          update.proxy !== undefined ||
           Object.keys(envSet).length > 0 ||
           envRemove.length > 0
 
@@ -2052,7 +2237,9 @@ export class DeviceTunnelManager {
             envRemove.length > 0 ? envRemove : undefined,
             update.restart_if_running ?? false,
             update.scratch_dirs,
-            update.agy_app_data_dir
+            update.agy_app_data_dir,
+            update.auto_title,
+            update.proxy
           )
           latestSettings = res.settings
         }
@@ -2269,7 +2456,7 @@ export class DeviceTunnelManager {
   ): Promise<SubscriptionUsage> {
     return this.withRefresh(device, async (mesh) => {
       const res = await new AgentsClient(mesh, device.id).subscription_usage(id, refresh, {
-        timeoutMs: 30_000,
+        timeoutMs: 60_000,
       })
       if (!res.usage) {
         return {
@@ -2277,6 +2464,7 @@ export class DeviceTunnelManager {
           windows: [],
           error: res.supported ? "No subscription usage data available" : "Unsupported for this agent",
           queried_at: Date.now(),
+          cached: res.cached,
         }
       }
       return {
@@ -2300,8 +2488,119 @@ export class DeviceTunnelManager {
         ...(res.usage.credits != null ? { credits: res.usage.credits } : {}),
         ...(res.usage.error ? { error: res.usage.error } : {}),
         queried_at: res.usage.queried_at,
+        cached: res.cached,
       }
     })
+  }
+
+  // ── Magpie Model Gateway (`aa.v3.Agents/magpie_*`) ──
+
+  async magpieStatus(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+  ): Promise<MagpieStatus> {
+    return this.withRefresh(device, (mesh) => new AgentsClient(mesh, device.id).magpie_status())
+  }
+
+  async magpieInstall(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    version?: string
+  ): Promise<MagpieInstallResponse> {
+    return this.withRefresh(device, (mesh) =>
+      new AgentsClient(mesh, device.id).magpie_install(version, { timeoutMs: 180_000 })
+    )
+  }
+
+  async magpieStart(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+  ): Promise<MagpieStatus> {
+    return this.withRefresh(device, (mesh) =>
+      new AgentsClient(mesh, device.id).magpie_start({ timeoutMs: 30_000 })
+    )
+  }
+
+  async magpieStop(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+  ): Promise<MagpieStatus> {
+    return this.withRefresh(device, (mesh) =>
+      new AgentsClient(mesh, device.id).magpie_stop({ timeoutMs: 15_000 })
+    )
+  }
+
+  async magpieListProviders(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+  ): Promise<MagpieListProvidersResponse> {
+    return this.withRefresh(device, (mesh) => new AgentsClient(mesh, device.id).magpie_list_providers())
+  }
+
+  async magpieSyncProvider(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    input: {
+      source_provider_id: string
+      magpie_provider_id?: string | null
+      name: string
+      default_api_key?: string | null
+      endpoints: MagpieSyncEndpointInput[]
+      models?: string[]
+      headers?: Record<string, string>
+      searches?: boolean
+      catalog?: string | null
+      off?: boolean
+    }
+  ): Promise<MagpieProviderSummary> {
+    return this.withRefresh(device, (mesh) =>
+      new AgentsClient(mesh, device.id).magpie_sync_provider(
+        input.source_provider_id,
+        input.magpie_provider_id,
+        input.name,
+        input.default_api_key,
+        input.endpoints,
+        input.models,
+        input.headers,
+        input.searches,
+        input.catalog,
+        input.off,
+        { timeoutMs: 30_000 }
+      )
+    )
+  }
+
+  async magpieRemoveProvider(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    providerId: string
+  ): Promise<MagpieRemoveProviderResponse> {
+    return this.withRefresh(device, (mesh) =>
+      new AgentsClient(mesh, device.id).magpie_remove_provider(providerId)
+    )
+  }
+
+  async magpieListModels(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    agentId?: string | null
+  ): Promise<MagpieListModelsResponse> {
+    return this.withRefresh(device, (mesh) =>
+      new AgentsClient(mesh, device.id).magpie_list_models(agentId, { timeoutMs: 25_000 })
+    )
+  }
+
+  async magpieListAgents(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+  ): Promise<MagpieListAgentsResponse> {
+    return this.withRefresh(device, (mesh) =>
+      new AgentsClient(mesh, device.id).magpie_list_agents({ timeoutMs: 25_000 })
+    )
+  }
+
+  async magpieSetAgentModel(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    agentId: string,
+    modelRef: string | null,
+    restartIfRunning = true
+  ): Promise<MagpieSetAgentModelResponse> {
+    return this.withRefresh(device, (mesh) =>
+      new AgentsClient(mesh, device.id).magpie_set_agent_model(agentId, modelRef, restartIfRunning, {
+        timeoutMs: 30_000,
+      })
+    )
   }
 
   // ── FS, Git, Transfers, Paired Clients (`aa.v3.Device`) ──
@@ -2519,6 +2818,8 @@ export class DeviceTunnelManager {
       filePath: string
       uploadUrl: string
       headers?: Record<string, string>
+      fileId?: string
+      expectedSha256?: string
     },
     options?: { timeoutMs?: number; signal?: AbortSignal }
   ): Promise<{ path: string; size_bytes: number; sha256: string; etag: string | null }> {
@@ -2527,6 +2828,8 @@ export class DeviceTunnelManager {
         payload.filePath,
         payload.uploadUrl,
         payload.headers,
+        payload.fileId,
+        payload.expectedSha256,
         options
       )
       return {
@@ -2550,6 +2853,10 @@ export class DeviceTunnelManager {
           platform: (c.platform as PairedClientEntry["platform"]) ?? "web",
           paired_at: c.paired_at,
           ...(c.last_seen_at ? { last_seen_at: c.last_seen_at } : {}),
+          ...(c.role ? { role: c.role } : {}),
+          ...(c.share_id !== undefined ? { share_id: c.share_id } : {}),
+          ...(c.user_id !== undefined ? { user_id: c.user_id } : {}),
+          ...(c.user_display_name !== undefined ? { user_display_name: c.user_display_name } : {}),
         })),
       }
     })
@@ -2620,6 +2927,9 @@ export class DeviceTunnelManager {
     request: TerminalAttachRequest,
     signal?: AbortSignal
   ): Promise<RpcDuplex<TerminalInputFrame, TerminalOutputFrame>> {
+    if (this.bridgeTransport) {
+      return this.bridgeTransport.attachTerminal(device, request, signal)
+    }
     const pooled = await this.openTunnelForDevice(device, false)
     const client = new TerminalsClient(this.withClientPlatform(pooled.mesh), device.id)
     const duplex = client.attach(
@@ -2788,6 +3098,6 @@ export class DeviceTunnelManager {
   private async evict(deviceId: string, pooled: PooledTunnel): Promise<void> {
     if (this.pool.get(deviceId) !== pooled) return
     this.pool.delete(deviceId)
-    await pooled.mesh.close().catch(() => undefined)
+    await pooled.mesh.close?.().catch(() => undefined)
   }
 }

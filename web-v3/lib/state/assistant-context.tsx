@@ -13,6 +13,10 @@ import {
 import { toast } from "sonner"
 
 import { SessionExpiredError } from "@/lib/auth/session"
+import {
+  clearOrchesRunInterrupted,
+  markOrchesRunInterrupted,
+} from "@/lib/notifications/dispatcher"
 import { jitteredBackoffMs, sleepAbortableWithWake } from "@/lib/platform/network-wake"
 import { useI18n } from "@/components/i18n-provider"
 import {
@@ -59,9 +63,11 @@ import {
   defaultThinkingForModel,
   disconnectAccountTokens,
   fetchManagedTokensKey,
+  fetchTokensBalanceWithAccessToken,
   fetchTokensCatalog,
   launchTokensAuthorize,
   loadAccountTokens,
+  loadAccountTokensBalance,
   pickDefaultTokensModel,
   pollTokensDeviceOnce,
   refreshLocalTokensGrant,
@@ -75,6 +81,7 @@ import {
 import { AssistantVfsManager, type VfsFileView } from "@/lib/assistant/vfs"
 import { isOrchesLocalMcpEnabled, resolveOrchesLocalMcpServer } from "@/lib/assistant/local-mcp"
 import { resetMcpSessions } from "@/lib/assistant/mcp-client"
+import { isNativeMobileBridgeActive } from "@/lib/mobile-embed/bridge"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import {
@@ -87,6 +94,7 @@ import {
 } from "@/lib/providers/gateway"
 import {
   buildLocalAccountProvider,
+  mergeOfflineAccountProviders,
   pushAllLocalProvidersToCloud,
   pushProviderToCloud,
   reconcileAccountProviders,
@@ -106,6 +114,7 @@ import {
 } from "@/lib/storage/idb"
 import type {
   AssistantKeyEnvelopeView,
+  AssistantTokensBalanceView,
   AssistantTokensView,
   TokensModelOverrides,
 } from "@/lib/types/v3"
@@ -224,6 +233,8 @@ export interface AssistantContextValue {
   orchesSelectableModels: OrchesSelectableModel[]
   providersHydrated: boolean
   lockedCloudProvidersCount: number
+  offlineProvidersMergedCount: number
+  dismissOfflineProvidersMergedNotice: () => void
   providersSyncing: boolean
   providersSyncError: string | null
   saveAccountProvider: (input: AccountProviderInput) => Promise<LocalAccountProvider | null>
@@ -232,6 +243,9 @@ export interface AssistantContextValue {
   // Tokens Anywhere, BYOK & Models
   tokensStatus: AssistantTokensView | null
   tokensSource: TokensConnectionSource
+  tokensBalance: AssistantTokensBalanceView | null
+  tokensBalanceLoading: boolean
+  refreshTokensBalance: () => Promise<void>
   tokensModels: TokensModelItem[]
   enabledTokensModels: TokensModelItem[]
   tokensModelConfigs: Record<string, TokensModelConfig>
@@ -397,6 +411,9 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
 
   const [tokensStatus, setTokensStatus] = useState<AssistantTokensView | null>(null)
   const [tokensSource, setTokensSource] = useState<TokensConnectionSource>(null)
+  const [tokensBalance, setTokensBalance] = useState<AssistantTokensBalanceView | null>(null)
+  const [tokensBalanceLoading, setTokensBalanceLoading] = useState(false)
+  const localTokensAccessRef = useRef<{ accountId: string; token: string; expiresAt: number } | null>(null)
   const [tokensCatalog, setTokensCatalog] = useState<TokensCatalogResult | null>(null)
   const [localTokensOverrides, setLocalTokensOverrides] = useState<TokensModelOverrides | null>(null)
   const [tokensModels, setTokensModels] = useState<TokensModelItem[]>([])
@@ -410,6 +427,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   const [accountProviders, setAccountProviders] = useState<LocalAccountProvider[]>([])
   const [providersHydrated, setProvidersHydrated] = useState(false)
   const [lockedCloudProvidersCount, setLockedCloudProvidersCount] = useState(0)
+  const [offlineProvidersMergedCount, setOfflineProvidersMergedCount] = useState(0)
   const [providersSyncing, setProvidersSyncing] = useState(false)
   const [providersSyncError, setProvidersSyncError] = useState<string | null>(null)
   const accountProvidersRef = useRef<LocalAccountProvider[]>([])
@@ -1117,6 +1135,16 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     })
 
     ;(async () => {
+      let mergedOfflineCount = 0
+      if (acct && acct.accountId !== OFFLINE_ACCOUNT_ID) {
+        try {
+          const merged = await mergeOfflineAccountProviders(OFFLINE_ACCOUNT_ID, acct.accountId)
+          mergedOfflineCount = merged.mergedCount
+        } catch {
+          // Best-effort offline credential merge; keep hydration moving.
+        }
+      }
+      if (abort.signal.aborted) return
       const [localProvs, cachedDek, savedLocalOverrides] = await Promise.all([
         vault.listAccountProviders(effectiveAccountId, false),
         acct ? vault.getCachedAssistantDek(effectiveAccountId) : Promise.resolve(null),
@@ -1125,6 +1153,9 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       if (abort.signal.aborted) return
       setAccountProviders(localProvs)
       setLocalTokensOverrides(savedLocalOverrides)
+      if (mergedOfflineCount > 0) {
+        setOfflineProvidersMergedCount(mergedOfflineCount)
+      }
       setProvidersHydrated(true)
 
       if (!acct) {
@@ -1172,6 +1203,9 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       await Promise.allSettled([syncProvidersNowRef.current(), refreshTokensRef.current()])
       if (orchesEnabledRef.current && !abort.signal.aborted) {
         void syncNowRef.current()
+      }
+      if (isNativeMobileBridgeActive()) {
+        return
       }
 
       // Live SSE stream from server-v3 Redis Pub/Sub (shared for encryption, providers, Tokens, and Orches).
@@ -1465,6 +1499,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
 
   const stopRun = useCallback((conversationId?: string | null) => {
     const key = conversationId === undefined ? (activeConvIdRef.current ?? DRAFT_RUN_ID) : (conversationId ?? DRAFT_RUN_ID)
+    markOrchesRunInterrupted(key)
     const pending = runsRef.current[key]?.pendingConfirm
     if (pending) {
       pending.resolve(false)
@@ -1673,6 +1708,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         ...(!existingConv ? { titleSource: "placeholder" as const } : {}),
       }
 
+      clearOrchesRunInterrupted(currentKey)
       runAbortsRef.current.set(currentKey, abort)
       options?.onAccepted?.()
       setRunsById((prev) => ({
@@ -1706,6 +1742,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         const oldKey = currentKey
         currentKey = newId
         runAbortsRef.current.delete(oldKey)
+        clearOrchesRunInterrupted(newId)
         runAbortsRef.current.set(newId, abort)
 
         setConversations((prev) => [created, ...prev.filter((c) => c.id !== newId)])
@@ -2317,9 +2354,83 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     [activeAccount, getFreshAccessToken]
   )
 
+  const refreshTokensBalance = useCallback(async () => {
+    if (!tokensStatus?.connected) {
+      setTokensBalance(null)
+      return
+    }
+    setTokensBalanceLoading(true)
+    try {
+      if (tokensSource === "server" && activeAccount) {
+        try {
+          const token = await getFreshAccessToken()
+          const res = await loadAccountTokensBalance(activeAccount.serverUrl, token)
+          setTokensBalance(res)
+        } catch {
+          // Non-fatal: keep existing balance if any, or leave null so UI shows clean top-up link
+        }
+        return
+      }
+      if (tokensSource === "local" && effectiveAccountId) {
+        const local = await vault.getLocalTokensConnection(effectiveAccountId).catch(() => null)
+        if (!local) {
+          setTokensBalance(null)
+          return
+        }
+        const cached = localTokensAccessRef.current
+        if (cached && cached.accountId === effectiveAccountId && Date.now() < cached.expiresAt) {
+          try {
+            const res = await fetchTokensBalanceWithAccessToken(local.tokensUrl, cached.token)
+            setTokensBalance(res)
+            return
+          } catch (err) {
+            if (!(err instanceof TokensAuthError)) return
+            localTokensAccessRef.current = null
+          }
+        }
+        if (!local.refreshToken) {
+          setTokensBalance({
+            connected: true,
+            currency: "USD",
+            tokens_url: local.tokensUrl,
+            billing_url: `${local.tokensUrl.replace(/\/+$/, "")}/console/settings/billing/`,
+            reason: "reconnect_required",
+          })
+          return
+        }
+        try {
+          const refreshed = await refreshLocalTokensGrant(
+            local.tokensUrl,
+            local.clientId,
+            local.refreshToken
+          )
+          if (refreshed.refreshToken && refreshed.refreshToken !== local.refreshToken) {
+            await vault.saveLocalTokensConnection(effectiveAccountId, {
+              ...local,
+              refreshToken: refreshed.refreshToken,
+            })
+          }
+          localTokensAccessRef.current = {
+            accountId: effectiveAccountId,
+            token: refreshed.accessToken,
+            expiresAt: Date.now() + 45 * 60 * 1000,
+          }
+          const res = await fetchTokensBalanceWithAccessToken(local.tokensUrl, refreshed.accessToken)
+          setTokensBalance(res)
+        } catch {
+          // Non-fatal
+        }
+      }
+    } finally {
+      setTokensBalanceLoading(false)
+    }
+  }, [activeAccount, effectiveAccountId, getFreshAccessToken, tokensSource, tokensStatus?.connected])
+
   const disconnectTokens = useCallback(async () => {
     if (!effectiveAccountId) return
     cancelTokensDeviceConnect()
+    localTokensAccessRef.current = null
+    setTokensBalance(null)
     if (tokensSource === "local" || !activeAccount) {
       const local = await vault.getLocalTokensConnection(effectiveAccountId).catch(() => null)
       if (local?.refreshToken) {
@@ -2583,6 +2694,10 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   const pendingToolConfirm = activeRun?.pendingConfirm ?? null
   const clearDraftError = useCallback(() => setDraftError(null), [])
 
+  const dismissOfflineProvidersMergedNotice = useCallback(() => {
+    setOfflineProvidersMergedCount(0)
+  }, [])
+
   const value = useMemo<AssistantContextValue>(
     () => ({
       hydrated,
@@ -2630,6 +2745,8 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       orchesSelectableModels,
       providersHydrated,
       lockedCloudProvidersCount,
+      offlineProvidersMergedCount,
+      dismissOfflineProvidersMergedNotice,
       providersSyncing,
       providersSyncError,
       saveAccountProvider,
@@ -2637,6 +2754,9 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       syncProvidersNow,
       tokensStatus,
       tokensSource,
+      tokensBalance,
+      tokensBalanceLoading,
+      refreshTokensBalance,
       tokensModels,
       enabledTokensModels,
       tokensModelConfigs,
@@ -2711,6 +2831,8 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       orchesSelectableModels,
       providersHydrated,
       lockedCloudProvidersCount,
+      offlineProvidersMergedCount,
+      dismissOfflineProvidersMergedNotice,
       providersSyncing,
       providersSyncError,
       saveAccountProvider,
@@ -2718,6 +2840,9 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       syncProvidersNow,
       tokensStatus,
       tokensSource,
+      tokensBalance,
+      tokensBalanceLoading,
+      refreshTokensBalance,
       tokensModels,
       enabledTokensModels,
       tokensModelConfigs,
@@ -2761,3 +2886,5 @@ export function useAssistant(): AssistantContextValue {
 export function useOptionalAssistant(): AssistantContextValue | null {
   return useContext(AssistantContext)
 }
+
+export const MobileProvidersScope = AssistantProvider

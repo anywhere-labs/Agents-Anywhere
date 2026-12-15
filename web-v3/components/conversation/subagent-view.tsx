@@ -54,7 +54,7 @@ export function SubagentPanelView({
   title,
   messages,
   threadEnv,
-  detail = "normal",
+  detail = "verbose",
   active = true,
   className,
 }: {
@@ -65,7 +65,7 @@ export function SubagentPanelView({
   title?: string
   messages: Message[]
   threadEnv?: ThreadEnv
-  /** Mirrors the main conversation's step-detail preference (`minimal` | `compact` | `normal` | `verbose`). */
+  /** Step-detail preference for this subagent side-panel view (`minimal` | `compact` | `normal` | `verbose`, defaults to `"verbose"`). */
   detail?: DetailMode
   /** Whether this tab is currently visible; hidden mounted tabs pause watchSlot while keeping their snapshot. */
   active?: boolean
@@ -245,6 +245,7 @@ export function SubagentPanelView({
       getSlot: threadEnv?.getSlot,
       watchSlot: threadEnv?.watchSlot,
       sessionMeta: threadEnv?.sessionMeta,
+      isLocalDevice: threadEnv?.isLocalDevice,
       markdownControls: threadEnv?.markdownControls,
     }),
     [threadEnv]

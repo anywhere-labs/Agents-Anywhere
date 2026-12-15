@@ -164,6 +164,60 @@ describe("Compact timeline summary for update_steps and TodoWrite", () => {
 })
 
 describe("ConversationFloatingBottomRow and ChecklistEntriesList rendering", () => {
+  const running = {
+    id: "todos",
+    kind: "checklist",
+    role: "plan",
+    title: "Todos",
+    status: "running",
+    updated_at: "2026-12-10T00:00:00Z",
+  } as const
+
+  function renderRow(slot: SlotSummary) {
+    return renderToStaticMarkup(
+      <ConversationFloatingBottomRow
+        slots={[slot]}
+        tunnelManager={null}
+        device={null}
+        sessionId="s1"
+        scrollButton={<button>scroll</button>}
+      />
+    )
+  }
+
+  it("keeps a running legacy checklist expandable without inventing progress", () => {
+    for (const summary of [undefined, "Preparing", "1/??"]) {
+      const slot = { ...running, summary }
+      const html = renderRow(slot)
+      expect(html).toContain('data-slot="todo-pill-trigger"')
+      expect(html).toContain(">待办<")
+      expect(html).not.toContain("待办 0/0")
+    }
+    expect(renderRow({ ...running, status: "ready" })).not.toContain('data-slot="todo-pill-trigger"')
+    expect(renderRow({ ...running, summary: "0 / 3" })).toContain("待办 0/3")
+  })
+
+  it("hides explicit empty checklists even if still running, leaving the scroll button intact", () => {
+    for (const slot of [
+      { ...running, summary: "0 / 0" },
+      { ...running, ext: { "aap/checklist_total": 0, "aap/checklist_done": 0 } },
+      { ...running, ext: { "aap/checklist_total": 0 }, summary: "1/2" },
+    ]) {
+      const html = renderRow(slot)
+      expect(html).not.toContain('data-slot="todo-pill-trigger"')
+      expect(html).toContain(">scroll<")
+    }
+  })
+
+  it("distinguishes missing counts from loaded empty entries and discards stale details", () => {
+    const empty: SlotSnapshot = { kind: "checklist", slot: running, entries: [] }
+    expect(readChecklistSlotProgress(running).total).toBeNull()
+    expect(readChecklistSlotProgress(running, empty).total).toBe(0)
+    const updated = { ...running, summary: "1/3", updated_at: "2026-12-10T00:00:01Z" }
+    expect(readChecklistSlotProgress(updated, empty)).toMatchObject({ done: 1, total: 3 })
+    expect(readChecklistSlotProgress({ ...running, id: "other", summary: "0/2" }, empty).total).toBe(2)
+  })
+
   it("renders collapsed Todo n/n pill by default alongside scroll button and renders all 5 statuses cleanly", () => {
     const slot: SlotSummary = {
       id: "todos",

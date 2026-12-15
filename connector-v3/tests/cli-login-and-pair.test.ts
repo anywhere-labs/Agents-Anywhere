@@ -503,3 +503,145 @@ test("aa-connector pair interactive TTY wizard and non-interactive subcommands e
     assert.match(rejCap.out, /Rejected pairing request from Tablet/);
   }
 });
+
+test("ConnectorHost loginHandoffStart + loginPoll completes Web-to-Desktop deep-link login and handles denial", async (t) => {
+  const dataDir = mkdtempSync(path.join(os.tmpdir(), "aa-v3-handoff-login-"));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+
+  const SERVER = "https://v3.example.test/api/control";
+  const TOKEN_OK = "aaml_desktop_handoff_token_1234567890";
+  const TOKEN_REJECT = "aaml_desktop_handoff_reject_1234567890";
+  const TOKEN_UPGRADE = "aaml_desktop_handoff_upgrade_12345678";
+  let handoffPhase: "pending_web_confirm" | "approved" | "rejected" = "pending_web_confirm";
+  const capturedRequests: Record<string, unknown>[] = [];
+
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const body = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+    const jsonResp = (obj: unknown, status = 200) =>
+      new Response(JSON.stringify(obj), { status, headers: { "content-type": "application/json" } });
+
+    if (url === `${SERVER}/auth/mobile-login/request`) {
+      capturedRequests.push(body);
+      return jsonResp({
+        status: "pending_web_confirm",
+        request_secret: "aamr_claimant_secret_0987654321",
+        expires_at: new Date(Date.now() + 5 * 60_000).toISOString(),
+        server_time: new Date().toISOString(),
+      });
+    }
+    if (url === `${SERVER}/auth/mobile-login/status`) {
+      assert.equal(body.request_secret, "aamr_claimant_secret_0987654321");
+      return jsonResp({
+        status: handoffPhase,
+        user_id: "usr-handoff",
+        device_name: "Studio Mac",
+        client_platform: "desktop",
+        expires_at: new Date(Date.now() + 5 * 60_000).toISOString(),
+        server_time: new Date().toISOString(),
+      });
+    }
+    if (url === `${SERVER}/auth/device/start`) {
+      return jsonResp({
+        device_code: "dev_code_cli_upgrade",
+        user_code: "ABCD-EFGH",
+        verification_uri: `${SERVER}/claim`,
+        verification_uri_complete: `${SERVER}/claim?code=ABCD-EFGH`,
+        access_level: "device",
+        expires_in: 600,
+        interval: 1,
+      });
+    }
+    if (url === `${SERVER}/auth/device/poll`) {
+      return jsonResp({
+        access_token: "at_cli_device_tier",
+        refresh_token: "rt_cli_device_tier",
+        access_level: "device",
+        expires_in: 3600,
+        user: { id: "usr-handoff", email: "handoff@example.test", display_name: "Handoff User" },
+      });
+    }
+    if (url === `${SERVER}/auth/mobile-login/exchange`) {
+      assert.equal(body.user_id, "usr-handoff");
+      assert.ok(body.login_token === TOKEN_OK || body.login_token === TOKEN_UPGRADE);
+      assert.equal(body.request_secret, "aamr_claimant_secret_0987654321");
+      return jsonResp({
+        access_token: body.login_token === TOKEN_UPGRADE ? "at_handoff_upgraded_full" : "at_handoff_full",
+        refresh_token: body.login_token === TOKEN_UPGRADE ? "rt_handoff_upgraded_full" : "rt_handoff_full",
+        access_level: "full",
+        expires_in: 3600,
+        user: { id: "usr-handoff", email: "handoff@example.test", display_name: "Handoff User" },
+      });
+    }
+    return jsonResp({ detail: `unexpected ${url}` }, 404);
+  };
+
+  const host = new ConnectorHost({
+    dataDir,
+    deviceName: "Studio Mac",
+    defaultServerUrl: SERVER,
+    fetchImpl,
+    enablePresence: false,
+  });
+  await host.start();
+  t.after(async () => {
+    await host.stop().catch(() => undefined);
+  });
+
+  // Case 1: Web rejects sign-in -> loginPoll returns denied and clears pending state.
+  handoffPhase = "rejected";
+  const startedRej = await host.loginHandoffStart({
+    serverUrl: SERVER,
+    userId: "usr-handoff",
+    loginToken: TOKEN_REJECT,
+  });
+  assert.equal(startedRej.status, "pending_web_confirm");
+  assert.equal(capturedRequests[0]?.client_platform, "desktop");
+  assert.equal(capturedRequests[0]?.device_name, "Studio Mac");
+  const denied = await host.loginPoll();
+  assert.equal(denied.status, "denied");
+  assert.equal(host.getStatus().logged_in, false);
+
+  // Case 2: Pending -> Web approves -> loginPoll exchanges credentials and sets needs_enrollment_choice.
+  handoffPhase = "pending_web_confirm";
+  await host.loginHandoffStart({
+    serverUrl: SERVER,
+    userId: "usr-handoff",
+    loginToken: TOKEN_OK,
+  });
+  const pending = await host.loginPoll();
+  assert.equal(pending.status, "pending");
+  assert.equal(host.getStatus().logged_in, false);
+
+  handoffPhase = "approved";
+  const approved = await host.loginPoll();
+  assert.equal(approved.status, "approved");
+  assert.equal(approved.auth?.logged_in, true);
+  assert.equal(approved.auth?.access_level, "full");
+  assert.equal(approved.auth?.user?.id, "usr-handoff");
+  assert.equal(approved.auth?.user?.email, "handoff@example.test");
+  assert.equal(approved.auth?.needs_enrollment_choice, true);
+  assert.equal(host.getStatus().logged_in, true);
+  assert.equal(host.getStatus().needs_enrollment_choice, true);
+  assert.equal((await host.getAccessToken({})).access_level, "full");
+
+  // Case 3: Existing device-tier CLI session for the same user is upgraded in place to full access by handoff login.
+  await host.loginStart({ serverUrl: SERVER, accessLevel: "device" });
+  const cliApproved = await host.loginPoll();
+  assert.equal(cliApproved.status, "approved");
+  assert.equal(host.getAuthStatus().access_level, "device");
+
+  handoffPhase = "approved";
+  await host.loginHandoffStart({
+    serverUrl: SERVER,
+    userId: "usr-handoff",
+    loginToken: TOKEN_UPGRADE,
+  });
+  const upgraded = await host.loginPoll();
+  assert.equal(upgraded.status, "approved");
+  assert.equal(upgraded.auth?.access_level, "full");
+  assert.equal(host.getAuthStatus().access_level, "full");
+  const fullTok = await host.getAccessToken({});
+  assert.equal(fullTok.access_level, "full");
+  assert.equal(fullTok.access_token, "at_handoff_upgraded_full");
+});

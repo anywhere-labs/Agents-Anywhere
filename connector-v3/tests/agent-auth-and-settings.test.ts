@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
 import { LocalRouter, Mesh, MeshCallError } from "meshcall";
 
-import { AGENT_CATALOG, findCatalogAgent, scanAgents } from "../src/runtime/agents/agent-catalog.js";
+import { AGENT_CATALOG, findCatalogAgent, resolveAgentLaunchSpec, scanAgents } from "../src/runtime/agents/agent-catalog.js";
 import { readAgentAuthStatus, runAgentSignOut } from "../src/runtime/agents/agent-auth.js";
 import { CcSwitchStore } from "../src/runtime/agents/cc-switch.js";
 import { MultiAgentAapHub } from "../src/runtime/agents/multi-agent-aap-hub.js";
@@ -174,6 +174,58 @@ test("readAgentAuthStatus parses claude, codex, cursor, minimax, opencode, pi an
   assert.equal(agy.account_label, "Pro");
   assert.equal(agy.can_sign_in, true);
   assert.equal(agy.can_sign_out, true);
+
+  const qoderCatalog = findCatalogAgent(AGENT_CATALOG, "qoder");
+  assert.ok(qoderCatalog);
+  assert.deepEqual(qoderCatalog.args, ["--acp"]);
+  assert.deepEqual(qoderCatalog.programs, ["qodercli", "qoder"]);
+
+  const qoderOut = await readAgentAuthStatus({
+    agentId: "qoder",
+    catalogAgent: qoderCatalog,
+    installed: true,
+    program: "/usr/local/bin/qodercli",
+    env: {},
+    execCommand: async (_cmd, args) => {
+      assert.deepEqual(args, ["status", "-o", "json"]);
+      return { exitCode: 0, stdout: JSON.stringify({ logged_in: false, version: "1.1.111", allow_byok: 0 }), stderr: "" };
+    },
+  });
+  assert.equal(qoderOut.status, "unauthenticated");
+  assert.equal(qoderOut.can_sign_in, true);
+  assert.equal(qoderOut.can_sign_out, false);
+
+  const qoderPat = await readAgentAuthStatus({
+    agentId: "qoder",
+    catalogAgent: qoderCatalog,
+    installed: true,
+    program: "/usr/local/bin/qodercli",
+    env: { QODER_PERSONAL_ACCESS_TOKEN: "pat-secret-123" },
+    execCommand: async () => ({
+      exitCode: 0,
+      stdout: JSON.stringify({ logged_in: false, version: "1.1.111" }),
+      stderr: "",
+    }),
+  });
+  assert.equal(qoderPat.status, "authenticated");
+  assert.equal(qoderPat.account_label, "Personal Access Token");
+  assert.equal(qoderPat.auth_method, "pat");
+
+  const qoderAuthed = await readAgentAuthStatus({
+    agentId: "qoder",
+    catalogAgent: qoderCatalog,
+    installed: true,
+    program: "/usr/local/bin/qodercli",
+    env: {},
+    execCommand: async () => ({
+      exitCode: 0,
+      stdout: JSON.stringify({ logged_in: true, email: "dev@qoder.com", version: "1.1.111" }),
+      stderr: "",
+    }),
+  });
+  assert.equal(qoderAuthed.status, "authenticated");
+  assert.equal(qoderAuthed.account_label, "dev@qoder.com");
+  assert.equal(qoderAuthed.auth_method, "qoder");
 });
 
 test("runAgentSignOut executes CLI logout or ACP logout and rejects unsupported agents", async () => {
@@ -307,4 +359,332 @@ test("AgentsService returns subscription_usage.extra and wires auth_status + sig
     () => clientMesh.unary("aa.v3.Agents", "sign_out", { agent_id: "pi" }, { instance: "dev-auth" }),
     (err: unknown) => err instanceof MeshCallError && (err.details as { reason?: string })?.reason === "sign_out_unsupported",
   );
+});
+
+test("AgentsService subscription_usage runs detached past caller cancel, deduplicates, and serves stale-while-revalidate from cache.db", async (t) => {
+  const dir = makeTempDir(t, "aa-svc-usage-swr-");
+  const stateDb = new StateDb(dir);
+  const cacheDb = new CacheDb(dir);
+  const ccSwitch = new CcSwitchStore(path.join(dir, "cc-switch"));
+  t.after(() => {
+    cacheDb.close();
+    stateDb.close();
+  });
+
+  const hub = new MultiAgentAapHub({
+    stateDb,
+    cacheDb,
+    dataDir: dir,
+    ccSwitch,
+    tickIntervalMs: 0,
+    probeBinary: async (programs) =>
+      programs[0] === "claude" || programs[0] === "codex"
+        ? { path: `/usr/local/bin/${programs[0]}`, version: "2.0.0" }
+        : { path: undefined, version: null },
+    probeTool: async () => true,
+  });
+  t.after(() => hub.dispose());
+
+  let fakeNow = 1_700_000_000_000;
+  type Deferred = { resolve: (u: any) => void; reject: (e: unknown) => void };
+  const pendingByAgent = new Map<string, Deferred[]>();
+  const callCounts = new Map<string, number>();
+
+  const nextDeferred = (agent: string): Deferred => {
+    const list = pendingByAgent.get(agent);
+    assert.ok(list && list.length > 0, `expected pending usageReader for ${agent}`);
+    return list.shift()!;
+  };
+
+  const svc = new AgentsService({
+    hub,
+    stateDb,
+    cacheDb,
+    catalog: AGENT_CATALOG,
+    ccSwitch,
+    now: () => fakeNow,
+    usageReader: (agent) => {
+      callCounts.set(agent, (callCounts.get(agent) ?? 0) + 1);
+      return new Promise((resolve, reject) => {
+        const list = pendingByAgent.get(agent) ?? [];
+        list.push({ resolve, reject });
+        pendingByAgent.set(agent, list);
+      });
+    },
+    signOutRunner: async () => ({ message: "Signed out" }),
+  });
+
+  const router = await LocalRouter.start({ port: 0 });
+  const serverMesh = new Mesh(router);
+  serverMesh.mount(svc, { instanceId: "dev-usage", accessLog: false, strict: true });
+  await serverMesh.startServing();
+  const clientMesh = new Mesh(router);
+  await clientMesh.connect();
+  t.after(async () => {
+    await clientMesh.close();
+    await serverMesh.close();
+    await router.close();
+  });
+
+  type UsageResp = {
+    agent_id: string;
+    supported: boolean;
+    cached: boolean;
+    usage: { status: string; plan: string | null; windows: Array<{ name: string; used_percent: number }>; error: string | null; queried_at: number } | null;
+  };
+  const callUsage = (agentId: string, refresh?: boolean, signal?: AbortSignal) =>
+    clientMesh.unary<{ agent_id: string; refresh?: boolean }, UsageResp>(
+      "aa.v3.Agents",
+      "subscription_usage",
+      { agent_id: agentId, ...(refresh !== undefined ? { refresh } : {}) },
+      { instance: "dev-usage", ...(signal ? { signal } : {}) },
+    );
+
+  // 1. Caller cancels while cold fetch is still running -> underlying fetch keeps running and populates cache.db!
+  const abort1 = new AbortController();
+  const abandonedPromise = callUsage("codex", false, abort1.signal);
+  // Wait until usageReader actually started on the device.
+  while ((callCounts.get("codex") ?? 0) === 0) await new Promise((r) => setTimeout(r, 5));
+  abort1.abort();
+  await assert.rejects(() => abandonedPromise);
+
+  // Resolve the detached fetch AFTER the caller gave up.
+  nextDeferred("codex").resolve({
+    agent: "codex",
+    status: "ok",
+    plan: "Pro 200",
+    windows: [{ name: "five_hour", usedPercent: 18 }],
+    queriedAt: fakeNow,
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(cacheDb.getSubscriptionUsage("codex")?.data !== undefined, true, "detached fetch persisted to cache.db");
+
+  // Subsequent caller gets the device-cached result immediately with zero extra upstream calls.
+  const cachedCodex = await callUsage("codex", false);
+  assert.equal(cachedCodex.cached, true);
+  assert.equal(cachedCodex.usage?.plan, "Pro 200");
+  assert.equal(cachedCodex.usage?.windows[0]?.used_percent, 18);
+  assert.equal(callCounts.get("codex"), 1);
+
+  // 2. Concurrent callers on cold cache deduplicate onto a single in-flight fetch.
+  const p1 = callUsage("claude", false);
+  const p2 = callUsage("claude", false);
+  while ((callCounts.get("claude") ?? 0) === 0) await new Promise((r) => setTimeout(r, 5));
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(callCounts.get("claude"), 1, "concurrent cold callers must share one in-flight fetch");
+  nextDeferred("claude").resolve({
+    agent: "claude",
+    status: "ok",
+    plan: "Max 20x",
+    windows: [{ name: "five_hour", usedPercent: 25 }],
+    queriedAt: fakeNow,
+  });
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1.usage?.windows[0]?.used_percent, 25);
+  assert.equal(r2.usage?.windows[0]?.used_percent, 25);
+
+  // 3. Within the 10-minute fresh TTL, reads serve device cache with zero upstream calls.
+  fakeNow += 5 * 60_000;
+  const warmResp = await callUsage("claude", false);
+  assert.equal(warmResp.cached, true);
+  assert.equal(warmResp.usage?.windows[0]?.used_percent, 25);
+  assert.equal(callCounts.get("claude"), 1, "warm cache hit must not trigger an upstream fetch");
+
+  // 4. Stale-while-revalidate after 10-minute TTL expires: returns cached snapshot immediately AND refreshes in background.
+  fakeNow += 6 * 60_000;
+  const swrResp = await callUsage("claude", false);
+  assert.equal(swrResp.cached, true);
+  assert.equal(swrResp.usage?.windows[0]?.used_percent, 25);
+  assert.equal(callCounts.get("claude"), 2, "stale cache hit starts detached background refresh");
+
+  // Explicit refresh=true joins that already-running background refresh instead of starting a 3rd upstream fetch!
+  const joinedRefresh = callUsage("claude", true);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(callCounts.get("claude"), 2, "refresh=true deduplicates onto background SWR fetch");
+  nextDeferred("claude").resolve({
+    agent: "claude",
+    status: "ok",
+    plan: "Max 20x",
+    windows: [{ name: "five_hour", usedPercent: 42 }],
+    queriedAt: fakeNow,
+  });
+  const freshResp = await joinedRefresh;
+  assert.equal(freshResp.cached, false);
+  assert.equal(freshResp.usage?.windows[0]?.used_percent, 42);
+
+  // 4. Upstream error on refresh does NOT clobber the last good cached snapshot in cache.db.
+  fakeNow += 120_000;
+  const errRefresh = callUsage("claude", true);
+  while ((callCounts.get("claude") ?? 0) < 3) await new Promise((r) => setTimeout(r, 5));
+  nextDeferred("claude").resolve({
+    agent: "claude",
+    status: "error",
+    windows: [],
+    error: "HTTP 502",
+    queriedAt: fakeNow,
+  });
+  const errResp = await errRefresh;
+  assert.equal(errResp.usage?.status, "error");
+  assert.equal(errResp.usage?.error, "HTTP 502");
+  const preserved = cacheDb.getSubscriptionUsage<{ windows: Array<{ usedPercent: number }> }>("claude");
+  assert.equal(preserved?.data.windows[0]?.usedPercent, 42, "transient error must preserve last good cache");
+
+  // 5. sign_out invalidates generation so an in-flight pre-logout fetch cannot repopulate cache.db.
+  const preLogoutFetch = callUsage("claude", true);
+  while ((callCounts.get("claude") ?? 0) < 4) await new Promise((r) => setTimeout(r, 5));
+  const preLogoutDeferred = nextDeferred("claude");
+  await clientMesh.unary("aa.v3.Agents", "sign_out", { agent_id: "claude" }, { instance: "dev-usage" });
+  preLogoutDeferred.resolve({
+    agent: "claude",
+    status: "ok",
+    plan: "Stale Pre-Logout",
+    windows: [{ name: "five_hour", usedPercent: 99 }],
+    queriedAt: fakeNow,
+  });
+  await preLogoutFetch;
+  assert.equal(cacheDb.getSubscriptionUsage("claude"), null, "pre-logout in-flight fetch must not repopulate cache.db");
+});
+
+test("CodeBuddy catalog entry resolves companion codebuddy-acp-server with ACP v1 pin and reports missing launcher", async (t) => {
+  const codebuddy = findCatalogAgent(AGENT_CATALOG, "codebuddy");
+  assert.ok(codebuddy, "codebuddy must be registered in AGENT_CATALOG");
+  assert.equal(codebuddy.protocol, "acp");
+  assert.deepEqual(codebuddy.programs, ["codebuddy", "codebuddy-code", "cbc"]);
+  assert.deepEqual(codebuddy.serverPrograms, ["codebuddy-acp-server"]);
+  assert.equal(codebuddy.acpPreferredVersion, 1);
+  assert.deepEqual(codebuddy.login, []);
+  assert.deepEqual(codebuddy.scratchDirs, ["~/.codebuddy"]);
+
+  // Companion binary placed right next to `codebuddy` wins over PATH.
+  const binDir = makeTempDir(t, "aa-codebuddy-bin-");
+  const cliPath = path.join(binDir, "codebuddy");
+  const acpServerPath = path.join(binDir, "codebuddy-acp-server");
+  writeFileSync(cliPath, "#!/bin/sh\necho 2.191.1\n");
+  chmodSync(cliPath, 0o755);
+  writeFileSync(acpServerPath, "#!/bin/sh\necho 0.2.0-beta.16\n");
+  chmodSync(acpServerPath, 0o755);
+
+  const launch = resolveAgentLaunchSpec({
+    agentId: "codebuddy",
+    catalog: AGENT_CATALOG,
+    config: null,
+    custom: null,
+    installed: true,
+    program: cliPath,
+    platform: "macos",
+    env: { PATH: "" },
+  });
+  assert.equal(launch.ok, true);
+  assert.equal(launch.spec.command, acpServerPath);
+  assert.deepEqual(launch.spec.args, []);
+  assert.equal(launch.spec.acpPreferredVersion, 1);
+
+  // Explicit command override replaces the companion launcher directly.
+  const customLaunch = resolveAgentLaunchSpec({
+    agentId: "codebuddy",
+    catalog: AGENT_CATALOG,
+    config: {
+      agentId: "codebuddy",
+      enabled: true,
+      command: "/custom/codebuddy-acp-server",
+      args: ["--acp-version", "v1"],
+      env: {},
+      providerId: null,
+      gateway: null,
+      scratchDirs: null,
+      autoTitle: null,
+      agyAppDataDir: null,
+      proxy: null,
+      updatedAt: new Date().toISOString(),
+    },
+    custom: null,
+    installed: true,
+    program: cliPath,
+    platform: "macos",
+    env: { PATH: "" },
+  });
+  assert.equal(customLaunch.ok, true);
+  assert.equal(customLaunch.spec.command, "/custom/codebuddy-acp-server");
+  assert.deepEqual(customLaunch.spec.args, ["--acp-version", "v1"]);
+
+  // scanAgents flags `missing: "codebuddy-acp-server"` when only `codebuddy` is installed without companion binary.
+  const soloDir = makeTempDir(t, "aa-codebuddy-solo-");
+  const soloCli = path.join(soloDir, "codebuddy");
+  writeFileSync(soloCli, "#!/bin/sh\necho 2.191.1\n");
+  chmodSync(soloCli, 0o755);
+  const cacheDb = new CacheDb(makeTempDir(t, "aa-codebuddy-cache-"));
+  t.after(() => cacheDb.close());
+  const scanned = await scanAgents({
+    catalog: [codebuddy],
+    customAgents: [],
+    cacheDb,
+    forceRefresh: true,
+    platform: "macos",
+    env: { PATH: soloDir, HOME: soloDir },
+  });
+  assert.equal(scanned.length, 1);
+  assert.equal(scanned[0]?.installed, true);
+  assert.equal(scanned[0]?.version, "2.191.1");
+  assert.equal(scanned[0]?.missing, "codebuddy-acp-server");
+});
+
+test("readAgentAuthStatus inspects CodeBuddy env credentials and ACP auth/status", async () => {
+  const codebuddy = findCatalogAgent(AGENT_CATALOG, "codebuddy")!;
+
+  const envApiKey = await readAgentAuthStatus({
+    agentId: "codebuddy",
+    catalogAgent: codebuddy,
+    installed: true,
+    program: "/usr/local/bin/codebuddy",
+    env: { CODEBUDDY_API_KEY: "ck_test_123" },
+    probeCodeBuddyAuthStatus: async () => {
+      throw new Error("should not spawn server when env key is set");
+    },
+  });
+  assert.equal(envApiKey.status, "authenticated");
+  assert.equal(envApiKey.account_label, "API Key");
+  assert.equal(envApiKey.auth_method, "api_key");
+  assert.equal(envApiKey.can_sign_in, true);
+
+  const envToken = await readAgentAuthStatus({
+    agentId: "codebuddy",
+    catalogAgent: codebuddy,
+    installed: true,
+    program: "/usr/local/bin/codebuddy",
+    env: { CODEBUDDY_AUTH_TOKEN: "tok_test_123" },
+    probeCodeBuddyAuthStatus: async () => {
+      throw new Error("should not spawn server when env token is set");
+    },
+  });
+  assert.equal(envToken.status, "authenticated");
+  assert.equal(envToken.account_label, "OAuth Token");
+  assert.equal(envToken.auth_method, "auth_token");
+
+  const acpAuthed = await readAgentAuthStatus({
+    agentId: "codebuddy",
+    catalogAgent: codebuddy,
+    installed: true,
+    program: "/usr/local/bin/codebuddy",
+    env: {},
+    probeCodeBuddyAuthStatus: async () => ({
+      state: "authenticated",
+      accounts: [{ name: "Alice", email: "alice@example.com", type: "internal", active: true }],
+    }),
+  });
+  assert.equal(acpAuthed.status, "authenticated");
+  assert.equal(acpAuthed.account_label, "alice@example.com");
+  assert.equal(acpAuthed.auth_method, "internal");
+  assert.equal(acpAuthed.can_sign_in, true);
+
+  const acpSignedOut = await readAgentAuthStatus({
+    agentId: "codebuddy",
+    catalogAgent: codebuddy,
+    installed: true,
+    program: "/usr/local/bin/codebuddy",
+    env: {},
+    probeCodeBuddyAuthStatus: async () => ({ state: "unauthenticated" }),
+  });
+  assert.equal(acpSignedOut.status, "unauthenticated");
+  assert.equal(acpSignedOut.account_label, null);
+  assert.equal(acpSignedOut.can_sign_in, true);
 });

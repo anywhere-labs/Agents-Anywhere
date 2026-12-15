@@ -7,7 +7,16 @@ import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { useI18n } from "@/components/i18n-provider"
 import { ScrollArea } from "@/components/ui/scroll-area"
+import { getMobileBridge, isNativeMobileBridgeActive } from "@/lib/mobile-embed/bridge"
 import { XIcon } from "lucide-react"
+
+function NativeModalChromeGuard() {
+  React.useEffect(() => {
+    if (!isNativeMobileBridgeActive()) return
+    return getMobileBridge().acquireChromeModal()
+  }, [])
+  return null
+}
 
 function Dialog({ ...props }: DialogPrimitive.Root.Props) {
   return <DialogPrimitive.Root data-slot="dialog" {...props} />
@@ -58,6 +67,7 @@ function DialogContent({
   const { t } = useI18n()
   return (
     <DialogPortal>
+      <NativeModalChromeGuard />
       <DialogOverlay />
       <DialogPrimitive.Popup
         data-slot="dialog-content"
