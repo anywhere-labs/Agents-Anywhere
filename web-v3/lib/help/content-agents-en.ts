@@ -546,6 +546,8 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
       "opencode",
       "cursor",
       "pi",
+      "omp",
+      "oh my pi",
       "qwen code",
       "kimi code",
       "minimax code",
@@ -561,7 +563,7 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
       {
         id: "builtin-catalog",
         title: "Other Built-In Catalog Agents",
-        keywords: ["opencode", "cursor", "pi", "qwen", "kimi", "minimax", "kilo code", "goose", "qoder", "codebuddy", "copilot", "amp", "auggie"],
+        keywords: ["opencode", "cursor", "pi", "omp", "oh my pi", "qwen", "kimi", "minimax", "kilo code", "goose", "qoder", "codebuddy", "copilot", "amp", "auggie"],
         blocks: [
           {
             type: "prose",

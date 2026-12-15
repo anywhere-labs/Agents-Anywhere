@@ -26,6 +26,7 @@ export interface AgentsListResponseAgentInfo {
   website: string | null;
   login: Array<string> | null;
   install_methods: Array<AgentInstallMethod>;
+  install_job?: AgentInstallJob;
   customized: boolean;
   can_sign_out: boolean;
   scratch_dirs: Array<string>;
@@ -41,6 +42,19 @@ export interface AgentInstallMethod {
   command: string;
   needs: string | null;
   available: boolean;
+}
+
+export interface AgentInstallJob {
+  method: string;
+  state: "running" | "succeeded" | "failed";
+  stage?: "preparing" | "probing_registry" | "bootstrapping_runtime" | "downloading" | "installing" | "verifying" | "succeeded" | "failed";
+  progress?: number | null;
+  detail?: string | null;
+  started_at: string;
+  ended_at?: string | null;
+  exit_code?: number | null;
+  error?: string | null;
+  output?: string;
 }
 
 export interface AgentsListResponse {
@@ -180,6 +194,9 @@ export const AgentsListResponseSchema: JsonSchema = {
             "$ref": "#/$defs/AgentInstallMethod"
           }
         },
+        "install_job": {
+          "$ref": "#/$defs/AgentInstallJob"
+        },
         "customized": {
           "type": "boolean"
         },
@@ -283,6 +300,86 @@ export const AgentsListResponseSchema: JsonSchema = {
         "command",
         "needs",
         "available"
+      ]
+    },
+    "AgentInstallJob": {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "running",
+            "succeeded",
+            "failed"
+          ]
+        },
+        "stage": {
+          "type": "string",
+          "enum": [
+            "preparing",
+            "probing_registry",
+            "bootstrapping_runtime",
+            "downloading",
+            "installing",
+            "verifying",
+            "succeeded",
+            "failed"
+          ]
+        },
+        "progress": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "started_at": {
+          "type": "string"
+        },
+        "ended_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exit_code": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "output": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "method",
+        "state",
+        "started_at"
       ]
     }
   }
@@ -440,6 +537,9 @@ export const AgentsEventSchema: JsonSchema = {
             "$ref": "#/$defs/AgentInstallMethod"
           }
         },
+        "install_job": {
+          "$ref": "#/$defs/AgentInstallJob"
+        },
         "customized": {
           "type": "boolean"
         },
@@ -543,6 +643,86 @@ export const AgentsEventSchema: JsonSchema = {
         "command",
         "needs",
         "available"
+      ]
+    },
+    "AgentInstallJob": {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "running",
+            "succeeded",
+            "failed"
+          ]
+        },
+        "stage": {
+          "type": "string",
+          "enum": [
+            "preparing",
+            "probing_registry",
+            "bootstrapping_runtime",
+            "downloading",
+            "installing",
+            "verifying",
+            "succeeded",
+            "failed"
+          ]
+        },
+        "progress": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "started_at": {
+          "type": "string"
+        },
+        "ended_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exit_code": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "output": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "method",
+        "state",
+        "started_at"
       ]
     }
   }
@@ -1008,6 +1188,7 @@ export interface AgentInfo {
   website: string | null;
   login: Array<string> | null;
   install_methods: Array<AgentInstallMethod>;
+  install_job?: AgentInstallJob;
   customized: boolean;
   can_sign_out: boolean;
   scratch_dirs: Array<string>;
@@ -1137,6 +1318,9 @@ export const AgentInfoSchema: JsonSchema = {
         "$ref": "#/$defs/AgentInstallMethod"
       }
     },
+    "install_job": {
+      "$ref": "#/$defs/AgentInstallJob"
+    },
     "customized": {
       "type": "boolean"
     },
@@ -1240,6 +1424,86 @@ export const AgentInfoSchema: JsonSchema = {
         "command",
         "needs",
         "available"
+      ]
+    },
+    "AgentInstallJob": {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "running",
+            "succeeded",
+            "failed"
+          ]
+        },
+        "stage": {
+          "type": "string",
+          "enum": [
+            "preparing",
+            "probing_registry",
+            "bootstrapping_runtime",
+            "downloading",
+            "installing",
+            "verifying",
+            "succeeded",
+            "failed"
+          ]
+        },
+        "progress": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "started_at": {
+          "type": "string"
+        },
+        "ended_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exit_code": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "output": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "method",
+        "state",
+        "started_at"
       ]
     }
   }
@@ -4715,7 +4979,7 @@ export class AgentsClient {
   }
 
   /**
-   * Install a built-in agent with one of the catalog's install commands for this platform (method id, default: the preferred one). Commands come from the catalog, never from the client, and honor the device's service proxy. Waits for the installer and returns the end of its output.
+   * Install a built-in agent with one of the catalog's install commands for this platform (method id, default: the preferred one). Commands come from the catalog, never from the client, and honor the device's service proxy. Runs to completion in the background on the device even if the caller disconnects, streaming progress via `watch`, and returns the end of its output.
    */
   public install(
     agent_id: string,

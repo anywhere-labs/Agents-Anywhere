@@ -395,8 +395,8 @@ test("Read-only agents (DSH, Cursor, WorkBuddy, CodeBuddy, Qoder, Amp, Auggie) a
   );
 
   const engine = new AgentConfigEngine({ dataDir, homeDir, env: {} });
-  assert.equal(listConfigurableAgentIds().length, 12);
-  assert.equal(listAllInspectableAgentIds().length, 19);
+  assert.equal(listConfigurableAgentIds().length, 13);
+  assert.equal(listAllInspectableAgentIds().length, 20);
 
   const dshInfo = engine.inspect("dsh");
   assert.equal(dshInfo.supports_model_config, false);

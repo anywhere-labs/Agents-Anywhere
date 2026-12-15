@@ -5,8 +5,7 @@ import path from "node:path";
 
 import {
   isWindowsPosixShim,
-  resolveWindowsCmdShimToExe,
-  resolveWindowsCmdShimToJs,
+  resolveWindowsSpawnCommand,
 } from "@anywhere-labs/aap/adapters";
 
 function expandFolder(folder: string, env: NodeJS.ProcessEnv): string | undefined {
@@ -249,36 +248,19 @@ export function resolveSpawnCommand(
   args: readonly string[],
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
+  options?: { windowsHidePreload?: boolean | string; arch?: string },
 ): ResolvedSpawnCommand {
-  if (platform === "win32" && /\.(?:cmd|bat)$/iu.test(command)) {
-    const jsEntry = resolveWindowsCmdShimToJs(command);
-    if (jsEntry) {
-      const nodeBin = !process.versions.electron
-        ? process.execPath
-        : (findExecutable(["node.exe", "node"], { env, platform: "win32" }) ?? "node.exe");
-      return {
-        file: nodeBin,
-        args: [jsEntry, ...args],
-        windowsVerbatimArguments: false,
-      };
-    }
-    const exeEntry = resolveWindowsCmdShimToExe(command);
-    if (exeEntry) {
-      return {
-        file: exeEntry,
-        args: [...args],
-        windowsVerbatimArguments: false,
-      };
-    }
-    const quotedProgram = `"${command.replace(/"/gu, '""')}"`;
-    const quotedArgs = args.map((arg) =>
-      arg === "" || /[\s"&|<>^()%!]/u.test(arg) ? `"${arg.replace(/"/gu, '""')}"` : arg,
-    );
-    const cmdLine = `"${[quotedProgram, ...quotedArgs].join(" ")}"`;
+  if (platform === "win32") {
+    const resolved = resolveWindowsSpawnCommand(command, args, {
+      platform,
+      env,
+      ...(options?.arch ? { arch: options.arch } : {}),
+      ...(options?.windowsHidePreload !== undefined ? { windowsHidePreload: options.windowsHidePreload } : {}),
+    });
     return {
-      file: env.ComSpec || env.COMSPEC || "cmd.exe",
-      args: ["/d", "/s", "/c", cmdLine],
-      windowsVerbatimArguments: true,
+      file: resolved.command,
+      args: resolved.args,
+      windowsVerbatimArguments: Boolean(resolved.windowsVerbatimArguments),
     };
   }
   return { file: command, args: [...args], windowsVerbatimArguments: false };

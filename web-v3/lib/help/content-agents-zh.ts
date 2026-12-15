@@ -546,6 +546,8 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
       "OpenCode",
       "Cursor",
       "Pi",
+      "Oh My Pi",
+      "omp",
       "Qwen Code",
       "Kimi Code",
       "MiniMax Code",
@@ -561,7 +563,7 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
       {
         id: "builtin-catalog",
         title: "内置目录里的其他 Agent",
-        keywords: ["OpenCode", "Cursor", "Pi", "Qwen", "Kimi", "MiniMax", "Kilo Code", "Goose", "Qoder", "CodeBuddy", "Copilot", "Amp", "Auggie"],
+        keywords: ["OpenCode", "Cursor", "Pi", "Oh My Pi", "omp", "Qwen", "Kimi", "MiniMax", "Kilo Code", "Goose", "Qoder", "CodeBuddy", "Copilot", "Amp", "Auggie"],
         blocks: [
           {
             type: "prose",

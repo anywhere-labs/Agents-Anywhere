@@ -8,7 +8,7 @@
 //   - Automatic `beta.7` fallback: for older Connectors that predate `list_agent_configs`,
 //     seamlessly falls back to `list_provider_bindings` + `applyProfileToDeviceAgent`.
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   AlertTriangleIcon,
   CheckCircle2Icon,
@@ -77,6 +77,7 @@ const AGENT_DISPLAY_NAMES: Record<string, string> = {
   gemini: "Gemini CLI",
   antigravity: "Antigravity",
   pi: "Pi",
+  omp: "Oh My Pi",
   opencode: "OpenCode",
   minimax: "MiniMax Code",
   kilo: "Kilo Code",
@@ -196,6 +197,10 @@ export function ModelGatewayApplyDialog({
   const isZh = locale.toLowerCase().startsWith("zh")
 
   const [loading, setLoading] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
+  const [snapshotDevices, setSnapshotDevices] = useState<readonly DeviceRecord[]>(() =>
+    profile ? devices : []
+  )
   const [deviceSnapshots, setDeviceSnapshots] = useState<Record<string, DeviceLoadSnapshot>>({})
   const [driftByRowKey, setDriftByRowKey] = useState<Record<string, BindingDriftResult | null>>({})
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set())
@@ -208,22 +213,34 @@ export function ModelGatewayApplyDialog({
   const [rowStatus, setRowStatus] = useState<Record<string, RowRunState>>({})
   const [expandedIncompat, setExpandedIncompat] = useState<Record<string, boolean>>({})
 
+  // Keep latest props in refs so presence heartbeats (`last_seen_at` ticks) never trigger re-fetches or page jumps.
+  const devicesRef = useRef(devices)
+  devicesRef.current = devices
+  const profileRef = useRef(profile)
+  profileRef.current = profile
+  const preferredDeviceIdRef = useRef(preferredDeviceId)
+  preferredDeviceIdRef.current = preferredDeviceId
+  const tunnelManagerRef = useRef(tunnelManager)
+  tunnelManagerRef.current = tunnelManager
+  const hasLoadedOnceRef = useRef(false)
+  const loadSeqRef = useRef(0)
+
   const sortedOnlineDevices = useMemo(() => {
-    return devices
+    return snapshotDevices
       .filter((d) => !isSharedDevice(d) && d.presence === "online")
       .sort((a, b) => {
         if (a.id === preferredDeviceId) return -1
         if (b.id === preferredDeviceId) return 1
         return a.name.localeCompare(b.name)
       })
-  }, [devices, preferredDeviceId])
+  }, [snapshotDevices, preferredDeviceId])
 
   const offlineDevices = useMemo(
     () =>
-      devices
+      snapshotDevices
         .filter((d) => !isSharedDevice(d) && d.presence !== "online")
         .sort((a, b) => a.name.localeCompare(b.name)),
-    [devices]
+    [snapshotDevices]
   )
 
   const profileActiveEndpoints = useMemo(
@@ -239,20 +256,45 @@ export function ModelGatewayApplyDialog({
     [profile]
   )
 
-  const loadAllDevices = useCallback(async () => {
-    if (!profile || !tunnelManager) return
-    setLoading(true)
+  // Snapshot current `devices` and inspect each online device once.
+  // Never invoked automatically on background `devices` heartbeat updates.
+  const loadAllDevices = useCallback(async (opts?: { manual?: boolean }) => {
+    const activeProfile = profileRef.current
+    const activeTunnel = tunnelManagerRef.current
+    if (!activeProfile || !activeTunnel) return
+
+    const seq = ++loadSeqRef.current
+    const freshDevices = [...devicesRef.current]
+    const prefId = preferredDeviceIdRef.current
+    const onlineSnapshot = freshDevices
+      .filter((d) => !isSharedDevice(d) && d.presence === "online")
+      .sort((a, b) => {
+        if (a.id === prefId) return -1
+        if (b.id === prefId) return 1
+        return a.name.localeCompare(b.name)
+      })
+    const activeFmtSet = new Set<ProviderApiFormat>(
+      activeEndpoints(activeProfile).map((ep) => ep.format)
+    )
+
+    setSnapshotDevices(freshDevices)
+    const showSkeleton = !opts?.manual || !hasLoadedOnceRef.current
+    if (showSkeleton) {
+      setLoading(true)
+    } else {
+      setRefreshing(true)
+    }
     setRowStatus({})
     try {
       const results = await Promise.all(
-        sortedOnlineDevices.map(async (device): Promise<[string, DeviceLoadSnapshot]> => {
+        onlineSnapshot.map(async (device): Promise<[string, DeviceLoadSnapshot]> => {
           try {
-            const res = await tunnelManager.listAgentConfigs(device)
+            const res = await activeTunnel.listAgentConfigs(device)
             return [device.id, { kind: "native", configs: res.configs }]
           } catch (err) {
             if (isAgentConfigUnsupportedError(err)) {
               try {
-                const legacy = await tunnelManager.listProviderBindings(device)
+                const legacy = await activeTunnel.listProviderBindings(device)
                 return [device.id, { kind: "legacy", data: legacy }]
               } catch (legacyErr) {
                 return [
@@ -271,6 +313,7 @@ export function ModelGatewayApplyDialog({
           }
         })
       )
+      if (seq !== loadSeqRef.current) return
       const nextSnaps = Object.fromEntries(results)
       setDeviceSnapshots(nextSnaps)
 
@@ -282,13 +325,13 @@ export function ModelGatewayApplyDialog({
       const legacyOutdated: string[] = []
       const legacyFresh: string[] = []
 
-      for (const device of sortedOnlineDevices) {
+      for (const device of onlineSnapshot) {
         const snap = nextSnaps[device.id]
         if (!snap) continue
         if (snap.kind === "native") {
           for (const cfg of snap.configs) {
             if (!cfg.supports_model_config || cfg.installed === false) continue
-            const compatFormats = cfg.supported_formats.filter((f) => profileActiveFormatSet.has(f))
+            const compatFormats = cfg.supported_formats.filter((f) => activeFmtSet.has(f))
             if (compatFormats.length === 0) continue
 
             const rowKey = `${device.id}::${cfg.agent_id}`
@@ -299,16 +342,16 @@ export function ModelGatewayApplyDialog({
             nextFormat[rowKey] = chosenFmt
 
             const formatScope = cfg.supports_multi_model ? compatFormats : [chosenFmt]
-            const compatModels = compatibleModelsForFormats(profile, formatScope)
+            const compatModels = compatibleModelsForFormats(activeProfile, formatScope)
             const scopedProfile: ModelProviderProfile = {
-              ...profile,
-              models: profile.models.filter((m) => compatModels.some((cm) => cm.id === m.id.trim())),
+              ...activeProfile,
+              models: activeProfile.models.filter((m) => compatModels.some((cm) => cm.id === m.id.trim())),
             }
             const rec = recommendModelFromProfileForAgent(scopedProfile, cfg.agent_id)
 
             // Default model: keep current model if already on this profile and still present; else pick flagship.
             const prevDefault =
-              cfg.mode === "aa_profile" && cfg.active_profile_id === profile.id
+              cfg.mode === "aa_profile" && cfg.active_profile_id === activeProfile.id
                 ? (cfg.default_model ?? "")
                 : ""
             const chosenDefault =
@@ -320,7 +363,7 @@ export function ModelGatewayApplyDialog({
             // Visible model set for multi-model agents: native vendor only by default for family agents.
             if (cfg.supports_multi_model && compatModels.length > 0) {
               const existingIds =
-                cfg.mode === "aa_profile" && cfg.active_profile_id === profile.id && cfg.models.length > 0
+                cfg.mode === "aa_profile" && cfg.active_profile_id === activeProfile.id && cfg.models.length > 0
                   ? cfg.models.map((m) => m.id).filter((id) => compatModels.some((cm) => cm.id === id))
                   : []
               const initialIds =
@@ -342,13 +385,13 @@ export function ModelGatewayApplyDialog({
         } else if (snap.kind === "legacy") {
           const bindingByAgent = new Map<string, ProviderBindingInfo>()
           for (const b of snap.data.bindings) {
-            if (b.source_provider_id !== profile.id) continue
+            if (b.source_provider_id !== activeProfile.id) continue
             const prev = bindingByAgent.get(b.agent_id)
             if (!prev || b.is_current) bindingByAgent.set(b.agent_id, b)
           }
 
           for (const agent of snap.data.agents) {
-            const compat = compatibleFormatsForAgent(profile, agent.capabilities)
+            const compat = compatibleFormatsForAgent(activeProfile, agent.capabilities)
             if (!agent.installed || compat.length === 0) continue
             const rowKey = `${device.id}::${agent.agent_id}`
             const binding = bindingByAgent.get(agent.agent_id) ?? null
@@ -356,7 +399,7 @@ export function ModelGatewayApplyDialog({
               binding && compat.includes(binding.source_format) ? binding.source_format : compat[0]!
             nextFormat[rowKey] = chosenFmt
 
-            const formatModels = enabledModelsForFormat(profile, chosenFmt)
+            const formatModels = enabledModelsForFormat(activeProfile, chosenFmt)
             if (!agent.capabilities.supports_multi_model) {
               const prevModel = binding?.applied_summary.models[0] ?? ""
               if (prevModel && formatModels.some((m) => m.id === prevModel)) {
@@ -367,7 +410,7 @@ export function ModelGatewayApplyDialog({
             }
 
             const drift = binding
-              ? await evaluateBindingDrift(profile, binding, agent.capabilities)
+              ? await evaluateBindingDrift(activeProfile, binding, agent.capabilities)
               : null
             nextDrift[rowKey] = drift
 
@@ -381,26 +424,40 @@ export function ModelGatewayApplyDialog({
         }
       }
 
+      if (seq !== loadSeqRef.current) return
       for (const key of legacyOutdated.length > 0 ? legacyOutdated : legacyFresh) {
         initialSelected.add(key)
       }
 
+      hasLoadedOnceRef.current = true
       setDriftByRowKey(nextDrift)
       setFormatByRowKey(nextFormat)
       setModelByRowKey(nextModel)
       setVisibleModelsByRowKey(nextVisible)
       setSelectedKeys(initialSelected)
     } finally {
-      setLoading(false)
+      if (seq === loadSeqRef.current) {
+        setLoading(false)
+        setRefreshing(false)
+      }
     }
-  }, [profile, profileActiveFormatSet, sortedOnlineDevices, tunnelManager])
+  }, [])
 
+  const profileId = profile?.id ?? null
+  const hasTunnelManager = tunnelManager !== null
+
+  // Strictly fetch ONCE when the dialog opens for a profile (never on background `devices` updates).
   useEffect(() => {
-    if (!profile) return
+    if (!profileId || !hasTunnelManager) {
+      hasLoadedOnceRef.current = false
+      loadSeqRef.current += 1
+      return
+    }
+    hasLoadedOnceRef.current = false
     queueMicrotask(() => {
       void loadAllDevices()
     })
-  }, [loadAllDevices, profile])
+  }, [hasTunnelManager, loadAllDevices, profileId])
 
   // Build structured rows per online device
   const deviceGroups = useMemo(() => {
@@ -717,7 +774,7 @@ export function ModelGatewayApplyDialog({
       onClose()
     } else if (okCount > 0 || failCount > 0) {
       toast.error(t("providers.applyPartial", { ok: okCount, fail: failCount }))
-      void loadAllDevices()
+      void loadAllDevices({ manual: true })
     }
   }
 
@@ -732,13 +789,13 @@ export function ModelGatewayApplyDialog({
         </DialogHeader>
 
         <div className="space-y-4">
-          {/* Compact protocol & model count summary */}
-          {profileActiveEndpoints.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+          {/* Compact protocol & model count summary + manual refresh */}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-1.5">
               {profileActiveEndpoints.map((ep) => (
                 <span
                   key={ep.format}
-                  className="rounded-full bg-secondary px-2 py-0.5 text-[11px] font-medium text-secondary-foreground"
+                  className="rounded-md border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground"
                 >
                   {formatShortLabel(ep.format)}
                 </span>
@@ -749,7 +806,18 @@ export function ModelGatewayApplyDialog({
                 </span>
               )}
             </div>
-          )}
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              className="gap-1.5 text-muted-foreground hover:text-foreground"
+              disabled={loading || refreshing || submitting}
+              onClick={() => void loadAllDevices({ manual: true })}
+            >
+              <RefreshCwIcon className={cn("size-3", refreshing && "animate-spin")} aria-hidden="true" />
+              {t("common.refresh")}
+            </Button>
+          </div>
 
           {hasOutdated && (
             <div
@@ -845,7 +913,8 @@ export function ModelGatewayApplyDialog({
                           type="button"
                           variant="outline"
                           size="xs"
-                          onClick={() => void loadAllDevices()}
+                          disabled={loading || refreshing || submitting}
+                          onClick={() => void loadAllDevices({ manual: true })}
                         >
                           <RefreshCwIcon className="size-3" />
                           {t("wb.retry")}

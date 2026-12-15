@@ -72,9 +72,14 @@ export interface WorkbenchContextValue {
   switchAccount: (accountId: string) => Promise<void>
   signOutAccount: (accountId?: string) => Promise<void>
   signOutAllAccounts: () => Promise<void>
-  refreshDevices: () => Promise<void>
-  refreshSessions: () => Promise<void>
+  refreshDevices: (opts?: { refreshSessions?: boolean }) => Promise<void>
+  refreshSessions: (deviceId?: string) => Promise<void>
   prependLocalSession: (session: SessionSummary, previewTitle?: string) => void
+  patchLocalSessionMeta: (
+    deviceId: string,
+    sessionId: string,
+    patch: Partial<Pick<SessionSummary, "archived" | "pinned" | "unread" | "title">>
+  ) => void
   refreshDeviceProjects: (deviceId?: string) => Promise<void>
   ensureDeviceProject: (deviceId: string, cwd: string, name?: string) => Promise<ProjectRecordView>
   updateDeviceProject: (

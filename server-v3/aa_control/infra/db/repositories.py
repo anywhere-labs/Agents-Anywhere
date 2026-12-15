@@ -1420,6 +1420,27 @@ class ControlRepository:
             ).mappings().first()
             return _to_mcp_client(row) if row else None
 
+    async def find_mcp_oauth_client_by_name_and_redirects(
+        self,
+        *,
+        client_name: str,
+        redirect_uris: list[str],
+    ) -> McpClientRow | None:
+        redirects_json = json.dumps(redirect_uris)
+        async with self._engine.connect() as conn:
+            row = (
+                await conn.execute(
+                    select(schema.mcp_oauth_clients)
+                    .where(
+                        schema.mcp_oauth_clients.c.client_name == client_name,
+                        schema.mcp_oauth_clients.c.redirect_uris_json == redirects_json,
+                    )
+                    .order_by(schema.mcp_oauth_clients.c.created_at.asc())
+                    .limit(1)
+                )
+            ).mappings().first()
+            return _to_mcp_client(row) if row else None
+
     async def create_mcp_auth_code(
         self,
         *,
@@ -1538,16 +1559,44 @@ class ControlRepository:
             ).mappings().first()
             return _to_mcp_grant(row) if row else None
 
-    async def list_mcp_grants_for_user(self, user_id: str) -> list[McpGrantRow]:
+    async def list_mcp_grants_for_user(
+        self,
+        user_id: str,
+        *,
+        include_inactive: bool = False,
+    ) -> list[McpGrantRow]:
+        stmt = select(schema.mcp_grants).where(schema.mcp_grants.c.user_id == user_id)
+        if not include_inactive:
+            now_ts = int(time.time())
+            stmt = stmt.where(
+                schema.mcp_grants.c.revoked_at.is_(None),
+                schema.mcp_grants.c.expires_at > now_ts,
+            )
+        stmt = stmt.order_by(schema.mcp_grants.c.created_at.desc())
         async with self._engine.connect() as conn:
-            rows = (
-                await conn.execute(
-                    select(schema.mcp_grants)
-                    .where(schema.mcp_grants.c.user_id == user_id)
-                    .order_by(schema.mcp_grants.c.created_at.desc())
-                )
-            ).mappings().all()
+            rows = (await conn.execute(stmt)).mappings().all()
             return [_to_mcp_grant(r) for r in rows]
+
+    async def revoke_active_mcp_grants_for_client(
+        self,
+        *,
+        user_id: str,
+        client_id: str,
+        exclude_grant_id: str | None = None,
+    ) -> int:
+        now = utc_now_iso()
+        conditions = [
+            schema.mcp_grants.c.user_id == user_id,
+            schema.mcp_grants.c.client_id == client_id,
+            schema.mcp_grants.c.revoked_at.is_(None),
+        ]
+        if exclude_grant_id:
+            conditions.append(schema.mcp_grants.c.id != exclude_grant_id)
+        async with self._engine.begin() as conn:
+            res = await conn.execute(
+                update(schema.mcp_grants).where(*conditions).values(revoked_at=now)
+            )
+            return int(res.rowcount or 0)
 
     async def revoke_mcp_grant(self, *, user_id: str, grant_id: str) -> bool:
         now = utc_now_iso()

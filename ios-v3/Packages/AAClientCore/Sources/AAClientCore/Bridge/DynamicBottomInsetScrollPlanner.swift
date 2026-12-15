@@ -66,6 +66,7 @@ public struct DynamicBottomInsetScrollPlanner: Sendable, Equatable {
         showsScrollToBottom: Bool,
         isUserInteracting: Bool,
         allowOffsetFollow: Bool,
+        forceScrollToBottom: Bool = false,
         snapToBottomThreshold: Double = 24
     ) -> DynamicBottomInsetPlan {
         let nextInset = max(0, targetInset.rounded())
@@ -86,6 +87,19 @@ public struct DynamicBottomInsetScrollPlanner: Sendable, Equatable {
                 appliedLift = max(0, appliedLift + delta)
             }
             let targetY: Double? = currentY > newMaxY + 0.5 ? newMaxY : nil
+            return DynamicBottomInsetPlan(
+                previousInset: previousInset,
+                nextInset: nextInset,
+                targetOffsetY: targetY,
+                isShrinking: delta < -0.5
+            )
+        }
+
+        // Explicit send-to-bottom transition: glide directly to `newMaxY` in one unified animation
+        // alongside the dismissing keyboard & collapsing composer, even when previously scrolled up.
+        if forceScrollToBottom {
+            appliedLift = nextInset <= 0.5 ? 0 : min(nextInset, max(0, newMaxY - minY))
+            let targetY: Double? = abs(newMaxY - currentY) >= 0.5 ? newMaxY : nil
             return DynamicBottomInsetPlan(
                 previousInset: previousInset,
                 nextInset: nextInset,

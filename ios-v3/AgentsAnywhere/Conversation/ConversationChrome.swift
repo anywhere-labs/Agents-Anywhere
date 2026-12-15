@@ -1291,7 +1291,8 @@ struct ConversationChromeOverlay: View {
     private func queuePreviewText(_ item: AAPQueuedMessage) -> String {
         for part in item.parts {
             if case .text(let t) = part {
-                let singleLine = t
+                let readable = ComposerMentions.parseCompiledComposerPrompt(t)?.displayText ?? t
+                let singleLine = readable
                     .replacingOccurrences(of: "\n", with: " ")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 if !singleLine.isEmpty { return singleLine }
@@ -1323,7 +1324,9 @@ struct ConversationChromeOverlay: View {
 
     private func queueCopyableText(_ item: AAPQueuedMessage) -> String? {
         let chunks = item.parts.compactMap { part -> String? in
-            if case .text(let t) = part, !t.isEmpty { return t }
+            if case .text(let t) = part, !t.isEmpty {
+                return ComposerMentions.parseCompiledComposerPrompt(t)?.displayText ?? t
+            }
             return nil
         }
         return chunks.isEmpty ? nil : chunks.joined(separator: "\n")

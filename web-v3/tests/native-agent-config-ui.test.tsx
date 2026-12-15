@@ -95,6 +95,7 @@ describe("native agent-config vendor-models helpers", () => {
       "gemini",
       "antigravity",
       "pi",
+      "omp",
       "opencode",
       "kilo",
       "kimi",

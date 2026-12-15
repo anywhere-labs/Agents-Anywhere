@@ -380,6 +380,20 @@ public data class FsWriteResponse(
 )
 
 @Serializable
+public data class DeviceServiceFsMkdirRequest(
+    @SerialName("dir_path") val dirPath: String,
+    val recursive: Boolean? = null,
+)
+
+@Serializable
+public data class FsMkdirResponse(
+    val path: String,
+    val name: String,
+    val created: Boolean,
+    val mtime: String,
+)
+
+@Serializable
 public data class DeviceServiceGitStatusRequest(
     val cwd: String,
 )
@@ -872,6 +886,15 @@ public class DeviceClient(private val rpc: MeshCallRpc, private val boundInstanc
     @JvmOverloads
     public fun fsWriteAsync(filePath: String, content: String, encoding: String? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<FsWriteResponse> =
         rpc.future { fsWrite(filePath, content, encoding, options) }
+
+    /** Create a new directory on this device. */
+    public suspend fun fsMkdir(dirPath: String, recursive: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): FsMkdirResponse =
+        rpc.unary(SERVICE_NAME, "fs_mkdir", DeviceServiceFsMkdirRequest(dirPath = dirPath, recursive = recursive), serializer<DeviceServiceFsMkdirRequest>(), serializer<FsMkdirResponse>(), options.withInstance(boundInstance))
+
+    /** [fsMkdir] for Java. */
+    @JvmOverloads
+    public fun fsMkdirAsync(dirPath: String, recursive: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<FsMkdirResponse> =
+        rpc.future { fsMkdir(dirPath, recursive, options) }
 
     /** Inspect Git branch, tracking status, and working tree changes for a directory. */
     public suspend fun gitStatus(cwd: String, options: CallOptions = CallOptions.DEFAULT): GitStatusResponse =

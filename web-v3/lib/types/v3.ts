@@ -903,16 +903,31 @@ export interface AgentInstall {
   job?: AgentInstallJob
 }
 
+export type AgentInstallJobStage =
+  | "preparing"
+  | "probing_registry"
+  | "bootstrapping_runtime"
+  | "downloading"
+  | "installing"
+  | "verifying"
+  | "succeeded"
+  | "failed"
+
 /** The newest install of an agent since its Connector started. */
 export interface AgentInstallJob {
   method: string
-  command: string
+  command?: string
   state: "waiting" | "running" | "succeeded" | "failed" | "cancelled"
+  stage?: AgentInstallJobStage
+  /** 0..100 when determinate; `null` / omitted when indeterminate. */
+  progress?: number | null
+  /** Optional contextual source label such as the chosen npm registry host. */
+  detail?: string | null
   started_at: Instant
-  ended_at?: Instant
-  exit_code?: number
+  ended_at?: Instant | null
+  exit_code?: number | null
   /** Why it failed, when it was not its exit code. */
-  error?: string
+  error?: string | null
   /** The end of what it printed. */
   output: string
 }

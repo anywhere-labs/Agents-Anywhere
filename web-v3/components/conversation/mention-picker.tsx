@@ -2,7 +2,7 @@
 
 // Docked `@` resource mention picker above the composer.
 // Aggregates Sessions, Projects, Agents, Devices, and live-searched Files across connected devices.
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import {
   FileTextIcon,
   FolderIcon,
@@ -76,6 +76,7 @@ const EMPTY_SESSIONS: SessionSummary[] = []
 const EMPTY_PROJECTS_MAP: Record<string, ProjectRecordView[]> = {}
 const EMPTY_TRUSTS: Record<string, ClientDeviceTrustRecord> = {}
 const EMPTY_FILE_ENTRIES: FileEntryLite[] = []
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect
 
 const CATEGORY_ORDER: readonly MentionCategory[] = ["all", "session", "project", "agent", "device", "file"]
 
@@ -114,6 +115,15 @@ export interface MentionCandidatesResult {
   effectiveFileCwd: string
 }
 
+interface MentionWorkbenchSnapshot {
+  devices: DeviceRecord[]
+  rawSessions: SessionSummary[]
+  deviceProjectsMap: Record<string, ProjectRecordView[]>
+  deviceTrusts: Record<string, ClientDeviceTrustRecord>
+  deviceColors: Record<string, string> | undefined
+  infoVersion: number
+}
+
 export function useMentionCandidates({
   open,
   query,
@@ -129,17 +139,17 @@ export function useMentionCandidates({
 }): MentionCandidatesResult {
   const { t, locale } = useI18n()
   const workbench = useOptionalWorkbench()
-  const infoVersion = useSyncExternalStore(
+  const liveInfoVersion = useSyncExternalStore(
     deviceInfoCache.subscribe,
     deviceInfoCache.version,
     deviceInfoCache.version
   )
 
-  const devices = workbench?.devices ?? EMPTY_DEVICES
-  const rawSessions = workbench?.sessions ?? EMPTY_SESSIONS
-  const deviceProjectsMap = workbench?.deviceProjectsMap ?? EMPTY_PROJECTS_MAP
-  const deviceTrusts = workbench?.deviceTrusts ?? EMPTY_TRUSTS
-  const deviceColors = workbench?.preferences?.deviceColors
+  const liveDevices = workbench?.devices ?? EMPTY_DEVICES
+  const liveRawSessions = workbench?.sessions ?? EMPTY_SESSIONS
+  const liveDeviceProjectsMap = workbench?.deviceProjectsMap ?? EMPTY_PROJECTS_MAP
+  const liveDeviceTrusts = workbench?.deviceTrusts ?? EMPTY_TRUSTS
+  const liveDeviceColors = workbench?.preferences?.deviceColors
   const tunnelManager = workbench?.tunnelManager ?? null
   const isLocalDevice = workbench?.isLocalDevice
   const [prefs] = useLocalPrefs(workbench?.activeAccount?.accountId)
@@ -147,6 +157,44 @@ export function useMentionCandidates({
   const contextDeviceId = context?.deviceId ?? null
   const contextCwd = context?.cwd ?? null
   const contextSessionId = context?.sessionId ?? null
+
+  // Freeze non-file workbench lists while the `@` popover is open so live status heartbeats,
+  // running agent turns, and `updated_at` ticks never re-sort or re-render options under the user's keyboard.
+  // Refresh the snapshot each time the menu transitions from closed -> open (or once if opened before cold-boot hydration).
+  const [frozen, setFrozen] = useState<{ open: boolean; snap: MentionWorkbenchSnapshot }>(() => ({
+    open,
+    snap: {
+      devices: liveDevices,
+      rawSessions: liveRawSessions,
+      deviceProjectsMap: liveDeviceProjectsMap,
+      deviceTrusts: liveDeviceTrusts,
+      deviceColors: liveDeviceColors,
+      infoVersion: liveInfoVersion,
+    },
+  }))
+  const shouldRefreshSnapshot =
+    open !== frozen.open ||
+    (open && frozen.snap.devices.length === 0 && liveDevices.length > 0)
+  const effectiveSnap: MentionWorkbenchSnapshot = shouldRefreshSnapshot
+    ? {
+        devices: liveDevices,
+        rawSessions: liveRawSessions,
+        deviceProjectsMap: liveDeviceProjectsMap,
+        deviceTrusts: liveDeviceTrusts,
+        deviceColors: liveDeviceColors,
+        infoVersion: liveInfoVersion,
+      }
+    : frozen.snap
+  if (shouldRefreshSnapshot) {
+    setFrozen({ open, snap: effectiveSnap })
+  }
+
+  const devices = open ? effectiveSnap.devices : liveDevices
+  const rawSessions = open ? effectiveSnap.rawSessions : liveRawSessions
+  const deviceProjectsMap = open ? effectiveSnap.deviceProjectsMap : liveDeviceProjectsMap
+  const deviceTrusts = open ? effectiveSnap.deviceTrusts : liveDeviceTrusts
+  const deviceColors = open ? effectiveSnap.deviceColors : liveDeviceColors
+  const infoVersion = open ? effectiveSnap.infoVersion : liveInfoVersion
 
   // Online devices we can safely query for files/status without triggering pairing errors.
   const reachableDevices = useMemo(() => {
@@ -165,14 +213,20 @@ export function useMentionCandidates({
   }, [contextDeviceId, deviceTrusts, devices, isLocalDevice])
 
   // Lazily hydrate cached device statuses (runtimes & colors) for reachable online devices once opened.
+  // Keyed on primitive device IDs so object identity churn never re-triggers the effect.
+  const reachableDevicesRef = useRef(reachableDevices)
+  useIsomorphicLayoutEffect(() => {
+    reachableDevicesRef.current = reachableDevices
+  }, [reachableDevices])
+  const reachableIdsKey = reachableDevices.map((d) => d.id).join("\0")
   useEffect(() => {
-    if (!open || !tunnelManager) return
-    for (const d of reachableDevices) {
+    if (!open || !tunnelManager || !reachableIdsKey) return
+    for (const d of reachableDevicesRef.current) {
       if (!deviceInfoCache.get(tunnelManager, d.id).status) {
         void deviceInfoCache.load(tunnelManager, d)
       }
     }
-  }, [open, reachableDevices, tunnelManager])
+  }, [open, reachableIdsKey, tunnelManager])
 
   const activeFileDevice = useMemo(() => {
     if (fileDeviceId) {
@@ -233,11 +287,16 @@ export function useMentionCandidates({
   }>({ key: null, entries: EMPTY_FILE_ENTRIES, error: null })
   const fileReqSeqRef = useRef(0)
 
+  const activeFileDeviceRef = useRef<DeviceRecord | null>(activeFileDevice)
+  useIsomorphicLayoutEffect(() => {
+    activeFileDeviceRef.current = activeFileDevice
+  }, [activeFileDevice])
+
   useEffect(() => {
-    if (!fileSearchKey || !tunnelManager || !activeFileDevice) return
+    const dev = activeFileDeviceRef.current
+    if (!fileSearchKey || !tunnelManager || !dev) return
 
     const seq = ++fileReqSeqRef.current
-    const dev = activeFileDevice
     const cwd = effectiveFileCwd
     const key = fileSearchKey
     let cancelled = false
@@ -283,16 +342,17 @@ export function useMentionCandidates({
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [activeFileDevice, effectiveFileCwd, fileSearchKey, trimmedQuery, tunnelManager])
+  }, [effectiveFileCwd, fileSearchKey, trimmedQuery, tunnelManager])
 
   const fileEntries = fileSearchKey && fileState.key === fileSearchKey ? fileState.entries : EMPTY_FILE_ENTRIES
   const fileSearchLoading = Boolean(fileSearchKey && fileState.key !== fileSearchKey)
   const fileSearchError = fileSearchKey && fileState.key === fileSearchKey ? fileState.error : null
 
+  const hasWorkbench = Boolean(workbench)
   // Build ranked sections for all 5 resource types.
   const { items, sections } = useMemo(() => {
     void infoVersion
-    if (!workbench || !open) {
+    if (!hasWorkbench || !open) {
       return { items: [] as MentionOption[], sections: [] as MentionSection[] }
     }
 
@@ -552,6 +612,7 @@ export function useMentionCandidates({
     devices,
     effectiveFileCwd,
     fileEntries,
+    hasWorkbench,
     infoVersion,
     locale,
     open,
@@ -560,7 +621,6 @@ export function useMentionCandidates({
     tempContext,
     trimmedQuery,
     tunnelManager,
-    workbench,
   ])
 
   return {
@@ -600,12 +660,16 @@ export function MentionPicker({
 }) {
   const { t } = useI18n()
   const listRef = useRef<HTMLDivElement>(null)
+  const lastPointerRef = useRef<{ x: number; y: number } | null>(null)
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      lastPointerRef.current = null
+      return
+    }
     const el = listRef.current?.querySelector<HTMLElement>(`[data-mention-index="${activeIndex}"]`)
     el?.scrollIntoView({ block: "nearest" })
-  }, [activeIndex, open, candidates.items.length])
+  }, [activeIndex, open])
 
   if (!open || !candidates.hasWorkbench) return null
 
@@ -753,7 +817,12 @@ export function MentionPicker({
                   data-mention-kind={m.kind}
                   aria-selected={selected}
                   onMouseDown={(e) => e.preventDefault()}
-                  onMouseEnter={() => onActiveIndexChange(flatIndex)}
+                  onPointerMove={(e) => {
+                    const last = lastPointerRef.current
+                    if (last && last.x === e.clientX && last.y === e.clientY) return
+                    lastPointerRef.current = { x: e.clientX, y: e.clientY }
+                    if (flatIndex !== activeIndex) onActiveIndexChange(flatIndex)
+                  }}
                   onClick={() => onPick(m)}
                   className={cn(
                     "flex w-full items-center gap-2.5 px-3.5 py-2 text-left transition-colors",

@@ -781,6 +781,14 @@ export function OrchesWorkspace({
           else window.open(target.url, "_blank", "noopener,noreferrer")
         }
       },
+      canOpenMention: (mention) => mention.kind === "session" || mention.kind === "device",
+      openMention: (mention) => {
+        if (mention.kind === "session") {
+          router.push(`/sessions/${encodeURIComponent(mention.deviceId)}/${encodeURIComponent(mention.sessionId)}`)
+        } else if (mention.kind === "device") {
+          router.push(`/devices/${encodeURIComponent(mention.deviceId)}`)
+        }
+      },
       regenerate:
         conversation && !isRunning
           ? () => {

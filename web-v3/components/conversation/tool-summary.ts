@@ -78,6 +78,8 @@ const AGENT_DISPLAY_NAMES: Record<string, string> = {
   gemini: "Gemini",
   opencode: "OpenCode",
   pi: "Pi",
+  omp: "Oh My Pi",
+  "oh-my-pi": "Oh My Pi",
   cursor: "Cursor",
   amp: "Amp",
   minimax: "MiniMax Code",

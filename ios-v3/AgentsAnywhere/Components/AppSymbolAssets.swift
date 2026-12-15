@@ -169,6 +169,7 @@ enum AppSymbolAssets {
         "kilo": "aa-AgentKilo",
         "kimi": "aa-AgentKimi",
         "minimax": "aa-AgentMinimax",
+        "omp": "aa-AgentOmp",
         "opencode": "aa-AgentOpencode",
         "pi": "aa-AgentPi",
         "qoder": "aa-AgentQoder",

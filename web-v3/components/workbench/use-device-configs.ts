@@ -35,6 +35,7 @@ export function useDeviceAgentConfigs({
   const [loading, setLoading] = useState(false)
   const [refreshTick, setRefreshTick] = useState(0)
   const hasLoadedOnceRef = useRef(false)
+  const lastFetchedTickRef = useRef(-1)
 
   const onlineOwnedDevices = useMemo(
     () =>
@@ -51,25 +52,37 @@ export function useDeviceAgentConfigs({
   const onlineOwnedDevicesRef = useRef(onlineOwnedDevices)
   onlineOwnedDevicesRef.current = onlineOwnedDevices
 
-  const onlineKey = useMemo(
-    () => onlineOwnedDevices.map((d) => `${d.id}:${d.mode_hint}:${d.presence}`).join("|"),
-    [onlineOwnedDevices]
-  )
+  const hasOnlineOwned = onlineOwnedDevices.length > 0
 
   const refresh = useCallback(() => {
     setRefreshTick((n) => n + 1)
   }, [])
 
+  // Fetch once on entry (as soon as online devices are available) and thereafter only on explicit `refresh()`.
+  // Presence heartbeats or background device-list updates never re-trigger fetches or cause page jumps.
   useEffect(() => {
-    const currentDevices = onlineOwnedDevicesRef.current
-    if (!enabled || !tunnelManager || currentDevices.length === 0) {
+    if (!enabled || !tunnelManager) {
+      hasLoadedOnceRef.current = false
+      lastFetchedTickRef.current = -1
       setSnapshotsByDeviceId({})
       setLoading(false)
-      hasLoadedOnceRef.current = false
       return
     }
+    const currentDevices = onlineOwnedDevicesRef.current
+    if (currentDevices.length === 0) {
+      if (!hasLoadedOnceRef.current) {
+        setSnapshotsByDeviceId({})
+        setLoading(false)
+      }
+      return
+    }
+    if (hasLoadedOnceRef.current && lastFetchedTickRef.current === refreshTick) {
+      return
+    }
+
     let cancelled = false
-    if (!hasLoadedOnceRef.current) {
+    const isInitialLoad = !hasLoadedOnceRef.current
+    if (isInitialLoad) {
       setLoading(true)
     }
 
@@ -112,6 +125,7 @@ export function useDeviceAgentConfigs({
     ).then((entries) => {
       if (cancelled) return
       hasLoadedOnceRef.current = true
+      lastFetchedTickRef.current = refreshTick
       setSnapshotsByDeviceId(Object.fromEntries(entries))
       setLoading(false)
     })
@@ -119,7 +133,7 @@ export function useDeviceAgentConfigs({
     return () => {
       cancelled = true
     }
-  }, [enabled, onlineKey, refreshTick, tunnelManager])
+  }, [enabled, hasOnlineOwned, refreshTick, tunnelManager])
 
   const snapshots = useMemo(
     () =>

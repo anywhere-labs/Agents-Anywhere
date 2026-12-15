@@ -901,7 +901,7 @@ function ApprovalDockCard({
                             inputRefs.current[act.id]?.focus()
                             return
                           }
-                          void submit(act.id, { text: val.trim() })
+                          void submit(act.id, val.trim())
                         }}
                         className={cn(
                           "flex items-center gap-3 rounded-xl px-2.5 py-1.5 transition-colors",

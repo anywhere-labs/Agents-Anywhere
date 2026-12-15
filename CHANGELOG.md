@@ -18,10 +18,17 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 修复拒绝 Claude Code 工具审批后会话底部弹出原始 `[ede_diagnostic]` 红色报错气泡的问题（现正常标记为「已停止」），同时修复审批卡片中输入拒绝反馈文本时可能被丢弃的问题，修复 Windows 上 npm 安装的 Pi（`pi.cmd`）因版本探测未解包触发 `spawn EINVAL` 导致连接失败的问题，并将 Android 审批卡片反馈输入栏统一为与 iOS 一致的单行胶囊输入配圆形发送按钮及中文文案。（[#1133](https://github.com/anywhere-labs/Agents-Anywhere/pull/1133)）
+- 在 Web、Desktop、iOS 与 Android 的「选择目录」弹窗中新增「新建文件夹」入口，支持在设备当前浏览目录下直接创建并进入新子文件夹，并兼容旧版 Connector 优雅提示升级。（[#1132](https://github.com/anywhere-labs/Agents-Anywhere/pull/1132)）
+- 内置支持 Oh My Pi（`omp`）：自动探测本机安装路径（含 `~/.local/bin/omp`、`$PI_INSTALL_DIR/omp`、`~/.bun/bin/omp`、Homebrew 及 Windows 预编译二进制路径），支持官方免 Bun 脚本、Homebrew 与 npm 一键安装、版本检查（`omp update --check`）与一键更新（`omp update`），通过原生 ACP（`omp acp`）驱动会话、模型与思考强度切换及计划模式；接入双路径鉴权检测（`~/.omp/agent/agent.db` 凭据库、`models.yml` 与环境变量）与 `omp login` 终端登录，新增 `~/.omp/agent/models.yml` 与 `config.yml` 原生多协议模型网关直写与无损恢复驱动（支持 `anywhere-cli config` 全套命令），并同步补齐 Web、iOS 与 Android 的 Oh My Pi 品牌图标、默认临时目录及帮助中心说明。（[#1131](https://github.com/anywhere-labs/Agents-Anywhere/pull/1131)）
+- 修复 Windows 桌面版启动或扫描 Codex 等 npm 封装 Agent 时频繁弹出黑色命令行窗口的问题：自动解包多层 `.cmd` 包装并将 Codex、GitHub Copilot 等自带原生程序的封装直接指向底层 `.exe`，为其余 Node.js 封装 Agent 注入隐藏窗口保护，同时优化受管 npm 工具包装优先使用系统 `node.exe` 并为 PowerShell 安装命令启用隐藏窗口模式。
+- 优化安装 Agent 体验并改进首次引导「显示更多 Agent」流程：一键安装现实时显示分阶段进度条、百分比或已用时与可展开日志，并在进度区明确提示「安装会在设备后台继续进行，关闭此窗口不会中断」（关闭弹窗、切换页面或刷新后后台安装仍会继续完成并同步状态）；首次引导中的入口现更名为「显示更多 Agent」并改为二级弹窗展示，关闭后直接回到引导页继续后续步骤，不再跳过登录与设备设置。
+- 已发送与排队中的 `@` 资源引用消息现在在对话气泡、排队条与新建会话预览标题中以与输入框一致的内联引用胶囊展示（完整还原 Agent / 文件夹 / 文件 / 加密锁图标与设备标识色），支持点击会话、设备或本机文件胶囊直接跳转或打开右侧预览，复制消息仅复制干净的 `@名称` 文本，编辑排队消息或回溯重写可完整还原可编辑的 `@` 引用胶囊（仅适用于新发出的引用消息，历史旧格式消息保持原样），同时优化引用提示词以引导 Agent 使用 `orches` 标准输入发送多行文本并复用幂等键防重。（[#1124](https://github.com/anywhere-labs/Agents-Anywhere/pull/1124)）
+- 增强 `orches` CLI（原生 Go 版与 `anywhere-cli orches`）的防重复投递与低冗余会话寻址体验：`sessions send` 与 `sessions create` 默认自动生成并输出幂等键（支持 `--client-msg-id` / `--idempotency-key`），云端与本机 MCP 均按 15 分钟 TTL 自动去重避免弱网或中断重试造成重复发消息或重复建会话；新增稳定短句柄（`s1` / `s2`）、最近列表序号（`1` / `2`）、隐式「上一次会话」默认目标、8 位 ID 前缀与标题寻址，并大幅精简默认自然语言输出（`--json` 仍保留全量 ID）；所有写操作遇到歧义前缀或重名标题时拒绝执行并列出候选，同时始终完整回显解析到的设备名、会话标题、短句柄与短 ID；帮助文档与 Agent Skill 同步突出 `--stdin` / `-` heredoc 与 `--prompt-file` 多行安全发送用法。
 - 全面升级 Pi 为第一方原生深度适配（不再依赖 `npx` 与外部 ACP 桥接包）：直接零进程读取并索引本机 Pi 会话与完整树形历史，按会话按需拉起隔离的 `pi --mode rpc` 工作进程并支持空闲回收与多会话并发；内置权限审批与计划模式（支持完全访问、询问写入、全部询问、计划模式、只读模式实时切换及计划审阅卡片）、Pi 项目信任交互确认与持久化管理、原生会话改名/分叉与无损树形回溯、实时上下文压缩进度卡片与自动重试提示、`!` / `!!` 快捷终端命令、`/compact` / `/stats` / `/export` / `/reload` 快捷指令、文件编辑 Diff 展示、完整 `off` 至 `max`（含 `xhigh` / `max`）思考强度配置、Pi 扩展事件桥接，以及更准确的 `auth.json` OAuth 过期 / `models.json` / 订阅环境变量登录检测与原生 `pi update --self` 一键更新。（[#1115](https://github.com/anywhere-labs/Agents-Anywhere/pull/1115)）
 - 重构「模型网关」为自研原生直连配置引擎并推出统一命令行工具 `anywhere-cli`：彻底移除第三方本地代理守护进程与端口依赖，直接按原生协议将筛选后的干净模型、显示名与推理强度原子写入 12 款内置 Agent（Claude Code、Codex、Gemini CLI、Antigravity、Pi、OpenCode、Kilo Code、Kimi Code、Qwen Code、Goose、MiniMax Code、GitHub Copilot）真实配置文件，退出 Agents Anywhere 后在外部终端照常直连可用，同时对 7 款自有账号工具（DeepSeek Harness、Cursor、WorkBuddy、CodeBuddy、Qoder、Amp、Auggie）提供只读状态诊断；首次接管前自动保存不可覆盖的原始备份（随时可一键无损恢复），自动检测并支持一键清理残留的本机本地代理地址（`127.0.0.1` / `localhost`）；Tokens Anywhere 卡片展示实时可用余额与「充值」快捷入口，跨设备 × 多 Agent 应用矩阵与单 Agent「模型」页默认保护已有官方登录并支持按模型厂商 / 单模型精细筛选与旗舰模型推荐（自动兼容 `v3.0.0-beta.7` 旧端）；原 `aa-connector` 命令行与 npm 包统一收口更名为 `anywhere-cli`（随包提供 `anywhere-cli` 与 `orches` 命令，新增在线/离线双模式 `anywhere-cli config status|apply|set|diff|restore` 与 `anywhere-cli profile list|add|show|remove` 子命令），桌面端一键安装到 PATH 同步切换为 `anywhere-cli` 与 `orches` 并自动清理旧版 `aa-connector` 入口，帮助中心与设备接入指引已同步更新。（[#1112](https://github.com/anywhere-labs/Agents-Anywhere/pull/1112)）
 - 云盘新增「复制下载链接」功能：可在文件列表菜单、右键菜单、文件详情页及预览窗口为非加密文件生成 12 位短码公开下载链接（形如 `https://<域名>/d/<短码>`），支持自选有效期（1 小时 / 24 小时 / 7 天 / 随文件过期）、查看实时下载次数、随时再次复制或一键撤销，打开短链无需登录即可直接触发下载，文件删除、到期或链接撤销后立即失效（端到端加密文件不允许生成公开下载链接）。（[#1106](https://github.com/anywhere-labs/Agents-Anywhere/pull/1106)）
-- 全新系统 Setup 式首次启动引导：欢迎屏右侧展示 Mac 桌面工作台预览并在后台静默扫描本机 Agent，跳过或关闭时自动启用已装主力 Agent；本机 Agent 页采用无边框极简列表（Claude Code、Codex 内置零系统 Node 托管 npm 安装且自动测速择优国内镜像，DeepSeek Harness 直连下载并自动复检，Antigravity 官方脚本安装），点击「启用更多 Agent 与设置」直接在页内弹出完整 Agent 管理窗口（可开关、安装、更新或打开任意 Agent 设置与终端，关闭后继续完成引导而不跳过后续步骤）；账号页改为单按钮唤起标准登录弹窗，无论登录还是选择「暂不登录」都会连贯进入「设置此设备」（预填主机名与 16 色标识）再到达双语完成屏；未登录的桌面端侧边栏底部常驻「在手机上继续」向导入口，后续登录时连贯确认设备名称、保护级别并自动合并离线保存的模型凭据，紧接着展示手机扫码登录。（[#1105](https://github.com/anywhere-labs/Agents-Anywhere/pull/1105)）
+- 全新系统 Setup 式首次启动引导：欢迎屏右侧展示 Mac 桌面工作台预览并在后台静默扫描本机 Agent，跳过或关闭时自动启用已装主力 Agent；本机 Agent 页采用无边框极简列表（Claude Code、Codex 内置零系统 Node 托管 npm 安装且自动测速择优国内镜像，DeepSeek Harness 直连下载并自动复检，Antigravity 官方脚本安装），支持实时分阶段安装进度条与后台不中断提示，点击「启用更多 Agent 与设置」直接在页内弹出完整 Agent 管理窗口（可开关、安装、更新或打开任意 Agent 设置与终端，关闭后继续完成引导而不跳过后续步骤）；账号页改为单按钮唤起标准登录弹窗，无论登录还是选择「暂不登录」都会连贯进入「设置此设备」（预填主机名与 16 色标识）再到达双语完成屏；未登录的桌面端侧边栏底部常驻「在手机上继续」向导入口，后续登录时连贯确认设备名称、保护级别并自动合并离线保存的模型凭据，紧接着展示手机扫码登录。（[#1105](https://github.com/anywhere-labs/Agents-Anywhere/pull/1105)）
 - 升级设备 Agent 页面登录状态检测与两段式登录配置弹窗：修复 Claude Code 与 Codex 原先假报「已登录」的问题，综合校验模型凭据、原生配置文件、环境变量与官方 CLI 登录态，并在设备 Agent 页唯一展示「已登录」/「未登录 / 未配置模型」状态与「登录 / 配置」入口（新对话页保持纯净不再弹出登录干扰条）；两段式弹窗分别提供「命令行登录」与「模型凭据管理」（支持一键「使用 Tokens Anywhere 登录」或进入已解锁离线可用的「模型凭据」管理页），同时全部内置 npm Agent 统一接入内置运行时与国内镜像择优托管安装及一键更新。（[#1105](https://github.com/anywhere-labs/Agents-Anywhere/pull/1105)）
 - 新对话页底部居中新增克制的单行「功能提示」（Hint）轻提示条：不挤压或顶动中央输入框，遇断连报错或移动端软键盘弹起时自动隐去，单条关闭后永久记忆并进入 24 小时冷却，渐进引导 `@` 跨对话引用、本地端口预览与快捷键、手机接续及 GitHub Star，可在「设置 › 通用」中随时开关「显示功能提示」。（[#1105](https://github.com/anywhere-labs/Agents-Anywhere/pull/1105)）
 - 内置支持 CodeBuddy CLI：设备页可自动发现本机已安装的 `codebuddy` 与配套 `codebuddy-acp-server`（若缺少 `codebuddy-acp-server` 会提示并提供一键 npm `@tencent-ai/codebuddy-code` 安装），默认以 ACP v1 协议启动并支持模型、权限模式、思考强度与内置斜杠命令，提供环境变量与 ACP 登录状态检查、终端交互式登录、版本检测与一键更新，并同步补齐 Web、桌面端、iOS 与 Android 的 CodeBuddy 图标、默认临时目录及帮助中心说明。（[#1103](https://github.com/anywhere-labs/Agents-Anywhere/pull/1103)）
@@ -149,6 +156,7 @@
 
 ### Desktop
 
+- macOS 桌面版安装包按芯片拆分为 Apple Silicon（`mac-arm64`）与 Intel（`mac-x64`）两个版本，体积更小；已安装 Universal 版的用户会通过自动更新换成与本机芯片对应的版本。（[#1114](https://github.com/anywhere-labs/Agents-Anywhere/pull/1114)）
 - v3 桌面端退出前（托盘、菜单栏或 `Cmd+Q`）现会弹出确认提示，提醒退出后本机将离线并可改为直接关闭窗口留在后台托盘；系统关机、更新重启与冲突弹窗退出自动放行不阻塞。
 - v3 桌面端启动时现会写入独立的本机安装发现记录（含版本号与静默启动参数 `--hidden`），且开发模式运行不会覆盖正式安装包的记录，供 DSH 插件识别已安装的桌面端并静默后台拉起；同时修复先启动 DSH 内置服务再打开桌面端时，外部服务让渡退出后桌面端停在「已停止」未自动接管的问题。
 - macOS 桌面版首次读取或写入系统钥匙链前，现会先在程序内弹窗说明凭证将存储在系统加密钥匙链中，并引导用户在随后的系统授权弹窗中选择「始终允许」（仅在首次成功授权前提示，不会在后续正常启动时重复打扰）。
@@ -160,11 +168,11 @@
 - 简化对话页顶栏：取消点击标题直接重命名（统一从右上角「更多」菜单进入重命名），移除顶栏右侧冗余的设备名与项目名文字，改为与侧边栏一致的「Agent 图标 + 设备标识色圆点」区分所属设备。
 - 修复 Windows 桌面端在展开右侧工具/Orches 分栏时，中间聊天栏顶栏按钮仍错误留出右侧窗口控制键空白而向左偏移的问题，并同步清理窄屏底部抽屉中多余的右侧留白。
 - v3 桌面端启动时会自动登记本机安装信息，供 DSH 中的 Agents Anywhere 插件识别桌面端安装与运行状态。（[#958](https://github.com/anywhere-labs/Agents-Anywhere/pull/958)）
-- 桌面端安装包现已内置 `frpc`（覆盖 macOS Universal、Windows 与 Linux），开启端口预览时不再因本机未安装 `frpc` 而启动失败；独立 CLI 在缺少 `frpc` 时也会给出明确的安装与 `AA_FRPC_BIN` 配置提示。
+- 桌面端安装包现已内置 `frpc`（覆盖 macOS、Windows 与 Linux），开启端口预览时不再因本机未安装 `frpc` 而启动失败；独立 CLI 在缺少 `frpc` 时也会给出明确的安装与 `AA_FRPC_BIN` 配置提示。
 - 桌面端安装包现已内置原生 Go 版 `orches` 二进制并支持一键将 `orches` 与 `aa-connector` 安装到本机系统、自动升级旧版 Electron 封装脚本以及同步官方 Agent Skill 到已安装 Coding Agent 目录，并在 macOS 主窗口与内置侧边浏览器启用原生弹性回弹滚动。
 - 修复桌面端更新下载超时或重置数据时卡在「下载中」或残留过期安装包的问题：启动与版本切换时自动清理旧下载文件，恢复出厂设置前立即中止进行中的下载，同步修复托盘菜单频繁重建、侧边浏览器刷新/崩溃后视图残留、代理请求首包无限挂起与退出竞态。
 - 修复电脑休眠唤醒后桌面端实时连接与自动更新检查停滞的问题：唤醒时同步唤醒前端断线重连退避并立即补检超时更新；修复自动更新安装失败后残留退出状态并停掉本机 Connector 的问题，调整 `/healthz` 检查早于更新源拉取以即时生效服务端下发的更新地址；修复刷新页面后深度链接丢失、外部跳转重复投递及退出前窗口位置未落盘的问题。
-- 修复 Desktop 点击「退出登录」后看似无反应的问题，并在退出登录时自动从账号设备列表中注销本机、清理本地绑定并返回离线模式；移除账号菜单与设置页中的「上线 / 下线」按钮，统一为「允许远程控制此设备」和「使用端到端加密」两个开关，同时修复远端设备被删除或吊销后再次开启远程控制报内部错误的问题，并将桌面端浏览器登录轮询间隔缩短为 1 秒；macOS 默认发布包改为 Universal（原生兼容 Apple Silicon 与 Intel Mac）。（[#922](https://github.com/anywhere-labs/Agents-Anywhere/pull/922)）
+- 修复 Desktop 点击「退出登录」后看似无反应的问题，并在退出登录时自动从账号设备列表中注销本机、清理本地绑定并返回离线模式；移除账号菜单与设置页中的「上线 / 下线」按钮，统一为「允许远程控制此设备」和「使用端到端加密」两个开关，同时修复远端设备被删除或吊销后再次开启远程控制报内部错误的问题，并将桌面端浏览器登录轮询间隔缩短为 1 秒。（[#922](https://github.com/anywhere-labs/Agents-Anywhere/pull/922)）
 - 修复桌面端连接本机 Connector 失败后一直显示「启动中」的问题，现在会显示错误并自动重试。（[5380aab7](https://github.com/anywhere-labs/Agents-Anywhere/commit/5380aab7c93c9683f65c649a5c20b17f78c862cd)）
 - Desktop 登录后改为弹出居中的远程访问设置窗口，直接选择是否允许其他设备控制本机以及是否开启端到端加密，首页与设备概览页不再展示底层进程信息；开启上线时自动同步本机已设置的设备名称到远端（未自定义时采用系统设备名）。
 - Desktop 的 macOS 状态栏托盘图标改为与 AA v2 一致的单色 `>_` 模板图标（支持 Retina 及明暗状态栏自适应），同时设置页与系统托盘不再提供「停止 Connector」入口，改为仅允许重启或重连本机 Connector，避免意外断开本地连接。
@@ -193,7 +201,9 @@
 ### Web 与 Desktop 界面
 
 - 修复移动端对话与右侧工作区打开相对路径文件时误拼接到用户主目录导致「文件加载失败」的问题，并支持自动修复此前已保存的相对路径标签页与 Markdown 预览内链；调整右侧面板悬浮状态胶囊定位，避免报错提示遮挡文件名与工具栏按钮；同时修复移动端云盘在文件详情页点击「传输任务」标签无响应的问题。
-- 全面审校 Web / Desktop 界面文案与帮助中心文档：统一采用克制、直白的界面表达（修正设备上线弹窗与隐私条款说明、清除多处残留工程术语与旧称「模型凭据」/「Connector CLI」）；帮助中心新增「本地直连（局域网模式）」（`/help/local-direct`）与「谁能看到你的数据」（`/help/security/boundary`）专题页，修正端到端加密协议说明（`AES-256-GCM`）、Antigravity / WorkBuddy / Kilo Code / Oh My Pi 等 19 款内置 Agent 与 13 款模型网关直写支持说明，补齐云盘短下载链接、新建文件夹、Orches CLI 提效参数与移动端最新特性文档，挂出独立 DSH 桥接插件仓库入口，并重截最新的「设备设置」（含本地直连与分享）和「模型网关」（含 Tokens Anywhere 余额）深浅色配图。
+- 全面审校 Web / Desktop 界面文案与帮助中心文档：统一采用克制、直白的界面表达（修正设备上线弹窗与隐私条款说明、清除多处残留工程术语与旧称「模型凭据」/「Connector CLI」）；帮助中心新增「本地直连（局域网模式）」（`/help/local-direct`）与「谁能看到你的数据」（`/help/security/boundary`）专题页，修正标准保护与端到端加密的云端数据边界及协议说明（`AES-256-GCM`）、Antigravity / WorkBuddy / Kilo Code / Oh My Pi 等 19 款内置 Agent 与 13 款模型网关直写支持说明，补齐云盘短下载链接、新建文件夹、Orches CLI 提效参数与移动端最新特性文档，挂出独立 DSH 桥接插件仓库入口，并重截最新的「设备设置」（含本地直连与分享）和「模型网关」（含 Tokens Anywhere 余额）深浅色配图。
+- 优化「同步加密（PIN）」、「模型网关」与「授权应用」设置页体验：移除「同步加密（PIN）」与「模型网关」页签内的重复标题；用直白对比说明「标准保护」日常使用同样安全以及开启同步加密（PIN）的适用场景、保护范围与忘记口令无法找回的代价；重构「模型网关」主页面为内容优先的全宽配置卡片与统一底部同步状态栏；修复「模型网关 › 应用」弹窗及设备 Agent 模型页受后台设备心跳触发反复刷新与跳动的问题，改为进入时获取一次快照并支持手动刷新；修复「授权应用」列表长期堆积过期与已撤销 `Orches CLI` 授权记录的问题（服务端自动过滤已过期/已撤销授权并按机器复用客户端标识与覆盖续期，前端同步仅展示当前生效授权及时间信息）。（[#1120](https://github.com/anywhere-labs/Agents-Anywhere/pull/1120)）
+- 修复输入框 `@` 引用菜单受后台状态刷新影响导致反复跳动、键盘方向键无法选择或按 `Esc` 后自动弹回的问题，并消除设备心跳、切换右侧边栏标签页、打开未读对话、置顶/重命名对话与修改设备名称或标识色等无关操作引发的全局对话列表刷新与 `⌘K` 命令面板跳动。（[#1128](https://github.com/anywhere-labs/Agents-Anywhere/pull/1128)）
 - 设置「通用 › 对话与发送」新增独立的「侧栏子代理展开程度」选项（精简 / 紧凑 / 标准 / 详细，默认为最高档「详细」），与主对话「展开程度」互不影响；移动嵌入端侧栏同步默认「详细」并支持通过桥接偏好下发覆盖。
 - 新建对话时首句仅作临时预览，反重力、DSH 等 Agent 生成标题后，侧边栏和对话页会自动更新。（[#1074](https://github.com/anywhere-labs/Agents-Anywhere/pull/1074)）
 - 重构全局设置与设备设置架构并全面打磨中英双语文案：
@@ -278,6 +288,7 @@
 
 ### Android
 
+- 修复搭载 Android System WebView 144+ 的真机在对话右侧面板（文件列表、改动等）手指按住文件/目录名拖动时偶发划不动的问题：移除内嵌面板容器上作用于全部子元素的通配滚动限制，改为仅作用于真实滚动容器，避免截断文本（`overflow: hidden`）拦截触摸滚动链。（[#1129](https://github.com/anywhere-labs/Agents-Anywhere/pull/1129)）
 - 适配新版原生「模型网关」与统一命令行 `anywhere-cli`：设置与共享权限说明统一更名为「模型网关」；补齐「设置 › 模型网关」内嵌二级编辑页（新建自定义配置、编辑配置与「应用到设备 / 保存」原生液态玻璃顶栏操作按钮及未保存提示），在设备 Agent 页面可直接使用云端同步的「模型网关」配置与 Tokens Anywhere 登录，并在应用/恢复 Agent 模型配置后自动刷新订阅用量缓存与清洗模型显示名。（[#1112](https://github.com/anywhere-labs/Agents-Anywhere/pull/1112)）
 - 全面升级 Android v3 液态玻璃材质、柔和边缘与全端交互流畅度：按 iOS 光学参数重构折射、通透度三段过渡与「设置 › 通用 › 液态玻璃」中的通透度滑块及「柔和边缘效果」开关，为顶栏、底部输入框、弹出菜单与模态弹窗补齐真实阴影与玻璃背景；采用双尺度柔和边缘模糊与降采样重建大幅降低滚动、侧滑与日常渲染开销，同时修复顶部边缘少量像素漏字问题；优化手机侧滑抽屉快划手势（短促快划不再回弹）并修复大圆角卡片顶部与底部阴影断层；优化侧边栏加密/共享设备二级页翻页流畅度（翻页时不再打断主画面对话）与冷启动速度；平板模式弹窗恢复从底部滑入/滑出并支持下拉关闭且修复拖至半途卡住无法关闭的问题。（[#1107](https://github.com/anywhere-labs/Agents-Anywhere/pull/1107)）
 - 新增版本更新检测与应用内更新：侧边栏底部与「设置 › 关于」会在发现新版本时展示更新状态与格式化更新说明，支持手动检查更新、开关「自动下载更新」与「接收预览版更新」；商店外直装版本支持后台自动下载安装包、校验完整性与签名后一键唤起系统覆盖安装（授予安装权限后返回自动继续），应用商店安装版本则一键跳转对应商店更新页面。（[#1107](https://github.com/anywhere-labs/Agents-Anywhere/pull/1107)）
@@ -293,6 +304,9 @@
 
 ### iOS
 
+- 移除侧边栏上下边缘的柔和模糊效果（覆盖手机抽屉侧栏、平板/折叠屏分栏侧栏及加密/共享设备二级页），改为延伸至屏幕顶底的纯透明度平滑渐变过渡，无硬裁切且滚动时顶部「Agents Anywhere」标题清晰可读。（[#1122](https://github.com/anywhere-labs/Agents-Anywhere/pull/1122)）
+- 修复发送消息后不会自动滚动到对话底部以及输入框二次塌缩跳动的问题：点击发送即提前按折叠后高度预测目标留白并同步清空收起输入框（若发送或上传失败自动无损恢复草稿），与输入法收起同曲线一次滑落到位并跟随新发出消息与后续流式回复平滑贴底。（[#1121](https://github.com/anywhere-labs/Agents-Anywhere/pull/1121)）
+- 在「设置 › 通用 › 对话与工作台」新增独立的「侧栏子代理展开程度」设置（默认「详细」，支持精简 / 紧凑 / 标准 / 详细实时预览），并同步将偏好下发至工作区面板内嵌视图，与网页端和桌面端保持一致。（[#1118](https://github.com/anywhere-labs/Agents-Anywhere/pull/1118)）
 - 适配新版原生「模型网关」与统一命令行 `anywhere-cli`：设置入口、关于页与共享权限说明统一更名为「模型网关」，配对引导命令行提示更新为 `anywhere-cli login`；设备 Agent 页面可直接使用云端同步的「模型网关」配置与 Tokens Anywhere 登录，修复配置编辑页顶栏「应用到设备」按钮图标显示问题，并在应用/恢复原生配置后自动刷新订阅用量缓存与清洗模型显示名。（[#1112](https://github.com/anywhere-labs/Agents-Anywhere/pull/1112)）
 - 修复对话页弹起/收起键盘或输入框高度变化时的页面抬升与回落逻辑：仅在当前位于对话底部（未显示「到底部」按钮）时才会随键盘或输入框增高抬升消息列表，向上翻阅历史消息时不再被键盘误推走；收起输入法时仅回落此前实际抬升过的位移，并消除输入框展开/收起高度变化与 `@`/`/` 浮层对收起动画的干扰和回弹跳动。（[#1109](https://github.com/anywhere-labs/Agents-Anywhere/pull/1109)）
 - 上传或添加图片（相册、拍照、文件导入）时自动检测高动态范围（HDR / Gain Map / PQ / HLG）、高位深（> 8 bit）、CMYK 以及非通用格式（HEIC / HEIF / AVIF / TIFF / RAW 等），提前提示可能无法被部分 Agent 正确识别并提供一键「转换并添加」为通用标准 SDR 图片或「保留原图」（附件预览页同样支持随时一键补转），同时修正从相册选择 PNG/HEIC 图片时扩展名与 MIME 类型被误标为 JPEG 的问题。（[#1104](https://github.com/anywhere-labs/Agents-Anywhere/pull/1104)）

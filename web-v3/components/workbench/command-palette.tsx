@@ -4,7 +4,7 @@
 // settings, in one list navigated with ↑ ↓ and Enter. Agents and projects come from what the device reported
 // (Device/status runtimes) and from its conversations' directories.
 import { usePathname, useRouter } from "next/navigation"
-import { useMemo, useState, useSyncExternalStore, type ReactNode } from "react"
+import { useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react"
 import {
   BookOpenIcon,
   BotIcon,
@@ -83,33 +83,70 @@ export function CommandPalette({
   const { t, locale } = useI18n()
   const pathname = usePathname()
   const router = useRouter()
-  const { activeAccount, desktopState, devices, deviceProjectsMap, deviceTrusts, preferences, sessions, tunnelManager } = useWorkbench()
+  const { activeAccount, desktopState, devices: liveDevices, deviceProjectsMap: liveDeviceProjectsMap, deviceTrusts: liveDeviceTrusts, preferences, sessions: liveSessions, tunnelManager } = useWorkbench()
   const orchesEnabled = preferences.orchesEnabled !== false
   const orchesAssistantEnabled = orchesEnabled && Boolean(preferences.orchesAssistantEnabled)
   const driveQuota = useDriveQuota()
   const driveEnabled = Boolean(activeAccount && driveQuota?.enabled)
   const previewEnabled = Boolean(activeAccount && isPreviewServiceEnabled(activeAccount.user))
-  const tempContext = useTemporarySessionContext()
+  const liveTempContext = useTemporarySessionContext()
   const [prefs] = useLocalPrefs(activeAccount?.accountId)
   const localPins = useMemo(() => new Set(prefs.pins), [prefs.pins])
-  const visibleSessions = useMemo(
-    () => filterVisibleSessions(sessions, deviceProjectsMap, { tempContext, localPins }),
-    [deviceProjectsMap, localPins, sessions, tempContext]
-  )
-  const deviceInfoVersion = useSyncExternalStore(
+  const liveDeviceInfoVersion = useSyncExternalStore(
     deviceInfoCache.subscribe,
     deviceInfoCache.version,
     () => 0
+  )
+  // Freeze workbench lists while ⌘K is open so live status updates and running agent turns never jump the user's highlight.
+  const [frozenSnap, setFrozenSnap] = useState(() => ({
+    open,
+    devices: liveDevices,
+    sessions: liveSessions,
+    deviceProjectsMap: liveDeviceProjectsMap,
+    deviceTrusts: liveDeviceTrusts,
+    tempContext: liveTempContext,
+    deviceInfoVersion: liveDeviceInfoVersion,
+  }))
+  const shouldRefreshSnap =
+    open !== frozenSnap.open ||
+    (open && frozenSnap.devices.length === 0 && liveDevices.length > 0)
+  const activeSnap = shouldRefreshSnap
+    ? {
+        open,
+        devices: liveDevices,
+        sessions: liveSessions,
+        deviceProjectsMap: liveDeviceProjectsMap,
+        deviceTrusts: liveDeviceTrusts,
+        tempContext: liveTempContext,
+        deviceInfoVersion: liveDeviceInfoVersion,
+      }
+    : frozenSnap
+  if (shouldRefreshSnap) {
+    setFrozenSnap(activeSnap)
+  }
+  const devices = open ? activeSnap.devices : liveDevices
+  const sessions = open ? activeSnap.sessions : liveSessions
+  const deviceProjectsMap = open ? activeSnap.deviceProjectsMap : liveDeviceProjectsMap
+  const deviceTrusts = open ? activeSnap.deviceTrusts : liveDeviceTrusts
+  const tempContext = open ? activeSnap.tempContext : liveTempContext
+  const deviceInfoVersion = open ? activeSnap.deviceInfoVersion : liveDeviceInfoVersion
+  const visibleSessions = useMemo(
+    () => filterVisibleSessions(sessions, deviceProjectsMap, { tempContext, localPins }),
+    [deviceProjectsMap, localPins, sessions, tempContext]
   )
   const { conversations, selectConversation } = useAssistant()
   const { openOnboarding, openSettings, openSignIn, toggleOrches } = useWorkbenchUi()
   const [query, setQuery] = useState("")
   const [index, setIndex] = useState(0)
+  const [selectedKey, setSelectedKey] = useState<string | null>(null)
+  const lastPointerRef = useRef<{ x: number; y: number } | null>(null)
 
   const close = () => {
     onOpenChange(false)
     setQuery("")
     setIndex(0)
+    setSelectedKey(null)
+    lastPointerRef.current = null
   }
 
   const items = useMemo<PaletteItem[]>(() => {
@@ -451,7 +488,19 @@ export function CommandPalette({
     return [...groups.entries()]
   }, [items, query])
   const flat = useMemo(() => shown.flatMap(([, list]) => list), [shown])
-  const active = Math.min(index, Math.max(0, flat.length - 1))
+  const active = useMemo(() => {
+    if (flat.length === 0) return 0
+    if (selectedKey) {
+      const found = flat.findIndex((item) => item.key === selectedKey)
+      if (found >= 0) return found
+    }
+    return Math.min(index, flat.length - 1)
+  }, [flat, index, selectedKey])
+
+  const selectIndex = (nextIdx: number) => {
+    setIndex(nextIdx)
+    setSelectedKey(flat[nextIdx]?.key ?? null)
+  }
 
   const pick = (item: PaletteItem | undefined) => {
     if (!item) return
@@ -483,6 +532,7 @@ export function CommandPalette({
             onChange={(e) => {
               setQuery(e.target.value)
               setIndex(0)
+              setSelectedKey(null)
             }}
             onKeyDown={(e) => {
               if (isImeComposing(e)) return
@@ -491,7 +541,7 @@ export function CommandPalette({
                 const n = flat.length
                 if (n) {
                   const next = (active + (e.key === "ArrowDown" ? 1 : n - 1)) % n
-                  setIndex(next)
+                  selectIndex(next)
                   document.getElementById(`palette-opt-${next}`)?.scrollIntoView({ block: "nearest" })
                 }
               } else if (e.key === "Enter") {
@@ -518,7 +568,12 @@ export function CommandPalette({
                     type="button"
                     role="option"
                     aria-selected={i === active}
-                    onMouseMove={() => i !== active && setIndex(i)}
+                    onPointerMove={(e) => {
+                      const last = lastPointerRef.current
+                      if (last && last.x === e.clientX && last.y === e.clientY) return
+                      lastPointerRef.current = { x: e.clientX, y: e.clientY }
+                      if (i !== active) selectIndex(i)
+                    }}
                     onClick={() => pick(item)}
                     className={cn(
                       "flex h-10 w-full min-w-0 items-center gap-2.5 rounded-full px-3 text-left text-sm outline-none [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground",
