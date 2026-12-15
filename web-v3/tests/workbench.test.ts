@@ -749,7 +749,7 @@ describe("agents of a device", () => {
   it("have marks that fill a square box", () => {
     expect(Object.keys(AGENT_MARKS).sort()).toEqual([
       "amp", "antigravity", "auggie", "claude", "codebuddy", "codex", "copilot", "cursor", "devin", "dirac", "droid", "dsh", "goose",
-      "grok", "junie", "kilo", "kimi", "minimax", "opencode", "pi", "qoder", "qwen", "vibe", "vtcode", "workbuddy",
+      "grok", "junie", "kilo", "kimi", "minimax", "omp", "opencode", "pi", "qoder", "qwen", "vibe", "vtcode", "workbuddy",
     ])
     for (const [id, mark] of Object.entries(AGENT_MARKS)) {
       const [, , width, height] = mark.viewBox.split(" ").map(Number)
@@ -758,6 +758,12 @@ describe("agents of a device", () => {
     }
     expect(agentLabel("minimax")).toBe("MiniMax Code")
     expect(agentLabel("mcode")).toBe("MiniMax Code")
+    expect(agentLabel("omp")).toBe("Oh My Pi")
+    expect(agentLabel("oh-my-pi")).toBe("Oh My Pi")
+    expect(agentLabel("ohmypi")).toBe("Oh My Pi")
+    expect(resolveAgentMarkForNotification("omp")).toBe(AGENT_MARKS.omp)
+    expect(resolveAgentMarkForNotification("oh-my-pi")).toBe(AGENT_MARKS.omp)
+    expect(resolveAgentMarkForNotification("ohmypi")).toBe(AGENT_MARKS.omp)
     expect(agentLabel("codebuddy")).toBe("CodeBuddy")
     expect(agentLabel("codebuddy-code")).toBe("CodeBuddy")
     expect(agentLabel("cbc")).toBe("CodeBuddy")

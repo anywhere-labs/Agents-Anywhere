@@ -43,6 +43,7 @@ public data class AgentsListResponseAgentInfo(
     val website: String?,
     val login: List<String>?,
     @SerialName("install_methods") val installMethods: List<AgentInstallMethod>,
+    @SerialName("install_job") val installJob: AgentInstallJob? = null,
     val customized: Boolean,
     @SerialName("can_sign_out") val canSignOut: Boolean,
     @SerialName("scratch_dirs") val scratchDirs: List<String>,
@@ -59,6 +60,20 @@ public data class AgentInstallMethod(
     val command: String,
     val needs: String?,
     val available: Boolean,
+)
+
+@Serializable
+public data class AgentInstallJob(
+    val method: String,
+    val state: String,
+    val stage: String? = null,
+    val progress: Long? = null,
+    val detail: String? = null,
+    @SerialName("started_at") val startedAt: String,
+    @SerialName("ended_at") val endedAt: String? = null,
+    @SerialName("exit_code") val exitCode: Long? = null,
+    val error: String? = null,
+    val output: String? = null,
 )
 
 @Serializable
@@ -205,6 +220,7 @@ public data class AgentInfo(
     val website: String?,
     val login: List<String>?,
     @SerialName("install_methods") val installMethods: List<AgentInstallMethod>,
+    @SerialName("install_job") val installJob: AgentInstallJob? = null,
     val customized: Boolean,
     @SerialName("can_sign_out") val canSignOut: Boolean,
     @SerialName("scratch_dirs") val scratchDirs: List<String>,
@@ -905,7 +921,7 @@ public class AgentsClient(private val rpc: MeshCallRpc, private val boundInstanc
     public fun restartAsync(agentId: String, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<AgentInfo> =
         rpc.future { restart(agentId, options) }
 
-    /** Install a built-in agent with one of the catalog's install commands for this platform (method id, default: the preferred one). Commands come from the catalog, never from the client, and honor the device's service proxy. Waits for the installer and returns the end of its output. */
+    /** Install a built-in agent with one of the catalog's install commands for this platform (method id, default: the preferred one). Commands come from the catalog, never from the client, and honor the device's service proxy. Runs to completion in the background on the device even if the caller disconnects, streaming progress via `watch`, and returns the end of its output. */
     public suspend fun install(agentId: String, method: String? = null, options: CallOptions = CallOptions.DEFAULT): InstallAgentResponse =
         rpc.unary(SERVICE_NAME, "install", AgentsServiceInstallRequest(agentId = agentId, method = method), serializer<AgentsServiceInstallRequest>(), serializer<InstallAgentResponse>(), options.withInstance(boundInstance))
 

@@ -95,6 +95,7 @@ object SidebarTree {
         "codex" to listOf("~/Documents/Codex", "~/.codex"),
         "antigravity" to listOf("~/Documents/antigravity", "~/.gemini/antigravity"),
         "pi" to listOf("~/.pi"),
+        "omp" to listOf("~/.omp"),
         "amp" to listOf("~/.amp"),
         "auggie" to listOf("~/.augment"),
         "copilot" to listOf("~/.copilot"),

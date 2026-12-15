@@ -56,6 +56,62 @@ function normalizeSummary(session: SessionSummary): SessionSummary {
   return agent === session.agent ? session : { ...session, agent }
 }
 
+function stringListEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+/**
+ * Compare all conversation-list-visible fields of two `SessionSummary` items.
+ * Intentionally ignores `layout` (side-panel tab state is synced per-conversation via `aap.v1.Sessions/watch`)
+ * so clicking, switching, or closing side-panel tabs never churns global session lists.
+ */
+export function sessionSummaryListEqual(a: SessionSummary, b: SessionSummary): boolean {
+  return (
+    a.id === b.id &&
+    a.title === b.title &&
+    a.agent === b.agent &&
+    a.device_id === b.device_id &&
+    a.cwd === b.cwd &&
+    a.state === b.state &&
+    a.unread === b.unread &&
+    a.pinned === b.pinned &&
+    Boolean(a.archived) === Boolean(b.archived) &&
+    Boolean(a.hidden) === Boolean(b.hidden) &&
+    (a.sort_key ?? "") === (b.sort_key ?? "") &&
+    (a.last_actor_role ?? null) === (b.last_actor_role ?? null) &&
+    (a.last_actor_user_id ?? null) === (b.last_actor_user_id ?? null) &&
+    (a.last_interrupted_at ?? null) === (b.last_interrupted_at ?? null) &&
+    a.updated_at === b.updated_at
+  )
+}
+
+function sessionListEqual(a: readonly SessionSummary[], b: readonly SessionSummary[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (!sessionSummaryListEqual(a[i]!, b[i]!)) return false
+  }
+  return true
+}
+
+function titlePreviewsEqual(
+  a: ReadonlyMap<string, TitlePreview> | undefined,
+  b: ReadonlyMap<string, TitlePreview> | undefined
+): boolean {
+  const sa = a?.size ?? 0
+  const sb = b?.size ?? 0
+  if (sa !== sb) return false
+  if (sa === 0) return true
+  for (const [k, va] of a!) {
+    const vb = b?.get(k)
+    if (!vb || va.placeholder !== vb.placeholder || va.preview !== vb.preview) return false
+  }
+  return true
+}
+
 function retainTitlePreviews(prev: DeviceMergeState | undefined, sessions: SessionSummary[]) {
   if (!prev?.titlePreviews?.size) return {}
   const titlePreviews = new Map<string, TitlePreview>()
@@ -159,6 +215,20 @@ export function applySessionMergeEvent(
 
   // Rule 1: `status: "ok"` replaces the entire device slice (sessions + projects).
   if (result.status === "ok" && result.value) {
+    const nextSessions = result.value.sessions.map(normalizeSummary)
+    const nextTitlePreviews = retainTitlePreviews(prev, nextSessions)
+    if (
+      prev &&
+      prev.status === "ok" &&
+      !prev.stale &&
+      !prev.error_code &&
+      !prev.error_message &&
+      stringListEqual(prev.projects, result.value.projects) &&
+      sessionListEqual(prev.sessions, nextSessions) &&
+      titlePreviewsEqual(prev.titlePreviews, nextTitlePreviews.titlePreviews)
+    ) {
+      return state
+    }
     return {
       byDevice: {
         ...state.byDevice,
@@ -166,14 +236,23 @@ export function applySessionMergeEvent(
           status: "ok",
           stale: false,
           projects: [...result.value.projects],
-          sessions: result.value.sessions.map(normalizeSummary),
-          ...retainTitlePreviews(prev, result.value.sessions),
+          sessions: nextSessions,
+          ...nextTitlePreviews,
         },
       },
     }
   }
 
   // Rule 3: Non-ok (`offline`, `timeout`, `error`, or client-side `encrypted`) preserves cached sessions as stale.
+  if (
+    prev &&
+    prev.status === result.status &&
+    prev.stale &&
+    (prev.error_code ?? undefined) === (result.error?.code ?? undefined) &&
+    (prev.error_message ?? undefined) === (result.error?.message ?? undefined)
+  ) {
+    return state
+  }
   return {
     byDevice: {
       ...state.byDevice,
@@ -193,6 +272,8 @@ export function applySessionMergeEvent(
 /**
  * One device's live session list (`aap.v1.Sessions/watch_sessions`): a snapshot replaces its slice, an upsert adds or
  * replaces one session, a delete drops one. Its projects stay as last read — sessions carry their own `cwd`.
+ * Returns `state` unchanged when nothing list-visible changed so identical reconnect snapshots, no-op upserts,
+ * or side-panel layout mutations never trigger downstream list re-renders.
  */
 export function applyDeviceSessionsWatchEvent(
   state: SessionMergeState,
@@ -202,16 +283,52 @@ export function applyDeviceSessionsWatchEvent(
 ): SessionMergeState {
   const prev = state.byDevice[deviceId]
   const base = prev?.sessions ?? []
+  const sliceAlreadyOk = Boolean(prev && prev.status === "ok" && !prev.stale && !prev.error_code && !prev.error_message)
   let sessions: SessionSummary[]
   if (event.type === "sessions_snapshot") {
     sessions = event.sessions.map(toSummary)
+    const nextTitlePreviews = retainTitlePreviews(prev, sessions)
+    if (
+      sliceAlreadyOk &&
+      sessionListEqual(base, sessions) &&
+      titlePreviewsEqual(prev?.titlePreviews, nextTitlePreviews.titlePreviews)
+    ) {
+      return state
+    }
+    return {
+      byDevice: {
+        ...state.byDevice,
+        [deviceId]: {
+          status: "ok",
+          stale: false,
+          projects: prev?.projects ?? [],
+          sessions,
+          ...nextTitlePreviews,
+        },
+      },
+    }
   } else if (event.type === "session_deleted") {
-    sessions = base.filter((s) => s.id !== event.session_id)
+    const idx = base.findIndex((s) => s.id === event.session_id)
+    if (idx < 0 && sliceAlreadyOk) return state
+    sessions = idx < 0 ? base : base.filter((s) => s.id !== event.session_id)
   } else {
     const next = toSummary(event.session)
-    sessions = base.some((s) => s.id === next.id)
-      ? base.map((s) => (s.id === next.id ? next : s))
-      : [next, ...base]
+    const idx = base.findIndex((s) => s.id === next.id)
+    if (idx >= 0) {
+      const existing = base[idx]!
+      const unchanged = sessionSummaryListEqual(existing, next)
+      const nextTitlePreviews = retainTitlePreviews(prev, unchanged ? base : base.map((s, i) => (i === idx ? next : s)))
+      if (
+        sliceAlreadyOk &&
+        unchanged &&
+        titlePreviewsEqual(prev?.titlePreviews, nextTitlePreviews.titlePreviews)
+      ) {
+        return state
+      }
+      sessions = base.map((s, i) => (i === idx ? next : s))
+    } else {
+      sessions = [next, ...base]
+    }
   }
   return {
     byDevice: {
@@ -264,28 +381,37 @@ export function prependDeviceSession(
   }
 }
 
-/** Optimistically patch metadata fields (such as `archived` or `pinned`) on a single session. */
+/** Optimistically patch metadata fields (such as `archived`, `pinned`, `unread`, or `title`) on a single session. */
 export function patchDeviceSessionMeta(
   state: SessionMergeState,
   deviceId: string,
   sessionId: string,
-  patch: Partial<Pick<SessionSummary, "archived" | "pinned">>
+  patch: Partial<Pick<SessionSummary, "archived" | "pinned" | "unread" | "title">>
 ): SessionMergeState {
   const prev = state.byDevice[deviceId]
   if (!prev) return state
   let changed = false
   const sessions = prev.sessions.map((s) => {
     if (s.id !== sessionId) return s
+    const next = { ...s, ...patch }
+    if (sessionSummaryListEqual(s, next)) return s
     changed = true
-    return { ...s, ...patch }
+    return next
   })
   if (!changed) return state
+  let nextTitlePreviews = prev.titlePreviews
+  if (patch.title !== undefined && prev.titlePreviews?.has(sessionId)) {
+    const copy = new Map(prev.titlePreviews)
+    copy.delete(sessionId)
+    nextTitlePreviews = copy.size ? copy : undefined
+  }
   return {
     byDevice: {
       ...state.byDevice,
       [deviceId]: {
         ...prev,
         sessions,
+        ...(nextTitlePreviews ? { titlePreviews: nextTitlePreviews } : { titlePreviews: undefined }),
       },
     },
   }

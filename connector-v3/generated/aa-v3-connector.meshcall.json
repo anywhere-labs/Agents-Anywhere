@@ -4953,6 +4953,9 @@
                         "$ref": "#/$defs/AgentInstallMethod"
                       }
                     },
+                    "install_job": {
+                      "$ref": "#/$defs/AgentInstallJob"
+                    },
                     "customized": {
                       "type": "boolean"
                     },
@@ -5056,6 +5059,86 @@
                     "command",
                     "needs",
                     "available"
+                  ]
+                },
+                "AgentInstallJob": {
+                  "type": "object",
+                  "properties": {
+                    "method": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "running",
+                        "succeeded",
+                        "failed"
+                      ]
+                    },
+                    "stage": {
+                      "type": "string",
+                      "enum": [
+                        "preparing",
+                        "probing_registry",
+                        "bootstrapping_runtime",
+                        "downloading",
+                        "installing",
+                        "verifying",
+                        "succeeded",
+                        "failed"
+                      ]
+                    },
+                    "progress": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 100
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "detail": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "started_at": {
+                      "type": "string"
+                    },
+                    "ended_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "exit_code": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "output": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "method",
+                    "state",
+                    "started_at"
                   ]
                 }
               }
@@ -5236,6 +5319,9 @@
                         "$ref": "#/$defs/AgentInstallMethod"
                       }
                     },
+                    "install_job": {
+                      "$ref": "#/$defs/AgentInstallJob"
+                    },
                     "customized": {
                       "type": "boolean"
                     },
@@ -5339,6 +5425,86 @@
                     "command",
                     "needs",
                     "available"
+                  ]
+                },
+                "AgentInstallJob": {
+                  "type": "object",
+                  "properties": {
+                    "method": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "running",
+                        "succeeded",
+                        "failed"
+                      ]
+                    },
+                    "stage": {
+                      "type": "string",
+                      "enum": [
+                        "preparing",
+                        "probing_registry",
+                        "bootstrapping_runtime",
+                        "downloading",
+                        "installing",
+                        "verifying",
+                        "succeeded",
+                        "failed"
+                      ]
+                    },
+                    "progress": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 100
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "detail": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "started_at": {
+                      "type": "string"
+                    },
+                    "ended_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "exit_code": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "output": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "method",
+                    "state",
+                    "started_at"
                   ]
                 }
               }
@@ -5505,6 +5671,9 @@
                         "$ref": "#/$defs/AgentInstallMethod"
                       }
                     },
+                    "install_job": {
+                      "$ref": "#/$defs/AgentInstallJob"
+                    },
                     "customized": {
                       "type": "boolean"
                     },
@@ -5608,6 +5777,86 @@
                     "command",
                     "needs",
                     "available"
+                  ]
+                },
+                "AgentInstallJob": {
+                  "type": "object",
+                  "properties": {
+                    "method": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "running",
+                        "succeeded",
+                        "failed"
+                      ]
+                    },
+                    "stage": {
+                      "type": "string",
+                      "enum": [
+                        "preparing",
+                        "probing_registry",
+                        "bootstrapping_runtime",
+                        "downloading",
+                        "installing",
+                        "verifying",
+                        "succeeded",
+                        "failed"
+                      ]
+                    },
+                    "progress": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 100
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "detail": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "started_at": {
+                      "type": "string"
+                    },
+                    "ended_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "exit_code": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "output": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "method",
+                    "state",
+                    "started_at"
                   ]
                 }
               }
@@ -6446,6 +6695,9 @@
                     "$ref": "#/$defs/AgentInstallMethod"
                   }
                 },
+                "install_job": {
+                  "$ref": "#/$defs/AgentInstallJob"
+                },
                 "customized": {
                   "type": "boolean"
                 },
@@ -6549,6 +6801,86 @@
                     "command",
                     "needs",
                     "available"
+                  ]
+                },
+                "AgentInstallJob": {
+                  "type": "object",
+                  "properties": {
+                    "method": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "running",
+                        "succeeded",
+                        "failed"
+                      ]
+                    },
+                    "stage": {
+                      "type": "string",
+                      "enum": [
+                        "preparing",
+                        "probing_registry",
+                        "bootstrapping_runtime",
+                        "downloading",
+                        "installing",
+                        "verifying",
+                        "succeeded",
+                        "failed"
+                      ]
+                    },
+                    "progress": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 100
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "detail": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "started_at": {
+                      "type": "string"
+                    },
+                    "ended_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "exit_code": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "output": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "method",
+                    "state",
+                    "started_at"
                   ]
                 }
               }
@@ -6769,6 +7101,9 @@
                     "$ref": "#/$defs/AgentInstallMethod"
                   }
                 },
+                "install_job": {
+                  "$ref": "#/$defs/AgentInstallJob"
+                },
                 "customized": {
                   "type": "boolean"
                 },
@@ -6872,6 +7207,86 @@
                     "command",
                     "needs",
                     "available"
+                  ]
+                },
+                "AgentInstallJob": {
+                  "type": "object",
+                  "properties": {
+                    "method": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "running",
+                        "succeeded",
+                        "failed"
+                      ]
+                    },
+                    "stage": {
+                      "type": "string",
+                      "enum": [
+                        "preparing",
+                        "probing_registry",
+                        "bootstrapping_runtime",
+                        "downloading",
+                        "installing",
+                        "verifying",
+                        "succeeded",
+                        "failed"
+                      ]
+                    },
+                    "progress": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 100
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "detail": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "started_at": {
+                      "type": "string"
+                    },
+                    "ended_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "exit_code": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "output": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "method",
+                    "state",
+                    "started_at"
                   ]
                 }
               }
@@ -7036,6 +7451,9 @@
                     "$ref": "#/$defs/AgentInstallMethod"
                   }
                 },
+                "install_job": {
+                  "$ref": "#/$defs/AgentInstallJob"
+                },
                 "customized": {
                   "type": "boolean"
                 },
@@ -7139,6 +7557,86 @@
                     "command",
                     "needs",
                     "available"
+                  ]
+                },
+                "AgentInstallJob": {
+                  "type": "object",
+                  "properties": {
+                    "method": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "running",
+                        "succeeded",
+                        "failed"
+                      ]
+                    },
+                    "stage": {
+                      "type": "string",
+                      "enum": [
+                        "preparing",
+                        "probing_registry",
+                        "bootstrapping_runtime",
+                        "downloading",
+                        "installing",
+                        "verifying",
+                        "succeeded",
+                        "failed"
+                      ]
+                    },
+                    "progress": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 100
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "detail": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "started_at": {
+                      "type": "string"
+                    },
+                    "ended_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "exit_code": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "output": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "method",
+                    "state",
+                    "started_at"
                   ]
                 }
               }
@@ -7303,6 +7801,9 @@
                     "$ref": "#/$defs/AgentInstallMethod"
                   }
                 },
+                "install_job": {
+                  "$ref": "#/$defs/AgentInstallJob"
+                },
                 "customized": {
                   "type": "boolean"
                 },
@@ -7406,6 +7907,86 @@
                     "command",
                     "needs",
                     "available"
+                  ]
+                },
+                "AgentInstallJob": {
+                  "type": "object",
+                  "properties": {
+                    "method": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "running",
+                        "succeeded",
+                        "failed"
+                      ]
+                    },
+                    "stage": {
+                      "type": "string",
+                      "enum": [
+                        "preparing",
+                        "probing_registry",
+                        "bootstrapping_runtime",
+                        "downloading",
+                        "installing",
+                        "verifying",
+                        "succeeded",
+                        "failed"
+                      ]
+                    },
+                    "progress": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 100
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "detail": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "started_at": {
+                      "type": "string"
+                    },
+                    "ended_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "exit_code": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "output": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "method",
+                    "state",
+                    "started_at"
                   ]
                 }
               }
@@ -7518,7 +8099,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Install a built-in agent with one of the catalog's install commands for this platform (method id, default: the preferred one). Commands come from the catalog, never from the client, and honor the device's service proxy. Waits for the installer and returns the end of its output.",
+          "description": "Install a built-in agent with one of the catalog's install commands for this platform (method id, default: the preferred one). Commands come from the catalog, never from the client, and honor the device's service proxy. Runs to completion in the background on the device even if the caller disconnects, streaming progress via `watch`, and returns the end of its output.",
           "annotations": {
             "idempotent": false,
             "read_only": false,
@@ -16832,6 +17413,74 @@
             "key": null
           },
           "description": "Atomically write UTF-8 or base64 content to a file path on this device.",
+          "annotations": {
+            "idempotent": false,
+            "read_only": false,
+            "destructive": true
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "fs_mkdir",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceServiceFsMkdirRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "dir_path": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "recursive": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "dir_path"
+              ]
+            }
+          },
+          "parameters": [
+            "dir_path",
+            "recursive"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "FsMkdirResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "created": {
+                  "type": "boolean"
+                },
+                "mtime": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "name",
+                "created",
+                "mtime"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Create a new directory on this device.",
           "annotations": {
             "idempotent": false,
             "read_only": false,

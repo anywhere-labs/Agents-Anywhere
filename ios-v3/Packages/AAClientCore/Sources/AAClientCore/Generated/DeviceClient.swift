@@ -970,6 +970,35 @@ public struct FsWriteResponse: Codable, Sendable, Hashable {
     }
 }
 
+public struct DeviceServiceFsMkdirRequest: Codable, Sendable, Hashable {
+    public var dirPath: String
+    public var recursive: Bool?
+
+    public init(dirPath: String, recursive: Bool? = nil) {
+        self.dirPath = dirPath
+        self.recursive = recursive
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case dirPath = "dir_path"
+        case recursive
+    }
+}
+
+public struct FsMkdirResponse: Codable, Sendable, Hashable {
+    public var path: String
+    public var name: String
+    public var created: Bool
+    public var mtime: String
+
+    public init(path: String, name: String, created: Bool, mtime: String) {
+        self.path = path
+        self.name = name
+        self.created = created
+        self.mtime = mtime
+    }
+}
+
 public struct DeviceServiceGitStatusRequest: Codable, Sendable, Hashable {
     public var cwd: String
 
@@ -1782,6 +1811,13 @@ public struct DeviceClient: Sendable {
         var options = options
         options.instance = boundInstance
         return try await rpc.unary(Self.serviceName, "fs_write", DeviceServiceFsWriteRequest(filePath: filePath, content: content, encoding: encoding), as: FsWriteResponse.self, options: options)
+    }
+
+    /// Create a new directory on this device.
+    public func fsMkdir(dirPath: String, recursive: Bool? = nil, options: CallOptions = CallOptions()) async throws -> FsMkdirResponse {
+        var options = options
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "fs_mkdir", DeviceServiceFsMkdirRequest(dirPath: dirPath, recursive: recursive), as: FsMkdirResponse.self, options: options)
     }
 
     /// Inspect Git branch, tracking status, and working tree changes for a directory.

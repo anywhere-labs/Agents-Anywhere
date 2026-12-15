@@ -1,299 +1,195 @@
-# Docker
+# Agents Anywhere v3 自托管部署指南（Docker）
 
-> AA v3 正在按 [新版架构](../docs/v3/next-architecture-proposal.md) 重写，旧的 v3 自托管部署已移到 [`_deprecated/docker/v3/`](../_deprecated/docker/v3/)（说明见 [docs/_deprecated/v3/self-hosting.md](../docs/_deprecated/v3/self-hosting.md)）。本页其余内容只适用于 v2。
+本指南介绍如何将 **Agents Anywhere v3** 完整部署到你自己的 Linux 服务器。单域名开箱集成 **Caddy（自动 HTTPS）+ `web-v3` + `server-v3` + `meshcall-router` + PostgreSQL 17 + Redis 8**，并支持按需开启内置云盘（`--profile drive`）与带鉴权端口预览（`--profile previews`）。
 
-Docker deployment for the Agents Anywhere v2 mainline. For existing databases,
-read [Upgrading](../docs/upgrading.md) before running Compose. The current
-schema revision is `v2_35`; historical migration notes below explain individual
-changes, not the latest target revision.
+> **小提示**：大多数个人用户可以直接使用官方云端服务（[v3.agents-anywhere.com](https://v3.agents-anywhere.com)），无需自建与运维服务器；如需私有化部署到内网或自有云主机，推荐使用下方的 **AI 助手辅助部署** 或按分步指南完成。
+>
+> 历史 v2 Docker 编排文件已归档至 [`_deprecated/v2/docker/`](../_deprecated/v2/docker/)。本地开发测试用数据库 [`docker/docker-compose.local.yml`](docker-compose.local.yml) 保留于此目录供 `server-v3` 开发与测试使用。
 
-The current Web console lives in `web-next/`. Production Docker builds export it
-as static files and the FastAPI backend serves those files and API/WebSocket
-paths from the same origin.
+---
 
-## Quickstart
+## 推荐方式：让 AI 编程助手帮你完成部署
 
-Run from the repository root.
+如果你本机或服务器上装有 **Claude Code、Codex、Antigravity、Cursor、OpenCode** 等任意 AI 编程助手，**不需要手敲全部环境变量与哈希命令**——直接把仓库（或本指南）交给你的 AI 助手，按下面这段提示词让它一步步协助完成：
 
-Development container (requires reachable PostgreSQL and Redis services):
-
-```bash
-docker build -f docker/Dockerfile.dev -t agents-anywhere:dev . \
-  && docker run --rm -it \
-    --name agents-anywhere-dev \
-    -p 5174:5174 \
-    -v agents-anywhere-dev-data:/data \
-    -e AGENT_SERVER_DB_URL=postgresql+asyncpg://agents:password@host.docker.internal:5432/agents_anywhere \
-    -e AGENT_SERVER_REDIS_URL=redis://host.docker.internal:6379/0 \
-    agents-anywhere:dev
+```text
+请帮我按 docker/README.md、docker/ADVANCED_FEATURES.md 和 docker/v3/ 下的配置文件，在这台服务器上自托管部署 Agents Anywhere v3：
+1. 先检查 Docker、Docker Compose v2、80/443 端口占用以及域名 DNS 解析是否已指向本机。
+2. 帮我基于 docker/v3/.env.example 生成 docker/v3/.env：自动生成强随机的 POSTGRES_PASSWORD、AA_CONTROL_SECRET、AA_ROUTER_PASSWORD，并按要求算出对应的 MESHCALL_ROUTER_AUTH（PBKDF2-SHA256 哈希 JSON），向我确认主域名 AA_DOMAIN 以及是否需要配置进阶功能（对象存储云盘、FRP 端口预览、离线通知推送）。
+3. 帮我启动 Docker Compose 服务，验证 /api/control/healthz 返回 200，并从 control 容器日志中帮我取出首次初始化管理员账号用的 setup token（注意不要把密钥提交到 Git）。
 ```
 
-Open `http://127.0.0.1:5174`.
+> **安全提醒**：执行前确认不要将包含生产密钥的 `docker/v3/.env` 提交到 Git，并妥善保存生成的数据库密码与管理员凭据。
 
-PostgreSQL-backed compose:
+---
 
-```bash
-POSTGRES_PASSWORD=change-me \
-AGENT_SERVER_SECRET=change-me-too \
-docker compose -f docker/docker-compose.postgres.yml up --build
-```
+## 前置条件
 
-Open `http://127.0.0.1:5174`.
-
-## Development Image
-
-`docker/Dockerfile.dev` starts the FastAPI backend and the Next.js dev server in
-one container.
-
-```bash
-docker build -f docker/Dockerfile.dev -t agents-anywhere:dev .
-docker run --rm -it \
-  -p 5174:5174 \
-  -v agents-anywhere-data:/data \
-  -e AGENT_SERVER_DB_URL=postgresql+asyncpg://agents:password@host.docker.internal:5432/agents_anywhere \
-  -e AGENT_SERVER_REDIS_URL=redis://host.docker.internal:6379/0 \
-  agents-anywhere:dev
-```
-
-Inside the container:
-
-- backend listens on `127.0.0.1:8000`
-- Next dev listens on `0.0.0.0:5174`
-- Next rewrites API/WebSocket traffic to the backend
-- PostgreSQL is required and configured with `AGENT_SERVER_DB_URL`
-- local uploads and attachments can be stored under `/data`
-
-## Production Images
-
-`docker/Dockerfile` builds the `web-next` static export in an intermediate
-stage and copies it into the final `server` image.
-
-Build and run the PostgreSQL-backed service manually:
-
-```bash
-docker build -f docker/Dockerfile --target server -t agents-anywhere-server:latest .
-
-docker run -d \
-  --name agents-anywhere-server \
-  -p 5174:8000 \
-  -v agents-anywhere-data:/data \
-  -e AGENT_SERVER_SECRET=change-me-before-production \
-  -e AGENT_SERVER_DB_URL=postgresql+asyncpg://agents:password@host.docker.internal:5432/agents_anywhere \
-  -e AGENT_SERVER_REDIS_URL=redis://host.docker.internal:6379/0 \
-  agents-anywhere-server:latest
-```
-
-Database state is stored by PostgreSQL. Uploaded files and attachments use
-`/data/agent-server.files/` unless S3-compatible storage is configured.
-
-Set `AGENT_SERVER_FILES_BACKEND=s3` and the matching
-`AGENT_SERVER_FILES_S3_*` variables to store uploaded files in S3-compatible
-object storage instead of the local `/data/agent-server.files/` directory.
-
-Use Debian apt and PyPI mirrors when official sources are slow:
-
-```bash
-docker build -f docker/Dockerfile --target server -t agents-anywhere-server:latest \
-  --build-arg APT_MIRROR=https://mirrors.ustc.edu.cn/debian \
-  --build-arg PIP_INDEX_URL=https://mirrors.ustc.edu.cn/pypi/simple \
-  --build-arg YARN_REGISTRY=https://registry.npmmirror.com \
-  .
-```
-
-## PostgreSQL Compose
-
-`docker/docker-compose.postgres.yml` runs PostgreSQL and the FastAPI server under
-the fixed Compose project name `agents-anywhere`. The server image includes the
-statically exported Web console.
-
-```bash
-POSTGRES_PASSWORD=change-me \
-AGENT_SERVER_SECRET=change-me-too \
-docker compose -f docker/docker-compose.postgres.yml up --build
-```
-
-The compose file uses:
-
-- `postgres-next` service for PostgreSQL 17
-- `redis-next` service for cross-instance coordination, Pub/Sub, and the live Timeline sequencer/write buffer
-- `migrate-next` one-shot service that upgrades the database before server startup
-- `server-next` service for the FastAPI backend and statically exported Web UI
-- `agents-anywhere-pg-next` volume for PostgreSQL data
-- `agents-anywhere-redis-next` volume mounted at `/data` for Redis AOF data
-- `agents-anywhere-files-next` volume mounted at `/data` for uploads / attachments
-- public Web port `${AGENTS_ANYWHERE_WEB_PORT:-5174}`
-- static `web-next` files served by FastAPI from the same origin as the API
-- optional `AGENT_SERVER_PUBLIC_ORIGIN=https://agents.example.com` for OAuth redirect URLs behind a reverse proxy
-- PostgreSQL migration serialization through a session advisory lock
-- Redis memory capped by `REDIS_MAXMEMORY` (default `256mb`) with `noeviction`
-- Redis AOF persistence with `appendfsync everysec`; RDB snapshots remain disabled
-- Timeline revision leases configurable through `AGENT_SERVER_TIMELINE_REVISION_LEASE_SIZE` (default `4096`)
-
-Publish the Web console on a different host port:
-
-```bash
-AGENTS_ANYWHERE_WEB_PORT=18000 \
-POSTGRES_PASSWORD=change-me \
-AGENT_SERVER_SECRET=change-me-too \
-docker compose -f docker/docker-compose.postgres.yml up --build
-```
-
-For an initialized deployment on a machine with up to eight CPUs, use the
-conservative four-worker starting profile:
-
-```bash
-docker compose \
-  -f docker/docker-compose.postgres.yml \
-  -f docker/docker-compose.8cpu.yml \
-  up -d --build server-next
-```
-
-The same override can follow a production Compose file whose server service is
-named `server-next`. It uses four Uvicorn workers and one compute child per
-worker, caps the Server container at eight CPUs, and pins each worker's database
-pool to four base plus four overflow connections (32 total). Event preparation
-admits at most 16 jobs / 16 MiB per worker, including running jobs. These are
-input-admission budgets; process memory also includes application state, output
-buffers and IPC copies. The image starts through `agent_server.main`, which
-reads these settings and rejects multi-worker use without Redis or with the
-single-instance Timeline shortcut enabled.
-
-On an empty database, complete the existing bootstrap flow with one worker
-before applying this profile: the initial setup token remains process-local.
-Use a shared upload volume or S3 and the same auth secret for all workers.
-Per-worker RPC identities remain unique even if an instance-name prefix is set.
-
-The profile's measured scaling and its single-connection limit are documented
-in [the session performance report](../docs/performance/session-pipeline.md).
-
-Use a non-default `AGENT_SERVER_SECRET` and database password outside local
-development. Put HTTPS in front of the Web service for production.
-
-PostgreSQL remains the durable source of truth after Timeline writes flush. Redis
-also carries accepted-but-unflushed Timeline upserts and the live sequence head,
-in addition to invalidations, short-lived WebSocket tickets, and distributed
-locks. The sequence head uses ranges leased durably from PostgreSQL, so Redis
-state loss may leave a sequence gap but does not reuse allocated values.
-
-Because pending Timeline and sequencer keys have no TTL, Redis uses AOF
-`everysec`, a persistent `/data` volume, and `noeviction`. A failure before the
-latest AOF sync can still lose an unflushed upsert; consistency-sensitive/manual
-reads fence and flush pending Timeline writes to PostgreSQL first.
-
-The Redis ACL used by `server-next` must allow `INFO server` in addition to the
-normal data commands. The current Timeline path reads the Redis `run_id` with
-`INFO server` for every high-frequency upsert and rechecks it after allocating a
-revision for an accepted change. Validate both the ACL and this command rate
-against the production Redis service before rollout.
-
-`appendfsync everysec` leaves the latest not-yet-fsynced Redis commands exposed
-to loss if Redis or its host fails. If `AGENT_SERVER_REDIS_URL` is omitted, the
-single-process fallback instead keeps accepted-but-unflushed Timeline payloads
-only in process memory; a process crash loses everything accepted since the last
-flush (normally up to the configured flush interval). In both cases, the durable
-PostgreSQL allocation watermark prevents revision reuse but cannot recover a
-lost payload, so the local fallback is for development rather than a durable or
-multi-instance deployment.
-
-### v2.24 rollout and rollback
-
-`v2.23` (or older) and `v2.24` Server writers must never run against the same database at
-the same time. Use a stop-migrate-start deployment: stop every old Server and
-external writer, take a backup and run the migration, then start only `v2.24`
-writers. The `migrate-next` dependency orders the new Compose services, but it
-does not fence an old container, another Compose project, or an external Server
-that is still running.
-
-On PostgreSQL, `v2.24` widens the session and Timeline sequence columns from
-`int4` to `int8`. Depending on PostgreSQL version, table size, indexes, and
-available resources, these `ALTER TABLE` operations can take strong locks and
-may rewrite table or index storage. Rehearse the migration on a production-sized
-copy, measure lock and runtime behavior, and reserve a maintenance window before
-running it in production.
-
-A downgrade must also run with all writers stopped. It refuses when any session
-has an unconsumed revision lease (`seq_allocated_high <> seq`) or when a sequence
-value no longer fits signed 32-bit storage. Because normal `v2.24` traffic can
-leave an active lease ahead of the durable sequence immediately, treat the
-schema migration as forward-only unless the downgrade checks have been verified
-before restarting writers.
-
-The first startup on an empty database logs a bootstrap token in the
-`server-next` logs. Use it in the Web UI to create the first admin user.
-
-## Connector Ubuntu Image
-
-`docker/Dockerfile.connector-ubuntu` builds an Ubuntu 24.04 environment with
-common CLI tools, `uv`, OpenSSH server, and the Agents Anywhere Connector. It
-does not contain server credentials; choose token startup or pairing at runtime.
-
-Build:
-
-```bash
-docker build -f docker/Dockerfile.connector-ubuntu -t agents-anywhere-connector:ubuntu2404 .
-```
-
-Start with an existing connector token:
-
-```bash
-docker run --rm -it \
-  -p 2222:2222 \
-  -v agents-anywhere-connector-data:/data \
-  -v "$PWD:/workspace" \
-  -e AGENT_SERVER_URL=http://host.docker.internal:8000 \
-  -e AGENT_CONNECTOR_ID=conn_xxx \
-  -e AGENT_CONNECTOR_TOKEN=cxt_xxx \
-  -e SSH_AUTHORIZED_KEYS="$(cat ~/.ssh/id_ed25519.pub)" \
-  agents-anywhere-connector:ubuntu2404
-```
-
-Start pairing from the container instead:
-
-```bash
-docker run --rm -it \
-  -p 2222:2222 \
-  -v agents-anywhere-connector-data:/data \
-  -v "$PWD:/workspace" \
-  -e AGENT_CONNECTOR_MODE=pair \
-  -e AGENT_SERVER_URL=http://host.docker.internal:8000 \
-  -e SSH_AUTHORIZED_KEYS="$(cat ~/.ssh/id_ed25519.pub)" \
-  agents-anywhere-connector:ubuntu2404
-```
-
-## Connector Ubuntu Image With Agent Installers
-
-`docker/Dockerfile.connector-agents-ubuntu` extends the Connector Ubuntu image
-with Node.js and runtime install hooks for Codex CLI and Claude Code.
-
-Build:
-
-```bash
-docker build -f docker/Dockerfile.connector-agents-ubuntu -t agents-anywhere-connector:agents-ubuntu2404 .
-```
-
-Start and install both agent CLIs at runtime:
-
-```bash
-docker run --rm -it \
-  -p 2222:2222 \
-  -v agents-anywhere-connector-data:/data \
-  -v "$PWD:/workspace" \
-  -e AGENT_CONNECTOR_MODE=pair \
-  -e AGENT_SERVER_URL=http://host.docker.internal:8000 \
-  -e INSTALL_CODEX=true \
-  -e INSTALL_CLAUDE=true \
-  -e SSH_AUTHORIZED_KEYS="$(cat ~/.ssh/id_ed25519.pub)" \
-  agents-anywhere-connector:agents-ubuntu2404
-```
-
-Runtime install variables:
-
-| Variable | Purpose |
+| 项目 | 要求 |
 | --- | --- |
-| `INSTALL_CODEX` | Install Codex CLI before starting the Connector when true/yes/1/on. |
-| `CODEX_NPM_PACKAGE` | Codex npm package. Defaults to `@openai/codex`. |
-| `CODEX_VERSION` | Optional Codex package version. |
-| `INSTALL_CLAUDE` | Install Claude Code before starting the Connector when true/yes/1/on. |
-| `CLAUDE_NPM_PACKAGE` | Claude Code npm package. Defaults to `@anthropic-ai/claude-code`. |
-| `CLAUDE_VERSION` | Optional Claude Code package version. |
-| `NPM_CONFIG_REGISTRY` | Optional npm registry mirror. |
+| **服务器配置** | Linux（`x86_64` 或 `arm64`），建议至少 **2 vCPU / 2 GB 内存**（启用云盘与端口预览建议 4 GB） |
+| **运行环境** | Docker Engine ≥ 24 + Docker Compose v2（`docker compose version`） |
+| **域名与 DNS** | 一个已解析到本机公网 IP 的主域名（如 `aa.example.com`）；如需端口预览，额外增加泛域名 A 记录 `*.preview.aa.example.com` |
+| **防火墙端口** | 开放 **TCP 80、TCP 443、UDP 443**（Caddy 自动申请/续期 HTTPS 证书与 HTTP/3）；启用 `--profile previews` 时额外开放 **TCP 7000**（`frps` 隧道） |
+
+---
+
+## 组件架构一览
+
+默认模板位于 [`docker/v3/compose.yml`](v3/compose.yml)，所有核心服务共享同一个主域名 `AA_DOMAIN`（通过 [`docker/v3/Caddyfile`](v3/Caddyfile) 路由）：
+
+| 服务 | 职责 | 路径 / 端口 |
+| --- | --- | --- |
+| **`caddy`** | 统一 HTTPS 入口与反向代理（自动签发 Let's Encrypt 证书） | `:80` / `:443` |
+| **`web`** | Next.js Web 客户端（`web-v3`） | `https://<AA_DOMAIN>/` |
+| **`control`** | 控制面 API、账号认证、设备发票与推送（`server-v3`） | `https://<AA_DOMAIN>/api/control/*` |
+| **`router`** | MeshCall 实时信令与设备转发路由（`meshcall-router`） | `wss://<AA_DOMAIN>/mesh` |
+| **`migrate`** | 启动前自动执行 Alembic 数据库迁移（Expand-First） | 一次性初始化任务 |
+| **`postgres` / `redis`** | PostgreSQL 17 持久化存储 + Redis 8 状态与事件总线 | 仅容器内网可见 |
+| **`s3`**（可选 `--profile drive`） | 内置 S3 兼容对象存储（RustFS），支持云盘上传与 `/d/*` 公开短链 | `https://<AA_DOMAIN>/aa-drive` |
+| **`frps`**（可选 `--profile previews`） | 本机网页端口预览隧道服务端 | TCP `:7000` + `*.AA_PREVIEW_DOMAIN` |
+
+---
+
+## 分步手动部署（单机）
+
+### 1. 获取配置模板
+
+```bash
+git clone https://github.com/anywhere-labs/Agents-Anywhere.git
+cd Agents-Anywhere/docker/v3
+cp .env.example .env
+```
+
+### 2. 生成密钥并填写 `.env`
+
+`.env` 中以下 5 项为必填项：
+
+- `AA_DOMAIN`：你的主域名，例如 `aa.example.com`（**不要**带 `https://` 前缀）
+- `POSTGRES_PASSWORD`：PostgreSQL 强随机密码
+- `AA_CONTROL_SECRET`：控制面 JWT 签名密钥（至少 32 字节随机字符串）
+- `AA_ROUTER_PASSWORD`：控制面连接 `meshcall-router` 使用的明文密码
+- `MESHCALL_ROUTER_AUTH`：路由器认证配置 JSON（其中的 `password_hash` 必须与 `AA_ROUTER_PASSWORD` 对应，使用 `pbkdf2-sha256` 600000 轮哈希）
+
+可以直接用 Python 一次性生成这组密钥（将输出贴入 `.env`）：
+
+```bash
+python3 - <<'PY'
+import hashlib, json, secrets
+
+pg = secrets.token_urlsafe(24)
+jwt_secret = secrets.token_hex(32)
+router_pw = secrets.token_urlsafe(24)
+salt = secrets.token_bytes(16)
+dk = hashlib.pbkdf2_hmac("sha256", router_pw.encode(), salt, 600000)
+auth = {
+    "users": [{
+        "username": "control",
+        "password_hash": f"pbkdf2-sha256$600000${salt.hex()}${dk.hex()}",
+        "roles": ["client", "server"],
+        "register": ["*"],
+        "call": ["*"],
+    }]
+}
+print(f"POSTGRES_PASSWORD={pg}")
+print(f"AA_CONTROL_SECRET={jwt_secret}")
+print(f"AA_ROUTER_PASSWORD={router_pw}")
+print(f"MESHCALL_ROUTER_AUTH='{json.dumps(auth, separators=(',', ':'))}'")
+PY
+```
+
+### 3. 启动服务
+
+```bash
+# 核心服务（Caddy + Web + Control + Router + Postgres + Redis）
+docker compose up -d
+
+# 可选：同时启用内置云盘（RustFS）与端口预览（frps）
+# 若启用 previews，请先执行 `cp frps.toml.example frps.toml` 并在 .env 中设置非空的 AA_PREVIEW_FRP_PLUGIN_SECRET
+docker compose --profile drive --profile previews up -d
+```
+
+> **使用预构建 GHCR 多架构镜像**：默认 `compose.yml` 会在本机构建 `control`、`web`、`router`；如服务器内存较小希望免构建拉取现成镜像，可将对应服务的 `build:` 替换为 GHCR 多架构镜像（支持 `linux/amd64` 与 `linux/arm64`）：
+> - `ghcr.io/anywhere-labs/aa-control`
+> - `ghcr.io/anywhere-labs/aa-web`
+> - `ghcr.io/anywhere-labs/aa-router`
+
+### 4. 健康检查与初始化首个管理员
+
+```bash
+# 等待容器全部启动后验证控制面健康接口（预期返回 HTTP 200 JSON）
+curl -sf https://<AA_DOMAIN>/api/control/healthz
+
+# 查看首次空库启动时生成的一次性初始化口令（也可提前在 .env 预设 AA_CONTROL_SETUP_TOKEN）
+docker compose logs control | grep -i setup
+```
+
+随后在浏览器打开 `https://<AA_DOMAIN>`，使用该初始化口令完成首位管理员账号注册（默认 `AA_CONTROL_REGISTRATION_OPEN=false`，注册关闭，仅管理员可邀请或开放注册）。
+
+---
+
+## 连接客户端到你的自托管实例
+
+部署完成后，各端均可直接连入你的实例：
+
+- **Web**：直接访问 `https://<AA_DOMAIN>`。
+- **Desktop / iOS / Android**：在登录页点击切换「自定义服务器」，填入 `https://<AA_DOMAIN>` 后登录。
+- **Linux / 无界面工作设备（`anywhere-cli`）**：
+  ```bash
+  npm install -g anywhere-cli@beta
+  anywhere-cli login --server https://<AA_DOMAIN>
+  anywhere-cli serve
+  ```
+
+---
+
+## 进阶功能与关键配置
+
+以下三项特殊能力涉及对象存储预签名与安全隔离、泛域名 FRP 隧道证书或三端系统推送机制，配置细节较多；**每项的「为什么要这样配置」与「分步操作指南」已整理到专门文档**：
+
+> 👉 **[自托管进阶功能配置指南（对象存储云盘 · FRP 端口预览 · 离线通知推送）](ADVANCED_FEATURES.md)**
+
+常用配置速览（完整环境变量清单见 [`docker/v3/.env.example`](v3/.env.example)）：
+
+| 场景 | 关键环境变量 / 文件 | 详细说明 |
+| --- | --- | --- |
+| **账号认证** | `AA_CONTROL_AUTH_MODE=local \| oidc`、`AA_CONTROL_REGISTRATION_OPEN` | 默认 `local`（邮箱密码）；`oidc` 模式需配置 `AA_CONTROL_OIDC_*` |
+| **对象存储 / 云盘（`--profile drive`）** | `AA_S3_ENDPOINT`、`AA_S3_PUBLIC_ENDPOINT`、`AA_S3_BUCKET`、`AA_S3_ACCESS_KEY_ID`、`AA_S3_SECRET_ACCESS_KEY` | 内置 RustFS 或外部 S3/R2/TOS 原理、CORS 与沙盒 CSP 说明见 [进阶配置指南 › 对象存储](ADVANCED_FEATURES.md#一对象存储与云盘s3--rustfs--r2--tos) |
+| **FRP 端口预览（`--profile previews`）** | `AA_PREVIEW_ENABLED=true`、`AA_PREVIEW_DOMAIN`、`AA_PREVIEW_FRP_SERVER_ADDR`、`AA_PREVIEW_FRP_PLUGIN_SECRET`、`frps.toml` | 独立泛域名隔离、鉴权原理、通配符证书续签见 [进阶配置指南 › FRP 端口预览](ADVANCED_FEATURES.md#二frp-本机端口预览--profile-previews) 与 [`PREVIEW_WILDCARD_TLS.md`](v3/PREVIEW_WILDCARD_TLS.md) |
+| **离线通知与推送** | `AA_WEB_PUSH_VAPID_*`、`AA_IOS_PUSH_PROVIDER`、`AA_JPUSH_*`、`AA_APNS_*` | Web Push 密钥生成、移动端官方包 vs 自编译包推送边界与加密无内容提醒见 [进阶配置指南 › 离线通知与推送](ADVANCED_FEATURES.md#三离线通知与推送web-push--jpush--apple-apns) |
+| **Tokens Anywhere 复用** | `AA_TOKENS_URL`、`AA_TOKENS_URLS`、`AA_TOKENS_CLIENT_ID`、`AA_TOKENS_CLIENT_SECRET`、`AA_TOKENS_ENCRYPTION_SECRET` | 可选，用于模型网关一键接入 Tokens Anywhere |
+| **多节点高可用集群** | [`docker/v3/compose.cluster.yml`](v3/compose.cluster.yml)、`AA_CONTROL_WORKERS`、`AA_ROUTER_CLUSTER_KEY` | 支持 3 节点多 Worker 与 Router 集群路由，按 `nodes × workers × (pool + overflow) < max_connections` 分配连接池 |
+
+---
+
+## 升级、备份与排障
+
+### 升级步骤
+1. **备份数据**：先备份 `.env` 与 PostgreSQL 数据库：
+   ```bash
+   docker compose exec -T postgres pg_dump -U aa aa > aa-backup-$(date +%F).sql
+   ```
+2. **拉取更新并重启**：
+   ```bash
+   git pull
+   docker compose pull
+   docker compose up -d --build
+   ```
+   内置 `migrate` 服务会在 `control` 启动前自动运行 `alembic upgrade head`（v3 迁移严格遵循 Expand-First，向后兼容）。更多版本升级说明见 [升级与迁移指南](../docs/upgrading.md)。
+
+### 常见问题排查
+- **Caddy 无法签发证书**：确认域名的 A/AAAA 记录已指向本机公网 IP，且云安全组与本机防火墙已放行 `80/tcp` 与 `443/tcp`。
+- **设备无法连接 `wss://<AA_DOMAIN>/mesh`**：检查 `MESHCALL_ROUTER_AUTH` 的密码哈希是否由同一个 `AA_ROUTER_PASSWORD` 生成，以及反代层是否透传 WebSocket Upgrade 头。
+- **启用 `--profile previews` 启动失败**：确认已从 `frps.toml.example` 复制出 `frps.toml` 且 `.env` 中的 `AA_PREVIEW_FRP_PLUGIN_SECRET` 非空。
+
+---
+
+## 本地开发用基础设施（Postgres + Redis）
+
+供开发者在本地运行 `server-v3` 开发服务器与 `pytest` 使用（仅监听 `127.0.0.1`：`55432` / `56379`）：
+
+```bash
+docker compose -f docker/docker-compose.local.yml up -d postgres redis
+```
+
+更多后端接口、运维脚本与协议说明见 [Server v3 文档](../server-v3/README.md) 与 [MCP 与 Orches 指南](../docs/v3/mcp-guide.md)。

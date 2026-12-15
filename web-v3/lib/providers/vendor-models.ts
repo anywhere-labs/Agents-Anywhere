@@ -61,6 +61,7 @@ export const NATIVE_CONFIGURABLE_AGENT_IDS: readonly string[] = [
   "gemini",
   "antigravity",
   "pi",
+  "omp",
   "opencode",
   "kilo",
   "kimi",

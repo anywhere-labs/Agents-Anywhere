@@ -11,6 +11,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { openContextMenu } from "@/lib/platform/context-menu"
 import type { QueuedMessage } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
+import { parseCompiledComposerPrompt } from "@/lib/workbench/composer-mentions"
+import { UserMessageContent } from "./mention-pill"
 
 export function QueueRows({
   queued,
@@ -84,7 +86,10 @@ export function QueueRows({
         <span className="text-xs text-muted-foreground">{t("conv.queueSubtitle")}</span>
       </div>
       <div className="max-h-40 divide-y divide-border/50 overflow-y-auto">
-        {queued.map((q) => (
+        {queued.map((q) => {
+          const parsed = q.content ? parseCompiledComposerPrompt(q.content) : null
+          const copyableText = parsed ? parsed.displayText : q.content
+          return (
           <div
             key={q.client_msg_id}
             onContextMenu={(e) =>
@@ -105,12 +110,12 @@ export function QueueRows({
                   disabled,
                   onSelect: () => onEdit(q),
                 },
-                q.content
+                copyableText
                   ? {
                       id: "copy",
                       label: t("contextMenu.copySelected"),
                       icon: "copy",
-                      onSelect: () => void navigator.clipboard?.writeText(q.content).catch(() => undefined),
+                      onSelect: () => void navigator.clipboard?.writeText(copyableText).catch(() => undefined),
                     }
                   : null,
                 { type: "separator" },
@@ -128,7 +133,11 @@ export function QueueRows({
           >
             <CornerDownRightIcon className="size-3.5 shrink-0 text-muted-foreground/70" />
             <span className="min-w-0 flex-1 truncate text-sm text-foreground">
-              {q.content || (q.attachments?.map((a) => a.name).join(", ") ?? "")}
+              {q.content ? (
+                <UserMessageContent text={q.content} parsed={parsed} compact />
+              ) : (
+                q.attachments?.map((a) => a.name).join(", ") ?? ""
+              )}
             </span>
             {q.attachments?.length ? (
               <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-secondary/80 px-2 py-0.5 text-xs text-muted-foreground tabular-nums">
@@ -164,7 +173,8 @@ export function QueueRows({
               </span>
             </span>
           </div>
-        ))}
+          )
+        })}
       </div>
     </div>
   )
