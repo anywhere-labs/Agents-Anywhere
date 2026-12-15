@@ -1,6 +1,6 @@
 # README 图片
 
-README 使用统一的纯色暗黑画布（`#080808`）与 Agents Anywhere v3 真实产品截图，针对 GitHub 正文宽度离线排版为 1800px 宽的轻量 WebP 展图。除对真实截图中的个人账号邮箱与共享设备昵称做无痕示例化脱敏（`alex@example.com` / `studio`）外，不篡改或生成产品界面。
+README 使用统一的纯色暗黑画布（`#080808`）与 Agents Anywhere v3 真实产品截图，针对 GitHub 正文宽度离线排版为 1800px 宽的轻量 WebP 展图，保持原始界面内容，不篡改或虚构产品界面。
 
 ## 品牌与构图规则
 
@@ -20,7 +20,7 @@ README 使用统一的纯色暗黑画布（`#080808`）与 Agents Anywhere v3 �
 | `../images/readme-mobile.webp` | 两行五设备零遮挡矩阵：第一行为官方 iPhone + 无框 Android 手机并排对照 + 官方 iPad Pro 11"（高风险命令审批卡片）；第二行为官方 iPhone Duo 展开态（Star White 边框）+ 无框 Android 平板（多 Agent 设备管理页）。 |
 | `../images/readme-orches.webp` | 清晰双栏零遮挡布局：左上为 macOS Orches 一键安装与编排页，左下为已发与排队中的内联 `@` 引用胶囊特写，右侧为 iPhone `@` 资源选择器浮层。 |
 
-所有脱敏后的原始输入与 SHA-256 校验均保留在 `sources/` 与 `provenance.json` 中，复现不依赖外部仓库或本机路径。Apple 硬件外框（MacBook Pro (M5) 14" Space Black、iPhone 17 Black、iPad Pro (M5) 11" Space Black Landscape、iPhone Duo Star White Inner Open Landscape）源自 [Apple Design Resources](https://developer.apple.com/design/resources/)，仅作为包含真实产品界面的成品展示图提交，仓库不分发独立的原始 Apple 边框模板库。Caveat 字体及其 SIL Open Font License 保留在 `sources/`；Agent 单色标识取自本仓库 `web-v3/components/workbench/agent-marks.ts` 与既有 `sources/agents/`，名称与图形归各自权利人所有。
+所有原始输入与 SHA-256 校验均保留在 `sources/` 与 `provenance.json` 中，复现不依赖外部仓库或本机路径。Apple 硬件外框（MacBook Pro (M5) 14" Space Black、iPhone 17 Black、iPad Pro (M5) 11" Space Black Landscape、iPhone Duo Star White Inner Open Landscape）源自 [Apple Design Resources](https://developer.apple.com/design/resources/)，仅作为包含真实产品界面的成品展示图提交，仓库不分发独立的原始 Apple 边框模板库。Caveat 字体及其 SIL Open Font License 保留在 `sources/`；Agent 单色标识取自本仓库 `web-v3/components/workbench/agent-marks.ts` 与既有 `sources/agents/`，名称与图形归各自权利人所有。
 
 ## 离线渲染
 

@@ -1,7 +1,7 @@
 {
   "version": "v3",
   "generatedAt": "2026-12-15",
-  "notes": "All product captures are real Agents Anywhere v3 screens with personal account email, hostname, and shared-device emoji replaced with alex@example.com, studio-mac.local, and studio. Apple hardware bezels (MacBook Pro M5 14\" Space Black, iPhone 17 Black Portrait, iPad Pro M5 11\" Space Black Landscape, iPhone Duo Star White Inner Open Landscape) originate from Apple Design Resources (https://developer.apple.com/design/resources/) and are committed only as finished framed product composites, never as standalone raw bezel templates.",
+  "notes": "All product captures are authentic, unmodified Agents Anywhere v3 screens. Apple hardware bezels (MacBook Pro M5 14\" Space Black, iPhone 17 Black Portrait, iPad Pro M5 11\" Space Black Landscape, iPhone Duo Star White Inner Open Landscape) originate from Apple Design Resources (https://developer.apple.com/design/resources/) and are committed only as finished framed product composites, never as standalone raw bezel templates.",
   "appleDesignResourcesReference": {
     "source": "https://developer.apple.com/design/resources/",
     "bezels": [
@@ -26,58 +26,58 @@
   "files": [
     {
       "file": "macbook-v3.webp",
-      "source": "Finished product composite: real Agents Anywhere Desktop v3 capture on macOS inside Apple Design Resources MacBook Pro (M5) 14\" Space Black bezel (account, email & shared-device label de-identified)",
-      "sha256": "d03367766c1ecff5cf4bcb0028b8eeddd3fa2f181cda52f7b3c56c60e80dac71"
+      "source": "Finished product composite: full authentic Agents Anywhere Desktop v3 capture on macOS inside Apple Design Resources MacBook Pro (M5) 14\" Space Black bezel",
+      "sha256": "832f3de86a45ef8798a58ad023f66c581a5f6c86372ced6a7d33ee84d69ad099"
     },
     {
       "file": "windows-bloom.webp",
-      "source": "Real Agents Anywhere Desktop v3 capture on Windows 11 Bloom dark theme (account & shared-device label de-identified; taskbar cropped)",
-      "sha256": "41c9b288e9d0841dcc52d01a34d21173f30c2faab850915c88a4e7fb26cc1145"
+      "source": "Authentic Agents Anywhere Desktop v3 capture on Windows 11 Bloom dark theme (taskbar cropped)",
+      "sha256": "68a0226b3af89843f19ae50eac7f4a1709f8cccb92d7762b8a8c104f82c4b1d9"
     },
     {
       "file": "macos-orches.webp",
-      "source": "Real Agents Anywhere Desktop v3 capture on macOS (Orches orchestration page; account & shared-device label de-identified)",
-      "sha256": "484c1c8f326a1c18b55519cee3e0dd95846b37a9cd4a76f66cfa57a99eb00caf"
+      "source": "Authentic Agents Anywhere Desktop v3 capture on macOS (Orches orchestration page)",
+      "sha256": "18679ed9872c33d1fa0cc1aac2d3e360e5d0ada98d7b29826bbdff3afaacfc05"
     },
     {
       "file": "sent-mention-pills.webp",
-      "source": "Real Agents Anywhere Web/Desktop v3 capture (sent & queued inline @ mention pills; account de-identified)",
-      "sha256": "13ddd3661a71882a061007135583a860fe40e091ae610332c1545a59a094e6a6"
+      "source": "Authentic Agents Anywhere Web/Desktop v3 capture (sent & queued inline @ mention pills)",
+      "sha256": "8bf32e816cbf72556afeaee4053e8bf6717027b89f5dc404d9f27fd4109b4b95"
     },
     {
       "file": "iphone-plan-v3.webp",
-      "source": "Finished product composite: real Agents Anywhere iOS v3 simulator capture (native plan review card) inside Apple Design Resources iPhone 17 Black bezel",
+      "source": "Finished product composite: authentic Agents Anywhere iOS v3 simulator capture (native plan review card) inside Apple Design Resources iPhone 17 Black bezel",
       "sha256": "a1040ca4f3ea424d6806c7f3984808ccbc6fc9741176112c86044d0d1dfb612c"
     },
     {
       "file": "iphone-chat-v3.webp",
-      "source": "Finished product composite: real Agents Anywhere iOS v3 simulator capture (dark Liquid Glass conversation) inside Apple Design Resources iPhone 17 Black bezel",
+      "source": "Finished product composite: authentic Agents Anywhere iOS v3 simulator capture (dark Liquid Glass conversation) inside Apple Design Resources iPhone 17 Black bezel",
       "sha256": "adb9b8f5a243d49eec03c1f6abbf09b625ba910cca4d82e020414a82af0760b5"
     },
     {
       "file": "iphone-mention-picker-v3.webp",
-      "source": "Finished product composite: real Agents Anywhere iOS v3 simulator capture (@ cross-device mention picker) inside Apple Design Resources iPhone 17 Black bezel",
+      "source": "Finished product composite: authentic Agents Anywhere iOS v3 simulator capture (@ cross-device mention picker) inside Apple Design Resources iPhone 17 Black bezel",
       "sha256": "fa2e02b9ba9de8cea709c56d38789fbff2125008b8fbbe03cc5798af2a6a9645"
     },
     {
       "file": "ipad-approval-v3.webp",
-      "source": "Finished product composite: real Agents Anywhere iPadOS v3 simulator capture (iPad Pro 11 split-view high-risk approval, shared-device label de-identified) inside Apple Design Resources iPad Pro (M5) 11\" Space Black Landscape bezel",
-      "sha256": "9a6094c3488589e32d39b9c4df5e654e04f198252e0e6c85825dc50b56b1bd0b"
+      "source": "Finished product composite: authentic Agents Anywhere iPadOS v3 simulator capture (iPad Pro 11 split-view high-risk approval) inside Apple Design Resources iPad Pro (M5) 11\" Space Black Landscape bezel",
+      "sha256": "d54d65fcb1a67ba5fa2e6eaf0109a4efdca45581d530e7d459c5299389d00b54"
     },
     {
       "file": "iphone-duo-v3.webp",
-      "source": "Finished product composite: real Agents Anywhere iOS v3 simulator capture (iPhone Duo unfolded split-view chat, shared-device label de-identified) inside Apple Design Resources iPhone Duo Star White Inner Open Landscape bezel",
-      "sha256": "8774dec491780cc48a424ce4a8445cc87171025a25299188a9bd083e3c0fe083"
+      "source": "Finished product composite: authentic Agents Anywhere iOS v3 simulator capture (iPhone Duo unfolded split-view chat) inside Apple Design Resources iPhone Duo Star White Inner Open Landscape bezel",
+      "sha256": "5f73cd7f2cfe87a1a698fd04b005e2fedadb429c54faf50d4614b32da6134e33"
     },
     {
       "file": "android-chat.webp",
-      "source": "Real Agents Anywhere Android v3 capture (Jetpack Compose 1:1 Liquid Glass conversation, status bar hidden, unframed)",
+      "source": "Authentic Agents Anywhere Android v3 capture (Jetpack Compose 1:1 Liquid Glass conversation, status bar hidden, unframed)",
       "sha256": "c0dcf7a46a65a376e6919258892f70e8f5fbd92fac7217a7a669809905a023a5"
     },
     {
       "file": "android-tablet-device.webp",
-      "source": "Real Agents Anywhere Android v3 tablet capture (Jetpack Compose split-view multi-agent device management, hostname & shared-device label de-identified, status bar hidden, unframed)",
-      "sha256": "2a7bb49479d344ca24095ec18d20b190c1e82e533c90fcaa81b480bc908955e3"
+      "source": "Authentic Agents Anywhere Android v3 tablet capture (Jetpack Compose split-view multi-agent device management, status bar hidden, unframed)",
+      "sha256": "09294a2fabb29e5875953f7d6d23e364a84fae4d93a97713fe4a04c992068962"
     },
     {
       "file": "caveat.woff2",
