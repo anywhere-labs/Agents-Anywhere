@@ -39,6 +39,18 @@ describe("agent-models provider helpers & capabilities", () => {
     expect(copilot.requires_model).toBe(true)
     expect(copilot.supports_multi_model).toBe(false)
     expect(copilot.cc_switch_compatible).toBe(false)
+
+    const omp = fallbackProviderCapabilities("omp")
+    expect(omp.supported_formats).toEqual([
+      "openai-completions",
+      "openai-responses",
+      "anthropic-messages",
+      "google-generative-ai",
+    ])
+    expect(omp.default_format).toBe("openai-completions")
+    expect(omp.supports_multi_model).toBe(true)
+    expect(omp.requires_model).toBe(true)
+    expect(omp.cc_switch_compatible).toBe(false)
   })
 
   it("parses, formats, and summarizes multi-model lists cleanly", () => {

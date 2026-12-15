@@ -350,6 +350,7 @@ test("AGENT_CATALOG defines verified CLI login commands for every built-in CLI a
     dsh: undefined,
     workbuddy: undefined,
     pi: [],
+    omp: ["login"],
     amp: ["login"],
     auggie: ["auth", "login"],
     copilot: ["login"],

@@ -52,13 +52,14 @@ export const EMPTY_TOKENS_OVERRIDES: TokensModelOverrides = {
 }
 
 /** Agents whose native config writes per-model display names (`provider-formats.ts` / `cc-switch.ts`). */
-export const AGENTS_SUPPORTING_MODEL_NAME = new Set<string>(["pi", "opencode", "kilo", "qwen"])
+export const AGENTS_SUPPORTING_MODEL_NAME = new Set<string>(["pi", "omp", "opencode", "kilo", "qwen"])
 
 /** Agents whose native config writes default reasoning/thinking effort. */
 export const AGENTS_SUPPORTING_REASONING = new Set<string>([
   "claude",
   "codex",
   "pi",
+  "omp",
   "opencode",
   "kilo",
   "minimax",

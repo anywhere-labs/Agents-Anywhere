@@ -80,6 +80,14 @@ const SW_AGENT_MARKS = {
     paths: ["M13 14H3V2H13V14ZM10.5 4.4H5.5V11.6H10.5V4.4Z"],
     evenOdd: true,
   },
+  omp: {
+    vb: [0, 0, 120, 120],
+    paths: [
+      "M11 14H109Q112 14 112 17V29Q112 32 109 32H11Q8 32 8 29V17Q8 14 11 14ZM24 32H42V103Q42 106 39 106H27Q24 106 24 103V32ZM76 32H94V60H76V32Z",
+      "M72 66H98Q103 66 103 71V91Q103 96 98 96H72Q67 96 67 91V71Q67 66 72 66ZM76.5 73H79.5Q81 73 81 74.5V87.5Q81 89 79.5 89H76.5Q75 89 75 87.5V74.5Q75 73 76.5 73ZM90.5 73H93.5Q95 73 95 74.5V87.5Q95 89 93.5 89H90.5Q89 89 89 87.5V74.5Q89 73 90.5 73Z",
+    ],
+    evenOdd: true,
+  },
   pi: {
     vb: [-70, -70, 700, 700],
     paths: [
@@ -112,6 +120,7 @@ function resolveSwAgentMark(agentId) {
   if (id.startsWith("antigravity") || id === "agy") return SW_AGENT_MARKS.antigravity
   if (id.startsWith("dsh") || id === "deepseek" || id === "deepseekharness") return SW_AGENT_MARKS.dsh
   if (id.startsWith("minimax") || id === "mcode") return SW_AGENT_MARKS.minimax
+  if (id.startsWith("omp") || id === "oh-my-pi" || id === "ohmypi") return SW_AGENT_MARKS.omp
   if (id.startsWith("workbuddy") || id === "wb") return SW_AGENT_MARKS.workbuddy
   if (id.startsWith("pi-")) return SW_AGENT_MARKS.pi
   return null

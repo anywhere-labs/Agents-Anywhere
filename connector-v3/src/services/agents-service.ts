@@ -74,7 +74,6 @@ import {
   type CcSwitchProvider,
   type CcSwitchStore,
   type ProviderApiFormat,
-  type ProviderAppCapabilities,
   type ProviderModelSpec,
   type ReasoningEffort,
 } from "../runtime/agents/cc-switch.js";
@@ -85,6 +84,7 @@ import {
   AGENT_CONFIG_MODES,
   AgentConfigEngine,
   AgentConfigError,
+  getAgentConfigDriver,
   MODEL_VENDOR_IDS,
   type AgentConfigApplyInput,
   type AgentModelSpec,
@@ -991,7 +991,7 @@ export class AgentsService {
       agy_app_data_dir: this.hub.effectiveAgyAppDataDir(agentId),
       auto_title: this.hub.effectiveAutoTitle(agentId),
       usage_supported: usageAgentOf(agentId) !== undefined,
-      cc_switch_supported: ccApp !== undefined,
+      cc_switch_supported: this.providerCapabilitiesFor(agentId) !== null,
     };
   }
 
@@ -1454,17 +1454,19 @@ export class AgentsService {
     }
     const catalogAgent = findCatalogAgent(this.catalog, agentId) ?? null;
     const promise = Promise.resolve()
-      .then(() =>
-        this.updateChecker({
+      .then(async () => {
+        const proxyEnv = await this.buildServiceProxyEnv();
+        return this.updateChecker({
           agent: catalogAgent,
           agentId,
           installedVersion: scanEntry?.version ?? null,
           program: this.stateDb.getAgentConfig(agentId)?.command ?? scanEntry?.program ?? null,
           availableMethods: scanEntry?.install_methods ?? [],
           platform: this.platform,
+          ...(Object.keys(proxyEnv).length > 0 ? { env: proxyEnv } : {}),
           now: this.now,
-        }),
-      )
+        });
+      })
       .catch(
         (err): AgentUpdateInfo => ({
           agent_id: agentId,
@@ -2113,7 +2115,50 @@ export class AgentsService {
     };
   }
 
-  private providerCapabilitiesInfo(caps: ProviderAppCapabilities) {
+  private providerCapabilitiesFor(agentId: string): {
+    supportedFormats: readonly ProviderApiFormat[];
+    defaultFormat: ProviderApiFormat;
+    supportsMultiModel: boolean;
+    requiresModel: boolean;
+    ccSwitchCompatible: boolean;
+    ccApp?: CcSwitchApp;
+  } | null {
+    const ccApp = ccSwitchAppOf(agentId);
+    if (this.agentConfig) {
+      const driver = getAgentConfigDriver(agentId);
+      if (driver?.capabilities.supportsModelConfig) {
+        return {
+          supportedFormats: driver.capabilities.supportedFormats,
+          defaultFormat:
+            driver.capabilities.defaultFormat ??
+            driver.capabilities.supportedFormats[0] ??
+            "openai-completions",
+          supportsMultiModel: driver.capabilities.supportsMultiModel,
+          requiresModel: driver.capabilities.requiresModel,
+          ccSwitchCompatible: ccApp ? providerCapabilitiesForApp(ccApp).ccSwitchCompatible : false,
+          ...(ccApp ? { ccApp } : {}),
+        };
+      }
+    }
+    if (!ccApp) return null;
+    const legacy = providerCapabilitiesForApp(ccApp);
+    return {
+      supportedFormats: legacy.supportedFormats,
+      defaultFormat: legacy.defaultFormat,
+      supportsMultiModel: legacy.supportsMultiModel,
+      requiresModel: legacy.requiresModel,
+      ccSwitchCompatible: legacy.ccSwitchCompatible,
+      ccApp,
+    };
+  }
+
+  private providerCapabilitiesInfo(caps: {
+    supportedFormats: readonly ProviderApiFormat[];
+    defaultFormat: ProviderApiFormat;
+    supportsMultiModel: boolean;
+    requiresModel: boolean;
+    ccSwitchCompatible: boolean;
+  }) {
     return {
       supported_formats: [...caps.supportedFormats],
       default_format: caps.defaultFormat,
@@ -2123,11 +2168,13 @@ export class AgentsService {
     };
   }
 
-  private requireProviderApp(agentId: string) {
+  private requireProviderSupport(agentId: string) {
     this.requireKnown(agentId);
-    const app = ccSwitchAppOf(agentId);
-    if (!app) throw invalid(`${agentId} does not support model provider management`, "provider_unsupported");
-    return app;
+    const caps = this.providerCapabilitiesFor(agentId);
+    if (!caps || (!this.agentConfig && !caps.ccApp)) {
+      throw invalid(`${agentId} does not support model provider management`, "provider_unsupported");
+    }
+    return caps;
   }
 
   @query({
@@ -2139,8 +2186,8 @@ export class AgentsService {
   async list_providers(agent_id: string, ctx: RpcContext) {
     this.assertAllowed(ctx);
     this.requireKnown(agent_id);
-    const app = ccSwitchAppOf(agent_id);
-    if (!app) {
+    const caps = this.providerCapabilitiesFor(agent_id);
+    if (!caps) {
       return {
         agent_id,
         supported: false,
@@ -2152,7 +2199,6 @@ export class AgentsService {
       };
     }
     try {
-      const caps = providerCapabilitiesForApp(app);
       const bindingByLocalId = new Map(
         this.stateDb.listProviderBindingsForAgent(agent_id).map((b) => [b.localProviderId, b]),
       );
@@ -2169,7 +2215,7 @@ export class AgentsService {
           capabilities: this.providerCapabilitiesInfo(caps),
         };
       }
-      if (!this.ccSwitch) {
+      if (!this.ccSwitch || !caps.ccApp) {
         return {
           agent_id,
           supported: true,
@@ -2180,8 +2226,8 @@ export class AgentsService {
           capabilities: this.providerCapabilitiesInfo(caps),
         };
       }
-      const listed = this.ccSwitch.list(app);
-      const proxyActive = this.ccSwitch.isProxyTakeoverActive(app);
+      const listed = this.ccSwitch.list(caps.ccApp);
+      const proxyActive = this.ccSwitch.isProxyTakeoverActive(caps.ccApp);
       const selected = listed.providers.find((p) => p.current)?.id ?? null;
       return {
         agent_id,
@@ -2206,15 +2252,15 @@ export class AgentsService {
     this.assertAllowed(ctx);
     const scan = await this.hub.scan(false).catch(() => this.hub.lastScanEntries());
     const scanById = new Map(scan.map((entry) => [entry.agent_id, entry]));
-    const supportedAgents = this.hub
-      .knownAgentIds()
-      .map((agentId) => {
-        const app = ccSwitchAppOf(agentId);
-        return app ? { agentId, app } : null;
-      })
-      .filter((x): x is { agentId: string; app: CcSwitchApp } => x !== null);
 
     if (this.agentConfig) {
+      const supportedAgents = this.hub
+        .knownAgentIds()
+        .map((agentId) => {
+          const caps = this.providerCapabilitiesFor(agentId);
+          return caps ? { agentId, caps } : null;
+        })
+        .filter((x): x is { agentId: string; caps: NonNullable<ReturnType<AgentsService["providerCapabilitiesFor"]>> } => x !== null);
       const currentByAgent = new Map<string, string | null>();
       const existingByAgent = new Map<string, Set<string>>();
       const proxyByAgent = new Map<string, boolean>();
@@ -2225,14 +2271,13 @@ export class AgentsService {
         existingByAgent.set(agentId, new Set(listed.providers.map((p) => p.id)));
         proxyByAgent.set(agentId, info.mode === "external_proxy");
       }
-      const appByAgentId = new Map(supportedAgents.map((a) => [a.agentId, a.app]));
+      const capsByAgentId = new Map(supportedAgents.map((a) => [a.agentId, a.caps]));
       const bindings = [];
       for (const record of this.stateDb.listProviderBindings()) {
-        const app = appByAgentId.get(record.agentId);
-        if (!app) continue;
+        const caps = capsByAgentId.get(record.agentId);
+        if (!caps) continue;
         const existingIds = existingByAgent.get(record.agentId);
         if (!existingIds || !existingIds.has(record.localProviderId)) continue;
-        const caps = providerCapabilitiesForApp(app);
         const sourceFormat: ProviderApiFormat = isValidApiFormat(record.sourceFormat)
           ? record.sourceFormat
           : caps.defaultFormat;
@@ -2247,15 +2292,23 @@ export class AgentsService {
           is_current: currentByAgent.get(record.agentId) === record.localProviderId,
         });
       }
-      const agents = supportedAgents.map(({ agentId, app }) => ({
+      const agents = supportedAgents.map(({ agentId, caps }) => ({
         agent_id: agentId,
         installed: scanById.get(agentId)?.installed ?? false,
         current_provider_id: currentByAgent.get(agentId) ?? null,
         proxy_active: Boolean(proxyByAgent.get(agentId)),
-        capabilities: this.providerCapabilitiesInfo(providerCapabilitiesForApp(app)),
+        capabilities: this.providerCapabilitiesInfo(caps),
       }));
       return { bindings, agents };
     }
+
+    const supportedAgents = this.hub
+      .knownAgentIds()
+      .map((agentId) => {
+        const app = ccSwitchAppOf(agentId);
+        return app ? { agentId, app } : null;
+      })
+      .filter((x): x is { agentId: string; app: CcSwitchApp } => x !== null);
 
     const ccApps = [...new Set(supportedAgents.map((a) => a.app))];
     let inspected: ReturnType<CcSwitchStore["inspectApps"]> = {
@@ -2323,11 +2376,11 @@ export class AgentsService {
     ctx: RpcContext,
   ) {
     this.assertAllowed(ctx);
-    const app = this.requireProviderApp(agent_id);
+    const caps = this.requireProviderSupport(agent_id);
     try {
       const switched = this.agentConfig
         ? this.agentConfig.legacySwitchProvider(agent_id, provider_id)
-        : this.ccSwitch!.switch(app, provider_id);
+        : this.ccSwitch!.switch(caps.ccApp!, provider_id);
       // Clear any legacy AA-only override so managed processes also read the switched live config.
       const custom = this.customAgent(agent_id);
       if (custom && custom.providerId !== null) {
@@ -2393,8 +2446,7 @@ export class AgentsService {
     ctx: RpcContext,
   ) {
     this.assertAllowed(ctx);
-    const app = this.requireProviderApp(agent_id);
-    const caps = providerCapabilitiesForApp(app);
+    const caps = this.requireProviderSupport(agent_id);
     try {
       const saveInput = {
         name,
@@ -2407,7 +2459,7 @@ export class AgentsService {
       };
       const saved = this.agentConfig
         ? this.agentConfig.legacySaveProvider(agent_id, saveInput, provider_id)
-        : this.ccSwitch!.save(app, saveInput, provider_id);
+        : this.ccSwitch!.save(caps.ccApp!, saveInput, provider_id);
       let binding: ProviderBindingRecord | null = null;
       if (source_provider_id && applied_hash && applied_summary) {
         const effectiveFormat = source_format ?? applied_summary.format ?? saved.apiFormat ?? caps.defaultFormat;
@@ -2444,11 +2496,11 @@ export class AgentsService {
   })
   async remove_provider(agent_id: string, provider_id: string, ctx: RpcContext) {
     this.assertAllowed(ctx);
-    const app = this.requireProviderApp(agent_id);
+    const caps = this.requireProviderSupport(agent_id);
     try {
       const { removed } = this.agentConfig
         ? this.agentConfig.legacyRemoveProvider(agent_id, provider_id)
-        : this.ccSwitch!.remove(app, provider_id);
+        : this.ccSwitch!.remove(caps.ccApp!, provider_id);
       if (removed) {
         this.stateDb.deleteProviderBinding(agent_id, provider_id);
       }

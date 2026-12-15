@@ -43,6 +43,7 @@ struct SessionAgentIcon: View {
         if id.hasPrefix("antigravity") || id == "agy" { return AppSymbolAssets.agentMarks["antigravity"] ?? "aa-Bot" }
         if id.hasPrefix("dsh") || id == "deepseek" { return "aa-AgentDeepSeek" }
         if id.hasPrefix("minimax") || id == "mcode" { return AppSymbolAssets.agentMarks["minimax"] ?? "aa-Bot" }
+        if id.hasPrefix("omp") || compact == "ohmypi" { return AppSymbolAssets.agentMarks["omp"] ?? "aa-Bot" }
         if id.hasPrefix("qoder") { return AppSymbolAssets.agentMarks["qoder"] ?? "aa-Bot" }
         if id.hasPrefix("workbuddy") || id == "wb" { return AppSymbolAssets.agentMarks["workbuddy"] ?? "aa-Bot" }
         if id.hasPrefix("pi-") { return "aa-AgentPi" }
@@ -78,6 +79,7 @@ struct SessionAgentIcon: View {
         case "kilo": return "Kilo Code"
         case "kimi": return "Kimi"
         case "minimax", "mcode": return "MiniMax"
+        case "omp", "oh-my-pi", "ohmypi": return "Oh My Pi"
         case "opencode": return "OpenCode"
         case "pi": return "Pi"
         case "qoder", "qodercli", "qoder-cli": return "Qoder"
