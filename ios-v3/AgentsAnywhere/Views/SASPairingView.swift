@@ -165,6 +165,7 @@ struct AddDeviceGuideSheet: View {
                 .frame(maxWidth: 560, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
+            .background(AppTheme.appBackground(colorScheme).ignoresSafeArea())
             .navigationTitle("配对设备")
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
@@ -182,6 +183,7 @@ struct SASPairingView: View {
     @Bindable var model: AppModel
     let device: ListDevicesResponseDeviceRecord
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
 
     enum Phase {
         case idle
@@ -222,6 +224,7 @@ struct SASPairingView: View {
                 .frame(maxWidth: 520)
                 .frame(maxWidth: .infinity)
             }
+            .background(AppTheme.appBackground(colorScheme).ignoresSafeArea())
             .navigationTitle("端到端加密配对")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

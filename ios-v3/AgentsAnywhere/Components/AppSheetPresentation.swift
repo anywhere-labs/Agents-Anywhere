@@ -6,8 +6,18 @@ enum AppSheetSize {
 }
 
 extension View {
-    func appSheetPresentation(_ size: AppSheetSize, preferLarge: Bool = false) -> some View {
-        modifier(AppSheetPresentationModifier(size: size, preferLarge: preferLarge))
+    func appSheetPresentation(
+        _ size: AppSheetSize,
+        preferLarge: Bool = false,
+        collapseWhenCompact: Bool = false
+    ) -> some View {
+        modifier(
+            AppSheetPresentationModifier(
+                size: size,
+                preferLarge: preferLarge,
+                collapseWhenCompact: collapseWhenCompact
+            )
+        )
     }
 
     /// Styles native SwiftUI `List` / `Form` sheets with Web v3's exact monochrome canvas
@@ -17,17 +27,35 @@ extension View {
     }
 }
 
+private struct AppSheetPresentationSizing: PresentationSizing {
+    let size: AppSheetSize
+
+    func proposedSize(
+        for root: PresentationSizingRoot,
+        context: PresentationSizingContext
+    ) -> ProposedViewSize {
+        switch size {
+        case .expanded:
+            PagePresentationSizing.page.proposedSize(for: root, context: context)
+        case .compact:
+            FormPresentationSizing.form.proposedSize(for: root, context: context)
+        }
+    }
+}
+
 private struct AppSheetPresentationModifier: ViewModifier {
     let size: AppSheetSize
     let preferLarge: Bool
+    let collapseWhenCompact: Bool
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var compactDetent: PresentationDetent = .medium
 
-    init(size: AppSheetSize, preferLarge: Bool = false) {
+    init(size: AppSheetSize, preferLarge: Bool = false, collapseWhenCompact: Bool = false) {
         self.size = size
         self.preferLarge = preferLarge
+        self.collapseWhenCompact = collapseWhenCompact
         self._compactDetent = State(initialValue: preferLarge ? .large : .medium)
     }
 
@@ -43,21 +71,24 @@ private struct AppSheetPresentationModifier: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        let base = content
+        content
             .presentationDetents(forcesFullSheet ? [.large] : [.medium, .large], selection: selection)
             .presentationContentInteraction(.scrolls)
             .presentationDragIndicator(horizontalSizeClass == .regular ? .hidden : .visible)
             .presentationBackground(AppTheme.appBackground(colorScheme))
+            .presentationSizing(AppSheetPresentationSizing(size: size))
             .onChange(of: preferLarge) { _, expand in
-                if expand && !forcesFullSheet {
-                    compactDetent = .large
+                guard !forcesFullSheet else { return }
+                if expand {
+                    withAnimation(.smooth(duration: 0.35)) {
+                        compactDetent = .large
+                    }
+                } else if collapseWhenCompact {
+                    withAnimation(.smooth(duration: 0.35)) {
+                        compactDetent = .medium
+                    }
                 }
             }
-        if size == .expanded {
-            base.presentationSizing(.page)
-        } else {
-            base.presentationSizing(.form)
-        }
     }
 }
 

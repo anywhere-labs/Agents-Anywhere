@@ -24,6 +24,7 @@ struct AuthScreen<Content: View>: View {
     let showsCancel: Bool
     let onCancel: () -> Void
     @ViewBuilder let content: Content
+    @Environment(\.colorScheme) private var colorScheme
 
     init(
         title: String,
@@ -57,6 +58,7 @@ struct AuthScreen<Content: View>: View {
             .frame(maxWidth: 520, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
+        .background(AppTheme.appBackground(colorScheme).ignoresSafeArea())
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
@@ -80,7 +82,7 @@ struct AuthWelcomeLayout<Content: View>: View {
         .padding(.horizontal, 28)
         .padding(.vertical, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(AppTheme.appBackground(colorScheme))
+        .background(AppTheme.appBackground(colorScheme).ignoresSafeArea())
     }
 }
 
@@ -263,7 +265,7 @@ struct SignInView: View {
                     activeSheet = .manual(.chooser)
                 } else if raw == "privacy" {
                     activeSheet = .privacy
-                } else if raw == "lan" || raw == "lan_manual" {
+                } else if raw == "lan" || raw == "lan_manual" || raw == "lan_scan" {
                     model.showingLanConnectSheet = true
                 }
             }
@@ -357,7 +359,11 @@ struct ManualLoginView: View {
                 }
             }
         }
-        .appSheetPresentation(path.isEmpty && initialLaunch == .chooser ? .compact : .expanded)
+        .appSheetPresentation(
+            initialLaunch == .chooser ? .compact : .expanded,
+            preferLarge: !path.isEmpty,
+            collapseWhenCompact: true
+        )
         .onAppear {
             if serverInput.isEmpty && !model.serverURLText.isEmpty && model.serverURLText != Self.cloudServer {
                 serverInput = model.serverURLText

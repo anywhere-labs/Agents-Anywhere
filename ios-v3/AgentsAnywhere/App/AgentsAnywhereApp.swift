@@ -80,10 +80,15 @@ private struct RootContainerView: View {
                 SignInView(model: model)
                     .sheet(isPresented: $model.showingLanConnectSheet) {
                         #if DEBUG
-                        let openManual = ProcessInfo.processInfo.environment["AA_DEBUG_OPEN_LOGIN_SHEET"] == "lan_manual"
+                        let debugSheet = ProcessInfo.processInfo.environment["AA_DEBUG_OPEN_LOGIN_SHEET"]
+                        let initialRoute: LanConnectSheet.LanConnectInitialRoute = switch debugSheet {
+                        case "lan_manual": .manual
+                        case "lan_scan": .scanQR
+                        default: .root
+                        }
                         LanConnectSheet(
                             model: model,
-                            initialRoute: openManual ? .manual : .root
+                            initialRoute: initialRoute
                         )
                         .tint(.primary)
                         #else

@@ -1,7 +1,7 @@
 // Native LAN / VPN direct-connect & pairing sheet:
 //   - Single root discovery page: immediately scans nearby Bonjour (`_agents-anywhere._tcp`) hosts
 //     with live list + Anti-Detour greyout, anchored by two bottom actions:
-//       1. Prominent: 「扫码添加设备」 -> QR scanner (`aa-lan://v1?...`)
+//       1. Prominent: 「扫码添加设备」 -> native push to QR scan page with computer-side setup guidance
 //       2. Secondary: 「手动添加」 -> native `NavigationStack` push to address/port & clipboard URI page
 //   - Supports both one-time `pair_token` fast pairing and full 8-char safety-code approval.
 
@@ -24,6 +24,7 @@ enum LanEntryCopy {
 }
 
 private enum LanConnectRoute: Hashable {
+    case scanQR
     case manual
     case pairing
 }
@@ -34,6 +35,7 @@ struct LanConnectSheet: View {
 
     enum LanConnectInitialRoute {
         case root
+        case scanQR
         case manual
     }
 
@@ -54,8 +56,9 @@ struct LanConnectSheet: View {
     @State private var manualHostInput = ""
     @State private var manualPortInput = String(LanConstants.defaultPort)
     @State private var manualInlineError: String?
-    @State private var showsCameraScanner = false
-    @State private var scannerError: String?
+    @State private var scanInlineError: String?
+    @State private var scannerResetToken = 0
+    @State private var scannerResumeTask: Task<Void, Never>?
     @State private var browser = LanBonjourBrowser()
     @State private var pairingTask: Task<Void, Never>?
 
@@ -73,10 +76,14 @@ struct LanConnectSheet: View {
             discoveryRootView
                 .navigationDestination(for: LanConnectRoute.self) { route in
                     switch route {
+                    case .scanQR:
+                        scanQRPage
                     case .manual:
                         manualEntryPage
                     case .pairing:
                         pairingFlowContent
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(AppTheme.appBackground(colorScheme).ignoresSafeArea())
                             .navigationTitle("配对设备")
                             .navigationBarTitleDisplayMode(.inline)
                             .navigationBarBackButtonHidden(isConnectedPhase)
@@ -95,36 +102,17 @@ struct LanConnectSheet: View {
                 }
         }
         .appSheetPresentation(.expanded)
-        .sheet(isPresented: $showsCameraScanner) {
-            NavigationStack {
-                QRCodeScannerView(
-                    onCode: { raw in
-                        showsCameraScanner = false
-                        startPairingFromURIString(raw)
-                    },
-                    onError: { err in
-                        showsCameraScanner = false
-                        scannerError = err
-                    },
-                    onPasteRequested: {
-                        showsCameraScanner = false
-                        pasteAndConnectURI(inlineOnError: false)
-                    },
-                    pasteButtonTitle: "从剪贴板读取配对链接"
-                )
-                .ignoresSafeArea()
-                .navigationTitle("扫码添加设备")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    SheetCloseToolbar { showsCameraScanner = false }
-                }
-            }
-            .preferredColorScheme(.dark)
-        }
         .onAppear {
             browser.start()
-            if initialRoute == .manual && path.isEmpty {
-                path = [.manual]
+            if path.isEmpty {
+                switch initialRoute {
+                case .root:
+                    break
+                case .scanQR:
+                    path = [.scanQR]
+                case .manual:
+                    path = [.manual]
+                }
             }
             if let pendingURI = model.pendingLanPairingURI, !pendingURI.isEmpty {
                 model.pendingLanPairingURI = nil
@@ -133,6 +121,7 @@ struct LanConnectSheet: View {
         }
         .onDisappear {
             pairingTask?.cancel()
+            scannerResumeTask?.cancel()
             browser.stop()
         }
     }
@@ -142,21 +131,6 @@ struct LanConnectSheet: View {
     private var discoveryRootView: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                if let scannerError {
-                    HStack(alignment: .top, spacing: 10) {
-                        AppSymbol("exclamationmark.triangle", size: 16)
-                            .foregroundStyle(.orange)
-                            .padding(.top, 1)
-                        Text(scannerError)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(AppTheme.cardFill(colorScheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                }
-
                 // Section header with live scanning indicator + manual refresh
                 HStack(alignment: .center, spacing: 8) {
                     Text("附近的设备")
@@ -167,7 +141,6 @@ struct LanConnectSheet: View {
                     Spacer(minLength: 8)
                     Button {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        scannerError = nil
                         browser.start()
                     } label: {
                         HStack(spacing: 4) {
@@ -210,7 +183,7 @@ struct LanConnectSheet: View {
                         Text(browser.isSearching ? "正在扫描局域网内的设备…" : "暂未发现附近的设备")
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(.primary)
-                        Text("在电脑端的「设备设置 › 内网连接」开启内网服务后会自动出现；也可点下方扫码或手动添加。")
+                        Text("在电脑端打开「设备设置 › 本地直连」并开启「允许局域网连接」后会自动出现；也可点下方扫码或手动添加。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -243,8 +216,8 @@ struct LanConnectSheet: View {
                     style: .prominent
                 ) {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    scannerError = nil
-                    showsCameraScanner = true
+                    scanInlineError = nil
+                    path.append(.scanQR)
                 }
 
                 AppGlassButton(
@@ -274,6 +247,7 @@ struct LanConnectSheet: View {
                 .ignoresSafeArea(edges: .bottom)
             }
         }
+        .background(AppTheme.appBackground(colorScheme).ignoresSafeArea())
         .navigationTitle(LanEntryCopy.useOnLocalNetwork)
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
@@ -342,7 +316,106 @@ struct LanConnectSheet: View {
         .disabled(alreadyAdded)
     }
 
-    // MARK: - Page 2: Native Pushed Manual Entry & Clipboard Pairing Link
+    // MARK: - Page 2A: Native Pushed QR Scanner with Computer-Side Guidance
+
+    private var scanQRPage: some View {
+        AuthScreen(
+            title: "扫码添加设备",
+            subtitle: "在电脑端打开「设备设置 › 本地直连」，开启局域网连接后扫描二维码。",
+            onCancel: closeSheet
+        ) {
+            VStack(alignment: .leading, spacing: 14) {
+                ZStack(alignment: .bottom) {
+                    QRCodeScannerView(
+                        onCode: { raw in
+                            handleScannedQRCode(raw)
+                        },
+                        onError: { err in
+                            scanInlineError = err
+                        },
+                        onPasteRequested: nil,
+                        headerText: nil,
+                        resetToken: scannerResetToken
+                    )
+                    .frame(height: 276)
+                    .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+
+                    Text("将取景框对准电脑上的二维码")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(AppTheme.glassScrim(colorScheme), in: Capsule())
+                        .glassEffect(.regular, in: Capsule())
+                        .padding(.bottom, 14)
+                }
+
+                if let scanInlineError {
+                    Text(scanInlineError)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                AppGlassButton(
+                    "从剪贴板粘贴配对链接",
+                    systemImage: "link"
+                ) {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    pasteAndConnectURI(errorTarget: .scan)
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        AppSymbol("desktopcomputer", size: 15)
+                            .foregroundStyle(.secondary)
+                        Text("如何获取二维码")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        qrGuideStep(number: "1", text: Text("在电脑上打开 Agents Anywhere 桌面端"))
+                        qrGuideStep(number: "2", text: Text("进入「设备设置 › 本地直连」，打开局域网连接"))
+                        qrGuideStep(
+                            number: "3",
+                            text: Text("扫描二维码；命令行可运行 ")
+                                + Text("anywhere-cli lan qr").font(.system(.footnote, design: .monospaced))
+                                + Text(" 复制链接")
+                        )
+                    }
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(AppTheme.cardFill(colorScheme), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            }
+        }
+        .onAppear {
+            scannerResetToken &+= 1
+        }
+        .onDisappear {
+            scannerResumeTask?.cancel()
+            scannerResumeTask = nil
+        }
+    }
+
+    private func qrGuideStep(number: String, text: Text) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(number)
+                .font(.caption2.weight(.semibold).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(width: 20, height: 20)
+                .background(AppTheme.secondaryFill(colorScheme), in: Circle())
+                .padding(.top, 1)
+            text
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    // MARK: - Page 2B: Native Pushed Manual Entry & Clipboard Pairing Link
 
     private var manualEntryPage: some View {
         ScrollView {
@@ -415,7 +488,7 @@ struct LanConnectSheet: View {
                         systemImage: "link"
                     ) {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        pasteAndConnectURI(inlineOnError: true)
+                        pasteAndConnectURI(errorTarget: .manual)
                     }
                 }
 
@@ -438,6 +511,7 @@ struct LanConnectSheet: View {
             .frame(maxWidth: 560, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
+        .background(AppTheme.appBackground(colorScheme).ignoresSafeArea())
         .navigationTitle("手动添加")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -629,34 +703,60 @@ struct LanConnectSheet: View {
         }
     }
 
+    private enum PasteErrorTarget {
+        case scan
+        case manual
+    }
+
     private func closeSheet() {
         pairingTask?.cancel()
+        scannerResumeTask?.cancel()
         browser.stop()
         dismiss()
     }
 
-    private func pasteAndConnectURI(inlineOnError: Bool) {
+    private func handleScannedQRCode(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        guard LanCrypto.parsePairingURI(trimmed) != nil else {
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            scanInlineError = "这不是有效的本地直连二维码，请在电脑端「设备设置 › 本地直连」中查看。"
+            scannerResumeTask?.cancel()
+            scannerResumeTask = Task {
+                try? await Task.sleep(for: .milliseconds(1500))
+                guard !Task.isCancelled else { return }
+                scannerResetToken &+= 1
+            }
+            return
+        }
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        scanInlineError = nil
+        startPairingFromURIString(trimmed)
+    }
+
+    private func pasteAndConnectURI(errorTarget: PasteErrorTarget) {
         let raw = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !raw.isEmpty else {
-            let msg = "剪贴板为空，请先在电脑端复制内网配对链接。"
-            if inlineOnError {
+            let msg = "剪贴板为空，请先在电脑端「设备设置 › 本地直连」复制配对链接。"
+            switch errorTarget {
+            case .scan:
+                scanInlineError = msg
+            case .manual:
                 manualInlineError = msg
-            } else {
-                phase = .failed(msg)
-                if path.last != .pairing { path.append(.pairing) }
             }
             return
         }
         guard LanCrypto.parsePairingURI(raw) != nil else {
             let msg = "剪贴板中的内容不是有效的配对链接（需以 aa-lan://v1 开头）。"
-            if inlineOnError {
+            switch errorTarget {
+            case .scan:
+                scanInlineError = msg
+            case .manual:
                 manualInlineError = msg
-            } else {
-                phase = .failed(msg)
-                if path.last != .pairing { path.append(.pairing) }
             }
             return
         }
+        scanInlineError = nil
         manualInlineError = nil
         startPairingFromURIString(raw)
     }
@@ -665,7 +765,7 @@ struct LanConnectSheet: View {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         guard let parsed = LanCrypto.parsePairingURI(trimmed) else {
-            phase = .failed("无法识别该内网配对链接，请确认是完整的 aa-lan://v1 链接。")
+            phase = .failed("无法识别该配对链接，请确认是电脑端「本地直连」生成的链接。")
             if path.last != .pairing { path.append(.pairing) }
             return
         }

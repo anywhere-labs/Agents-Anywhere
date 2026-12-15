@@ -61,6 +61,7 @@ struct PrivacyPolicyContent: View {
             }
         }
         .listStyle(.insetGrouped)
+        .webAlignedListStyle()
     }
 
     private func paragraph(_ text: String) -> some View {
