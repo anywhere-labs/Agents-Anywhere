@@ -290,6 +290,11 @@ fun Root(
                                             val entry = lanMeta.entry
                                             val hostOnline = entry.relayHostOnline
                                             val devColor = semanticDeviceColor(dest.deviceId, state.resolveDeviceColor(dest.deviceId))
+                                            val iconSymbol = when {
+                                                entry.viaCloud -> "Waypoints"
+                                                hostOnline -> "Wifi"
+                                                else -> "WifiOff"
+                                            }
                                             Row(
                                                 Modifier
                                                     .claimTouches()
@@ -302,15 +307,15 @@ fun Root(
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             ) {
                                                 AASymbol(
-                                                    if (hostOnline) "Wifi" else "WifiOff",
+                                                    iconSymbol,
                                                     size = 15.dp,
                                                     tint = if (hostOnline) devColor else c.orange,
                                                 )
                                                 AAText(
                                                     if (hostOnline) {
-                                                        "经由 ${entry.relayHostName} 跳转"
+                                                        "经由「${entry.relayHostName}」中转连接"
                                                     } else {
-                                                        "经由 ${entry.relayHostName} 跳转 · 跳板离线"
+                                                        "经由「${entry.relayHostName}」中转 · 主机离线"
                                                     },
                                                     font = AAFonts.footnote,
                                                     weight = 500,
@@ -319,14 +324,17 @@ fun Root(
                                                     modifier = Modifier.weight(1f, fill = false),
                                                 )
                                                 AAText(
-                                                    if (hostOnline) "链路详情" else "重试",
+                                                    if (hostOnline) "本地直连设置" else "重试",
                                                     font = AAFonts.footnote,
                                                     weight = 600,
                                                     color = if (hostOnline) c.secondaryLabel else c.orange,
                                                     maxLines = 1,
                                                     modifier = Modifier.pressable(Press.Dim) {
                                                         if (hostOnline) {
-                                                            state.openDeviceSettings(dest.deviceId, DeviceSettingsSection.LAN_CONNECTION)
+                                                            state.openDeviceSettings(
+                                                                entry.relayHostDeviceId,
+                                                                DeviceSettingsSection.LAN_CONNECTION,
+                                                            )
                                                         } else {
                                                             state.reconnectLanPeer(dest.deviceId)
                                                         }

@@ -132,6 +132,7 @@ object LanAntiDetour {
         val result = ArrayList<LanRelayedPeerEntry>(ordered.size)
         val seenRelayedIds = HashSet<String>()
         for (entry in ordered) {
+            if (!entry.allowRelay) continue
             if (entry.peerDeviceId in primaryIds) continue
             val cid = entry.cloudDeviceId?.trim()?.takeIf { it.isNotEmpty() }
             if (cid != null && cid in primaryIds) continue

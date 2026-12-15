@@ -891,7 +891,14 @@ private fun MentionResourceIcon(
         is ComposerMention.Device -> {
             val dev = deviceRecord ?: state.devices.firstOrNull { it.id == mention.deviceId }
             if (dev != null) {
-                DeviceStatusDotWithLock(dev, state.isDevicePaired(dev.id), state.isDeviceDowngraded(dev))
+                DeviceStatusDotWithLock(
+                    device = dev,
+                    isPaired = state.isDevicePaired(dev.id),
+                    isDowngraded = state.isDeviceDowngraded(dev),
+                    resolvedColor = state.resolveDeviceColor(dev.id),
+                    isLanDevice = state.isLanDevice(dev.id),
+                    isCloudRelayed = state.isCloudRelayedLanDevice(dev.id),
+                )
             } else {
                 Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
                     Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))

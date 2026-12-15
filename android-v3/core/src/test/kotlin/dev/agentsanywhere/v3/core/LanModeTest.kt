@@ -2,6 +2,7 @@ package dev.agentsanywhere.v3.core
 
 import dev.agentsanywhere.v3.core.auth.ControlHttpClient
 import dev.agentsanywhere.v3.core.generated.DeviceClient
+import dev.agentsanywhere.v3.core.generated.LanRelayedPeerInfo
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.generated.OpenTunnelResponse
 import dev.agentsanywhere.v3.core.lan.ExistingDeviceSource
@@ -693,6 +694,9 @@ class LanModeTest {
             relayed.unary("aa.v3.Device", "lan_list_peers", buildJsonObject {})
         }
         assertFailsWith<PermissionDeniedException> {
+            relayed.unary("aa.v3.Device", "lan_set_peer_relay", buildJsonObject {})
+        }
+        assertFailsWith<PermissionDeniedException> {
             relayed.unary("aa.v3.Device", "lan_relay_unary", buildJsonObject {})
         }
         assertFailsWith<PermissionDeniedException> {
@@ -821,5 +825,98 @@ class LanModeTest {
         assertIs<LanCrypto.ManualAddressParseResult.Invalid>(
             LanCrypto.parseManualAddressAndPort("aa-lan://v1?id=missing_pk", "17420"),
         )
+    }
+
+    private class CloudIssuerDispatched(val requestedDeviceId: String) : RuntimeException("cloud_issuer:$requestedDeviceId")
+
+    @Test
+    fun cloudAccountRelayedRouteReusesOwnedCloudHostAndEnforcesOneHopAndAllowRelay() = runTest {
+        // Backward compatibility: older Connector payloads missing `allow_relay` still decode and default true
+        val legacyJson = """
+            {
+              "peer_device_id": "lan-gpu-1",
+              "name": "Lab GPU",
+              "platform": "linux",
+              "status": "online",
+              "relay_host_device_id": "cloud-mac-1",
+              "relay_host_name": "MacBook Pro"
+            }
+        """.trimIndent()
+        val decodedLegacy = AAJson.decodeFromString(LanRelayedPeerInfo.serializer(), legacyJson)
+        assertNull(decodedLegacy.allowRelay)
+        val entryLegacy = LanRelayedPeerEntry.fromGenerated(
+            raw = decodedLegacy,
+            relayHostDeviceId = "cloud-mac-1",
+            relayHostName = "MacBook Pro",
+            relayHostOnline = true,
+            viaCloud = true,
+        )
+        assertTrue(entryLegacy.allowRelay)
+        assertTrue(entryLegacy.viaCloud)
+
+        // Anti-detour drops allowRelay=false and deduplicates cloud-relayed peers against cloud devices
+        val cloudHost = ListDevicesResponseDeviceRecord(
+            id = "cloud-mac-1",
+            name = "MacBook Pro",
+            platform = "darwin",
+            connectorVersion = "3.0.0-beta.9",
+            modeHint = "normal",
+            presence = "online",
+            createdAt = "2026-12-15T00:00:00Z",
+            lastSeenAt = "2026-12-15T00:00:00Z",
+        )
+        val disabledPeer = entryLegacy.copy(peerDeviceId = "lan-disabled", name = "Disabled", allowRelay = false)
+        val dupCloudPeer = entryLegacy.copy(peerDeviceId = "lan-dup", cloudDeviceId = "cloud-mac-1", name = "Dup")
+        val filtered = LanAntiDetour.filterRelayedPeers(
+            relayedPeers = listOf(entryLegacy, disabledPeer, dupCloudPeer),
+            cloudDevices = listOf(cloudHost),
+            directLanPeers = emptyList(),
+        )
+        assertEquals(listOf("lan-gpu-1"), filtered.map { it.peerDeviceId })
+
+        // DeviceTunnelPool routes viaCloud=true to direct owned cloud host, and blocks mismatched/2nd-hop routes
+        val secure = InMemorySecureStore()
+        val issuer = object : TunnelIssuer {
+            override suspend fun openTunnel(deviceId: String, e2eKey: String?): OpenTunnelResponse {
+                throw CloudIssuerDispatched(deviceId)
+            }
+        }
+        val directLanRecord = LanPeerRecord(
+            peerDeviceId = "lan-direct-host",
+            name = "Direct Host",
+            e2ePublicKey = E2EKeyPair.generate().publicKey,
+            endpoints = listOf(LanEndpoint("192.168.1.20", 17420, "lan")),
+        )
+        val resolver = object : LanDeviceRouteResolver {
+            override fun resolve(deviceId: String): LanDeviceRoute? = when (deviceId) {
+                "lan-gpu-1" -> LanDeviceRoute.Relayed(entryLegacy)
+                "bad-via-cloud-on-lan" -> LanDeviceRoute.Relayed(
+                    entryLegacy.copy(peerDeviceId = "bad-via-cloud-on-lan", relayHostDeviceId = "lan-direct-host", viaCloud = true),
+                )
+                "bad-via-lan-on-cloud" -> LanDeviceRoute.Relayed(
+                    entryLegacy.copy(peerDeviceId = "bad-via-lan-on-cloud", relayHostDeviceId = "cloud-mac-1", viaCloud = false),
+                )
+                "bad-second-hop" -> LanDeviceRoute.Relayed(
+                    entryLegacy.copy(peerDeviceId = "bad-second-hop", relayHostDeviceId = "lan-gpu-1", viaCloud = true),
+                )
+                "lan-direct-host" -> LanDeviceRoute.Direct(directLanRecord)
+                else -> null
+            }
+        }
+        val pool = DeviceTunnelPool(
+            issuer = issuer,
+            trustStore = TrustStore(secure),
+            identityStore = ClientIdentityStore(secure),
+            lanRouteResolver = resolver,
+        )
+
+        val dispatched = assertFailsWith<CloudIssuerDispatched> {
+            pool.tunnel("lan-gpu-1")
+        }
+        assertEquals("cloud-mac-1", dispatched.requestedDeviceId)
+
+        assertFailsWith<PermissionDeniedException> { pool.tunnel("bad-via-cloud-on-lan") }
+        assertFailsWith<PermissionDeniedException> { pool.tunnel("bad-via-lan-on-cloud") }
+        assertFailsWith<PermissionDeniedException> { pool.tunnel("bad-second-hop") }
     }
 }

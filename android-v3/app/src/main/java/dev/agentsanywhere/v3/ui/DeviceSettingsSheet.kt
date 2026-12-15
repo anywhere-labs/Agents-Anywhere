@@ -104,54 +104,30 @@ fun DeviceSettingsSheet(
     ) {
         val current = request ?: return@AASheet
         val c = AA.colors
-        val device = state.devices.firstOrNull { it.id == current.deviceId }
-        val deviceName = state.resolveDeviceName(current.deviceId)
-        val lanMeta = state.lanDeviceMeta(current.deviceId)
-        val isLanDirect = lanMeta is LanDeviceMeta.Direct
-        val isLanRelayed = lanMeta is LanDeviceMeta.Relayed
-        val isLan = lanMeta != null
-        val isShared = !isLan && state.isSharedDevice(device)
-        val ownerName = device?.ownerDisplayName?.trim()?.takeIf { it.isNotEmpty() } ?: "共享设备"
-        val isEncrypted = device?.modeHint == "encrypted"
-        val isPaired = state.isDevicePaired(current.deviceId)
-        val isNormalDowngraded = device != null && state.isDeviceNormalDowngraded(device)
-        val deviceOnline = device?.presence == "online"
-        val deviceAccessible = device != null && state.isDeviceAccessible(device)
-        val pairedClientsRev = state.pairedClientsRevision(current.deviceId)
-        val resolvedColor = state.resolveDeviceColor(current.deviceId)
+        val rootDevice = state.devices.firstOrNull { it.id == current.deviceId }
+        val rootLanMeta = state.lanDeviceMeta(current.deviceId)
+        val rootIsLanDirect = rootLanMeta is LanDeviceMeta.Direct
+        val rootIsLanRelayed = rootLanMeta is LanDeviceMeta.Relayed
+        val rootIsShared = rootLanMeta == null && state.isSharedDevice(rootDevice)
+        val rootIsEncrypted = rootDevice?.modeHint == "encrypted"
+        val rootIsPaired = state.isDevicePaired(current.deviceId)
 
-        val visibleSections = remember(isLanDirect, isLanRelayed, isShared, isEncrypted, isPaired) {
-            when {
-                isLanDirect -> listOf(
-                    DeviceSettingsSection.LAN_CONNECTION,
-                    DeviceSettingsSection.GENERAL,
-                    DeviceSettingsSection.HIDDEN,
-                )
-                isLanRelayed -> listOf(
-                    DeviceSettingsSection.LAN_CONNECTION,
-                    DeviceSettingsSection.HIDDEN,
-                )
-                isShared -> buildList {
-                    add(DeviceSettingsSection.GENERAL)
-                    if (isEncrypted || isPaired) add(DeviceSettingsSection.ENCRYPTION)
-                    add(DeviceSettingsSection.HIDDEN)
-                }
-                else -> buildList {
-                    add(DeviceSettingsSection.GENERAL)
-                    add(DeviceSettingsSection.ENCRYPTION)
-                    if (!isEncrypted) add(DeviceSettingsSection.PERMISSIONS)
-                    add(DeviceSettingsSection.SHARING)
-                    add(DeviceSettingsSection.HIDDEN)
-                }
-            }
+        val rootVisibleSections = remember(rootIsLanDirect, rootIsLanRelayed, rootIsShared, rootIsEncrypted, rootIsPaired) {
+            deviceSettingsSectionsFor(
+                isLanDirect = rootIsLanDirect,
+                isLanRelayed = rootIsLanRelayed,
+                isShared = rootIsShared,
+                isEncrypted = rootIsEncrypted,
+                isPaired = rootIsPaired,
+            )
         }
 
-        var activeSection by remember(current.deviceId, current.initialSection, visibleSections) {
-            mutableStateOf(current.initialSection?.takeIf { it in visibleSections })
+        var activeSection by remember(current.deviceId, current.initialSection, rootVisibleSections) {
+            mutableStateOf(current.initialSection?.takeIf { it in rootVisibleSections })
         }
 
         LaunchedEffect(current.deviceId) {
-            if (deviceAccessible) {
+            if (rootDevice != null && state.isDeviceAccessible(rootDevice)) {
                 state.refreshDeviceProjects(current.deviceId)
             }
         }
@@ -160,20 +136,45 @@ fun DeviceSettingsSheet(
             activeSection = null
         }
 
-        val hiddenItems = state.hiddenItemsForDevice(current.deviceId)
-        val hiddenCount = hiddenItems.hiddenProjects.size + hiddenItems.hiddenSessions.size
-
         AASheetNavStack(
-            currentPage = activeSection,
+            currentPage = current.deviceId to activeSection,
             depth = if (activeSection == null) 0 else 1,
             onClose = { state.closeDeviceSettingsSheet() },
             modifier = Modifier.fillMaxWidth().weight(1f),
-        ) { section ->
+        ) { (pageDeviceId, section) ->
+            val device = state.devices.firstOrNull { it.id == pageDeviceId }
+            val deviceName = state.resolveDeviceName(pageDeviceId)
+            val lanMeta = state.lanDeviceMeta(pageDeviceId)
+            val isLanDirect = lanMeta is LanDeviceMeta.Direct
+            val isLanRelayed = lanMeta is LanDeviceMeta.Relayed
+            val isCloudRelayed = (lanMeta as? LanDeviceMeta.Relayed)?.entry?.viaCloud == true
+            val isLan = lanMeta != null
+            val isShared = !isLan && state.isSharedDevice(device)
+            val ownerName = device?.ownerDisplayName?.trim()?.takeIf { it.isNotEmpty() } ?: "共享设备"
+            val isEncrypted = device?.modeHint == "encrypted"
+            val isPaired = state.isDevicePaired(pageDeviceId)
+            val isNormalDowngraded = device != null && state.isDeviceNormalDowngraded(device)
+            val deviceOnline = device?.presence == "online"
+            val deviceAccessible = device != null && state.isDeviceAccessible(device)
+            val pairedClientsRev = state.pairedClientsRevision(pageDeviceId)
+            val resolvedColor = state.resolveDeviceColor(pageDeviceId)
+            val visibleSections = remember(isLanDirect, isLanRelayed, isShared, isEncrypted, isPaired) {
+                deviceSettingsSectionsFor(
+                    isLanDirect = isLanDirect,
+                    isLanRelayed = isLanRelayed,
+                    isShared = isShared,
+                    isEncrypted = isEncrypted,
+                    isPaired = isPaired,
+                )
+            }
+            val hiddenItems = state.hiddenItemsForDevice(pageDeviceId)
+            val hiddenCount = hiddenItems.hiddenProjects.size + hiddenItems.hiddenSessions.size
+
             if (section == null) {
                 SheetLargeTitleHeader(title = "设备设置", showCloseButton = false)
             } else {
                 val sectionTitle = if (section == DeviceSettingsSection.LAN_CONNECTION && isLanRelayed) {
-                    "跳板连接"
+                    "中转连接"
                 } else {
                     section.title
                 }
@@ -202,13 +203,14 @@ fun DeviceSettingsSheet(
                                     compactLeading = true,
                                     resolvedColor = resolvedColor,
                                     isLanDevice = isLan,
+                                    isCloudRelayed = isCloudRelayed,
                                 )
                             } else {
                                 Box(
                                     Modifier
                                         .size(8.dp)
                                         .clip(CircleShape)
-                                        .background(if (deviceOnline) semanticDeviceColor(current.deviceId, resolvedColor) else c.tertiaryLabel),
+                                        .background(if (deviceOnline) semanticDeviceColor(pageDeviceId, resolvedColor) else c.tertiaryLabel),
                                 )
                             }
                             AAText(deviceName, font = AAFonts.subheadline, weight = 500, color = c.secondaryLabel, maxLines = 1)
@@ -219,7 +221,7 @@ fun DeviceSettingsSheet(
                                         .background(c.groupedFill)
                                         .padding(horizontal = 8.dp, vertical = 2.dp),
                                 ) {
-                                    AAText("经由 ${lanMeta.entry.relayHostName} 跳转", font = AAFonts.caption2, weight = 500, color = c.secondaryLabel, maxLines = 1)
+                                    AAText("经由「${lanMeta.entry.relayHostName}」中转连接", font = AAFonts.caption2, weight = 500, color = c.secondaryLabel, maxLines = 1)
                                 }
                             } else if (lanMeta is LanDeviceMeta.Direct) {
                                 Box(
@@ -228,7 +230,7 @@ fun DeviceSettingsSheet(
                                         .background(c.groupedFill)
                                         .padding(horizontal = 8.dp, vertical = 2.dp),
                                 ) {
-                                    AAText("内网直连 · 端到端加密", font = AAFonts.caption2, weight = 500, color = c.secondaryLabel, maxLines = 1)
+                                    AAText("本地直连 · 端到端加密", font = AAFonts.caption2, weight = 500, color = c.secondaryLabel, maxLines = 1)
                                 }
                             } else if (isShared) {
                                 Box(
@@ -251,7 +253,7 @@ fun DeviceSettingsSheet(
                         }
 
                         if (isNormalDowngraded) {
-                            DowngradeRecoveryBannerCard(onReconnect = { state.requestNormalFallbackConfirm(current.deviceId) })
+                            DowngradeRecoveryBannerCard(onReconnect = { state.requestNormalFallbackConfirm(pageDeviceId) })
                         }
 
                         // Grouped native section list matching iOS `DeviceSettingsSheet`
@@ -265,8 +267,12 @@ fun DeviceSettingsSheet(
                                 if (idx > 0) {
                                     AAHairline(indent = 56.dp)
                                 }
-                                val iconName = if (sec == DeviceSettingsSection.ENCRYPTION && isEncrypted) "Lock" else sec.symbol
-                                val rowTitle = if (sec == DeviceSettingsSection.LAN_CONNECTION && isLanRelayed) "跳板连接" else sec.title
+                                val iconName = when {
+                                    sec == DeviceSettingsSection.ENCRYPTION && isEncrypted -> "Lock"
+                                    sec == DeviceSettingsSection.LAN_CONNECTION && isCloudRelayed -> "Waypoints"
+                                    else -> sec.symbol
+                                }
+                                val rowTitle = if (sec == DeviceSettingsSection.LAN_CONNECTION && isLanRelayed) "中转连接" else sec.title
                                 Row(
                                     Modifier
                                         .fillMaxWidth()
@@ -297,7 +303,7 @@ fun DeviceSettingsSheet(
                                     Modifier
                                         .fillMaxWidth()
                                         .height(54.dp)
-                                        .pressable(Press.Dim) { state.requestUnpairDeviceConfirm(current.deviceId) }
+                                        .pressable(Press.Dim) { state.requestUnpairDeviceConfirm(pageDeviceId) }
                                         .padding(horizontal = 18.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -329,7 +335,7 @@ fun DeviceSettingsSheet(
                 isLanDirect && section == DeviceSettingsSection.GENERAL -> {
                     LanDirectGeneralSection(
                         state = state,
-                        deviceId = current.deviceId,
+                        deviceId = pageDeviceId,
                         device = device,
                         deviceName = deviceName,
                         resolvedColor = resolvedColor,
@@ -339,7 +345,7 @@ fun DeviceSettingsSheet(
                 section == DeviceSettingsSection.HIDDEN -> {
                     HiddenDeviceItemsSection(
                         state = state,
-                        deviceId = current.deviceId,
+                        deviceId = pageDeviceId,
                         deviceOnline = deviceOnline,
                         deviceAccessible = deviceAccessible,
                         hiddenItems = hiddenItems,
@@ -349,7 +355,7 @@ fun DeviceSettingsSheet(
                 section == DeviceSettingsSection.SHARING && !isShared -> {
                     OwnerSharingSection(
                         state = state,
-                        deviceId = current.deviceId,
+                        deviceId = pageDeviceId,
                         isEncrypted = isEncrypted,
                     )
                 }
@@ -357,7 +363,7 @@ fun DeviceSettingsSheet(
                 isShared && section == DeviceSettingsSection.GENERAL -> {
                     CollaboratorGeneralSection(
                         state = state,
-                        deviceId = current.deviceId,
+                        deviceId = pageDeviceId,
                         device = device,
                         deviceName = deviceName,
                         ownerName = ownerName,
@@ -368,7 +374,7 @@ fun DeviceSettingsSheet(
                 isShared && section == DeviceSettingsSection.ENCRYPTION -> {
                     CollaboratorEncryptionSection(
                         state = state,
-                        deviceId = current.deviceId,
+                        deviceId = pageDeviceId,
                         deviceName = deviceName,
                         deviceOnline = deviceOnline,
                         isEncrypted = isEncrypted,
@@ -378,11 +384,11 @@ fun DeviceSettingsSheet(
                 }
 
                 else -> {
-                    // Owner on-demand headerless WebView for `general` / `encryption` / `permissions` (destroyed on sheet close)
-                    val sheetBridge = remember(current.deviceId) { state.acquireSheetBridge() }
+                    // Owner on-demand headerless WebView for `general` / `lan` / `encryption` / `permissions` (destroyed on sheet close)
+                    val sheetBridge = remember(pageDeviceId) { state.acquireSheetBridge() }
                     val dark = LocalDark.current
                     val config = LocalConfiguration.current
-                    var lastAppliedPairedRev by remember(current.deviceId, section) { mutableStateOf(pairedClientsRev) }
+                    var lastAppliedPairedRev by remember(pageDeviceId, section) { mutableStateOf(pairedClientsRev) }
 
                     LaunchedEffect(dark, config.fontScale, sheetBridge.isReady) {
                         sheetBridge.setTheme(
@@ -405,7 +411,7 @@ fun DeviceSettingsSheet(
                         }
                     }
                     LaunchedEffect(
-                        current.deviceId,
+                        pageDeviceId,
                         section,
                         sheetBridge.isReady,
                         device?.name,
@@ -417,7 +423,7 @@ fun DeviceSettingsSheet(
                         sheetBridge.navigate(
                             BridgeRoute(
                                 kind = "device_settings",
-                                deviceId = current.deviceId,
+                                deviceId = pageDeviceId,
                                 tab = section.wire,
                                 encrypted = isEncrypted,
                                 paired = if (isEncrypted) isPaired else null,
@@ -430,7 +436,7 @@ fun DeviceSettingsSheet(
                     CompositionLocalProvider(LocalWebBackdrop provides null) {
                         WebViewHost(
                             bridge = sheetBridge,
-                            owner = "device_settings:${current.deviceId}:${section.wire}",
+                            owner = "device_settings:${pageDeviceId}:${section.wire}",
                             modifier = Modifier.fillMaxSize(),
                             backdrop = null,
                         )
@@ -438,6 +444,38 @@ fun DeviceSettingsSheet(
                 }
             }
         }
+    }
+}
+
+private fun deviceSettingsSectionsFor(
+    isLanDirect: Boolean,
+    isLanRelayed: Boolean,
+    isShared: Boolean,
+    isEncrypted: Boolean,
+    isPaired: Boolean,
+): List<DeviceSettingsSection> = when {
+    isLanDirect -> listOf(
+        DeviceSettingsSection.LAN_CONNECTION,
+        DeviceSettingsSection.GENERAL,
+        DeviceSettingsSection.HIDDEN,
+    )
+    isLanRelayed -> listOf(
+        DeviceSettingsSection.GENERAL,
+        DeviceSettingsSection.LAN_CONNECTION,
+        DeviceSettingsSection.HIDDEN,
+    )
+    isShared -> buildList {
+        add(DeviceSettingsSection.GENERAL)
+        if (isEncrypted || isPaired) add(DeviceSettingsSection.ENCRYPTION)
+        add(DeviceSettingsSection.HIDDEN)
+    }
+    else -> buildList {
+        add(DeviceSettingsSection.GENERAL)
+        add(DeviceSettingsSection.LAN_CONNECTION)
+        add(DeviceSettingsSection.ENCRYPTION)
+        if (!isEncrypted) add(DeviceSettingsSection.PERMISSIONS)
+        add(DeviceSettingsSection.SHARING)
+        add(DeviceSettingsSection.HIDDEN)
     }
 }
 
@@ -2090,7 +2128,7 @@ private fun LanRelayedConnectionSection(
             .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        // Explicit "经由 <跳板设备名> 跳转" hero card
+        // Explicit "经由「<中转主机>」中转连接" hero card
         Column(
             Modifier
                 .fillMaxWidth()
@@ -2104,21 +2142,26 @@ private fun LanRelayedConnectionSection(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 AASymbol(
-                    if (effectiveOnline) "Wifi" else "WifiOff",
+                    when {
+                        entry.viaCloud -> "Waypoints"
+                        effectiveOnline -> "Wifi"
+                        else -> "WifiOff"
+                    },
                     size = 20.dp,
                     tint = if (effectiveOnline) devColor else c.orange,
                 )
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     AAText(
-                        "经由 ${entry.relayHostName} 跳转",
+                        "经由「${entry.relayHostName}」中转连接",
                         font = AAFonts.headline,
                         weight = 600,
                         color = c.label,
                     )
                     AAText(
                         when {
-                            !hostOnline -> "跳板设备「${entry.relayHostName}」当前离线"
-                            effectiveOnline -> "单跳加密中继 · 在线"
+                            !hostOnline -> "中转主机「${entry.relayHostName}」当前离线"
+                            effectiveOnline && entry.viaCloud -> "账号中转 · 单跳加密 · 在线"
+                            effectiveOnline -> "局域网单跳中转 · 在线"
                             else -> "目标设备当前离线"
                         },
                         font = AAFonts.footnote,
@@ -2127,7 +2170,7 @@ private fun LanRelayedConnectionSection(
                 }
             }
 
-            // Visual 1-hop chain strip: 本机 ⇄ 跳板设备 ⇄ 当前设备
+            // Visual 1-hop chain strip: 本机 ⇄ 中转主机 ⇄ 当前设备
             Box(
                 Modifier
                     .fillMaxWidth()
@@ -2147,9 +2190,9 @@ private fun LanRelayedConnectionSection(
 
             AAText(
                 if (!hostOnline) {
-                    "跳板设备「${entry.relayHostName}」已离线，因此暂时无法访问这台设备。待跳板设备恢复在线后会自动重连。"
+                    "中转主机「${entry.relayHostName}」已离线，因此暂时无法访问这台设备。待中转主机恢复在线后会自动重连。"
                 } else {
-                    "这台设备通过跳板设备「${entry.relayHostName}」提供访问。出于安全考虑，仅支持单跳中继，不会继续展开更深层的设备。"
+                    "这台设备经由「${entry.relayHostName}」提供远程访问，可在中转主机的「本地直连」设置中随时开启或关闭。仅支持单跳中转。"
                 },
                 font = AAFonts.footnote,
                 color = c.secondaryLabel,
@@ -2167,12 +2210,14 @@ private fun LanRelayedConnectionSection(
                 .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
                 .background(c.sheetCard),
         ) {
-            DeviceInfoKeyValueRow("跳板设备", entry.relayHostName)
+            DeviceInfoKeyValueRow("中转主机", entry.relayHostName)
             AAHairline(indent = 18.dp)
-            DeviceInfoKeyValueRow("跳板状态", if (hostOnline) "在线" else "离线")
+            DeviceInfoKeyValueRow("连接方式", if (entry.viaCloud) "账号中转（1 跳）" else "局域网中转（1 跳）")
+            AAHairline(indent = 18.dp)
+            DeviceInfoKeyValueRow("主机状态", if (hostOnline) "在线" else "离线")
             entry.activeEndpoint?.let { ep ->
                 AAHairline(indent = 18.dp)
-                DeviceInfoKeyValueRow("跳板侧地址", ep)
+                DeviceInfoKeyValueRow("主机侧地址", ep)
             }
             entry.platform?.let { plat ->
                 AAHairline(indent = 18.dp)
@@ -2180,29 +2225,43 @@ private fun LanRelayedConnectionSection(
             }
         }
 
-        // Quick actions
-        Row(
+        // Primary one-tap jump straight into host's Local Direct settings (Spec §7.3)
+        Column(
             Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             GlassButton(
-                title = "重新连接跳板",
-                symbol = "RefreshCw",
-                height = 42.dp,
-                modifier = Modifier.weight(1f),
-                onClick = { state.reconnectLanPeer(entry.peerDeviceId) },
-            )
-            GlassButton(
-                title = "打开跳板设备",
-                symbol = "ArrowRight",
+                title = "前往「${entry.relayHostName}」的本地直连设置",
+                symbol = "Wifi",
                 prominent = true,
-                height = 42.dp,
-                modifier = Modifier.weight(1f),
+                height = 46.dp,
+                modifier = Modifier.fillMaxWidth(),
                 onClick = {
-                    state.closeDeviceSettingsSheet()
-                    state.openDevice(entry.relayHostDeviceId)
+                    state.openDeviceSettings(entry.relayHostDeviceId, DeviceSettingsSection.LAN_CONNECTION)
                 },
             )
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                GlassButton(
+                    title = "刷新连接",
+                    symbol = "RefreshCw",
+                    height = 42.dp,
+                    modifier = Modifier.weight(1f),
+                    onClick = { state.reconnectLanPeer(entry.peerDeviceId) },
+                )
+                GlassButton(
+                    title = "打开中转主机",
+                    symbol = "ArrowRight",
+                    height = 42.dp,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        state.closeDeviceSettingsSheet()
+                        state.openDevice(entry.relayHostDeviceId)
+                    },
+                )
+            }
         }
 
         Spacer(Modifier.height(16.dp))

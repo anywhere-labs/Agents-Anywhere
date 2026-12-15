@@ -205,7 +205,7 @@ data class LanPeerRuntimeState(
     val relayEnabled: Boolean = false,
 )
 
-/** Live 1-hop relayed peer discovered from a direct LAN host via `aa.v3.Device/lan_list_peers`. */
+/** Live 1-hop relayed peer discovered from a direct LAN or owned cloud host via `aa.v3.Device/lan_list_peers`. */
 data class LanRelayedPeerEntry(
     val peerDeviceId: String,
     val cloudDeviceId: String? = null,
@@ -218,6 +218,8 @@ data class LanRelayedPeerEntry(
     val relayHostDeviceId: String,
     val relayHostName: String,
     val relayHostOnline: Boolean = true,
+    val allowRelay: Boolean = true,
+    val viaCloud: Boolean = false,
     val activeEndpoint: String? = null,
     val activeEndpointKind: String? = null,
 ) {
@@ -229,6 +231,7 @@ data class LanRelayedPeerEntry(
             relayHostDeviceId: String,
             relayHostName: String,
             relayHostOnline: Boolean,
+            viaCloud: Boolean = false,
         ): LanRelayedPeerEntry = LanRelayedPeerEntry(
             peerDeviceId = raw.peerDeviceId,
             cloudDeviceId = raw.cloudDeviceId?.trim()?.takeIf { it.isNotEmpty() },
@@ -241,6 +244,8 @@ data class LanRelayedPeerEntry(
             relayHostDeviceId = relayHostDeviceId,
             relayHostName = relayHostName.ifBlank { raw.relayHostName.ifBlank { relayHostDeviceId } },
             relayHostOnline = relayHostOnline,
+            allowRelay = raw.allowRelay ?: true,
+            viaCloud = viaCloud,
             activeEndpoint = raw.activeEndpoint?.trim()?.takeIf { it.isNotEmpty() },
             activeEndpointKind = raw.activeEndpointKind?.trim()?.takeIf { it.isNotEmpty() },
         )

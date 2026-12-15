@@ -200,7 +200,7 @@ data class ComplexWebSheetState(
 
 enum class DeviceSettingsSection(val wire: String, val title: String, val symbol: String) {
     GENERAL("general", "通用", "SlidersHorizontal"),
-    LAN_CONNECTION("lan_connection", "内网连接", "Wifi"),
+    LAN_CONNECTION("lan", "本地直连", "Wifi"),
     ENCRYPTION("encryption", "远程与加密", "ShieldCheck"),
     PERMISSIONS("permissions", "外部控制", "Zap"),
     SHARING("sharing", "分享", "Users"),
@@ -209,7 +209,7 @@ enum class DeviceSettingsSection(val wire: String, val title: String, val symbol
     companion object {
         fun fromWire(raw: String?): DeviceSettingsSection? {
             val clean = raw?.trim()?.lowercase() ?: return null
-            if (clean == "lan" || clean == "local-network" || clean == "network") {
+            if (clean == "lan" || clean == "lan_connection" || clean == "local-network" || clean == "network") {
                 return LAN_CONNECTION
             }
             return entries.firstOrNull { it.wire.equals(clean, ignoreCase = true) }
@@ -405,6 +405,7 @@ class AppState(
     var lanDirectPeers by mutableStateOf<List<LanPeerRecord>>(lanPeerStore.all()); private set
     var lanRuntimeById by mutableStateOf<Map<String, LanPeerRuntimeState>>(emptyMap()); private set
     var lanRelayedByHost by mutableStateOf<Map<String, List<LanRelayedPeerEntry>>>(emptyMap()); private set
+    var cloudRelayedByHost by mutableStateOf<Map<String, List<LanRelayedPeerEntry>>>(emptyMap()); private set
     var lanRelayedPeers by mutableStateOf<List<LanRelayedPeerEntry>>(emptyList()); private set
     var devices by mutableStateOf<List<ListDevicesResponseDeviceRecord>>(emptyList()); private set
     var devicesLoaded by mutableStateOf(false); private set
@@ -540,6 +541,7 @@ class AppState(
     private val deviceWatchers = ConcurrentHashMap<String, Job>()
     private val lanConnectJobs = ConcurrentHashMap<String, Job>()
     private val deviceWatchUnsupported = ConcurrentHashMap.newKeySet<String>()
+    private val cloudLanListUnsupported = ConcurrentHashMap.newKeySet<String>()
     private val slicePersistJobs = ConcurrentHashMap<String, Job>()
     private val activatedEncryptedDevices = ConcurrentHashMap.newKeySet<String>()
     private val revokingDeviceIds = ConcurrentHashMap.newKeySet<String>()
@@ -687,10 +689,29 @@ class AppState(
         }
     }
 
+    private fun activeSessionCwdFor(deviceId: String): String? {
+        val conv = destination as? PrimaryDestination.Conversation
+        if (conv?.deviceId == deviceId) {
+            activeSession?.cwd?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+            mergeState.byDevice[deviceId]?.sessions?.firstOrNull { it.id == conv.sessionId }
+                ?.cwd?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        }
+        return null
+    }
+
+    private fun resolveActiveSessionFilePath(deviceId: String, rawPath: String): String {
+        val resolved = dev.agentsanywhere.v3.core.sync.DevicePathResolver.resolveDevicePath(
+            rawPath = rawPath,
+            cwd = activeSessionCwdFor(deviceId),
+        )
+        return resolved.ifBlank { rawPath }
+    }
+
     private fun wireDeviceFileReader() {
         webPool.setDeviceFileReader { deviceId, path ->
             runCatching {
-                val res = tunnelPool.withDeviceClient(deviceId) { it.fsRead(filePath = path) }
+                val resolvedPath = resolveActiveSessionFilePath(deviceId, path)
+                val res = tunnelPool.withDeviceClient(deviceId) { it.fsRead(filePath = resolvedPath) }
                 if (res.encoding == "base64") {
                     Base64.decode(res.content, Base64.DEFAULT)
                 } else {
@@ -724,6 +745,7 @@ class AppState(
                 cloudDevices = emptyList()
                 lanDirectPeers = lanPeerStore.all()
                 lanRelayedByHost = emptyMap()
+                cloudRelayedByHost = emptyMap()
                 lanRuntimeById = emptyMap()
                 devicesLoaded = false
                 devicesError = null
@@ -745,6 +767,7 @@ class AppState(
                 notifySharedActivity = false
                 notifySharedActivitySaving = false
                 deviceWatchUnsupported.clear()
+                cloudLanListUnsupported.clear()
                 trustStoreRevision += 1
                 mergeState = SessionMerge.createState()
                 destination = PrimaryDestination.NewSession()
@@ -812,11 +835,13 @@ class AppState(
                 notifySharedActivitySaving = false
                 activatedEncryptedDevices.addAll(trustStore.localE2eeDeviceIds())
                 deviceWatchUnsupported.clear()
+                cloudLanListUnsupported.clear()
                 trustStoreRevision += 1
                 wireMainBridge()
 
                 lanDirectPeers = emptyList()
                 lanRelayedByHost = emptyMap()
+                cloudRelayedByHost = emptyMap()
                 lanRuntimeById = emptyMap()
                 val cachedDevices = cache.devices()
                 cloudDevices = cachedDevices
@@ -1309,6 +1334,9 @@ class AppState(
     fun isLanRelayedDevice(deviceId: String): Boolean =
         lanRelayedPeers.any { it.peerDeviceId == deviceId }
 
+    fun isCloudRelayedLanDevice(deviceId: String): Boolean =
+        lanRelayedPeers.any { it.peerDeviceId == deviceId && it.viaCloud }
+
     fun isLanDevice(deviceId: String): Boolean =
         isLanDirectDevice(deviceId) || isLanRelayedDevice(deviceId)
 
@@ -1464,7 +1492,12 @@ class AppState(
     fun reconnectLanPeer(deviceId: String) {
         val relayed = lanRelayedPeers.firstOrNull { it.peerDeviceId == deviceId }
         if (relayed != null) {
-            connectLanDirectPeer(relayed.relayHostDeviceId, forceRefresh = true)
+            if (relayed.viaCloud) {
+                cloudLanListUnsupported.remove(relayed.relayHostDeviceId)
+                scope.launch { refreshCloudRelayedPeers(relayed.relayHostDeviceId) }
+            } else {
+                connectLanDirectPeer(relayed.relayHostDeviceId, forceRefresh = true)
+            }
             return
         }
         if (isLanDirectDevice(deviceId)) {
@@ -1651,6 +1684,86 @@ class AppState(
         }
     }
 
+    /**
+     * Strictly 1-hop cloud-account relayed peer discovery (`docs/v3/lan-mode-spec.md` §6.2 & §7.4):
+     * - ONLY called when signed into a cloud account on owned, non-shared, online, accessible cloud hosts.
+     * - Collaborator (shared) devices are NEVER queried.
+     * - Older Connectors (`<= beta.8`) returning `unimplemented` / `method_not_found` / `PermissionDeniedException`
+     *   silently degrade to `[]` without error banners.
+     */
+    suspend fun refreshCloudRelayedPeers(hostDeviceId: String? = null) {
+        if (debugDemoActive || !isSignedInCloud || !canEnterWorkspace) return
+        val candidates = if (hostDeviceId != null) {
+            listOfNotNull(cloudDevices.firstOrNull { it.id == hostDeviceId })
+        } else {
+            cloudDevices
+        }
+        for (host in candidates) {
+            if (DeviceSync.isSharedDevice(host)) continue
+            if (host.id in cloudLanListUnsupported) continue
+            if (host.presence != "online" || !isDeviceAccessible(host)) continue
+            refreshCloudRelayedPeersForHost(host.id)
+        }
+    }
+
+    private suspend fun refreshCloudRelayedPeersForHost(hostDeviceId: String) {
+        if (debugDemoActive || !isSignedInCloud || !canEnterWorkspace) return
+        val host = cloudDevices.firstOrNull { it.id == hostDeviceId } ?: return
+        if (DeviceSync.isSharedDevice(host) || host.presence != "online" || !isDeviceAccessible(host)) return
+        try {
+            val resp = tunnelPool.withDeviceClient(hostDeviceId) { it.lanListPeers() }
+            if (!isSignedInCloud || cloudDevices.none { it.id == hostDeviceId }) return
+            val hostName = resolveDeviceName(hostDeviceId)
+            val entries = resp.peers
+                .filter { it.peerDeviceId.isNotBlank() && it.peerDeviceId != hostDeviceId }
+                .map { raw ->
+                    LanRelayedPeerEntry.fromGenerated(
+                        raw = raw,
+                        relayHostDeviceId = hostDeviceId,
+                        relayHostName = hostName,
+                        relayHostOnline = true,
+                        viaCloud = true,
+                    )
+                }
+            val prevPeerIds = cloudRelayedByHost[hostDeviceId].orEmpty().map { it.peerDeviceId }.toSet()
+            cloudRelayedByHost = if (entries.isEmpty()) {
+                cloudRelayedByHost - hostDeviceId
+            } else {
+                cloudRelayedByHost + (hostDeviceId to entries)
+            }
+            recomputeUnifiedDevices(notifyWebViews = true)
+            val currentIds = devices.map { it.id }.toSet()
+            for (oldPeerId in prevPeerIds) {
+                if (oldPeerId !in currentIds) {
+                    cleanupRemovedDevice(oldPeerId)
+                }
+            }
+            syncDeviceWatchers(forceRebuild = false)
+            for (relayed in lanRelayedPeers) {
+                if (relayed.viaCloud && relayed.relayHostDeviceId == hostDeviceId && relayed.effectiveOnline) {
+                    scope.launch { refreshDeviceProjects(relayed.peerDeviceId) }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Throwable) {
+            if (DeviceSync.isMethodNotFoundError(err) || err is PermissionDeniedException) {
+                cloudLanListUnsupported.add(hostDeviceId)
+                if (hostDeviceId in cloudRelayedByHost) {
+                    val prevPeerIds = cloudRelayedByHost[hostDeviceId].orEmpty().map { it.peerDeviceId }
+                    cloudRelayedByHost = cloudRelayedByHost - hostDeviceId
+                    recomputeUnifiedDevices(notifyWebViews = true)
+                    val currentIds = devices.map { it.id }.toSet()
+                    for (oldPeerId in prevPeerIds) {
+                        if (oldPeerId !in currentIds) cleanupRemovedDevice(oldPeerId)
+                    }
+                }
+                return
+            }
+            Log.d(TAG, "cloud lan_list_peers($hostDeviceId) skipped: ${err.message}")
+        }
+    }
+
     private fun isShadowedByCloudDevice(peer: LanPeerRecord): Boolean {
         val cloudIds = cloudDevices.map { it.id }.toSet()
         if (peer.peerDeviceId in cloudIds) return true
@@ -1659,14 +1772,39 @@ class AppState(
     }
 
     private fun recomputeUnifiedDevices(notifyWebViews: Boolean) {
-        // Mobile LAN mode is strictly signed-out single-host mode: cloud sign-in shows cloud devices only;
-        // LAN-only mode shows the 1 primary direct host plus its 1-hop relayed peers.
+        // Signed-in cloud mode: owned cloud devices + 1-hop cloud-account relayed peers (`viaCloud = true`).
+        // Signed-out LAN-only mode: single primary direct LAN host + its 1-hop relayed peers (`viaCloud = false`).
         val visibleDirect = if (isSignedInCloud) emptyList() else lanDirectPeers.take(1).filterNot(::isShadowedByCloudDevice)
-        val activeHostId = visibleDirect.firstOrNull()?.peerDeviceId
-        val rawRelayed = if (activeHostId != null) lanRelayedByHost[activeHostId].orEmpty() else emptyList()
         val filteredRelayed = if (isSignedInCloud) {
-            emptyList()
+            val cloudById = cloudDevices.associateBy { it.id }
+            val rawCloudRelayed = cloudRelayedByHost.flatMap { (hostId, list) ->
+                val host = cloudById[hostId] ?: return@flatMap emptyList()
+                if (DeviceSync.isSharedDevice(host)) return@flatMap emptyList()
+                val info = deviceInfoById[hostId]
+                val hostName = DeviceSync.resolveDeviceDisplayName(
+                    settingsName = info?.settings?.deviceName,
+                    deviceName = host.name,
+                    statusName = info?.status?.deviceName,
+                    hostname = info?.status?.hostname,
+                    deviceId = hostId,
+                )
+                val hostOnline = host.presence == "online" && isDeviceAccessible(host)
+                list.map { item ->
+                    item.copy(
+                        relayHostName = hostName,
+                        relayHostOnline = hostOnline,
+                        viaCloud = true,
+                    )
+                }
+            }
+            LanAntiDetour.filterRelayedPeers(
+                relayedPeers = rawCloudRelayed,
+                cloudDevices = cloudDevices,
+                directLanPeers = emptyList(),
+            )
         } else {
+            val activeHostId = visibleDirect.firstOrNull()?.peerDeviceId
+            val rawRelayed = if (activeHostId != null) lanRelayedByHost[activeHostId].orEmpty() else emptyList()
             LanAntiDetour.filterRelayedPeers(
                 relayedPeers = rawRelayed,
                 cloudDevices = cloudDevices,
@@ -1951,6 +2089,17 @@ class AppState(
                 cleanupRemovedDevice(oldId)
             }
         }
+        val staleRelayedHosts = cloudRelayedByHost.keys.filter { it !in nextCloudIds }
+        if (staleRelayedHosts.isNotEmpty()) {
+            val stalePeerIds = staleRelayedHosts.flatMap { cloudRelayedByHost[it].orEmpty().map { p -> p.peerDeviceId } }
+            cloudRelayedByHost = cloudRelayedByHost.filterKeys { it in nextCloudIds }
+            staleRelayedHosts.forEach { cloudLanListUnsupported.remove(it) }
+            stalePeerIds.forEach { pid ->
+                if (pid !in nextCloudIds && !isLanDirectDevice(pid)) {
+                    cleanupRemovedDevice(pid)
+                }
+            }
+        }
 
         cloudDevices = nextList
         cache.saveDevices(nextList)
@@ -1979,6 +2128,7 @@ class AppState(
 
         syncDeviceWatchers(forceRebuild = false)
         refreshAllDeviceProjects()
+        scope.launch { refreshCloudRelayedPeers() }
         pushDevicesToActiveWebViews()
         refreshLiveUpdatesForDeviceChange()
     }
@@ -1996,6 +2146,12 @@ class AppState(
         syncTrustHintsAndAppearance(listOf(nextDev))
 
         val transition = applyDeviceTransition(prevDev, nextDev, skipNormalRefresh = false)
+        if (!DeviceSync.isSharedDevice(nextDev) && nextDev.presence == "online" && isDeviceAccessible(nextDev)) {
+            if (prevDev == null || prevDev.presence != "online" || transition.shouldAutoReconnectEncrypted || transition.shouldRefreshNormalOnline) {
+                cloudLanListUnsupported.remove(nextDev.id)
+                scope.launch { refreshCloudRelayedPeers(nextDev.id) }
+            }
+        }
         syncDeviceWatchers(forceRebuild = false)
         if (transition.appearanceChanged || prevDev == null || prevDev.presence != nextDev.presence || prevDev.modeHint != nextDev.modeHint) {
             pushDevicesToActiveWebViews()
@@ -2004,10 +2160,19 @@ class AppState(
     }
 
     private fun applyDeviceRemoved(deviceId: String) {
+        val orphanedRelayedIds = cloudRelayedByHost[deviceId].orEmpty().map { it.peerDeviceId }
+        cloudRelayedByHost = cloudRelayedByHost - deviceId
+        cloudLanListUnsupported.remove(deviceId)
         cleanupRemovedDevice(deviceId)
         cloudDevices = cloudDevices.filterNot { it.id == deviceId }
         cache.saveDevices(cloudDevices)
         recomputeUnifiedDevices(notifyWebViews = false)
+        val remainingIds = devices.map { it.id }.toSet()
+        for (pid in orphanedRelayedIds) {
+            if (pid !in remainingIds) {
+                cleanupRemovedDevice(pid)
+            }
+        }
         pushDevicesToActiveWebViews()
         refreshLiveUpdatesForDeviceChange()
     }
@@ -2351,10 +2516,18 @@ class AppState(
                             }
                             if (ev.type == "snapshot") {
                                 ev.info?.let { applyLiveDeviceInfo(deviceId, it) }
+                                if (isSignedInCloud && !isLanDevice(deviceId) && !isSharedDevice(deviceId)) {
+                                    scope.launch { refreshCloudRelayedPeers(deviceId) }
+                                }
                             }
                         }
                         "settings_updated" -> {
                             ev.info?.let { applyLiveDeviceInfo(deviceId, it) }
+                            if (isLanDirectDevice(deviceId)) {
+                                scope.launch { refreshLanJumpPeers(deviceId) }
+                            } else if (isSignedInCloud && !isLanDevice(deviceId) && !isSharedDevice(deviceId)) {
+                                scope.launch { refreshCloudRelayedPeers(deviceId) }
+                            }
                         }
                         "paired_clients_updated" -> {
                             val current = deviceInfoById[deviceId] ?: CachedDeviceInfoState()
@@ -2430,7 +2603,7 @@ class AppState(
         }
 
         if (isLanRelayedDevice(deviceId)) {
-            val patchedHostMap = lanRelayedByHost.mapValues { (_, list) ->
+            val patchedLanMap = lanRelayedByHost.mapValues { (_, list) ->
                 list.map { item ->
                     if (item.peerDeviceId != deviceId) item
                     else item.copy(
@@ -2439,8 +2612,18 @@ class AppState(
                     )
                 }
             }
-            if (patchedHostMap != lanRelayedByHost) {
-                lanRelayedByHost = patchedHostMap
+            val patchedCloudMap = cloudRelayedByHost.mapValues { (_, list) ->
+                list.map { item ->
+                    if (item.peerDeviceId != deviceId) item
+                    else item.copy(
+                        name = nextName ?: item.name,
+                        deviceColor = nextColor,
+                    )
+                }
+            }
+            if (patchedLanMap != lanRelayedByHost || patchedCloudMap != cloudRelayedByHost) {
+                lanRelayedByHost = patchedLanMap
+                cloudRelayedByHost = patchedCloudMap
                 recomputeUnifiedDevices(notifyWebViews = true)
             }
             return
@@ -2575,6 +2758,15 @@ class AppState(
                     )
                 }
             }
+            cloudRelayedByHost = cloudRelayedByHost.mapValues { (_, list) ->
+                list.map { item ->
+                    if (item.peerDeviceId != deviceId) item
+                    else item.copy(
+                        name = trimmedName ?: item.name,
+                        deviceColor = if (hasColor) normalizedColor else item.deviceColor,
+                    )
+                }
+            }
             recomputeUnifiedDevices(notifyWebViews = false)
         } else {
             cloudDevices = cloudDevices.map { d ->
@@ -2621,6 +2813,7 @@ class AppState(
         if (debugDemoActive) return
         scope.launch {
             if (isSignedInCloud) {
+                cloudLanListUnsupported.clear()
                 runCatching {
                     val list = control.listDevices()
                     devicesLoaded = true
@@ -3042,6 +3235,7 @@ class AppState(
                             meta.entry.activeEndpointKind?.let { put("lan_endpoint_kind", it) }
                             put("lan_relay_host_id", meta.entry.relayHostDeviceId)
                             put("lan_relay_host_name", meta.entry.relayHostName)
+                            put("lan_via_cloud", meta.entry.viaCloud)
                             meta.entry.cloudDeviceId?.let { put("lan_cloud_device_id", it) }
                         }
                     }
@@ -4679,11 +4873,12 @@ class AppState(
                 }
             }
             is WebToNativeMessage.NavOpenFile -> {
-                val lower = msg.path.lowercase()
+                val resolvedPath = resolveActiveSessionFilePath(msg.deviceId, msg.path)
+                val lower = resolvedPath.lowercase()
                 if (lower.endsWith(".pdf") || lower.endsWith(".docx") || lower.endsWith(".xlsx") || lower.endsWith(".pptx")) {
-                    openBinaryFileExternally(msg.deviceId, msg.path)
+                    openBinaryFileExternally(msg.deviceId, resolvedPath)
                 } else {
-                    openPanelSheet(tab = "file", path = msg.path)
+                    openPanelSheet(tab = "file", path = resolvedPath)
                 }
             }
             is WebToNativeMessage.NavOpenSession -> openConversation(msg.deviceId, msg.sessionId)
@@ -4721,15 +4916,16 @@ class AppState(
     }
 
     private fun openBinaryFileExternally(deviceId: String, path: String) {
+        val resolvedPath = resolveActiveSessionFilePath(deviceId, path)
         scope.launch {
             try {
-                val res = tunnelPool.withDeviceClient(deviceId) { it.fsRead(filePath = path) }
+                val res = tunnelPool.withDeviceClient(deviceId) { it.fsRead(filePath = resolvedPath) }
                 val bytes = if (res.encoding == "base64") {
                     Base64.decode(res.content, Base64.DEFAULT)
                 } else {
                     res.content.toByteArray(Charsets.UTF_8)
                 }
-                val fileName = path.substringAfterLast('/')
+                val fileName = resolvedPath.substringAfterLast('/').substringAfterLast('\\').ifBlank { "file" }
                 val mime = when {
                     fileName.endsWith(".pdf", true) -> "application/pdf"
                     fileName.endsWith(".docx", true) -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -5649,7 +5845,7 @@ class AppState(
         val demoUser = UserView(id = "usr_demo", email = "t4wefan@gmail.com", displayName = "t4wefan")
         authState = AuthState.SignedIn("https://v3.agents-anywhere.com/api/control", "cid_demo", demoUser)
         devicesLoaded = true
-        devices = listOf(
+        val baseDemoDevices = listOf(
             ListDevicesResponseDeviceRecord(
                 id = "dev-mac",
                 name = "MacBook Pro 16",
@@ -5673,6 +5869,11 @@ class AppState(
                 lastSeenAt = "2026-12-12T15:00:00Z",
             ),
         )
+        cloudDevices = baseDemoDevices
+        lanRelayedByHost = emptyMap()
+        cloudRelayedByHost = emptyMap()
+        lanRelayedPeers = emptyList()
+        devices = baseDemoDevices
         projectsByDevice = mapOf(
             "dev-mac" to listOf(
                 SidebarProjectInput("p-aa", "/Users/t4wefan/code/Agents-Anywhere", "Agents-Anywhere", pinned = true, manual = true, updatedAt = "2026-12-12T14:00:00Z"),
@@ -5921,6 +6122,41 @@ class AppState(
             }
             "device_settings" -> deviceSettingsRequest = DeviceSettingsRequest("dev-mac", null)
             "device_settings_hidden" -> deviceSettingsRequest = DeviceSettingsRequest("dev-mac", DeviceSettingsSection.HIDDEN)
+            "cloud_relayed_sidebar", "cloud_relayed_device", "cloud_relayed_settings", "cloud_host_lan_settings" -> {
+                val demoCloudRelayed = LanRelayedPeerEntry(
+                    peerDeviceId = "lan-gpu-cloud",
+                    name = "实验室 GPU 4090",
+                    deviceColor = "sky",
+                    platform = "linux",
+                    status = LanPeerConnectionStatus.ONLINE,
+                    relayHostDeviceId = "dev-mac",
+                    relayHostName = "MacBook Pro 16",
+                    relayHostOnline = true,
+                    allowRelay = true,
+                    viaCloud = true,
+                    activeEndpoint = "192.168.1.88:17420",
+                    activeEndpointKind = LanEndpointKind.LAN.wire,
+                )
+                cloudRelayedByHost = mapOf("dev-mac" to listOf(demoCloudRelayed))
+                recomputeUnifiedDevices(notifyWebViews = false)
+                when (screen) {
+                    "cloud_relayed_sidebar" -> {
+                        destination = PrimaryDestination.NewSession("lan-gpu-cloud")
+                        drawerOpen = true
+                    }
+                    "cloud_relayed_device" -> {
+                        destination = PrimaryDestination.Device("lan-gpu-cloud")
+                    }
+                    "cloud_relayed_settings" -> {
+                        destination = PrimaryDestination.Device("lan-gpu-cloud")
+                        deviceSettingsRequest = DeviceSettingsRequest("lan-gpu-cloud", DeviceSettingsSection.LAN_CONNECTION)
+                    }
+                    "cloud_host_lan_settings" -> {
+                        destination = PrimaryDestination.Device("dev-mac")
+                        deviceSettingsRequest = DeviceSettingsRequest("dev-mac", DeviceSettingsSection.LAN_CONNECTION)
+                    }
+                }
+            }
             "lan_only", "lan_add", "lan_empty", "lan_app_settings", "lan_device_direct", "lan_device_relayed", "lan_settings_direct", "lan_settings_relayed" -> {
                 val demoDirect = LanPeerRecord(
                     peerDeviceId = "lan-mac-studio",

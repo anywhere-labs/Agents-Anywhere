@@ -475,6 +475,7 @@ fun NewSessionScreen(
                                     isPaired = state.isDevicePaired(selectedDevice.id),
                                     resolvedColor = state.resolveDeviceColor(selectedDevice.id),
                                     isLanDevice = state.isLanDevice(selectedDevice.id),
+                                    isCloudRelayed = state.isCloudRelayedLanDevice(selectedDevice.id),
                                 )
                                 else -> AASymbol("Laptop", size = 15.dp, tint = c.secondaryLabel)
                             }
@@ -858,6 +859,7 @@ private fun DeviceStatusBadge(
     isPaired: Boolean,
     resolvedColor: String? = device.color,
     isLanDevice: Boolean = false,
+    isCloudRelayed: Boolean = false,
 ) {
     DeviceStatusDotWithLock(
         device = device,
@@ -866,6 +868,7 @@ private fun DeviceStatusBadge(
         compactLeading = true,
         resolvedColor = resolvedColor,
         isLanDevice = isLanDevice,
+        isCloudRelayed = isCloudRelayed,
     )
 }
 
@@ -930,11 +933,12 @@ private fun DevicePickerRow(
     val shared = state.isSharedDevice(device)
     val lanMeta = state.lanDeviceMeta(device.id)
     val isLan = lanMeta != null
+    val isCloudRelayed = (lanMeta as? LanDeviceMeta.Relayed)?.entry?.viaCloud == true
     val ownerHint = device.ownerDisplayName?.trim()?.takeIf { it.isNotEmpty() }
     val (statusText, isWarning) = when {
         !online -> "离线" to false
-        lanMeta is LanDeviceMeta.Relayed -> "经跳板" to false
-        lanMeta is LanDeviceMeta.Direct -> "内网" to false
+        lanMeta is LanDeviceMeta.Relayed -> (if (isCloudRelayed) "账号中转" else "中转") to false
+        lanMeta is LanDeviceMeta.Direct -> "本地直连" to false
         device.modeHint == "encrypted" && !paired -> "待配对" to true
         device.modeHint == "encrypted" -> "已加密" to false
         else -> "在线" to false
@@ -954,6 +958,7 @@ private fun DevicePickerRow(
             isPaired = paired,
             resolvedColor = state.resolveDeviceColor(device.id),
             isLanDevice = isLan,
+            isCloudRelayed = isCloudRelayed,
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             AAText(
@@ -966,7 +971,7 @@ private fun DevicePickerRow(
             when {
                 lanMeta is LanDeviceMeta.Relayed -> {
                     AAText(
-                        "经由 ${lanMeta.entry.relayHostName} 跳转",
+                        "经由「${lanMeta.entry.relayHostName}」中转连接",
                         font = AAFonts.caption,
                         color = c.secondaryLabel,
                         maxLines = 1,

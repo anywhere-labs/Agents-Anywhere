@@ -685,7 +685,7 @@ private fun LanNearbyRootContent(
                         align = TextAlign.Center,
                     )
                     AAText(
-                        "在电脑端的「设备设置 › 内网连接」开启内网服务后会自动出现；也可点下方扫码或手动添加。",
+                        "在电脑端的「设备设置 › 本地直连」开启「允许局域网连接」后会自动出现；也可点下方扫码或手动添加。",
                         font = AAFonts.footnote,
                         color = c.secondaryLabel,
                         align = TextAlign.Center,
@@ -828,7 +828,7 @@ private fun LanScannerSubpageContent(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             AAText(
-                "在电脑端打开「设备设置 › 内网连接」，扫描屏幕上的配对二维码即可直连并建立端到端加密。",
+                "在电脑端打开「设备设置 › 本地直连」并开启「允许局域网连接」，扫描屏幕上的配对二维码即可直连并建立端到端加密。",
                 font = AAFonts.subheadline,
                 color = c.secondaryLabel,
             )

@@ -389,21 +389,41 @@ fun Sidebar(state: AppState) {
 
     fun openDeviceContextMenu(device: ListDevicesResponseDeviceRecord, anchor: Rect) {
         val shared = state.isSharedDevice(device)
-        val isLanDirect = state.isLanDirectDevice(device.id)
-        val isLanRelayed = state.isLanRelayedDevice(device.id)
-        val isLan = isLanDirect || isLanRelayed
+        val lanMeta = state.lanDeviceMeta(device.id)
+        val isLanDirect = lanMeta is dev.agentsanywhere.v3.core.lan.LanDeviceMeta.Direct
+        val isLanRelayed = lanMeta is dev.agentsanywhere.v3.core.lan.LanDeviceMeta.Relayed
+        val isCloudRelayed = (lanMeta as? dev.agentsanywhere.v3.core.lan.LanDeviceMeta.Relayed)?.entry?.viaCloud == true
+        val isLan = lanMeta != null
         val items = mutableListOf(
             MenuItem("打开设备页", "Monitor") { state.openDevice(device.id) },
             MenuItem("设备设置", "Settings") { state.openDeviceSettings(device.id) },
         )
         if (isLan) {
             items.add(
-                MenuItem(if (isLanRelayed) "跳板连接信息" else "内网连接与地址", "Wifi") {
+                MenuItem(
+                    if (isLanRelayed) "中转连接信息" else "本地直连与地址",
+                    if (isCloudRelayed) "Waypoints" else "Wifi",
+                ) {
                     state.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.LAN_CONNECTION)
                 },
             )
+            if (lanMeta is dev.agentsanywhere.v3.core.lan.LanDeviceMeta.Relayed) {
+                items.add(
+                    MenuItem("中转主机本地直连设置", "Wifi") {
+                        state.openDeviceSettings(
+                            lanMeta.entry.relayHostDeviceId,
+                            dev.agentsanywhere.v3.DeviceSettingsSection.LAN_CONNECTION,
+                        )
+                    },
+                )
+            }
             items.add(MenuItem("重新连接", "RefreshCw") { state.reconnectLanPeer(device.id) })
         } else if (!shared) {
+            items.add(
+                MenuItem("本地直连", "Wifi") {
+                    state.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.LAN_CONNECTION)
+                },
+            )
             items.add(
                 MenuItem("分享设备", "Users") {
                     state.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.SHARING)
@@ -600,6 +620,7 @@ fun Sidebar(state: AppState) {
                                 isPaired = state.isDevicePaired(device.id),
                                 isDowngraded = state.isDeviceDowngraded(device),
                                 isLanDevice = state.isLanDevice(device.id),
+                                isCloudRelayed = state.isCloudRelayedLanDevice(device.id),
                                 showsDrillChevron = isIsolated,
                                 selected = (state.destination as? PrimaryDestination.Device)?.deviceId == device.id,
                                 onClick = {
@@ -1767,6 +1788,7 @@ internal fun DeviceStatusDotWithLock(
     resolvedColor: String? = device.color,
     ringColorOverride: Color? = null,
     isLanDevice: Boolean = false,
+    isCloudRelayed: Boolean = false,
 ) {
     val c = AA.colors
     val surface = LocalSidebarSurface.current
@@ -1783,13 +1805,13 @@ internal fun DeviceStatusDotWithLock(
     ) {
         when {
             isLanDevice -> {
-                // Spec §7.1: ALL LAN devices (direct & 1-hop relayed) show Wi-Fi icon + device_color.
-                val wifiTint = when {
+                // Spec §7.2: LAN direct shows colored Wi-Fi; cloud-account relayed shows colored Waypoints icon.
+                val lanTint = when {
                     !isPaired -> c.orange
                     online -> swatchColor
                     else -> swatchColor.copy(alpha = 0.42f)
                 }
-                AASymbol("Wifi", size = 14.dp, tint = wifiTint)
+                AASymbol(if (isCloudRelayed) "Waypoints" else "Wifi", size = 14.dp, tint = lanTint)
             }
             isShared -> {
                 // Dedicated group icon (`Users`) + bottom-right 6dp device-color dot (1:1 `device-status.tsx`).
@@ -1855,6 +1877,7 @@ private fun SidebarDeviceRow(
     isPaired: Boolean,
     isDowngraded: Boolean,
     isLanDevice: Boolean = false,
+    isCloudRelayed: Boolean = false,
     showsDrillChevron: Boolean,
     selected: Boolean,
     onClick: () -> Unit,
@@ -1889,6 +1912,7 @@ private fun SidebarDeviceRow(
             resolvedColor = resolvedColor,
             ringColorOverride = if (selected) surface.selectionFill else surface.background,
             isLanDevice = isLanDevice,
+            isCloudRelayed = isCloudRelayed,
         )
         AAText(
             displayName,

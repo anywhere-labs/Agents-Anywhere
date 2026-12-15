@@ -235,7 +235,8 @@ class DeviceTunnelPool(
      * Acquires a fresh pooled device tunnel for [deviceId].
      *
      * For 1-hop relayed LAN peers (`LanDeviceRoute.Relayed`), returns a lightweight [LanRelayedMeshCallRpc]
-     * bound directly to the jump host's pooled direct LAN tunnel (strictly 1 hop, zero duplicate sockets).
+     * bound directly to the jump host's pooled direct LAN tunnel (when `viaCloud == false`) or owned
+     * cloud host tunnel (when `viaCloud == true`), strictly enforcing 1 hop with zero duplicate sockets.
      *
      * Runs the actual handshake inside pool-owned [connectScope] (matching iOS Swift's unstructured
      * `Task { try await self.openTunnel(deviceID: deviceID) }`): cancelling Caller #1 NEVER aborts
@@ -247,7 +248,14 @@ class DeviceTunnelPool(
         if (route is LanDeviceRoute.Relayed) {
             val hostId = route.entry.relayHostDeviceId
             val hostRoute = lanRouteResolver.resolve(hostId)
-            if (hostRoute !is LanDeviceRoute.Direct) {
+            if (hostRoute is LanDeviceRoute.Relayed) {
+                throw PermissionDeniedException("Strict 1-hop limit: jump host '$hostId' cannot itself be a relayed device (lan_relay_hop_limit)")
+            }
+            if (route.entry.viaCloud) {
+                if (hostRoute != null) {
+                    throw PermissionDeniedException("Strict 1-hop limit: cloud-relayed jump host '$hostId' must be a direct owned cloud device (lan_relay_hop_limit)")
+                }
+            } else if (hostRoute !is LanDeviceRoute.Direct) {
                 throw PermissionDeniedException("Strict 1-hop limit: jump host '$hostId' must be a directly connected LAN device (lan_relay_hop_limit)")
             }
             val hostTunnel = tunnel(hostId, forceRefresh = forceRefresh)

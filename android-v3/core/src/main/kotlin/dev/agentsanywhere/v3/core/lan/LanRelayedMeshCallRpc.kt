@@ -158,6 +158,7 @@ class LanRelayedMeshCallRpc(
 
         val FORBIDDEN_RELAY_DEVICE_METHODS: Set<String> = setOf(
             "lan_list_peers",
+            "lan_set_peer_relay",
             "lan_relay_unary",
             "lan_relay_stream",
             "lan_relay_terminal_attach",

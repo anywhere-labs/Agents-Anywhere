@@ -674,6 +674,15 @@ object AAIcons {
             P("M10.5 16.5 13 14", fill = false, stroke = true),
             P("m12 6 6 6 2.3-2.3a2.4 2.4 0 0 0 0-3.4l-2.6-2.6a2.4 2.4 0 0 0-3.4 0Z", fill = false, stroke = true),
         )),
+        "Waypoints" to Spec(24f, 24f, 2f, StrokeCap.Round, StrokeJoin.Round, listOf(
+            P("M10 4a2 2 0 1 0 4 0a2 2 0 1 0 -4 0Z", fill = false, stroke = true),
+            P("M2 12a2 2 0 1 0 4 0a2 2 0 1 0 -4 0Z", fill = false, stroke = true),
+            P("M18 12a2 2 0 1 0 4 0a2 2 0 1 0 -4 0Z", fill = false, stroke = true),
+            P("M10 20a2 2 0 1 0 4 0a2 2 0 1 0 -4 0Z", fill = false, stroke = true),
+            P("M10.586 5.414L5.414 10.586", fill = false, stroke = true),
+            P("M6 12H18", fill = false, stroke = true),
+            P("M18.586 13.414L13.414 18.586", fill = false, stroke = true),
+        )),
         "Wifi" to Spec(24f, 24f, 2f, StrokeCap.Round, StrokeJoin.Round, listOf(
             P("M12 20h.01", fill = false, stroke = true),
             P("M2 8.82a15 15 0 0 1 20 0", fill = false, stroke = true),
@@ -899,6 +908,7 @@ object AAIcons {
         "pin" to "Pin",
         "pin.fill" to "Pin",
         "pin.slash" to "PinOff",
+        "point.3.connected.trianglepath.dotted" to "Waypoints",
         "plus" to "Plus",
         "puzzlepiece.extension" to "Puzzle",
         "qrcode.viewfinder" to "ScanQrCode",
