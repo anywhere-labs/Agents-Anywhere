@@ -220,21 +220,21 @@ struct SidebarView: View {
             Text("将立即断开与该设备的加密连接并清除本地信任与缓存。以后重新核对 8 位安全码即可再次连接。")
         }
         .alert(
-            "移除内网设备「\(removingLanDeviceTarget?.name ?? "该设备")」？",
+            "断开与「\(removingLanDeviceTarget?.name ?? "该设备")」的连接？",
             isPresented: Binding(
                 get: { removingLanDeviceTarget != nil },
                 set: { if !$0 { removingLanDeviceTarget = nil } }
             )
         ) {
             Button("取消", role: .cancel) { removingLanDeviceTarget = nil }
-            Button("移除设备", role: .destructive) {
-                if let target = removingLanDeviceTarget {
+            Button("断开连接", role: .destructive) {
+                if removingLanDeviceTarget != nil {
                     removingLanDeviceTarget = nil
-                    Task { await model.removeLanDirectDevice(deviceID: target.id) }
+                    Task { await model.disconnectLanPrimaryHost() }
                 }
             }
         } message: {
-            Text("将断开与这台电脑的内网加密连接并清除本地配对记录。不会删除电脑上的项目和对话。")
+            Text("将断开与这台电脑的局域网加密连接并清除本地连接状态，随后返回登录页。不会删除电脑上的项目和对话。")
         }
         .alert(
             "退出「\(leavingSharedDeviceTarget?.name ?? "该设备")」的共享？",
@@ -301,16 +301,14 @@ struct SidebarView: View {
                     }
                 }
 
-                // 2. `工作设备` Section
+                // 2. `工作设备` Section (always visible, even with a single LAN host; no `+` button in LAN mode)
                 SidebarCollapsibleSectionHeader(
                     title: "工作设备",
                     isExpanded: $devicesExpanded,
                     reduceMotion: reduceMotion
                 ) {
-                    SidebarHeaderIconButton(symbol: "plus", accessibilityLabel: "添加工作设备") {
-                        if model.isLanOnlyMode {
-                            model.showingLanConnectSheet = true
-                        } else {
+                    if !model.isLanOnlyMode {
+                        SidebarHeaderIconButton(symbol: "plus", accessibilityLabel: "添加工作设备") {
                             model.showingAddDevice = true
                         }
                     }
@@ -1735,7 +1733,7 @@ private struct SidebarDeviceCapsuleRow: View {
             if isLanDirect {
                 Divider()
                 Button(role: .destructive, action: onRemoveLanDevice) {
-                    Label("移除内网设备", systemImage: "trash")
+                    Label("断开连接", systemImage: "wifi.slash")
                 }
             } else if !isLan && isPaired && !isDowngradeProblem {
                 Divider()

@@ -83,17 +83,18 @@ struct LanDeviceGeneralView: View {
                         confirmsRemove = true
                     } label: {
                         HStack(spacing: 10) {
-                            AppSymbol("trash", size: 17)
+                            Image(systemName: "wifi.slash")
+                                .font(.system(size: 16, weight: .medium))
                                 .foregroundStyle(.red)
                                 .frame(width: 22, alignment: .center)
-                            Text("移除内网设备")
+                            Text("断开连接")
                                 .font(.body)
                                 .foregroundStyle(.red)
                         }
                         .padding(.vertical, 2)
                     }
                 } footer: {
-                    Text("仅移除本机保存的连接记录与本地信任，不会删除电脑上的项目和对话。")
+                    Text("将断开与这台电脑的局域网加密连接并清除本地连接状态，随后返回登录页。不会删除电脑上的项目和对话。")
                 }
 
             case .lanRelayed(let meta, let isHostOnline):
@@ -131,16 +132,16 @@ struct LanDeviceGeneralView: View {
         .onAppear {
             nameDraft = deviceName
         }
-        .alert("移除「\(deviceName)」？", isPresented: $confirmsRemove) {
+        .alert("断开与「\(deviceName)」的连接？", isPresented: $confirmsRemove) {
             Button("取消", role: .cancel) {}
-            Button("移除设备", role: .destructive) {
+            Button("断开连接", role: .destructive) {
                 Task {
-                    await model.removeLanDirectDevice(deviceID: deviceID)
+                    await model.disconnectLanPrimaryHost()
                     onRemoved()
                 }
             }
         } message: {
-            Text("将断开与这台电脑的内网加密连接并清除本地配对记录。之后可随时重新扫码或输入地址配对。")
+            Text("将断开与这台电脑的局域网加密连接并清除本地连接状态，随后返回登录页。不会删除电脑上的项目和对话。")
         }
     }
 
@@ -420,10 +421,11 @@ struct LanDirectConnectionSettingsView: View {
                         confirmsRemove = true
                     } label: {
                         HStack(spacing: 10) {
-                            AppSymbol("trash", size: 17)
+                            Image(systemName: "wifi.slash")
+                                .font(.system(size: 16, weight: .medium))
                                 .foregroundStyle(.red)
                                 .frame(width: 22, alignment: .center)
-                            Text("移除内网设备")
+                            Text("断开连接")
                                 .font(.body)
                                 .foregroundStyle(.red)
                         }
@@ -431,16 +433,16 @@ struct LanDirectConnectionSettingsView: View {
                 }
             }
         }
-        .alert("移除「\(deviceName)」？", isPresented: $confirmsRemove) {
+        .alert("断开与「\(deviceName)」的连接？", isPresented: $confirmsRemove) {
             Button("取消", role: .cancel) {}
-            Button("移除设备", role: .destructive) {
+            Button("断开连接", role: .destructive) {
                 Task {
-                    await model.removeLanDirectDevice(deviceID: deviceID)
+                    await model.disconnectLanPrimaryHost()
                     onRemoved()
                 }
             }
         } message: {
-            Text("将断开与这台电脑的内网加密连接并清除本地配对记录。以后可随时重新配对。")
+            Text("将断开与这台电脑的局域网加密连接并清除本地连接状态，随后返回登录页。不会删除电脑上的项目和对话。")
         }
     }
 

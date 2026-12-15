@@ -83,12 +83,11 @@ private struct RootContainerView: View {
                         let openManual = ProcessInfo.processInfo.environment["AA_DEBUG_OPEN_LOGIN_SHEET"] == "lan_manual"
                         LanConnectSheet(
                             model: model,
-                            fromSignIn: true,
                             initialRoute: openManual ? .manual : .root
                         )
                         .tint(.primary)
                         #else
-                        LanConnectSheet(model: model, fromSignIn: true)
+                        LanConnectSheet(model: model)
                             .tint(.primary)
                         #endif
                     }
@@ -112,14 +111,6 @@ private struct RootContainerView: View {
             }
             .sheet(isPresented: $model.showingAddDevice) {
                 AddDeviceGuideSheet(model: model)
-                    .tint(.primary)
-            }
-            .sheet(isPresented: $model.showingLanConnectSheet) {
-                LanConnectSheet(model: model, fromSignIn: false)
-                    .tint(.primary)
-            }
-            .sheet(isPresented: $model.showingSignInSheet) {
-                SignInView(model: model, isPresentedAsSheet: true)
                     .tint(.primary)
             }
             .sheet(item: $model.pairingDeviceTarget) { device in
@@ -195,9 +186,9 @@ private struct RootContainerView: View {
         let env = ProcessInfo.processInfo.environment
         if let lanPreview = env["AA_DEBUG_LAN_PREVIEW"], !lanPreview.isEmpty {
             model.seedDebugLanPreviewData(mode: lanPreview)
-            if lanPreview == "connect" {
-                try? await Task.sleep(for: .milliseconds(500))
-                model.showingLanConnectSheet = true
+            if lanPreview == "settings_lan" {
+                try? await Task.sleep(for: .milliseconds(450))
+                model.showingSettings = true
             } else if lanPreview == "settings_direct" {
                 try? await Task.sleep(for: .milliseconds(500))
                 model.deviceSettingsTarget = DeviceSettingsRequest(

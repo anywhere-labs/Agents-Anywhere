@@ -250,7 +250,6 @@ final class AppModel {
     var hasActiveWorkspace: Bool { isSignedIn || isLanWorkbenchActive }
     var isLanOnlyMode: Bool { !isSignedIn && isLanWorkbenchActive }
     var showingLanConnectSheet = false
-    var showingSignInSheet = false
     var pendingLanPairingURI: String?
 
     var cloudDevices: [ListDevicesResponseDeviceRecord] = []
@@ -770,21 +769,29 @@ final class AppModel {
         if let url = await auth.serverURL {
             self.serverURLText = url.absoluteString
         }
-        await hydratePersistedLanDevices()
         self.isSignedIn = signedIn
-        self.hasResolvedAuth = true
         if signedIn {
+            self.isLanWorkbenchActive = false
+            self.hasResolvedAuth = true
             await tunnels.setClientUserName(currentUser?.displayName)
             await startConnectedSession()
-            await probeAndRefreshAllLanDirectDevices()
             #if DEBUG
             DebugLaunch.applyPostAuthOptions(to: self)
             #endif
         } else if isLanWorkbenchActive {
-            await startLanOnlySession()
-            #if DEBUG
-            DebugLaunch.applyPostAuthOptions(to: self)
-            #endif
+            await hydratePersistedLanDevices()
+            if lanDirectDevices.isEmpty {
+                self.isLanWorkbenchActive = false
+                self.hasResolvedAuth = true
+            } else {
+                self.hasResolvedAuth = true
+                await startLanOnlySession()
+                #if DEBUG
+                DebugLaunch.applyPostAuthOptions(to: self)
+                #endif
+            }
+        } else {
+            self.hasResolvedAuth = true
         }
     }
 
@@ -992,7 +999,6 @@ final class AppModel {
         await auth.signOut()
         self.isSignedIn = false
         self.isLanWorkbenchActive = false
-        self.showingSignInSheet = false
         self.currentUser = nil
         self.serverWebOrigin = nil
         UserDefaults.standard.removeObject(forKey: "aa.v3.webOrigin")
@@ -1072,7 +1078,7 @@ final class AppModel {
                 refreshSessionLists()
             }
         }
-        if !lanDirectDevices.isEmpty {
+        if isLanOnlyMode && !lanDirectDevices.isEmpty {
             await probeAndRefreshAllLanDirectDevices()
         }
         syncDeviceSessionWatchers(forceRestart: forceWatcherRestart || !prunedDevices.isEmpty)
@@ -1278,6 +1284,15 @@ final class AppModel {
 
     func handleDeepLinkURL(_ url: URL) {
         if LanCrypto.parsePairingURI(url.absoluteString) != nil {
+            if isSignedIn {
+                showToast("当前已登录云端账号。若要在局域网内使用，请先退出当前账号。", tone: "info")
+                return
+            }
+            if isLanOnlyMode {
+                let name = primaryLanHost?.name ?? "当前设备"
+                showToast("当前已连接到「\(name)」。若要连接其他设备，请先在设置中断开连接。", tone: "info")
+                return
+            }
             pendingLanPairingURI = url.absoluteString
             showingLanConnectSheet = true
             return
@@ -2233,7 +2248,7 @@ final class AppModel {
             startWatchingDevices()
             refreshSessionLists()
         }
-        if !lanDirectDevices.isEmpty {
+        if isLanOnlyMode && !lanDirectDevices.isEmpty {
             await probeAndRefreshAllLanDirectDevices()
         }
         syncDeviceSessionWatchers(forceRestart: true)

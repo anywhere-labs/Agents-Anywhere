@@ -42,41 +42,78 @@ extension AppModel {
         )
     }
 
+    /// Single primary direct LAN host connected in mobile LAN-only mode.
+    var primaryLanHost: LanDirectDeviceRecord? {
+        _ = lanRevision
+        return lanDirectDevices.first
+    }
+
     // MARK: - No-Login LAN Workbench Lifecycle
 
+    /// Hydrates strictly at most 1 persisted direct LAN primary host (pruning any legacy extras).
     func hydratePersistedLanDevices() async {
         let stored = lanStore.allDevices()
-        lanDirectDevices = stored
-        for record in stored {
-            await tunnels.registerLanDirectDevice(record)
+        if let chosen = stored.sorted(by: { lhs, rhs in
+            let lKey = lhs.lastConnectedAt ?? lhs.addedAt
+            let rKey = rhs.lastConnectedAt ?? rhs.addedAt
+            return lKey > rKey
+        }).first {
+            for extra in stored where extra.deviceID != chosen.deviceID {
+                _ = try? lanStore.remove(deviceID: extra.deviceID)
+            }
+            lanDirectDevices = [chosen]
+            await tunnels.registerLanDirectDevice(chosen)
+        } else {
+            lanDirectDevices = []
         }
         rebuildUnifiedDevicesList()
     }
 
     /// Enters the local/LAN workbench without requiring cloud sign-in.
     func enterLanWorkbench() async {
+        guard !isSignedIn else { return }
         isLanWorkbenchActive = true
-        if !isSignedIn {
-            await startLanOnlySession()
-        }
+        await startLanOnlySession()
     }
 
-    /// Exits no-login LAN mode back to the welcome/sign-in screen while preserving saved LAN pairings.
-    func exitLanWorkbench() async {
-        guard !isSignedIn else { return }
+    /// Disconnects the current primary LAN host, clears local LAN connection state & tunnels,
+    /// and immediately returns to the sign-in welcome screen.
+    func disconnectLanPrimaryHost() async {
         for task in lanProbeTasks.values { task.cancel() }
         lanProbeTasks.removeAll()
         for dev in devices {
             stopDeviceSessionWatcher(deviceID: dev.id)
+            clearCachedDeviceState(deviceID: dev.id)
+            await cache?.deleteSessionSlice(deviceID: dev.id)
         }
+        let directIDs = lanDirectDevices.map(\.deviceID)
+        for id in directIDs {
+            try? trust.remove(deviceID: id)
+            await tunnels.unregisterLanDirectDevice(deviceID: id)
+        }
+        for peerID in lanRelayedPeers.keys {
+            await tunnels.unregisterLanRelayedPeer(deviceID: peerID)
+        }
+        try? lanStore.clearAll()
         await tunnels.closeAll()
+
+        lanDirectDevices = []
         lanDirectPresence = [:]
         lanDirectStatus = [:]
         lanRelayedPeersByHost = [:]
         lanRelayedPeers = [:]
-        isLanWorkbenchActive = false
+        mergedSessions = []
+        devicesLoaded = false
+        devicesError = nil
+        showingSettings = false
+        deviceSettingsTarget = nil
+        showingLanConnectSheet = false
         destination = .newSession()
+        isLanWorkbenchActive = false
+        lanRevision &+= 1
+        notifyTrustStateChanged()
         rebuildUnifiedDevicesList()
+        syncLiveActivity()
     }
 
     func startLanOnlySession() async {
@@ -99,11 +136,8 @@ extension AppModel {
     // MARK: - Unified Device List & Anti-Detour Reconciliation
 
     func replaceLanDirectRecordInMemory(_ record: LanDirectDeviceRecord) {
-        if let idx = lanDirectDevices.firstIndex(where: { $0.deviceID == record.deviceID }) {
-            lanDirectDevices[idx] = record
-        } else {
-            lanDirectDevices.append(record)
-        }
+        // Mobile LAN mode connects to strictly 1 primary host at a time.
+        lanDirectDevices = [record]
         lanRevision &+= 1
         rebuildUnifiedDevicesList()
     }
@@ -152,14 +186,26 @@ extension AppModel {
     }
 
     func rebuildUnifiedDevicesList() {
-        let cloudIDSet = Set(cloudDevices.map(\.id))
-        var combined: [ListDevicesResponseDeviceRecord] = cloudDevices
+        // Signed-in cloud accounts exclusively use cloud devices; LAN mode is a standalone signed-out mode.
+        if isSignedIn {
+            if devices != cloudDevices {
+                devices = cloudDevices
+            }
+            return
+        }
 
-        // 1) Direct LAN hosts (deduped against cloud devices by both `deviceID` and `cloudDeviceID`).
-        var firstLevelIDs = cloudIDSet
-        for rec in lanDirectDevices {
-            if cloudIDSet.contains(rec.deviceID) { continue }
-            if let cid = rec.cloudDeviceID, !cid.isEmpty, cloudIDSet.contains(cid) { continue }
+        guard isLanOnlyMode else {
+            if !devices.isEmpty {
+                devices = []
+            }
+            return
+        }
+
+        var combined: [ListDevicesResponseDeviceRecord] = []
+        var firstLevelIDs = Set<String>()
+
+        // 1) Strictly 1 primary direct LAN host.
+        if let rec = lanDirectDevices.first {
             firstLevelIDs.insert(rec.deviceID)
             if let cid = rec.cloudDeviceID, !cid.isEmpty { firstLevelIDs.insert(cid) }
 
@@ -180,7 +226,7 @@ extension AppModel {
             ))
         }
 
-        // 2) Strictly 1-hop relayed peers (anti-detour: never duplicate any first-level device).
+        // 2) Strictly 1-hop relayed peers hosted by the primary LAN host (anti-detour deduped).
         let sortedRelayed = lanRelayedPeers.values.sorted { lhs, rhs in
             if lhs.relayHostDeviceID != rhs.relayHostDeviceID {
                 return lhs.relayHostDeviceID < rhs.relayHostDeviceID
@@ -218,9 +264,28 @@ extension AppModel {
         _ record: LanDirectDeviceRecord,
         winningEndpoint: LanEndpointSpec?
     ) async {
-        if !isSignedIn && !isLanWorkbenchActive {
-            isLanWorkbenchActive = true
+        guard !isSignedIn else { return }
+
+        // Single-primary-host enforcement: replace any previously paired direct LAN host cleanly.
+        let previousHosts = lanDirectDevices.filter { $0.deviceID != record.deviceID }
+        for old in previousHosts {
+            lanProbeTasks.removeValue(forKey: old.deviceID)?.cancel()
+            stopDeviceSessionWatcher(deviceID: old.deviceID)
+            for peer in lanRelayedPeersByHost.removeValue(forKey: old.deviceID) ?? [] {
+                stopDeviceSessionWatcher(deviceID: peer.peerDeviceID)
+                clearCachedDeviceState(deviceID: peer.peerDeviceID)
+                await tunnels.unregisterLanRelayedPeer(deviceID: peer.peerDeviceID)
+            }
+            _ = try? lanStore.remove(deviceID: old.deviceID)
+            try? trust.remove(deviceID: old.deviceID)
+            await tunnels.unregisterLanDirectDevice(deviceID: old.deviceID)
+            lanDirectPresence.removeValue(forKey: old.deviceID)
+            lanDirectStatus.removeValue(forKey: old.deviceID)
+            clearCachedDeviceState(deviceID: old.deviceID)
         }
+        try? lanStore.upsert(record)
+
+        isLanWorkbenchActive = true
         await tunnels.registerLanDirectDevice(record)
         replaceLanDirectRecordInMemory(record)
         notifyTrustStateChanged()
@@ -237,7 +302,7 @@ extension AppModel {
         reconcileRelayedPeersAgainstFirstLevel()
         rebuildUnifiedDevicesList()
 
-        if !isSignedIn && cache == nil {
+        if cache == nil {
             await startLanOnlySession()
         } else {
             await refreshLanDirectDevice(deviceID: record.deviceID)
@@ -391,42 +456,13 @@ extension AppModel {
     }
 
     func removeLanDirectDevice(deviceID: String) async {
-        lanProbeTasks.removeValue(forKey: deviceID)?.cancel()
-        stopDeviceSessionWatcher(deviceID: deviceID)
-        let hostedPeerIDs = (lanRelayedPeersByHost.removeValue(forKey: deviceID) ?? []).map(\.peerDeviceID)
-        for peerID in hostedPeerIDs {
-            stopDeviceSessionWatcher(deviceID: peerID)
-            clearCachedDeviceState(deviceID: peerID)
-            await cache?.deleteSessionSlice(deviceID: peerID)
-            if case .device(let active) = destination, active == peerID {
-                destination = .newSession()
-            } else if case .conversation(let active, _) = destination, active == peerID {
-                destination = .newSession()
-            }
-        }
-        _ = try? lanStore.remove(deviceID: deviceID)
-        try? trust.remove(deviceID: deviceID)
-        await tunnels.unregisterLanDirectDevice(deviceID: deviceID)
-        lanDirectDevices.removeAll { $0.deviceID == deviceID }
-        lanDirectPresence.removeValue(forKey: deviceID)
-        lanDirectStatus.removeValue(forKey: deviceID)
-        clearCachedDeviceState(deviceID: deviceID)
-        await cache?.deleteSessionSlice(deviceID: deviceID)
-        reconcileRelayedPeersAgainstFirstLevel()
-        rebuildUnifiedDevicesList()
-        notifyTrustStateChanged()
-
-        if case .device(let active) = destination, active == deviceID {
-            destination = .newSession()
-        } else if case .conversation(let active, _) = destination, active == deviceID {
-            destination = .newSession()
-        }
-        syncLiveActivity()
+        guard isLanDirectDevice(deviceID) else { return }
+        await disconnectLanPrimaryHost()
     }
 
     #if DEBUG
-    /// Seeds in-memory-only (never written to Keychain/disk) sample direct LAN + 1-hop relayed
-    /// devices for visual Simulator QA (`AA_DEBUG_LAN_PREVIEW=...`).
+    /// Seeds in-memory-only (never written to Keychain/disk) sample single primary LAN host + optional
+    /// 1-hop relayed peer for visual Simulator QA (`AA_DEBUG_LAN_PREVIEW=...`).
     func seedDebugLanPreviewData(mode: String) {
         let directHost = LanDirectDeviceRecord(
             deviceID: "lan-debug-mac-studio",
@@ -453,18 +489,23 @@ extension AppModel {
             activeEndpoint: "10.0.4.18:17420",
             activeEndpointKind: "lan"
         )
-        if !lanDirectDevices.contains(where: { $0.deviceID == directHost.deviceID }) {
-            lanDirectDevices.append(directHost)
+        lanDirectDevices = [directHost]
+        lanDirectPresence = [directHost.deviceID: "online"]
+        lanDirectStatus = [
+            directHost.deviceID: LanDirectConnectionStatus(
+                activeEndpoint: "192.168.10.42:17420",
+                activeEndpointKind: "lan",
+                latencyMs: 3,
+                lastError: nil
+            )
+        ]
+        if mode == "single_host_only" {
+            lanRelayedPeersByHost = [:]
+            lanRelayedPeers = [:]
+        } else {
+            lanRelayedPeersByHost = [directHost.deviceID: [relayedPeer]]
+            lanRelayedPeers = [relayedPeer.peerDeviceID: relayedPeer]
         }
-        lanDirectPresence[directHost.deviceID] = "online"
-        lanDirectStatus[directHost.deviceID] = LanDirectConnectionStatus(
-            activeEndpoint: "192.168.10.42:17420",
-            activeEndpointKind: "lan",
-            latencyMs: 3,
-            lastError: nil
-        )
-        lanRelayedPeersByHost[directHost.deviceID] = [relayedPeer]
-        lanRelayedPeers[relayedPeer.peerDeviceID] = relayedPeer
         lanRevision &+= 1
         rebuildUnifiedDevicesList()
 

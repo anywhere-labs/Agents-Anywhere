@@ -51,6 +51,45 @@ extension View {
     }
 }
 
+/// Bilingual LAN-only Settings copy aligned with `docs/v3/lan-mode-spec.md`.
+private enum LanSettingsCopy {
+    private static var isEnglish: Bool {
+        if let appLang = Bundle.main.preferredLocalizations.first?.lowercased() {
+            if appLang.hasPrefix("zh") { return false }
+            if appLang.hasPrefix("en") { return true }
+        }
+        return Locale.preferredLanguages.first?.lowercased().hasPrefix("en") == true
+    }
+
+    static var deviceSettings: String {
+        isEnglish ? "Device Settings" : "设备设置"
+    }
+
+    static var disconnect: String {
+        isEnglish ? "Disconnect" : "断开连接"
+    }
+
+    static var cancel: String {
+        isEnglish ? "Cancel" : "取消"
+    }
+
+    static var disconnectFooterHint: String {
+        isEnglish
+            ? "To sign in to an account or connect to another device, disconnect from this device first."
+            : "若要登录账号或连接其他设备使用，请先断开此设备的连接。"
+    }
+
+    static func disconnectConfirmTitle(deviceName: String) -> String {
+        isEnglish ? "Disconnect from \"\(deviceName)\"?" : "断开与「\(deviceName)」的连接？"
+    }
+
+    static var disconnectConfirmMessage: String {
+        isEnglish
+            ? "This disconnects the encrypted local network session and returns to the sign-in screen. Projects and conversations on the computer will not be deleted."
+            : "将断开与这台电脑的局域网加密连接并清除本地连接状态，随后返回登录页。不会删除电脑上的项目和对话。"
+    }
+}
+
 /// Bilingual Help Center labels aligned with `apple-ux-writing` (shared by Settings & Sign-In).
 enum HelpCenterCopy {
     private static var isEnglish: Bool {
@@ -164,6 +203,7 @@ struct AccountSettingsSheet: View {
     @State private var path: [SettingsSubpageRoute] = []
     @State private var driveQuotaSummary: String?
     @State private var didApplyDebugSubpage = false
+    @State private var confirmsLanDisconnect = false
     @State private var webHost: PrewarmedSettingsWebHost
 
     init(model: AppModel, onRequestPushPermission: @escaping () -> Void = {}) {
@@ -243,56 +283,70 @@ struct AccountSettingsSheet: View {
                             SettingsRow(title: "同步加密（PIN）", symbol: "lock")
                         }
                     }
-                } else {
+                } else if let primaryHost = model.primaryLanHost {
+                    let hostRecord = model.devices.first(where: { $0.id == primaryHost.deviceID })
+                    let hostName = model.resolveDeviceDisplayName(deviceID: primaryHost.deviceID)
+                    let hostOnline = (model.lanDirectPresence[primaryHost.deviceID] == "online")
+                    let hostSwatch = DevicePalette.resolve(
+                        deviceID: primaryHost.deviceID,
+                        customColorID: hostRecord?.color ?? primaryHost.color
+                    ).color(for: colorScheme)
+
                     Section {
-                        VStack(alignment: .leading, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 16) {
                             HStack(spacing: 12) {
                                 Image(systemName: "wifi")
-                                    .font(.system(size: 20, weight: .semibold))
-                                    .foregroundStyle(.primary)
+                                    .font(.system(size: 18, weight: .semibold))
+                                    .foregroundStyle(hostOnline ? hostSwatch : Color.secondary)
                                     .frame(width: 36, height: 36)
                                     .background(AppTheme.secondaryFill(colorScheme), in: Circle())
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("局域网模式")
-                                        .font(.headline)
-                                    Text("当前在局域网内使用，已保存 \(model.lanDirectDevices.count) 台直连设备。")
-                                        .font(.footnote)
-                                        .foregroundStyle(.secondary)
-                                }
+                                Text(hostName)
+                                    .font(.title3.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
                             }
+
                             HStack(spacing: 10) {
                                 Button {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    let targetID = primaryHost.deviceID
                                     dismiss()
                                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                                        model.showingLanConnectSheet = true
+                                        model.deviceSettingsTarget = DeviceSettingsRequest(
+                                            deviceID: targetID,
+                                            initialSection: nil
+                                        )
                                     }
                                 } label: {
-                                    Label("添加内网设备", systemImage: "plus")
-                                        .font(.subheadline.weight(.medium))
-                                        .foregroundStyle(AppTheme.primaryText(colorScheme))
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 10)
-                                        .background(AppTheme.secondaryFill(colorScheme), in: Capsule())
-                                }
-                                .buttonStyle(.plain)
-
-                                Button {
-                                    dismiss()
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                                        model.showingSignInSheet = true
-                                    }
-                                } label: {
-                                    Text("登录云端账号")
+                                    Text(LanSettingsCopy.deviceSettings)
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(AppTheme.appBackground(colorScheme))
                                         .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 10)
+                                        .padding(.vertical, 11)
                                         .background(AppTheme.primaryText(colorScheme), in: Capsule())
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityIdentifier("settings.lan.deviceSettings")
+
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    confirmsLanDisconnect = true
+                                } label: {
+                                    Text(LanSettingsCopy.disconnect)
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(AppTheme.primaryText(colorScheme))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 11)
+                                        .background(AppTheme.secondaryFill(colorScheme), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("settings.lan.disconnect")
                             }
                         }
-                        .padding(.vertical, 4)
+                        .padding(.vertical, 6)
+                    } footer: {
+                        Text(LanSettingsCopy.disconnectFooterHint)
                     }
                 }
 
@@ -527,6 +581,22 @@ struct AccountSettingsSheet: View {
         .appSheetPresentation(.expanded)
         .onDisappear {
             webHost.teardown()
+        }
+        .alert(
+            LanSettingsCopy.disconnectConfirmTitle(
+                deviceName: model.primaryLanHost.map { model.resolveDeviceDisplayName(deviceID: $0.deviceID) } ?? ""
+            ),
+            isPresented: $confirmsLanDisconnect
+        ) {
+            Button(LanSettingsCopy.cancel, role: .cancel) {}
+            Button(LanSettingsCopy.disconnect, role: .destructive) {
+                Task {
+                    await model.disconnectLanPrimaryHost()
+                    dismiss()
+                }
+            }
+        } message: {
+            Text(LanSettingsCopy.disconnectConfirmMessage)
         }
     }
 

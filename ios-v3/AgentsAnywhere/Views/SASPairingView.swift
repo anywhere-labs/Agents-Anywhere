@@ -48,26 +48,6 @@ struct AddDeviceGuideSheet: View {
 
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 8) {
-                            Image(systemName: "wifi")
-                                .font(.title3.weight(.semibold))
-                            Text("内网 / VPN 直连设备")
-                                .font(.title3.weight(.bold))
-                        }
-                        Text("在同一局域网或 Tailscale、ZeroTier、WireGuard 等虚拟内网中直接加密连接电脑，无需经云端转发。")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                        AppGlassButton("扫描或添加内网设备", systemImage: "wifi", style: .prominent) {
-                            dismiss()
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                                model.showingLanConnectSheet = true
-                            }
-                        }
-                    }
-
-                    Divider()
-
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 8) {
                             Image(systemName: "person.2")
                                 .font(.title3.weight(.semibold))
                             Text("加入他人共享的设备")

@@ -163,9 +163,7 @@ private enum ActiveAuthSheet: Identifiable {
 
 struct SignInView: View {
     @Bindable var model: AppModel
-    var isPresentedAsSheet: Bool = false
 
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var activeSheet: ActiveAuthSheet?
     @State private var didApplyDebugSheet = false
@@ -191,25 +189,18 @@ struct SignInView: View {
                         activeSheet = .manual(.chooser)
                     }
 
-                    if !isPresentedAsSheet {
-                        AppGlassButton(
-                            LanEntryCopy.useOnLocalNetwork,
-                            systemImage: "wifi"
-                        ) {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            model.showingLanConnectSheet = true
-                        }
-                        .accessibilityIdentifier("signin.lanDirect")
+                    AppGlassButton(
+                        LanEntryCopy.useOnLocalNetwork,
+                        systemImage: "wifi"
+                    ) {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        model.showingLanConnectSheet = true
                     }
+                    .accessibilityIdentifier("signin.lanDirect")
                 }
                 .frame(maxWidth: 340)
             }
             .navigationTitle("")
-            .toolbar {
-                if isPresentedAsSheet {
-                    SheetCloseToolbar { dismiss() }
-                }
-            }
             .safeAreaInset(edge: .bottom) {
                 HStack(spacing: 14) {
                     Button {
@@ -277,11 +268,6 @@ struct SignInView: View {
                 }
             }
             #endif
-        }
-        .onChange(of: model.isSignedIn) { _, signedIn in
-            if signedIn && isPresentedAsSheet {
-                dismiss()
-            }
         }
     }
 }

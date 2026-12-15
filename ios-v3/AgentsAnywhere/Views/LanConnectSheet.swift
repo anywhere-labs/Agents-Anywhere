@@ -30,7 +30,6 @@ private enum LanConnectRoute: Hashable {
 
 struct LanConnectSheet: View {
     @Bindable var model: AppModel
-    var fromSignIn: Bool = false
     var initialRoute: LanConnectInitialRoute = .root
 
     enum LanConnectInitialRoute {
@@ -143,10 +142,6 @@ struct LanConnectSheet: View {
     private var discoveryRootView: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                if fromSignIn && !model.lanDirectDevices.isEmpty {
-                    savedLanWorkspaceBanner
-                }
-
                 if let scannerError {
                     HStack(alignment: .top, spacing: 10) {
                         AppSymbol("exclamationmark.triangle", size: 16)
@@ -279,50 +274,11 @@ struct LanConnectSheet: View {
                 .ignoresSafeArea(edges: .bottom)
             }
         }
-        .navigationTitle(fromSignIn ? LanEntryCopy.useOnLocalNetwork : "添加内网设备")
+        .navigationTitle(LanEntryCopy.useOnLocalNetwork)
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
             SheetCloseToolbar { closeSheet() }
         }
-    }
-
-    private var savedLanWorkspaceBanner: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "wifi")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.primary)
-                .frame(width: 30, height: 30)
-                .background(AppTheme.secondaryFill(colorScheme), in: Circle())
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text("已保存 \(model.lanDirectDevices.count) 台内网设备")
-                    .font(.subheadline.weight(.semibold))
-                Text("可直接进入工作台继续使用")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer(minLength: 8)
-
-            Button {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                Task {
-                    await model.enterLanWorkbench()
-                    dismiss()
-                }
-            } label: {
-                Text("进入")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(AppTheme.appBackground(colorScheme))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
-                    .background(AppTheme.primaryText(colorScheme), in: Capsule())
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background(AppTheme.cardFill(colorScheme), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     private func discoveredHostRow(host: LanBonjourCandidate, alreadyAdded: Bool) -> some View {
