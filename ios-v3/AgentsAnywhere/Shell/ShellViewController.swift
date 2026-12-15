@@ -167,10 +167,13 @@ final class ShellSplitViewController: UISplitViewController, UISplitViewControll
         #if DEBUG
         if !didApplyDebugSidebar && DebugLaunch.shouldOpenSidebarOnLaunch {
             didApplyDebugSidebar = true
-            if isCollapsed {
-                drawerState.isOpen = true
-            } else {
-                show(.primary)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                guard let self else { return }
+                if self.isCollapsed {
+                    self.drawerState.isOpen = true
+                } else {
+                    self.show(.primary)
+                }
             }
         }
         #endif

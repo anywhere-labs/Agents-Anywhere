@@ -404,6 +404,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             _ = model.devicesLoaded
             _ = model.chatFontSize
             _ = model.trustRevision
+            _ = model.lanRevision
         } onChange: { [weak self] in
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -904,12 +905,16 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     private func updateDeviceRecoveryBanner() {
         guard case .device(let deviceID) = currentDestination,
               let dev = model.devices.first(where: { $0.id == deviceID }),
-              (model.isDeviceDowngraded(dev) || (dev.modeHint == "encrypted" && !model.isDevicePaired(dev.id)))
+              (model.isLanDevice(dev.id)
+                || model.isDeviceDowngraded(dev)
+                || (dev.modeHint == "encrypted" && !model.isDevicePaired(dev.id)))
         else {
             teardownDeviceRecoveryBanner()
             return
         }
         if deviceRecoveryBannerHosting != nil && deviceRecoveryBannerDeviceID == deviceID {
+            bannerLayer.isHidden = false
+            view.bringSubviewToFront(bannerLayer)
             return
         }
         teardownDeviceRecoveryBanner()
@@ -920,6 +925,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 guard let self else { return }
                 if self.bannerLayer.regions != regions {
                     self.bannerLayer.regions = regions
+                    self.scheduleInsetOnlySync(delayNanoseconds: 60_000_000)
                 }
             }
         )
@@ -941,6 +947,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         deviceRecoveryBannerDeviceID = deviceID
         bannerLayer.isHidden = false
         view.bringSubviewToFront(bannerLayer)
+        scheduleInsetOnlySync(delayNanoseconds: 60_000_000)
     }
 
     private func teardownConversationChrome() {
@@ -963,8 +970,10 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             bannerHost.removeFromParent()
             bannerHosting = nil
         }
-        bannerLayer.regions = []
-        bannerLayer.isHidden = true
+        if deviceRecoveryBannerHosting == nil {
+            bannerLayer.regions = []
+            bannerLayer.isHidden = true
+        }
         bottomBarMetrics = nil
         barInsetSyncTask?.cancel()
         barInsetSyncTask = nil
@@ -1856,7 +1865,14 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     }
 
     private func currentInsets() -> BridgeInsets {
-        let top = Double(view.safeAreaInsets.top.rounded())
+        var extraTop: CGFloat = 0
+        if case .device(let deviceID) = currentDestination,
+           deviceRecoveryBannerHosting != nil,
+           model.isLanDevice(deviceID) {
+            let measured = bannerLayer.regions.map(\.maxY).max() ?? 0
+            extraTop = measured > 10 ? (measured + 4) : 56
+        }
+        let top = Double((view.safeAreaInsets.top + extraTop).rounded())
         let bottom: Double
         if case .conversation = currentDestination {
             // Keep CSS `--aa-inset-bottom` fixed at the resting collapsed bottom bar height.
@@ -2098,6 +2114,10 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             overlays.presentSafari(urlString: urlString)
 
         case .navOpenDrive(let refOrPath):
+            if model.isLanOnlyMode {
+                overlays.presentToast(message: "云盘需要登录云端账号后使用。", tone: "info")
+                return
+            }
             model.destination = .drive(path: refOrPath)
             configure(for: model.destination)
 
@@ -2296,8 +2316,14 @@ private struct DeviceRecoveryBannerOverlay: View {
     let deviceID: String
     let onRegionsChanged: ([CGRect]) -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
+
     private var device: ListDevicesResponseDeviceRecord? {
         appModel.devices.first(where: { $0.id == deviceID })
+    }
+
+    private var connectionKind: DeviceConnectionKind {
+        appModel.deviceConnectionKind(deviceID)
     }
 
     private var isDowngraded: Bool {
@@ -2305,58 +2331,152 @@ private struct DeviceRecoveryBannerOverlay: View {
     }
 
     private var isUnpairedEncrypted: Bool {
-        guard let dev = device else { return false }
+        guard let dev = device, !connectionKind.isLan else { return false }
         return dev.modeHint == "encrypted" && !appModel.isDevicePaired(dev.id)
+    }
+
+    private var deviceColor: Color {
+        DevicePalette.resolve(deviceID: deviceID, customColorID: device?.color).color(for: colorScheme)
     }
 
     var body: some View {
         ZStack {
-            if isDowngraded {
+            switch connectionKind {
+            case .lanDirect(let record, let status, let isOnline):
                 HStack(spacing: 8) {
-                    AppSymbol("exclamationmark.shield", size: 15)
-                        .foregroundStyle(.orange)
-                    Text("已切回标准保护并拦截")
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    Button("以标准保护重新连接") {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        appModel.requestNormalModeFallbackPrompt(deviceID: deviceID)
-                    }
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.orange)
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 9)
-                .glassEffect(.regular, in: .capsule)
-                .chromeRegion("device_recovery_banner")
-                .padding(.top, 8)
-                .padding(.horizontal, 18)
-            } else if isUnpairedEncrypted, let dev = device {
-                HStack(spacing: 8) {
-                    AppSymbol("lock", size: 14)
-                        .foregroundStyle(.secondary)
-                    Text("端到端加密设备未配对")
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    if dev.presence == "online" {
-                        Button("核对安全码并连接") {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            appModel.pairingDeviceTarget = dev
+                    Image(systemName: "wifi")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(isOnline ? deviceColor : Color.secondary)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(isOnline ? "内网直连 · 端到端加密" : "内网直连 · 当前离线")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        if let ep = status.activeEndpoint ?? record.lastGoodEndpoint {
+                            let badge = LanEndpointKind.from(status.activeEndpointKind).shortBadge
+                            Text(isOnline ? "\(badge) · \(ep)" : "上次地址 \(ep)")
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
                         }
-                        .font(.footnote.weight(.semibold))
+                    }
+                    Spacer(minLength: 4)
+                    if !isOnline {
+                        Button("重试") {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            Task { await appModel.refreshLanDirectDevice(deviceID: deviceID) }
+                        }
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(.primary)
                         .buttonStyle(.plain)
                     }
+                    Button("地址管理") {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        appModel.deviceSettingsTarget = DeviceSettingsRequest(
+                            deviceID: deviceID,
+                            initialSection: .lanConnection
+                        )
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .buttonStyle(.plain)
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 14)
                 .padding(.vertical, 9)
                 .glassEffect(.regular, in: .capsule)
                 .chromeRegion("device_recovery_banner")
                 .padding(.top, 8)
-                .padding(.horizontal, 18)
+                .padding(.horizontal, 16)
+
+            case .lanRelayed(let meta, let isHostOnline):
+                let peerOnline = isHostOnline && (meta.status == "online")
+                HStack(spacing: 8) {
+                    Image(systemName: "wifi")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(peerOnline ? deviceColor : (isHostOnline ? Color.secondary : Color.orange))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("经由 \(meta.relayHostName) 跳转")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Text(
+                            !isHostOnline
+                                ? "跳板主机当前离线"
+                                : "本机 ⇄ \(meta.relayHostName) ⇄ \(meta.name)"
+                        )
+                        .font(.caption2)
+                        .foregroundStyle(isHostOnline ? Color.secondary : Color.orange)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    }
+                    Spacer(minLength: 4)
+                    Button("链路详情") {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        appModel.deviceSettingsTarget = DeviceSettingsRequest(
+                            deviceID: deviceID,
+                            initialSection: .lanRelay
+                        )
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .glassEffect(.regular, in: .capsule)
+                .chromeRegion("device_recovery_banner")
+                .padding(.top, 8)
+                .padding(.horizontal, 16)
+
+            case .cloud:
+                if isDowngraded {
+                    HStack(spacing: 8) {
+                        AppSymbol("exclamationmark.shield", size: 15)
+                            .foregroundStyle(.orange)
+                        Text("已切回标准保护并拦截")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Button("以标准保护重新连接") {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            appModel.requestNormalModeFallbackPrompt(deviceID: deviceID)
+                        }
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.orange)
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .glassEffect(.regular, in: .capsule)
+                    .chromeRegion("device_recovery_banner")
+                    .padding(.top, 8)
+                    .padding(.horizontal, 18)
+                } else if isUnpairedEncrypted, let dev = device {
+                    HStack(spacing: 8) {
+                        AppSymbol("lock", size: 14)
+                            .foregroundStyle(.secondary)
+                        Text("端到端加密设备未配对")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        if dev.presence == "online" {
+                            Button("核对安全码并连接") {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                appModel.pairingDeviceTarget = dev
+                            }
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .glassEffect(.regular, in: .capsule)
+                    .chromeRegion("device_recovery_banner")
+                    .padding(.top, 8)
+                    .padding(.horizontal, 18)
+                }
             }
         }
         .frame(maxWidth: .infinity)
@@ -2380,12 +2500,20 @@ private struct NewSessionTopWordmarkView: View {
 
 private struct HomeAccountAvatarView: View {
     @Bindable var model: AppModel
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        AccountAvatarView(
-            displayName: model.currentUser?.label ?? "?",
-            avatarURL: model.currentUserAvatarURL,
-            size: 32
-        )
+        if model.isLanOnlyMode {
+            Image(systemName: "wifi")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(AppTheme.primaryText(colorScheme))
+                .frame(width: 32, height: 32)
+        } else {
+            AccountAvatarView(
+                displayName: model.currentUser?.label ?? "?",
+                avatarURL: model.currentUserAvatarURL,
+                size: 32
+            )
+        }
     }
 }

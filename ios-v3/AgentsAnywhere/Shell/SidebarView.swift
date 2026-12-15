@@ -69,6 +69,7 @@ struct SidebarView: View {
     @State private var projectRenameText = ""
     @State private var dropTargetProjectID: String?
     @State private var unpairingDeviceTarget: ListDevicesResponseDeviceRecord?
+    @State private var removingLanDeviceTarget: ListDevicesResponseDeviceRecord?
     @State private var leavingSharedDeviceTarget: ListDevicesResponseDeviceRecord?
 
     private var expandAnimation: Animation? {
@@ -93,13 +94,14 @@ struct SidebarView: View {
         filterDeviceID != "all" || filterAgentID != "all"
     }
 
-    /// Remote encrypted devices (`modeHint == "encrypted"`), downgraded pinned E2EE devices, and
+    /// Remote cloud encrypted devices (`modeHint == "encrypted"`), downgraded pinned E2EE devices, and
     /// shared devices (`ownership == "shared"`) stay isolated in Pane 2 so they never mix into the
-    /// personal workbench lists on Pane 1.
+    /// personal workbench lists on Pane 1. LAN-connected devices (direct & 1-hop relayed) stay directly
+    /// in Pane 1 so LAN-only workspaces surface projects & conversations cleanly.
     private var isolatedDrillDeviceIDs: Set<String> {
         Set(
             model.devices
-                .filter { $0.modeHint == "encrypted" || model.isDeviceDowngraded($0) || $0.isShared }
+                .filter { !model.isLanDevice($0.id) && ($0.modeHint == "encrypted" || model.isDeviceDowngraded($0) || $0.isShared) }
                 .map(\.id)
         )
     }
@@ -218,6 +220,23 @@ struct SidebarView: View {
             Text("将立即断开与该设备的加密连接并清除本地信任与缓存。以后重新核对 8 位安全码即可再次连接。")
         }
         .alert(
+            "移除内网设备「\(removingLanDeviceTarget?.name ?? "该设备")」？",
+            isPresented: Binding(
+                get: { removingLanDeviceTarget != nil },
+                set: { if !$0 { removingLanDeviceTarget = nil } }
+            )
+        ) {
+            Button("取消", role: .cancel) { removingLanDeviceTarget = nil }
+            Button("移除设备", role: .destructive) {
+                if let target = removingLanDeviceTarget {
+                    removingLanDeviceTarget = nil
+                    Task { await model.removeLanDirectDevice(deviceID: target.id) }
+                }
+            }
+        } message: {
+            Text("将断开与这台电脑的内网加密连接并清除本地配对记录。不会删除电脑上的项目和对话。")
+        }
+        .alert(
             "退出「\(leavingSharedDeviceTarget?.name ?? "该设备")」的共享？",
             isPresented: Binding(
                 get: { leavingSharedDeviceTarget != nil },
@@ -271,13 +290,15 @@ struct SidebarView: View {
                 }
                 .padding(.top, 4)
 
-                SidebarCapsuleMenuRow(
-                    title: "云盘",
-                    symbol: "cloud",
-                    isSelected: isDriveSelected
-                ) {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    onSelectDestination(.drive(path: "/"))
+                if !model.isLanOnlyMode {
+                    SidebarCapsuleMenuRow(
+                        title: "云盘",
+                        symbol: "cloud",
+                        isSelected: isDriveSelected
+                    ) {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onSelectDestination(.drive(path: "/"))
+                    }
                 }
 
                 // 2. `工作设备` Section
@@ -287,7 +308,11 @@ struct SidebarView: View {
                     reduceMotion: reduceMotion
                 ) {
                     SidebarHeaderIconButton(symbol: "plus", accessibilityLabel: "添加工作设备") {
-                        model.showingAddDevice = true
+                        if model.isLanOnlyMode {
+                            model.showingLanConnectSheet = true
+                        } else {
+                            model.showingAddDevice = true
+                        }
                     }
                 }
                 .padding(.top, 12)
@@ -326,6 +351,8 @@ struct SidebarView: View {
                                     device: device,
                                     isPaired: model.isDevicePaired(device.id),
                                     isDowngradeProblem: model.isDeviceDowngraded(device),
+                                    isLan: model.isLanDevice(device.id),
+                                    isLanDirect: model.isLanDirectDevice(device.id),
                                     showsDrillChevron: isIsolated,
                                     isSelected: isSelected,
                                     onTap: {
@@ -353,6 +380,9 @@ struct SidebarView: View {
                                     },
                                     onUnpair: {
                                         unpairingDeviceTarget = device
+                                    },
+                                    onRemoveLanDevice: {
+                                        removingLanDeviceTarget = device
                                     },
                                     onLeaveShare: {
                                         leavingSharedDeviceTarget = device
@@ -1284,15 +1314,22 @@ struct SidebarView: View {
                     Button {
                         model.showingSettings = true
                     } label: {
-                        AccountAvatarView(
-                            displayName: model.currentUser?.label ?? "?",
-                            avatarURL: model.currentUserAvatarURL,
-                            size: 38
-                        )
+                        if model.isLanOnlyMode {
+                            Image(systemName: "wifi")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(AppTheme.primaryText(colorScheme))
+                                .frame(width: 38, height: 38)
+                        } else {
+                            AccountAvatarView(
+                                displayName: model.currentUser?.label ?? "?",
+                                avatarURL: model.currentUserAvatarURL,
+                                size: 38
+                            )
+                        }
                     }
                     .buttonStyle(.glass)
                     .buttonBorderShape(.circle)
-                    .accessibilityLabel("账号与设置")
+                    .accessibilityLabel(model.isLanOnlyMode ? "内网模式与设置" : "账号与设置")
 
                     if model.updateState.hasUnignoredUpdate {
                         Button {
@@ -1615,6 +1652,8 @@ private struct SidebarDeviceCapsuleRow: View {
     let device: ListDevicesResponseDeviceRecord
     let isPaired: Bool
     let isDowngradeProblem: Bool
+    let isLan: Bool
+    let isLanDirect: Bool
     let showsDrillChevron: Bool
     let isSelected: Bool
     let onTap: () -> Void
@@ -1624,10 +1663,11 @@ private struct SidebarDeviceCapsuleRow: View {
     let onPair: () -> Void
     let onConfirmNormalFallback: () -> Void
     let onUnpair: () -> Void
+    let onRemoveLanDevice: () -> Void
     let onLeaveShare: () -> Void
 
     private var isOnline: Bool { device.presence == "online" }
-    private var needsPairing: Bool { device.modeHint == "encrypted" && !isPaired }
+    private var needsPairing: Bool { !isLan && device.modeHint == "encrypted" && !isPaired }
 
     var body: some View {
         Button(action: onTap) {
@@ -1635,7 +1675,8 @@ private struct SidebarDeviceCapsuleRow: View {
                 DeviceStatusIconView(
                     device: device,
                     isPaired: isPaired,
-                    isDowngradeProblem: isDowngradeProblem
+                    isDowngradeProblem: isDowngradeProblem,
+                    isLan: isLan
                 )
                 Text(device.name)
                     .font(isSelected ? .body.weight(.medium) : .body)
@@ -1691,7 +1732,12 @@ private struct SidebarDeviceCapsuleRow: View {
             } label: {
                 Label("复制设备 ID", systemImage: "doc.on.doc")
             }
-            if isPaired && !isDowngradeProblem {
+            if isLanDirect {
+                Divider()
+                Button(role: .destructive, action: onRemoveLanDevice) {
+                    Label("移除内网设备", systemImage: "trash")
+                }
+            } else if !isLan && isPaired && !isDowngradeProblem {
                 Divider()
                 Button(role: .destructive, action: onUnpair) {
                     Label("取消配对", systemImage: "lock.slash")

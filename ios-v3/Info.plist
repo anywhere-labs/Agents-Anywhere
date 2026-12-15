@@ -20,9 +20,13 @@
 		<string>INSendMessageIntent</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
-	<string>用于扫描网页端登录二维码，或拍摄照片附加到对话中。</string>
+	<string>用于扫描登录与内网配对二维码，或拍摄照片附加到对话中。</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>用于连接局域网内自托管的 Agents Anywhere 服务器。</string>
+	<string>用于发现并直连同一局域网或虚拟内网中的 Agents Anywhere 工作电脑与自托管服务器。</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_agents-anywhere._tcp</string>
+	</array>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -31,6 +35,14 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>agents-anywhere</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER).lan</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>aa-lan</string>
 			</array>
 		</dict>
 	</array>

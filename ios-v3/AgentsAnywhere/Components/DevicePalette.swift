@@ -135,6 +135,7 @@ enum DevicePalette {
 }
 
 /// Mirrors `web-v3`'s `<DeviceStatusIcon>`:
+/// - `lan` (direct or 1-hop relayed): `wifi` SF Symbol tinted with semantic device color (or neutral grey when offline)
 /// - `online` (normal): `8pt` semantic colored circle
 /// - `locked` (`online` + `encrypted` + unpaired): `lock` icon
 /// - `unlocked` (`online` + `encrypted` + paired): `lock.open` icon + `6pt` semantic colored badge dot
@@ -146,6 +147,7 @@ struct DeviceStatusIconView: View {
     let device: ListDevicesResponseDeviceRecord
     let isPaired: Bool
     let isDowngradeProblem: Bool
+    var isLan: Bool = false
     /// When `true`, collapses the fixed 16pt alignment box around simple 8pt dots so a leading dot
     /// aligns flush with a navigation large title above it (e.g. `DeviceSettingsSheet` header).
     var compactLeading: Bool = false
@@ -157,12 +159,16 @@ struct DeviceStatusIconView: View {
     }
 
     private var isDotVariant: Bool {
-        !device.isShared && (!isOnline || isDowngradeProblem || !isEncrypted)
+        !isLan && !device.isShared && (!isOnline || isDowngradeProblem || !isEncrypted)
     }
 
     var body: some View {
         ZStack {
-            if device.isShared {
+            if isLan {
+                Image(systemName: "wifi")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(isOnline ? swatchColor : Color.secondary.opacity(0.45))
+            } else if device.isShared {
                 let dotColor: Color = {
                     if !isOnline { return Color.secondary.opacity(0.42) }
                     if isDowngradeProblem { return Color.orange }

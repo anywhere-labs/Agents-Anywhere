@@ -14,11 +14,30 @@ public struct DeviceTunnelInfo: Sendable, Hashable {
     public let deviceID: String
     public let encrypted: Bool
     public let tunnelID: String
+    public let isLan: Bool
+    public let isRelayed: Bool
+    public let activeEndpoint: String?
+    public let activeEndpointKind: String?
+    public let relayHostDeviceID: String?
 
-    public init(deviceID: String, encrypted: Bool, tunnelID: String) {
+    public init(
+        deviceID: String,
+        encrypted: Bool,
+        tunnelID: String,
+        isLan: Bool = false,
+        isRelayed: Bool = false,
+        activeEndpoint: String? = nil,
+        activeEndpointKind: String? = nil,
+        relayHostDeviceID: String? = nil
+    ) {
         self.deviceID = deviceID
         self.encrypted = encrypted
         self.tunnelID = tunnelID
+        self.isLan = isLan
+        self.isRelayed = isRelayed
+        self.activeEndpoint = activeEndpoint
+        self.activeEndpointKind = activeEndpointKind
+        self.relayHostDeviceID = relayHostDeviceID
     }
 }
 
@@ -41,7 +60,8 @@ public enum DeviceBusinessServices {
 public actor DeviceTunnelPool {
     public struct PooledTunnel: Sendable {
         public let id: UUID
-        public let mesh: Mesh
+        public let rpc: any MeshCallRPC
+        public let mesh: Mesh?
         public let info: DeviceTunnelInfo
         public let expiresAt: Date?
         public let pinnedPub: String?
@@ -54,6 +74,23 @@ public actor DeviceTunnelPool {
             pinnedPub: String? = nil
         ) {
             self.id = id
+            self.rpc = mesh
+            self.mesh = mesh
+            self.info = info
+            self.expiresAt = expiresAt
+            self.pinnedPub = pinnedPub
+        }
+
+        public init(
+            id: UUID = UUID(),
+            rpc: any MeshCallRPC,
+            mesh: Mesh? = nil,
+            info: DeviceTunnelInfo,
+            expiresAt: Date?,
+            pinnedPub: String? = nil
+        ) {
+            self.id = id
+            self.rpc = rpc
             self.mesh = mesh
             self.info = info
             self.expiresAt = expiresAt
@@ -97,18 +134,98 @@ public actor DeviceTunnelPool {
     private let issuer: any TunnelIssuer
     private let trust: TrustStore
     private let identity: ClientIdentityStore
+    private let lanHTTP: LanHTTPClient
+    private let lanProber: LanEndpointProber
     private var pool: [String: PooledTunnel] = [:]
     private var opening: [String: (id: UUID, task: Task<PooledTunnel, Error>)] = [:]
     private var generation: [String: UInt64] = [:]
     private var modeHints: [String: String] = [:]
     private var e2ePublicKeyHints: [String: String] = [:]
+    private var lanDirectDevices: [String: LanDirectDeviceRecord] = [:]
+    private var lanRelayedPeers: [String: LanRelayedDeviceMeta] = [:]
+    private var lanClockOffsetsMs: [String: Int64] = [:]
     private var clientUserName: String?
     private var clientRevokedHandler: (@Sendable (String) -> Void)?
+    private var lanEndpointConnectedHandler: (@Sendable (String, LanEndpointSpec, [LanEndpointSpec], LanHelloPayload, Int) -> Void)?
+    private var lanConnectionFailedHandler: (@Sendable (String, String) -> Void)?
 
-    public init(issuer: any TunnelIssuer, trust: TrustStore, identity: ClientIdentityStore) {
+    public init(
+        issuer: any TunnelIssuer,
+        trust: TrustStore,
+        identity: ClientIdentityStore,
+        lanTransport: any LanHTTPTransport = URLSessionLanHTTPTransport()
+    ) {
         self.issuer = issuer
         self.trust = trust
         self.identity = identity
+        let lanClient = LanHTTPClient(transport: lanTransport)
+        self.lanHTTP = lanClient
+        self.lanProber = LanEndpointProber(client: lanClient)
+    }
+
+    public func setLanEndpointConnectedHandler(
+        _ handler: (@Sendable (String, LanEndpointSpec, [LanEndpointSpec], LanHelloPayload, Int) -> Void)?
+    ) {
+        self.lanEndpointConnectedHandler = handler
+    }
+
+    public func setLanConnectionFailedHandler(_ handler: (@Sendable (String, String) -> Void)?) {
+        self.lanConnectionFailedHandler = handler
+    }
+
+    public func registerLanDirectDevice(_ record: LanDirectDeviceRecord) {
+        let previous = lanDirectDevices[record.deviceID]
+        lanDirectDevices[record.deviceID] = record
+        modeHints[record.deviceID] = "encrypted"
+        e2ePublicKeyHints[record.deviceID] = record.e2ePublicKey
+        // If user pinned/unpinned an endpoint and it differs from the currently active socket, drop pooled tunnel.
+        if let previous, previous.pinnedEndpoint != record.pinnedEndpoint {
+            if let existing = pool.removeValue(forKey: record.deviceID) {
+                generation[record.deviceID, default: 0] &+= 1
+                Task { await existing.mesh?.close() }
+            }
+        }
+    }
+
+    public func unregisterLanDirectDevice(deviceID: String) async {
+        lanDirectDevices.removeValue(forKey: deviceID)
+        lanClockOffsetsMs.removeValue(forKey: deviceID)
+        await invalidate(deviceID: deviceID)
+        await unregisterLanRelayedPeers(hostedBy: deviceID)
+    }
+
+    public func registerLanRelayedPeer(_ peer: LanRelayedDeviceMeta) {
+        // Strict 1-hop invariant: never register a relayed peer if its jump host isn't direct or if it duplicates a direct device.
+        guard lanDirectDevices[peer.peerDeviceID] == nil else { return }
+        lanRelayedPeers[peer.peerDeviceID] = peer
+        modeHints[peer.peerDeviceID] = "encrypted"
+    }
+
+    public func unregisterLanRelayedPeer(deviceID: String) async {
+        lanRelayedPeers.removeValue(forKey: deviceID)
+        await invalidate(deviceID: deviceID)
+    }
+
+    public func unregisterLanRelayedPeers(hostedBy hostDeviceID: String) async {
+        let victims = lanRelayedPeers.values
+            .filter { $0.relayHostDeviceID == hostDeviceID }
+            .map(\.peerDeviceID)
+        for peerID in victims {
+            lanRelayedPeers.removeValue(forKey: peerID)
+            await invalidate(deviceID: peerID)
+        }
+    }
+
+    public func isLanDirectDevice(_ deviceID: String) -> Bool {
+        lanDirectDevices[deviceID] != nil
+    }
+
+    public func isLanRelayedDevice(_ deviceID: String) -> Bool {
+        lanRelayedPeers[deviceID] != nil
+    }
+
+    public func isLanDevice(_ deviceID: String) -> Bool {
+        lanDirectDevices[deviceID] != nil || lanRelayedPeers[deviceID] != nil
     }
 
     public func setClientUserName(_ displayName: String?) async {
@@ -152,7 +269,10 @@ public actor DeviceTunnelPool {
     }
 
     public func requiresE2EE(_ deviceID: String) -> Bool {
-        trust.record(for: deviceID)?.requireE2EE == true || modeHints[deviceID] == "encrypted"
+        lanDirectDevices[deviceID] != nil
+            || lanRelayedPeers[deviceID] != nil
+            || trust.record(for: deviceID)?.requireE2EE == true
+            || modeHints[deviceID] == "encrypted"
     }
 
     public func tunnelInfo(_ deviceID: String) -> DeviceTunnelInfo? {
@@ -178,7 +298,7 @@ public actor DeviceTunnelPool {
         let task = Task<PooledTunnel, Error> {
             let opened = try await self.openTunnel(deviceID: deviceID)
             if let stale {
-                Task { await stale.mesh.close() }
+                Task { await stale.mesh?.close() }
             }
             return opened
         }
@@ -190,12 +310,12 @@ public actor DeviceTunnelPool {
         }
         let opened = try await task.value
         if generation[deviceID, default: 0] != startGen {
-            await opened.mesh.close()
+            await opened.mesh?.close()
             // A concurrent invalidation or newer refresh superseded us; return the active/fresh tunnel instead.
             return try await tunnel(for: deviceID, forceRefresh: false)
         }
         if let previous = pool[deviceID], previous.id != opened.id {
-            Task { await previous.mesh.close() }
+            Task { await previous.mesh?.close() }
         }
         pool[deviceID] = opened
         return opened
@@ -327,7 +447,7 @@ public actor DeviceTunnelPool {
     public func verifyPairedConnection(deviceID: String) async throws -> DeviceTunnelInfo {
         let pooled = try await tunnel(for: deviceID, forceRefresh: true)
         do {
-            _ = try await DeviceClient(pooled.mesh, instance: deviceID).info()
+            _ = try await DeviceClient(pooled.rpc, instance: deviceID).info()
             return pooled.info
         } catch {
             await invalidate(deviceID: deviceID)
@@ -336,6 +456,13 @@ public actor DeviceTunnelPool {
     }
 
     private func openTunnel(deviceID: String) async throws -> PooledTunnel {
+        if let relayed = lanRelayedPeers[deviceID] {
+            return try await openLanRelayedTunnel(peer: relayed)
+        }
+        if let directLan = lanDirectDevices[deviceID] {
+            return try await openLanDirectTunnel(record: directLan)
+        }
+
         let pinned = trust.record(for: deviceID)
         if pinned?.requireE2EE == true && modeHints[deviceID] == "normal" {
             throw PairingError(
@@ -410,36 +537,186 @@ public actor DeviceTunnelPool {
         )
     }
 
+    // MARK: - Direct LAN & Strict 1-Hop Relayed Tunnel Openers
+
+    private func openLanDirectTunnel(record: LanDirectDeviceRecord) async throws -> PooledTunnel {
+        let deviceID = record.deviceID
+        let pinnedPub = trust.record(for: deviceID)?.devicePub ?? record.e2ePublicKey
+        guard !pinnedPub.isEmpty else {
+            throw PairingError(.e2eNotPaired, "这台内网设备缺少加密配对记录，请重新配对。")
+        }
+
+        let probeResult = await lanProber.probe(
+            endpoints: record.endpoints,
+            options: LanProbeOptions(
+                lastGoodEndpoint: record.lastGoodEndpoint,
+                pinnedEndpoint: record.pinnedEndpoint,
+                expectedDeviceID: deviceID,
+                expectedE2EPublicKey: pinnedPub
+            )
+        )
+        let match: LanProbeMatch
+        switch probeResult {
+        case .matched(let found):
+            match = found
+        case .failed(let code, let message, _):
+            lanConnectionFailedHandler?(deviceID, message)
+            throw LanError(code, message)
+        }
+
+        let privateKey = try identity.privateKey()
+        let publicKey = try identity.publicKey()
+        let initialOffset = lanClockOffsetsMs[deviceID] ?? 0
+
+        let openResponse: LanTunnelOpenResponse
+        let updatedOffset: Int64
+        do {
+            let opened = try await lanHTTP.openTunnel(
+                endpoint: match.endpoint,
+                deviceID: deviceID,
+                hostE2EPublicKey: pinnedPub,
+                clientPrivateKey: privateKey,
+                clientPublicKey: publicKey,
+                initialClockOffsetMs: initialOffset
+            )
+            openResponse = opened.response
+            updatedOffset = opened.updatedClockOffsetMs
+        } catch let lanErr as LanError where lanErr.code == .clientNotPaired {
+            emitClientRevoked(deviceID: deviceID)
+            throw PairingError(.tunnelRevoked, lanErr.message)
+        } catch {
+            lanConnectionFailedHandler?(deviceID, error.localizedDescription)
+            throw error
+        }
+
+        lanClockOffsetsMs[deviceID] = updatedOffset
+        let expiresAt = Self.parseISO8601Date(openResponse.expiresAt)
+        let wsURL = LanCrypto.formatWSMeshURL(
+            host: match.endpoint.host,
+            port: match.endpoint.port,
+            wsPath: openResponse.wsPath ?? "/mesh"
+        )
+        let grant = TunnelGrant(
+            routerURL: wsURL,
+            credential: openResponse.credential,
+            instanceID: deviceID,
+            tunnelID: openResponse.tunnelID,
+            e2eKey: pinnedPub
+        )
+        let e2eIdentity = E2EIdentity(privateKey: privateKey, instanceID: deviceID)
+        do {
+            let mesh = try Mesh(tunnel: grant, identity: e2eIdentity, options: currentMeshOptions())
+            try await mesh.connect()
+            let refreshedEndpoints = openResponse.endpoints ?? match.hello.endpoints
+            var updatedRecord = record
+            updatedRecord.lastGoodEndpoint = match.endpointKey
+            updatedRecord.endpoints = LanCrypto.mergeEndpoints(
+                existing: record.endpoints,
+                discovered: refreshedEndpoints,
+                winning: match.endpoint
+            )
+            lanDirectDevices[deviceID] = updatedRecord
+            lanEndpointConnectedHandler?(deviceID, match.endpoint, refreshedEndpoints, match.hello, match.latencyMs)
+            return PooledTunnel(
+                mesh: mesh,
+                info: DeviceTunnelInfo(
+                    deviceID: deviceID,
+                    encrypted: true,
+                    tunnelID: openResponse.tunnelID,
+                    isLan: true,
+                    isRelayed: false,
+                    activeEndpoint: match.endpointKey,
+                    activeEndpointKind: match.endpoint.kind
+                ),
+                expiresAt: expiresAt,
+                pinnedPub: pinnedPub
+            )
+        } catch {
+            if Self.isClientRevokedError(
+                error,
+                devicePubHint: pinnedPub,
+                pinnedPub: pinnedPub,
+                modeHint: "encrypted"
+            ) {
+                emitClientRevoked(deviceID: deviceID)
+                let msg = (error as? MeshCallError)?.message ?? "此客户端的配对已被设备移除，请重新配对。"
+                throw PairingError(.tunnelRevoked, msg.isEmpty ? "此客户端的配对已被设备移除，请重新配对。" : msg)
+            }
+            lanConnectionFailedHandler?(deviceID, error.localizedDescription)
+            throw PairingError(.e2eHandshakeFailed, "内网端到端加密隧道建立失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func openLanRelayedTunnel(peer: LanRelayedDeviceMeta) async throws -> PooledTunnel {
+        let hostID = peer.relayHostDeviceID
+        guard lanDirectDevices[hostID] != nil else {
+            throw LanError(.relayHostOffline, "跳板设备「\(peer.relayHostName)」当前未连接，暂无法访问「\(peer.name)」。")
+        }
+        // Eagerly verify jump host A is reachable so callers get a clear relay-host-offline error immediately.
+        do {
+            _ = try await tunnel(for: hostID)
+        } catch {
+            throw LanError(.relayHostOffline, "跳板设备「\(peer.relayHostName)」当前离线或无法连接，暂无法跳转到「\(peer.name)」。")
+        }
+
+        let relayedRPC = LanRelayedMeshCallRPC(
+            hostDeviceID: hostID,
+            hostDeviceName: peer.relayHostName,
+            peerDeviceID: peer.peerDeviceID
+        ) { [weak self] in
+            guard let self else {
+                throw MeshCallError(.unavailable, "隧道池已释放")
+            }
+            return try await self.tunnel(for: hostID).rpc
+        }
+        return PooledTunnel(
+            rpc: relayedRPC,
+            mesh: nil,
+            info: DeviceTunnelInfo(
+                deviceID: peer.peerDeviceID,
+                encrypted: true,
+                tunnelID: "relay:\(hostID):\(peer.peerDeviceID)",
+                isLan: true,
+                isRelayed: true,
+                activeEndpoint: peer.activeEndpoint,
+                activeEndpointKind: peer.activeEndpointKind,
+                relayHostDeviceID: hostID
+            ),
+            expiresAt: nil,
+            pinnedPub: peer.e2ePublicKey
+        )
+    }
+
     // MARK: - Typed Business Service Accessors
 
     public func aapAgents(for deviceID: String) async throws -> AAPAgentsClient {
-        let mesh = try await tunnel(for: deviceID).mesh
-        return AAPAgentsClient(mesh.withCallOptions(CallOptions(instance: deviceID)))
+        let rpc = try await tunnel(for: deviceID).rpc
+        return AAPAgentsClient(rpc.withCallOptions(CallOptions(instance: deviceID)))
     }
 
     public func aapSessions(for deviceID: String) async throws -> AAPSessionsClient {
-        let mesh = try await tunnel(for: deviceID).mesh
-        return AAPSessionsClient(mesh.withCallOptions(CallOptions(instance: deviceID)))
+        let rpc = try await tunnel(for: deviceID).rpc
+        return AAPSessionsClient(rpc.withCallOptions(CallOptions(instance: deviceID)))
     }
 
     public func deviceClient(for deviceID: String) async throws -> DeviceClient {
-        DeviceClient(try await tunnel(for: deviceID).mesh, instance: deviceID)
+        DeviceClient(try await tunnel(for: deviceID).rpc, instance: deviceID)
     }
 
     public func agentsClient(for deviceID: String) async throws -> AgentsClient {
-        AgentsClient(try await tunnel(for: deviceID).mesh, instance: deviceID)
+        AgentsClient(try await tunnel(for: deviceID).rpc, instance: deviceID)
     }
 
     public func terminalsClient(for deviceID: String) async throws -> TerminalsClient {
-        TerminalsClient(try await tunnel(for: deviceID).mesh, instance: deviceID)
+        TerminalsClient(try await tunnel(for: deviceID).rpc, instance: deviceID)
     }
 
     public func logsClient(for deviceID: String) async throws -> LogsClient {
-        LogsClient(try await tunnel(for: deviceID).mesh, instance: deviceID)
+        LogsClient(try await tunnel(for: deviceID).rpc, instance: deviceID)
     }
 
     public func previewsClient(for deviceID: String) async throws -> PreviewsClient {
-        PreviewsClient(try await tunnel(for: deviceID).mesh, instance: deviceID)
+        PreviewsClient(try await tunnel(for: deviceID).rpc, instance: deviceID)
     }
 
     // MARK: - Auto-Refreshing Tunnel Execution (Safe Concurrent Retry)
@@ -492,7 +769,7 @@ public actor DeviceTunnelPool {
         operation: @Sendable (AAPAgentsClient) async throws -> T
     ) async throws -> T {
         try await withTunnel(for: deviceID) { pooled in
-            let client = AAPAgentsClient(pooled.mesh.withCallOptions(CallOptions(instance: deviceID)))
+            let client = AAPAgentsClient(pooled.rpc.withCallOptions(CallOptions(instance: deviceID)))
             return try await operation(client)
         }
     }
@@ -503,7 +780,7 @@ public actor DeviceTunnelPool {
         operation: @Sendable (AAPSessionsClient) async throws -> T
     ) async throws -> T {
         try await withTunnel(for: deviceID, preDispatchOnly: preDispatchOnly) { pooled in
-            let client = AAPSessionsClient(pooled.mesh.withCallOptions(CallOptions(instance: deviceID)))
+            let client = AAPSessionsClient(pooled.rpc.withCallOptions(CallOptions(instance: deviceID)))
             return try await operation(client)
         }
     }
@@ -513,7 +790,7 @@ public actor DeviceTunnelPool {
         operation: @Sendable (DeviceClient) async throws -> T
     ) async throws -> T {
         try await withTunnel(for: deviceID) { pooled in
-            let client = DeviceClient(pooled.mesh, instance: deviceID)
+            let client = DeviceClient(pooled.rpc, instance: deviceID)
             return try await operation(client)
         }
     }
@@ -523,9 +800,102 @@ public actor DeviceTunnelPool {
         operation: @Sendable (AgentsClient) async throws -> T
     ) async throws -> T {
         try await withTunnel(for: deviceID) { pooled in
-            let client = AgentsClient(pooled.mesh, instance: deviceID)
+            let client = AgentsClient(pooled.rpc, instance: deviceID)
             return try await operation(client)
         }
+    }
+
+    // MARK: - Unified Direct + 1-Hop Relayed Event Streams
+
+    public func openServerStream<Request: Encodable & Sendable, Item: Decodable & Sendable>(
+        deviceID: String,
+        service: String,
+        method: String,
+        request: Request,
+        of itemType: Item.Type,
+        options: CallOptions = CallOptions()
+    ) async throws -> (tunnel: PooledTunnel, stream: DeviceEventStream<Item>) {
+        var callOptions = options
+        if callOptions.instance == nil { callOptions.instance = deviceID }
+        let finalOptions = callOptions
+        return try await withTunnel(for: deviceID) { pooled in
+            if let relayed = pooled.rpc as? LanRelayedMeshCallRPC {
+                let s = try await relayed.openRelayedServerStream(service, method, request, of: itemType, options: finalOptions)
+                return (pooled, s)
+            }
+            let s = try await pooled.rpc.serverStream(service, method, request, of: itemType, options: finalOptions)
+            return (pooled, DeviceEventStream(direct: s))
+        }
+    }
+
+    public func openDeviceWatchStream(
+        for deviceID: String
+    ) async throws -> (tunnel: PooledTunnel, stream: DeviceEventStream<DeviceWatchEvent>) {
+        try await openServerStream(
+            deviceID: deviceID,
+            service: DeviceClient.serviceName,
+            method: "watch",
+            request: DeviceServiceWatchRequest(),
+            of: DeviceWatchEvent.self
+        )
+    }
+
+    public func openSessionsWatchStream(
+        for deviceID: String,
+        summaryOnly: Bool = true
+    ) async throws -> (tunnel: PooledTunnel, stream: DeviceEventStream<AAPSessionsWatchEvent>) {
+        struct Request: Encodable, Sendable {
+            let summary_only: Bool
+        }
+        return try await openServerStream(
+            deviceID: deviceID,
+            service: AAPServiceName.sessions,
+            method: "watch_sessions",
+            request: Request(summary_only: summaryOnly),
+            of: AAPSessionsWatchEvent.self,
+            options: CallOptions(idempotent: true)
+        )
+    }
+
+    public func openAgentsWatchStream(
+        for deviceID: String
+    ) async throws -> (tunnel: PooledTunnel, stream: DeviceEventStream<AgentsEvent>) {
+        try await openServerStream(
+            deviceID: deviceID,
+            service: AgentsClient.serviceName,
+            method: "watch",
+            request: AgentsServiceWatchRequest(),
+            of: AgentsEvent.self
+        )
+    }
+
+    public func openConversationWatchStream(
+        for deviceID: String,
+        sessionID: String,
+        maxTurns: Int? = nil,
+        includeCommands: Bool? = nil,
+        slotKinds: [String]? = nil,
+        options: CallOptions = CallOptions()
+    ) async throws -> (tunnel: PooledTunnel, stream: DeviceEventStream<JSONValue>) {
+        struct Request: Encodable, Sendable {
+            let session_id: String
+            let max_turns: Int?
+            let include_commands: Bool?
+            let slot_kinds: [String]?
+        }
+        return try await openServerStream(
+            deviceID: deviceID,
+            service: AAPServiceName.sessions,
+            method: "watch",
+            request: Request(
+                session_id: sessionID,
+                max_turns: maxTurns,
+                include_commands: includeCommands,
+                slot_kinds: slotKinds
+            ),
+            of: JSONValue.self,
+            options: CallOptions(idempotent: true).merged(with: options)
+        )
     }
 
     // MARK: - Whitelisted Generic Bridge Forwarding (`aa.native/3`)
@@ -540,6 +910,9 @@ public actor DeviceTunnelPool {
         guard DeviceBusinessServices.isAllowed(service) else {
             throw MeshCallError(.permissionDenied, "Service \(service) is not permitted over the mobile bridge")
         }
+        if lanRelayedPeers[deviceID] != nil {
+            try LanRelayPolicy.validateTarget(service: service, method: method)
+        }
         var callOptions = options
         if callOptions.instance == nil { callOptions.instance = deviceID }
         if callOptions.timeout == nil, service == "aa.v3.Agents" {
@@ -551,7 +924,7 @@ public actor DeviceTunnelPool {
         }
         let finalOptions = callOptions
         return try await withTunnel(for: deviceID) { pooled in
-            try await pooled.mesh.unary(service, method, payload, as: JSONValue.self, options: finalOptions)
+            try await pooled.rpc.unary(service, method, payload, as: JSONValue.self, options: finalOptions)
         }
     }
 
@@ -561,9 +934,12 @@ public actor DeviceTunnelPool {
         method: String,
         payload: JSONValue,
         options: CallOptions = CallOptions()
-    ) async throws -> ServerStream<JSONValue> {
+    ) async throws -> DeviceEventStream<JSONValue> {
         guard DeviceBusinessServices.isAllowed(service) else {
             throw MeshCallError(.permissionDenied, "Service \(service) is not permitted over the mobile bridge")
+        }
+        if lanRelayedPeers[deviceID] != nil {
+            try LanRelayPolicy.validateTarget(service: service, method: method)
         }
         var callOptions = options
         if callOptions.instance == nil { callOptions.instance = deviceID }
@@ -574,10 +950,15 @@ public actor DeviceTunnelPool {
                 callOptions.timeout = .seconds(30)
             }
         }
-        let finalOptions = callOptions
-        return try await withTunnel(for: deviceID) { pooled in
-            try await pooled.mesh.serverStream(service, method, payload, of: JSONValue.self, options: finalOptions)
-        }
+        let (_, stream) = try await openServerStream(
+            deviceID: deviceID,
+            service: service,
+            method: method,
+            request: payload,
+            of: JSONValue.self,
+            options: callOptions
+        )
+        return stream
     }
 
     // MARK: - Lifecycle
@@ -590,11 +971,12 @@ public actor DeviceTunnelPool {
         var pruned: [(deviceID: String, tunnelID: UUID)] = []
         await withTaskGroup(of: (String, UUID, Bool).self) { group in
             for (deviceID, entry) in entries {
+                guard let mesh = entry.mesh else { continue }
                 group.addTask {
                     if entry.isExpiringSoon() {
                         return (deviceID, entry.id, false)
                     }
-                    let alive = await entry.mesh.checkConnection(timeout: timeout)
+                    let alive = await mesh.checkConnection(timeout: timeout)
                     return (deviceID, entry.id, alive)
                 }
             }
@@ -621,16 +1003,29 @@ public actor DeviceTunnelPool {
                 return false
             }
             pool.removeValue(forKey: deviceID)
-            await existing.mesh.close()
+            await existing.mesh?.close()
+            invalidateRelayedDependents(ofHost: deviceID)
             return true
         }
         generation[deviceID, default: 0] &+= 1
         opening.removeValue(forKey: deviceID)
         if let existing = pool.removeValue(forKey: deviceID) {
-            await existing.mesh.close()
+            await existing.mesh?.close()
+            invalidateRelayedDependents(ofHost: deviceID)
             return true
         }
+        invalidateRelayedDependents(ofHost: deviceID)
         return false
+    }
+
+    private func invalidateRelayedDependents(ofHost hostDeviceID: String) {
+        let dependentIDs = pool.values
+            .filter { $0.info.relayHostDeviceID == hostDeviceID }
+            .map(\.info.deviceID)
+        for peerID in dependentIDs {
+            generation[peerID, default: 0] &+= 1
+            pool.removeValue(forKey: peerID)
+        }
     }
 
     public func closeAll() async {
@@ -641,7 +1036,7 @@ public actor DeviceTunnelPool {
         let all = Array(pool.values)
         pool.removeAll()
         for entry in all {
-            await entry.mesh.close()
+            await entry.mesh?.close()
         }
     }
 }

@@ -188,7 +188,7 @@ final class TerminalStreamBridge {
                 do {
                     let pooled = try await tunnels.tunnel(for: deviceID)
                     activeTunnel = pooled
-                    let client = TerminalsClient(pooled.mesh, instance: deviceID)
+                    let client = TerminalsClient(pooled.rpc, instance: deviceID)
                     call = try await client.attach(
                         terminalID: terminalID,
                         mode: mode,
@@ -212,7 +212,7 @@ final class TerminalStreamBridge {
                     if mapped.code == "unauthenticated" || mapped.code == "unavailable" {
                         let fresh = try await tunnels.tunnel(for: deviceID, forceRefresh: true)
                         activeTunnel = fresh
-                        let client = TerminalsClient(fresh.mesh, instance: deviceID)
+                        let client = TerminalsClient(fresh.rpc, instance: deviceID)
                         call = try await client.attach(
                             terminalID: terminalID,
                             mode: mode,

@@ -1,0 +1,652 @@
+// Native LAN & 1-Hop Jump Relay settings views for `DeviceSettingsSheet`:
+//   - `LanDeviceGeneralView`: Name/color editing (direct LAN) or read-only jump-host overview (relayed)
+//   - `LanDirectConnectionSettingsView`: Active LAN/VPN address, candidate endpoints, pinning, custom endpoints, remove
+//   - `LanRelayedConnectionSettingsView`: Explicit "经由 <跳板设备名> 跳转" chain view, jump-host status & navigation
+
+import AAClientCore
+import CryptoKit
+import SwiftUI
+import UIKit
+
+// MARK: - General Section for LAN Devices (`设备设置 › 通用`)
+
+struct LanDeviceGeneralView: View {
+    @Bindable var model: AppModel
+    let deviceID: String
+    let onRemoved: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var nameDraft = ""
+    @State private var isSavingName = false
+    @State private var confirmsRemove = false
+
+    private var connectionKind: DeviceConnectionKind {
+        model.deviceConnectionKind(deviceID)
+    }
+
+    private var device: ListDevicesResponseDeviceRecord? {
+        model.devices.first(where: { $0.id == deviceID })
+    }
+
+    private var deviceName: String {
+        model.resolveDeviceDisplayName(deviceID: deviceID)
+    }
+
+    private var activeSwatch: DevicePalette.Swatch {
+        DevicePalette.resolve(deviceID: deviceID, customColorID: device?.color)
+    }
+
+    private static let swatchColumns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 8)
+
+    var body: some View {
+        WebAlignedList {
+            switch connectionKind {
+            case .lanDirect(let record, let status, let isOnline):
+                Section("名称与标识色") {
+                    HStack(spacing: 10) {
+                        TextField("设备名称", text: $nameDraft)
+                            .submitLabel(.done)
+                            .onSubmit { saveDeviceName() }
+                        if nameDraft.trimmingCharacters(in: .whitespacesAndNewlines) != deviceName,
+                           !nameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Button {
+                                saveDeviceName()
+                            } label: {
+                                if isSavingName {
+                                    WebSpinner(size: 14)
+                                } else {
+                                    Text("保存")
+                                        .font(.subheadline.weight(.semibold))
+                                }
+                            }
+                            .disabled(isSavingName)
+                        }
+                    }
+
+                    colorPickerRow(canEdit: isOnline)
+                }
+
+                Section("连接信息") {
+                    LabeledContent("状态", value: isOnline ? "在线" : "离线")
+                    LabeledContent("连接方式", value: "内网直连 · 端到端加密")
+                    if let active = status.activeEndpoint ?? record.lastGoodEndpoint {
+                        LabeledContent("当前地址", value: active)
+                    }
+                    if !record.platform.isEmpty {
+                        LabeledContent("平台", value: Self.formatPlatform(record.platform))
+                    }
+                }
+
+                Section {
+                    Button(role: .destructive) {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        confirmsRemove = true
+                    } label: {
+                        HStack(spacing: 10) {
+                            AppSymbol("trash", size: 17)
+                                .foregroundStyle(.red)
+                                .frame(width: 22, alignment: .center)
+                            Text("移除内网设备")
+                                .font(.body)
+                                .foregroundStyle(.red)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                } footer: {
+                    Text("仅移除本机保存的连接记录与本地信任，不会删除电脑上的项目和对话。")
+                }
+
+            case .lanRelayed(let meta, let isHostOnline):
+                Section {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("设备名称")
+                                .font(.body)
+                            Text("经由 \(meta.relayHostName) 跳转")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        Text(deviceName)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    .padding(.vertical, 2)
+                }
+
+                Section("连接信息") {
+                    LabeledContent("状态", value: (isHostOnline && meta.status == "online") ? "在线" : "离线")
+                    LabeledContent("连接方式", value: "单跳内网跳转")
+                    LabeledContent("跳板主机", value: meta.relayHostName)
+                    if !meta.platform.isEmpty && meta.platform != "unknown" {
+                        LabeledContent("平台", value: Self.formatPlatform(meta.platform))
+                    }
+                }
+
+            case .cloud:
+                EmptyView()
+            }
+        }
+        .onAppear {
+            nameDraft = deviceName
+        }
+        .alert("移除「\(deviceName)」？", isPresented: $confirmsRemove) {
+            Button("取消", role: .cancel) {}
+            Button("移除设备", role: .destructive) {
+                Task {
+                    await model.removeLanDirectDevice(deviceID: deviceID)
+                    onRemoved()
+                }
+            }
+        } message: {
+            Text("将断开与这台电脑的内网加密连接并清除本地配对记录。之后可随时重新扫码或输入地址配对。")
+        }
+    }
+
+    @ViewBuilder
+    private func colorPickerRow(canEdit: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("设备标识色")
+                    .font(.body)
+                Spacer(minLength: 8)
+                Text(activeSwatch.label)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            LazyVGrid(columns: Self.swatchColumns, spacing: 10) {
+                ForEach(DevicePalette.all) { swatch in
+                    let selected = swatch.id == activeSwatch.id
+                    Button {
+                        guard canEdit else { return }
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        Task { try? await model.setDeviceColor(deviceID: deviceID, color: swatch.id) }
+                    } label: {
+                        ZStack {
+                            Circle()
+                                .fill(swatch.color(for: colorScheme))
+                                .frame(width: 26, height: 26)
+                            if selected {
+                                Circle()
+                                    .strokeBorder(AppTheme.primaryText(colorScheme), lineWidth: 2)
+                                    .frame(width: 32, height: 32)
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(.white)
+                            }
+                        }
+                        .frame(width: 32, height: 32)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canEdit)
+                    .opacity(canEdit ? 1 : 0.45)
+                }
+            }
+
+            if device?.color != nil && canEdit {
+                Button("恢复默认颜色") {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    Task { try? await model.setDeviceColor(deviceID: deviceID, color: nil) }
+                }
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.secondary)
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func saveDeviceName() {
+        let trimmed = nameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != deviceName, !isSavingName else { return }
+        isSavingName = true
+        Task {
+            defer { isSavingName = false }
+            do {
+                try await model.renameDevice(deviceID: deviceID, name: trimmed)
+                model.showToast("设备名称已更新。", tone: "success")
+            } catch {
+                model.showToast(error.localizedDescription, tone: "error")
+            }
+        }
+    }
+
+    private static func formatPlatform(_ raw: String) -> String {
+        switch raw.lowercased() {
+        case "macos", "darwin": return "macOS"
+        case "windows", "win32": return "Windows"
+        case "linux": return "Linux"
+        default: return raw
+        }
+    }
+}
+
+// MARK: - Direct LAN Connection & Multi-Endpoint Management (`设备设置 › 内网连接`)
+
+struct LanDirectConnectionSettingsView: View {
+    @Bindable var model: AppModel
+    let deviceID: String
+    let onRemoved: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var customEndpointText = ""
+    @State private var customEndpointError: String?
+    @State private var isProbing = false
+    @State private var confirmsRemove = false
+
+    private var directState: (record: LanDirectDeviceRecord, status: LanDirectConnectionStatus, isOnline: Bool)? {
+        if case .lanDirect(let record, let status, let isOnline) = model.deviceConnectionKind(deviceID) {
+            return (record, status, isOnline)
+        }
+        return nil
+    }
+
+    private var deviceName: String {
+        model.resolveDeviceDisplayName(deviceID: deviceID)
+    }
+
+    var body: some View {
+        WebAlignedList {
+            if let state = directState {
+                let record = state.record
+                let status = state.status
+                let isOnline = state.isOnline
+
+                Section {
+                    HStack(spacing: 12) {
+                        Image(systemName: "wifi")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundStyle(isOnline ? .green : .secondary)
+                            .frame(width: 28)
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(isOnline ? "内网直连 · 端到端加密" : "当前未连通内网地址")
+                                .font(.subheadline.weight(.semibold))
+                            if let ep = status.activeEndpoint ?? record.lastGoodEndpoint {
+                                HStack(spacing: 6) {
+                                    Text(LanEndpointKind.from(status.activeEndpointKind).shortBadge)
+                                        .font(.caption.weight(.medium))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(AppTheme.secondaryFill(colorScheme), in: Capsule())
+                                    Text(ep)
+                                        .font(.system(.caption, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    if let latency = status.latencyMs, isOnline {
+                                        Text("· \(latency) ms")
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            } else if let err = status.lastError, !err.isEmpty {
+                                Text(err)
+                                    .font(.caption)
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+
+                        Spacer(minLength: 4)
+                    }
+                    .padding(.vertical, 4)
+
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        probeNow()
+                    } label: {
+                        HStack(spacing: 8) {
+                            if isProbing {
+                                WebSpinner(size: 14)
+                            } else {
+                                AppSymbol("arrow.clockwise", size: 15)
+                            }
+                            Text(isProbing ? "正在探测可用地址…" : "重新探测并连接")
+                        }
+                    }
+                    .disabled(isProbing)
+                } header: {
+                    Text("连接状态")
+                }
+
+                Section {
+                    if record.endpoints.isEmpty {
+                        Text("暂无候选地址，请在下方添加电脑的内网或 VPN 地址。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(record.endpoints, id: \.self) { ep in
+                            let key = LanCrypto.formatEndpointHostPort(host: ep.host, port: ep.port)
+                            let isPinned = (record.pinnedEndpoint == key)
+                            let isActive = (status.activeEndpoint == key)
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(key)
+                                            .font(.system(.subheadline, design: .monospaced))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        if isActive && isOnline {
+                                            Text("当前使用")
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(.green)
+                                        }
+                                    }
+                                    let kindText = LanEndpointKind.from(ep.kind).displayTitle
+                                    Text(isPinned ? "\(kindText) · 已固定此地址" : kindText)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer(minLength: 8)
+                                Button(isPinned ? "取消固定" : "固定") {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    Task {
+                                        await model.setLanPinnedEndpoint(deviceID: deviceID, endpointKey: isPinned ? nil : key)
+                                    }
+                                }
+                                .font(.caption.weight(.medium))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(
+                                    isPinned ? Color.primary.opacity(0.14) : AppTheme.secondaryFill(colorScheme),
+                                    in: Capsule()
+                                )
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.vertical, 2)
+                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                if record.endpoints.count > 1 {
+                                    Button(role: .destructive) {
+                                        Task {
+                                            await model.removeLanCustomEndpoint(deviceID: deviceID, endpointKey: key)
+                                        }
+                                    } label: {
+                                        Label("删除", systemImage: "trash")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if record.pinnedEndpoint != nil {
+                        Button("恢复自动选择最快地址") {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            Task { await model.setLanPinnedEndpoint(deviceID: deviceID, endpointKey: nil) }
+                        }
+                        .font(.subheadline)
+                    }
+                } header: {
+                    Text("候选地址")
+                } footer: {
+                    Text("默认自动优先上次连通的地址，并在切换网络（Wi-Fi / Tailscale / ZeroTier 等）时自动并行探测备用地址。你也可以固定某条指定地址。")
+                }
+
+                Section {
+                    HStack(spacing: 8) {
+                        TextField("添加 IP 或域名（如 100.88.1.9:17420）", text: $customEndpointText)
+                            .font(.system(.subheadline, design: .monospaced))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .submitLabel(.done)
+                            .onSubmit { addCustomEndpoint() }
+
+                        Button("添加") {
+                            addCustomEndpoint()
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .disabled(customEndpointText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+
+                    if let customEndpointError {
+                        Text(customEndpointError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                } header: {
+                    Text("添加备用地址")
+                }
+
+                Section("设备身份") {
+                    LabeledContent("设备指纹", value: Self.fingerprint(for: record.e2ePublicKey))
+                    LabeledContent("设备 ID", value: record.deviceID)
+                }
+
+                Section {
+                    Button(role: .destructive) {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        confirmsRemove = true
+                    } label: {
+                        HStack(spacing: 10) {
+                            AppSymbol("trash", size: 17)
+                                .foregroundStyle(.red)
+                                .frame(width: 22, alignment: .center)
+                            Text("移除内网设备")
+                                .font(.body)
+                                .foregroundStyle(.red)
+                        }
+                    }
+                }
+            }
+        }
+        .alert("移除「\(deviceName)」？", isPresented: $confirmsRemove) {
+            Button("取消", role: .cancel) {}
+            Button("移除设备", role: .destructive) {
+                Task {
+                    await model.removeLanDirectDevice(deviceID: deviceID)
+                    onRemoved()
+                }
+            }
+        } message: {
+            Text("将断开与这台电脑的内网加密连接并清除本地配对记录。以后可随时重新配对。")
+        }
+    }
+
+    private func probeNow() {
+        guard !isProbing else { return }
+        isProbing = true
+        Task {
+            defer { isProbing = false }
+            await model.refreshLanDirectDevice(deviceID: deviceID)
+            if model.lanDirectPresence[deviceID] == "online" {
+                model.showToast("内网连接已恢复。", tone: "success")
+            } else if let err = model.lanDirectStatus[deviceID]?.lastError {
+                model.showToast(err, tone: "warning")
+            }
+        }
+    }
+
+    private func addCustomEndpoint() {
+        let trimmed = customEndpointText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        Task {
+            do {
+                try await model.addLanCustomEndpoint(deviceID: deviceID, rawAddress: trimmed)
+                customEndpointError = nil
+                customEndpointText = ""
+                probeNow()
+            } catch {
+                customEndpointError = error.localizedDescription
+            }
+        }
+    }
+
+    private static func fingerprint(for rawKey: String) -> String {
+        let data = Base64URL.decode(rawKey) ?? Data(rawKey.utf8)
+        let digest = SHA256.hash(data: data)
+        return digest.prefix(8)
+            .map { String(format: "%02X", $0) }
+            .joined(separator: ":")
+    }
+}
+
+// MARK: - 1-Hop Relayed Device Chain View (`设备设置 › 跳板链路`)
+
+struct LanRelayedConnectionSettingsView: View {
+    @Bindable var model: AppModel
+    let deviceID: String
+    let onOpenJumpHost: (String) -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isRefreshing = false
+
+    private var relayedState: (meta: LanRelayedDeviceMeta, isHostOnline: Bool)? {
+        if case .lanRelayed(let meta, let isHostOnline) = model.deviceConnectionKind(deviceID) {
+            return (meta, isHostOnline)
+        }
+        return nil
+    }
+
+    var body: some View {
+        WebAlignedList {
+            if let state = relayedState {
+                let meta = state.meta
+                let hostOnline = state.isHostOnline
+                let peerOnline = hostOnline && (meta.status == "online")
+
+                Section {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "wifi")
+                                .font(.system(size: 19, weight: .semibold))
+                                .foregroundStyle(peerOnline ? .green : .secondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("经由 \(meta.relayHostName) 跳转")
+                                    .font(.headline)
+                                Text(peerOnline ? "单跳内网加密连接正常" : (hostOnline ? "目标设备当前离线" : "跳板主机当前离线"))
+                                    .font(.footnote)
+                                    .foregroundStyle(peerOnline ? Color.secondary : Color.orange)
+                            }
+                        }
+
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 5) {
+                                chainNode("本机", active: true)
+                                Image(systemName: "arrow.left.arrow.right")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                chainNode(meta.relayHostName, active: hostOnline)
+                                Image(systemName: "arrow.left.arrow.right")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                chainNode(meta.name, active: peerOnline)
+                            }
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 5) {
+                                    chainNode("本机", active: true)
+                                    Image(systemName: "arrow.left.arrow.right")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    chainNode(meta.relayHostName, active: hostOnline)
+                                }
+                                HStack(spacing: 5) {
+                                    Image(systemName: "arrow.turn.down.right")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .padding(.leading, 8)
+                                    chainNode(meta.name, active: peerOnline)
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(.vertical, 6)
+                } header: {
+                    Text("跳转路径")
+                }
+
+                if !hostOnline {
+                    Section {
+                        HStack(alignment: .top, spacing: 10) {
+                            AppSymbol("exclamationmark.triangle", size: 16)
+                                .foregroundStyle(.orange)
+                                .padding(.top, 1)
+                            Text("跳板主机「\(meta.relayHostName)」当前离线，无法转发到这台设备。请检查跳板主机的网络连接后重试。")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+
+                Section("链路状态") {
+                    LabeledContent("跳板主机", value: meta.relayHostName)
+                    LabeledContent("跳板状态", value: hostOnline ? "在线" : "离线")
+                    LabeledContent("目标状态", value: peerOnline ? "在线" : "离线")
+                    if let activeEndpoint = meta.activeEndpoint, !activeEndpoint.isEmpty {
+                        LabeledContent("跳板连线地址", value: activeEndpoint)
+                    }
+                }
+
+                Section {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onOpenJumpHost(meta.relayHostDeviceID)
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "wifi")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 22)
+                            Text("打开跳板主机「\(meta.relayHostName)」")
+                                .foregroundStyle(.primary)
+                        }
+                    }
+
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        refreshRelayHost(hostID: meta.relayHostDeviceID)
+                    } label: {
+                        HStack(spacing: 10) {
+                            if isRefreshing {
+                                WebSpinner(size: 14)
+                                    .frame(width: 22)
+                            } else {
+                                AppSymbol("arrow.clockwise", size: 15)
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 22)
+                            }
+                            Text(isRefreshing ? "正在刷新链路…" : "刷新跳板主机与链路状态")
+                                .foregroundStyle(.primary)
+                        }
+                    }
+                    .disabled(isRefreshing)
+                } footer: {
+                    Text("为避免回路和过多延迟，内网跳板严格限制为单跳转发，仅展示跳板主机直连的设备。")
+                }
+            } else {
+                Section {
+                    Text("未能读取这台设备的跳板信息，跳板主机可能已取消共享或离线。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func chainNode(_ title: String, active: Bool) -> some View {
+        HStack(spacing: 4) {
+            Circle()
+                .fill(active ? Color.green : Color.secondary.opacity(0.45))
+                .frame(width: 6, height: 6)
+            Text(title)
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(AppTheme.secondaryFill(colorScheme), in: Capsule())
+    }
+
+    private func refreshRelayHost(hostID: String) {
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        Task {
+            defer { isRefreshing = false }
+            await model.refreshLanDirectDevice(deviceID: hostID)
+        }
+    }
+}

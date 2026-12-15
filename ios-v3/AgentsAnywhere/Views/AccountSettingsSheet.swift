@@ -243,6 +243,57 @@ struct AccountSettingsSheet: View {
                             SettingsRow(title: "同步加密（PIN）", symbol: "lock")
                         }
                     }
+                } else {
+                    Section {
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack(spacing: 12) {
+                                Image(systemName: "wifi")
+                                    .font(.system(size: 20, weight: .semibold))
+                                    .foregroundStyle(.primary)
+                                    .frame(width: 36, height: 36)
+                                    .background(AppTheme.secondaryFill(colorScheme), in: Circle())
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("局域网模式")
+                                        .font(.headline)
+                                    Text("当前在局域网内使用，已保存 \(model.lanDirectDevices.count) 台直连设备。")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            HStack(spacing: 10) {
+                                Button {
+                                    dismiss()
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                                        model.showingLanConnectSheet = true
+                                    }
+                                } label: {
+                                    Label("添加内网设备", systemImage: "plus")
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(AppTheme.primaryText(colorScheme))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 10)
+                                        .background(AppTheme.secondaryFill(colorScheme), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    dismiss()
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                                        model.showingSignInSheet = true
+                                    }
+                                } label: {
+                                    Text("登录云端账号")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.appBackground(colorScheme))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 10)
+                                        .background(AppTheme.primaryText(colorScheme), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
                 }
 
                 // Group 2: 此应用 — client-local settings, always visible offline & online
@@ -251,8 +302,10 @@ struct AccountSettingsSheet: View {
                         SettingsRow(title: "通用", symbol: "sliders.horizontal")
                     }
 
-                    NavigationLink(value: SettingsSubpageRoute.notifications) {
-                        SettingsRow(title: "通知", symbol: "bell", value: pushShortSummary)
+                    if model.isSignedIn {
+                        NavigationLink(value: SettingsSubpageRoute.notifications) {
+                            SettingsRow(title: "通知", symbol: "bell", value: pushShortSummary)
+                        }
                     }
 
                     NavigationLink(value: SettingsSubpageRoute.encryption) {
@@ -402,6 +455,7 @@ struct AccountSettingsSheet: View {
                 }
             }
             .refreshable {
+                guard model.isSignedIn else { return }
                 if let fresh = try? await model.auth.refreshCurrentUser(force: true) {
                     model.currentUser = fresh
                 }
@@ -464,7 +518,9 @@ struct AccountSettingsSheet: View {
                     }
                 }
                 #endif
-                await preloadDriveSummary()
+                if model.isSignedIn {
+                    await preloadDriveSummary()
+                }
             }
         }
         .environment(\.closeSettings, { dismiss() })

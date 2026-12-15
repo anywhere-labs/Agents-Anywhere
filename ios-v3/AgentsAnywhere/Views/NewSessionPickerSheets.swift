@@ -74,7 +74,8 @@ struct NewSessionDeviceSheet: View {
                 DeviceStatusIconView(
                     device: device,
                     isPaired: isPaired,
-                    isDowngradeProblem: isDowngraded
+                    isDowngradeProblem: isDowngraded,
+                    isLan: appModel.isLanDevice(device.id)
                 )
                 .frame(width: 22, alignment: .center)
 
@@ -115,11 +116,18 @@ struct NewSessionDeviceSheet: View {
         isDowngraded: Bool
     ) -> (text: String, isWarning: Bool)? {
         guard device.presence == "online" else { return ("离线", false) }
-        if isDowngraded { return ("安全异常", true) }
-        if device.modeHint == "encrypted" {
-            return isPaired ? ("已加密", false) : ("待配对", true)
+        switch appModel.deviceConnectionKind(device.id) {
+        case .lanDirect:
+            return ("内网直连", false)
+        case .lanRelayed(let meta, _):
+            return ("经由 \(meta.relayHostName)", false)
+        case .cloud:
+            if isDowngraded { return ("安全异常", true) }
+            if device.modeHint == "encrypted" {
+                return isPaired ? ("已加密", false) : ("待配对", true)
+            }
+            return ("在线", false)
         }
-        return ("在线", false)
     }
 }
 

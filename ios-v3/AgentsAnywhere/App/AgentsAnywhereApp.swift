@@ -33,6 +33,16 @@ struct AgentsAnywhereApp: App {
                        !demoMode.isEmpty {
                         _ = model.liveActivity.startDemoPreview(mode: demoMode)
                     }
+                    if let pairURI = ProcessInfo.processInfo.environment["AA_DEBUG_LAN_PAIR_URI"],
+                       !pairURI.isEmpty,
+                       let url = URL(string: pairURI) {
+                        model.handleDeepLinkURL(url)
+                    } else if let lanPreview = ProcessInfo.processInfo.environment["AA_DEBUG_LAN_PREVIEW"],
+                              !lanPreview.isEmpty {
+                        model.isLanWorkbenchActive = true
+                        model.devicesLoaded = true
+                        model.seedDebugLanPreviewData(mode: lanPreview)
+                    }
                     #endif
                 }
                 .onOpenURL { url in
@@ -64,10 +74,14 @@ private struct RootContainerView: View {
         Group {
             if !model.hasResolvedAuth {
                 LaunchSplashView()
-            } else if model.isSignedIn {
+            } else if model.hasActiveWorkspace {
                 signedInWorkspace
             } else {
                 SignInView(model: model)
+                    .sheet(isPresented: $model.showingLanConnectSheet) {
+                        LanConnectSheet(model: model, fromSignIn: true)
+                            .tint(.primary)
+                    }
             }
         }
         .tint(.primary)
@@ -88,6 +102,14 @@ private struct RootContainerView: View {
             }
             .sheet(isPresented: $model.showingAddDevice) {
                 AddDeviceGuideSheet(model: model)
+                    .tint(.primary)
+            }
+            .sheet(isPresented: $model.showingLanConnectSheet) {
+                LanConnectSheet(model: model, fromSignIn: false)
+                    .tint(.primary)
+            }
+            .sheet(isPresented: $model.showingSignInSheet) {
+                SignInView(model: model, isPresentedAsSheet: true)
                     .tint(.primary)
             }
             .sheet(item: $model.pairingDeviceTarget) { device in
@@ -161,6 +183,25 @@ private struct RootContainerView: View {
     #if DEBUG
     private func applyDebugSheetPreviews() async {
         let env = ProcessInfo.processInfo.environment
+        if let lanPreview = env["AA_DEBUG_LAN_PREVIEW"], !lanPreview.isEmpty {
+            model.seedDebugLanPreviewData(mode: lanPreview)
+            if lanPreview == "connect" {
+                try? await Task.sleep(for: .milliseconds(500))
+                model.showingLanConnectSheet = true
+            } else if lanPreview == "settings_direct" {
+                try? await Task.sleep(for: .milliseconds(500))
+                model.deviceSettingsTarget = DeviceSettingsRequest(
+                    deviceID: "lan-debug-mac-studio",
+                    initialSection: .lanConnection
+                )
+            } else if lanPreview == "settings_relay" {
+                try? await Task.sleep(for: .milliseconds(500))
+                model.deviceSettingsTarget = DeviceSettingsRequest(
+                    deviceID: "lan-debug-gpu-box",
+                    initialSection: .lanRelay
+                )
+            }
+        }
         if let sharePreview = env["AA_DEBUG_PREVIEW_SHARE"], !sharePreview.isEmpty {
             try? await Task.sleep(for: .milliseconds(1200))
             model.pendingShareInvite = ShareInviteDeepLink(token: "debug_preview_\(sharePreview)")

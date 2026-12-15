@@ -535,6 +535,10 @@ public actor AttachmentTransferService {
         }
 
         // Large file (> 10 MiB): Cloud Drive presigned PUT -> `aa.v3.Device/fetch_drive_file`.
+        // LAN direct and 1-hop relayed devices cannot access cloud Drive (`lan_scope_forbidden`).
+        if await tunnels.isLanDevice(deviceID) {
+            throw LanError(.lanScopeForbidden, "内网连接设备单文件附件上限为 10 MB，暂不支持经由云盘中转超大文件。")
+        }
         let isEncrypted = await tunnels.requiresE2EE(deviceID)
         let uploadBytes: Data
         let uploadSHA: String
