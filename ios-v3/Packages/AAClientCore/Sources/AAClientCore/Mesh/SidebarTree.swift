@@ -131,6 +131,7 @@ public enum SidebarTree {
         "codex": ["~/Documents/Codex", "~/.codex"],
         "antigravity": ["~/Documents/antigravity", "~/.gemini/antigravity"],
         "pi": ["~/.pi"],
+        "omp": ["~/.omp"],
         "amp": ["~/.amp"],
         "auggie": ["~/.augment"],
         "copilot": ["~/.copilot"],

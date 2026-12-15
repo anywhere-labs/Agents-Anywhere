@@ -148,6 +148,13 @@ public enum NotificationAgentMarks {
                 NotificationMarkShape(d: "M2 3h3l3 5 3-5h3v10h-2V6.5l-4 6-4-6V13H2V3Z")
             ]
         ),
+        "omp": NotificationAgentMark(
+            viewBox: CGRect(x: 0.0, y: 0.0, width: 120.0, height: 120.0),
+            shapes: [
+                NotificationMarkShape(d: "M11 14H109Q112 14 112 17V29Q112 32 109 32H11Q8 32 8 29V17Q8 14 11 14ZM24 32H42V103Q42 106 39 106H27Q24 106 24 103V32ZM76 32H94V60H76V32Z"),
+                NotificationMarkShape(d: "M72 66H98Q103 66 103 71V91Q103 96 98 96H72Q67 96 67 91V71Q67 66 72 66ZM76.5 73H79.5Q81 73 81 74.5V87.5Q81 89 79.5 89H76.5Q75 89 75 87.5V74.5Q75 73 76.5 73ZM90.5 73H93.5Q95 73 95 74.5V87.5Q95 89 93.5 89H90.5Q89 89 89 87.5V74.5Q89 73 90.5 73Z", evenOdd: true)
+            ]
+        ),
         "opencode": NotificationAgentMark(
             viewBox: CGRect(x: 0.857, y: 0.857, width: 14.286, height: 14.286),
             shapes: [
@@ -216,6 +223,7 @@ public enum NotificationAgentMarks {
         if raw.hasPrefix("antigravity") || raw == "agy" { return all["antigravity"] }
         if raw.hasPrefix("dsh") || raw == "deepseek" || raw == "deepseekharness" { return all["dsh"] }
         if raw.hasPrefix("minimax") || raw == "mcode" { return all["minimax"] }
+        if raw.hasPrefix("omp") || raw == "oh-my-pi" || raw == "ohmypi" { return all["omp"] }
         if raw.hasPrefix("qoder") { return all["qoder"] }
         if raw.hasPrefix("workbuddy") || raw == "wb" { return all["workbuddy"] }
         if raw.hasPrefix("pi-") { return all["pi"] }

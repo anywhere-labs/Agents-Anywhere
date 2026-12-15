@@ -77,6 +77,7 @@ const AGENT_DISPLAY_NAMES: Record<string, string> = {
   gemini: "Gemini CLI",
   antigravity: "Antigravity",
   pi: "Pi",
+  omp: "Oh My Pi",
   opencode: "OpenCode",
   minimax: "MiniMax Code",
   kilo: "Kilo Code",
