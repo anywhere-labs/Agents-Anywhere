@@ -1694,37 +1694,9 @@ public struct DeviceServiceLanRelayTerminalAttachRequest: Codable, Sendable, Has
     }
 }
 
-public typealias TerminalInputFrame = JSONValue
+public typealias LanRelayTerminalInputFrame = [String: JSONValue]
 
-public struct TerminalCursor: Codable, Sendable, Hashable {
-    public var x: Int
-    public var y: Int
-
-    public init(x: Int, y: Int) {
-        self.x = x
-        self.y = y
-    }
-}
-
-public struct TerminalModes: Codable, Sendable, Hashable {
-    public var mouseTracking: String
-    public var bracketedPaste: Bool
-    public var applicationCursorKeys: Bool
-
-    public init(mouseTracking: String, bracketedPaste: Bool, applicationCursorKeys: Bool) {
-        self.mouseTracking = mouseTracking
-        self.bracketedPaste = bracketedPaste
-        self.applicationCursorKeys = applicationCursorKeys
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case mouseTracking = "mouse_tracking"
-        case bracketedPaste = "bracketed_paste"
-        case applicationCursorKeys = "application_cursor_keys"
-    }
-}
-
-public typealias TerminalOutputFrame = JSONValue
+public typealias LanRelayTerminalOutputFrame = [String: JSONValue]
 
 public struct DeviceServiceWatchRequest: Codable, Sendable, Hashable {
     public init() {}
@@ -2122,10 +2094,10 @@ public struct DeviceClient: Sendable {
     }
 
     /// Attach interactively to a terminal on a directly paired LAN peer over a 1-hop relayed duplex stream.
-    public func lanRelayTerminalAttach(peerDeviceID: String, terminalID: String, mode: String? = nil, cols: Int? = nil, rows: Int? = nil, resumeSeq: Int? = nil, label: String? = nil, options: DuplexCallOptions = DuplexCallOptions()) async throws -> DuplexCall<TerminalInputFrame, TerminalOutputFrame> {
+    public func lanRelayTerminalAttach(peerDeviceID: String, terminalID: String, mode: String? = nil, cols: Int? = nil, rows: Int? = nil, resumeSeq: Int? = nil, label: String? = nil, options: DuplexCallOptions = DuplexCallOptions()) async throws -> DuplexCall<LanRelayTerminalInputFrame, LanRelayTerminalOutputFrame> {
         var options = options
         options.instance = boundInstance
-        return try await rpc.duplex(Self.serviceName, "lan_relay_terminal_attach", DeviceServiceLanRelayTerminalAttachRequest(peerDeviceID: peerDeviceID, terminalID: terminalID, mode: mode, cols: cols, rows: rows, resumeSeq: resumeSeq, label: label), input: TerminalInputFrame.self, output: TerminalOutputFrame.self, options: options)
+        return try await rpc.duplex(Self.serviceName, "lan_relay_terminal_attach", DeviceServiceLanRelayTerminalAttachRequest(peerDeviceID: peerDeviceID, terminalID: terminalID, mode: mode, cols: cols, rows: rows, resumeSeq: resumeSeq, label: label), input: LanRelayTerminalInputFrame.self, output: LanRelayTerminalOutputFrame.self, options: options)
     }
 
     /// Stream live device state updates: an initial snapshot of device info, persistent projects, and (for owners) remote update state, followed by coalesced settings_updated, projects_updated, paired_clients_updated, and update_updated events.

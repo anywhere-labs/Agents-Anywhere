@@ -76,13 +76,17 @@ import {
   type LanRelayedPeerInfo,
 } from "../runtime/lan/types.js";
 import type { LanPeerPool } from "../runtime/lan/lan-peer-pool.js";
-import {
-  AttachModeSchema,
-  TerminalInputFrameSchema,
-  TerminalOutputFrameSchema,
-} from "./terminals-service.js";
+import { AttachModeSchema } from "./terminals-service.js";
 import type { AttachMode } from "../runtime/terminal/terminal-manager.js";
 import type { StateDb } from "../storage/state-db.js";
+
+const LanRelayTerminalInputFrameSchema = z
+  .record(z.string(), z.unknown())
+  .meta({ id: "LanRelayTerminalInputFrame" });
+
+const LanRelayTerminalOutputFrameSchema = z
+  .record(z.string(), z.unknown())
+  .meta({ id: "LanRelayTerminalOutputFrame" });
 
 export const DeviceSettingsSchema = z
   .object({
@@ -1672,8 +1676,8 @@ export class DeviceService {
       resume_seq: z.number().int().nonnegative().optional(),
       label: z.string().max(80).optional(),
     },
-    streamInput: TerminalInputFrameSchema,
-    streamOutput: TerminalOutputFrameSchema,
+    streamInput: LanRelayTerminalInputFrameSchema,
+    streamOutput: LanRelayTerminalOutputFrameSchema,
   })
   async lan_relay_terminal_attach(
     peer_device_id: string,
@@ -1684,8 +1688,8 @@ export class DeviceService {
     resume_seq: number | undefined,
     label: string | undefined,
     channel: DuplexChannel<
-      z.infer<typeof TerminalInputFrameSchema>,
-      z.infer<typeof TerminalOutputFrameSchema>
+      z.infer<typeof LanRelayTerminalInputFrameSchema>,
+      z.infer<typeof LanRelayTerminalOutputFrameSchema>
     >,
     ctx: RpcContext,
   ): Promise<void> {

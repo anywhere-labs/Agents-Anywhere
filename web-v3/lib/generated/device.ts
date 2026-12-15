@@ -2062,305 +2062,20 @@ export interface DeviceServiceLanRelayTerminalAttachRequest {
   label?: string;
 }
 
-export interface TerminalInputFrame1 {
-  type: "input";
-  data: string;
-  generation: number;
+export interface LanRelayTerminalInputFrame {
+  [key: string]: unknown;
 }
 
-export interface TerminalInputFrame2 {
-  type: "resize";
-  cols: number;
-  rows: number;
-  generation: number;
+export interface LanRelayTerminalOutputFrame {
+  [key: string]: unknown;
 }
 
-export interface TerminalInputFrame3 {
-  type: "claim";
-  cols?: number;
-  rows?: number;
-  keep_size?: boolean;
-}
-
-export interface TerminalInputFrame4 {
-  type: "release";
-}
-
-export type TerminalInputFrame = TerminalInputFrame1 | TerminalInputFrame2 | TerminalInputFrame3 | TerminalInputFrame4;
-
-export interface TerminalCursor {
-  x: number;
-  y: number;
-}
-
-export interface TerminalModes {
-  mouse_tracking: "none" | "x10" | "vt200" | "drag" | "any";
-  bracketed_paste: boolean;
-  application_cursor_keys: boolean;
-}
-
-export interface TerminalOutputFrame1 {
-  type: "snapshot";
-  seq: number;
-  data: string;
-  cols: number;
-  rows: number;
-  cursor: TerminalCursor;
-  alt_screen: boolean;
-  modes: TerminalModes;
-}
-
-export interface TerminalOutputFrame2 {
-  type: "output";
-  seq: number;
-  data: string;
-}
-
-export interface TerminalOutputFrame3 {
-  type: "control";
-  generation: number;
-  controller_id: string | null;
-  controller_label: string | null;
-  controller_connected: boolean;
-  you: boolean;
-  cols: number;
-  rows: number;
-}
-
-export interface TerminalOutputFrame4 {
-  type: "rejected";
-  reason: "not_controller" | "stale_generation" | "agent_owned";
-  generation: number;
-}
-
-export interface TerminalOutputFrame5 {
-  type: "exit";
-  exit_code: number | null;
-  signal?: string | null;
-}
-
-export type TerminalOutputFrame = TerminalOutputFrame1 | TerminalOutputFrame2 | TerminalOutputFrame3 | TerminalOutputFrame4 | TerminalOutputFrame5;
-
-export const TerminalOutputFrameSchema: JsonSchema = {
-  "oneOf": [
-    {
-      "type": "object",
-      "properties": {
-        "type": {
-          "type": "string",
-          "const": "snapshot"
-        },
-        "seq": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "data": {
-          "type": "string"
-        },
-        "cols": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 1000
-        },
-        "rows": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 1000
-        },
-        "cursor": {
-          "$ref": "#/$defs/TerminalCursor"
-        },
-        "alt_screen": {
-          "type": "boolean"
-        },
-        "modes": {
-          "$ref": "#/$defs/TerminalModes"
-        }
-      },
-      "required": [
-        "type",
-        "seq",
-        "data",
-        "cols",
-        "rows",
-        "cursor",
-        "alt_screen",
-        "modes"
-      ]
-    },
-    {
-      "type": "object",
-      "properties": {
-        "type": {
-          "type": "string",
-          "const": "output"
-        },
-        "seq": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "data": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "type",
-        "seq",
-        "data"
-      ]
-    },
-    {
-      "type": "object",
-      "properties": {
-        "type": {
-          "type": "string",
-          "const": "control"
-        },
-        "generation": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "controller_id": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "controller_label": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "controller_connected": {
-          "type": "boolean"
-        },
-        "you": {
-          "type": "boolean"
-        },
-        "cols": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 1000
-        },
-        "rows": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 1000
-        }
-      },
-      "required": [
-        "type",
-        "generation",
-        "controller_id",
-        "controller_label",
-        "controller_connected",
-        "you",
-        "cols",
-        "rows"
-      ]
-    },
-    {
-      "type": "object",
-      "properties": {
-        "type": {
-          "type": "string",
-          "const": "rejected"
-        },
-        "reason": {
-          "type": "string",
-          "enum": [
-            "not_controller",
-            "stale_generation",
-            "agent_owned"
-          ]
-        },
-        "generation": {
-          "type": "integer",
-          "minimum": 0
-        }
-      },
-      "required": [
-        "type",
-        "reason",
-        "generation"
-      ]
-    },
-    {
-      "type": "object",
-      "properties": {
-        "type": {
-          "type": "string",
-          "const": "exit"
-        },
-        "exit_code": {
-          "anyOf": [
-            {
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "signal": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "type",
-        "exit_code"
-      ]
-    }
-  ],
-  "$defs": {
-    "TerminalCursor": {
-      "type": "object",
-      "properties": {
-        "x": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "y": {
-          "type": "integer",
-          "minimum": 0
-        }
-      },
-      "required": [
-        "x",
-        "y"
-      ]
-    },
-    "TerminalModes": {
-      "type": "object",
-      "properties": {
-        "mouse_tracking": {
-          "type": "string",
-          "enum": [
-            "none",
-            "x10",
-            "vt200",
-            "drag",
-            "any"
-          ]
-        },
-        "bracketed_paste": {
-          "type": "boolean"
-        },
-        "application_cursor_keys": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "mouse_tracking",
-        "bracketed_paste",
-        "application_cursor_keys"
-      ]
-    }
-  }
+export const LanRelayTerminalOutputFrameSchema: JsonSchema = {
+  "type": "object",
+  "propertyNames": {
+    "type": "string"
+  },
+  "additionalProperties": {}
 };
 
 export interface DeviceServiceWatchRequest {
@@ -3622,11 +3337,11 @@ export class DeviceClient {
     resume_seq?: number,
     label?: string,
     options?: Omit<DuplexCallOptions, "instance">,
-  ): RpcDuplex<TerminalInputFrame, TerminalOutputFrame> {
+  ): RpcDuplex<LanRelayTerminalInputFrame, LanRelayTerminalOutputFrame> {
     if (this.rpc.duplex === undefined) {
       throw new TypeError("aa.v3.Device.lan_relay_terminal_attach needs a client with duplex calls, such as MeshCallClient");
     }
-    return this.rpc.duplex<DeviceServiceLanRelayTerminalAttachRequest, TerminalInputFrame, TerminalOutputFrame>(
+    return this.rpc.duplex<DeviceServiceLanRelayTerminalAttachRequest, LanRelayTerminalInputFrame, LanRelayTerminalOutputFrame>(
       "aa.v3.Device",
       "lan_relay_terminal_attach",
       {
@@ -3638,7 +3353,7 @@ export class DeviceClient {
         resume_seq: resume_seq,
         label: label,
       },
-      { ...options, instance: this.#instance, itemSchema: TerminalOutputFrameSchema },
+      { ...options, instance: this.#instance, itemSchema: LanRelayTerminalOutputFrameSchema },
     );
   }
 

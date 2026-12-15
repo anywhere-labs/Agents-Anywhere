@@ -618,22 +618,9 @@ public data class DeviceServiceLanRelayTerminalAttachRequest(
     val label: String? = null,
 )
 
-public typealias TerminalInputFrame = JsonElement
+public typealias LanRelayTerminalInputFrame = Map<String, JsonElement>
 
-@Serializable
-public data class TerminalCursor(
-    val x: Long,
-    val y: Long,
-)
-
-@Serializable
-public data class TerminalModes(
-    @SerialName("mouse_tracking") val mouseTracking: String,
-    @SerialName("bracketed_paste") val bracketedPaste: Boolean,
-    @SerialName("application_cursor_keys") val applicationCursorKeys: Boolean,
-)
-
-public typealias TerminalOutputFrame = JsonElement
+public typealias LanRelayTerminalOutputFrame = Map<String, JsonElement>
 
 @Serializable
 public class DeviceServiceWatchRequest()
@@ -1009,12 +996,12 @@ public class DeviceClient(private val rpc: MeshCallRpc, private val boundInstanc
         rpc.observe(lanRelayStream(peerDeviceId, service, method, payload, options), observer)
 
     /** Attach interactively to a terminal on a directly paired LAN peer over a 1-hop relayed duplex stream. */
-    public suspend fun lanRelayTerminalAttach(peerDeviceId: String, terminalId: String, mode: String? = null, cols: Long? = null, rows: Long? = null, resumeSeq: Long? = null, label: String? = null, options: CallOptions = CallOptions.DEFAULT): DuplexCall<TerminalInputFrame, TerminalOutputFrame> =
-        rpc.duplex(SERVICE_NAME, "lan_relay_terminal_attach", DeviceServiceLanRelayTerminalAttachRequest(peerDeviceId = peerDeviceId, terminalId = terminalId, mode = mode, cols = cols, rows = rows, resumeSeq = resumeSeq, label = label), serializer<DeviceServiceLanRelayTerminalAttachRequest>(), serializer<TerminalInputFrame>(), serializer<TerminalOutputFrame>(), options.withInstance(boundInstance))
+    public suspend fun lanRelayTerminalAttach(peerDeviceId: String, terminalId: String, mode: String? = null, cols: Long? = null, rows: Long? = null, resumeSeq: Long? = null, label: String? = null, options: CallOptions = CallOptions.DEFAULT): DuplexCall<LanRelayTerminalInputFrame, LanRelayTerminalOutputFrame> =
+        rpc.duplex(SERVICE_NAME, "lan_relay_terminal_attach", DeviceServiceLanRelayTerminalAttachRequest(peerDeviceId = peerDeviceId, terminalId = terminalId, mode = mode, cols = cols, rows = rows, resumeSeq = resumeSeq, label = label), serializer<DeviceServiceLanRelayTerminalAttachRequest>(), serializer<LanRelayTerminalInputFrame>(), serializer<LanRelayTerminalOutputFrame>(), options.withInstance(boundInstance))
 
     /** [lanRelayTerminalAttach] for Java: output goes to [observer]. */
     @JvmOverloads
-    public fun lanRelayTerminalAttachAsync(peerDeviceId: String, terminalId: String, mode: String? = null, cols: Long? = null, rows: Long? = null, resumeSeq: Long? = null, label: String? = null, observer: StreamObserver<TerminalOutputFrame>, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<JavaDuplexCall<TerminalInputFrame, TerminalOutputFrame>> =
+    public fun lanRelayTerminalAttachAsync(peerDeviceId: String, terminalId: String, mode: String? = null, cols: Long? = null, rows: Long? = null, resumeSeq: Long? = null, label: String? = null, observer: StreamObserver<LanRelayTerminalOutputFrame>, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<JavaDuplexCall<LanRelayTerminalInputFrame, LanRelayTerminalOutputFrame>> =
         rpc.duplexAsync({ lanRelayTerminalAttach(peerDeviceId, terminalId, mode, cols, rows, resumeSeq, label, options) }, observer)
 
     /** Stream live device state updates: an initial snapshot of device info, persistent projects, and (for owners) remote update state, followed by coalesced settings_updated, projects_updated, paired_clients_updated, and update_updated events. */
