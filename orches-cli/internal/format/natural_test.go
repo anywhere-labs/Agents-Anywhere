@@ -143,3 +143,38 @@ func TestSessionTranscriptReadOnlyVsTurnRunning(t *testing.T) {
 		}
 	})
 }
+
+func TestShortSessionIDAndSlimTranscript(t *testing.T) {
+	if got := ShortSessionID("antigravity:d916ffa1-e0f3-46f2-8df5-4aa01d95b54e"); got != "antigravity:d916ffa1" {
+		t.Fatalf("expected 8-char prefix after ':', got %q", got)
+	}
+	if got := ShortSessionID("codex:live"); got != "codex:live" {
+		t.Fatalf("expected short composite ID unchanged, got %q", got)
+	}
+	if got := ShortSessionID("antigravity:sess-local-1"); got != "antigravity:sess-local-1" {
+		t.Fatalf("expected 12-char suffix unchanged, got %q", got)
+	}
+
+	out := SessionTranscript(map[string]any{
+		"session": map[string]any{
+			"id":          "antigravity:d916ffa1-e0f3-46f2-8df5-4aa01d95b54e",
+			"device_id":   "11111111-1111-4111-8111-111111111111",
+			"device_name": "mac",
+			"handle":      "s1",
+			"title":       "aa 全站",
+			"agent":       "antigravity",
+			"status":      "idle",
+		},
+		"turns": []any{},
+	}, Style{Color: false})
+
+	if !strings.Contains(out, "session: s1 (antigravity:d916ffa1), device: mac") {
+		t.Fatalf("expected slim header with handle and device name:\n%s", out)
+	}
+	if strings.Contains(out, "d916ffa1-e0f3-46f2") {
+		t.Fatalf("default natural output should not echo full UUID:\n%s", out)
+	}
+	if !strings.Contains(out, "`orches sessions send s1 \"<message>\" --wait`") {
+		t.Fatalf("expected Next hint to use short handle s1:\n%s", out)
+	}
+}

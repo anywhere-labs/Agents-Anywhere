@@ -16,23 +16,37 @@
  *     semantic exit codes (0/1/2/3/4/124), `orches skill`, and `orches completion zsh|bash|fish`.
  */
 
+import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Readable, Writable } from "node:stream";
 
 import { EXIT_ERROR, EXIT_OK, EXIT_USAGE } from "../common/caller.js";
+import { resolveAliasedIdempotencyKey } from "../common/idempotency-cache.js";
 import { resolveDataDir } from "../common/paths.js";
 import { CONNECTOR_VERSION } from "../common/version.js";
 import {
   clearOrchesMcpCache,
   EXIT_ORCHES_TIMEOUT,
   inspectOrchesStatus,
+  listFreshCachedSessions,
+  lookupCachedDeviceName,
+  lookupCachedSession,
+  lookupLastSession,
+  lookupSessionByHandle,
+  lookupSessionByListIndex,
   OrchesClientError,
   OrchesMcpClient,
   readOrchesConfig,
+  recordOrchesLastSession,
+  recordOrchesSessionList,
+  saveOrchesDevicesCache,
+  upsertOrchesSessionsCache,
   writeOrchesConfig,
+  type CachedSessionRef,
   type OrchesResolveOptions,
   type OrchesTransportPreference,
+  type SessionCacheUpsert,
 } from "./orches-client.js";
 import {
   formatAgents,
@@ -52,6 +66,8 @@ import {
   paint,
   renderCompletionScript,
   resolveFormatStyle,
+  shortId,
+  shortSessionId,
   suggestCommand,
   type FormatStyle,
 } from "./orches-format.js";
@@ -121,6 +137,8 @@ const VALUE_FLAGS = new Set([
   "selection",
   "text",
   "delivery",
+  "client-msg-id",
+  "idempotency-key",
   "action",
   "decision",
   "answers",
@@ -215,6 +233,64 @@ const TOP_LEVEL_COMMANDS = [
 ] as const;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+const SESSION_HANDLE_RE = /^s[1-9][0-9]*$/iu;
+const LIST_INDEX_RE = /^[1-9][0-9]*$/u;
+const COMPOSITE_SESSION_ID_RE = /^[a-zA-Z0-9._-]+:[^\s]+$/u;
+const BARE_ID_PREFIX_RE = /^[0-9a-fA-F-]{6,}$/u;
+
+function resolveIdempotencyKeyFlags(parsed: ParsedOrchesArgs, prefix: string): string {
+  const msgId = lastVal(parsed, "client-msg-id");
+  const idemKey = lastVal(parsed, "idempotency-key");
+  try {
+    const resolved = resolveAliasedIdempotencyKey([
+      ["--client-msg-id", msgId],
+      ["--idempotency-key", idemKey],
+    ]);
+    return resolved ?? `${prefix}${randomUUID()}`;
+  } catch (err) {
+    throw new OrchesUsageError(err instanceof Error ? err.message : String(err));
+  }
+}
+
+function withRetryKeyHint(err: unknown, flagName: string, key: string, extra = ""): Error {
+  const retryNote = `${extra ? `${extra} ` : ""}Retry safely with '--${flagName} ${key}' so this operation is not duplicated.`;
+  if (err instanceof OrchesClientError) {
+    return new OrchesClientError(err.code, err.message, {
+      exitCode: err.exitCode,
+      hint: err.hint ? `${err.hint} ${retryNote}` : retryNote,
+      ...(err.details ? { details: err.details } : {}),
+    });
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return new OrchesClientError("tool_error", msg, { hint: retryNote });
+}
+
+function stripTrailingNewlines(text: string): string {
+  return text.replace(/[\r\n]+$/u, "");
+}
+
+function formatDeviceLabel(deviceId: string | undefined, deviceName: string | undefined): string {
+  const short = deviceId ? shortId(deviceId) : "";
+  if (deviceName && deviceName !== deviceId) {
+    return short ? `${deviceName} (${short})` : deviceName;
+  }
+  return short || "local device";
+}
+
+function formatSessionTarget(
+  target: { sessionId: string; deviceId?: string; deviceName?: string; title?: string; handle?: string },
+  style: FormatStyle,
+): string {
+  const shortSid = shortSessionId(target.sessionId);
+  const idPart = target.handle ? `${paint.cyan(target.handle, style)} · ${shortSid}` : paint.cyan(shortSid, style);
+  const devLabel = target.deviceName || (target.deviceId ? shortId(target.deviceId) : "local");
+  const title = target.title?.trim() ?? "";
+  if (title && title !== target.sessionId && title !== shortSid) {
+    const clipped = title.length > 60 ? `${title.slice(0, 59)}…` : title;
+    return `"${clipped}" (${idPart}) on ${devLabel}`;
+  }
+  return `session ${idPart} on ${devLabel}`;
+}
 
 function parseOrchesArgs(argv: readonly string[]): ParsedOrchesArgs {
   const positionals: string[] = [];
@@ -376,16 +452,23 @@ function commandHelpText(command: string): string | null {
         "",
         "Subcommands:",
         "  list, ls [--device D]... [-a AGENT] [-C CWD] [-q QUERY] [--state idle|running|waiting|error] [-n LIMIT] [--offset N]",
-        "  read [device] <session_id> [--max-turns N] [--before-turn SEQ] [--role all|user|assistant] [--include-thinking] [--include-tool-details] [--max-chars N]",
-        "  wait [device] <session_id> [--timeout SEC] [--after-turn SEQ] [--include-thinking] [--include-tool-details]",
-        "  create [device] <agent> [-C CWD] [-t TITLE] [-p PROMPT | --prompt-file F] [-m MODEL] [--mode MODE] [--selection K=V]... [-w|--wait] [--timeout SEC]",
-        "  send [device] <session_id> [text | -] [--text TEXT | --stdin] [--delivery auto|steer|queue] [-w|--wait] [--timeout SEC]",
-        "  stop [device] <session_id>",
-        "  approve [device] <session_id> <approval_id> (--action ID | --decision ID) [--answers JSON] [--reason TEXT]",
+        "  read [device] [session] [--max-turns N] [--before-turn SEQ] [--role all|user|assistant] [--include-thinking] [--include-tool-details] [--max-chars N]",
+        "  wait [device] [session] [--timeout SEC] [--after-turn SEQ] [--include-thinking] [--include-tool-details]",
+        "  create [device] <agent> [-C CWD] [-t TITLE] [-p PROMPT | --prompt-file F | --stdin] [-m MODEL] [--mode MODE] [--selection K=V]... [--idempotency-key KEY] [-w|--wait] [--timeout SEC]",
+        "  send [device] [session] [text | -] [--text TEXT | --stdin] [--delivery auto|steer|queue] [--client-msg-id KEY] [-w|--wait] [--timeout SEC]",
+        "  stop [device] [session]",
+        "  approve [device] [session] <approval_id> (--action ID | --decision ID) [--answers JSON] [--reason TEXT]",
         "",
-        "Tips:",
-        "  - Pass a device name, ID prefix, or omit device after 'orches use <name>' (or let single-session lookup find it).",
-        "  - Use --wait (-w) on 'create' or 'send' to block cleanly until the turn settles or needs approval.",
+        "Session addressing ([session] is optional after read/wait/create/send and defaults to the last session):",
+        "  s1, s2, ...             Stable short handle printed by 'orches sessions'",
+        "  1, 2, ...               1-based index from the most recent 'orches sessions' list",
+        "  <id-prefix> | <title>   Unique ID prefix (e.g. antigravity:d916ffa1 or d916ffa1) or title",
+        "                          (write commands refuse ambiguous matches and echo the resolved target)",
+        "",
+        "Multi-line & retry-safe sending:",
+        "  orches sessions send s1 - <<'EOF'        # Safe for quotes, backticks & multi-line text (or omit s1 for last session)",
+        "  orches sessions create mac codex --prompt-file task.md --idempotency-key req_task_1",
+        "  orches sessions send s1 --stdin --client-msg-id msg_...   # Retry with the printed key if delivery was uncertain",
         "",
       ].join("\n");
     case "files":
@@ -478,6 +561,75 @@ interface DeviceEntry {
   id: string;
   name: string;
   presence?: string;
+  platform?: string;
+}
+
+interface ResolvedSessionTarget {
+  deviceId?: string;
+  deviceName?: string;
+  sessionId: string;
+  title?: string;
+  agent?: string;
+  handle?: string;
+  source?: string;
+}
+
+function matchSessionsByPrefixOrTitle(
+  ref: string,
+  sessions: readonly CachedSessionRef[],
+): { matches: CachedSessionRef[]; kind: string } {
+  const lower = ref.toLowerCase();
+
+  // 1. Exact full session ID match
+  const exact = sessions.filter((s) => s.session_id === ref);
+  if (exact.length > 0) return { matches: exact, kind: "exact_id" };
+
+  // 2. Session ID prefix match (`agent:prefix` with >=4 chars after ':', or bare >=6-char prefix)
+  const prefixMatches: CachedSessionRef[] = [];
+  if (COMPOSITE_SESSION_ID_RE.test(ref)) {
+    const colon = ref.indexOf(":");
+    if (colon >= 0 && ref.length - (colon + 1) >= 4) {
+      for (const s of sessions) {
+        if (s.session_id.toLowerCase().startsWith(lower)) prefixMatches.push(s);
+      }
+    }
+  } else if (!/\s/u.test(ref) && ref.length >= 6) {
+    for (const s of sessions) {
+      if (s.session_id.toLowerCase().startsWith(lower)) {
+        prefixMatches.push(s);
+        continue;
+      }
+      const colon = s.session_id.indexOf(":");
+      if (colon >= 0 && s.session_id.slice(colon + 1).toLowerCase().startsWith(lower)) {
+        prefixMatches.push(s);
+      }
+    }
+  }
+  if (prefixMatches.length > 0) return { matches: prefixMatches, kind: "prefix" };
+
+  // 3. Exact case-insensitive title match
+  const exactTitles = sessions.filter((s) => s.title && s.title.toLowerCase() === lower);
+  if (exactTitles.length > 0) return { matches: exactTitles, kind: "title_exact" };
+
+  // 4. Case-insensitive title substring match
+  const subTitles = sessions.filter((s) => s.title && s.title.toLowerCase().includes(lower));
+  if (subTitles.length > 0) return { matches: subTitles, kind: "title_substring" };
+
+  return { matches: [], kind: "" };
+}
+
+function ambiguousSessionError(ref: string, matches: readonly CachedSessionRef[], isWrite: boolean): OrchesUsageError {
+  const lines = matches.slice(0, 8).map((m) => {
+    const h = m.handle ? `[${m.handle}] ` : "";
+    const title = m.title || "(untitled)";
+    const dev = m.device_name || shortId(m.device_id);
+    return `  ${h}"${title.length > 50 ? `${title.slice(0, 49)}…` : title}" (${shortSessionId(m.session_id)}) on ${dev}`;
+  });
+  const verb = isWrite ? "is ambiguous for a write operation and matches" : "matches";
+  return new OrchesUsageError(
+    `Session "${ref}" ${verb} ${matches.length} sessions:\n${lines.join("\n")}`,
+    "Specify an exact short handle (e.g. s1), a longer ID prefix, or pass -d <device>.",
+  );
 }
 
 class SmartResolver {
@@ -503,8 +655,52 @@ class SmartResolver {
         id: String(d.id),
         name: String(d.name ?? d.id),
         ...(typeof d.presence === "string" ? { presence: d.presence } : {}),
+        ...(typeof d.platform === "string" ? { platform: d.platform } : {}),
       }));
+    saveOrchesDevicesCache(this.#dataDir, out.mode, this.#cachedDevices);
     return this.#cachedDevices;
+  }
+
+  lookupDeviceName(deviceId: string | undefined): string {
+    if (!deviceId) return "";
+    const mem = this.#cachedDevices?.find((d) => d.id === deviceId);
+    if (mem?.name) return mem.name;
+    return lookupCachedDeviceName(this.#dataDir, deviceId);
+  }
+
+  async tryMatchKnownDevice(candidate: string): Promise<string | undefined> {
+    const c = candidate.trim();
+    if (!c || SESSION_HANDLE_RE.test(c) || LIST_INDEX_RE.test(c) || COMPOSITE_SESSION_ID_RE.test(c)) {
+      return undefined;
+    }
+    if (UUID_RE.test(c)) return c;
+    try {
+      const devices = await this.#listDevices();
+      const lower = c.toLowerCase();
+      const exact = devices.find((d) => d.id === c || d.name.toLowerCase() === lower);
+      return exact?.id;
+    } catch {
+      return undefined;
+    }
+  }
+
+  isLikelySessionRef(token: string): boolean {
+    const tok = token.trim();
+    if (!tok) return false;
+    if (SESSION_HANDLE_RE.test(tok) || LIST_INDEX_RE.test(tok) || COMPOSITE_SESSION_ID_RE.test(tok)) {
+      return true;
+    }
+    const lower = tok.toLowerCase();
+    for (const s of listFreshCachedSessions(this.#dataDir)) {
+      if (s.session_id === tok) return true;
+      if (s.title && s.title.toLowerCase() === lower) return true;
+      if (BARE_ID_PREFIX_RE.test(tok)) {
+        if (s.session_id.toLowerCase().startsWith(lower)) return true;
+        const colon = s.session_id.indexOf(":");
+        if (colon >= 0 && s.session_id.slice(colon + 1).toLowerCase().startsWith(lower)) return true;
+      }
+    }
+    return false;
   }
 
   getSavedDefaultDevice(): string | undefined {
@@ -522,7 +718,7 @@ class SmartResolver {
     const raw = candidate?.trim() || this.getSavedDefaultDevice();
 
     if (!raw) {
-      if (endpoint.mode === "local") return undefined;
+      if (endpoint.mode === "local") return endpoint.device_id ?? undefined;
       // Cloud mode with no device specified: auto-pick if exactly 1 online device exists.
       const devices = await this.#listDevices();
       const online = devices.filter((d) => d.presence === "online");
@@ -574,60 +770,210 @@ class SmartResolver {
     });
   }
 
+  async #fetchLiveSessions(
+    deviceId: string | undefined,
+    query?: string,
+  ): Promise<{ refs: CachedSessionRef[]; hasMore: boolean }> {
+    const toolArgs: Record<string, unknown> = { limit: 50 };
+    if (deviceId) toolArgs.device_ids = [deviceId];
+    if (query) toolArgs.query = query;
+    const out = await this.#client.callTool("list_sessions", toolArgs);
+    const rec = asRecord(out.data);
+    const rawItems = Array.isArray(rec.sessions) ? rec.sessions.map(asRecord) : [];
+    const upserts: SessionCacheUpsert[] = [];
+    for (const s of rawItems) {
+      const sid = typeof s.id === "string" ? s.id : "";
+      const devId = typeof s.device_id === "string" ? s.device_id : deviceId ?? "";
+      if (!sid || !devId) continue;
+      const devName =
+        (typeof s.device_name === "string" && s.device_name) || this.lookupDeviceName(devId);
+      const title = typeof s.title === "string" ? s.title : "";
+      const agent =
+        typeof s.agent === "string"
+          ? s.agent
+          : typeof asRecord(s.agent).id === "string"
+            ? String(asRecord(s.agent).id)
+            : "";
+      upserts.push({
+        sessionId: sid,
+        deviceId: devId,
+        ...(devName ? { deviceName: devName } : {}),
+        ...(title ? { title } : {}),
+        ...(agent ? { agent } : {}),
+      });
+    }
+    const handles = upsertOrchesSessionsCache(this.#dataDir, upserts);
+    const refs: CachedSessionRef[] = upserts.map((u, idx) => ({
+      session_id: u.sessionId,
+      device_id: u.deviceId,
+      ...(u.deviceName ? { device_name: u.deviceName } : {}),
+      ...(u.title ? { title: u.title } : {}),
+      ...(u.agent ? { agent: u.agent } : {}),
+      ...(handles[idx] ? { handle: handles[idx] } : {}),
+      updated_at_ms: Date.now(),
+    }));
+    return { refs, hasMore: Boolean(rec.has_more) };
+  }
+
+  #toResolved(ref: CachedSessionRef, source: string): ResolvedSessionTarget {
+    const devName = ref.device_name || this.lookupDeviceName(ref.device_id);
+    return {
+      deviceId: ref.device_id,
+      ...(devName ? { deviceName: devName } : {}),
+      sessionId: ref.session_id,
+      ...(ref.title ? { title: ref.title } : {}),
+      ...(ref.agent ? { agent: ref.agent } : {}),
+      ...(ref.handle ? { handle: ref.handle } : {}),
+      source,
+    };
+  }
+
   /**
-   * Resolves `[device] <session_id>` supporting both 2-arg (`<dev> <sid>`) and ergonomic 1-arg (`<sid>`).
+   * Resolves `[device] [session]` supporting implicit last session, handles (`s1`),
+   * list indices (`1`), exact IDs, ID prefixes, and titles, with strict write ambiguity checks.
    */
   async resolveSessionTarget(
     explicitDeviceFlag: string | undefined,
     arg1: string | undefined,
     arg2: string | undefined,
-  ): Promise<{ deviceId?: string; sessionId: string }> {
+    isWrite = false,
+  ): Promise<ResolvedSessionTarget> {
+    let devArg: string | undefined;
+    let rawRef: string | undefined;
     if (explicitDeviceFlag) {
-      if (!arg1) throw new OrchesUsageError("Missing <session_id>");
-      const deviceId = await this.resolveDevice(explicitDeviceFlag);
-      return { ...(deviceId ? { deviceId } : {}), sessionId: arg1 };
-    }
-    if (arg1 && arg2) {
-      const deviceId = await this.resolveDevice(arg1);
-      return { ...(deviceId ? { deviceId } : {}), sessionId: arg2 };
-    }
-    if (!arg1) {
-      throw new OrchesUsageError("Missing <session_id>");
+      devArg = explicitDeviceFlag;
+      rawRef = arg1;
+    } else if (arg1 && arg2) {
+      devArg = arg1;
+      rawRef = arg2;
+    } else {
+      rawRef = arg1;
     }
 
-    // 1-arg form: `orches sessions read <session_id>`
-    const endpoint = await this.#client.resolveEndpoint();
-    if (endpoint.mode === "local") {
-      return { sessionId: arg1 };
+    const explicitDevId = devArg ? await this.resolveDevice(devArg) : undefined;
+    const explicitDevName = explicitDevId ? this.lookupDeviceName(explicitDevId) : "";
+    const ref = rawRef?.trim() ?? "";
+
+    // 1. Implicit last session
+    if (!ref) {
+      const last = lookupLastSession(this.#dataDir);
+      if (!last) {
+        throw new OrchesUsageError(
+          "No recent session cached.",
+          "Run 'orches sessions' or specify a session handle/index/ID (e.g. s1, 1, or <session_id>).",
+        );
+      }
+      if (explicitDevId && last.device_id !== explicitDevId) {
+        throw new OrchesUsageError(
+          `Your last session (${last.handle || shortSessionId(last.session_id)}) is on ${formatDeviceLabel(last.device_id, last.device_name)}, not ${formatDeviceLabel(explicitDevId, explicitDevName)}.`,
+          "Pass a session handle/ID on the target device or omit -d.",
+        );
+      }
+      return this.#toResolved(last, "last_session");
     }
 
-    // Try finding the session across online devices first (works even without default_device!).
-    const listed = await this.#client.callTool("list_sessions", { query: arg1, limit: 20 });
-    const sessions = Array.isArray(asRecord(listed.data).sessions)
-      ? (asRecord(listed.data).sessions as unknown[]).map(asRecord)
-      : [];
-    const exact = sessions.filter((s) => String(s.id ?? "") === arg1);
-    if (exact.length === 1 && typeof exact[0]!.device_id === "string") {
-      return { deviceId: String(exact[0]!.device_id), sessionId: String(exact[0]!.id) };
+    // 2. Short handle (`s1`, `s2`, ...)
+    if (SESSION_HANDLE_RE.test(ref)) {
+      const hit = lookupSessionByHandle(this.#dataDir, ref);
+      if (!hit) {
+        throw new OrchesClientError("session_handle_not_found", `Unknown or expired session handle "${ref}".`, {
+          hint: "Run 'orches sessions' to view current handles (s1, s2, ...).",
+        });
+      }
+      if (explicitDevId && hit.device_id !== explicitDevId) {
+        throw new OrchesUsageError(
+          `Handle ${hit.handle} belongs to ${formatDeviceLabel(hit.device_id, hit.device_name)}, not ${formatDeviceLabel(explicitDevId, explicitDevName)}.`,
+        );
+      }
+      return this.#toResolved(hit, "handle");
     }
-    const prefix = sessions.filter((s) => String(s.id ?? "").startsWith(arg1));
-    if (prefix.length === 1 && typeof prefix[0]!.device_id === "string") {
-      return { deviceId: String(prefix[0]!.device_id), sessionId: String(prefix[0]!.id) };
+
+    // 3. List index (`1`, `2`, ...)
+    if (LIST_INDEX_RE.test(ref)) {
+      const idx = Number(ref);
+      const hit = lookupSessionByListIndex(this.#dataDir, idx);
+      if (!hit) {
+        throw new OrchesClientError(
+          "session_index_not_found",
+          `Session index ${idx} is not in your recent 'orches sessions' list (or expired).`,
+          { hint: "Run 'orches sessions' first, or use a stable handle (s1) / session ID." },
+        );
+      }
+      if (explicitDevId && hit.device_id !== explicitDevId) {
+        throw new OrchesUsageError(
+          `List item #${idx} (${hit.handle || shortSessionId(hit.session_id)}) belongs to ${formatDeviceLabel(hit.device_id, hit.device_name)}, not ${formatDeviceLabel(explicitDevId, explicitDevName)}.`,
+        );
+      }
+      return this.#toResolved(hit, "list_index");
     }
-    if (prefix.length > 1) {
-      const matches = prefix
-        .slice(0, 5)
-        .map((s) => `${String(s.id)} on ${String(s.device_name || s.device_id)}`)
-        .join(", ");
-      throw new OrchesUsageError(
-        `Session prefix "${arg1}" matched multiple sessions: ${matches}`,
-        "Pass an explicit <device> <session_id>.",
+
+    // 4. Exact cached session ID (zero-RPC fast path)
+    const exactCached = lookupCachedSession(this.#dataDir, ref);
+    if (exactCached && (!explicitDevId || exactCached.device_id === explicitDevId)) {
+      return this.#toResolved(exactCached, "exact_id");
+    }
+
+    // 5. Cached prefix / title check for reads (writes verify live for zero ambiguity)
+    if (!isWrite) {
+      const cachedAll = listFreshCachedSessions(this.#dataDir).filter(
+        (s) => !explicitDevId || s.device_id === explicitDevId,
       );
+      const { matches, kind } = matchSessionsByPrefixOrTitle(ref, cachedAll);
+      if (matches.length === 1) return this.#toResolved(matches[0]!, kind);
+      if (matches.length > 1) throw ambiguousSessionError(ref, matches, false);
     }
 
-    // Fallback to saved default device / single online device
-    const fallbackDev = await this.resolveDevice(undefined);
-    return { ...(fallbackDev ? { deviceId: fallbackDev } : {}), sessionId: arg1 };
+    // 6. Live `list_sessions` lookup (prefix/title resolution & write ambiguity check)
+    const colon = ref.indexOf(":");
+    const looksFullComposite = COMPOSITE_SESSION_ID_RE.test(ref) && colon >= 0 && ref.length - (colon + 1) > 12;
+    if (explicitDevId && looksFullComposite) {
+      return {
+        deviceId: explicitDevId,
+        ...(explicitDevName ? { deviceName: explicitDevName } : {}),
+        sessionId: ref,
+        source: "literal_id",
+      };
+    }
+
+    try {
+      const live = await this.#fetchLiveSessions(explicitDevId);
+      let { matches, kind } = matchSessionsByPrefixOrTitle(ref, live.refs);
+      if (matches.length === 0 && live.hasMore) {
+        const queried = await this.#fetchLiveSessions(explicitDevId, ref);
+        ({ matches, kind } = matchSessionsByPrefixOrTitle(ref, queried.refs));
+      }
+      if (matches.length === 1) return this.#toResolved(matches[0]!, kind);
+      if (matches.length > 1) throw ambiguousSessionError(ref, matches, isWrite);
+    } catch (err) {
+      if (err instanceof OrchesUsageError) throw err;
+      // If list_sessions failed transiently, fall through for literal IDs.
+    }
+
+    // 7. Literal session ID passthrough (explicit device + single token, or composite `<agent>:<id>`)
+    if (explicitDevId && !/\s/u.test(ref)) {
+      return {
+        deviceId: explicitDevId,
+        ...(explicitDevName ? { deviceName: explicitDevName } : {}),
+        sessionId: ref,
+        source: "literal_id",
+      };
+    }
+    if (COMPOSITE_SESSION_ID_RE.test(ref)) {
+      const endpoint = await this.#client.resolveEndpoint();
+      const devId =
+        endpoint.mode === "local" ? endpoint.device_id ?? undefined : await this.resolveDevice(undefined);
+      const devName = devId ? this.lookupDeviceName(devId) : "";
+      return {
+        ...(devId ? { deviceId: devId } : {}),
+        ...(devName ? { deviceName: devName } : {}),
+        sessionId: ref,
+        source: "literal_id",
+      };
+    }
+
+    throw new OrchesClientError("session_not_found", `No session matching "${ref}".`, {
+      hint: "Run 'orches sessions' to see available sessions and short handles (s1, s2, ...).",
+    });
   }
 }
 
@@ -1056,6 +1402,18 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
         if (offset !== undefined) args.offset = offset;
 
         const res = await client.callTool("list_devices", args);
+        const devList = Array.isArray(asRecord(res.data).devices)
+          ? (asRecord(res.data).devices as unknown[])
+              .map(asRecord)
+              .filter((d) => typeof d.id === "string")
+              .map((d) => ({
+                id: String(d.id),
+                name: String(d.name ?? d.id),
+                ...(typeof d.presence === "string" ? { presence: d.presence } : {}),
+                ...(typeof d.platform === "string" ? { platform: d.platform } : {}),
+              }))
+          : [];
+        if (devList.length > 0) saveOrchesDevicesCache(dataDir, res.mode, devList);
         if (isJson) emitJson({ mode: res.mode, tool: res.tool, data: res.data });
         else stdout.write(formatDevices(res.data, savedDefault, style));
         return EXIT_OK;
@@ -1087,6 +1445,58 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
 
       case "sessions": {
         const sub = rest[0] ?? "list";
+
+        const enrichAndRecord = (
+          payload: unknown,
+          target: ResolvedSessionTarget,
+        ): ResolvedSessionTarget => {
+          const rec = asRecord(payload);
+          const sess = asRecord(rec.session);
+          const sessionId = target.sessionId || String(sess.id ?? rec.session_id ?? "");
+          const deviceId = target.deviceId || String(sess.device_id ?? rec.device_id ?? "");
+          const deviceName =
+            target.deviceName ||
+            (typeof sess.device_name === "string" && sess.device_name) ||
+            (typeof rec.device_name === "string" && rec.device_name) ||
+            resolver.lookupDeviceName(deviceId);
+          const title =
+            (typeof sess.title === "string" && sess.title.trim()) || target.title || "";
+          const agent =
+            (typeof sess.agent === "string" && sess.agent.trim()) ||
+            (typeof asRecord(sess.agent).id === "string" ? String(asRecord(sess.agent).id) : "") ||
+            target.agent ||
+            "";
+          const saved =
+            sessionId && deviceId
+              ? recordOrchesLastSession(dataDir, {
+                  sessionId,
+                  deviceId,
+                  ...(deviceName ? { deviceName } : {}),
+                  ...(title ? { title } : {}),
+                  ...(agent ? { agent } : {}),
+                })
+              : null;
+          const updated: ResolvedSessionTarget = {
+            sessionId,
+            ...(deviceId ? { deviceId } : {}),
+            ...(saved?.device_name || deviceName ? { deviceName: saved?.device_name || deviceName } : {}),
+            ...(saved?.title || title ? { title: saved?.title || title } : {}),
+            ...(saved?.agent || agent ? { agent: saved?.agent || agent } : {}),
+            ...(saved?.handle || target.handle ? { handle: saved?.handle || target.handle } : {}),
+          };
+          if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+            const pObj = payload as Record<string, unknown>;
+            if (updated.handle) pObj.handle = updated.handle;
+            if (updated.deviceName && !pObj.device_name) pObj.device_name = updated.deviceName;
+            if (pObj.session && typeof pObj.session === "object" && !Array.isArray(pObj.session)) {
+              const sObj = pObj.session as Record<string, unknown>;
+              if (updated.handle) sObj.handle = updated.handle;
+              if (updated.deviceName && !sObj.device_name) sObj.device_name = updated.deviceName;
+            }
+          }
+          return updated;
+        };
+
         if (sub === "list" || sub === "ls") {
           const rawDevs = allVals(parsed, "device");
           const resolvedDevs: string[] = [];
@@ -1111,13 +1521,39 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
           if (offset !== undefined) args.offset = offset;
 
           const res = await client.callTool("list_sessions", args);
+          const rec = asRecord(res.data);
+          if (Array.isArray(rec.sessions)) {
+            const listOffset = typeof rec.offset === "number" ? rec.offset : offset ?? 0;
+            const sessionObjs = rec.sessions.filter(
+              (item): item is Record<string, unknown> =>
+                typeof item === "object" && item !== null && !Array.isArray(item),
+            );
+            const upserts: SessionCacheUpsert[] = sessionObjs.map((s) => {
+              const sid = typeof s.id === "string" ? s.id : "";
+              const devId = typeof s.device_id === "string" ? s.device_id : "";
+              const devName =
+                (typeof s.device_name === "string" && s.device_name) || resolver.lookupDeviceName(devId);
+              return {
+                sessionId: sid,
+                deviceId: devId,
+                ...(devName ? { deviceName: devName } : {}),
+                ...(typeof s.title === "string" && s.title ? { title: s.title } : {}),
+                ...(typeof s.agent === "string" && s.agent ? { agent: s.agent } : {}),
+              };
+            });
+            const handles = recordOrchesSessionList(dataDir, listOffset, upserts);
+            sessionObjs.forEach((s, idx) => {
+              if (handles[idx]) s.handle = handles[idx];
+              if (!s.device_name && upserts[idx]?.deviceName) s.device_name = upserts[idx]!.deviceName;
+            });
+          }
           if (isJson) emitJson({ mode: res.mode, tool: res.tool, data: res.data });
           else stdout.write(formatSessions(res.data, style));
           return EXIT_OK;
         }
 
         if (sub === "read") {
-          const target = await resolver.resolveSessionTarget(lastVal(parsed, "device"), rest[1], rest[2]);
+          const target = await resolver.resolveSessionTarget(lastVal(parsed, "device"), rest[1], rest[2], false);
           const role = lastVal(parsed, "role");
           if (role !== undefined && !["all", "user", "assistant"].includes(role)) {
             throw new OrchesUsageError(`Invalid --role "${role}" (expected all|user|assistant)`);
@@ -1137,13 +1573,14 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
           if (maxChars !== undefined) args.max_chars = maxChars;
 
           const res = await client.callTool("read_session", args);
+          enrichAndRecord(res.data, target);
           if (isJson) emitJson({ mode: res.mode, tool: res.tool, data: res.data });
           else stdout.write(formatSessionTranscript(res.data, style));
           return EXIT_OK;
         }
 
         if (sub === "wait") {
-          const target = await resolver.resolveSessionTarget(lastVal(parsed, "device"), rest[1], rest[2]);
+          const target = await resolver.resolveSessionTarget(lastVal(parsed, "device"), rest[1], rest[2], false);
           const timeoutSec = parseIntFlag(lastVal(parsed, "timeout"), "--timeout", 1, 3600) ?? 25;
           const afterTurn = parseIntFlag(lastVal(parsed, "after-turn"), "--after-turn", 0, 1_000_000);
           const maxChars = parseIntFlag(lastVal(parsed, "max-chars"), "--max-chars", 2000, 120_000);
@@ -1159,6 +1596,7 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
             stderr,
             showProgress: isTTY && !isJson,
           });
+          enrichAndRecord(waited.data, target);
           if (isJson) emitJson({ mode: waited.mode, tool: "wait_session", data: waited.data });
           else stdout.write(formatSessionTranscript(waited.data, style));
           return waited.data.timed_out === true && !waited.data.settled ? EXIT_ORCHES_TIMEOUT : EXIT_OK;
@@ -1185,14 +1623,15 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
           if (!agentArg) {
             throw new OrchesUsageError("sessions create requires [device] <agent>");
           }
+          const idemKey = resolveIdempotencyKeyFlags(parsed, "req_");
           const deviceId = await resolver.resolveDevice(deviceArg);
 
           let prompt = lastVal(parsed, "prompt");
           const promptFile = lastVal(parsed, "prompt-file");
           if (promptFile) {
-            prompt = readFileSync(promptFile, "utf8");
+            prompt = stripTrailingNewlines(readFileSync(promptFile, "utf8"));
           } else if (prompt === "-" || parsed.booleans.has("stdin")) {
-            prompt = await readAllStdin(stdin);
+            prompt = stripTrailingNewlines(await readAllStdin(stdin));
           }
 
           const selections: Record<string, unknown> = {};
@@ -1209,19 +1648,46 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
           const args: Record<string, unknown> = {
             ...(deviceId ? { device_id: deviceId } : {}),
             agent: agentArg,
+            idempotency_key: idemKey,
             ...(lastVal(parsed, "cwd") !== undefined ? { cwd: lastVal(parsed, "cwd") } : {}),
             ...(lastVal(parsed, "title") !== undefined ? { title: lastVal(parsed, "title") } : {}),
             ...(prompt !== undefined ? { prompt } : {}),
             ...(Object.keys(selections).length > 0 ? { selections } : {}),
           };
 
-          const created = await client.callTool("create_session", args);
+          let created;
+          try {
+            created = await client.callTool("create_session", args);
+          } catch (err) {
+            throw withRetryKeyHint(err, "idempotency-key", idemKey);
+          }
           const createdObj = asRecord(created.data);
           const createdSessionId = String(createdObj.session_id ?? asRecord(createdObj.session).id ?? "");
           const createdDeviceId = String(createdObj.device_id ?? deviceId ?? "");
+          const deduplicated = createdObj.deduplicated === true;
+          const returnedKey =
+            typeof createdObj.idempotency_key === "string" && createdObj.idempotency_key
+              ? createdObj.idempotency_key
+              : idemKey;
+          if (!createdObj.idempotency_key && created.data && typeof created.data === "object" && !Array.isArray(created.data)) {
+            (created.data as Record<string, unknown>).idempotency_key = returnedKey;
+          }
+          const target = enrichAndRecord(created.data, {
+            sessionId: createdSessionId,
+            ...(createdDeviceId ? { deviceId: createdDeviceId } : {}),
+            ...(lastVal(parsed, "title") ? { title: lastVal(parsed, "title") } : {}),
+            agent: agentArg,
+          });
+          const cmdRef = target.handle || shortSessionId(createdSessionId);
 
           if (parsed.booleans.has("wait") && prompt !== undefined && createdSessionId) {
             const timeoutSec = parseIntFlag(lastVal(parsed, "timeout"), "--timeout", 1, 3600) ?? 60;
+            if (!isJson) {
+              const verb = deduplicated ? "Reused existing" : "Created";
+              stdout.write(
+                `${verb} ${agentArg} ${formatSessionTarget(target, style)} (idempotency_key: ${returnedKey}).\n`,
+              );
+            }
             const waited = await waitForSessionBounded({
               client,
               ...(createdDeviceId ? { deviceId: createdDeviceId } : {}),
@@ -1233,11 +1699,17 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
               stderr,
               showProgress: isTTY && !isJson,
             });
+            enrichAndRecord(waited.data, target);
             if (isJson) {
               emitJson({
                 mode: waited.mode,
                 tool: "create_session",
-                data: { ...createdObj, wait_result: waited.data },
+                data: {
+                  ...createdObj,
+                  idempotency_key: returnedKey,
+                  ...(target.handle ? { handle: target.handle } : {}),
+                  wait_result: waited.data,
+                },
               });
             } else {
               stdout.write(formatSessionTranscript(waited.data, style));
@@ -1247,12 +1719,20 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
 
           if (isJson) emitJson({ mode: created.mode, tool: created.tool, data: created.data });
           else {
-            stdout.write(
-              `Created session ${paint.bold(createdSessionId || "(unknown)", style)}` +
-                (createdDeviceId ? ` on ${paint.cyan(createdDeviceId, style)}` : "") +
-                (prompt ? " (first turn started)" : "") +
-                "\n",
-            );
+            if (deduplicated) {
+              stdout.write(
+                `Reused existing ${agentArg} ${formatSessionTarget(target, style)} (deduplicated, idempotency_key: ${returnedKey}).\n`,
+              );
+            } else {
+              stdout.write(
+                `Created ${agentArg} ${formatSessionTarget(target, style)} (idempotency_key: ${returnedKey}).\n`,
+              );
+            }
+            if (prompt) {
+              stdout.write(`Prompt dispatched. Next: 'orches sessions wait ${cmdRef}' or 'orches sessions read ${cmdRef}'.\n`);
+            } else {
+              stdout.write(`Next: 'orches sessions send ${cmdRef} "<message>" --wait'.\n`);
+            }
           }
           return EXIT_OK;
         }
@@ -1261,40 +1741,100 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
           const devFlag = lastVal(parsed, "device");
           const textFlag = lastVal(parsed, "text");
           const fromFile = lastVal(parsed, "from");
-          const useStdin = parsed.booleans.has("stdin");
-
-          let target: { deviceId?: string; sessionId: string };
-          let text: string | undefined = textFlag;
-          if (fromFile) {
-            text = readFileSync(fromFile, "utf8");
-          }
-
-          if (text !== undefined || useStdin) {
-            target = await resolver.resolveSessionTarget(devFlag, rest[1], rest[2]);
-            if (useStdin) text = await readAllStdin(stdin);
-          } else if (devFlag) {
-            target = await resolver.resolveSessionTarget(devFlag, rest[1], undefined);
-            text = rest.slice(2).join(" ");
-          } else if (rest.length >= 4) {
-            target = await resolver.resolveSessionTarget(undefined, rest[1], rest[2]);
-            text = rest.slice(3).join(" ");
-          } else if (rest.length === 3) {
-            // Ergonomic 1-arg session + message: `orches sessions send <sid> "hello"`
-            target = await resolver.resolveSessionTarget(undefined, rest[1], undefined);
-            text = rest[2];
-          } else {
-            throw new OrchesUsageError("sessions send requires [device] <session_id> <text> (or --stdin / --text)");
-          }
-
-          if (text === "-") text = await readAllStdin(stdin);
-          if (!text || text.trim() === "") {
-            throw new OrchesUsageError("Message text cannot be empty");
-          }
+          let useStdin = parsed.booleans.has("stdin");
 
           const delivery = lastVal(parsed, "delivery");
           if (delivery !== undefined && !["auto", "steer", "queue"].includes(delivery)) {
             throw new OrchesUsageError(`Invalid --delivery "${delivery}" (expected auto|steer|queue)`);
           }
+          const clientMsgId = resolveIdempotencyKeyFlags(parsed, "msg_");
+
+          const sendPos = rest.slice(1);
+          let text: string | undefined = textFlag;
+          if (fromFile) {
+            text = stripTrailingNewlines(readFileSync(fromFile, "utf8"));
+          }
+
+          let devArg: string | undefined;
+          let sessionRef: string | undefined;
+          let trailing: string[] = [];
+
+          if (text !== undefined || useStdin) {
+            if (devFlag) {
+              devArg = devFlag;
+              if (sendPos.length === 1 && sendPos[0] === "-" && text === undefined) {
+                useStdin = true;
+              } else if (sendPos.length >= 1) {
+                sessionRef = sendPos[0];
+                if (sendPos.length >= 2 && sendPos[1] === "-" && text === undefined) useStdin = true;
+              }
+            } else if (sendPos.length === 0) {
+              // Implicit last session
+            } else if (sendPos.length === 1) {
+              if (sendPos[0] === "-" && text === undefined) useStdin = true;
+              else sessionRef = sendPos[0];
+            } else if (sendPos.length === 2) {
+              if (sendPos[1] === "-" && text === undefined) {
+                sessionRef = sendPos[0];
+                useStdin = true;
+              } else {
+                devArg = sendPos[0];
+                sessionRef = sendPos[1];
+              }
+            } else {
+              devArg = sendPos[0];
+              sessionRef = sendPos[1];
+              if (sendPos[2] === "-" && text === undefined) useStdin = true;
+            }
+          } else if (sendPos.length === 0) {
+            throw new OrchesUsageError(
+              "Missing message text.",
+              "Pass text as an argument, '--text \"...\"', or pipe via '--stdin' / '-' (e.g. `orches sessions send s1 - <<'EOF'`).",
+            );
+          } else if (sendPos.length === 1) {
+            if (sendPos[0] === "-") {
+              devArg = devFlag;
+              useStdin = true;
+            } else if (resolver.isLikelySessionRef(sendPos[0]!)) {
+              throw new OrchesUsageError(
+                `Missing message text for session "${sendPos[0]}".`,
+                `Pass the message after ${sendPos[0]}, use '--text "..."', or pipe via '--stdin' / '-'.`,
+              );
+            } else {
+              devArg = devFlag;
+              text = sendPos[0];
+            }
+          } else if (devFlag) {
+            devArg = devFlag;
+            sessionRef = sendPos[0];
+            trailing = sendPos.slice(1);
+          } else if (sendPos.length === 2) {
+            sessionRef = sendPos[0];
+            trailing = sendPos.slice(1);
+          } else {
+            const matchedDev = await resolver.tryMatchKnownDevice(sendPos[0]!);
+            if (matchedDev) {
+              devArg = sendPos[0];
+              sessionRef = sendPos[1];
+              trailing = sendPos.slice(2);
+            } else {
+              sessionRef = sendPos[0];
+              trailing = sendPos.slice(1);
+            }
+          }
+
+          if (text === undefined) {
+            if (useStdin || (trailing.length === 1 && trailing[0] === "-")) {
+              text = stripTrailingNewlines(await readAllStdin(stdin));
+            } else if (trailing.length > 0) {
+              text = trailing.join(" ");
+            }
+          }
+          if (!text || text.trim() === "") {
+            throw new OrchesUsageError("Message text cannot be empty");
+          }
+
+          let target = await resolver.resolveSessionTarget(devArg, sessionRef, undefined, true);
 
           // When --wait is enabled, capture current turn seq before sending so wait_session waits for the NEW turn.
           let afterTurnSeq = parseIntFlag(lastVal(parsed, "after-turn"), "--after-turn", 0, 1_000_000);
@@ -1315,15 +1855,46 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
             }
           }
 
-          const sent = await client.callTool("send_message", {
-            ...(target.deviceId ? { device_id: target.deviceId } : {}),
-            session_id: target.sessionId,
-            text,
-            ...(delivery ? { delivery } : {}),
-          });
+          let sent;
+          try {
+            sent = await client.callTool("send_message", {
+              ...(target.deviceId ? { device_id: target.deviceId } : {}),
+              session_id: target.sessionId,
+              text,
+              client_msg_id: clientMsgId,
+              ...(delivery ? { delivery } : {}),
+            });
+          } catch (err) {
+            const retryRef = target.handle || shortSessionId(target.sessionId);
+            throw withRetryKeyHint(
+              err,
+              "client-msg-id",
+              clientMsgId,
+              `If delivery is uncertain, inspect with 'orches sessions read ${retryRef}' or`,
+            );
+          }
+
+          target = enrichAndRecord(sent.data, target);
+          const sentObj = asRecord(sent.data);
+          const deduplicated = sentObj.deduplicated === true;
+          const returnedKey =
+            typeof sentObj.client_msg_id === "string" && sentObj.client_msg_id
+              ? sentObj.client_msg_id
+              : clientMsgId;
+          if (!sentObj.client_msg_id && sent.data && typeof sent.data === "object" && !Array.isArray(sent.data)) {
+            (sent.data as Record<string, unknown>).client_msg_id = returnedKey;
+          }
+          const cmdRef = target.handle || shortSessionId(target.sessionId);
 
           if (parsed.booleans.has("wait")) {
             const timeoutSec = parseIntFlag(lastVal(parsed, "timeout"), "--timeout", 1, 3600) ?? 60;
+            if (!isJson) {
+              stdout.write(
+                deduplicated
+                  ? `Message already delivered (deduplicated) to ${formatSessionTarget(target, style)} (client_msg_id: ${returnedKey}).\n`
+                  : `Sent message to ${formatSessionTarget(target, style)} (client_msg_id: ${returnedKey}).\n`,
+              );
+            }
             const waited = await waitForSessionBounded({
               client,
               ...(target.deviceId ? { deviceId: target.deviceId } : {}),
@@ -1335,11 +1906,17 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
               stderr,
               showProgress: isTTY && !isJson,
             });
+            enrichAndRecord(waited.data, target);
             if (isJson) {
               emitJson({
                 mode: waited.mode,
                 tool: "send_message",
-                data: { send_result: sent.data, wait_result: waited.data },
+                data: {
+                  send_result: sent.data,
+                  wait_result: waited.data,
+                  client_msg_id: returnedKey,
+                  ...(deduplicated ? { deduplicated: true } : {}),
+                },
               });
             } else {
               stdout.write(formatSessionTranscript(waited.data, style));
@@ -1349,39 +1926,53 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
 
           if (isJson) emitJson({ mode: sent.mode, tool: sent.tool, data: sent.data });
           else {
-            const outcome = String(asRecord(sent.data).outcome ?? "sent");
-            stdout.write(`Message delivered (${outcome}) to session ${paint.bold(target.sessionId, style)}.\n`);
+            stdout.write(
+              deduplicated
+                ? `Message already delivered (deduplicated) to ${formatSessionTarget(target, style)} (client_msg_id: ${returnedKey}).\nNext: 'orches sessions wait ${cmdRef}' or 'orches sessions read ${cmdRef}'.\n`
+                : `Sent message to ${formatSessionTarget(target, style)} (client_msg_id: ${returnedKey}).\nNext: 'orches sessions wait ${cmdRef}' or 'orches sessions read ${cmdRef}'.\n`,
+            );
           }
           return EXIT_OK;
         }
 
         if (sub === "stop") {
-          const target = await resolver.resolveSessionTarget(lastVal(parsed, "device"), rest[1], rest[2]);
+          let target = await resolver.resolveSessionTarget(lastVal(parsed, "device"), rest[1], rest[2], true);
           const res = await client.callTool("stop_session", {
             ...(target.deviceId ? { device_id: target.deviceId } : {}),
             session_id: target.sessionId,
           });
+          target = enrichAndRecord(res.data, target);
           if (isJson) emitJson({ mode: res.mode, tool: res.tool, data: res.data });
-          else stdout.write(`Stopped active turn in session ${paint.bold(target.sessionId, style)}.\n`);
+          else stdout.write(`Interrupted running turn on ${formatSessionTarget(target, style)}.\n`);
           return EXIT_OK;
         }
 
         if (sub === "approve") {
           const devFlag = lastVal(parsed, "device");
-          let target: { deviceId?: string; sessionId: string };
+          let target: ResolvedSessionTarget;
           let approvalId: string | undefined;
           if (devFlag) {
-            target = await resolver.resolveSessionTarget(devFlag, rest[1], undefined);
-            approvalId = rest[2];
+            if (rest.length >= 3) {
+              target = await resolver.resolveSessionTarget(devFlag, rest[1], undefined, true);
+              approvalId = rest[2];
+            } else {
+              target = await resolver.resolveSessionTarget(devFlag, undefined, undefined, true);
+              approvalId = rest[1];
+            }
           } else if (rest.length >= 4) {
-            target = await resolver.resolveSessionTarget(undefined, rest[1], rest[2]);
+            target = await resolver.resolveSessionTarget(undefined, rest[1], rest[2], true);
             approvalId = rest[3];
-          } else {
-            target = await resolver.resolveSessionTarget(undefined, rest[1], undefined);
+          } else if (rest.length === 3) {
+            target = await resolver.resolveSessionTarget(undefined, rest[1], undefined, true);
             approvalId = rest[2];
+          } else if (rest.length === 2) {
+            target = await resolver.resolveSessionTarget(undefined, undefined, undefined, true);
+            approvalId = rest[1];
+          } else {
+            throw new OrchesUsageError("sessions approve requires [device] [session] <approval_id> --action <id>");
           }
           if (!approvalId) {
-            throw new OrchesUsageError("sessions approve requires [device] <session_id> <approval_id> --action <id>");
+            throw new OrchesUsageError("sessions approve requires [device] [session] <approval_id> --action <id>");
           }
           const actionId = lastVal(parsed, "action");
           const decision = lastVal(parsed, "decision");
@@ -1410,8 +2001,14 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
             ...(answersObj ? { answers: answersObj } : {}),
             ...(lastVal(parsed, "reason") !== undefined ? { reason: lastVal(parsed, "reason") } : {}),
           });
+          target = enrichAndRecord(res.data, target);
+          const cmdRef = target.handle || shortSessionId(target.sessionId);
           if (isJson) emitJson({ mode: res.mode, tool: res.tool, data: res.data });
-          else stdout.write(`Approval ${paint.bold(approvalId, style)} answered (${actionId ?? decision}).\n`);
+          else {
+            stdout.write(
+              `Submitted approval ${paint.bold(approvalId, style)} (action: ${actionId ?? decision}) on ${formatSessionTarget(target, style)}.\nNext: 'orches sessions wait ${cmdRef}' to monitor progress.\n`,
+            );
+          }
           return EXIT_OK;
         }
 
@@ -1626,7 +2223,8 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
           if (isJson) emitJson({ mode: res.mode, tool: res.tool, data: res.data });
           else {
             const d = asRecord(res.data);
-            stdout.write(`Wrote ${String(d.size_bytes ?? content.length)} bytes to ${String(d.path ?? filePath)}\n`);
+            const devLabel = formatDeviceLabel(deviceId, resolver.lookupDeviceName(deviceId));
+            stdout.write(`Wrote ${String(d.size_bytes ?? content.length)} bytes to ${String(d.path ?? filePath)} on ${devLabel}.\n`);
           }
           return EXIT_OK;
         }
@@ -1782,7 +2380,8 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
           if (isJson) emitJson({ mode: res.mode, tool: res.tool, data: res.data });
           else {
             const d = asRecord(res.data);
-            stdout.write(`Opened terminal ${paint.bold(String(d.terminal_id ?? ""), style)}\n`);
+            const devLabel = formatDeviceLabel(deviceId, resolver.lookupDeviceName(deviceId));
+            stdout.write(`Opened terminal ${paint.bold(String(d.terminal_id ?? ""), style)} on ${devLabel}.\n`);
             if (typeof d.initial_output === "string" && d.initial_output.trim()) {
               stdout.write(`${d.initial_output}\n`);
             }
@@ -1869,6 +2468,9 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
             if (delta) {
               stdout.write(delta);
               if (!isRaw && !delta.endsWith("\n")) stdout.write("\n");
+            } else {
+              const devLabel = formatDeviceLabel(deviceId, resolver.lookupDeviceName(deviceId));
+              stdout.write(`Wrote ${data.length} bytes to terminal ${paint.bold(termId, style)} on ${devLabel}.\n`);
             }
           }
           return EXIT_OK;
@@ -1892,7 +2494,10 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
             terminal_id: termId,
           });
           if (isJson) emitJson({ mode: res.mode, tool: res.tool, data: res.data });
-          else stdout.write(`Closed terminal ${paint.bold(termId, style)}.\n`);
+          else {
+            const devLabel = formatDeviceLabel(deviceId, resolver.lookupDeviceName(deviceId));
+            stdout.write(`Closed terminal ${paint.bold(termId, style)} on ${devLabel}.\n`);
+          }
           return EXIT_OK;
         }
 
