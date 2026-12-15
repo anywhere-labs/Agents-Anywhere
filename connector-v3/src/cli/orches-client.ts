@@ -13,6 +13,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync, unlinkSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 import { Mesh, Router } from "meshcall";
@@ -171,6 +172,7 @@ function cacheFilePath(dataDir: string): string {
 export interface OrchesCliConfig {
   v: 1;
   default_device?: string;
+  oauth_clients?: Record<string, string>;
   updated_at?: string;
 }
 
@@ -178,11 +180,20 @@ export function readOrchesConfig(dataDir: string): OrchesCliConfig {
   try {
     const raw = JSON.parse(readFileSync(path.join(dataDir, ORCHES_CONFIG_FILE), "utf8")) as Partial<OrchesCliConfig>;
     if (raw && raw.v === 1) {
+      const oauthClients: Record<string, string> = {};
+      if (raw.oauth_clients && typeof raw.oauth_clients === "object") {
+        for (const [k, v] of Object.entries(raw.oauth_clients)) {
+          if (typeof k === "string" && typeof v === "string" && k.trim() && v.trim()) {
+            oauthClients[k.trim()] = v.trim();
+          }
+        }
+      }
       return {
         v: 1,
         ...(typeof raw.default_device === "string" && raw.default_device.trim()
           ? { default_device: raw.default_device.trim() }
           : {}),
+        ...(Object.keys(oauthClients).length > 0 ? { oauth_clients: oauthClients } : {}),
         ...(typeof raw.updated_at === "string" ? { updated_at: raw.updated_at } : {}),
       };
     }
@@ -192,11 +203,15 @@ export function readOrchesConfig(dataDir: string): OrchesCliConfig {
   return { v: 1 };
 }
 
-export function writeOrchesConfig(dataDir: string, patch: { default_device?: string | null }): OrchesCliConfig {
+export function writeOrchesConfig(
+  dataDir: string,
+  patch: { default_device?: string | null; oauth_client?: { serverUrl: string; clientId: string } },
+): OrchesCliConfig {
   const current = readOrchesConfig(dataDir);
   const next: OrchesCliConfig = {
     v: 1,
     ...(current.default_device ? { default_device: current.default_device } : {}),
+    ...(current.oauth_clients ? { oauth_clients: { ...current.oauth_clients } } : {}),
     updated_at: new Date().toISOString(),
   };
   if (patch.default_device === null || patch.default_device === "") {
@@ -204,8 +219,33 @@ export function writeOrchesConfig(dataDir: string, patch: { default_device?: str
   } else if (typeof patch.default_device === "string") {
     next.default_device = patch.default_device.trim();
   }
+  if (patch.oauth_client) {
+    const base = canonicalizeServerUrl(patch.oauth_client.serverUrl);
+    const cid = patch.oauth_client.clientId.trim();
+    if (base && cid) {
+      next.oauth_clients = { ...(next.oauth_clients ?? {}), [base]: cid };
+    }
+  }
   writeAtomicFileSync(path.join(dataDir, ORCHES_CONFIG_FILE), `${JSON.stringify(next, null, 2)}\n`, 0o600);
   return next;
+}
+
+function getPersistedOAuthClientId(dataDir: string, serverUrl: string): string | null {
+  const base = canonicalizeServerUrl(serverUrl);
+  if (!base) return null;
+  const cfg = readOrchesConfig(dataDir);
+  if (cfg.oauth_clients?.[base]) return cfg.oauth_clients[base]!;
+  const cached = readCachedMcpAuth(dataDir);
+  if (cached && canonicalizeServerUrl(cached.server_url) === base && cached.client_id) {
+    return cached.client_id;
+  }
+  return null;
+}
+
+function buildOrchesClientName(deviceName?: string | null): string {
+  const raw = (deviceName?.trim() || os.hostname() || "").replace(/\.local$/i, "").trim();
+  if (!raw) return "Orches CLI";
+  return `Orches CLI (${raw.slice(0, 48)})`;
 }
 
 export function clearOrchesMcpCache(dataDir: string): boolean {
@@ -272,23 +312,16 @@ async function fetchWithTimeout(
   }
 }
 
-async function provisionCloudMcpToken(params: {
-  serverUrl: string;
-  userAccessToken: string;
-  scopes: string[];
+async function registerOrchesOAuthClient(params: {
+  base: string;
+  clientName: string;
   fetchImpl: typeof fetch;
-}): Promise<{ accessToken: string; mcpUrl: string; clientId: string; expiresAtMs: number }> {
-  const base = canonicalizeServerUrl(params.serverUrl);
-  if (!base) {
-    throw new OrchesClientError("invalid_server_url", "Connector profile is missing a valid server_url");
-  }
-
-  // 1. Dynamic client registration
-  const regRes = await fetchWithTimeout(params.fetchImpl, `${base}/oauth/register`, {
+}): Promise<string> {
+  const regRes = await fetchWithTimeout(params.fetchImpl, `${params.base}/oauth/register`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify({
-      client_name: "Orches CLI",
+      client_name: params.clientName,
       redirect_uris: [ORCHES_OAUTH_REDIRECT_URI],
     }),
   });
@@ -300,31 +333,64 @@ async function provisionCloudMcpToken(params: {
       { details: { status: regRes.status, body: regBody } },
     );
   }
+  return regBody.client_id;
+}
+
+async function provisionCloudMcpToken(params: {
+  serverUrl: string;
+  userAccessToken: string;
+  scopes: string[];
+  fetchImpl: typeof fetch;
+  existingClientId?: string | null;
+  deviceName?: string | null;
+}): Promise<{ accessToken: string; mcpUrl: string; clientId: string; expiresAtMs: number }> {
+  const base = canonicalizeServerUrl(params.serverUrl);
+  if (!base) {
+    throw new OrchesClientError("invalid_server_url", "Connector profile is missing a valid server_url");
+  }
+
+  const clientName = buildOrchesClientName(params.deviceName);
+  let clientId = params.existingClientId?.trim() || "";
+  const reusedClient = Boolean(clientId);
+
+  // 1. Dynamic client registration (only when no persisted client_id exists yet)
+  if (!clientId) {
+    clientId = await registerOrchesOAuthClient({ base, clientName, fetchImpl: params.fetchImpl });
+  }
 
   // 2. PKCE authorization approval using Connector's shared `full` access token
   const verifier = base64Url(randomBytes(32));
   const challenge = sha256Base64Url(verifier);
-  const authRes = await fetchWithTimeout(params.fetchImpl, `${base}/oauth/authorize`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json",
-      Authorization: `Bearer ${params.userAccessToken}`,
-    },
-    body: JSON.stringify({
-      client_id: regBody.client_id,
-      redirect_uri: ORCHES_OAUTH_REDIRECT_URI,
-      code_challenge: challenge,
-      code_challenge_method: "S256",
-      scopes: params.scopes,
-      device_ids: [],
-    }),
-  });
-  const authBody = (await authRes.json().catch(() => null)) as {
-    code?: string;
-    detail?: unknown;
-    error?: string;
-  } | null;
+  const authorize = async (cid: string) => {
+    const res = await fetchWithTimeout(params.fetchImpl, `${base}/oauth/authorize`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        Authorization: `Bearer ${params.userAccessToken}`,
+      },
+      body: JSON.stringify({
+        client_id: cid,
+        redirect_uri: ORCHES_OAUTH_REDIRECT_URI,
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+        scopes: params.scopes,
+        device_ids: [],
+      }),
+    });
+    const body = (await res.json().catch(() => null)) as {
+      code?: string;
+      detail?: unknown;
+      error?: string;
+    } | null;
+    return { res, body };
+  };
+
+  let { res: authRes, body: authBody } = await authorize(clientId);
+  if (reusedClient && (authRes.status === 400 || authRes.status === 404)) {
+    clientId = await registerOrchesOAuthClient({ base, clientName, fetchImpl: params.fetchImpl });
+    ({ res: authRes, body: authBody } = await authorize(clientId));
+  }
   if (!authRes.ok || !authBody?.code) {
     const code = authRes.status === 401 ? "session_expired" : authRes.status === 403 ? "full_access_required" : "mcp_oauth_authorize_failed";
     const hint =
@@ -345,7 +411,7 @@ async function provisionCloudMcpToken(params: {
   // 3. Exchange authorization code for scoped `aamcp_...` Bearer token
   const form = new URLSearchParams({
     grant_type: "authorization_code",
-    client_id: regBody.client_id,
+    client_id: clientId,
     code: authBody.code,
     redirect_uri: ORCHES_OAUTH_REDIRECT_URI,
     code_verifier: verifier,
@@ -375,7 +441,7 @@ async function provisionCloudMcpToken(params: {
   return {
     accessToken: tokBody.access_token,
     mcpUrl: `${base}/mcp`,
-    clientId: regBody.client_id,
+    clientId,
     expiresAtMs: Date.now() + expiresIn * 1000,
   };
 }
@@ -683,11 +749,17 @@ export async function resolveOrchesEndpoint(options: OrchesResolveOptions): Prom
           { hint: "Run 'orches login' (or sign in via Agents Anywhere Desktop) to upgrade credentials." },
         );
       }
+      const existingClientId = getPersistedOAuthClientId(options.dataDir, fresh.serverUrl);
       const provisioned = await provisionCloudMcpToken({
         serverUrl: fresh.serverUrl,
         userAccessToken: fresh.accessToken,
         scopes,
         fetchImpl,
+        existingClientId,
+        deviceName: localMcp?.device_name ?? null,
+      });
+      writeOrchesConfig(options.dataDir, {
+        oauth_client: { serverUrl: fresh.serverUrl, clientId: provisioned.clientId },
       });
       writeCachedMcpAuth(options.dataDir, {
         v: 1,

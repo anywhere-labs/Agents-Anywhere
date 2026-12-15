@@ -17,9 +17,10 @@ const (
 
 // OrchesConfig is persisted in <dataDir>/orches-config.json (shared with TS CLI).
 type OrchesConfig struct {
-	V             int    `json:"v"`
-	DefaultDevice string `json:"default_device,omitempty"`
-	UpdatedAt     string `json:"updated_at,omitempty"`
+	V             int               `json:"v"`
+	DefaultDevice string            `json:"default_device,omitempty"`
+	OAuthClients  map[string]string `json:"oauth_clients,omitempty"`
+	UpdatedAt     string            `json:"updated_at,omitempty"`
 }
 
 // CachedMcpAuth is persisted in <dataDir>/orches-mcp-auth.json (shared with TS CLI).
@@ -109,6 +110,47 @@ func WriteOrchesConfig(dataDir string, defaultDevice *string) (OrchesConfig, err
 	}
 	data = append(data, '\n')
 	return cfg, WriteAtomicFile(filepath.Join(dataDir, OrchesConfigFile), data, 0o600)
+}
+
+func GetOAuthClientID(dataDir string, serverURL string) string {
+	base := CanonicalizeServerURL(serverURL)
+	if base == "" {
+		return ""
+	}
+	cfg := ReadOrchesConfig(dataDir)
+	if cfg.OAuthClients != nil {
+		if cid := strings.TrimSpace(cfg.OAuthClients[base]); cid != "" {
+			return cid
+		}
+	}
+	if cached := ReadCachedMcpAuth(dataDir); cached != nil && CanonicalizeServerURL(cached.ServerURL) == base {
+		return strings.TrimSpace(cached.ClientID)
+	}
+	return ""
+}
+
+func SetOAuthClientID(dataDir string, serverURL string, clientID string) error {
+	base := CanonicalizeServerURL(serverURL)
+	cid := strings.TrimSpace(clientID)
+	if base == "" || cid == "" {
+		return nil
+	}
+	cfg := ReadOrchesConfig(dataDir)
+	cfg.V = 1
+	if cfg.OAuthClients == nil {
+		cfg.OAuthClients = map[string]string{}
+	}
+	if cfg.OAuthClients[base] == cid {
+		return nil
+	}
+	cfg.OAuthClients[base] = cid
+	cfg.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	return WriteAtomicFile(filepath.Join(dataDir, OrchesConfigFile), data, 0o600)
 }
 
 func ReadCachedMcpAuth(dataDir string) *CachedMcpAuth {

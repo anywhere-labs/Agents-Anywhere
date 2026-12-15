@@ -571,20 +571,36 @@ class McpService:
             "bearer_methods_supported": ["header"],
         }
 
+    ORCHES_CLI_REDIRECT_URI = "https://agents-anywhere.local/orches-cli"
+    LEGACY_GENERIC_ORCHES_CLIENT_NAME = "Orches CLI"
+
     async def register_client(
         self,
         *,
         client_name: str,
         redirect_uris: list[str],
     ) -> dict[str, Any]:
-        if not client_name.strip():
+        normalized_name = client_name.strip()
+        if not normalized_name:
             raise ValidationError("client_name is required")
         if not redirect_uris:
             raise ValidationError("at least one redirect_uri is required")
-        row = await self._repo.create_mcp_oauth_client(
-            client_name=client_name.strip(),
-            redirect_uris=redirect_uris,
-        )
+        row: McpClientRow | None = None
+        # Legacy Orches CLI binaries re-register with the generic "Orches CLI" name on every hourly
+        # token refresh. Reuse one canonical OAuth client row to prevent unbounded DB table growth.
+        if (
+            normalized_name == self.LEGACY_GENERIC_ORCHES_CLIENT_NAME
+            and redirect_uris == [self.ORCHES_CLI_REDIRECT_URI]
+        ):
+            row = await self._repo.find_mcp_oauth_client_by_name_and_redirects(
+                client_name=normalized_name,
+                redirect_uris=redirect_uris,
+            )
+        if row is None:
+            row = await self._repo.create_mcp_oauth_client(
+                client_name=normalized_name,
+                redirect_uris=redirect_uris,
+            )
         return {
             "client_id": row.client_id,
             "client_name": row.client_name,
@@ -698,6 +714,19 @@ class McpService:
             access_token_hash=hash_secret_digest(raw_token),
             expires_at=int(time.time()) + expires_in,
         )
+        # Per-machine Orches CLI installations reuse their own persisted client_id. Supersede
+        # earlier active grants for the same (user, client_id) so hourly refreshes never pile up
+        # duplicate entries, while leaving generic legacy multi-machine clients untouched to avoid
+        # cross-machine 401 ping-pong.
+        if (
+            client.redirect_uris == [self.ORCHES_CLI_REDIRECT_URI]
+            and client.client_name != self.LEGACY_GENERIC_ORCHES_CLIENT_NAME
+        ):
+            await self._repo.revoke_active_mcp_grants_for_client(
+                user_id=consumed.user_id,
+                client_id=client.client_id,
+                exclude_grant_id=grant.id,
+            )
         await self._repo.record_audit(
             user_id=consumed.user_id,
             actor=f"user:{consumed.user_id}",
