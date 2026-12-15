@@ -37,6 +37,7 @@ export interface WorkbenchContextValue {
   refreshDesktopState: () => Promise<void>
   lanPeers: LanPeerInfo[]
   refreshLanPeers: (options?: { probeOffline?: boolean }) => Promise<void>
+  refreshCloudRelayedPeers: (hostDeviceId?: string) => Promise<void>
   devices: DeviceRecord[]
   /** True after the initial device snapshot (or offline local-only hydration) completes for the active account. */
   devicesLoaded: boolean

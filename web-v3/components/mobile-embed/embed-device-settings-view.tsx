@@ -19,7 +19,16 @@ import { deviceInfoCache, useDevice } from "@/lib/workbench/device-info"
 import { resolveEmbedDeviceName } from "@/lib/workbench/device-sync"
 
 function parseDeviceSection(raw?: string): DeviceSection | null {
-  if (raw === "general" || raw === "encryption" || raw === "permissions" || raw === "sharing" || raw === "hidden") return raw
+  if (
+    raw === "general" ||
+    raw === "lan" ||
+    raw === "encryption" ||
+    raw === "permissions" ||
+    raw === "sharing" ||
+    raw === "hidden"
+  ) {
+    return raw
+  }
   return null
 }
 
@@ -176,6 +185,9 @@ export default function EmbedDeviceSettingsView({ route }: { route: BridgeRoute 
         }}
         onLeftShare={() => {
           bridge.navOpenPanel({ tab: "close" })
+        }}
+        onOpenHostLanSettings={(hostId) => {
+          bridge.navOpenDeviceSettings(hostId, "lan")
         }}
       />
     </main>

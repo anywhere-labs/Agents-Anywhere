@@ -1535,7 +1535,15 @@ public struct DeviceInstallUpdateResponse: Codable, Sendable, Hashable {
 }
 
 public struct DeviceServiceLanListPeersRequest: Codable, Sendable, Hashable {
-    public init() {}
+    public var includeDisabled: Bool?
+
+    public init(includeDisabled: Bool? = nil) {
+        self.includeDisabled = includeDisabled
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case includeDisabled = "include_disabled"
+    }
 }
 
 public struct LanRelayedPeerInfo: Codable, Sendable, Hashable {
@@ -1608,6 +1616,29 @@ public struct LanListPeersResponse: Codable, Sendable, Hashable {
 
     public init(peers: [LanRelayedPeerInfo]) {
         self.peers = peers
+    }
+}
+
+public struct DeviceServiceLanSetPeerRelayRequest: Codable, Sendable, Hashable {
+    public var peerDeviceID: String
+    public var allowRelay: Bool
+
+    public init(peerDeviceID: String, allowRelay: Bool) {
+        self.peerDeviceID = peerDeviceID
+        self.allowRelay = allowRelay
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case peerDeviceID = "peer_device_id"
+        case allowRelay = "allow_relay"
+    }
+}
+
+public struct LanSetPeerRelayResponse: Codable, Sendable, Hashable {
+    public var peer: LanRelayedPeerInfo
+
+    public init(peer: LanRelayedPeerInfo) {
+        self.peer = peer
     }
 }
 
@@ -2072,11 +2103,18 @@ public struct DeviceClient: Sendable {
         return try await rpc.unary(Self.serviceName, "install_update", DeviceServiceInstallUpdateRequest(), as: DeviceInstallUpdateResponse.self, options: options)
     }
 
-    /// List LAN peers directly added on this machine (local Desktop UI sees all; direct hop=0 LAN clients see only relay-enabled peers; chained hop>=1 callers are always rejected).
-    public func lanListPeers(options: CallOptions = CallOptions()) async throws -> LanListPeersResponse {
+    /// List local direct peers added on this machine (local Desktop UI & remote owner with include_disabled=true see all; remote owner default and direct hop=0 LAN clients see only relay-enabled peers; collaborators, MCP, and chained hop>=1 callers are always rejected).
+    public func lanListPeers(includeDisabled: Bool? = nil, options: CallOptions = CallOptions()) async throws -> LanListPeersResponse {
         var options = CallOptions(idempotent: true).merged(with: options)
         options.instance = boundInstance
-        return try await rpc.unary(Self.serviceName, "lan_list_peers", DeviceServiceLanListPeersRequest(), as: LanListPeersResponse.self, options: options)
+        return try await rpc.unary(Self.serviceName, "lan_list_peers", DeviceServiceLanListPeersRequest(includeDisabled: includeDisabled), as: LanListPeersResponse.self, options: options)
+    }
+
+    /// Toggle whether other devices may remotely access a local direct peer through this host (owner-only: local Desktop UI or remote cloud owner; never exposed to collaborators, MCP, or LAN-only clients).
+    public func lanSetPeerRelay(peerDeviceID: String, allowRelay: Bool, options: CallOptions = CallOptions()) async throws -> LanSetPeerRelayResponse {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "lan_set_peer_relay", DeviceServiceLanSetPeerRelayRequest(peerDeviceID: peerDeviceID, allowRelay: allowRelay), as: LanSetPeerRelayResponse.self, options: options)
     }
 
     /// Forward a unary business RPC to a directly paired LAN peer (strictly 1 hop; never chains relay/admin/cloud methods).

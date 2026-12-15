@@ -79,6 +79,7 @@ import {
   type FsListResponse,
   type FsReadResponse,
   type FsWriteResponse,
+  type LanRelayedPeerInfo,
   type ProjectRecord,
   type SessionLayout,
   type SessionLayoutTab,
@@ -168,6 +169,7 @@ export type {
   FsReadResponse,
   FsWriteResponse,
   InstallAgentResponse,
+  LanRelayedPeerInfo,
   ListeningPortInfo,
   ListeningPortsResponse,
   LogEntry,
@@ -200,6 +202,8 @@ export interface BridgeTunnelTransport {
 export type TunnelDeviceTarget = Pick<DeviceRecord, "id" | "mode_hint" | "presence"> & {
   e2e_public_key_hint?: string | null
   is_lan?: boolean
+  lan_via_cloud?: boolean
+  lan_relay_host_id?: string | null
 }
 
 /**
@@ -563,6 +567,7 @@ export class DeviceTunnelManager {
   >()
   private readonly clientRevokedListeners = new Set<(deviceId: string) => void>()
   private readonly lanPeerIds = new Set<string>()
+  private readonly cloudRelayedHosts = new Map<string, TunnelDeviceTarget>()
   private closed = false
 
   constructor(
@@ -606,7 +611,7 @@ export class DeviceTunnelManager {
     for (const prevId of this.lanPeerIds) {
       if (!next.has(prevId)) {
         const pooled = this.pool.get(prevId)
-        if (pooled?.mode === "lan") {
+        if (pooled?.mode === "lan" && pooled.tunnelId.startsWith("lan:")) {
           this.pool.delete(prevId)
         }
       }
@@ -615,7 +620,25 @@ export class DeviceTunnelManager {
     for (const id of next) this.lanPeerIds.add(id)
   }
 
-  isLanPeer(device: Pick<TunnelDeviceTarget, "id" | "is_lan">): boolean {
+  setCloudRelayedPeers(entries: Iterable<[string, TunnelDeviceTarget]>): void {
+    const next = new Map<string, TunnelDeviceTarget>(entries)
+    for (const [prevPeerId, prevHost] of this.cloudRelayedHosts) {
+      const nextHost = next.get(prevPeerId)
+      if (!nextHost || nextHost.id !== prevHost.id) {
+        const pooled = this.pool.get(prevPeerId)
+        if (pooled?.mode === "lan" && pooled.tunnelId.startsWith("cloud-lan:")) {
+          this.pool.delete(prevPeerId)
+        }
+      }
+    }
+    this.cloudRelayedHosts.clear()
+    for (const [peerId, host] of next) {
+      this.cloudRelayedHosts.set(peerId, host)
+    }
+  }
+
+  isLanPeer(device: Pick<TunnelDeviceTarget, "id" | "is_lan" | "lan_via_cloud">): boolean {
+    if (device.lan_via_cloud || this.cloudRelayedHosts.has(device.id)) return false
     return Boolean(device.is_lan || this.lanPeerIds.has(device.id))
   }
 
@@ -650,6 +673,13 @@ export class DeviceTunnelManager {
     this.bumpDeviceGen(deviceId)
     const existing = this.pool.get(deviceId)
     this.pool.delete(deviceId)
+    const relayPrefix = `cloud-lan:${deviceId}:`
+    for (const [peerId, entry] of [...this.pool.entries()]) {
+      if (entry.tunnelId.startsWith(relayPrefix)) {
+        this.bumpDeviceGen(peerId)
+        this.pool.delete(peerId)
+      }
+    }
     if (existing) {
       await existing.mesh.close?.().catch(() => undefined)
     }
@@ -1067,6 +1097,26 @@ export class DeviceTunnelManager {
           tunnelId: `lan:${device.id}`,
           expiresAtMs: localPooled.expiresAtMs,
           mesh: createLocalLanRelayRpc(localPooled.mesh, localConn.deviceId, device.id),
+        }
+        this.pool.set(device.id, pooled)
+        return pooled
+      }
+
+      // 1c. Cloud-account-relayed local direct peer (1 hop: Cloud tunnel -> owned host A -> LAN peer B).
+      const cloudRelayHost = this.cloudRelayedHosts.get(device.id)
+      if (cloudRelayHost) {
+        const hostPooled = await this.openTunnelForDevice(cloudRelayHost, forceRefresh)
+        if (this.connectGen.get(device.id) !== gen) {
+          const replacement = this.pool.get(device.id)
+          if (replacement) return replacement
+          throw new UnavailableError("Relayed tunnel was closed while connecting", { retryable: true })
+        }
+        const pooled: PooledTunnel = {
+          deviceId: device.id,
+          mode: "lan",
+          tunnelId: `cloud-lan:${cloudRelayHost.id}:${device.id}`,
+          expiresAtMs: hostPooled.expiresAtMs,
+          mesh: createLocalLanRelayRpc(hostPooled.mesh, cloudRelayHost.id, device.id),
         }
         this.pool.set(device.id, pooled)
         return pooled
@@ -1889,8 +1939,51 @@ export class DeviceTunnelManager {
 
   // ── aa.v3.Device (info, settings, projects, session meta, FS, git, transfers, paired clients) ──
 
-  getDeviceInfo(device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">): Promise<DeviceInfo> {
+  getDeviceInfo(device: TunnelDeviceTarget): Promise<DeviceInfo> {
     return this.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).info())
+  }
+
+  /**
+   * Query local direct peers attached to an owned host device (`aa.v3.Device/lan_list_peers`).
+   * Gracefully returns `[]` when talking to older `<= 3.0.0-beta.8` Connectors that do not implement LAN mode.
+   */
+  async listDeviceLanPeers(
+    hostDevice: TunnelDeviceTarget,
+    includeDisabled = false
+  ): Promise<{ supported: boolean; peers: LanRelayedPeerInfo[] }> {
+    try {
+      const res = await this.withRefresh(hostDevice, (mesh) =>
+        new DeviceClient(mesh, hostDevice.id).lan_list_peers(includeDisabled ? true : undefined)
+      )
+      return { supported: true, peers: res.peers ?? [] }
+    } catch (err) {
+      const info = inspectRpcError(err)
+      if (
+        info.code === "unimplemented" ||
+        info.code === "not_found" ||
+        info.reason === "collaborator_forbidden" ||
+        info.reason === "lan_scope_forbidden" ||
+        info.reason === "lan_relay_hop_limit" ||
+        /unknown (?:unary |stream )?method|not.?found|unimplemented/i.test(info.message)
+      ) {
+        return { supported: false, peers: [] }
+      }
+      throw err
+    }
+  }
+
+  /**
+   * Toggle whether other devices may remotely access a local direct peer through an owned host device.
+   */
+  async setDeviceLanPeerRelay(
+    hostDevice: TunnelDeviceTarget,
+    peerDeviceId: string,
+    allowRelay: boolean
+  ): Promise<LanRelayedPeerInfo> {
+    const res = await this.withRefresh(hostDevice, (mesh) =>
+      new DeviceClient(mesh, hostDevice.id).lan_set_peer_relay(peerDeviceId, allowRelay)
+    )
+    return res.peer
   }
 
   async *watchDevice(

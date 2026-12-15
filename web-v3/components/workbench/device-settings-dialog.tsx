@@ -9,6 +9,7 @@
 //      remote encrypted devices never open external cloud MCP)
 //   4. Hidden: recover hidden projects and hidden conversations for this device
 
+import { useRouter } from "next/navigation"
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import {
   ChevronRightIcon,
@@ -39,7 +40,12 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { AgentIcon } from "@/components/workbench/agent-icon"
-import { DeviceLanSettings, LanPeerConnectionSection } from "@/components/workbench/device-lan-settings"
+import {
+  DeviceLanSettings,
+  LanPeerConnectionSection,
+  RemoteHostLanSettings,
+} from "@/components/workbench/device-lan-settings"
+import { buildDeviceSettingsDeepLink } from "@/components/workbench/device-settings-signpost"
 import { DeviceRemoteUpdateCard } from "@/components/workbench/device-remote-update-card"
 import { DeviceSharePanel } from "@/components/workbench/device-share-panel"
 import { DEVICE_COLOR_PALETTE, DeviceColorSwatchGroup, resolveDeviceColor } from "@/components/workbench/device-status"
@@ -76,7 +82,17 @@ import {
 
 type TunnelDevice = Pick<
   DeviceRecord,
-  "id" | "mode_hint" | "presence" | "color" | "ownership" | "owner_display_name" | "share_id" | "is_lan"
+  | "id"
+  | "mode_hint"
+  | "presence"
+  | "color"
+  | "ownership"
+  | "owner_display_name"
+  | "share_id"
+  | "is_lan"
+  | "lan_via_cloud"
+  | "lan_relay_host_id"
+  | "lan_relay_host_name"
 >
 export type DeviceSection = "general" | "lan" | "encryption" | "permissions" | "sharing" | "hidden"
 
@@ -113,6 +129,7 @@ export function DeviceSettingsDialog({
   onUnpin,
   onDelete,
   onLeftShare,
+  onOpenHostLanSettings,
   inline = false,
   hideInlineHeader = false,
 }: {
@@ -136,9 +153,11 @@ export function DeviceSettingsDialog({
   onUnpin: () => Promise<void>
   onDelete?: () => void
   onLeftShare?: () => void
+  onOpenHostLanSettings?: (hostDeviceId: string) => void
   inline?: boolean
   hideInlineHeader?: boolean
 }) {
+  const router = useRouter()
   const { t, locale } = useI18n()
   const { openSignIn } = useWorkbenchUi()
   const {
@@ -305,7 +324,7 @@ export function DeviceSettingsDialog({
     : preferMode
 
   const isLan = Boolean(device && isLanDevice(device))
-  const showLanTab = Boolean(isLocal && localBridge?.lan)
+  const showLanTab = !isShared && !isLan && (Boolean(isLocal && localBridge?.lan) || Boolean(tunnelManager))
   // External Control tab is shown on all owned normal devices AND on local encrypted Desktop devices
   // (where it controls loopback `127.0.0.1` Local MCP only; Cloud MCP remains strictly blocked).
   const showPermissionsTab = !isShared && !isLan && (!encrypted || Boolean(isLocal && bridge))
@@ -661,6 +680,19 @@ export function DeviceSettingsDialog({
         <div className="space-y-6">
           {shown === "general" && (
             <>
+              {isLan && device && device.lan_relay_host_id && device.lan_relay_host_name && (
+                <LanPeerConnectionSection
+                  device={device}
+                  onNavigateHostSettings={(hostId) => {
+                    onOpenChange(false)
+                    if (onOpenHostLanSettings) {
+                      onOpenHostLanSettings(hostId)
+                    } else {
+                      router.push(buildDeviceSettingsDeepLink(hostId, "lan"))
+                    }
+                  }}
+                />
+              )}
               <Group>
                 <Card>
                   {isShared ? (
@@ -852,9 +884,9 @@ export function DeviceSettingsDialog({
                   />
                 </Group>
               )}
-              {isLan && device && (
+              {isLan && device && !(device.lan_relay_host_id && device.lan_relay_host_name) && (
                 <LanPeerConnectionSection
-                  peerDeviceId={device.id}
+                  device={device}
                   onRemoved={() => {
                     onOpenChange(false)
                     onLeftShare?.()
@@ -911,9 +943,19 @@ export function DeviceSettingsDialog({
             </>
           )}
 
-          {shown === "lan" && isLocal && localBridge?.lan && (
-            <DeviceLanSettings active={open && shown === "lan"} />
-          )}
+          {shown === "lan" &&
+            (isLocal && localBridge?.lan ? (
+              <DeviceLanSettings active={open && shown === "lan"} />
+            ) : device ? (
+              <RemoteHostLanSettings
+                active={open && shown === "lan"}
+                device={device}
+                deviceName={name}
+                tunnelManager={tunnelManager}
+                online={online}
+                unpaired={Boolean(encrypted && !trust && !isLocal)}
+              />
+            ) : null)}
 
           {shown === "encryption" && isLocal && localBridge && (
             <>

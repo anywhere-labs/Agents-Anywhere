@@ -219,13 +219,15 @@ export interface DeviceRecord {
   is_local?: boolean
   /** True when this device is connected over LAN/VPN (direct LAN peer or 1-hop jump peer). */
   is_lan?: boolean
+  /** True when this local-direct device is reached via an owned cloud host (1-hop cloud account relay). */
+  lan_via_cloud?: boolean
   /** Active LAN/VPN endpoint (`host:port`) when connected over LAN. */
   lan_endpoint?: string | null
   /** Endpoint kind (`"lan" | "vpn" | "mdns" | "custom"`). */
   lan_endpoint_kind?: "lan" | "vpn" | "mdns" | "custom" | null
-  /** Jump host device id when reached via a 1-hop LAN jump relay. */
+  /** Jump host device id when reached via a 1-hop jump relay. */
   lan_relay_host_id?: string | null
-  /** Jump host display name when reached via a 1-hop LAN jump relay. */
+  /** Jump host display name when reached via a 1-hop jump relay. */
   lan_relay_host_name?: string | null
   /** Whether the local host permits relaying this LAN peer to connected LAN clients. */
   lan_allow_relay?: boolean
@@ -251,6 +253,10 @@ export function isLanDevice(device?: Pick<DeviceRecord, "is_lan"> | null): boole
 
 export function isLanRelayedDevice(device?: Pick<DeviceRecord, "is_lan" | "lan_relay_host_name"> | null): boolean {
   return Boolean(device?.is_lan && device?.lan_relay_host_name)
+}
+
+export function isCloudRelayedLanDevice(device?: Pick<DeviceRecord, "is_lan" | "lan_via_cloud"> | null): boolean {
+  return Boolean(device?.is_lan && device?.lan_via_cloud)
 }
 
 export interface DeviceShareMemberView {

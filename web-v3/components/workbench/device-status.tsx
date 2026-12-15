@@ -9,14 +9,21 @@
 //                      and it now reports normal mode (it will not be talked to in plaintext)
 // Sized like a 16px icon so it lines up with the other rows' icons.
 import { useSyncExternalStore } from "react"
-import { CheckIcon, CircleAlertIcon, LoaderCircleIcon, LockIcon, LockOpenIcon, UsersIcon, WifiIcon } from "lucide-react"
+import { CheckIcon, CircleAlertIcon, LoaderCircleIcon, LockIcon, LockOpenIcon, UsersIcon, WaypointsIcon, WifiIcon } from "lucide-react"
 
 import { useI18n } from "@/components/i18n-provider"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { MessageKey } from "@/lib/i18n"
 import type { DeviceMergeState } from "@/lib/mesh/session-merge"
 import { useWorkbench, type EncryptedMeshState } from "@/lib/state/workbench-context"
-import { isLanDevice, isSharedDevice, type ClientDeviceTrustRecord, type DeviceRecord, type SessionSummary } from "@/lib/types/v3"
+import {
+  isCloudRelayedLanDevice,
+  isLanDevice,
+  isSharedDevice,
+  type ClientDeviceTrustRecord,
+  type DeviceRecord,
+  type SessionSummary,
+} from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { deviceInfoCache } from "@/lib/workbench/device-info"
 
@@ -221,7 +228,16 @@ export function resolveDeviceError({
 export function useDeviceState(
   device: Pick<
     DeviceRecord,
-    "id" | "presence" | "mode_hint" | "is_local" | "is_lan" | "lan_relay_host_name" | "color" | "ownership" | "owner_display_name"
+    | "id"
+    | "presence"
+    | "mode_hint"
+    | "is_local"
+    | "is_lan"
+    | "lan_via_cloud"
+    | "lan_relay_host_name"
+    | "color"
+    | "ownership"
+    | "owner_display_name"
   >
 ): {
   state: DeviceState
@@ -229,6 +245,7 @@ export function useDeviceState(
   color: DeviceColorSwatch
   shared: boolean
   lan: boolean
+  cloudRelayed: boolean
 } {
   const { t } = useI18n()
   const { tunnelManager, deviceTrusts, encryptedMeshStates, mergeState, isLocalDevice, preferences } = useWorkbench()
@@ -244,6 +261,7 @@ export function useDeviceState(
   })
   const shared = isSharedDevice(device)
   const lan = isLanDevice(device)
+  const cloudRelayed = isCloudRelayedLanDevice(device)
   const local = Boolean(device.is_local || isLocalDevice(device.id))
   const paired = Boolean(deviceTrusts[device.id]) || lan || (local && device.mode_hint === "encrypted")
   const state = deviceState(device, { paired, error })
@@ -266,7 +284,7 @@ export function useDeviceState(
               : t("devices.stateProblemPinned")
   const owner = device.owner_display_name?.trim()
   const lanPrefix = device.lan_relay_host_name
-    ? t("lan.badgeRelayed", { host: device.lan_relay_host_name })
+    ? t(cloudRelayed ? "lan.badgeCloudRelayed" : "lan.badgeRelayed", { host: device.lan_relay_host_name })
     : t("lan.badgeDirect")
   const label = lan
     ? `${lanPrefix} · ${state === "offline" ? t("devices.offline") : t("devices.online")}`
@@ -275,7 +293,7 @@ export function useDeviceState(
         ? `${t("devices.sharedBy", { owner })} · ${baseLabel}`
         : `${t("devices.sharedBadge")} · ${baseLabel}`
       : baseLabel
-  return { state, label, color, shared, lan }
+  return { state, label, color, shared, lan, cloudRelayed }
 }
 
 export function DeviceStatusIcon({
@@ -284,11 +302,20 @@ export function DeviceStatusIcon({
 }: {
   device: Pick<
     DeviceRecord,
-    "id" | "presence" | "mode_hint" | "is_local" | "is_lan" | "lan_relay_host_name" | "color" | "ownership" | "owner_display_name"
+    | "id"
+    | "presence"
+    | "mode_hint"
+    | "is_local"
+    | "is_lan"
+    | "lan_via_cloud"
+    | "lan_relay_host_name"
+    | "color"
+    | "ownership"
+    | "owner_display_name"
   >
   className?: string
 }) {
-  const { state, label, color, shared, lan } = useDeviceState(device)
+  const { state, label, color, shared, lan, cloudRelayed } = useDeviceState(device)
   return (
     <span
       role="img"
@@ -297,9 +324,22 @@ export function DeviceStatusIcon({
       data-state={state}
       data-shared={shared ? "true" : undefined}
       data-lan={lan ? "true" : undefined}
+      data-lan-via-cloud={cloudRelayed ? "true" : undefined}
       className={cn("relative flex size-4 shrink-0 items-center justify-center", className)}
     >
-      {lan ? (
+      {cloudRelayed ? (
+        <WaypointsIcon
+          className={cn(
+            "size-3.5!",
+            state === "offline"
+              ? "text-muted-foreground/45"
+              : state === "problem"
+                ? "text-warning"
+                : color.textClass
+          )}
+          strokeWidth={2.2}
+        />
+      ) : lan ? (
         <WifiIcon
           className={cn(
             "size-3.5!",

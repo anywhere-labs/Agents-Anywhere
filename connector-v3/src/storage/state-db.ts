@@ -496,7 +496,7 @@ export class StateDb {
         endpoints_json TEXT NOT NULL DEFAULT '[]',
         last_good_endpoint TEXT,
         pinned_endpoint TEXT,
-        allow_relay INTEGER NOT NULL DEFAULT 0,
+        allow_relay INTEGER NOT NULL DEFAULT 1,
         added_at TEXT NOT NULL,
         last_connected_at TEXT
       );
@@ -2194,7 +2194,7 @@ export class StateDb {
   }): LanPeerRecord {
     const existing = this.getLanPeer(input.peerDeviceId);
     const addedAt = input.addedAt ?? existing?.addedAt ?? nowIso();
-    const allowRelay = input.allowRelay ?? existing?.allowRelay ?? false;
+    const allowRelay = input.allowRelay ?? existing?.allowRelay ?? true;
     const pinnedEndpoint = input.pinnedEndpoint !== undefined ? input.pinnedEndpoint : (existing?.pinnedEndpoint ?? null);
     const lastGoodEndpoint =
       input.lastGoodEndpoint !== undefined ? input.lastGoodEndpoint : (existing?.lastGoodEndpoint ?? null);

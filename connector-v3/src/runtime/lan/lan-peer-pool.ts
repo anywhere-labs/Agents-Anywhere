@@ -340,7 +340,7 @@ export class LanPeerPool {
         endpoints: mergedEndpoints,
         lastGoodEndpoint: probe.endpointKey,
         pinnedEndpoint: null,
-        allowRelay: Boolean(input.allowRelay),
+        allowRelay: input.allowRelay ?? true,
       });
       this.runtimeStatus.set(saved.peerDeviceId, { status: "online", lastError: null });
       this.options.onPeerChanged?.(saved.peerDeviceId);
@@ -367,7 +367,7 @@ export class LanPeerPool {
       endpoints: mergedEndpoints,
       nonceC,
       nonceCB64,
-      allowRelay: Boolean(input.allowRelay),
+      allowRelay: input.allowRelay ?? true,
       revealed: false,
       sasCode: null,
       status: "awaiting_allow",
@@ -501,31 +501,55 @@ export class LanPeerPool {
     return this.options.stateDb.listLanPeers().map((peer) => this.toPeerInfo(peer));
   }
 
-  listRelayedPeers(options: { includeDisabled: boolean }): LanRelayedPeerInfo[] {
-    const selfId = this.options.getSelfLanDeviceId();
+  listRelayedPeers(options: { includeDisabled: boolean; relayHostDeviceId?: string }): LanRelayedPeerInfo[] {
+    const selfId = options.relayHostDeviceId ?? this.options.getSelfLanDeviceId();
     const selfName = this.options.getSelfDeviceName();
     const peers = this.options.stateDb.listLanPeers();
     const result: LanRelayedPeerInfo[] = [];
     for (const peer of peers) {
       if (!options.includeDisabled && !peer.allowRelay) continue;
-      const info = this.toPeerInfo(peer);
-      result.push({
-        peer_device_id: info.peer_device_id,
-        cloud_device_id: info.cloud_device_id ?? null,
-        name: info.name,
-        device_color: info.device_color ?? null,
-        platform: info.platform,
-        e2e_public_key: info.e2e_public_key,
-        status: info.status,
-        last_error: info.last_error,
-        relay_host_device_id: selfId,
-        relay_host_name: selfName,
-        allow_relay: info.allow_relay,
-        active_endpoint: info.active_endpoint ?? null,
-        active_endpoint_kind: info.active_endpoint_kind ?? null,
-      });
+      result.push(this.toRelayedPeerInfo(peer, selfId, selfName));
     }
     return result;
+  }
+
+  toRelayedPeerInfo(peer: LanPeerRecord, relayHostDeviceId?: string, relayHostName?: string): LanRelayedPeerInfo {
+    const info = this.toPeerInfo(peer);
+    return {
+      peer_device_id: info.peer_device_id,
+      cloud_device_id: info.cloud_device_id ?? null,
+      name: info.name,
+      device_color: info.device_color ?? null,
+      platform: info.platform,
+      e2e_public_key: info.e2e_public_key,
+      status: info.status,
+      last_error: info.last_error,
+      relay_host_device_id: relayHostDeviceId ?? this.options.getSelfLanDeviceId(),
+      relay_host_name: relayHostName ?? this.options.getSelfDeviceName(),
+      allow_relay: info.allow_relay,
+      active_endpoint: info.active_endpoint ?? null,
+      active_endpoint_kind: info.active_endpoint_kind ?? null,
+    };
+  }
+
+  setPeerAllowRelay(
+    peerDeviceId: string,
+    allowRelay: boolean,
+    relayHostDeviceId?: string,
+  ): LanRelayedPeerInfo {
+    const existing = this.options.stateDb.getLanPeer(peerDeviceId);
+    if (!existing) {
+      throw new MeshCallError("not_found", `Unknown LAN peer: ${peerDeviceId}`, {
+        retryable: false,
+        details: { reason: "lan_peer_not_found" },
+      });
+    }
+    const updated = this.options.stateDb.upsertLanPeer({
+      ...existing,
+      allowRelay,
+    });
+    this.options.onPeerChanged?.(peerDeviceId);
+    return this.toRelayedPeerInfo(updated, relayHostDeviceId);
   }
 
   toPeerInfo(peer: LanPeerRecord): LanPeerInfo {

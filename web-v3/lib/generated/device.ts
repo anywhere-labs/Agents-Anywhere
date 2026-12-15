@@ -1891,6 +1891,7 @@ export const DeviceInstallUpdateResponseSchema: JsonSchema = {
 };
 
 export interface DeviceServiceLanListPeersRequest {
+  include_disabled?: boolean;
 }
 
 export interface LanRelayedPeerInfo {
@@ -1925,6 +1926,116 @@ export const LanListPeersResponseSchema: JsonSchema = {
   },
   "required": [
     "peers"
+  ],
+  "$defs": {
+    "LanRelayedPeerInfo": {
+      "type": "object",
+      "properties": {
+        "peer_device_id": {
+          "type": "string"
+        },
+        "cloud_device_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "device_color": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "platform": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "e2e_public_key": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "online",
+            "offline",
+            "connecting",
+            "revoked",
+            "error"
+          ]
+        },
+        "last_error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "relay_host_device_id": {
+          "type": "string"
+        },
+        "relay_host_name": {
+          "type": "string"
+        },
+        "allow_relay": {
+          "type": "boolean"
+        },
+        "active_endpoint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "active_endpoint_kind": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "lan",
+                "vpn",
+                "mdns",
+                "custom"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "peer_device_id",
+        "name",
+        "platform",
+        "status",
+        "relay_host_device_id",
+        "relay_host_name"
+      ]
+    }
+  }
+};
+
+export interface DeviceServiceLanSetPeerRelayRequest {
+  peer_device_id: string;
+  allow_relay: boolean;
+}
+
+export interface LanSetPeerRelayResponse {
+  peer: LanRelayedPeerInfo;
+}
+
+export const LanSetPeerRelayResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "peer": {
+      "$ref": "#/$defs/LanRelayedPeerInfo"
+    }
+  },
+  "required": [
+    "peer"
   ],
   "$defs": {
     "LanRelayedPeerInfo": {
@@ -3264,16 +3375,38 @@ export class DeviceClient {
   }
 
   /**
-   * List LAN peers directly added on this machine (local Desktop UI sees all; direct hop=0 LAN clients see only relay-enabled peers; chained hop>=1 callers are always rejected).
+   * List local direct peers added on this machine (local Desktop UI & remote owner with include_disabled=true see all; remote owner default and direct hop=0 LAN clients see only relay-enabled peers; collaborators, MCP, and chained hop>=1 callers are always rejected).
    */
   public lan_list_peers(
+    include_disabled?: boolean,
     options?: Omit<CallOptions, "instance">,
   ): Promise<LanListPeersResponse> {
     return this.rpc.unary<DeviceServiceLanListPeersRequest, LanListPeersResponse>(
       "aa.v3.Device",
       "lan_list_peers",
-      {},
+      {
+        include_disabled: include_disabled,
+      },
       { idempotent: true, ...options, instance: this.#instance, responseSchema: LanListPeersResponseSchema },
+    );
+  }
+
+  /**
+   * Toggle whether other devices may remotely access a local direct peer through this host (owner-only: local Desktop UI or remote cloud owner; never exposed to collaborators, MCP, or LAN-only clients).
+   */
+  public lan_set_peer_relay(
+    peer_device_id: string,
+    allow_relay: boolean,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<LanSetPeerRelayResponse> {
+    return this.rpc.unary<DeviceServiceLanSetPeerRelayRequest, LanSetPeerRelayResponse>(
+      "aa.v3.Device",
+      "lan_set_peer_relay",
+      {
+        peer_device_id: peer_device_id,
+        allow_relay: allow_relay,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: LanSetPeerRelayResponseSchema },
     );
   }
 
