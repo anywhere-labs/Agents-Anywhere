@@ -23,6 +23,9 @@
 
 在工作电脑上安装桌面端或运行 `anywhere-cli`，即可在 macOS、Windows、Linux、iOS、iPadOS、Android 与 Web 统一驱动你的编码 Agent，随时审阅计划、审批操作、浏览工作区与终端。所有任务均在你自己的设备上本地执行，详见 [安全与隐私](#安全与隐私)。
 
+> [!NOTE]
+> **v3 即将正式发布**：当前 v2 为旧版本，官网目前仍以 v2 为主。如需抢先体验全新 **v3**（桌面端安装包、Android APK 与 CLI），请先前往 [**GitHub Releases**](https://github.com/anywhere-labs/Agents-Anywhere/releases) 下载最新预发布版本（iOS / iPadOS 可通过 [TestFlight](https://testflight.apple.com/join/GKGaut99) 体验，Web 端可直接访问 [v3.agents-anywhere.com](https://v3.agents-anywhere.com)）。
+
 ## 一个工作台，驱动全部编码 Agent
 
 <p align="center">
@@ -98,7 +101,7 @@ Agents Anywhere 基于我们开源的 **AAP（Anywhere Agent Protocol）**——
 
 登录官方云端服务（或你的自托管实例），即可在桌面、手机、平板与 Web 间随时无缝接续，并享受推送提醒、灵动岛实时活动、模型网关多端同步、云盘传输与设备共享；桌面端同样支持离线本机工作，以及在同一 Wi-Fi / Tailscale 内网下通过 **本地直连** 配对使用。
 
-**直接使用 Web：** 打开 [v3.agents-anywhere.com](https://v3.agents-anywhere.com)（或访问 [官网下载页](https://www.agents-anywhere.com/download) 获取各端安装包）。
+**直接使用 Web：** 打开 [v3.agents-anywhere.com](https://v3.agents-anywhere.com)（当前官网下载页仍提供旧版 v2；如需提前体验 **v3** 桌面端或 Android 安装包，请优先前往 [**GitHub Releases**](https://github.com/anywhere-labs/Agents-Anywhere/releases) 下载，iOS / iPadOS 通过 [TestFlight](https://testflight.apple.com/join/GKGaut99) 获取）。
 
 | 平台 | 获取客户端 |
 | --- | --- |
