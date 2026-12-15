@@ -874,12 +874,26 @@ final class ConversationModel {
 
     // MARK: - User Actions
 
-    func send(committedSegments: [ComposerSegment], delivery: String = "auto") async {
+    @discardableResult
+    func send(
+        committedSegments: [ComposerSegment],
+        preclearedAttachments: [DraftAttachment]? = nil,
+        delivery: String = "auto"
+    ) async -> Bool {
         let normalized = ComposerMentions.normalizeSegments(committedSegments)
         let containsMentions = ComposerMentions.hasMentions(normalized)
         let plainTrimmed = ComposerMentions.segmentsToPlainText(normalized).trimmingCharacters(in: .whitespacesAndNewlines)
-        let pendingAttachments = draft.attachments
-        guard ComposerMentions.hasComposerContent(normalized) || !pendingAttachments.isEmpty else { return }
+        let wasPrecleared = (preclearedAttachments != nil)
+        let pendingAttachments = preclearedAttachments ?? draft.attachments
+        guard ComposerMentions.hasComposerContent(normalized) || !pendingAttachments.isEmpty else { return false }
+
+        let restoreDraftIfStillEmpty = {
+            if !self.draft.hasVisualContent && self.draft.attachments.isEmpty {
+                self.draft.setSegments(normalized)
+                self.draft.attachments = pendingAttachments
+                self.draft.externalSyncRevision &+= 1
+            }
+        }
 
         // Handle action-style slash commands (e.g., `/compact`) directly via `run_command` (only when no mention pills).
         if !containsMentions,
@@ -888,10 +902,14 @@ final class ConversationModel {
            slash.command.execution == "action" {
             let ok = await executeActionCommand(slash.command, args: slash.args)
             if ok {
-                draft.clear()
+                if !wasPrecleared {
+                    draft.clear()
+                }
                 Self.draftStore.clear(for: draftKey)
+            } else if wasPrecleared {
+                restoreDraftIfStillEmpty()
             }
-            return
+            return ok
         }
 
         let turnCommand: AAPCommandInvocation? = containsMentions
@@ -973,12 +991,19 @@ final class ConversationModel {
                     delivery: effectiveDelivery
                 )
             }
-            draft.clear()
+            if !wasPrecleared {
+                draft.clear()
+            }
             Self.draftStore.clear(for: draftKey)
             appModel.bumpSessionToFrontOnSend(deviceID: deviceID, sessionID: sessionID)
+            return true
         } catch {
-            // Preserve draft text & attachments on failure so nothing is ever lost.
+            // Preserve / restore draft text & attachments on failure so nothing is ever lost.
+            if wasPrecleared {
+                restoreDraftIfStillEmpty()
+            }
             errorBanner = error.localizedDescription
+            return false
         }
     }
 

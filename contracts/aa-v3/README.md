@@ -9,6 +9,7 @@ Single-source-of-truth JSON contracts and deterministic test vectors shared acro
 | `collaborator-acl.json` | Collaborator method-level allowlist & forbidden services/methods (`TunnelScope` + `DeviceGate` ACL) | `server-v3`, `connector-v3` |
 | `device-palette.json` | 16-swatch semantic device color order, notification hex values & primary-8 UTF-16 `* 31` hash fallback vectors | `server-v3`, `web-v3`, `ios-v3`, `android-v3` |
 | `composer-mentions-vectors.json` | Self-contained `@[label](#rN)` + `<aa-refs>` prompt compile & parse golden vectors | `web-v3`, `ios-v3`, `android-v3` |
+| `lan-tunnel-proof-vectors.json` | Local Direct (LAN Mode) `Noise_IK` tunnel proof & anti-replay verification vectors (added in LAN Mode) | `connector-v3`, `web-v3`, `ios-v3`, `android-v3` |
 
 ## Updating a Contract
 

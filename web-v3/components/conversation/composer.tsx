@@ -256,9 +256,11 @@ export const Composer = memo(function Composer({
   const [menuForced, setMenuForced] = useState(false)
   // `@` resource mention picker state.
   const [atTrigger, setAtTrigger] = useState<ActiveAtTrigger | null>(null)
+  const atTriggerRef = useRef<ActiveAtTrigger | null>(null)
   const [mentionDismissed, setMentionDismissed] = useState(false)
   const [mentionCategory, setMentionCategory] = useState<MentionCategory>("all")
   const [mentionIndex, setMentionIndex] = useState(0)
+  const [mentionSelectedKey, setMentionSelectedKey] = useState<string | null>(null)
   const [mentionFileDeviceId, setMentionFileDeviceId] = useState<string | null>(null)
   const [mentionBrowseTarget, setMentionBrowseTarget] = useState<{ device: DeviceRecord; cwd: string } | null>(null)
 
@@ -367,29 +369,52 @@ export const Composer = memo(function Composer({
     fileDeviceId: mentionFileDeviceId,
     context: mentionContext,
   })
-  const activeMentionIdx = Math.min(mentionIndex, Math.max(0, mentionCandidates.items.length - 1))
+  // Track the keyboard highlight by stable mention key so async file results arriving below never jump selection.
+  const activeMentionIdx = useMemo(() => {
+    const len = mentionCandidates.items.length
+    if (len === 0) return 0
+    if (mentionSelectedKey) {
+      const found = mentionCandidates.items.findIndex((opt) => opt.mention.key === mentionSelectedKey)
+      if (found >= 0) return found
+    }
+    return Math.min(mentionIndex, len - 1)
+  }, [mentionCandidates.items, mentionIndex, mentionSelectedKey])
+
+  const selectMentionIndex = useCallback(
+    (idx: number) => {
+      setMentionIndex(idx)
+      setMentionSelectedKey(mentionCandidates.items[idx]?.mention.key ?? null)
+    },
+    [mentionCandidates.items]
+  )
 
   const handleAtTriggerChange = useCallback((next: ActiveAtTrigger | null) => {
-    setAtTrigger((prev) => {
-      if (prev?.query === next?.query && Boolean(prev) === Boolean(next)) return prev
-      return next
-    })
+    const prev = atTriggerRef.current
+    if (prev?.query === next?.query && Boolean(prev) === Boolean(next)) return
+    atTriggerRef.current = next
+    setAtTrigger(next)
     if (next === null) {
       setMentionDismissed(false)
       setMentionCategory("all")
       setMentionIndex(0)
+      setMentionSelectedKey(null)
     } else {
-      setMentionDismissed(false)
+      if (prev === null) {
+        setMentionDismissed(false)
+      }
       setMentionIndex(0)
+      setMentionSelectedKey(null)
     }
   }, [])
 
   const pickMention = useCallback((mention: ComposerMention) => {
     editorRef.current?.replaceActiveTrigger(mention)
+    atTriggerRef.current = null
     setAtTrigger(null)
     setMentionDismissed(false)
     setMentionCategory("all")
     setMentionIndex(0)
+    setMentionSelectedKey(null)
   }, [])
 
   const removeMentionLabel = useCallback((label: string) => t("composer.mentionRemove", { name: label }), [t])
@@ -455,7 +480,9 @@ export const Composer = memo(function Composer({
       const ok = raw instanceof Promise ? await raw : raw
       if (ok) {
         setSegments([])
+        atTriggerRef.current = null
         setAtTrigger(null)
+        setMentionSelectedKey(null)
         unsaved.current = null
         if (draftKey) writeDraft(draftKey, "")
       }
@@ -623,14 +650,16 @@ export const Composer = memo(function Composer({
           onCategoryChange={(cat) => {
             setMentionCategory(cat)
             setMentionIndex(0)
+            setMentionSelectedKey(null)
           }}
           candidates={mentionCandidates}
           activeIndex={activeMentionIdx}
-          onActiveIndexChange={setMentionIndex}
+          onActiveIndexChange={selectMentionIndex}
           onPick={pickMention}
           onSelectFileDevice={(devId) => {
             setMentionFileDeviceId(devId)
             setMentionIndex(0)
+            setMentionSelectedKey(null)
           }}
           onBrowseFiles={
             workbench?.tunnelManager
@@ -706,7 +735,7 @@ export const Composer = memo(function Composer({
                 const count = mentionCandidates.items.length
                 if ((e.key === "ArrowDown" || e.key === "ArrowUp") && count > 0) {
                   e.preventDefault()
-                  setMentionIndex((activeMentionIdx + (e.key === "ArrowDown" ? 1 : count - 1)) % count)
+                  selectMentionIndex((activeMentionIdx + (e.key === "ArrowDown" ? 1 : count - 1)) % count)
                   return
                 }
                 if (e.key === "Tab" && count > 0) {
@@ -832,7 +861,9 @@ export const Composer = memo(function Composer({
                         <DropdownMenuItem
                           onClick={() => {
                             void onRequestCommands?.()
+                            atTriggerRef.current = null
                             setAtTrigger(null)
+                            setMentionSelectedKey(null)
                             if (!hasComposerContent(segments)) setPlainText("/")
                             else setMenuForced(true)
                             setMenuClosed(false)

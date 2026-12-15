@@ -282,11 +282,13 @@ private actor FakePushRegistrar: PushTokenRegistrar {
     #expect(providersRoute["user_id"]?.stringValue == "usr_123")
 
     let prefsMsg = NativeToWebMessage.chromePrefs([
-        "detail": .string("verbose"),
+        "detail": .string("normal"),
+        "subagent_detail": .string("verbose"),
         "send_while_running": .string("steer"),
     ]).toJSONValue()
     #expect(prefsMsg["type"]?.stringValue == "chrome.prefs")
-    #expect(prefsMsg["detail"]?.stringValue == "verbose")
+    #expect(prefsMsg["detail"]?.stringValue == "normal")
+    #expect(prefsMsg["subagent_detail"]?.stringValue == "verbose")
     #expect(prefsMsg["send_while_running"]?.stringValue == "steer")
 }
 

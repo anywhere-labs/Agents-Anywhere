@@ -26,6 +26,7 @@ import readline from "node:readline";
 import type { Readable, Writable } from "node:stream";
 
 import type { SelectionValue } from "@anywhere-labs/aap";
+import { resolveAliasedIdempotencyKey } from "../../common/idempotency-cache.js";
 import { writeAtomicFileSync } from "../../common/paths.js";
 import type { DeviceMode } from "../../contracts/timeline-types.js";
 import {
@@ -292,6 +293,24 @@ export const LOCAL_MCP_TOOLS: readonly LocalMcpToolDefinition[] = [
           type: "object",
           description: 'Optional agent selection overrides (e.g. {"model": "..."}).',
         },
+        idempotency_key: {
+          type: "string",
+          minLength: 1,
+          maxLength: 128,
+          description: "Optional caller-supplied idempotency key so retrying an uncertain create_session never creates a duplicate session.",
+        },
+        client_request_id: {
+          type: "string",
+          minLength: 1,
+          maxLength: 128,
+          description: "Alias for idempotency_key.",
+        },
+        client_msg_id: {
+          type: "string",
+          minLength: 1,
+          maxLength: 128,
+          description: "Alias for idempotency_key.",
+        },
       },
       additionalProperties: false,
     },
@@ -299,7 +318,7 @@ export const LOCAL_MCP_TOOLS: readonly LocalMcpToolDefinition[] = [
   {
     name: "send_message",
     description:
-      "Send a user message to an agent session on this local device. Fails if the session is read-only (e.g. locked_by_other_writer).",
+      "Send a user message to an agent session on this local device. Pass client_msg_id (or idempotency_key) to deduplicate retries safely. Fails if the session is read-only (e.g. locked_by_other_writer).",
     annotations: { readOnlyHint: false },
     inputSchema: {
       type: "object",
@@ -309,6 +328,18 @@ export const LOCAL_MCP_TOOLS: readonly LocalMcpToolDefinition[] = [
         session_id: { type: "string" },
         text: { type: "string" },
         delivery: { type: "string", enum: ["auto", "steer", "queue"] },
+        client_msg_id: {
+          type: "string",
+          minLength: 1,
+          maxLength: 128,
+          description: "Optional idempotency key scoped to (session_id, client_msg_id); retries with the same key return the original outcome without sending twice.",
+        },
+        idempotency_key: {
+          type: "string",
+          minLength: 1,
+          maxLength: 128,
+          description: "Alias for client_msg_id.",
+        },
       },
       additionalProperties: false,
     },
@@ -1564,7 +1595,13 @@ async function executeLocalMcpTool(
         args.selections && typeof args.selections === "object" && !Array.isArray(args.selections)
           ? (args.selections as Record<string, SelectionValue>)
           : undefined;
-      const created = await ctx.hub.createSession(
+      const idempotencyKey =
+        resolveAliasedIdempotencyKey([
+          ["idempotency_key", args.idempotency_key],
+          ["client_request_id", args.client_request_id],
+          ["client_msg_id", args.client_msg_id],
+        ]) ?? `mcp_${randomBytes(12).toString("hex")}`;
+      const { response: created, deduplicated } = await ctx.hub.createSessionWithDedup(
         {
           agent,
           ...(cwd ? { cwd } : {}),
@@ -1573,17 +1610,17 @@ async function executeLocalMcpTool(
           ...(prompt
             ? {
                 initial_send: {
-                  client_msg_id: `mcp_${randomBytes(12).toString("hex")}`,
+                  client_msg_id: `${idempotencyKey}:init`,
                   parts: [{ type: "text", text: prompt }],
                 },
               }
             : {}),
-          client_request_id: `mcp_${randomBytes(12).toString("hex")}`,
+          client_request_id: idempotencyKey,
         },
         {},
       );
       let session = created.session;
-      if (title && session.title !== title) {
+      if (!deduplicated && title && session.title !== title) {
         try {
           const renamed = await ctx.hub.renameSession({ session_id: session.id, title }, {});
           session = renamed.session;
@@ -1595,6 +1632,8 @@ async function executeLocalMcpTool(
         device_id: deviceId,
         session_id: session.id,
         id: session.id,
+        idempotency_key: idempotencyKey,
+        ...(deduplicated ? { deduplicated: true } : {}),
         session: compactSessionHeader(session as unknown as Record<string, unknown>, deviceId),
         ...(created.send_result ? { send_result: created.send_result } : {}),
       };
@@ -1610,10 +1649,15 @@ async function executeLocalMcpTool(
         args.delivery === "auto" || args.delivery === "steer" || args.delivery === "queue"
           ? args.delivery
           : undefined;
-      const res = await ctx.hub.send(
+      const clientMsgId =
+        resolveAliasedIdempotencyKey([
+          ["client_msg_id", args.client_msg_id],
+          ["idempotency_key", args.idempotency_key],
+        ]) ?? `mcp_${randomBytes(12).toString("hex")}`;
+      const { result: res, deduplicated } = await ctx.hub.sendWithDedup(
         {
           session_id: sessionId,
-          client_msg_id: `mcp_${randomBytes(12).toString("hex")}`,
+          client_msg_id: clientMsgId,
           parts: [{ type: "text", text }],
           ...(delivery ? { delivery } : {}),
         },
@@ -1622,6 +1666,8 @@ async function executeLocalMcpTool(
       return {
         device_id: deviceId,
         session_id: sessionId,
+        client_msg_id: clientMsgId,
+        ...(deduplicated ? { deduplicated: true } : {}),
         ...res,
       };
     }
