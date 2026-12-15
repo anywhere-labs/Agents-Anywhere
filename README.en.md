@@ -152,7 +152,7 @@ Report issues in [Issues](https://github.com/anywhere-labs/Agents-Anywhere/issue
 
 ## Community and feedback
 
-Join the community to share your experience, report problems, or contribute. Scan a code to join WeChat or QQ. Self-hosted accounts are managed by your own administrator.
+Join the community to share your experience, report problems, or contribute. Scan a code to join WeChat or QQ.
 
 | WeChat | QQ |
 | --- | --- |
