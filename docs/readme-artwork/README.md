@@ -9,13 +9,13 @@ README 使用统一的纯色暗黑画布（`#080808`）与 Agents Anywhere v3 �
 - README 主视觉只有 wordmark，没有额外 App icon。截图里原本存在的 App 图标属于真实界面，保持原样。
 - 正文使用普通文本书写产品名称；不要把每次品牌提及都替换成图片，也不在下载表的每一行重复放 icon。
 - 历史 `docs/brand/agents-anywhere-wordmark-*.png` 实际包含 icon 与文字组合，不用于本次 README 或新的品牌展示。
-- **真实边框与克制构图**：Apple 设备（MacBook Pro、iPhone、iPad Pro、iPhone Duo）使用 Apple Design Resources 官方硬件边框合成后的成品图（不旋转、不拼贴虚构边框）；非 Apple 设备（Windows、Android 手机与平板）直接以干净原图呈现，不强加仿制外框；除 Apple 经典设备家族组合（MacBook Pro + iPhone）外，各面板彼此留白、不互相遮挡。
+- **真实边框与克制构图**：Apple 设备（MacBook Pro、iPhone、iPad Pro、iPhone Duo）使用 Apple Design Resources 官方硬件边框合成后的成品图（不旋转、不拼贴虚构边框）；非 Apple 设备（Windows、Android 手机与平板）直接以干净原图呈现，不强加仿制外框；除 Apple 经典设备家族组合（MacBook Pro + iPhone Duo）外，各面板彼此留白、不互相遮挡。
 
 ## 文件与来源
 
 | 输出 | 内容 |
 | --- | --- |
-| `../images/readme-hero-zh.webp` / `readme-hero-en.webp` | 独立 Caveat wordmark、双语主标题、6 款主力 Agent 标识矩阵（含 18 款内置 Agent 说明），搭配 MacBook Pro 14"（macOS 三栏工作区）与 iPhone（计划审阅卡片）Apple 设备家族组合。 |
+| `../images/readme-hero-zh.webp` / `readme-hero-en.webp` | 独立 Caveat wordmark、双语主标题、6 款主力 Agent 标识矩阵（含 18 款内置 Agent 说明），搭配 MacBook Pro 14"（完整 macOS 桌面与三栏工作区）与浅色 Star White iPhone Duo 展开态的 Apple 设备家族组合。 |
 | `../images/readme-workbench.webp` | 完整无遮挡的 Windows 11 Bloom 深色三栏桌面工作台，呈现设备/会话侧栏、对话主区与代码预览。 |
 | `../images/readme-mobile.webp` | 两行五设备零遮挡矩阵：第一行为官方 iPhone + 无框 Android 手机并排对照 + 官方 iPad Pro 11"（高风险命令审批卡片）；第二行为官方 iPhone Duo 展开态（Star White 边框）+ 无框 Android 平板（多 Agent 设备管理页）。 |
 | `../images/readme-orches.webp` | 清晰双栏零遮挡布局：左上为 macOS Orches 一键安装与编排页，左下为已发与排队中的内联 `@` 引用胶囊特写，右侧为 iPhone `@` 资源选择器浮层。 |

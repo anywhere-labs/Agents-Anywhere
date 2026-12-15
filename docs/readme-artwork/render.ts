@@ -54,7 +54,6 @@ const [
   windowsBloom,
   macosOrches,
   sentPills,
-  iphonePlan,
   iphoneChat,
   iphoneMentionPicker,
   ipadApproval,
@@ -67,7 +66,6 @@ const [
     "windows-bloom.webp",
     "macos-orches.webp",
     "sent-mention-pills.webp",
-    "iphone-plan-v3.webp",
     "iphone-chat-v3.webp",
     "iphone-mention-picker-v3.webp",
     "ipad-approval-v3.webp",
@@ -173,7 +171,7 @@ try {
     console.log(`${name}.webp: 1800 × ${height}`);
   }
 
-  // 1. Bilingual Hero Posters: MacBook Pro M5 14" Space Black + iPhone (Apple Device Family)
+  // 1. Bilingual Hero Posters: MacBook Pro M5 14" Space Black + iPhone Duo Star White (Apple Device Family)
   for (const locale of ["zh", "en"] as const) {
     const title =
       locale === "zh"
@@ -207,9 +205,9 @@ try {
         <p class="agents-more">${more}</p>
       </div>
       <img src="${macbook}" alt="Desktop workbench on MacBook Pro"
-           style="position:absolute;left:50px;top:430px;width:1360px;">
-      <img src="${iphonePlan}" alt="Plan review on iPhone"
-           style="position:absolute;right:78px;top:604px;width:292px;filter:drop-shadow(0 24px 32px rgba(0,0,0,0.75));">
+           style="position:absolute;left:28px;top:424px;width:1320px;">
+      <img src="${iphoneDuo}" alt="Unfolded workspace on iPhone Duo"
+           style="position:absolute;right:44px;top:798px;width:600px;filter:drop-shadow(0 28px 42px rgba(0,0,0,0.85));">
       `,
       locale === "zh" ? "zh-CN" : "en",
     );

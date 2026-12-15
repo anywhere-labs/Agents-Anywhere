@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://www.agents-anywhere.com/en"><img src="docs/images/readme-hero-en.webp" alt="Agents Anywhere: an open-source agent workbench across your devices, showing the macOS three-pane workspace on MacBook Pro and plan review on iPhone, with 18 built-in agents." width="100%"></a>
+  <a href="https://www.agents-anywhere.com/en"><img src="docs/images/readme-hero-en.webp" alt="Agents Anywhere: an open-source agent workbench across your devices, showing the macOS three-pane workspace on MacBook Pro paired with iPhone Duo unfolded, with 18 built-in agents." width="100%"></a>
 </p>
 
 <p align="center">
