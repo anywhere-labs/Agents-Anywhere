@@ -34,14 +34,12 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -323,7 +321,7 @@ private fun AASheetOverlay(
         val isTabletCard = maxWidth >= 600.dp
         val isLandscapeCompact = maxHeight < 500.dp
         val statusTopDp = with(density) { WindowInsets.statusBars.getTop(density).toDp() }
-        val navBottomDp = with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
+        val navBottomDp = rememberRestingBottomSafeInset()
         val spec = iosSpring<Float>(AAMotion.sheetSpring.response, AAMotion.sheetSpring.dampingRatio, 0.5f)
 
         BackHandler(enabled = visible) { onDismiss() }
@@ -683,7 +681,7 @@ private fun AASheetOverlay(
                     Column(
                         Modifier
                             .fillMaxSize()
-                            .windowInsetsPadding(WindowInsets.navigationBars),
+                            .padding(bottom = navBottomDp),
                     ) {
                         CompositionLocalProvider(
                             LocalWebBackdrop provides null,

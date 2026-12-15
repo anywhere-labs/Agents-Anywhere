@@ -14,12 +14,9 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -63,6 +60,7 @@ import dev.agentsanywhere.v3.design.AAFonts
 import dev.agentsanywhere.v3.design.AAHairline
 import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AAMotion
+import dev.agentsanywhere.v3.design.imeAwareBottomPadding
 import dev.agentsanywhere.v3.design.AASheet
 import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
@@ -417,8 +415,12 @@ fun NewSessionScreen(
                 .padding(horizontal = 16.dp)
                 .padding(
                     top = if (!useCenteredComposer) (AAMetrics.toolbarHeight + 12.dp) else 0.dp,
-                    bottom = if (useCenteredComposer) 28.dp else 112.dp,
-                ),
+                    bottom = if (useCenteredComposer) 28.dp else 0.dp,
+                )
+                .let { mod ->
+                    if (useCenteredComposer) mod
+                    else mod.imeAwareBottomPadding(restingGap = 88.dp, imeGap = 86.dp)
+                },
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
@@ -738,8 +740,7 @@ fun NewSessionScreen(
                     Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
-                        .padding(bottom = 10.dp)
+                        .imeAwareBottomPadding()
                         .claimTouches(),
                     contentAlignment = Alignment.Center,
                 ) {

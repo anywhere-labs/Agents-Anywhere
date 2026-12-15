@@ -25,13 +25,10 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -93,7 +90,9 @@ import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.SheetHeader
 import dev.agentsanywhere.v3.design.claimTouches
 import dev.agentsanywhere.v3.design.glass
+import dev.agentsanywhere.v3.design.imeAwareBottomPadding
 import dev.agentsanywhere.v3.design.pressable
+import dev.agentsanywhere.v3.design.rememberRestingBottomSafeInset
 import dev.agentsanywhere.v3.platform.CustomTabsLauncher
 import kotlinx.coroutines.delay
 
@@ -564,15 +563,16 @@ fun ConversationScreen(
             }
 
             // Bottom floating chrome: Todo + ScrollToBottom -> QueuedMessageBar -> Non-blocking Dock -> Blocking Dock OR Composer
+            // Measure OUTSIDE `.imeAwareBottomPadding()` so `bottomChromeDp` sent to WebView includes the full
+            // system navigation / bottom safe-area / IME height (matching iOS `safeAreaInsets.bottom + barHeight`).
             Column(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
                     .onGloballyPositioned { coords ->
                         bottomChromeDp = with(density) { coords.size.height.toDp().value }
                     }
-                    .padding(bottom = 10.dp),
+                    .imeAwareBottomPadding(),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -726,17 +726,22 @@ fun ConversationPanelSheet(
 
         val activeTab = sheetBridge.barSubtitle?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: current.tab
         val showTerminalExtraKeys = activeTab == "terminal"
-        val navBottom = WindowInsets.navigationBars.union(WindowInsets.ime).asPaddingValues().calculateBottomPadding()
+        val restingBottomSafe = rememberRestingBottomSafeInset()
+        var terminalBarHeightDp by remember { mutableFloatStateOf(0f) }
         var controlsClearanceDp by remember { mutableFloatStateOf(116f) }
         val panelTopDp = 16f
         val panelTabHeightDp = AAMetrics.toolbarButtonDiameter.value // 44dp matching [+ ×] pill height
 
-        LaunchedEffect(dark, config.fontScale, navBottom, showTerminalExtraKeys, sheetBridge.isReady) {
-            val extraBarDp = if (showTerminalExtraKeys) 54f else 0f
+        LaunchedEffect(dark, config.fontScale, restingBottomSafe, terminalBarHeightDp, showTerminalExtraKeys, sheetBridge.isReady) {
+            val bottomDp = if (showTerminalExtraKeys) {
+                terminalBarHeightDp.takeIf { it > 0f } ?: (restingBottomSafe.value + 54f)
+            } else {
+                restingBottomSafe.value
+            }
             sheetBridge.setTheme(
                 dark = dark,
                 topDp = panelTopDp,
-                bottomDp = navBottom.value + extraBarDp,
+                bottomDp = bottomDp,
                 fontScale = dev.agentsanywhere.v3.bridge.NativeWebViewBridge.bodyAnchoredWebFontScale(config.fontScale),
                 reduceMotion = false,
                 highContrast = false,
@@ -797,8 +802,11 @@ fun ConversationPanelSheet(
                         Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .onGloballyPositioned { coords ->
+                                terminalBarHeightDp = with(density) { coords.size.height.toDp().value }
+                            }
+                            .imeAwareBottomPadding(restingGap = 10.dp, imeGap = 8.dp)
+                            .padding(start = 12.dp, end = 12.dp, top = 8.dp)
                             .claimTouches(),
                     ) {
                         TerminalExtraKeysBar(

@@ -27,7 +27,6 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -107,6 +106,7 @@ import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.glass
 import dev.agentsanywhere.v3.design.iosSpring
 import dev.agentsanywhere.v3.design.pressable
+import dev.agentsanywhere.v3.design.rememberRestingBottomSafeInset
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
@@ -197,7 +197,7 @@ fun Sidebar(state: AppState) {
     val homeListState = rememberLazyListState()
     val drillListState = rememberLazyListState()
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val navBottom = rememberRestingBottomSafeInset()
     val topHeaderHeight = statusTop + 56.dp
     val bottomBarHeight = navBottom + 72.dp
     val haptics = LocalHapticFeedback.current
@@ -1427,8 +1427,7 @@ fun Sidebar(state: AppState) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .windowInsetsPadding(WindowInsets.navigationBars)
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = navBottom + 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     GlassButton(

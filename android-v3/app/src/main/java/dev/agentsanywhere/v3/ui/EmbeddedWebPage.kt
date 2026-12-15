@@ -12,23 +12,25 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.AppState
@@ -46,6 +48,8 @@ import dev.agentsanywhere.v3.design.LocalDark
 import dev.agentsanywhere.v3.design.LocalGlassMode
 import dev.agentsanywhere.v3.design.LocalWebBackdrop
 import dev.agentsanywhere.v3.design.claimTouches
+import dev.agentsanywhere.v3.design.imeAwareBottomPadding
+import dev.agentsanywhere.v3.design.rememberRestingBottomSafeInset
 
 /**
  * Layer-3 Generic Embedded WebView Page + Native Liquid Glass TopBar.
@@ -73,11 +77,14 @@ fun EmbeddedWebPage(
     val dark = LocalDark.current
     val context = LocalContext.current
     val config = LocalConfiguration.current
+    val density = LocalDensity.current
     val bridge = state.webPool.main
     val backdrop = if (LocalGlassMode.current == GlassMode.Blur) rememberLayerBackdrop() else null
 
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val restingBottomSafe = rememberRestingBottomSafeInset()
+    val hasTerminalBar = ownerKey.startsWith("device:") && state.mainHasActiveTerminals
+    var terminalBarHeightDp by remember { mutableFloatStateOf(0f) }
     val headerHeight = statusTop + AAMetrics.toolbarHeight + 12.dp
     val hasTopBanner = topBanner != null
     val contentTopInset = headerHeight + if (hasTopBanner) 46.dp else 0.dp
@@ -85,11 +92,16 @@ fun EmbeddedWebPage(
     val reduceMotion = remember(config) {
         Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
     }
-    LaunchedEffect(dark, contentTopInset, navBottom, config.fontScale, reduceMotion, bridge.isReady) {
+    LaunchedEffect(dark, contentTopInset, restingBottomSafe, hasTerminalBar, terminalBarHeightDp, config.fontScale, reduceMotion, bridge.isReady) {
+        val bottomDp = if (hasTerminalBar) {
+            terminalBarHeightDp.takeIf { it > 0f } ?: (restingBottomSafe.value + 54f)
+        } else {
+            restingBottomSafe.value
+        }
         bridge.setTheme(
             dark = dark,
             topDp = contentTopInset.value,
-            bottomDp = navBottom.value,
+            bottomDp = bottomDp,
             fontScale = dev.agentsanywhere.v3.bridge.NativeWebViewBridge.bodyAnchoredWebFontScale(config.fontScale),
             reduceMotion = reduceMotion,
             highContrast = false,
@@ -204,13 +216,16 @@ fun EmbeddedWebPage(
                 }
             }
             // Floating Liquid Glass Terminal Extra-Keys bar when viewing a live terminal on Device Detail
-            if (ownerKey.startsWith("device:") && state.mainHasActiveTerminals) {
+            if (hasTerminalBar) {
                 Box(
                     Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .onGloballyPositioned { coords ->
+                            terminalBarHeightDp = with(density) { coords.size.height.toDp().value }
+                        }
+                        .imeAwareBottomPadding(restingGap = 10.dp, imeGap = 8.dp)
+                        .padding(start = 14.dp, end = 14.dp, top = 10.dp)
                         .claimTouches(),
                 ) {
                     TerminalExtraKeysBar(
