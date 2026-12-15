@@ -6379,6 +6379,45 @@ class AppState(
                     ),
                 )
             }
+            "approval_claude" -> {
+                activeToolItems = mapOf(
+                    "tool-claude-1" to buildJsonObject {
+                        put("id", "tool-claude-1")
+                        put("type", "tool")
+                        put("kind", "execute")
+                        put(
+                            "input",
+                            buildJsonObject {
+                                put("command", "git status -sb && ./gradlew :core:test")
+                                put("cwd", "/Users/t4wefan/code/Agents-Anywhere/android-v3")
+                            },
+                        )
+                    },
+                )
+                activeInteractions = listOf(
+                    AapInteraction(
+                        id = "int-claude-1",
+                        role = "approval",
+                        blocking = true,
+                        title = "Bash",
+                        summary = "检查工作区状态并运行核心单测",
+                        itemId = "tool-claude-1",
+                        actions = listOf(
+                            AapInteractionAction(id = "allow", label = "Allow", kind = "button", tone = "accent"),
+                            AapInteractionAction(id = "always_allow", label = "Always allow Bash(git status)", kind = "button"),
+                            AapInteractionAction(id = "deny", label = "Deny", kind = "button", tone = "danger"),
+                            AapInteractionAction(
+                                id = "deny_feedback",
+                                label = "Deny with feedback",
+                                kind = "text_input",
+                                placeholder = "Tell Claude what to do instead",
+                                submitLabel = "Deny with feedback",
+                            ),
+                        ),
+                        createdAt = "2026-12-16T00:00:00Z",
+                    ),
+                )
+            }
         }
         replayCurrentRouteToMain()
     }

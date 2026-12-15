@@ -783,10 +783,9 @@ private fun localizeInteractionActionLabel(raw: String): String {
 private fun localizeInteractionPlaceholder(actionId: String, raw: String): String {
     val trimmed = raw.trim()
     return when {
-        actionId == "deny_feedback" && (
-            trimmed.equals("Tell Claude what to do instead", ignoreCase = true) ||
-                trimmed.equals("Deny with feedback", ignoreCase = true)
-            ) -> "告诉 Agent 为什么拒绝，或改用什么方案…"
+        trimmed.equals("Tell Claude what to do instead", ignoreCase = true) ||
+            trimmed.equals("Deny with feedback", ignoreCase = true) ||
+            (actionId == "deny_feedback" && trimmed.isEmpty()) -> "告诉 Agent 为什么拒绝，或改用什么方案…"
         trimmed.equals("What should change?", ignoreCase = true) -> "输入要调整的细节，发送反馈…"
         else -> raw
     }
