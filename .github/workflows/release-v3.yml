@@ -42,6 +42,10 @@ on:
         description: Optional tag for manual Release / Docker tagging (defaults to v<package version>)
         type: string
         default: ""
+      include_mac:
+        description: Also build macOS arm64 & x64 in CI (default false; macOS is normally built, signed & notarized locally)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -67,6 +71,7 @@ jobs:
       npm_dist_tag: ${{ steps.plan.outputs.npm_dist_tag }}
       docker_channel_tag: ${{ steps.plan.outputs.docker_channel_tag }}
       run_desktop: ${{ steps.plan.outputs.run_desktop }}
+      desktop_matrix: ${{ steps.plan.outputs.desktop_matrix }}
       run_android: ${{ steps.plan.outputs.run_android }}
       android_version_code: ${{ steps.plan.outputs.android_version_code }}
       run_docker: ${{ steps.plan.outputs.run_docker }}
@@ -91,6 +96,7 @@ jobs:
           INPUT_PUBLISH_NPM: ${{ inputs.publish_npm }}
           INPUT_CREATE_RELEASE: ${{ inputs.create_release }}
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_INCLUDE_MAC: ${{ inputs.include_mac }}
         run: |
           set -euo pipefail
           node - <<'NODE' >> "$GITHUB_OUTPUT"
@@ -142,6 +148,50 @@ jobs:
 
           const components = isTag ? "all" : (process.env.INPUT_COMPONENTS || "all");
           const runDesktop = components === "all" || components === "desktop";
+          const includeMac = !isTag && process.env.INPUT_INCLUDE_MAC === "true";
+          const desktopMatrix = [
+            ...(includeMac
+              ? [
+                  {
+                    label: "macOS arm64",
+                    os: "macos-latest",
+                    platform: "mac",
+                    arch: "arm64",
+                    arch_flag: "--arm64",
+                    artifact: "desktop-mac-arm64",
+                  },
+                  {
+                    label: "macOS x64",
+                    os: "macos-latest",
+                    platform: "mac",
+                    arch: "x64",
+                    arch_flag: "--x64",
+                    artifact: "desktop-mac-x64",
+                  },
+                ]
+              : []),
+            {
+              label: "Windows x64",
+              os: "windows-latest",
+              platform: "win",
+              arch_flag: "--x64",
+              artifact: "desktop-win-x64",
+            },
+            {
+              label: "Linux x64",
+              os: "ubuntu-24.04",
+              platform: "linux",
+              arch_flag: "--x64",
+              artifact: "desktop-linux-x64",
+            },
+            {
+              label: "Linux arm64",
+              os: "ubuntu-24.04-arm",
+              platform: "linux",
+              arch_flag: "--arm64",
+              artifact: "desktop-linux-arm64",
+            },
+          ];
           const runAndroid = components === "all" || components === "android";
           const runDocker = components === "all" || components === "docker";
           const runNpm = components === "all" || components === "npm";
@@ -172,6 +222,7 @@ jobs:
             npm_dist_tag: npmDistTag,
             docker_channel_tag: isPrerelease ? npmDistTag : "latest",
             run_desktop: String(runDesktop),
+            desktop_matrix: JSON.stringify({ include: desktopMatrix }),
             run_android: String(runAndroid),
             android_version_code: String(androidVersionCode),
             run_docker: String(runDocker),
@@ -196,36 +247,7 @@ jobs:
     timeout-minutes: ${{ matrix.platform == 'mac' && 90 || 45 }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          # Both macOS packages build on an Apple Silicon runner; x64 is cross-built.
-          - label: macOS arm64
-            os: macos-latest
-            platform: mac
-            arch: arm64
-            arch_flag: --arm64
-            artifact: desktop-mac-arm64
-          - label: macOS x64
-            os: macos-latest
-            platform: mac
-            arch: x64
-            arch_flag: --x64
-            artifact: desktop-mac-x64
-          - label: Windows x64
-            os: windows-latest
-            platform: win
-            arch_flag: --x64
-            artifact: desktop-win-x64
-          - label: Linux x64
-            os: ubuntu-24.04
-            platform: linux
-            arch_flag: --x64
-            artifact: desktop-linux-x64
-          - label: Linux arm64
-            os: ubuntu-24.04-arm
-            platform: linux
-            arch_flag: --arm64
-            artifact: desktop-linux-arm64
+      matrix: ${{ fromJson(needs.prepare.outputs.desktop_matrix) }}
     env:
       # Electron binary download & native postinstall scripts must run when packaging Desktop.
       YARN_ENABLE_SCRIPTS: "true"
@@ -823,6 +845,7 @@ jobs:
           if compgen -G "/tmp/npm-asset/*.tgz" >/dev/null 2>&1; then
             cp /tmp/npm-asset/*.tgz release-assets/
           fi
+          rm -f release-assets/builder-debug.yml
           (
             cd release-assets
             shopt -s nullglob

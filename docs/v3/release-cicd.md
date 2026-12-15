@@ -4,7 +4,8 @@ v3 的自动编译、打包与发布由 [`.github/workflows/release-v3.yml`](../
 
 | 产物 | 构建内容 | 交付目标 |
 | --- | --- | --- |
-| **Desktop v3（CI）** | macOS arm64 & x64（`.dmg` + `.zip`，合并为一份 `latest-mac.yml`）、Windows x64（NSIS `.exe` + `latest.yml`）、Linux x64 & arm64（`.AppImage` / `.deb` + `latest-linux*.yml`） | GitHub Actions Artifact + GitHub Release（含 `SHA256SUMS.txt`） |
+| **Desktop v3（CI）** | Windows x64（NSIS `.exe` + `latest.yml`）、Linux x64 & arm64（`.AppImage` / `.deb` + `latest-linux*.yml`）；macOS arm64 & x64 默认由本地 Mac 签名公证后上传，亦可在手动 `workflow_dispatch` 勾选 `include_mac` | GitHub Actions Artifact + GitHub Release（含 `SHA256SUMS.txt`） |
+| **Desktop v3 macOS（本地）** | Apple Silicon `arm64` + Intel `x64`（Developer ID 签名 + Apple 公证 + 合并 `beta-mac.yml` / `latest-mac.yml`） | 一键脚本上传至 GitHub Release 并同步更新 `SHA256SUMS.txt` |
 | **Android v3（CI）** | 原生 Jetpack Compose + Liquid Glass 客户端（内嵌 `web-v3/out-mobile` 静态包与 `MiSans VF`），签名产出 `.apk` 与 `.aab` | GitHub Actions Artifact + GitHub Release（含 `SHA256SUMS.txt`） |
 | **iOS / iPadOS v3（本地）** | 原生 Swift 6 客户端 + 通知服务扩展 + 灵动岛扩展（内嵌 `web-v3/out-mobile` 静态包与 `PrivacyInfo.xcprivacy`） | TestFlight / App Store Connect（本地 Xcode Archive 上传） |
 | **Server v3 Docker** | `aa-control`（`server-v3`）、`aa-web`（`web-v3`）、`aa-router`（`meshcall-router`），原生双架构 `linux/amd64` + `linux/arm64` 合并 Manifest | `ghcr.io/anywhere-labs/aa-{control,web,router}` |
@@ -52,6 +53,7 @@ git push origin v3.0.0-beta.2
 在 GitHub → **Actions** → **Release v3** → **Run workflow** 中可随时单跑任意分支：
 
 - `components`：`all` / `desktop` / `android` / `docker` / `npm`
+- `include_mac`：默认 `false`（macOS 默认本地构建签名公证，避免在 GitHub 免费 `macos-latest` Runner 长时间排队）；如需在 CI 中构建 macOS 可勾选开启。
 - `publish_docker` / `publish_npm` / `create_release`：默认均为 `false`（仅编译验证并上传 Actions Artifact，不对外发布），勾选后才推送。
 
 ---
@@ -60,16 +62,24 @@ git push origin v3.0.0-beta.2
 
 **所有签名、公证与 npm Secrets 均为可选**：未配置时，Desktop 自动产出未签名安装包，Docker 直接使用内置 `GITHUB_TOKEN` 推送 GHCR，npm 在未配置凭据时给出提示并跳过，不会阻断其余产物的编译与 Release。
 
-### macOS 签名与公证（CI）
+### macOS 签名与公证（默认本地一键构建上传，亦支持 CI）
 
-macOS 在 Apple Silicon runner 上分两个任务构建 arm64 与 x64（x64 为交叉构建，打包后会校验内嵌二进制均为目标架构）。两个任务各自产出的 `<channel>-mac.yml` 由 Release 任务合并为一份，`electron-updater` 按本机芯片选择对应安装包。在仓库 Secrets 中配置以下凭据即可签名并公证；未配置时产出未签名包：
+由于 GitHub Actions 的 `macos-latest` 队列等待时间较长，Tag 触发的 `Release v3` 流水线默认跳过 macOS（约 5 分钟即可完成 Windows / Linux / Android / Docker / npm 发布），macOS 双架构签名公证包通过本地一键脚本从干净的隔离 worktree 构建并上传到对应 Release（不会影响本机正在运行的 `desktop-v3/release/` 应用）：
+
+```bash
+# 自动读取仓库根目录（已被 .gitignore 忽略）的 .env.release.local
+# 依次构建、Developer ID 签名、Apple 公证 arm64 与 x64，合并 beta-mac.yml / latest-mac.yml 并上传更新 SHA256SUMS.txt
+node desktop-v3/scripts/release-mac-local.mjs --tag v3.0.0-beta.9 --upload
+```
+
+如未来在仓库或组织 Secrets 中配置好以下 6 项凭据，也可在手动触发 `workflow_dispatch` 时勾选 `include_mac: true` 由 CI 在 Apple Silicon runner 上构建并公证：
 
 | 类型 | Secret 名称 | 说明 |
 | --- | --- | --- |
 | 签名证书 | `MAC_CERT_P12_BASE64` + `MACOS_SIGN_IDENTITY` + `CSC_KEY_PASSWORD` | Developer ID Application `.p12` 的 Base64、完整签名身份名（`Developer ID Application: ...`）及证书密码 |
 | 公证 | `APPLE_ID` + `APPLE_APP_SPECIFIC_PASSWORD` + `APPLE_TEAM_ID` | Apple ID + App 专用密码 + Team ID |
 
-本地仍可用同一组环境变量（例如写在被 `.gitignore` 忽略的 `.env.release.local` 中）构建，`dist:mac` 默认产出 Universal 包，`--arm64` / `--x64` 产出单架构包：
+本地也可直接单独调用 `dist:mac`（默认产出 Universal 包，`--arm64` / `--x64` 产出单架构包）：
 
 ```bash
 set -a && source .env.release.local && set +a
