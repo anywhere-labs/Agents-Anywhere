@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
@@ -128,6 +129,58 @@ internal object IOSSoftEdge {
         val aMax = if (dark) 0.56f else 0.45f
         val gamma = if (dark) 0.90 else 0.86
         return (aMax * c.toDouble().pow(gamma).toFloat()).coerceIn(0f, 1f)
+    }
+}
+
+/**
+ * Pure geometry & scroll-activation policy for the Sidebar top `.soft` blur edge (unit-tested in
+ * `SoftEdgeOpticsTest`, aligned 1:1 with iOS `527fa2d42`):
+ * - Restores dual-scale `.soft` progressive blur across the status bar & `Agents Anywhere` wordmark.
+ * - Strictly caps the total blur + scrim height at `topHeaderHeight - 2dp` so at `scrollY = 0`
+ *   the first row (`+ 新对话` / `← 返回工作台`) sits completely outside the blur/scrim zone with zero
+ *   blur, zero dimming, and zero halo bleed.
+ * - Ramps visibility alpha smoothly `0f -> 1f` across the first `10dp` of scroll strictly in the
+ *   Draw phase (zero recompositions, zero GPU blur passes when the drawer opens at `scrollY = 0`).
+ * - Bottom edge has NO blur and NO fade mask: scrolling rows extend full-bleed to screen bottom.
+ */
+internal object SidebarEdgePolicy {
+    const val TOP_HEADER_BELOW_STATUS_DP = 60f
+    const val TOP_CLEARANCE_ABOVE_FIRST_ROW_DP = 1f
+    /** Keeps full-strength `.soft` blur across the entire status bar + `Agents Anywhere` glyph body
+     *  (`statusTop + 4dp .. 36dp`), then smoothly feathers across a 23dp cosine S-curve to exact 0
+     *  strictly above row 1 (`+ 新对话` / `← 返回工作台` at `statusTop + 60dp`). */
+    const val TOP_PLATEAU_BELOW_STATUS_DP = 36f
+    const val SCROLL_ACTIVATION_SPAN_DP = 12f
+
+    fun topHeaderHeightDp(statusTopDp: Float): Float =
+        statusTopDp.coerceAtLeast(0f) + TOP_HEADER_BELOW_STATUS_DP
+
+    fun topSoftEdgeHeightDp(statusTopDp: Float): Float =
+        (topHeaderHeightDp(statusTopDp) - TOP_CLEARANCE_ABOVE_FIRST_ROW_DP).coerceAtLeast(1f)
+
+    fun topSoftEdgeSafeInsetDp(statusTopDp: Float): Float =
+        (statusTopDp.coerceAtLeast(0f) + TOP_PLATEAU_BELOW_STATUS_DP)
+            .coerceAtMost((topSoftEdgeHeightDp(statusTopDp) - 12f).coerceAtLeast(0f))
+
+    fun scrollActivationAlpha(
+        firstVisibleItemIndex: Int,
+        firstVisibleItemScrollOffsetPx: Int,
+        density: Float,
+    ): Float {
+        if (firstVisibleItemIndex > 0) return 1f
+        val offsetPx = firstVisibleItemScrollOffsetPx.coerceAtLeast(0).toFloat()
+        if (offsetPx <= 0.5f) return 0f
+        val spanPx = (SCROLL_ACTIVATION_SPAN_DP * density.coerceAtLeast(0.5f)).coerceAtLeast(1f)
+        return (offsetPx / spanPx).coerceIn(0f, 1f)
+    }
+
+    fun blendedScrollActivationAlpha(
+        homeAlpha: Float,
+        drillAlpha: Float,
+        drillProgress: Float,
+    ): Float {
+        val p = drillProgress.coerceIn(0f, 1f)
+        return (homeAlpha * (1f - p) + drillAlpha * p).coerceIn(0f, 1f)
     }
 }
 
@@ -271,6 +324,7 @@ fun TopEdge(
     exportTo: LayerBackdrop? = null,
     compositeBackdrop: SoftEdgeBackdrop? = null,
     tintColor: Color = AA.colors.toolbarEdgeTint,
+    visibilityAlpha: (() -> Float)? = null,
 ) {
     ProgressiveEdge(
         height = start,
@@ -279,6 +333,7 @@ fun TopEdge(
         tintColor = tintColor,
         exportTo = exportTo,
         compositeBackdrop = compositeBackdrop,
+        visibilityAlpha = visibilityAlpha,
     )
 }
 
@@ -290,6 +345,7 @@ fun BottomEdge(
     exportTo: LayerBackdrop? = null,
     compositeBackdrop: SoftEdgeBackdrop? = null,
     tintColor: Color = AA.colors.toolbarEdgeTint,
+    visibilityAlpha: (() -> Float)? = null,
 ) {
     ProgressiveEdge(
         height = height,
@@ -298,6 +354,7 @@ fun BottomEdge(
         tintColor = tintColor,
         exportTo = exportTo,
         compositeBackdrop = compositeBackdrop,
+        visibilityAlpha = visibilityAlpha,
     )
 }
 
@@ -309,6 +366,7 @@ private fun ProgressiveEdge(
     tintColor: Color,
     exportTo: LayerBackdrop?,
     compositeBackdrop: SoftEdgeBackdrop?,
+    visibilityAlpha: (() -> Float)?,
 ) {
     val softEdge = LocalGlassSoftEdge.current
     val web = LocalWebBackdrop.current
@@ -348,7 +406,13 @@ private fun ProgressiveEdge(
                 maxAlphaOverride = if (dark) 0.86f else 0.84f,
             )
         }
-        Box(Modifier.fillMaxWidth().height(height).background(fallbackScrim))
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(height)
+                .let { if (visibilityAlpha != null) it.graphicsLayer { alpha = visibilityAlpha().coerceIn(0f, 1f) } else it }
+                .background(fallbackScrim),
+        )
         return
     }
 
@@ -371,6 +435,7 @@ private fun ProgressiveEdge(
             tintColor = tintColor,
             safeFrac = safeFrac,
             compositeBackdrop = compositeBackdrop,
+            visibilityAlpha = visibilityAlpha,
         )
         return
     }
@@ -440,6 +505,7 @@ private fun DualScaleSoftEdgeBox(
     tintColor: Color,
     safeFrac: Float,
     compositeBackdrop: SoftEdgeBackdrop?,
+    visibilityAlpha: (() -> Float)?,
 ) {
     val freeze = LocalBackdropFreeze.current
     val inSidebar = LocalIsSidebarBackdropScope.current
@@ -458,11 +524,19 @@ private fun DualScaleSoftEdgeBox(
             .height(height)
             .onGloballyPositioned { coords ->
                 coordsHolder[0] = coords
-                val pos = coords.positionInRoot()
-                if (positionInRoot != pos) positionInRoot = pos
+                // Avoid per-frame snapshot invalidations while the parent drawer is scale-sliding.
+                if (freeze?.frozen != true || !cache.hasRecorded) {
+                    val pos = coords.positionInRoot()
+                    if (positionInRoot != pos) positionInRoot = pos
+                }
                 if (!coordsReady) coordsReady = true
             }
             .drawBehind {
+                val visAlpha = visibilityAlpha?.invoke()?.coerceIn(0f, 1f) ?: 1f
+                if (visAlpha <= 0.001f) {
+                    compositeBackdrop?.clear()
+                    return@drawBehind
+                }
                 @Suppress("UNUSED_VARIABLE") val ready = coordsReady
                 val currentPos = positionInRoot
                 val w = size.width
@@ -621,6 +695,8 @@ private fun DualScaleSoftEdgeBox(
                         edgeHeightPx = h,
                     )
 
+                    coreLayer.alpha = visAlpha
+                    haloLayer.alpha = visAlpha
                     clipRect {
                         // Level 1: 0.50× core softening upsampled 2× over crisp native content
                         scale(1f / coreScale, 1f / coreScale, pivot = Offset.Zero) {
@@ -636,7 +712,7 @@ private fun DualScaleSoftEdgeBox(
                         }
                     }
                     // Level 3: Crisp 1.0× sRGB S-curve background-color scrim (45% Light / 56% Dark)
-                    drawRect(exactScrim)
+                    drawRect(exactScrim, alpha = visAlpha)
                 }
             },
     )

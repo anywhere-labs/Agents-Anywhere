@@ -343,7 +343,6 @@ fun SidebarDrawer(
             animJob?.cancel()
             val target = if (open) 1f else 0f
             if (abs(progress.value - target) > 0.001f) {
-                if (open && !drawerVisible) backdropFreeze.openEpoch++
                 backdropFreeze.frozen = true
             }
             animJob = scope.launch {
@@ -489,7 +488,6 @@ fun SidebarDrawer(
                             }
                             horizontal = true
                             dragging = true
-                            if (!drawerVisible) backdropFreeze.openEpoch++
                             backdropFreeze.frozen = true
                             gestureSettlingTarget = null
                             animJob?.cancel()
