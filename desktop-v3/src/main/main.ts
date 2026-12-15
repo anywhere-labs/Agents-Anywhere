@@ -1280,6 +1280,47 @@ function installIpc(): void {
     supervisor.revokeClient(String(clientPubKey ?? "")),
   );
 
+  // Independent LAN / VPN service & outbound LAN peers
+  handleIpc(IPC.lanStatus, () => supervisor.getLanStatus());
+  handleIpc(IPC.lanUpdateSettings, (patch) =>
+    supervisor.updateLanSettings((patch ?? {}) as Parameters<typeof supervisor.updateLanSettings>[0]),
+  );
+  handleIpc(IPC.lanCreatePairingQr, (ttlSeconds) =>
+    supervisor.createLanPairingQr(typeof ttlSeconds === "number" ? ttlSeconds : undefined),
+  );
+  handleIpc(IPC.lanListPairedClients, () => supervisor.listLanPairedClients());
+  handleIpc(IPC.lanUpdatePairedClient, (input) =>
+    supervisor.updateLanPairedClient(input as Parameters<typeof supervisor.updateLanPairedClient>[0]),
+  );
+  handleIpc(IPC.lanRevokePairedClient, (clientPubKey) =>
+    supervisor.revokeLanPairedClient(String(clientPubKey ?? "")),
+  );
+  handleIpc(IPC.lanDiscover, (input) =>
+    supervisor.discoverLanDevices((input ?? {}) as Parameters<typeof supervisor.discoverLanDevices>[0]),
+  );
+  handleIpc(IPC.lanProbe, (input) =>
+    supervisor.probeLanEndpoints(input as Parameters<typeof supervisor.probeLanEndpoints>[0]),
+  );
+  handleIpc(IPC.lanPeerPairStart, (input) =>
+    supervisor.startLanPeerPairing(input as Parameters<typeof supervisor.startLanPeerPairing>[0]),
+  );
+  handleIpc(IPC.lanPeerPairPoll, (pairingId) =>
+    supervisor.pollLanPeerPairing(String(pairingId ?? "")),
+  );
+  handleIpc(IPC.lanPeerPairCancel, (pairingId) =>
+    supervisor.cancelLanPeerPairing(String(pairingId ?? "")),
+  );
+  handleIpc(IPC.lanPeerList, () => supervisor.listLanPeers());
+  handleIpc(IPC.lanPeerUpdate, (input) =>
+    supervisor.updateLanPeer(input as Parameters<typeof supervisor.updateLanPeer>[0]),
+  );
+  handleIpc(IPC.lanPeerRemove, (peerDeviceId) =>
+    supervisor.removeLanPeer(String(peerDeviceId ?? "")),
+  );
+  handleIpc(IPC.lanPeerReconnect, (peerDeviceId) =>
+    supervisor.reconnectLanPeer(String(peerDeviceId ?? "")),
+  );
+
   // Settings, allowlists, deep links & external links
   handleIpc(IPC.settingsGet, () => effectiveSettingsForRenderer());
   handleIpc(IPC.settingsSetControlUrl, (url) => {

@@ -87,8 +87,9 @@ describe("Desktop single-device & bottom-left footer wiring", () => {
   const shellSrc = readFileSync(path.join(root, "components/workbench/workbench-shell.tsx"), "utf8")
   const newConvSrc = readFileSync(path.join(root, "components/workbench/new-conversation.tsx"), "utf8")
 
-  it("hides the sidebar Devices section on Desktop single-device mode while keeping footer Open device settings single-line and second-to-last", () => {
-    expect(sidebarSrc).toContain("{!isDesktopSingleDevice && devicesSection(false)}")
+  it("always renders the sidebar Devices section even with a single Desktop device, while keeping footer Open device settings single-line and second-to-last", () => {
+    expect(sidebarSrc).toContain("{devicesSection(false)}")
+    expect(sidebarSrc).not.toContain("{!isDesktopSingleDevice && devicesSection(false)}")
     expect(sidebarSrc).toContain('data-sidebar-device-settings=""')
     expect(sidebarSrc).toContain('t("shell.openDeviceSettings")')
     expect(sidebarSrc).not.toContain('t("shell.openDeviceSettingsHint")')

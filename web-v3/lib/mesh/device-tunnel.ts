@@ -13,7 +13,15 @@
 //      from Commit-Reveal + 8-char Crockford Base32 SAS pairing. Never downgrades to plaintext.
 //   4. All 7 services are `targeted: true` — every call passes `{ instance: device.id }`.
 
-import { Mesh, Router, UnavailableError, type MeshCallRpc, type RpcDuplex } from "meshcall/web"
+import {
+  Mesh,
+  Router,
+  UnavailableError,
+  type CallOptions,
+  type MeshCallRpc,
+  type RpcDuplex,
+  type RpcStream,
+} from "meshcall/web"
 
 import { buildAapContentParts } from "@/lib/aap/parts"
 import { clearSessionInterrupted, markSessionInterrupted } from "@/lib/notifications/dispatcher"
@@ -71,6 +79,7 @@ import {
   type FsListResponse,
   type FsReadResponse,
   type FsWriteResponse,
+  type LanRelayedPeerInfo,
   type ProjectRecord,
   type SessionLayout,
   type SessionLayoutTab,
@@ -160,6 +169,7 @@ export type {
   FsReadResponse,
   FsWriteResponse,
   InstallAgentResponse,
+  LanRelayedPeerInfo,
   ListeningPortInfo,
   ListeningPortsResponse,
   LogEntry,
@@ -191,6 +201,9 @@ export interface BridgeTunnelTransport {
 
 export type TunnelDeviceTarget = Pick<DeviceRecord, "id" | "mode_hint" | "presence"> & {
   e2e_public_key_hint?: string | null
+  is_lan?: boolean
+  lan_via_cloud?: boolean
+  lan_relay_host_id?: string | null
 }
 
 /**
@@ -224,11 +237,138 @@ export function isClientRevokedRpcError(
 
 interface PooledTunnel {
   deviceId: string
-  mode: DeviceMode | "local" | "bridge"
+  mode: DeviceMode | "local" | "lan" | "bridge"
   tunnelId: string
   expiresAtMs: number
   mesh: MeshCallRpc
   pinnedPub?: string
+}
+
+/**
+ * Wraps the local Desktop `LocalMesh` connection so any generated MeshCall client targeting
+ * `peerDeviceId` transparently routes through `aa.v3.Device/lan_relay_*` on the local Connector.
+ * Closing this wrapper is a no-op because the underlying `localMesh` belongs to the local machine.
+ */
+function mergeCallOpts(base: CallOptions, extra?: CallOptions): CallOptions {
+  if (!extra) return { ...base }
+  const metadata =
+    base.metadata || extra.metadata ? { ...(base.metadata ?? {}), ...(extra.metadata ?? {}) } : undefined
+  return {
+    ...base,
+    ...extra,
+    ...(metadata ? { metadata } : {}),
+  }
+}
+
+type LocalDuplexOptions = Parameters<NonNullable<MeshCallRpc["duplex"]>>[3]
+
+export function createLocalLanRelayRpc(
+  localMesh: MeshCallRpc,
+  localDeviceId: string,
+  peerDeviceId: string,
+  baseOptions: CallOptions = {}
+): MeshCallRpc {
+  const forwardOpts = (opts?: CallOptions, stripSchemas: { response?: boolean; item?: boolean } = {}): CallOptions => {
+    const merged = mergeCallOpts(baseOptions, opts)
+    const out: CallOptions = { ...merged, instance: localDeviceId }
+    // `lan_relay_unary` / `lan_relay_stream` wrap responses in `{ payload }`; forwarding the inner
+    // method's `responseSchema` / `itemSchema` would make MeshCall reject the `{ payload }` envelope.
+    if (stripSchemas.response) delete out.responseSchema
+    if (stripSchemas.item) delete out.itemSchema
+    return out
+  }
+  const rpc: MeshCallRpc = {
+    async unary<Request, Response>(
+      service: string,
+      method: string,
+      request: Request,
+      options?: CallOptions
+    ): Promise<Response> {
+      const merged = forwardOpts(options, { response: true, item: true })
+      const res = await localMesh.unary<Record<string, unknown>, { payload: Response }>(
+        "aa.v3.Device",
+        "lan_relay_unary",
+        {
+          peer_device_id: peerDeviceId,
+          service,
+          method,
+          payload: (request ?? {}) as Record<string, unknown>,
+          ...(merged.timeoutMs !== undefined ? { timeout_ms: merged.timeoutMs } : {}),
+        },
+        merged
+      )
+      return res.payload
+    },
+    serverStream<Request, Item>(
+      service: string,
+      method: string,
+      request: Request,
+      options?: CallOptions
+    ): RpcStream<Item> {
+      const merged = forwardOpts(options, { response: true, item: true })
+      const inner = localMesh.serverStream<Record<string, unknown>, { payload: Item }>(
+        "aa.v3.Device",
+        "lan_relay_stream",
+        {
+          peer_device_id: peerDeviceId,
+          service,
+          method,
+          payload: (request ?? {}) as Record<string, unknown>,
+        },
+        merged
+      )
+      const wrapped: RpcStream<Item> = {
+        get trailers() {
+          return inner.trailers
+        },
+        cancel: (reason?: string) => inner.cancel(reason),
+        next: async () => {
+          const step = await inner.next()
+          if (step.done) return { done: true, value: undefined }
+          return { done: false, value: step.value.payload }
+        },
+        [Symbol.asyncIterator]() {
+          return this
+        },
+      }
+      return wrapped
+    },
+    async clientStream<Request, Item, Response>(): Promise<Response> {
+      throw new UnavailableError("clientStream is not supported over LAN relay", { retryable: false })
+    },
+    duplex<Request, InputItem, OutputItem>(
+      service: string,
+      method: string,
+      request: Request,
+      options?: LocalDuplexOptions
+    ): RpcDuplex<InputItem, OutputItem> {
+      if (service !== "aa.v3.Terminals" || method !== "attach" || !localMesh.duplex) {
+        throw new UnavailableError(`Duplex method ${service}/${method} is not supported over LAN relay`, {
+          retryable: false,
+        })
+      }
+      const merged = forwardOpts(options, { response: true }) as LocalDuplexOptions
+      const reqObj = (request ?? {}) as Record<string, unknown>
+      return localMesh.duplex<Record<string, unknown>, InputItem, OutputItem>(
+        "aa.v3.Device",
+        "lan_relay_terminal_attach",
+        { peer_device_id: peerDeviceId, ...reqObj },
+        merged
+      )
+    },
+    withOptions(options: CallOptions) {
+      return createLocalLanRelayRpc(
+        localMesh,
+        localDeviceId,
+        peerDeviceId,
+        mergeCallOpts(baseOptions, options)
+      ) as typeof rpc
+    },
+    async close() {
+      // Underlying `localMesh` is owned by the local machine tunnel.
+    },
+  }
+  return rpc
 }
 
 const TUNNEL_FRESH_MARGIN_MS = 60_000
@@ -426,6 +566,8 @@ export class DeviceTunnelManager {
     { deviceId: string; nonceC: Uint8Array; clientPub: string }
   >()
   private readonly clientRevokedListeners = new Set<(deviceId: string) => void>()
+  private readonly lanPeerIds = new Set<string>()
+  private readonly cloudRelayedHosts = new Map<string, TunnelDeviceTarget>()
   private closed = false
 
   constructor(
@@ -464,6 +606,42 @@ export class DeviceTunnelManager {
     return Boolean(conn && conn.deviceId === deviceId)
   }
 
+  setLanPeerIds(peerIds: Iterable<string>): void {
+    const next = new Set(peerIds)
+    for (const prevId of this.lanPeerIds) {
+      if (!next.has(prevId)) {
+        const pooled = this.pool.get(prevId)
+        if (pooled?.mode === "lan" && pooled.tunnelId.startsWith("lan:")) {
+          this.pool.delete(prevId)
+        }
+      }
+    }
+    this.lanPeerIds.clear()
+    for (const id of next) this.lanPeerIds.add(id)
+  }
+
+  setCloudRelayedPeers(entries: Iterable<[string, TunnelDeviceTarget]>): void {
+    const next = new Map<string, TunnelDeviceTarget>(entries)
+    for (const [prevPeerId, prevHost] of this.cloudRelayedHosts) {
+      const nextHost = next.get(prevPeerId)
+      if (!nextHost || nextHost.id !== prevHost.id) {
+        const pooled = this.pool.get(prevPeerId)
+        if (pooled?.mode === "lan" && pooled.tunnelId.startsWith("cloud-lan:")) {
+          this.pool.delete(prevPeerId)
+        }
+      }
+    }
+    this.cloudRelayedHosts.clear()
+    for (const [peerId, host] of next) {
+      this.cloudRelayedHosts.set(peerId, host)
+    }
+  }
+
+  isLanPeer(device: Pick<TunnelDeviceTarget, "id" | "is_lan" | "lan_via_cloud">): boolean {
+    if (device.lan_via_cloud || this.cloudRelayedHosts.has(device.id)) return false
+    return Boolean(device.is_lan || this.lanPeerIds.has(device.id))
+  }
+
   private bumpDeviceGen(deviceId: string): number {
     const next = (this.connectGen.get(deviceId) ?? 0) + 1
     this.connectGen.set(deviceId, next)
@@ -495,6 +673,13 @@ export class DeviceTunnelManager {
     this.bumpDeviceGen(deviceId)
     const existing = this.pool.get(deviceId)
     this.pool.delete(deviceId)
+    const relayPrefix = `cloud-lan:${deviceId}:`
+    for (const [peerId, entry] of [...this.pool.entries()]) {
+      if (entry.tunnelId.startsWith(relayPrefix)) {
+        this.bumpDeviceGen(peerId)
+        this.pool.delete(peerId)
+      }
+    }
     if (existing) {
       await existing.mesh.close?.().catch(() => undefined)
     }
@@ -892,6 +1077,49 @@ export class DeviceTunnelManager {
           this.pool.set(device.id, pooled)
           return pooled
         }
+      }
+
+      // 1b. Direct LAN / VPN peer added on local Desktop Connector: route through LocalMesh `aa.v3.Device/lan_relay_*`
+      //     (Connector maintains the encrypted Noise_IK tunnel to the peer; works even when signed out of cloud).
+      if (this.isLanPeer(device) && localConn) {
+        const localPooled = await this.openTunnelForDevice(
+          { id: localConn.deviceId, mode_hint: "normal", presence: "online" },
+          forceRefresh
+        )
+        if (this.connectGen.get(device.id) !== gen) {
+          const replacement = this.pool.get(device.id)
+          if (replacement) return replacement
+          throw new UnavailableError("LAN tunnel was closed while connecting", { retryable: true })
+        }
+        const pooled: PooledTunnel = {
+          deviceId: device.id,
+          mode: "lan",
+          tunnelId: `lan:${device.id}`,
+          expiresAtMs: localPooled.expiresAtMs,
+          mesh: createLocalLanRelayRpc(localPooled.mesh, localConn.deviceId, device.id),
+        }
+        this.pool.set(device.id, pooled)
+        return pooled
+      }
+
+      // 1c. Cloud-account-relayed local direct peer (1 hop: Cloud tunnel -> owned host A -> LAN peer B).
+      const cloudRelayHost = this.cloudRelayedHosts.get(device.id)
+      if (cloudRelayHost) {
+        const hostPooled = await this.openTunnelForDevice(cloudRelayHost, forceRefresh)
+        if (this.connectGen.get(device.id) !== gen) {
+          const replacement = this.pool.get(device.id)
+          if (replacement) return replacement
+          throw new UnavailableError("Relayed tunnel was closed while connecting", { retryable: true })
+        }
+        const pooled: PooledTunnel = {
+          deviceId: device.id,
+          mode: "lan",
+          tunnelId: `cloud-lan:${cloudRelayHost.id}:${device.id}`,
+          expiresAtMs: hostPooled.expiresAtMs,
+          mesh: createLocalLanRelayRpc(hostPooled.mesh, cloudRelayHost.id, device.id),
+        }
+        this.pool.set(device.id, pooled)
+        return pooled
       }
 
       if (!this.control) {
@@ -1711,8 +1939,51 @@ export class DeviceTunnelManager {
 
   // ── aa.v3.Device (info, settings, projects, session meta, FS, git, transfers, paired clients) ──
 
-  getDeviceInfo(device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">): Promise<DeviceInfo> {
+  getDeviceInfo(device: TunnelDeviceTarget): Promise<DeviceInfo> {
     return this.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).info())
+  }
+
+  /**
+   * Query local direct peers attached to an owned host device (`aa.v3.Device/lan_list_peers`).
+   * Gracefully returns `[]` when talking to older `<= 3.0.0-beta.8` Connectors that do not implement LAN mode.
+   */
+  async listDeviceLanPeers(
+    hostDevice: TunnelDeviceTarget,
+    includeDisabled = false
+  ): Promise<{ supported: boolean; peers: LanRelayedPeerInfo[] }> {
+    try {
+      const res = await this.withRefresh(hostDevice, (mesh) =>
+        new DeviceClient(mesh, hostDevice.id).lan_list_peers(includeDisabled ? true : undefined)
+      )
+      return { supported: true, peers: res.peers ?? [] }
+    } catch (err) {
+      const info = inspectRpcError(err)
+      if (
+        info.code === "unimplemented" ||
+        info.code === "not_found" ||
+        info.reason === "collaborator_forbidden" ||
+        info.reason === "lan_scope_forbidden" ||
+        info.reason === "lan_relay_hop_limit" ||
+        /unknown (?:unary |stream )?method|not.?found|unimplemented/i.test(info.message)
+      ) {
+        return { supported: false, peers: [] }
+      }
+      throw err
+    }
+  }
+
+  /**
+   * Toggle whether other devices may remotely access a local direct peer through an owned host device.
+   */
+  async setDeviceLanPeerRelay(
+    hostDevice: TunnelDeviceTarget,
+    peerDeviceId: string,
+    allowRelay: boolean
+  ): Promise<LanRelayedPeerInfo> {
+    const res = await this.withRefresh(hostDevice, (mesh) =>
+      new DeviceClient(mesh, hostDevice.id).lan_set_peer_relay(peerDeviceId, allowRelay)
+    )
+    return res.peer
   }
 
   async *watchDevice(

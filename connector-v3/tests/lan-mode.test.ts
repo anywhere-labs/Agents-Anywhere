@@ -8,7 +8,10 @@ import test, { type TestContext } from "node:test";
 import { Mesh, MeshCallError, PermissionDeniedError, Router, UnauthenticatedError } from "meshcall";
 
 import { ConnectorHost } from "../src/host/connector-host.js";
+import type { CallerIdentity } from "../src/common/caller.js";
 import { computeSasCode, computeSasCommit, formatSasCode, normalizeSasCode } from "../src/common/crockford.js";
+import { DeviceService } from "../src/services/device-service.js";
+import { StateDb } from "../src/storage/state-db.js";
 import {
   buildAdvertisedEndpoints,
   computeLanTunnelProof,
@@ -18,6 +21,7 @@ import {
   inspectNetworkInterfaces,
   LAN_HOP_METADATA_KEY,
   lanHttpJsonRequest,
+  LanPeerPool,
   parseEndpointString,
   parseLanPairingUri,
   probeLanEndpoints,
@@ -712,4 +716,230 @@ test("Strict 1-hop Jump Relay (Phone -> A -> B; blocks B -> C), bidirectional co
     assert.equal(probe.endpoint.port, portC);
     assert.equal(probe.hello.device_id, stC.device_id);
   }
+});
+
+test("Default-ON single-switch Local Direct relay + owner-only Cloud Account relay + strict collaborator/MCP/LAN isolation", async (t) => {
+  const hostA = await startTestHost(t, "Office Mac A");
+  const hostB = await startTestHost(t, "Lab Linux B");
+  const hostC = await startTestHost(t, "Inner GPU C");
+
+  // Default LAN settings: enabled=false, allowJumpRelay=true, allowBeingRelayed=true
+  assert.equal(hostA.getLanStatus().enabled, false);
+  assert.equal(hostA.getLanStatus().allow_jump_relay, true);
+  assert.equal(hostA.getLanStatus().allow_being_relayed, true);
+
+  // Only turn on `enabled: true` — no extra relay toggles needed!
+  const stA = await hostA.updateLanSettings({ enabled: true, port: 0, mdnsEnabled: false });
+  const stB = await hostB.updateLanSettings({ enabled: true, port: 0, mdnsEnabled: false });
+  const stC = await hostC.updateLanSettings({ enabled: true, port: 0, mdnsEnabled: false });
+
+  // Pair A -> B and B -> C without specifying allowRelay -> defaults to true!
+  const pairAB = await hostA.startLanPeerPairing({ uri: hostB.createLanPairingQr(120).uri });
+  assert.equal(pairAB.status, "approved");
+  assert.equal(pairAB.peer?.allow_relay, true);
+
+  const pairBC = await hostB.startLanPeerPairing({ uri: hostC.createLanPairingQr(120).uri });
+  assert.equal(pairBC.status, "approved");
+  assert.equal(pairBC.peer?.allow_relay, true);
+
+  // 1. Phone paired to A immediately sees & relays to B with zero extra switches, and CANNOT mutate lan_set_peer_relay!
+  const phoneKeys = generateX25519KeypairSync();
+  const phoneQr = hostA.createLanPairingQr(120);
+  const phonePair = await lanHttpJsonRequest<{ status: string }>({
+    host: "127.0.0.1",
+    port: stA.actual_port!,
+    method: "POST",
+    path: "/lan/pair/start",
+    body: {
+      pairing_id: `def_${randomUUID()}`,
+      client_pub: phoneKeys.publicKey,
+      client_label: "iPhone",
+      platform: "ios",
+      pair_token: phoneQr.pair_token,
+    },
+  });
+  assert.equal(phonePair.body.status, "approved");
+
+  const { mesh: phoneMesh } = await openNoiseIkLanMesh({
+    port: stA.actual_port!,
+    hostDeviceId: stA.device_id,
+    hostPubKey: stA.e2e_public_key,
+    clientKeys: phoneKeys,
+  });
+  t.after(async () => {
+    await phoneMesh.close().catch(() => undefined);
+  });
+
+  const phonePeers = await phoneMesh.unary<Record<string, never>, { peers: Array<{ peer_device_id: string; allow_relay?: boolean }> }>(
+    "aa.v3.Device",
+    "lan_list_peers",
+    {},
+    { instance: stA.device_id },
+  );
+  assert.equal(phonePeers.peers.length, 1);
+  assert.equal(phonePeers.peers[0]!.peer_device_id, stB.device_id);
+  assert.equal(phonePeers.peers[0]!.allow_relay, true);
+
+  const phoneRelayedInfo = await phoneMesh.unary<Record<string, unknown>, { payload: { device_id: string; device_name: string } }>(
+    "aa.v3.Device",
+    "lan_relay_unary",
+    { peer_device_id: stB.device_id, service: "aa.v3.Device", method: "info", payload: {} },
+    { instance: stA.device_id },
+  );
+  assert.equal(phoneRelayedInfo.payload.device_id, stB.device_id);
+  assert.equal(phoneRelayedInfo.payload.device_name, "Lab Linux B");
+
+  // Unauthenticated LAN client MUST NOT mutate peer relay settings
+  await assert.rejects(
+    () =>
+      phoneMesh.unary(
+        "aa.v3.Device",
+        "lan_set_peer_relay",
+        { peer_device_id: stB.device_id, allow_relay: false },
+        { instance: stA.device_id },
+      ),
+    (err: unknown) => err instanceof PermissionDeniedError && (err.details as { reason?: string } | null)?.reason === "lan_scope_forbidden",
+  );
+
+  // 2. Owner-only Cloud Account relay via DeviceService (remote owner allowed; collaborator & MCP strictly blocked; 2-hop still blocked!)
+  const dir = makeTempDir(t);
+  const stateDb = new StateDb(path.join(dir, "state.db"));
+  t.after(() => stateDb.close());
+  const pool = new LanPeerPool({
+    stateDb,
+    getClientIdentity: () => stateDb.getOrCreateLanClientIdentity(),
+    getSelfDeviceIds: () => new Set([stateDb.getMachineId(), stateDb.getOrCreateLanIdentity().deviceId]),
+    getSelfE2EPublicKey: () => stateDb.getOrCreateLanIdentity().e2ePublicKey,
+    getSelfLanDeviceId: () => stateDb.getOrCreateLanIdentity().deviceId,
+    getSelfDeviceName: () => "Cloud Jump Mac",
+    getDefaultClientLabel: () => "Cloud Jump Mac",
+  });
+  t.after(async () => {
+    await pool.dispose();
+  });
+
+  const pairCloudToB = await pool.startPairing({ uri: hostB.createLanPairingQr(120).uri });
+  assert.equal(pairCloudToB.status, "approved");
+
+  let activeCaller: CallerIdentity = {
+    surface: "remote",
+    kind: "remote_e2e_client",
+    clientId: "e2e:owner-key",
+    role: "owner",
+  };
+  const deviceService = new DeviceService({
+    stateDb,
+    dataDir: dir,
+    deviceName: "Cloud Jump Mac",
+    lanPeers: pool,
+    resolveCaller: () => activeCaller,
+  });
+  const fakeCtx = {
+    metadata: {},
+    signal: new AbortController().signal,
+  } as unknown as Parameters<DeviceService["lan_list_peers"]>[1];
+
+  // Remote owner lists enabled peers & relays unary call to B (strictly 1-hop)
+  const ownerPeers = await deviceService.lan_list_peers(undefined, fakeCtx);
+  assert.equal(ownerPeers.peers.length, 1);
+  assert.equal(ownerPeers.peers[0]!.peer_device_id, stB.device_id);
+  assert.equal(ownerPeers.peers[0]!.allow_relay, true);
+
+  const cloudRelayedB = await deviceService.lan_relay_unary(
+    stB.device_id,
+    "aa.v3.Device",
+    "info",
+    {},
+    undefined,
+    fakeCtx,
+  );
+  assert.equal(cloudRelayedB.payload.device_id, stB.device_id);
+  assert.equal(cloudRelayedB.payload.device_name, "Lab Linux B");
+
+  // Strict 1-hop over Cloud Account relay: B -> C is STILL blocked!
+  await assert.rejects(
+    () => deviceService.lan_relay_unary(stB.device_id, "aa.v3.Device", "lan_list_peers", {}, undefined, fakeCtx),
+    (err: unknown) =>
+      err instanceof MeshCallError &&
+      err.code === "permission_denied" &&
+      (err.details as { reason?: string } | null)?.reason === "lan_scope_forbidden",
+  );
+
+  // Remote owner toggles allow_relay = false -> disappears from default list, visible with include_disabled=true, and relay blocked!
+  const toggledOff = await deviceService.lan_set_peer_relay(stB.device_id, false, fakeCtx);
+  assert.equal(toggledOff.peer.allow_relay, false);
+  assert.equal((await deviceService.lan_list_peers(undefined, fakeCtx)).peers.length, 0);
+  const allIncludingDisabled = await deviceService.lan_list_peers(true, fakeCtx);
+  assert.equal(allIncludingDisabled.peers.length, 1);
+  assert.equal(allIncludingDisabled.peers[0]!.allow_relay, false);
+  await assert.rejects(
+    () => deviceService.lan_relay_unary(stB.device_id, "aa.v3.Device", "info", {}, undefined, fakeCtx),
+    (err: unknown) =>
+      err instanceof MeshCallError &&
+      err.code === "permission_denied" &&
+      (err.details as { reason?: string } | null)?.reason === "lan_relay_disabled",
+  );
+
+  // Re-enable via remote owner
+  const toggledOn = await deviceService.lan_set_peer_relay(stB.device_id, true, fakeCtx);
+  assert.equal(toggledOn.peer.allow_relay, true);
+
+  // Remote COLLABORATOR is strictly blocked from listing, toggling, and relaying!
+  activeCaller = {
+    surface: "remote",
+    kind: "remote_e2e_client",
+    clientId: "e2e:collab-key",
+    role: "collaborator",
+    shareId: "share_1",
+  };
+  await assert.rejects(
+    () => deviceService.lan_list_peers(undefined, fakeCtx),
+    (err: unknown) =>
+      err instanceof MeshCallError &&
+      err.code === "permission_denied" &&
+      (err.details as { reason?: string } | null)?.reason === "collaborator_forbidden",
+  );
+  await assert.rejects(
+    () => deviceService.lan_set_peer_relay(stB.device_id, false, fakeCtx),
+    (err: unknown) =>
+      err instanceof MeshCallError &&
+      err.code === "permission_denied" &&
+      (err.details as { reason?: string } | null)?.reason === "collaborator_forbidden",
+  );
+  await assert.rejects(
+    () => deviceService.lan_relay_unary(stB.device_id, "aa.v3.Device", "info", {}, undefined, fakeCtx),
+    (err: unknown) =>
+      err instanceof MeshCallError &&
+      err.code === "permission_denied" &&
+      (err.details as { reason?: string } | null)?.reason === "collaborator_forbidden",
+  );
+
+  // Cloud MCP is strictly blocked from listing, toggling, and relaying!
+  activeCaller = {
+    surface: "remote",
+    kind: "mcp",
+    clientId: "principal:mcp",
+    role: "owner",
+  };
+  await assert.rejects(
+    () => deviceService.lan_list_peers(undefined, fakeCtx),
+    (err: unknown) =>
+      err instanceof MeshCallError &&
+      err.code === "permission_denied" &&
+      (err.details as { reason?: string } | null)?.reason === "mcp_forbidden",
+  );
+  await assert.rejects(
+    () => deviceService.lan_set_peer_relay(stB.device_id, false, fakeCtx),
+    (err: unknown) =>
+      err instanceof MeshCallError &&
+      err.code === "permission_denied" &&
+      (err.details as { reason?: string } | null)?.reason === "mcp_forbidden",
+  );
+  await assert.rejects(
+    () => deviceService.lan_relay_unary(stB.device_id, "aa.v3.Device", "info", {}, undefined, fakeCtx),
+    (err: unknown) =>
+      err instanceof MeshCallError &&
+      err.code === "permission_denied" &&
+      (err.details as { reason?: string } | null)?.reason === "mcp_forbidden",
+  );
 });
