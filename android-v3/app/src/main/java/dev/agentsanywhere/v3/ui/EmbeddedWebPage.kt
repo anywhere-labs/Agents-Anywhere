@@ -20,10 +20,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,6 +49,8 @@ import dev.agentsanywhere.v3.design.LocalWebBackdrop
 import dev.agentsanywhere.v3.design.claimTouches
 import dev.agentsanywhere.v3.design.imeAwareBottomPadding
 import dev.agentsanywhere.v3.design.rememberRestingBottomSafeInset
+import kotlinx.coroutines.flow.collectLatest
+import kotlin.math.abs
 
 /**
  * Layer-3 Generic Embedded WebView Page + Native Liquid Glass TopBar.
@@ -84,7 +85,7 @@ fun EmbeddedWebPage(
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val restingBottomSafe = rememberRestingBottomSafeInset()
     val hasTerminalBar = ownerKey.startsWith("device:") && state.mainHasActiveTerminals
-    var terminalBarHeightDp by remember { mutableFloatStateOf(0f) }
+    val terminalBarHeightDpState = remember { mutableFloatStateOf(0f) }
     val headerHeight = statusTop + AAMetrics.toolbarHeight + 12.dp
     val hasTopBanner = topBanner != null
     val contentTopInset = headerHeight + if (hasTopBanner) 46.dp else 0.dp
@@ -92,22 +93,24 @@ fun EmbeddedWebPage(
     val reduceMotion = remember(config) {
         Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
     }
-    LaunchedEffect(dark, contentTopInset, restingBottomSafe, hasTerminalBar, terminalBarHeightDp, config.fontScale, reduceMotion, bridge.isReady) {
-        val bottomDp = if (hasTerminalBar) {
-            terminalBarHeightDp.takeIf { it > 0f } ?: (restingBottomSafe.value + 54f)
-        } else {
-            restingBottomSafe.value
-        }
-        bridge.setTheme(
-            dark = dark,
-            topDp = contentTopInset.value,
-            bottomDp = bottomDp,
-            fontScale = dev.agentsanywhere.v3.bridge.NativeWebViewBridge.bodyAnchoredWebFontScale(config.fontScale),
-            reduceMotion = reduceMotion,
-            highContrast = false,
-        )
-        if (bridge.isReady) {
-            bridge.setSafeTop(statusTop.value)
+    LaunchedEffect(dark, contentTopInset, restingBottomSafe, hasTerminalBar, config.fontScale, reduceMotion, bridge.isReady) {
+        snapshotFlow { terminalBarHeightDpState.floatValue }.collectLatest { barH ->
+            val bottomDp = if (hasTerminalBar) {
+                barH.takeIf { it > 0f } ?: (restingBottomSafe.value + 54f)
+            } else {
+                restingBottomSafe.value
+            }
+            bridge.setTheme(
+                dark = dark,
+                topDp = contentTopInset.value,
+                bottomDp = bottomDp,
+                fontScale = dev.agentsanywhere.v3.bridge.NativeWebViewBridge.bodyAnchoredWebFontScale(config.fontScale),
+                reduceMotion = reduceMotion,
+                highContrast = false,
+            )
+            if (bridge.isReady) {
+                bridge.setSafeTop(statusTop.value)
+            }
         }
     }
 
@@ -130,8 +133,14 @@ fun EmbeddedWebPage(
             )
 
             if (!bridge.chromeModalOpen) {
+                val topBarBackdrop = rememberSoftEdgeBackdrop(backdrop)
                 Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
-                    TopEdge(start = headerHeight + AAMetrics.topEdgeBelowHeader, safeInset = statusTop)
+                    TopEdge(
+                        start = headerHeight + AAMetrics.topEdgeBelowHeader,
+                        safeInset = statusTop,
+                        compositeBackdrop = topBarBackdrop,
+                    )
+                    CompositionLocalProvider(LocalWebBackdrop provides (topBarBackdrop ?: backdrop)) {
                     Column(Modifier.fillMaxWidth()) {
                         run {
                             Row(
@@ -213,6 +222,7 @@ fun EmbeddedWebPage(
                             }
                         }
                     }
+                    }
                 }
             }
             // Floating Liquid Glass Terminal Extra-Keys bar when viewing a live terminal on Device Detail
@@ -222,7 +232,10 @@ fun EmbeddedWebPage(
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .onGloballyPositioned { coords ->
-                            terminalBarHeightDp = with(density) { coords.size.height.toDp().value }
+                            val next = with(density) { coords.size.height.toDp().value }
+                            if (abs(terminalBarHeightDpState.floatValue - next) >= 1f) {
+                                terminalBarHeightDpState.floatValue = next
+                            }
                         }
                         .imeAwareBottomPadding(restingGap = 10.dp, imeGap = 8.dp)
                         .padding(start = 14.dp, end = 14.dp, top = 10.dp)

@@ -76,9 +76,9 @@ import dev.agentsanywhere.v3.design.MenuRequest
 import dev.agentsanywhere.v3.design.OverlayCount
 import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.claimTouches
+import dev.agentsanywhere.v3.design.continuousCapsule
 import dev.agentsanywhere.v3.design.glass
 import dev.agentsanywhere.v3.design.pressable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -258,7 +258,7 @@ fun Root(
                                             Row(
                                                 Modifier
                                                     .claimTouches()
-                                                    .glass(RoundedCornerShape(50))
+                                                    .glass(continuousCapsule)
                                                     .padding(horizontal = 14.dp, vertical = 8.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),

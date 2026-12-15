@@ -1,5 +1,9 @@
 package dev.agentsanywhere.v3.design
 
+import androidx.compose.ui.unit.dp
+import com.kyant.shapes.Capsule
+import com.kyant.shapes.RoundedCornerStyle
+import com.kyant.shapes.UnevenRoundedRectangle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -121,5 +125,82 @@ class BottomSafeAreaPolicyTest {
             isCompactPortraitPhone = false,
         )
         assertEquals(44f, tabletVisibleTaskbar, 1e-4f)
+    }
+
+    @Test
+    fun systemSheetCornerRadiiFollowDisplayCornersWithSafeFallback() {
+        // Flagship phone with 46dp top display corners -> sheet top corners match 46dp directly.
+        val flagshipPhone = BottomSafeAreaPolicy.resolveSheetCornerRadiiDp(
+            topLeftDp = 46f,
+            topRightDp = 46f,
+            bottomLeftDp = 46f,
+            bottomRightDp = 46f,
+            isTabletCard = false,
+        )
+        assertEquals(46f, flagshipPhone.first, 1e-4f)
+        assertEquals(46f, flagshipPhone.second, 1e-4f)
+
+        // OEM device reporting bottom corners only -> falls back cleanly to bottom radii.
+        val bottomOnlyPhone = BottomSafeAreaPolicy.resolveSheetCornerRadiiDp(
+            topLeftDp = 0f,
+            topRightDp = 0f,
+            bottomLeftDp = 40f,
+            bottomRightDp = 40f,
+            isTabletCard = false,
+        )
+        assertEquals(40f, bottomOnlyPhone.first, 1e-4f)
+        assertEquals(40f, bottomOnlyPhone.second, 1e-4f)
+
+        // Square emulator display (0dp corners) -> matches slide-over drawer 44dp phone / 28dp tablet fallback.
+        val squarePhone = BottomSafeAreaPolicy.resolveSheetCornerRadiiDp(
+            topLeftDp = 0f,
+            topRightDp = 0f,
+            bottomLeftDp = 0f,
+            bottomRightDp = 0f,
+            isTabletCard = false,
+        )
+        assertEquals(44f, squarePhone.first, 1e-4f)
+        assertEquals(44f, squarePhone.second, 1e-4f)
+
+        val roundedTablet = BottomSafeAreaPolicy.resolveSheetCornerRadiiDp(
+            topLeftDp = 24f,
+            topRightDp = 24f,
+            bottomLeftDp = 24f,
+            bottomRightDp = 24f,
+            isTabletCard = true,
+        )
+        assertEquals(24f, roundedTablet.first, 1e-4f)
+        assertEquals(24f, roundedTablet.second, 1e-4f)
+
+        val squareTablet = BottomSafeAreaPolicy.resolveSheetCornerRadiiDp(
+            topLeftDp = 0f,
+            topRightDp = 0f,
+            bottomLeftDp = 0f,
+            bottomRightDp = 0f,
+            isTabletCard = true,
+        )
+        assertEquals(28f, squareTablet.first, 1e-4f)
+        assertEquals(28f, squareTablet.second, 1e-4f)
+    }
+
+    @Test
+    fun displayCornerRadiiShapesUseContinuousG2SquircleGeometry() {
+        val phoneRadii = DisplayCornerRadii(44.dp, 44.dp, 0.dp, 0.dp)
+        val tabletRadii = DisplayCornerRadii(28.dp, 28.dp, 28.dp, 28.dp)
+        assertTrue(
+            "Phone sheet top corners must use smooth G2 continuous squircle",
+            phoneRadii.toTopOnlyShape() is UnevenRoundedRectangle,
+        )
+        assertTrue(
+            "Tablet sheet & drawer corners must use smooth G2 continuous squircle",
+            tabletRadii.toShape() is UnevenRoundedRectangle,
+        )
+        val capsule = continuousCapsule as? Capsule
+        assertTrue("Toolbar/button capsules must use Kyant Capsule", capsule != null)
+        assertEquals(
+            "Toolbar/button capsules must use G2 Continuous curvature",
+            RoundedCornerStyle.Continuous,
+            capsule?.style,
+        )
     }
 }

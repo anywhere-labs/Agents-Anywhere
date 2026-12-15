@@ -86,7 +86,6 @@ fun ConversationFloatingPillRow(
             .widthIn(max = 780.dp)
             .fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         // Expanded floating Liquid Glass checklist card
         AnimatedVisibility(
@@ -106,7 +105,7 @@ fun ConversationFloatingPillRow(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp)
+                    .padding(start = 14.dp, end = 14.dp, bottom = 8.dp)
                     .claimTouches()
                     .glass(continuousRect(24.dp)),
             ) {
@@ -234,23 +233,25 @@ fun ConversationFloatingPillRow(
             }
         }
 
-        // Trigger row: Todo pill + Scroll-to-Bottom (shrinks to 36dp circle when coexisting with Todo!)
-        // NOTE: Do NOT apply `animateContentSize()` here — it enforces `clipToBounds()`, which slices off
-        // the top, bottom, and right arcs of the circular `[↓]` button during `Press.Scale` swell and transitions.
-        if (showsTodo || showsScrollToBottom) {
-            Row(
-                Modifier
-                    .padding(bottom = 2.dp)
-                    .claimTouches(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+        // Trigger row: ALWAYS stably mounted (zero outer `if` teardown!) so `[↓ 到底部]` and Todo
+        // pill play full enter AND exit fade/scale animations smoothly without hard pop-out flicker.
+        // Spacing lives inside each AnimatedVisibility child so when both are hidden the row is 0dp.
+        Row(
+            Modifier.claimTouches(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AnimatedVisibility(
+                visible = showsTodo && progress != null,
+                enter = fadeIn(AAMotion.iosTween(140)) + scaleIn(iosSpring(0.22f, 0.92f), initialScale = 0.85f),
+                exit = fadeOut(AAMotion.iosTween(110)) + scaleOut(AAMotion.iosTween(110), targetScale = 0.85f),
             ) {
-                if (showsTodo && progress != null) {
-                    val chevronRot by animateFloatAsState(
-                        targetValue = if (effectiveExpanded) 0f else 180f,
-                        animationSpec = iosSpring(0.21f, 0.94f),
-                        label = "todoChevron",
-                    )
+                val prog = progress ?: return@AnimatedVisibility
+                val chevronRot by animateFloatAsState(
+                    targetValue = if (effectiveExpanded) 0f else 180f,
+                    animationSpec = iosSpring(0.21f, 0.94f),
+                    label = "todoChevron",
+                )
+                Box(Modifier.padding(bottom = 10.dp, end = if (showsScrollToBottom) 8.dp else 0.dp)) {
                     GlassCapsule(
                         minHeight = 36.dp,
                         horizontal = 13.dp,
@@ -264,12 +265,12 @@ fun ConversationFloatingPillRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             when {
-                                progress.hasFailed -> AASymbol("CircleAlert", size = 14.dp, tint = c.red)
-                                progress.hasInProgress -> AASpinner(14.dp, color = c.label)
+                                prog.hasFailed -> AASymbol("CircleAlert", size = 14.dp, tint = c.red)
+                                prog.hasInProgress -> AASpinner(14.dp, color = c.label)
                                 else -> AASymbol("FileText", size = 14.dp, tint = c.controlSecondaryLabel)
                             }
                             AAText(
-                                if (progress.total > 0) "待办 ${progress.done}/${progress.total}" else "待办事项",
+                                if (prog.total > 0) "待办 ${prog.done}/${prog.total}" else "待办事项",
                                 font = AAFonts.footnote,
                                 weight = 500,
                                 color = c.label,
@@ -284,13 +285,15 @@ fun ConversationFloatingPillRow(
                         }
                     }
                 }
+            }
 
-                AnimatedVisibility(
-                    visible = showsScrollToBottom,
-                    enter = fadeIn(AAMotion.iosTween(140)) + scaleIn(iosSpring(0.22f, 0.92f), initialScale = 0.80f),
-                    exit = fadeOut(AAMotion.iosTween(110)) + scaleOut(AAMotion.iosTween(110), targetScale = 0.80f),
-                ) {
-                    val compactCircle = showsTodo && progress != null
+            AnimatedVisibility(
+                visible = showsScrollToBottom,
+                enter = fadeIn(AAMotion.iosTween(140)) + scaleIn(iosSpring(0.22f, 0.92f), initialScale = 0.85f),
+                exit = fadeOut(AAMotion.iosTween(110)) + scaleOut(AAMotion.iosTween(110), targetScale = 0.85f),
+            ) {
+                val compactCircle = showsTodo && progress != null
+                Box(Modifier.padding(bottom = 10.dp)) {
                     if (compactCircle) {
                         Box(
                             Modifier

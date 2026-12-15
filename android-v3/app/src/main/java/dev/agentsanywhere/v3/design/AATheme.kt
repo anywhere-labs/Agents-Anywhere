@@ -17,6 +17,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -156,7 +157,16 @@ fun AATheme(dark: Boolean, content: @Composable () -> Unit) {
         initUiFonts(context)
     }
     val colors = if (dark) AADarkColors else AALightColors
-    CompositionLocalProvider(LocalAAColors provides colors, LocalDark provides dark, LocalContentColor provides colors.label, content = content)
+    // Disable Android 12+ vertical font-stretch OverscrollEffect across Compose scroll containers
+    // so Sidebar, Settings, and Sheets never vertically deform text under Liquid Glass or fight
+    // Sheet top drag-to-dismiss.
+    CompositionLocalProvider(
+        LocalAAColors provides colors,
+        LocalDark provides dark,
+        LocalContentColor provides colors.label,
+        LocalOverscrollFactory provides null,
+        content = content,
+    )
 }
 
 object AA {
@@ -407,19 +417,24 @@ fun AASpinner(
     active: Boolean = true,
 ) {
     val running = active && LocalSpinnersActive.current
-    val angle = if (running) {
+    val angleState = if (running) {
         val transition = rememberInfiniteTransition(label = "lucideLoader2")
-        val anim by transition.animateFloat(
+        transition.animateFloat(
             initialValue = 0f,
             targetValue = 360f,
             animationSpec = infiniteRepeatable(tween(durationMillis = 900, easing = LinearEasing), RepeatMode.Restart),
             label = "angle",
         )
-        anim
     } else {
-        0f
+        null
     }
-    Canvas(Modifier.size(size)) {
+    // Rotate purely on GPU via `graphicsLayer` so spinning indicators trigger ZERO per-frame
+    // recompositions and ZERO Canvas path re-recording!
+    Canvas(
+        Modifier
+            .size(size)
+            .graphicsLayer { rotationZ = angleState?.value ?: 0f },
+    ) {
         val stroke = (this.size.minDimension * 0.115f).coerceIn(1.4.dp.toPx(), 2.4.dp.toPx())
         val inset = stroke / 2f
         val diameter = (this.size.minDimension - stroke).coerceAtLeast(1f)
@@ -434,7 +449,7 @@ fun AASpinner(
         )
         drawArc(
             color = color,
-            startAngle = angle - 90f,
+            startAngle = -90f,
             sweepAngle = 270f,
             useCenter = false,
             topLeft = Offset(inset, inset),

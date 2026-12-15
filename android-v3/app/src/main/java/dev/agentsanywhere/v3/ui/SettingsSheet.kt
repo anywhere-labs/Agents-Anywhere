@@ -100,6 +100,7 @@ import dev.agentsanywhere.v3.design.LocalWebBackdrop
 import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.SheetLargeTitleHeader
 import dev.agentsanywhere.v3.design.SheetSubpageHeader
+import dev.agentsanywhere.v3.design.continuousCapsule
 import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.glass
 import dev.agentsanywhere.v3.design.pressable
@@ -167,11 +168,20 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
         val dark = LocalDark.current
         val hairline = if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.07f)
         val signedIn = state.authState as? AuthState.SignedIn
-        val stack = remember(visible, state.debugSettingsInitialAbout) {
+        val stack = remember {
             if (state.debugSettingsInitialAbout) {
                 mutableStateListOf<SettingsPage>(SettingsPage.Root, SettingsPage.About)
             } else {
                 mutableStateListOf<SettingsPage>(SettingsPage.Root)
+            }
+        }
+        LaunchedEffect(visible, state.debugSettingsInitialAbout) {
+            if (visible) {
+                stack.clear()
+                stack.add(SettingsPage.Root)
+                if (state.debugSettingsInitialAbout) {
+                    stack.add(SettingsPage.About)
+                }
             }
         }
         val currentPage = stack.lastOrNull() ?: SettingsPage.Root
@@ -275,12 +285,14 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
             return active.kind == "providers" && active.tab == target.first && active.path == target.second
         }
 
+        val isCurrentEditorPage = currentPage is SettingsPage.ProviderNewCustom || currentPage is SettingsPage.ProviderEdit
         val liveEditorActions: List<NativeBarAction> = remember(
             currentPage,
+            isCurrentEditorPage,
             providersBridge?.activeRoute,
             providersBridge?.barActions,
         ) {
-            if (isLiveBridgeRouteFor(currentPage)) providersBridge?.barActions.orEmpty() else emptyList()
+            if (isCurrentEditorPage && isLiveBridgeRouteFor(currentPage)) providersBridge?.barActions.orEmpty() else emptyList()
         }
 
         val editorTrailingContent: (@Composable () -> Unit)? = if (liveEditorActions.isNotEmpty() && providersBridge != null) {
@@ -1208,7 +1220,7 @@ private fun SettingsLiquidGlassPage(
                             Modifier
                                 .weight(1f)
                                 .height(44.dp)
-                                .glass(RoundedCornerShape(50))
+                                .glass(continuousCapsule)
                                 .padding(horizontal = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),

@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.design
 
+import android.annotation.SuppressLint
+import android.content.res.Resources
 import android.os.Build
 import android.view.RoundedCorner
 import android.view.View
@@ -8,8 +10,11 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.mandatorySystemGestures
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -98,6 +103,181 @@ object BottomSafeAreaPolicy {
         } else {
             restingTotal
         }
+    }
+
+    /**
+     * Resolves system-matched sheet corner radii (in dp) from physical display `RoundedCorner` radii,
+     * aligned 1:1 with the compact slide-over drawer card (`rememberDisplayCornerRadii`):
+     * - Phone bottom sheets: follow the physical screen's top corners (falling back to bottom corners
+     *   if an OEM leaves top corners 0) clamped to `16..60dp`, defaulting to `fallbackPhoneDp`
+     *   (`AAMetrics.sidebarCardCornerRadius = 44dp`, identical to the slide-over drawer) on square displays.
+     * - Tablet floating cards: follow the physical display corner radius clamped to `16..44dp`,
+     *   defaulting to `fallbackTabletDp` (`28dp`) on square displays.
+     */
+    fun resolveSheetCornerRadiiDp(
+        topLeftDp: Float,
+        topRightDp: Float,
+        bottomLeftDp: Float,
+        bottomRightDp: Float,
+        isTabletCard: Boolean,
+        fallbackPhoneDp: Float = 44f,
+        fallbackTabletDp: Float = 28f,
+    ): Pair<Float, Float> {
+        val rawStart = when {
+            topLeftDp > 0f -> topLeftDp
+            bottomLeftDp > 0f -> bottomLeftDp
+            else -> 0f
+        }
+        val rawEnd = when {
+            topRightDp > 0f -> topRightDp
+            bottomRightDp > 0f -> bottomRightDp
+            else -> 0f
+        }
+        return if (isTabletCard) {
+            val uniform = maxOf(rawStart, rawEnd)
+            val resolved = if (uniform > 0f) uniform.coerceIn(16f, 44f) else fallbackTabletDp
+            resolved to resolved
+        } else {
+            val start = if (rawStart > 0f) rawStart.coerceIn(16f, 60f) else fallbackPhoneDp
+            val end = if (rawEnd > 0f) rawEnd.coerceIn(16f, 60f) else fallbackPhoneDp
+            start to end
+        }
+    }
+}
+
+/** Physical display corner radii queried from API 31+ `WindowInsets.getRoundedCorner` (with OEM system dimen fallback). */
+data class DisplayCornerRadii(
+    val topStart: Dp,
+    val topEnd: Dp,
+    val bottomEnd: Dp,
+    val bottomStart: Dp,
+) {
+    /** Smooth G2 continuous squircle shape (`RoundedCornerStyle.Continuous`, matching Apple `.continuous` sheets & drawers). */
+    fun toShape(): Shape = continuousRect(
+        topStart = topStart,
+        topEnd = topEnd,
+        bottomEnd = bottomEnd,
+        bottomStart = bottomStart,
+    )
+
+    /** Top-only G2 continuous squircle shape for bottom-anchored phone sheets. */
+    fun toTopOnlyShape(): Shape = continuousRect(
+        topStart = topStart,
+        topEnd = topEnd,
+        bottomEnd = 0.dp,
+        bottomStart = 0.dp,
+    )
+}
+
+@SuppressLint("DiscouragedApi")
+private fun readSystemDimenCornerDp(resources: Resources, density: Density, vararg names: String): Float {
+    for (name in names) {
+        val id = resources.getIdentifier(name, "dimen", "android")
+        if (id != 0) {
+            val px = runCatching { resources.getDimensionPixelSize(id) }.getOrDefault(0)
+            if (px > 0) return with(density) { px.toDp().value }
+        }
+    }
+    return 0f
+}
+
+private data class RawDisplayCornersDp(
+    val topLeft: Float,
+    val topRight: Float,
+    val bottomLeft: Float,
+    val bottomRight: Float,
+)
+
+private fun readRawDisplayCornersDp(view: View, density: Density): RawDisplayCornersDp {
+    var tl = 0f
+    var tr = 0f
+    var bl = 0f
+    var br = 0f
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val insets = view.rootWindowInsets
+        if (insets != null) {
+            fun readPos(pos: Int): Float {
+                val px = insets.getRoundedCorner(pos)?.radius ?: 0
+                return if (px > 0) with(density) { px.toDp().value } else 0f
+            }
+            tl = readPos(RoundedCorner.POSITION_TOP_LEFT)
+            tr = readPos(RoundedCorner.POSITION_TOP_RIGHT)
+            bl = readPos(RoundedCorner.POSITION_BOTTOM_LEFT)
+            br = readPos(RoundedCorner.POSITION_BOTTOM_RIGHT)
+        }
+    }
+    if (tl <= 0f || tr <= 0f || bl <= 0f || br <= 0f) {
+        val res = view.resources
+        val sysTop = readSystemDimenCornerDp(res, density, "rounded_corner_radius_top", "rounded_corner_radius")
+        val sysBottom = readSystemDimenCornerDp(res, density, "rounded_corner_radius_bottom", "rounded_corner_radius")
+        if (tl <= 0f) tl = sysTop
+        if (tr <= 0f) tr = sysTop
+        if (bl <= 0f) bl = sysBottom
+        if (br <= 0f) br = sysBottom
+    }
+    return RawDisplayCornersDp(tl, tr, bl, br)
+}
+
+/**
+ * Queries the device's physical screen corner radii (API 31+ `WindowInsets.getRoundedCorner`, falling
+ * back to Android framework `rounded_corner_radius_*` dimens on OEM ROMs) with safe clamping and
+ * fallback so slide-over drawer cards and bottom/modal sheets match the system hardware display bezel.
+ */
+@Composable
+fun rememberDisplayCornerRadii(
+    fallback: Dp = AAMetrics.sidebarCardCornerRadius,
+    minCorner: Dp = 16.dp,
+    maxCorner: Dp = 60.dp,
+): DisplayCornerRadii {
+    val view = LocalView.current
+    val density = LocalDensity.current
+    val config = LocalConfiguration.current
+    // Observe insets arrival so we re-read hardware RoundedCorner if rootWindowInsets was null on frame 0.
+    val insetsEpoch = WindowInsets.statusBars.getTop(density) + WindowInsets.navigationBars.getBottom(density)
+    val hasRootInsets = view.rootWindowInsets != null
+    return remember(view, density, config, insetsEpoch, hasRootInsets, fallback, minCorner, maxCorner) {
+        val raw = readRawDisplayCornersDp(view, density)
+        fun clamp(dpVal: Float): Dp =
+            if (dpVal > 0f) dpVal.dp.coerceIn(minCorner, maxCorner) else fallback
+        DisplayCornerRadii(
+            topStart = clamp(raw.topLeft),
+            topEnd = clamp(raw.topRight),
+            bottomEnd = clamp(raw.bottomRight),
+            bottomStart = clamp(raw.bottomLeft),
+        )
+    }
+}
+
+/**
+ * System-corner-aligned radii for [AASheet] (both phone bottom sheets and tablet floating cards),
+ * sharing the exact same hardware display `RoundedCorner` (+ OEM dimen) source & fallback (`44dp`
+ * on phone, `28dp` on tablet) as the slide-over [dev.agentsanywhere.v3.ui.SidebarDrawer] card,
+ * rendered with smooth G2 continuous squircle corners ([continuousRect]).
+ */
+@Composable
+fun rememberSystemSheetCornerRadii(isTabletCard: Boolean): DisplayCornerRadii {
+    val view = LocalView.current
+    val density = LocalDensity.current
+    val config = LocalConfiguration.current
+    val insetsEpoch = WindowInsets.statusBars.getTop(density) + WindowInsets.navigationBars.getBottom(density)
+    val hasRootInsets = view.rootWindowInsets != null
+    return remember(view, density, config, insetsEpoch, hasRootInsets, isTabletCard) {
+        val raw = readRawDisplayCornersDp(view, density)
+        val (startDp, endDp) = BottomSafeAreaPolicy.resolveSheetCornerRadiiDp(
+            topLeftDp = raw.topLeft,
+            topRightDp = raw.topRight,
+            bottomLeftDp = raw.bottomLeft,
+            bottomRightDp = raw.bottomRight,
+            isTabletCard = isTabletCard,
+            fallbackPhoneDp = AAMetrics.sidebarCardCornerRadius.value,
+            fallbackTabletDp = 28f,
+        )
+        DisplayCornerRadii(
+            topStart = startDp.dp,
+            topEnd = endDp.dp,
+            bottomEnd = if (isTabletCard) endDp.dp else 0.dp,
+            bottomStart = if (isTabletCard) startDp.dp else 0.dp,
+        )
     }
 }
 

@@ -19,6 +19,7 @@ import dev.agentsanywhere.v3.core.push.LocalSessionNotificationKind
 import dev.agentsanywhere.v3.core.push.NotificationIconSpec
 import dev.agentsanywhere.v3.core.push.SessionLiveUpdateContext
 import dev.agentsanywhere.v3.core.push.SessionLiveUpdateState
+import java.util.concurrent.Executors
 
 /**
  * Android Live Updates / Ongoing Status Notification manager mirroring iOS `LiveActivityCoordinator`:
@@ -31,14 +32,18 @@ import dev.agentsanywhere.v3.core.push.SessionLiveUpdateState
 class LiveUpdateManager(private val context: Context) {
     private val manager: NotificationManager? =
         context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+    private val notifyExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "aa-live-updates").apply { isDaemon = true }
+    }
 
     @Volatile private var lastKey: String? = null
     @Volatile private var lastContext: SessionLiveUpdateContext? = null
     @Volatile private var lastState: SessionLiveUpdateState? = null
     @Volatile private var lastBuiltNotification: Notification? = null
+    @Volatile private var updateSeq: Long = 0L
 
     init {
-        ensureChannel()
+        notifyExecutor.execute { ensureChannel() }
     }
 
     private fun ensureChannel() {
@@ -101,24 +106,34 @@ class LiveUpdateManager(private val context: Context) {
         lastKey = key
         lastContext = ctx
         lastState = sanitized
-        val built = buildSessionNotification(ctx, sanitized)
-        lastBuiltNotification = built
-        if (hasNotificationPermission() || LiveKeepAliveService.isActive) {
-            manager?.notify(NOTIFICATION_ID, built)
+        val seq = ++updateSeq
+        notifyExecutor.execute {
+            if (seq != updateSeq) return@execute
+            val built = buildSessionNotification(ctx, sanitized)
+            lastBuiltNotification = built
+            if (hasNotificationPermission() || LiveKeepAliveService.isActive) {
+                manager?.notify(NOTIFICATION_ID, built)
+            }
         }
     }
 
     fun dismiss(keepForegroundNotification: Boolean = false, hasActiveTerminal: Boolean = false) {
+        val hadActive = lastKey != null || lastBuiltNotification != null
         lastKey = null
         lastContext = null
         lastState = null
         lastBuiltNotification = null
-        if (keepForegroundNotification) {
-            val fallback = buildKeepAliveFallbackNotification(hasActiveTerminal)
-            lastBuiltNotification = fallback
-            manager?.notify(NOTIFICATION_ID, fallback)
-        } else {
-            manager?.cancel(NOTIFICATION_ID)
+        if (!keepForegroundNotification && !hadActive) return
+        val seq = ++updateSeq
+        notifyExecutor.execute {
+            if (seq != updateSeq) return@execute
+            if (keepForegroundNotification) {
+                val fallback = buildKeepAliveFallbackNotification(hasActiveTerminal)
+                lastBuiltNotification = fallback
+                manager?.notify(NOTIFICATION_ID, fallback)
+            } else {
+                manager?.cancel(NOTIFICATION_ID)
+            }
         }
     }
 
@@ -164,60 +179,65 @@ class LiveUpdateManager(private val context: Context) {
             LocalSessionNotificationKind.COMPLETE -> NotificationChannels.CHANNEL_ACTIVITY
         }
         val notifId = eventNotificationId(deviceId, sessionId)
-        val launchIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra("aa_device_id", ctx.deviceId)
-            ctx.sessionId?.let { putExtra("aa_session_id", it) }
-            putExtra("aa_encrypted", ctx.encrypted)
-            putExtra("aa_event_type", phase.wire)
-        }
-        val pending = PendingIntent.getActivity(
-            context,
-            notifId,
-            launchIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val statusLabel = when (kind) {
-            LocalSessionNotificationKind.APPROVAL -> "等待审批"
-            LocalSessionNotificationKind.COMPLETE -> "已完成"
-            LocalSessionNotificationKind.ERROR -> "遇到异常"
-        }
-        val largeIcon = NotificationIconBitmapRenderer.render(
-            NotificationIconSpec(
-                agent = ctx.agentId,
-                agentName = ctx.agentName,
-                deviceId = ctx.deviceId,
-                deviceColor = ctx.deviceColor,
-            ),
-        )
-        val built = NotificationCompat.Builder(context, channelId)
-            .setSmallIcon(R.drawable.ic_stat_agents_anywhere)
-            .setLargeIcon(largeIcon)
-            .setContentTitle(sanitized.title)
-            .setContentText(sanitized.detail ?: statusLabel)
-            .setSubText("${ctx.deviceName} · $statusLabel")
-            .setContentIntent(pending)
-            .setAutoCancel(true)
-            .setCategory(
-                if (kind == LocalSessionNotificationKind.APPROVAL) {
-                    NotificationCompat.CATEGORY_MESSAGE
-                } else {
-                    NotificationCompat.CATEGORY_STATUS
-                },
+        notifyExecutor.execute {
+            val launchIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("aa_device_id", ctx.deviceId)
+                ctx.sessionId?.let { putExtra("aa_session_id", it) }
+                putExtra("aa_encrypted", ctx.encrypted)
+                putExtra("aa_event_type", phase.wire)
+            }
+            val pending = PendingIntent.getActivity(
+                context,
+                notifId,
+                launchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-            .setPriority(
-                if (kind == LocalSessionNotificationKind.COMPLETE) {
-                    NotificationCompat.PRIORITY_DEFAULT
-                } else {
-                    NotificationCompat.PRIORITY_HIGH
-                },
+            val statusLabel = when (kind) {
+                LocalSessionNotificationKind.APPROVAL -> "等待审批"
+                LocalSessionNotificationKind.COMPLETE -> "已完成"
+                LocalSessionNotificationKind.ERROR -> "遇到异常"
+            }
+            val largeIcon = NotificationIconBitmapRenderer.render(
+                NotificationIconSpec(
+                    agent = ctx.agentId,
+                    agentName = ctx.agentName,
+                    deviceId = ctx.deviceId,
+                    deviceColor = ctx.deviceColor,
+                ),
             )
-            .build()
-        manager?.notify(notifId, built)
+            val built = NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(R.drawable.ic_stat_agents_anywhere)
+                .setLargeIcon(largeIcon)
+                .setContentTitle(sanitized.title)
+                .setContentText(sanitized.detail ?: statusLabel)
+                .setSubText("${ctx.deviceName} · $statusLabel")
+                .setContentIntent(pending)
+                .setAutoCancel(true)
+                .setCategory(
+                    if (kind == LocalSessionNotificationKind.APPROVAL) {
+                        NotificationCompat.CATEGORY_MESSAGE
+                    } else {
+                        NotificationCompat.CATEGORY_STATUS
+                    },
+                )
+                .setPriority(
+                    if (kind == LocalSessionNotificationKind.COMPLETE) {
+                        NotificationCompat.PRIORITY_DEFAULT
+                    } else {
+                        NotificationCompat.PRIORITY_HIGH
+                    },
+                )
+                .build()
+            manager?.notify(notifId, built)
+        }
     }
 
     fun cancelSessionEvent(deviceId: String, sessionId: String) {
-        manager?.cancel(eventNotificationId(deviceId, sessionId))
+        val notifId = eventNotificationId(deviceId, sessionId)
+        notifyExecutor.execute {
+            manager?.cancel(notifId)
+        }
     }
 
     private fun eventNotificationId(deviceId: String, sessionId: String): Int =
