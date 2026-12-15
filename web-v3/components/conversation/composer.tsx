@@ -68,7 +68,7 @@ import { isImeComposing } from "@/lib/ui/ime"
 import type { ConfigOption, DeviceRecord } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import {
-  appendTextToSegments,
+  appendPromptToSegments,
   compileComposerPrompt,
   decodeComposerDraft,
   encodeComposerDraft,
@@ -267,7 +267,7 @@ export const Composer = memo(function Composer({
   const [injected, setInjected] = useState<number | null>(null)
   if (inject && inject.nonce !== injected) {
     setInjected(inject.nonce)
-    setDraft({ key: draftKey, segments: appendTextToSegments(segments, inject.text) })
+    setDraft({ key: draftKey, segments: appendPromptToSegments(segments, inject.text) })
   }
 
   // Focus the editor and move the caret to the end whenever text is restored/injected (e.g. rewind or unqueue).
