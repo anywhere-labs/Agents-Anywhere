@@ -1,12 +1,14 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
+  CheckCircle2Icon,
   CheckIcon,
   ChevronRightIcon,
   CopyIcon,
   LoaderCircleIcon,
   PlusIcon,
+  QrCodeIcon,
   RefreshCwIcon,
   Trash2Icon,
   WaypointsIcon,
@@ -21,11 +23,21 @@ import { DropdownSelect } from "@/components/dropdown-select"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { resolveDeviceColor } from "@/components/workbench/device-status"
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
+import { intlLocale } from "@/lib/i18n"
 import type { DeviceTunnelManager, LanRelayedPeerInfo, TunnelDeviceTarget } from "@/lib/mesh/device-tunnel"
 import {
   getDesktopBridge,
@@ -77,11 +89,11 @@ function formatPlatformLabel(platform: string | null | undefined): string {
   }
 }
 
-function QrCodeBox({ uri }: { uri: string }) {
+function QrCodeBox({ uri, className }: { uri: string; className?: string }) {
   const svg = useMemo(() => {
     try {
       const matrix = encodeQrMatrix(uri, "L")
-      return buildQrSvgPath(matrix, 3)
+      return buildQrSvgPath(matrix, 4)
     } catch {
       return null
     }
@@ -89,7 +101,12 @@ function QrCodeBox({ uri }: { uri: string }) {
 
   if (!svg) return null
   return (
-    <div className="flex size-40 shrink-0 items-center justify-center rounded-xl bg-white p-2.5 shadow-xs ring-1 ring-border/60">
+    <div
+      className={cn(
+        "flex size-52 shrink-0 items-center justify-center rounded-2xl bg-white p-3 shadow-xs ring-1 ring-border/60",
+        className
+      )}
+    >
       <svg
         viewBox={`0 0 ${svg.viewBoxSize} ${svg.viewBoxSize}`}
         className="size-full text-black"
@@ -103,6 +120,260 @@ function QrCodeBox({ uri }: { uri: string }) {
   )
 }
 
+function EndpointChipList({
+  endpoints,
+  copiedAddress,
+  onCopyAddress,
+}: {
+  endpoints: LanStatus["endpoints"]
+  copiedAddress: string | null
+  onCopyAddress: (address: string) => void
+}) {
+  const { t } = useI18n()
+  if (endpoints.length === 0) return null
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {endpoints.map((ep) => {
+        const address = `${ep.host}:${ep.port}`
+        const badge = endpointKindBadge(ep.kind, t)
+        const copied = copiedAddress === address
+        return (
+          <button
+            key={address}
+            type="button"
+            onClick={() => onCopyAddress(address)}
+            title={address}
+            className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-lg bg-muted/60 px-2 py-1 text-xs ring-1 ring-border/50 transition-colors hover:bg-muted"
+          >
+            <Badge variant={badge.variant} className={cn("shrink-0 px-1.5 py-0 text-[10px]", badge.className)}>
+              {badge.label}
+            </Badge>
+            <span className="truncate font-mono text-[11px] text-foreground tabular-nums">{address}</span>
+            {copied ? (
+              <CheckIcon className="size-3 shrink-0 text-emerald-500" aria-hidden="true" />
+            ) : (
+              <CopyIcon className="size-3 shrink-0 text-muted-foreground/70" aria-hidden="true" />
+            )}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+const LAN_QR_POLL_INTERVAL_MS = 2500
+
+function LanPairingQrDialog({
+  open,
+  onOpenChange,
+  knownClientKeys,
+  onClientsUpdated,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  knownClientKeys: readonly string[]
+  onClientsUpdated: (clients: LanPairedClientInfo[]) => void
+}) {
+  const { locale, t } = useI18n()
+  const bridge = getDesktopBridge()
+
+  const [qr, setQr] = useState<LocalAdminLanPairingQr | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [expired, setExpired] = useState(false)
+  const [copiedUri, setCopiedUri] = useState(false)
+  const [pairedDevice, setPairedDevice] = useState<LanPairedClientInfo | null>(null)
+
+  const initialKeysRef = useRef<Set<string>>(new Set())
+  const knownKeysRef = useRef<readonly string[]>(knownClientKeys)
+  knownKeysRef.current = knownClientKeys
+  const onClientsUpdatedRef = useRef(onClientsUpdated)
+  onClientsUpdatedRef.current = onClientsUpdated
+
+  const mintQr = useCallback(async () => {
+    if (!bridge?.lan) return
+    setLoading(true)
+    setError(null)
+    setExpired(false)
+    setPairedDevice(null)
+    try {
+      const next = await bridge.lan.createPairingQr(300)
+      setQr(next)
+    } catch (err) {
+      setQr(null)
+      setError(err instanceof Error ? err.message : t("lan.qrLoadError"))
+    } finally {
+      setLoading(false)
+    }
+  }, [bridge, t])
+
+  // Mint on demand only when the dialog opens; clear transient state on close.
+  useEffect(() => {
+    if (!open) {
+      setQr(null)
+      setError(null)
+      setExpired(false)
+      setCopiedUri(false)
+      setPairedDevice(null)
+      return
+    }
+    initialKeysRef.current = new Set(knownKeysRef.current)
+    void mintQr()
+  }, [open, mintQr])
+
+  // Wall-clock safe expiry timer (re-arms if setTimeout wakes early).
+  useEffect(() => {
+    if (!open || !qr?.expires_at || pairedDevice) return
+    const expiresAtMs = Date.parse(qr.expires_at)
+    if (!Number.isFinite(expiresAtMs)) return
+
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const schedule = () => {
+      const remaining = expiresAtMs - Date.now()
+      if (remaining <= 0) {
+        setExpired(true)
+        return
+      }
+      timer = setTimeout(schedule, Math.min(remaining + 250, 60_000))
+    }
+    schedule()
+    return () => {
+      if (timer !== null) clearTimeout(timer)
+    }
+  }, [open, qr?.expires_at, pairedDevice])
+
+  // Lightly poll paired clients while the QR modal is open so scanning transitions straight to success.
+  useEffect(() => {
+    if (!open || !qr || expired || pairedDevice || !bridge?.lan) return
+    let cancelled = false
+    const timer = setInterval(() => {
+      void bridge.lan
+        ?.listPairedClients()
+        .then((res) => {
+          if (cancelled) return
+          const list = res.clients ?? []
+          const newlyPaired = list.find((c) => !initialKeysRef.current.has(c.client_pub_key))
+          if (newlyPaired) {
+            setPairedDevice(newlyPaired)
+            onClientsUpdatedRef.current(list)
+          }
+        })
+        .catch(() => undefined)
+    }, LAN_QR_POLL_INTERVAL_MS)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
+  }, [open, qr, expired, pairedDevice, bridge])
+
+  const formattedExpiry = useMemo(() => {
+    if (!qr?.expires_at) return ""
+    const parsed = new Date(qr.expires_at)
+    if (Number.isNaN(parsed.getTime())) return ""
+    return parsed.toLocaleTimeString(intlLocale(locale), {
+      hour: "2-digit",
+      minute: "2-digit",
+    })
+  }, [locale, qr?.expires_at])
+
+  const handleCopyUri = async () => {
+    if (!qr?.uri) return
+    try {
+      await navigator.clipboard.writeText(qr.uri)
+      setCopiedUri(true)
+      toast.success(t("lan.qrCopied"))
+      setTimeout(() => setCopiedUri(false), 1800)
+    } catch {
+      toast.error(t("common.copyFailed"))
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle>{t("lan.qrDialogTitle")}</DialogTitle>
+          <DialogDescription>{t("lan.qrDialogDesc")}</DialogDescription>
+        </DialogHeader>
+
+        {pairedDevice ? (
+          <div className="flex flex-col items-center gap-3 rounded-2xl bg-muted/50 px-5 py-6 text-center">
+            <div className="flex size-11 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-500">
+              <CheckCircle2Icon className="size-6" />
+            </div>
+            <div className="space-y-1">
+              <p className="text-sm font-medium text-foreground">
+                {t("lan.qrPairedSuccessTitle", { name: pairedDevice.client_label })}
+              </p>
+              <p className="text-xs leading-relaxed text-muted-foreground">{t("lan.qrPairedSuccessDesc")}</p>
+            </div>
+          </div>
+        ) : loading && !qr ? (
+          <div role="status" aria-busy="true" className="flex flex-col items-center gap-3 py-3">
+            <span className="sr-only">{t("common.loading")}</span>
+            <Skeleton aria-hidden="true" className="size-52 rounded-2xl bg-foreground/10" />
+            <Skeleton aria-hidden="true" className="h-4 w-40 rounded-full bg-foreground/10" />
+          </div>
+        ) : error ? (
+          <div role="alert" className="flex flex-col items-center gap-3 rounded-2xl bg-muted/50 p-5 text-center">
+            <p className="text-sm leading-relaxed text-destructive">{error}</p>
+            <Button type="button" variant="outline" size="sm" onClick={() => void mintQr()}>
+              <RefreshCwIcon className="size-3.5" />
+              {t("wb.retry")}
+            </Button>
+          </div>
+        ) : expired ? (
+          <div className="flex flex-col items-center gap-3 rounded-2xl bg-muted/50 p-5 text-center">
+            <p className="text-sm leading-relaxed text-muted-foreground">{t("lan.qrExpired")}</p>
+            <Button type="button" variant="secondary" size="sm" onClick={() => void mintQr()}>
+              <RefreshCwIcon className="size-3.5" />
+              {t("lan.qrRefresh")}
+            </Button>
+          </div>
+        ) : (
+          <div className="flex flex-col items-center gap-3.5">
+            {qr && <QrCodeBox uri={qr.uri} />}
+
+            <div className="flex flex-wrap items-center justify-center gap-1.5 text-xs text-muted-foreground">
+              {formattedExpiry && (
+                <span className="tabular-nums">{t("lan.qrExpiresAt", { time: formattedExpiry })}</span>
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                disabled={loading}
+                onClick={() => void mintQr()}
+              >
+                <RefreshCwIcon className={cn("size-3", loading && "animate-spin")} />
+                {t("lan.qrRefresh")}
+              </Button>
+            </div>
+
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              className="w-full"
+              disabled={!qr || loading}
+              onClick={() => void handleCopyUri()}
+            >
+              {copiedUri ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
+              {copiedUri ? t("lan.qrCopied") : t("lan.qrCopyUri")}
+            </Button>
+          </div>
+        )}
+
+        <DialogFooter>
+          <Button type="button" size="sm" variant={pairedDevice ? "default" : "outline"} onClick={() => onOpenChange(false)}>
+            {t("lan.qrDone")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 export function DeviceLanSettings({ active }: { active: boolean }) {
   const { t } = useI18n()
   const { refreshDesktopState, refreshLanPeers } = useWorkbench()
@@ -112,12 +383,11 @@ export function DeviceLanSettings({ active }: { active: boolean }) {
   const [status, setStatus] = useState<LanStatus | null>(null)
   const [clients, setClients] = useState<LanPairedClientInfo[]>([])
   const [peers, setPeers] = useState<LanPeerInfo[]>([])
-  const [qr, setQr] = useState<LocalAdminLanPairingQr | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
-  const [qrLoading, setQrLoading] = useState(false)
-  const [copiedUri, setCopiedUri] = useState(false)
+  const [qrDialogOpen, setQrDialogOpen] = useState(false)
+  const [copiedAddress, setCopiedAddress] = useState<string | null>(null)
 
   // Local editable fields for port / custom endpoints
   const [portDraft, setPortDraft] = useState("17420")
@@ -125,19 +395,6 @@ export function DeviceLanSettings({ active }: { active: boolean }) {
   const [revokeClientTarget, setRevokeClientTarget] = useState<LanPairedClientInfo | null>(null)
   const [removePeerTarget, setRemovePeerTarget] = useState<LanPeerInfo | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
-
-  const refreshQr = useCallback(async () => {
-    if (!bridge?.lan) return
-    setQrLoading(true)
-    try {
-      const next = await bridge.lan.createPairingQr(300)
-      setQr(next)
-    } catch {
-      setQr(null)
-    } finally {
-      setQrLoading(false)
-    }
-  }, [bridge])
 
   const loadAll = useCallback(async () => {
     if (!bridge?.lan) {
@@ -156,17 +413,12 @@ export function DeviceLanSettings({ active }: { active: boolean }) {
       setPortDraft(String(st.port || 17420))
       setClients(cl.clients ?? [])
       setPeers(pl.peers ?? [])
-      if (st.running) {
-        void refreshQr()
-      } else {
-        setQr(null)
-      }
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : String(err))
     } finally {
       setLoading(false)
     }
-  }, [bridge, refreshQr])
+  }, [bridge])
 
   useEffect(() => {
     if (!active) return
@@ -175,7 +427,7 @@ export function DeviceLanSettings({ active }: { active: boolean }) {
 
   const applyPatch = async (
     patch: Parameters<NonNullable<NonNullable<typeof bridge>["lan"]>["updateSettings"]>[0],
-    opts?: { refreshQrAfter?: boolean; toastOnSuccess?: boolean }
+    opts?: { toastOnSuccess?: boolean }
   ) => {
     if (!bridge?.lan) return
     setSaving(true)
@@ -183,14 +435,10 @@ export function DeviceLanSettings({ active }: { active: boolean }) {
       const next = await bridge.lan.updateSettings(patch)
       setStatus(next)
       setPortDraft(String(next.port || 17420))
-      await refreshDesktopState().catch(() => undefined)
-      if (next.running) {
-        if (opts?.refreshQrAfter !== false) {
-          void refreshQr()
-        }
-      } else {
-        setQr(null)
+      if (!next.running) {
+        setQrDialogOpen(false)
       }
+      await refreshDesktopState().catch(() => undefined)
       if (opts?.toastOnSuccess) {
         toast.success(t("lan.saved"))
       }
@@ -246,15 +494,14 @@ export function DeviceLanSettings({ active }: { active: boolean }) {
     void applyPatch({ custom_endpoints: next }, { toastOnSuccess: true })
   }
 
-  const handleCopyUri = async () => {
-    if (!qr?.uri) return
+  const handleCopyAddress = async (address: string) => {
     try {
-      await navigator.clipboard.writeText(qr.uri)
-      setCopiedUri(true)
-      toast.success(t("lan.qrCopied"))
-      setTimeout(() => setCopiedUri(false), 1800)
+      await navigator.clipboard.writeText(address)
+      setCopiedAddress(address)
+      toast.success(t("lan.endpointCopied", { address }))
+      setTimeout(() => setCopiedAddress((prev) => (prev === address ? null : prev)), 1800)
     } catch {
-      // ignore
+      toast.error(t("common.copyFailed"))
     }
   }
 
@@ -307,6 +554,8 @@ export function DeviceLanSettings({ active }: { active: boolean }) {
     }
   }
 
+  const knownClientKeys = useMemo(() => clients.map((c) => c.client_pub_key), [clients])
+
   if (loading) {
     return (
       <div className="flex items-center gap-2 py-8 text-sm text-muted-foreground">
@@ -328,105 +577,77 @@ export function DeviceLanSettings({ active }: { active: boolean }) {
     )
   }
 
+  const activePort = status.actual_port ?? status.port
+
   return (
     <div className="space-y-6">
-      {/* Block 1: Allow Local Network Connections (default OFF) */}
-      <div className="space-y-2.5">
-        <Card>
-          <Row label={t("lan.enableLabel")} hint={t("lan.enableHint")}>
-            <Badge variant={status.running ? "success" : status.last_error ? "destructive" : "secondary"}>
-              {status.running
-                ? t("lan.statusRunning", { port: status.actual_port ?? status.port })
-                : status.last_error
-                  ? t("lan.statusError")
-                  : t("lan.statusStopped")}
-            </Badge>
-            <Switch
-              checked={status.enabled}
+      {/* Tier 1: Inbound Local Network Access + On-Demand QR Pairing + Paired Devices */}
+      <Card>
+        <Row label={t("lan.enableLabel")} hint={t("lan.enableHint")}>
+          {status.last_error && <Badge variant="destructive">{t("lan.statusError")}</Badge>}
+          <Switch
+            checked={status.enabled}
+            disabled={saving}
+            onCheckedChange={(checked) => void applyPatch({ enabled: checked })}
+          />
+        </Row>
+        {status.last_error && <div className="py-3 text-xs text-destructive">{status.last_error}</div>}
+        {status.running && (
+          <Row label={t("lan.pairNewLabel")} hint={t("lan.pairNewHint")}>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
               disabled={saving}
-              onCheckedChange={(checked) => void applyPatch({ enabled: checked })}
-            />
+              onClick={() => setQrDialogOpen(true)}
+            >
+              <QrCodeIcon className="size-3.5" />
+              {t("lan.showQrButton")}
+            </Button>
           </Row>
-          {status.last_error && (
-            <div className="py-3 text-xs text-destructive">{status.last_error}</div>
-          )}
-        </Card>
-      </div>
+        )}
+      </Card>
 
-      {/* Pending manual LAN SAS approvals */}
+      {/* Pending discovery / manual LAN SAS approvals surfaced immediately below the switch */}
       <PendingPairingsList onResolved={() => void loadAll()} />
 
-      {/* QR code & Available endpoints when running */}
-      {status.running && (
-        <Group title={t("lan.qrTitle")}>
-          <Card className="p-4">
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
-              {qr ? (
-                <QrCodeBox uri={qr.uri} />
-              ) : (
-                <div className="flex size-40 shrink-0 items-center justify-center rounded-xl bg-muted/50 ring-1 ring-border/60">
-                  {qrLoading ? (
-                    <LoaderCircleIcon className="size-5 animate-spin text-muted-foreground" />
-                  ) : (
-                    <WifiIcon className="size-6 text-muted-foreground/50" />
-                  )}
-                </div>
-              )}
-              <div className="min-w-0 flex-1 space-y-3">
-                <p className="text-xs leading-relaxed text-muted-foreground">{t("lan.qrHint")}</p>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    disabled={!qr || qrLoading}
-                    onClick={() => void handleCopyUri()}
-                  >
-                    {copiedUri ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
-                    {copiedUri ? t("lan.qrCopied") : t("lan.qrCopyUri")}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    disabled={qrLoading}
-                    onClick={() => void refreshQr()}
-                  >
-                    <RefreshCwIcon className={cn("size-3.5", qrLoading && "animate-spin")} />
-                    {t("lan.qrRefresh")}
-                  </Button>
-                </div>
-
-                {status.endpoints.length > 0 && (
-                  <div className="space-y-1.5 pt-1">
-                    <p className="text-[11px] font-medium text-muted-foreground">{t("lan.endpointsTitle")}</p>
-                    <div className="flex flex-wrap gap-1.5">
-                      {status.endpoints.map((ep) => {
-                        const badge = endpointKindBadge(ep.kind, t)
-                        return (
-                          <span
-                            key={`${ep.host}:${ep.port}`}
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-muted/60 px-2 py-1 text-xs ring-1 ring-border/50"
-                          >
-                            <Badge variant={badge.variant} className={cn("px-1.5 py-0 text-[10px]", badge.className)}>
-                              {badge.label}
-                            </Badge>
-                            <span className="font-mono text-[11px] text-foreground tabular-nums">
-                              {ep.host}:{ep.port}
-                            </span>
-                          </span>
-                        )
-                      })}
+      {(status.enabled || clients.length > 0) && (
+        <Group title={t("lan.pairedClientsTitle")}>
+          <Card>
+            {clients.length === 0 ? (
+              <div className="py-4 text-xs text-muted-foreground">{t("lan.pairedClientsEmpty")}</div>
+            ) : (
+              clients.map((client) => {
+                const busy = busyId === client.client_pub_key
+                return (
+                  <div key={client.client_pub_key} className="flex items-center justify-between gap-3 py-3">
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium text-foreground">{client.client_label}</p>
+                      <p className="truncate text-xs text-muted-foreground tabular-nums">
+                        {formatPlatformLabel(client.platform)} · {client.paired_at.slice(0, 10)}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        className="text-muted-foreground hover:text-destructive"
+                        disabled={busy}
+                        onClick={() => setRevokeClientTarget(client)}
+                      >
+                        {t("lan.pairedClientRevoke")}
+                      </Button>
                     </div>
                   </div>
-                )}
-              </div>
-            </div>
+                )
+              })
+            )}
           </Card>
         </Group>
       )}
 
-      {/* Block 2: Allow Remote Access to Local Direct Devices (single switch per peer, default ON) */}
+      {/* Tier 2: Allow Remote Access to Local Direct Devices (1-hop relay controls) */}
       <Group
         title={t("lan.remoteAccessTitle")}
         description={t("lan.remoteAccessDesc")}
@@ -486,10 +707,40 @@ export function DeviceLanSettings({ active }: { active: boolean }) {
         </Card>
       </Group>
 
-      {/* Block 3: Port, Network Interfaces & Custom Endpoints (shown when LAN listening is enabled) */}
+      {/* Tier 3: Advanced Network Settings (collapsed by default) */}
       {status.enabled && (
-        <Group title={t("lan.networkGroup")}>
-          <Card>
+        <details className="group rounded-2xl bg-card px-4">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-3 py-3.5 select-none [&::-webkit-details-marker]:hidden">
+            <span className="flex min-w-0 items-center gap-2 text-sm font-medium text-foreground">
+              <ChevronRightIcon
+                className="size-3.5 shrink-0 text-muted-foreground transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none"
+                aria-hidden="true"
+              />
+              <span className="truncate">{t("lan.advancedTitle")}</span>
+            </span>
+            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+              {t("lan.advancedSummary", {
+                port: activePort,
+                discovery: status.mdns_enabled ? t("lan.advancedDiscoveryOn") : t("lan.advancedDiscoveryOff"),
+              })}
+            </span>
+          </summary>
+
+          <div className="divide-y divide-border border-t border-border">
+            {status.endpoints.length > 0 && (
+              <div className="space-y-2 py-3">
+                <div>
+                  <p className="text-sm text-foreground">{t("lan.endpointsTitle")}</p>
+                  <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{t("lan.endpointsHint")}</p>
+                </div>
+                <EndpointChipList
+                  endpoints={status.endpoints}
+                  copiedAddress={copiedAddress}
+                  onCopyAddress={(addr) => void handleCopyAddress(addr)}
+                />
+              </div>
+            )}
+
             <Row label={t("lan.portLabel")} hint={t("lan.portHint")}>
               <Input
                 value={portDraft}
@@ -500,9 +751,10 @@ export function DeviceLanSettings({ active }: { active: boolean }) {
                 }}
                 disabled={saving}
                 inputMode="numeric"
-                className="h-8 w-24 text-right font-mono text-xs tabular-nums"
+                className="h-8 w-24 px-3 text-right font-mono text-xs tabular-nums"
               />
             </Row>
+
             <Row label={t("lan.mdnsLabel")} hint={t("lan.mdnsHint")}>
               <Switch
                 checked={status.mdns_enabled}
@@ -510,16 +762,20 @@ export function DeviceLanSettings({ active }: { active: boolean }) {
                 onCheckedChange={(checked) => void applyPatch({ mdns_enabled: checked })}
               />
             </Row>
-            <div className="space-y-2.5 py-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-sm font-medium text-foreground">{t("lan.bindModeLabel")}</p>
-                <div className="inline-flex rounded-lg bg-muted/70 p-0.5 text-xs">
+
+            <div className="space-y-2.5 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                <div className="min-w-[min(12rem,100%)] flex-1">
+                  <div className="text-sm text-foreground">{t("lan.bindModeLabel")}</div>
+                  <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{t("lan.bindModeHint")}</p>
+                </div>
+                <div className="inline-flex shrink-0 rounded-full bg-muted/70 p-0.5 text-xs">
                   <button
                     type="button"
                     disabled={saving}
                     onClick={() => void applyPatch({ bind_mode: "all", selected_interfaces: [] }, { toastOnSuccess: true })}
                     className={cn(
-                      "rounded-md px-2.5 py-1 transition-colors",
+                      "rounded-full px-3 py-1 transition-colors",
                       status.bind_mode === "all"
                         ? "bg-background font-medium text-foreground shadow-xs"
                         : "text-muted-foreground hover:text-foreground"
@@ -538,7 +794,7 @@ export function DeviceLanSettings({ active }: { active: boolean }) {
                       void applyPatch({ bind_mode: "selected", selected_interfaces: defaults })
                     }}
                     className={cn(
-                      "rounded-md px-2.5 py-1 transition-colors",
+                      "rounded-full px-3 py-1 transition-colors",
                       status.bind_mode === "selected"
                         ? "bg-background font-medium text-foreground shadow-xs"
                         : "text-muted-foreground hover:text-foreground"
@@ -563,7 +819,7 @@ export function DeviceLanSettings({ active }: { active: boolean }) {
                             disabled={saving}
                             onClick={() => handleToggleInterface(iface.name)}
                             className={cn(
-                              "flex items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs ring-1 transition-colors",
+                              "flex items-center justify-between rounded-xl px-3 py-2 text-left text-xs ring-1 transition-colors",
                               checked
                                 ? "bg-primary/10 text-foreground ring-primary/40"
                                 : "bg-background/60 text-muted-foreground ring-border/60 hover:bg-muted/60"
@@ -578,10 +834,11 @@ export function DeviceLanSettings({ active }: { active: boolean }) {
                 </div>
               )}
             </div>
-            <div className="space-y-2 py-3.5">
+
+            <div className="space-y-2.5 py-3">
               <div>
-                <p className="text-sm font-medium text-foreground">{t("lan.customEndpointsLabel")}</p>
-                <p className="text-xs text-muted-foreground">{t("lan.customEndpointsHint")}</p>
+                <div className="text-sm text-foreground">{t("lan.customEndpointsLabel")}</div>
+                <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{t("lan.customEndpointsHint")}</p>
               </div>
               <div className="flex items-center gap-2">
                 <Input
@@ -592,7 +849,7 @@ export function DeviceLanSettings({ active }: { active: boolean }) {
                   }}
                   placeholder={t("lan.customEndpointPlaceholder")}
                   disabled={saving}
-                  className="h-8 flex-1 font-mono text-xs"
+                  className="h-8 flex-1 px-3.5 font-mono text-xs"
                 />
                 <Button
                   type="button"
@@ -606,7 +863,7 @@ export function DeviceLanSettings({ active }: { active: boolean }) {
                 </Button>
               </div>
               {status.custom_endpoints.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 pt-1">
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
                   {status.custom_endpoints.map((ep) => (
                     <span
                       key={ep}
@@ -626,45 +883,27 @@ export function DeviceLanSettings({ active }: { active: boolean }) {
                 </div>
               )}
             </div>
-          </Card>
-        </Group>
+          </div>
+        </details>
       )}
 
-      {/* Block 4: Paired inbound LAN clients (shown when enabled or when previously paired clients exist) */}
-      {(status.enabled || clients.length > 0) && (
-        <Group title={t("lan.pairedClientsTitle")}>
-          <Card>
-            {clients.length === 0 ? (
-              <div className="py-4 text-xs text-muted-foreground">{t("lan.pairedClientsEmpty")}</div>
-            ) : (
-              clients.map((client) => {
-                const busy = busyId === client.client_pub_key
-                return (
-                  <div key={client.client_pub_key} className="flex items-center justify-between gap-3 py-3">
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-medium text-foreground">{client.client_label}</p>
-                      <p className="truncate text-xs text-muted-foreground">
-                        {formatPlatformLabel(client.platform)} · {client.paired_at.slice(0, 10)}
-                      </p>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="ghost"
-                        disabled={busy}
-                        onClick={() => setRevokeClientTarget(client)}
-                      >
-                        {t("lan.pairedClientRevoke")}
-                      </Button>
-                    </div>
-                  </div>
-                )
-              })
-            )}
-          </Card>
-        </Group>
-      )}
+      <LanPairingQrDialog
+        open={qrDialogOpen}
+        onOpenChange={(next) => {
+          setQrDialogOpen(next)
+          if (!next) {
+            void bridge?.lan
+              ?.listPairedClients()
+              .then((res) => setClients(res.clients ?? []))
+              .catch(() => undefined)
+          }
+        }}
+        knownClientKeys={knownClientKeys}
+        onClientsUpdated={(nextClients) => {
+          setClients(nextClients)
+          void refreshDesktopState().catch(() => undefined)
+        }}
+      />
 
       <ConfirmDialog
         open={Boolean(revokeClientTarget)}

@@ -71,9 +71,13 @@ export interface WorkbenchLocalPrefs {
   pinnedProjectOrder?: string[]
   /** Master toggle for subtle bottom hints on `/new` (defaults to true). */
   showHints?: boolean
-  /** Hint IDs permanently dismissed by the user. */
+  /** Hint IDs permanently dismissed by the user (via "Got it" or dismiss). */
   dismissedHints?: string[]
-  /** Epoch ms of the most recent hint dismissal (enforces 24h anti-spam cooldown). */
+  /** Most recently shown hint ID, used to rotate cleanly on every `/new` visit. */
+  lastHintShownId?: string
+  /** Whether the first-time close choice dialog ("only this tip" vs "turn off on this device") has been answered. */
+  hintDismissPrompted?: boolean
+  /** Legacy timestamp of the most recent hint dismissal (kept for forward/backward storage compatibility). */
   lastHintDismissedAt?: number
   /** Local counter of conversations started from this client (combined with live session count for progressive hints). */
   startedConversationsCount?: number
