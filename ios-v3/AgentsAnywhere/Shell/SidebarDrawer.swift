@@ -20,7 +20,7 @@ struct SidebarDrawerConfiguration: Sendable {
         sidebarClosedScale: CGFloat = 0.95,
         sidebarOverlayOpacity: CGFloat = 0.5,
         contentOverlayOpacity: CGFloat = 0.14,
-        sidebarHeaderEdgeEffectStyle: ScrollEdgeEffectStyle? = nil
+        sidebarHeaderEdgeEffectStyle: ScrollEdgeEffectStyle? = .soft
     ) {
         self.revealFraction = revealFraction
         self.edgeActivationWidth = edgeActivationWidth
@@ -280,6 +280,7 @@ private struct SidebarDrawerInteractive<
                         header: sidebarHeader,
                         content: sidebarContent
                     )
+                    .environment(\.aaAnimationsPaused, !interaction.acceptsSidebarTouches)
                     .modifier(SidebarDrawerOverlaySidebarMotion(
                         motion: motion,
                         revealWidth: revealWidth
@@ -296,6 +297,7 @@ private struct SidebarDrawerInteractive<
                         header: sidebarHeader,
                         content: sidebarContent
                     )
+                    .environment(\.aaAnimationsPaused, !interaction.acceptsSidebarTouches)
                     .modifier(SidebarDrawerSidebarMotion(
                         motion: motion,
                         closedScale: configuration.sidebarClosedScale.clamped(to: 0 ... 1),
@@ -684,6 +686,7 @@ private struct SidebarDrawerNativeSidebar<Header: View, Content: View>: View {
                 content
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .scrollEdgeEffectStyle(edgeEffectStyle, for: .top)
+                    .scrollEdgeEffectHidden(true, for: .bottom)
             } else {
                 content
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -726,6 +729,7 @@ private struct SidebarDrawerSidebar<Header: View, Content: View>: View {
                 content
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .scrollEdgeEffectStyle(edgeEffectStyle, for: .top)
+                    .scrollEdgeEffectHidden(true, for: .bottom)
             } else {
                 content
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -901,13 +905,15 @@ private struct SidebarDrawerOverlaySidebarMotion: ViewModifier {
     }
 }
 
-/// Screen-space strip occupied by the visible card while the drawer is open.
+/// Screen-space strip occupied by the visible card while the drawer is settled open.
+/// Observes `restingProgress` (not per-frame `progress`) so the closing tap region
+/// never allocates animated paths during 120Hz drag/spring frames.
 private struct SidebarDrawerCloseArea: View {
     let motion: SidebarDrawerMotion
     let revealWidth: CGFloat
 
     var body: some View {
-        let region = SidebarDrawerCloseRegion(leadingEdge: revealWidth * motion.progress)
+        let region = SidebarDrawerCloseRegion(leadingEdge: revealWidth * motion.restingProgress)
         region.fill(.clear)
             .contentShape(.interaction, region)
     }
