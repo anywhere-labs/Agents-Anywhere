@@ -259,7 +259,7 @@ func (a *App) cmdFiles(ctx context.Context, p *parsedArgs, rest []string) int {
 		if a.isJSON {
 			return a.emitJSON(out.Mode, out.Tool, out.Data)
 		}
-		fmt.Fprintf(a.io.Stdout, "Wrote %s on device %s.\n", config.TildePath(filePath, a.homeDir), format.ShortID(devID))
+		fmt.Fprintf(a.io.Stdout, "Wrote %s on %s.\n", config.TildePath(filePath, a.homeDir), formatDeviceLabel(devID, a.resolver.lookupDeviceName(devID)))
 		return mcp.ExitOK
 
 	default:
@@ -431,7 +431,7 @@ func (a *App) cmdExec(ctx context.Context, p *parsedArgs, rest []string) int {
 		_, _ = io.WriteString(a.io.Stderr, stderrStr)
 	}
 	if timedOut {
-		fmt.Fprintf(a.io.Stderr, "Command timed out on device %s.\n", format.ShortID(devID))
+		fmt.Fprintf(a.io.Stderr, "Command timed out on %s.\n", formatDeviceLabel(devID, a.resolver.lookupDeviceName(devID)))
 		return mcp.ExitTimeout
 	}
 	return exitCode
@@ -544,7 +544,8 @@ func (a *App) cmdTerm(ctx context.Context, p *parsedArgs, rest []string) int {
 		if tid == "" {
 			tid, _ = m["id"].(string)
 		}
-		fmt.Fprintf(a.io.Stdout, "Opened terminal %s on device %s.\n", a.style.Cyan(tid), format.ShortID(devID))
+		devLabel := formatDeviceLabel(devID, a.resolver.lookupDeviceName(devID))
+		fmt.Fprintf(a.io.Stdout, "Opened terminal %s on %s.\n", a.style.Cyan(tid), devLabel)
 		if screen, _ := m["output"].(string); screen != "" {
 			a.writeOut(screen)
 			if !strings.HasSuffix(screen, "\n") {
@@ -651,7 +652,7 @@ func (a *App) cmdTerm(ctx context.Context, p *parsedArgs, rest []string) int {
 				a.writeOut("\n")
 			}
 		} else {
-			fmt.Fprintf(a.io.Stdout, "Wrote %d bytes to terminal %s.\n", len(dataStr), a.style.Cyan(tid))
+			fmt.Fprintf(a.io.Stdout, "Wrote %d bytes to terminal %s on %s.\n", len(dataStr), a.style.Cyan(tid), formatDeviceLabel(devID, a.resolver.lookupDeviceName(devID)))
 		}
 		return mcp.ExitOK
 
@@ -667,7 +668,7 @@ func (a *App) cmdTerm(ctx context.Context, p *parsedArgs, rest []string) int {
 		if a.isJSON {
 			return a.emitJSON(out.Mode, out.Tool, out.Data)
 		}
-		fmt.Fprintf(a.io.Stdout, "Closed terminal %s on device %s.\n", a.style.Cyan(tid), format.ShortID(devID))
+		fmt.Fprintf(a.io.Stdout, "Closed terminal %s on %s.\n", a.style.Cyan(tid), formatDeviceLabel(devID, a.resolver.lookupDeviceName(devID)))
 		return mcp.ExitOK
 
 	default:
