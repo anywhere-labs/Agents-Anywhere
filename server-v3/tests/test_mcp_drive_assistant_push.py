@@ -1060,3 +1060,377 @@ def test_fanout_normalizes_aap_agent_ref_dict() -> None:
         raw_projects=None,
     )
     assert [s.agent for s in payload.sessions] == ["antigravity", "codex"]
+
+
+async def test_mcp_grants_filters_inactive_and_dedups_orches_cli(app, http_client) -> None:
+    import time as _time
+
+    u = (
+        await http_client.post(
+            "/auth/register",
+            json={"email": "grants-dedup@example.test", "password": "password-1234", "display_name": "Grants"},
+        )
+    ).json()
+    hdr = {"Authorization": f"Bearer {u['access_token']}"}
+    user_id = u["user"]["id"]
+
+    async def issue_token(client_id: str, redirect_uri: str) -> dict:
+        verifier, challenge = _pkce_pair()
+        approved = (
+            await http_client.post(
+                "/oauth/authorize",
+                json={
+                    "client_id": client_id,
+                    "redirect_uri": redirect_uri,
+                    "code_challenge": challenge,
+                    "code_challenge_method": "S256",
+                    "scopes": ["devices:read", "sessions:read"],
+                    "device_ids": [],
+                },
+                headers=hdr,
+            )
+        ).json()
+        return (
+            await http_client.post(
+                "/oauth/token",
+                data={
+                    "grant_type": "authorization_code",
+                    "client_id": client_id,
+                    "code": approved["code"],
+                    "redirect_uri": redirect_uri,
+                    "code_verifier": verifier,
+                },
+            )
+        ).json()
+
+    redirect = "https://agents-anywhere.local/orches-cli"
+
+    # 1. Legacy bare "Orches CLI" re-registrations reuse a single canonical client_id and don't break concurrent machines.
+    legacy1 = (
+        await http_client.post("/oauth/register", json={"client_name": "Orches CLI", "redirect_uris": [redirect]})
+    ).json()
+    legacy2 = (
+        await http_client.post("/oauth/register", json={"client_name": "Orches CLI", "redirect_uris": [redirect]})
+    ).json()
+    assert legacy1["client_id"] == legacy2["client_id"]
+
+    # 2. Per-machine Orches CLI gets its own client_id and supersedes prior active grants on token refresh.
+    mac_client = (
+        await http_client.post(
+            "/oauth/register",
+            json={"client_name": "Orches CLI (MacBook)", "redirect_uris": [redirect]},
+        )
+    ).json()
+    win_client = (
+        await http_client.post(
+            "/oauth/register",
+            json={"client_name": "Orches CLI (Windows)", "redirect_uris": [redirect]},
+        )
+    ).json()
+    assert mac_client["client_id"] != win_client["client_id"]
+
+    mac_tok1 = await issue_token(mac_client["client_id"], redirect)
+    win_tok1 = await issue_token(win_client["client_id"], redirect)
+    # Refresh MacBook token -> supersedes mac_tok1, leaves win_tok1 active!
+    mac_tok2 = await issue_token(mac_client["client_id"], redirect)
+
+    # Also insert an already-expired grant directly to verify GET /mcp/grants excludes expired rows.
+    await app.state.repo.create_mcp_grant(
+        user_id=user_id,
+        client_id=legacy1["client_id"],
+        client_name="Orches CLI",
+        scopes=["devices:read"],
+        device_ids=[],
+        access_token_hash="expired-hash-for-test",
+        expires_at=int(_time.time()) - 10,
+    )
+
+    grants_before = (await http_client.get("/mcp/grants", headers=hdr)).json()["grants"]
+    assert {g["id"] for g in grants_before} == {mac_tok2["grant_id"], win_tok1["grant_id"]}
+
+    # Old MacBook token is rejected; new MacBook token & Windows token both stay valid!
+    res_old = await http_client.post(
+        "/mcp",
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+        headers={"Authorization": f"Bearer {mac_tok1['access_token']}"},
+    )
+    assert res_old.status_code == 401
+    res_new_mac = await http_client.post(
+        "/mcp",
+        json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        headers={"Authorization": f"Bearer {mac_tok2['access_token']}"},
+    )
+    assert res_new_mac.status_code == 200
+    res_win = await http_client.post(
+        "/mcp",
+        json={"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}},
+        headers={"Authorization": f"Bearer {win_tok1['access_token']}"},
+    )
+    assert res_win.status_code == 200
+
+    # 3. Revoking a grant immediately removes it from GET /mcp/grants.
+    rev = await http_client.delete(f"/mcp/grants/{win_tok1['grant_id']}", headers=hdr)
+    assert rev.status_code == 200 and rev.json()["ok"] is True
+    grants_after = (await http_client.get("/mcp/grants", headers=hdr)).json()["grants"]
+    assert [g["id"] for g in grants_after] == [mac_tok2["grant_id"]]
+
+
+async def test_mcp_create_and_send_idempotency_dedup_and_backward_compat(app, http_client, router_pool) -> None:
+    u = (
+        await http_client.post(
+            "/auth/register",
+            json={"email": "mcp-idem@example.test", "password": "password-1234", "display_name": "Idem"},
+        )
+    ).json()
+    hdr = {"Authorization": f"Bearer {u['access_token']}"}
+    dev = (
+        await http_client.post(
+            "/devices/register",
+            json={"name": "Idem Box", "platform": "linux", "mode_hint": "normal"},
+            headers=hdr,
+        )
+    ).json()["device"]
+    await app.state.device_service.handle_presence_report(
+        authenticated_device_id=dev["id"],
+        report=PresenceReport(
+            device_id=dev["id"],
+            platform="linux",
+            connector_version="3.0.0",
+            mode_hint="normal",
+            sent_at=utc_now_iso(),
+        ),
+    )
+
+    reg = (
+        await http_client.post(
+            "/oauth/register",
+            json={"client_name": "Orches", "redirect_uris": ["https://agents-anywhere.local/cb"]},
+        )
+    ).json()
+    verifier, challenge = _pkce_pair()
+    approved = (
+        await http_client.post(
+            "/oauth/authorize",
+            json={
+                "client_id": reg["client_id"],
+                "redirect_uri": "https://agents-anywhere.local/cb",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "scopes": ["devices:read", "sessions:read", "sessions:write"],
+                "device_ids": [dev["id"]],
+            },
+            headers=hdr,
+        )
+    ).json()
+    tok = (
+        await http_client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "client_id": reg["client_id"],
+                "code": approved["code"],
+                "redirect_uri": "https://agents-anywhere.local/cb",
+                "code_verifier": verifier,
+            },
+        )
+    ).json()
+    mcp_hdr = {"Authorization": f"Bearer {tok['access_token']}"}
+
+    fail_once = {"send": True}
+    rpc_counts = {"create": 0, "send": 0}
+
+    def _handler(svc, method, payload, meta):
+        if svc == "aap.v1.Sessions" and method == "create":
+            rpc_counts["create"] += 1
+            return {
+                "session": {
+                    "id": f"codex:created-{rpc_counts['create']}",
+                    "title": payload.get("title") or "Created",
+                    "agent": {"id": payload["agent"]},
+                    "cwd": "/repo",
+                    "status": "running",
+                },
+                "send_result": {"outcome": "started"},
+            }
+        if svc == "aap.v1.Sessions" and method == "send":
+            if fail_once["send"]:
+                fail_once["send"] = False
+                raise RuntimeError("transient device error")
+            rpc_counts["send"] += 1
+            return {"outcome": "started", "turn_seq": rpc_counts["send"]}
+        return {"ok": True}
+
+    router_pool.rpc_handlers[dev["id"]] = _handler
+
+    # 1. Failed send_message MUST NOT be cached; retry with the same key executes and succeeds,
+    #    then a third call with the same key hits Redis and skips the device RPC!
+    s_fail = (
+        await http_client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "send_message",
+                    "arguments": {
+                        "device_id": dev["id"],
+                        "session_id": "codex:1",
+                        "text": "ship it",
+                        "client_msg_id": "msg_cloud_1",
+                    },
+                },
+            },
+            headers=mcp_hdr,
+        )
+    ).json()["result"]
+    assert s_fail["isError"] is True
+    assert rpc_counts["send"] == 0
+
+    s_ok = (
+        await http_client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "send_message",
+                    "arguments": {
+                        "device_id": dev["id"],
+                        "session_id": "codex:1",
+                        "text": "ship it",
+                        "client_msg_id": "msg_cloud_1",
+                    },
+                },
+            },
+            headers=mcp_hdr,
+        )
+    ).json()["result"]
+    assert s_ok["isError"] is False
+    assert s_ok["structuredContent"]["client_msg_id"] == "msg_cloud_1"
+    assert s_ok["structuredContent"].get("deduplicated") is None
+    assert rpc_counts["send"] == 1
+
+    s_dup = (
+        await http_client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "send_message",
+                    "arguments": {
+                        "device_id": dev["id"],
+                        "session_id": "codex:1",
+                        "text": "ship it",
+                        "idempotency_key": "msg_cloud_1",
+                    },
+                },
+            },
+            headers=mcp_hdr,
+        )
+    ).json()["result"]
+    assert s_dup["isError"] is False
+    assert s_dup["structuredContent"]["client_msg_id"] == "msg_cloud_1"
+    assert s_dup["structuredContent"]["deduplicated"] is True
+    assert rpc_counts["send"] == 1
+
+    # 2. create_session with idempotency_key + prompt passes deterministic keys and deduplicates on retry
+    c1 = (
+        await http_client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "create_session",
+                    "arguments": {
+                        "device_id": dev["id"],
+                        "agent": "codex",
+                        "title": "Idem Create",
+                        "prompt": "Run tests",
+                        "idempotency_key": "req_cloud_1",
+                    },
+                },
+            },
+            headers=mcp_hdr,
+        )
+    ).json()["result"]
+    assert c1["isError"] is False
+    assert c1["structuredContent"]["session_id"] == "codex:created-1"
+    assert c1["structuredContent"]["idempotency_key"] == "req_cloud_1"
+    create_call = [c for c in router_pool.calls if c.service == "aap.v1.Sessions" and c.method == "create"][-1]
+    assert create_call.payload["client_request_id"] == "req_cloud_1"
+    assert create_call.payload["initial_send"]["client_msg_id"] == "req_cloud_1:init"
+
+    c2 = (
+        await http_client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {
+                    "name": "create_session",
+                    "arguments": {
+                        "device_id": dev["id"],
+                        "agent": "codex",
+                        "title": "Idem Create",
+                        "prompt": "Run tests",
+                        "client_request_id": "req_cloud_1",
+                    },
+                },
+            },
+            headers=mcp_hdr,
+        )
+    ).json()["result"]
+    assert c2["isError"] is False
+    assert c2["structuredContent"]["session_id"] == "codex:created-1"
+    assert c2["structuredContent"]["deduplicated"] is True
+    assert rpc_counts["create"] == 1
+
+    # 3. Conflicting alias keys fail validation; legacy call without key still works
+    bad = (
+        await http_client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": {
+                    "name": "send_message",
+                    "arguments": {
+                        "device_id": dev["id"],
+                        "session_id": "codex:1",
+                        "text": "conflict",
+                        "client_msg_id": "k1",
+                        "idempotency_key": "k2",
+                    },
+                },
+            },
+            headers=mcp_hdr,
+        )
+    ).json()["result"]
+    assert bad["isError"] is True
+
+    legacy = (
+        await http_client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "tools/call",
+                "params": {
+                    "name": "send_message",
+                    "arguments": {"device_id": dev["id"], "session_id": "codex:1", "text": "no key"},
+                },
+            },
+            headers=mcp_hdr,
+        )
+    ).json()["result"]
+    assert legacy["isError"] is False
+    assert str(legacy["structuredContent"]["client_msg_id"]).startswith("mcp_")
+    assert rpc_counts["send"] == 2

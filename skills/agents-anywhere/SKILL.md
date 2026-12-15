@@ -30,16 +30,23 @@ orches status
    - Run `orches agents <device>` and `orches projects <device>` before creating sessions or running commands.
    - Encrypted (E2EE) devices are intentionally excluded from Cloud `/mcp` and never appear in cross-device cloud listings; on the local machine itself, `--local` / loopback Local MCP works only if the owner explicitly enabled local MCP in Device Settings. Never ask for encryption keys.
 
-2. **Prefer default Natural Language output to keep context fast and compact.**
+2. **Prefer default Natural Language output and short session handles to keep context compact.**
    - Filter `orches sessions` with `--agent`, `--cwd`, `--query`, `--state`, `--updated-after`, and `-n/--limit` / `--offset` (default 20). Never dump every session at once.
-   - Use `orches sessions read <session_id>` (auto-resolves the owning device) or `orches sessions read <device> <session_id>` with safe defaults (`--max-turns 6`, `--max-chars 24000`, tool details & thinking omitted).
-   - Paginate older history with `--before-turn <seq>`.
+   - `orches sessions` assigns stable short handles (`s1`, `s2`, …) and numbered indices (`1`, `2`, …) stored in `orches-cache.json`. You can address any session by:
+     - **Implicit last session**: after `read`, `wait`, `create`, or `send`, omit `<session>` altogether (e.g. `orches sessions send --stdin` or `orches sessions wait`).
+     - **Short handle**: `s1`, `s2`, … (recommended — stable across list refreshes).
+     - **List index**: `1`, `2`, … from the most recent `orches sessions` output.
+     - **ID prefix or title**: unique 8-char prefix (`antigravity:d916ffa1` or `d916ffa1`) or session title.
+     - **Write safety**: write commands (`send`, `stop`, `approve`, `files write`, `term write`) reject ambiguous targets and always echo the resolved device name, session title, short handle, and short ID.
+   - Use `orches sessions read [session]` with safe defaults (`--max-turns 6`, `--max-chars 24000`, tool details & thinking omitted). Paginate older history with `--before-turn <seq>`.
    - Only pass `--include-tool-details` (with a small `--max-turns`, e.g. 2–3) when diagnosing a specific failing command or patch.
-   - Pass `--json` only when piping structured output into scripts or `jq` (`{ "ok": true, "data": ... }`).
+   - Pass `--json` only when piping structured output into scripts or `jq` (`{ "ok": true, "data": ... }`; `--json` preserves full unshortened IDs).
 
-3. **Dispatch and wait cleanly (no tight polling loops).**
-   - Pass `-p/--prompt "..."` directly to `orches sessions create` to create a session and start turn 1 in a single call. Omit `-C/--cwd` only when the user wants a temporary scratch workspace.
-   - Pass `-w/--wait --timeout 120` on `sessions create` or `sessions send` (or call `orches sessions wait <session_id> --after-turn <seq> --timeout 30`) so you block cleanly until the turn settles (`idle`, `waiting`, `error`, or `read_only`).
+3. **Dispatch safely: use `--stdin` / `-` / `--prompt-file` for rich text, reuse idempotency keys on retry, and wait cleanly.**
+   - **Multi-line / quoted text**: NEVER stuff multi-line text, quotes, apostrophes, or backticks into shell arguments or `$(cat ...)`! Pipe a single-quoted heredoc via **`--stdin` or `-`** (`orches sessions send s1 - <<'EOF' ... EOF`, or omit `s1` for the last session), or pass **`--prompt-file <path>`** on `sessions create`.
+   - **Idempotent retries**: `sessions send` and `sessions create` automatically generate and print an idempotency key (`client_msg_id: msg_...` / `idempotency_key: req_...`). If a send or create call is interrupted or times out with uncertain delivery, inspect or retry with the **same** `--client-msg-id <key>` / `--idempotency-key <key>` — the server and Connector deduplicate within 15 minutes instead of creating duplicate turns or sessions.
+   - Pass `-p/--prompt "..."` (or `--prompt-file <path>` / `--stdin`) to `orches sessions create` to create a session and start turn 1 in a single call. Omit `-C/--cwd` only when the user wants a temporary scratch workspace.
+   - Pass `-w/--wait --timeout 120` on `sessions create` or `sessions send` (or call `orches sessions wait [session] --after-turn <seq> --timeout 30`) so you block cleanly until the turn settles (`idle`, `waiting`, `error`, or `read_only`).
    - If `wait` exits with code `124` (timed out), either wait again or report intermediate progress — never spam `sessions read` in a tight loop.
 
 4. **Respect read-only locks (`locked_by_other_writer`).**
@@ -64,8 +71,8 @@ orches devices --presence online
 # Optional: save a default device (name or ID prefix) so you can omit <device> on later commands
 orches use macbook
 orches sessions --query "<keyword>" -n 20
-# Supports both 2-arg (<device> <sid>) and 1-arg (<sid>) auto-lookup:
-orches sessions read <session_id> --max-turns 6
+# Address by stable handle (s1), list index (1), ID prefix, or unique title:
+orches sessions read s1 --max-turns 6
 ```
 Synthesize outcomes in plain language (refer to devices, projects, and session titles rather than dumping raw IDs).
 
@@ -74,23 +81,31 @@ Synthesize outcomes in plain language (refer to devices, projects, and session t
 orches devices --presence online
 orches agents <device>
 orches projects <device> --query "<repo>"
-# Pass --wait (-w) to create, start turn 1, and wait cleanly until settled (auto-slices >55s waits):
+# Short prompt inline, or use --prompt-file task.md / --stdin for multi-line prompts:
 orches sessions create <device> <agent> \
   -C "<project_cwd>" \
   -t "<concise title>" \
-  -p "<clear task instructions>" \
+  --prompt-file ./task.md \
   --wait --timeout 120
+# If interrupted with uncertain delivery, retry with the printed --idempotency-key req_...
 ```
 Handle the settled status:
 - `idle`: summarize the agent's result.
-- `waiting` (`Action required`): ask the user how to respond (or run `orches sessions approve` if pre-authorized), then run `orches sessions wait <session_id>` again.
-- Timed out (exit code `124`): either wait again or ask the user whether to keep waiting or run `orches sessions stop <session_id>`.
+- `waiting` (`Action required`): ask the user how to respond (or run `orches sessions approve` if pre-authorized), then run `orches sessions wait` (defaults to the last session).
+- Timed out (exit code `124`): either wait again or ask the user whether to keep waiting or run `orches sessions stop`.
 
 ### C. Follow Up on an Existing Session
 ```bash
-orches sessions read <session_id> --max-turns 4
-# Check read-only constraints, pending interactions, and latest turn number
-orches sessions send <session_id> "<follow-up message>" --delivery auto --wait --timeout 120
+orches sessions read s1 --max-turns 4
+# Check read-only constraints, pending interactions, and latest turn number.
+# Preferred for multi-line / quoted text (bash 3.2 safe; omit s1 to target the session you just read):
+orches sessions send - --delivery auto --wait --timeout 120 <<'EOF'
+Please check the failing test and keep quotes/`backticks` intact.
+EOF
+# If delivery is uncertain (network drop / timeout), retry safely with the printed key:
+orches sessions send s1 --client-msg-id msg_... --stdin <<'EOF'
+...
+EOF
 ```
 
 ### D. Inspect/Edit Files or Export Artifacts to Cloud Drive
@@ -137,12 +152,12 @@ echo '{"device_id":"..."}' | orches call <tool_name> - --json
 | `orches agents <dev>` | `list_agents` | Read | List enabled coding agents & ready/auth status |
 | `orches projects <dev>` | `list_projects` | Read | List registered project directories & `default_cwd` |
 | `orches sessions` | `list_sessions` | Read | Filter & paginate sessions across online devices |
-| `orches sessions read [dev] <sid>` | `read_session` | Read | Context-bounded recent turns, lock state & approvals |
-| `orches sessions wait [dev] <sid>` | `wait_session` | Read | Bounded wait until a running turn settles |
-| `orches sessions create <dev> <agent>` | `create_session` | Write | Create a session (supports `--prompt`, `--cwd`, `--model`, `--wait`) |
-| `orches sessions send [dev] <sid> <text>` | `send_message` | Write | Send a user message (`auto` / `steer` / `queue`, `--wait`) |
-| `orches sessions stop [dev] <sid>` | `stop_session` | Write | Interrupt an active turn |
-| `orches sessions approve [dev] <sid> <aid>` | `answer_approval` | Write | Respond to pending approvals or form questions |
+| `orches sessions read [dev] [session]` | `read_session` | Read | Context-bounded recent turns, lock state & approvals (accepts `s1`, `1`, prefix, title, or omit for last session) |
+| `orches sessions wait [dev] [session]` | `wait_session` | Read | Bounded wait until a running turn settles |
+| `orches sessions create [dev] <agent>` | `create_session` | Write | Create a session (`-p`, `--prompt-file`, `--stdin`, `--idempotency-key`, `--wait`) |
+| `orches sessions send [dev] [session] [text\|-]` | `send_message` | Write | Send a user message (`--stdin`/`-`, `--delivery`, `--client-msg-id`, `--wait`) |
+| `orches sessions stop [dev] [session]` | `stop_session` | Write | Interrupt an active turn |
+| `orches sessions approve [dev] [session] <aid>` | `answer_approval` | Write | Respond to pending approvals or form questions |
 | `orches files ls <dev> <path>` | `list_files` | Read | List directory entries on a device |
 | `orches files search <dev> <cwd> <query>` | `search_files` | Read | Search files by name (skips `node_modules`/`.git`) |
 | `orches files read <dev> <path>` | `read_file` | Read | Read bounded UTF-8 text slices (metadata for binary; `--all -o`) |

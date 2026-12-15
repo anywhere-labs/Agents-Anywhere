@@ -22,6 +22,7 @@ import { cn } from "@/lib/utils"
 import {
   detectAtTrigger,
   hasComposerContent,
+  mentionTooltip,
   normalizeSegments,
   segmentsEqual,
   type ComposerMention,
@@ -160,21 +161,6 @@ const LOCK_PATHS = [
   "M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Z",
 ]
 const X_PATHS = ["M18 6 6 18", "m6 6 12 12"]
-
-function mentionTooltip(mention: ComposerMention): string {
-  switch (mention.kind) {
-    case "session":
-      return `${mention.label} · ${mention.agentName} · ${mention.deviceName}`
-    case "project":
-      return `${mention.cwd} · ${mention.deviceName}`
-    case "agent":
-      return `${mention.agentName} (${mention.agentId}) · ${mention.deviceName}`
-    case "device":
-      return `${mention.deviceName} (${mention.deviceId})`
-    case "file":
-      return `${mention.path} · ${mention.deviceName}`
-  }
-}
 
 /** Build an atomic, non-editable inline pill DOM element styled purely with semantic Anywhere UI tokens. */
 function createMentionPillElement(
@@ -567,6 +553,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
   const uidSeqRef = useRef(0)
   const lastDomSegmentsRef = useRef<ComposerSegment[] | null>(null)
   const activeTriggerRef = useRef<DomAtTrigger | null>(null)
+  const lastEmittedTriggerQueryRef = useRef<string | null>(null)
   const savedPointRef = useRef<SavedInsertionPoint | null>(null)
   const composingRef = useRef(false)
   const [composing, setComposing] = useState(false)
@@ -607,13 +594,22 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
     [removeMentionLabel]
   )
 
+  const emitAtTrigger = useCallback(
+    (next: DomAtTrigger | null, force = false) => {
+      activeTriggerRef.current = next
+      const nextQuery = next ? next.query : null
+      if (!force && lastEmittedTriggerQueryRef.current === nextQuery) return
+      lastEmittedTriggerQueryRef.current = nextQuery
+      onAtTriggerChange(next ? { query: next.query } : null)
+    },
+    [onAtTriggerChange]
+  )
+
   const refreshTriggerFromDom = useCallback(() => {
     const root = editorRef.current
     if (!root || composingRef.current) return
-    const next = findActiveTriggerInDom(root)
-    activeTriggerRef.current = next
-    onAtTriggerChange(next ? { query: next.query } : null)
-  }, [onAtTriggerChange])
+    emitAtTrigger(findActiveTriggerInDom(root))
+  }, [emitAtTrigger])
 
   const emitDomState = useCallback(
     (recomputeTrigger = true) => {
@@ -637,9 +633,8 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
       return
     }
     syncDomFromSegments(normalized)
-    activeTriggerRef.current = null
-    onAtTriggerChange(null)
-  }, [segments, syncDomFromSegments, onAtTriggerChange])
+    emitAtTrigger(null)
+  }, [segments, syncDomFromSegments, emitAtTrigger])
 
   useEffect(() => {
     if (!autoFocus || disabled) return
@@ -717,12 +712,11 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
 
       // Move caret right after the trailing space so user can keep typing seamlessly.
       setCaretInNode(trailingSpace, trailingSpace.data.length)
-      activeTriggerRef.current = null
       savedPointRef.current = null
-      onAtTriggerChange(null)
+      emitAtTrigger(null)
       emitDomState(false)
     },
-    [disabled, emitDomState, onAtTriggerChange, removeMentionLabel]
+    [disabled, emitAtTrigger, emitDomState, removeMentionLabel]
   )
 
   useImperativeHandle(
@@ -778,8 +772,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         root.focus()
         const existing = findActiveTriggerInDom(root)
         if (existing) {
-          activeTriggerRef.current = existing
-          onAtTriggerChange({ query: existing.query })
+          emitAtTrigger(existing, true)
           return
         }
         const sel = window.getSelection()
@@ -810,7 +803,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         emitDomState(true)
       },
     }),
-    [disabled, emitDomState, insertPillReplacingRange, onAtTriggerChange]
+    [disabled, emitAtTrigger, emitDomState, insertPillReplacingRange]
   )
 
   const insertPlainTextAtSelection = useCallback(
@@ -919,8 +912,22 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
           if (composingRef.current) return
           emitDomState(true)
         }}
-        onKeyUp={() => {
+        onKeyUp={(e) => {
           if (composingRef.current) return
+          // Do not re-evaluate the `@` trigger when releasing menu navigation, confirm, dismiss, or modifier keys.
+          if (
+            e.key === "ArrowUp" ||
+            e.key === "ArrowDown" ||
+            e.key === "Enter" ||
+            e.key === "Tab" ||
+            e.key === "Escape" ||
+            e.key === "Shift" ||
+            e.key === "Control" ||
+            e.key === "Alt" ||
+            e.key === "Meta"
+          ) {
+            return
+          }
           refreshTriggerFromDom()
         }}
         onMouseDown={(e) => {

@@ -405,8 +405,11 @@ func TestSessionNaturalLanguageCacheAndReadOnlyGuard(t *testing.T) {
 	if !strings.Contains(out, "Read-only (locked_by_other_writer)") {
 		t.Fatalf("missing read-only constraint in output:\n%s", out)
 	}
-	if !strings.Contains(out, "orches sessions approve antigravity:sess-local-1 apr-1 --action") {
-		t.Fatalf("missing CLI-native approve hint:\n%s", out)
+	if !strings.Contains(out, "session: s1 (antigravity:sess-local-1), device: mac") {
+		t.Fatalf("missing handle + device name in transcript header:\n%s", out)
+	}
+	if !strings.Contains(out, "orches sessions approve s1 apr-1 --action") {
+		t.Fatalf("missing CLI-native approve hint using short handle:\n%s", out)
 	}
 	if !strings.Contains(out, "--before-turn 3") || strings.Contains(out, "before_turn_seq") {
 		t.Fatalf("expected CLI-native --before-turn hint without raw MCP name:\n%s", out)
@@ -428,6 +431,20 @@ func TestCloud401TransparentPKCERefresh(t *testing.T) {
 	cached := config.ReadCachedMcpAuth(env.dataDir)
 	if cached == nil || cached.AccessToken != "aamcp_fresh_tok" {
 		t.Fatalf("expected refreshed token saved to disk, got %+v", cached)
+	}
+	if got := config.GetOAuthClientID(env.dataDir, env.cloudSrv.URL+"/api/control"); got != "cid-1" {
+		t.Fatalf("expected OAuth client_id cid-1 persisted in orches-config.json, got %q", got)
+	}
+
+	// Second refresh reuses persisted client_id -> only /oauth/authorize + /oauth/token (2 calls, NO /oauth/register!).
+	oauthBefore := env.oauthCalls.Load()
+	env.rejectFirst401.Store(true)
+	code, out, stderr = env.run("devices", "--json")
+	if code != 0 {
+		t.Fatalf("expected second 401 refresh to succeed, got code=%d stderr=%q out=%q", code, stderr, out)
+	}
+	if delta := env.oauthCalls.Load() - oauthBefore; delta != 2 {
+		t.Fatalf("expected 2 OAuth calls (reusing persisted client_id without /oauth/register), got %d", delta)
 	}
 }
 
@@ -454,5 +471,251 @@ func TestExecExitCodeTimeoutAndSkillInstall(t *testing.T) {
 	code, out, _ = env.run("skill", "status", "--json")
 	if code != 0 || !strings.Contains(out, `"up_to_date":true`) {
 		t.Fatalf("skill status failed: code=%d out=%q", code, out)
+	}
+}
+
+func TestShortHandlesImplicitLastIdempotencyAndWriteSafety(t *testing.T) {
+	tmp := t.TempDir()
+	dataDir := filepath.Join(tmp, "data")
+	homeDir := filepath.Join(tmp, "home")
+	_ = os.MkdirAll(dataDir, 0o700)
+	_ = os.MkdirAll(homeDir, 0o700)
+
+	devMac := "11111111-1111-4111-8111-111111111111"
+	devGpu := "22222222-2222-4222-8222-222222222222"
+	sid1 := "antigravity:d916ffa1-e0f3-46f2-8df5-4aa01d95b54e"
+	sid2 := "antigravity:d916ffb2-e0f3-46f2-8df5-4aa01d95b54e"
+	sid3 := "codex:c0de1234-1111-2222-3333-444444444444"
+
+	sentByKey := map[string]map[string]any{}
+	createdByKey := map[string]map[string]any{}
+	var sendCalls atomic.Int32
+	var createCalls atomic.Int32
+	var failNextSend atomic.Bool
+	var omitKeyInResponse atomic.Bool
+	var lastSendArgs map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any            `json:"id"`
+			Method string         `json:"method"`
+			Params map[string]any `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		writeTool := func(payload any, isErr bool) {
+			raw, _ := json.Marshal(payload)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"content":           []map[string]any{{"type": "text", "text": string(raw)}},
+					"structuredContent": payload,
+					"isError":           isErr,
+				},
+			})
+		}
+		if req.Method == "initialize" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{"protocolVersion": mcp.ProtocolVersion, "serverInfo": map[string]any{"name": "mock", "version": "3.0.0"}},
+			})
+			return
+		}
+		name, _ := req.Params["name"].(string)
+		args, _ := req.Params["arguments"].(map[string]any)
+		switch name {
+		case "list_devices":
+			writeTool(map[string]any{
+				"devices": []map[string]any{
+					{"id": devMac, "name": "mac", "platform": "macos", "presence": "online"},
+					{"id": devGpu, "name": "gpu-box", "platform": "linux", "presence": "online"},
+				},
+				"total": 2,
+			}, false)
+		case "list_sessions":
+			sessions := []map[string]any{
+				{"id": sid1, "title": "aa 全站", "agent": "antigravity", "device_id": devMac, "device_name": "mac", "state": "idle", "updated_at": time.Now().UTC().Format(time.RFC3339)},
+				{"id": sid2, "title": "Dup Build", "agent": "antigravity", "device_id": devMac, "device_name": "mac", "state": "idle", "updated_at": time.Now().UTC().Format(time.RFC3339)},
+				{"id": sid3, "title": "Dup Build", "agent": "codex", "device_id": devGpu, "device_name": "gpu-box", "state": "idle", "updated_at": time.Now().UTC().Format(time.RFC3339)},
+			}
+			writeTool(map[string]any{"sessions": sessions, "total": len(sessions), "offset": 0, "has_more": false}, false)
+		case "read_session":
+			sid, _ := args["session_id"].(string)
+			title := "aa 全站"
+			if sid == sid2 || sid == sid3 {
+				title = "Dup Build"
+			}
+			writeTool(map[string]any{
+				"session": map[string]any{"id": sid, "device_id": args["device_id"], "title": title, "agent": "antigravity", "status": "idle"},
+				"turns":   []map[string]any{{"seq": 1, "status": "completed", "items": []map[string]any{{"type": "message", "text": "ok"}}}},
+			}, false)
+		case "send_message":
+			if failNextSend.CompareAndSwap(true, false) {
+				writeTool("temporary upstream disconnect", true)
+				return
+			}
+			lastSendArgs = args
+			key, _ := args["client_msg_id"].(string)
+			if prev, ok := sentByKey[key]; ok && key != "" {
+				replay := map[string]any{"outcome": prev["outcome"], "client_msg_id": key, "deduplicated": true}
+				writeTool(replay, false)
+				return
+			}
+			sendCalls.Add(1)
+			resp := map[string]any{"outcome": "started"}
+			if !omitKeyInResponse.Load() {
+				resp["client_msg_id"] = key
+			}
+			if key != "" {
+				sentByKey[key] = resp
+			}
+			writeTool(resp, false)
+		case "create_session":
+			key, _ := args["idempotency_key"].(string)
+			if prev, ok := createdByKey[key]; ok && key != "" {
+				writeTool(map[string]any{
+					"device_id":       prev["device_id"],
+					"session_id":      prev["session_id"],
+					"session":         prev["session"],
+					"idempotency_key": key,
+					"deduplicated":    true,
+				}, false)
+				return
+			}
+			createCalls.Add(1)
+			newSid := "codex:99998888-7777-6666-5555-444444444444"
+			resp := map[string]any{
+				"device_id":  args["device_id"],
+				"session_id": newSid,
+				"session":    map[string]any{"id": newSid, "device_id": args["device_id"], "title": args["title"], "agent": args["agent"], "status": "running"},
+			}
+			if !omitKeyInResponse.Load() {
+				resp["idempotency_key"] = key
+			}
+			if key != "" {
+				createdByKey[key] = resp
+			}
+			writeTool(resp, false)
+		default:
+			writeTool(map[string]any{"ok": true}, false)
+		}
+	}))
+	defer srv.Close()
+
+	runWithStdin := func(stdinText string, argv ...string) (int, string, string) {
+		var stdout, stderr bytes.Buffer
+		full := append([]string{"--data-dir", dataDir, "--endpoint", srv.URL, "--token", "tok_test"}, argv...)
+		code := cli.Run(context.Background(), full, cli.IO{
+			Stdout:    &stdout,
+			Stderr:    &stderr,
+			Stdin:     strings.NewReader(stdinText),
+			IsTTY:     false,
+			HomeDir:   homeDir,
+			EnvLookup: func(string) string { return "" },
+		})
+		return code, stdout.String(), stderr.String()
+	}
+
+	// 1. `sessions` assigns s1/s2/s3 and prints shortened 8-char IDs, while `--json` keeps full IDs
+	code, out, stderr := runWithStdin("", "sessions")
+	if code != 0 || stderr != "" {
+		t.Fatalf("sessions failed: code=%d stderr=%q", code, stderr)
+	}
+	if !strings.Contains(out, "1. [s1]") || !strings.Contains(out, "(antigravity:d916ffa1)") || strings.Contains(out, "d916ffa1-e0f3-46f2") {
+		t.Fatalf("expected slim sessions list with s1 handle and 8-char prefix:\n%s", out)
+	}
+	code, jsonOut, _ := runWithStdin("", "sessions", "--json")
+	if code != 0 || !strings.Contains(jsonOut, sid1) || !strings.Contains(jsonOut, `"handle":"s1"`) {
+		t.Fatalf("expected --json to preserve full ID and include handle:\n%s", jsonOut)
+	}
+
+	// 2. List index `1` -> read s1, sets implicit last_session
+	code, out, stderr = runWithStdin("", "sessions", "read", "1")
+	if code != 0 || !strings.Contains(out, "session: s1 (antigravity:d916ffa1), device: mac") {
+		t.Fatalf("read by list index failed: code=%d stderr=%q out=%s", code, stderr, out)
+	}
+
+	// 3. 0-arg `sessions read` targets implicit last_session
+	code, out, stderr = runWithStdin("", "sessions", "read")
+	if code != 0 || !strings.Contains(out, "aa 全站") {
+		t.Fatalf("implicit last_session read failed: code=%d stderr=%q out=%s", code, stderr, out)
+	}
+
+	// 4. Prefix (`antigravity:d916ffa1` and bare `d916ffa1`) and unique title (`aa 全站`) resolve cleanly
+	for _, ref := range []string{"s1", "antigravity:d916ffa1", "d916ffa1", "aa 全站"} {
+		code, out, stderr = runWithStdin("", "sessions", "read", ref)
+		if code != 0 || !strings.Contains(out, "aa 全站") {
+			t.Fatalf("read by %q failed: code=%d stderr=%q out=%s", ref, code, stderr, out)
+		}
+	}
+
+	// 5. Implicit last session send via `-` (stdin with trailing newline) -> strips trailing newline, auto-generates client_msg_id, echoes full target!
+	code, out, stderr = runWithStdin("line 1\nline 2 with `backticks`\n", "sessions", "send", "-")
+	if code != 0 || stderr != "" {
+		t.Fatalf("implicit stdin send failed: code=%d stderr=%q", code, stderr)
+	}
+	if lastSendArgs["text"] != "line 1\nline 2 with `backticks`" {
+		t.Fatalf("expected trailing newline stripped, got %q", lastSendArgs["text"])
+	}
+	if !strings.Contains(out, `Sent message to "aa 全站" (s1 · antigravity:d916ffa1) on mac (client_msg_id: msg_`) {
+		t.Fatalf("expected full resolved target + client_msg_id echo:\n%s", out)
+	}
+
+	// 6. Guard: `sessions send s1` (missing text) MUST NOT send "s1" as prose to last_session!
+	code, _, stderr = runWithStdin("", "sessions", "send", "s1")
+	if code != mcp.ExitUsage || !strings.Contains(stderr, "Missing message text") {
+		t.Fatalf("expected usage error when passing bare handle without text, got code=%d stderr=%q", code, stderr)
+	}
+
+	// 7. 1-arg prose targets implicit last_session cleanly
+	code, out, stderr = runWithStdin("", "sessions", "send", "Continue checking tests")
+	if code != 0 || !strings.Contains(out, `Sent message to "aa 全站" (s1 · antigravity:d916ffa1) on mac`) {
+		t.Fatalf("1-arg prose send failed: code=%d stderr=%q out=%s", code, stderr, out)
+	}
+
+	// 8. Explicit --client-msg-id deduplicates on retry & failure prints retry hint
+	failNextSend.Store(true)
+	code, _, stderr = runWithStdin("", "sessions", "send", "s1", "retry payload", "--client-msg-id", "msg_retry_1")
+	if code == 0 || !strings.Contains(stderr, "--client-msg-id msg_retry_1") {
+		t.Fatalf("expected retry hint with --client-msg-id on send failure, got code=%d stderr=%q", code, stderr)
+	}
+	beforeSendCount := sendCalls.Load()
+	code, out, stderr = runWithStdin("", "sessions", "send", "s1", "retry payload", "--client-msg-id", "msg_retry_1")
+	if code != 0 || sendCalls.Load() != beforeSendCount+1 {
+		t.Fatalf("first retry send failed: code=%d stderr=%q", code, stderr)
+	}
+	code, out, stderr = runWithStdin("", "sessions", "send", "s1", "retry payload", "--client-msg-id", "msg_retry_1")
+	if code != 0 || sendCalls.Load() != beforeSendCount+1 || !strings.Contains(out, "already delivered (deduplicated)") {
+		t.Fatalf("second retry should deduplicate: code=%d calls=%d out=%s stderr=%q", code, sendCalls.Load(), out, stderr)
+	}
+
+	// 9. `sessions create` idempotency key deduplicates and echoes handle + key
+	code, out, stderr = runWithStdin("", "sessions", "create", "mac", "codex", "-t", "CI Fix", "-p", "Fix CI", "--idempotency-key", "req_ci_1")
+	if code != 0 || createCalls.Load() != 1 || !strings.Contains(out, `(idempotency_key: req_ci_1)`) || !strings.Contains(out, `"CI Fix"`) {
+		t.Fatalf("first create failed: code=%d stderr=%q out=%s", code, stderr, out)
+	}
+	code, out, stderr = runWithStdin("", "sessions", "create", "mac", "codex", "-t", "CI Fix", "-p", "Fix CI", "--idempotency-key", "req_ci_1")
+	if code != 0 || createCalls.Load() != 1 || !strings.Contains(out, "deduplicated, idempotency_key: req_ci_1") {
+		t.Fatalf("second create should deduplicate: code=%d calls=%d out=%s stderr=%q", code, createCalls.Load(), out, stderr)
+	}
+
+	// 10. Write safety: ambiguous title AND ambiguous prefix MUST fail with ExitUsage and list candidates!
+	callsBeforeAmbig := sendCalls.Load()
+	code, _, stderr = runWithStdin("", "sessions", "send", "Dup Build", "hello")
+	if code != mcp.ExitUsage || sendCalls.Load() != callsBeforeAmbig || !strings.Contains(stderr, "ambiguous") || !strings.Contains(stderr, "[s2]") || !strings.Contains(stderr, "[s3]") {
+		t.Fatalf("ambiguous title write should fail with candidates: code=%d calls=%d stderr=%q", code, sendCalls.Load(), stderr)
+	}
+	code, _, stderr = runWithStdin("", "sessions", "send", "antigravity:d916ff", "hello")
+	if code != mcp.ExitUsage || sendCalls.Load() != callsBeforeAmbig || !strings.Contains(stderr, "ambiguous") {
+		t.Fatalf("ambiguous prefix write should fail: code=%d calls=%d stderr=%q", code, sendCalls.Load(), stderr)
+	}
+
+	// 11. Backward compatibility: older server omitting client_msg_id in response still works & exposes key in --json
+	omitKeyInResponse.Store(true)
+	code, jsonOut, stderr = runWithStdin("", "sessions", "send", "s1", "legacy server test", "--client-msg-id", "msg_legacy_1", "--json")
+	if code != 0 || !strings.Contains(jsonOut, `"client_msg_id":"msg_legacy_1"`) {
+		t.Fatalf("legacy server backward compat failed: code=%d stderr=%q out=%s", code, stderr, jsonOut)
 	}
 }

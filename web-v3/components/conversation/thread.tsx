@@ -23,9 +23,11 @@ import { blobUrlToBase64, isNativeMobileBridgeActive, nativeImageViewer } from '
 import { LocalFileOpenButton } from '@/components/workbench/local-file-actions'
 import { cn } from '@/lib/utils'
 import { resolveDevicePath, tildePath } from '@/lib/workbench/tree'
+import { parseCompiledComposerPrompt } from '@/lib/workbench/composer-mentions'
 import type { TimelineState } from '@/lib/timeline/store'
 import { useThreadEnv } from './env'
 import { InitialSnapshotIdsContext, Markdown, useIsInitialSnapshotMessage } from './markdown'
+import { UserMessageContent } from './mention-pill'
 import { DetailProvider, StepGroup, type DetailMode, type StepContext } from './steps'
 import { formatBytes, formatTokens } from './text'
 import { replyText, segmentsOf, TurnCache, userText, type Segment, type TurnData } from './turns'
@@ -169,7 +171,9 @@ export function Thread({
             <MessageContent>
               <MessageHeader className="justify-end">{t('conv.queuedHint')}</MessageHeader>
               <Bubble align="end" variant="outline">
-                <BubbleContent className="whitespace-pre-wrap text-muted-foreground">{q.content}</BubbleContent>
+                <BubbleContent className="whitespace-pre-wrap text-muted-foreground">
+                  <UserMessageContent text={q.content} />
+                </BubbleContent>
               </Bubble>
             </MessageContent>
           </Message>
@@ -259,22 +263,24 @@ function UserTurn({
   const env = useThreadEnv()
   const { t } = useI18n()
   const text = userText(message)
+  const parsedMentions = useMemo(() => parseCompiledComposerPrompt(text), [text])
+  const displayText = parsedMentions ? parsedMentions.displayText : text
   const isMobileEmbed =
     typeof document !== 'undefined' && document.documentElement.dataset.mobileEmbed === 'true'
   // Desktop keeps character/newline heuristic AND measures rendered height so wrapped CJK / narrow-pane
   // messages exceeding max-h-64 (256px) fold cleanly too; mobile embed measures exact rendered lines
   // (> 6 rendered lines folds cleanly to 5 visible lines so long prompts never swallow the screen).
-  const desktopHeuristicLong = !isMobileEmbed && (text.length > 900 || text.split('\n').length > 14)
+  const desktopHeuristicLong = !isMobileEmbed && (displayText.length > 900 || displayText.split('\n').length > 14)
   const [desktopMeasuredLong, setDesktopMeasuredLong] = useState(false)
   // Short messages (<= 100 chars and <= 4 explicit newlines) cannot wrap past 6 lines on any phone/tablet;
   // skipping DOM measurement & ResizeObserver eliminates forced synchronous layouts while scrolling.
-  const newlineCount = isMobileEmbed ? text.split('\n').length - 1 : 0
-  const mayNeedMobileFold = isMobileEmbed && (text.length > 100 || newlineCount >= 4)
+  const newlineCount = isMobileEmbed ? displayText.split('\n').length - 1 : 0
+  const mayNeedMobileFold = isMobileEmbed && (displayText.length > 100 || newlineCount >= 4)
   // Start clearly-long user prompts pre-collapsed on frame 0 (mirroring desktop's `desktopHeuristicLong`)
   // so prepending an older turn with a huge prompt never spikes `scrollHeight` by +5,000px on frame 0 and
   // collapses a frame later (which otherwise makes the browser clamp `scrollTop` straight to the bottom).
   const mobileHeuristicLong =
-    mayNeedMobileFold && (text.length > 260 || newlineCount >= MOBILE_USER_FOLD_TRIGGER_LINES)
+    mayNeedMobileFold && (displayText.length > 260 || newlineCount >= MOBILE_USER_FOLD_TRIGGER_LINES)
   const foldCacheKey = message.id
   const [mobileFoldMetrics, setMobileFoldMetrics] = useState<{ long: boolean; collapsedMaxPx: number }>(() => {
     if (!mayNeedMobileFold) return { long: false, collapsedMaxPx: 145 }
@@ -375,7 +381,7 @@ function UserTurn({
                   id: 'copy-message',
                   label: t('contextMenu.copyMessage'),
                   icon: 'copy',
-                  onSelect: () => env.copy(text),
+                  onSelect: () => env.copy(displayText),
                 },
                 canRewind ? { type: 'separator' } : null,
                 canRewind
@@ -406,7 +412,12 @@ function UserTurn({
                     : undefined
                 }
               >
-                {text}
+                <UserMessageContent
+                  text={text}
+                  parsed={parsedMentions}
+                  onOpenMention={env.openMention}
+                  canOpenMention={env.canOpenMention}
+                />
               </div>
             </BubbleContent>
           </Bubble>
@@ -417,7 +428,7 @@ function UserTurn({
             onClick={() => setExpanded((v) => !v)}
             className="self-end px-2 text-xs text-muted-foreground transition-colors hover:text-foreground"
           >
-            {expanded ? t('conv.collapse') : t('conv.expandUser', { count: text.length })}
+            {expanded ? t('conv.collapse') : t('conv.expandUser', { count: displayText.length })}
           </button>
         )}
         <MessageFooter className="gap-0.5 transition-opacity pointer-fine:opacity-0 pointer-fine:group-hover/user:opacity-100 pointer-fine:focus-within:opacity-100">
@@ -426,7 +437,7 @@ function UserTurn({
           ) : (
             <>
               {text && (
-                <MessageAction label={t('conv.copy')} onClick={() => env.copy(text)}>
+                <MessageAction label={t('conv.copy')} onClick={() => env.copy(displayText)}>
                   <CopyIcon />
                 </MessageAction>
               )}
