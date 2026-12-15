@@ -4,7 +4,7 @@
 // so pending cross-device pairing requests can always be inspected and approved/rejected graphically even after closing
 // the floating SasApprovalDialog.
 import { useEffect, useState } from "react"
-import { LoaderCircleIcon, ShieldCheckIcon, ShieldXIcon, UsersIcon } from "lucide-react"
+import { LoaderCircleIcon, ShieldCheckIcon, ShieldXIcon, UsersIcon, WifiIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { useI18n } from "@/components/i18n-provider"
@@ -82,6 +82,7 @@ export function PendingPairingsList({ onResolved }: { onResolved?: () => void })
         const remaining = Math.max(0, Math.ceil((Date.parse(item.expires_at) - nowMs) / 1000))
         const busy = resolvingId === item.pairing_id
         const isCollaborator = item.role === "collaborator"
+        const isLanPairing = item.surface === "lan" || item.profile_id === "__lan__"
         const requesterDetail =
           item.requester_display_name?.trim() && item.requester_email?.trim()
             ? `${item.requester_display_name.trim()} (${item.requester_email.trim()})`
@@ -96,6 +97,12 @@ export function PendingPairingsList({ onResolved }: { onResolved?: () => void })
               <div className="min-w-0 space-y-0.5">
                 <div className="flex flex-wrap items-center gap-2">
                   <p className="truncate text-sm font-medium text-foreground">{item.client_label}</p>
+                  {isLanPairing && (
+                    <Badge variant="outline">
+                      <WifiIcon className="size-3" />
+                      {t("lan.pairingSurfaceBadge")}
+                    </Badge>
+                  )}
                   {isCollaborator && (
                     <Badge variant="warning">
                       <UsersIcon className="size-3" />

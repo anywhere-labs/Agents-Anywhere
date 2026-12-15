@@ -33,6 +33,7 @@ import {
 import { GlassPillGroup } from "@/components/ui/glass-pill"
 import { SidebarInset, SidebarProvider, useSidebar } from "@/components/ui/sidebar"
 import { OrchesSheet } from "@/components/orches/orches-sheet"
+import { AddLanDeviceDialog } from "@/components/workbench/add-lan-device-dialog"
 import { CommandPalette } from "@/components/workbench/command-palette"
 import { DeviceProblemIcon, DeviceStatusIcon } from "@/components/workbench/device-status"
 import { GlobalStatusCapsule } from "@/components/workbench/global-status-capsule"
@@ -186,6 +187,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
 
   const [registerOpen, setRegisterOpen] = useState(false)
   const [registerMethod, setRegisterMethod] = useState<RegisterDeviceMethod>("choose")
+  const [addLanDeviceOpen, setAddLanDeviceOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -269,6 +271,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
       setPaletteOpen(false)
       setOrchesSheetOpen(false)
       setRegisterOpen(false)
+      setAddLanDeviceOpen(false)
       setMobileLoginQrOpen(false)
       setShortcutsOpen(false)
     }
@@ -440,6 +443,9 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
       openRegisterDevice: (method?: RegisterDeviceMethod) => {
         setRegisterMethod(method === "desktop" || method === "cli" ? method : "choose")
         setRegisterOpen(true)
+      },
+      openAddLanDevice: () => {
+        setAddLanDeviceOpen(true)
       },
       openSettings: (section?: SettingsSection) => {
         setSettingsSection(section ?? null)
@@ -697,6 +703,9 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
           onOpenChange={setRegisterOpen}
           initialMethod={registerMethod}
         />
+        {desktopMode && (
+          <AddLanDeviceDialog open={addLanDeviceOpen} onOpenChange={setAddLanDeviceOpen} />
+        )}
         <MobileLoginQrDialog open={mobileLoginQrOpen} onOpenChange={setMobileLoginQrOpen} />
         <AnnouncementGate
           serverUrl={activeAccount?.serverUrl ?? preferences.defaultServerUrl ?? null}

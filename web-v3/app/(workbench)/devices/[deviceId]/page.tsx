@@ -29,6 +29,7 @@ import {
   Settings2Icon,
   SquarePenIcon,
   UsersIcon,
+  WifiIcon,
   XIcon,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -78,7 +79,7 @@ import { jitteredBackoffMs, sleepAbortableWithWake } from "@/lib/platform/networ
 import { useRouteParams } from "@/lib/platform/route-params"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { isImeComposing } from "@/lib/ui/ime"
-import { isSharedDevice, type ProjectRecordView, type SessionSummary } from "@/lib/types/v3"
+import { isLanDevice, isSharedDevice, type ProjectRecordView, type SessionSummary } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { isInstalled, type ListedAgent } from "@/lib/workbench/agents"
 import { deviceInfoCache, useDevice, useTemporarySessionContext } from "@/lib/workbench/device-info"
@@ -119,6 +120,7 @@ function resolveDeviceSettingsDeepLink(raw: string | null): DeviceSection | null
   const normalized = raw.trim().toLowerCase()
   if (normalized === "general" || normalized === "1") return "general"
   if (normalized === "encryption" || normalized === "remote" || normalized === "security") return "encryption"
+  if (normalized === "lan" || normalized === "local-network" || normalized === "network") return "lan"
   if (normalized === "permissions" || normalized === "mcp" || normalized === "external") return "permissions"
   if (normalized === "sharing" || normalized === "share" || normalized === "collaborators") return "sharing"
   if (normalized === "hidden" || normalized === "archived") return "hidden"
@@ -331,6 +333,7 @@ function DeviceWorkbenchPageInner() {
     desktopState,
     isLocalDevice,
     refreshDesktopState,
+    refreshLanPeers,
     refreshDevices,
     refreshSessions,
     refreshDeviceProjects,
@@ -355,9 +358,10 @@ function DeviceWorkbenchPageInner() {
   const deviceId = decodeURIComponent(params.deviceId ?? "")
   const { device, tunnelDevice, trust, encrypted, info, reload, tunnelManager } = useDevice(deviceId)
   const isLocal = Boolean(device?.is_local || isLocalDevice(deviceId))
+  const isLan = Boolean(device && isLanDevice(device))
   const isShared = Boolean(device && isSharedDevice(device))
   const sharedOwner = device?.owner_display_name?.trim() || t("devices.sharedBadge")
-  const unpaired = encrypted && !trust && !isLocal
+  const unpaired = encrypted && !trust && !isLocal && !isLan
   const status = info.status
   const settings = info.settings
   const tunnelError = info.error
@@ -377,7 +381,8 @@ function DeviceWorkbenchPageInner() {
         ? "conversations"
         : "overview"
   )
-  const activeTab: Tab = isShared && tab === "logs" ? "overview" : tab
+  const activeTab: Tab =
+    (isShared && tab === "logs") || (isLan && tab === "previews") ? "overview" : tab
   const [settingsOpen, setSettingsOpen] = useState(
     initialTab === "security" || initialDeepLinkSection !== null
   )
@@ -852,7 +857,7 @@ function DeviceWorkbenchPageInner() {
     const next = editingName?.trim()
     setEditingName(null)
     if (!next || next === device.name) return
-    if (!isLocal && !controlClient) return
+    if (!isLocal && !isLan && !controlClient) return
     void call(() => renameCurrentDevice(next), t("common.saved"))
   }
 
@@ -860,6 +865,10 @@ function DeviceWorkbenchPageInner() {
     void reload()
     void deviceAgents.search()
     void refreshDeviceProjects(device.id)
+    if (isLan) {
+      void refreshLanPeers()
+      return
+    }
     if (isLocal && !desktopState?.status?.online) {
       void refreshDesktopState()
       return
@@ -1059,15 +1068,30 @@ function DeviceWorkbenchPageInner() {
               title={liveDeviceState.label}
               className="flex shrink-0 items-center gap-1.5 text-sm text-muted-foreground"
             >
-              <span
-                className={cn(
-                  "size-2 rounded-full",
-                  !online ? "bg-muted-foreground/40" : degraded ? "bg-warning" : deviceColor.dotClass
-                )}
-              />
+              {isLan ? (
+                <WifiIcon
+                  aria-hidden="true"
+                  className={cn(
+                    "size-3.5 shrink-0",
+                    !online ? "text-muted-foreground/50" : degraded ? "text-warning" : deviceColor.textClass
+                  )}
+                />
+              ) : (
+                <span
+                  className={cn(
+                    "size-2 rounded-full",
+                    !online ? "bg-muted-foreground/40" : degraded ? "bg-warning" : deviceColor.dotClass
+                  )}
+                />
+              )}
               {!online ? t("device.offlineCached") : degraded ? t("devices.stateProblem") : t("devices.online")}
             </span>
-            {encrypted && <E2eeLockBadge paired={Boolean(trust || isLocalDevice(device.id))} compact className="shrink-0" />}
+            {isLan && device.lan_relay_host_name && (
+              <Badge variant="secondary" className="shrink-0">
+                {t("lan.badgeRelayed", { host: device.lan_relay_host_name })}
+              </Badge>
+            )}
+            {encrypted && <E2eeLockBadge paired={Boolean(trust || isLocalDevice(device.id) || isLan)} compact className="shrink-0" />}
           </div>
           <div ref={headerActionsRef} className="ml-auto flex shrink-0 items-center gap-1.5">
             {!unpaired && (
@@ -1130,12 +1154,55 @@ function DeviceWorkbenchPageInner() {
                 <TabsTrigger value="conversations">{t("device.tabConversations")}</TabsTrigger>
                 <TabsTrigger value="terminals">{t("devices.tabTerminals")}</TabsTrigger>
                 <TabsTrigger value="files">{t("devices.tabFiles")}</TabsTrigger>
-                <TabsTrigger value="previews">{t("device.tabPreviews")}</TabsTrigger>
+                {!isLan && <TabsTrigger value="previews">{t("device.tabPreviews")}</TabsTrigger>}
                 {!isShared && <TabsTrigger value="logs">{t("device.tabLogs")}</TabsTrigger>}
               </TabsList>
 
               {/* Overview */}
               <TabsContent value="overview" className="mt-6 space-y-8">
+                {isLan && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-card px-4 py-3 ring-1 ring-border/70">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <WifiIcon
+                        aria-hidden="true"
+                        className={cn(
+                          "size-4 shrink-0",
+                          !online ? "text-muted-foreground/50" : degraded ? "text-warning" : deviceColor.textClass
+                        )}
+                      />
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium text-foreground">
+                          {device.lan_relay_host_name
+                            ? t("lan.detailRelayedTitle", { host: device.lan_relay_host_name })
+                            : t("lan.badgeDirect")}
+                        </p>
+                        <p className="truncate text-xs text-muted-foreground">
+                          {device.lan_relay_host_name
+                            ? online
+                              ? t("lan.detailRelayedHint", {
+                                  host: device.lan_relay_host_name,
+                                  target: device.name,
+                                })
+                              : t("lan.detailRelayedOffline", { host: device.lan_relay_host_name })
+                            : device.lan_endpoint
+                              ? `${t("lan.detailDirectHint")} · ${device.lan_endpoint}`
+                              : t("lan.detailDirectHint")}
+                        </p>
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={() => {
+                        setSettingsSection("general")
+                        setSettingsOpen(true)
+                      }}
+                    >
+                      {t("lan.detailManage")}
+                    </Button>
+                  </div>
+                )}
                 <DeviceAgents
                   tunnelManager={tunnelManager}
                   device={tunnelDevice}
@@ -1956,15 +2023,17 @@ function DeviceWorkbenchPageInner() {
               </TabsContent>
 
               {/* Previews */}
-              <TabsContent value="previews" className="mt-6">
-                <DevicePreviewsPanel
-                  tunnelManager={tunnelManager}
-                  device={tunnelDevice}
-                  online={online}
-                  encrypted={encrypted}
-                  privateOnly={isShared}
-                />
-              </TabsContent>
+              {!isLan && (
+                <TabsContent value="previews" className="mt-6">
+                  <DevicePreviewsPanel
+                    tunnelManager={tunnelManager}
+                    device={tunnelDevice}
+                    online={online}
+                    encrypted={encrypted}
+                    privateOnly={isShared}
+                  />
+                </TabsContent>
+              )}
 
               {/* Logs */}
               {!isShared && (
@@ -1996,7 +2065,7 @@ function DeviceWorkbenchPageInner() {
         onPair={() => setPairOpen(true)}
         onUnpin={() => removeLocalDeviceTrust(deviceId)}
         onDelete={
-          !isShared && (!isLocal || Boolean(desktopState?.status?.mode))
+          !isShared && !isLan && (!isLocal || Boolean(desktopState?.status?.mode))
             ? () => setDeleteOpen(true)
             : undefined
         }

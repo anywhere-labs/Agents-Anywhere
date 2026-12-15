@@ -21,6 +21,7 @@ import {
   ShieldCheckIcon,
   SlidersHorizontalIcon,
   UsersIcon,
+  WifiIcon,
   ZapIcon,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -38,6 +39,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { AgentIcon } from "@/components/workbench/agent-icon"
+import { DeviceLanSettings, LanPeerConnectionSection } from "@/components/workbench/device-lan-settings"
 import { DeviceRemoteUpdateCard } from "@/components/workbench/device-remote-update-card"
 import { DeviceSharePanel } from "@/components/workbench/device-share-panel"
 import { DEVICE_COLOR_PALETTE, DeviceColorSwatchGroup, resolveDeviceColor } from "@/components/workbench/device-status"
@@ -52,6 +54,7 @@ import { formatKeyFingerprint } from "@/lib/mesh/pairing"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import {
+  isLanDevice,
   isSharedDevice,
   type DeviceMode,
   type DeviceRecord,
@@ -73,9 +76,9 @@ import {
 
 type TunnelDevice = Pick<
   DeviceRecord,
-  "id" | "mode_hint" | "presence" | "color" | "ownership" | "owner_display_name" | "share_id"
+  "id" | "mode_hint" | "presence" | "color" | "ownership" | "owner_display_name" | "share_id" | "is_lan"
 >
-export type DeviceSection = "general" | "encryption" | "permissions" | "sharing" | "hidden"
+export type DeviceSection = "general" | "lan" | "encryption" | "permissions" | "sharing" | "hidden"
 
 const IDLE_SLEEP_OPTIONS: (number | null)[] = [900, 1800, 3600, 7200, null]
 
@@ -301,14 +304,19 @@ export function DeviceSettingsDialog({
     ? (localStatus?.mode ?? "normal")
     : preferMode
 
+  const isLan = Boolean(device && isLanDevice(device))
+  const showLanTab = Boolean(isLocal && localBridge?.lan)
   // External Control tab is shown on all owned normal devices AND on local encrypted Desktop devices
   // (where it controls loopback `127.0.0.1` Local MCP only; Cloud MCP remains strictly blocked).
-  const showPermissionsTab = !isShared && (!encrypted || Boolean(isLocal && bridge))
-  const showEncryptionTab = !isShared || encrypted
-  const showSharingTab = !isShared && Boolean(activeAccount)
+  const showPermissionsTab = !isShared && !isLan && (!encrypted || Boolean(isLocal && bridge))
+  const showEncryptionTab = !isLan && (!isShared || encrypted)
+  const showSharingTab = !isShared && !isLan && Boolean(activeAccount)
 
   const sections: SplitSection<DeviceSection>[] = [
     { id: "general", label: t("settings.nav.general"), Icon: SlidersHorizontalIcon },
+    ...(showLanTab
+      ? [{ id: "lan" as const, label: t("lan.tab"), Icon: WifiIcon }]
+      : []),
     ...(showEncryptionTab
       ? [
           {
@@ -844,7 +852,16 @@ export function DeviceSettingsDialog({
                   />
                 </Group>
               )}
-              {!isShared && device && (
+              {isLan && device && (
+                <LanPeerConnectionSection
+                  peerDeviceId={device.id}
+                  onRemoved={() => {
+                    onOpenChange(false)
+                    onLeftShare?.()
+                  }}
+                />
+              )}
+              {!isShared && !isLan && device && (
                 <DeviceRemoteUpdateCard
                   open={open && shown === "general"}
                   deviceName={name}
@@ -892,6 +909,10 @@ export function DeviceSettingsDialog({
                 )
               )}
             </>
+          )}
+
+          {shown === "lan" && isLocal && localBridge?.lan && (
+            <DeviceLanSettings active={open && shown === "lan"} />
           )}
 
           {shown === "encryption" && isLocal && localBridge && (

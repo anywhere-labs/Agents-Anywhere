@@ -54,6 +54,7 @@ import {
   Trash2Icon,
   UserPlusIcon,
   UsersIcon,
+  WifiIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 
@@ -275,6 +276,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     openMobileLoginQr,
     openPalette,
     openRegisterDevice,
+    openAddLanDevice,
     openSettings,
     openSignIn,
     requestNormalFallbackConfirm,
@@ -1954,7 +1956,42 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
           label={t("shell.navDevices")}
           open={devicesSectionOpen}
           actions={
-            activeAccount ? (
+            desktopMode && activeAccount ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={
+                    <button
+                      type="button"
+                      aria-label={t("wb.addDevice")}
+                      title={t("wb.addDevice")}
+                      className="flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
+                    />
+                  }
+                >
+                  <PlusIcon className="size-3.5" />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-44">
+                  <DropdownMenuItem onClick={() => openAddLanDevice()}>
+                    <WifiIcon className="size-3.5" />
+                    {t("lan.sidebarAddLan")}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => openRegisterDevice()}>
+                    <CloudIcon className="size-3.5" />
+                    {t("lan.sidebarAddCloud")}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : desktopMode ? (
+              <button
+                type="button"
+                aria-label={t("lan.addDevice")}
+                title={t("lan.addDevice")}
+                onClick={() => openAddLanDevice()}
+                className="flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:outline-none"
+              >
+                <PlusIcon className="size-3.5" />
+              </button>
+            ) : activeAccount ? (
               <button
                 type="button"
                 aria-label={t("wb.addDevice")}

@@ -26,8 +26,21 @@ import type {
   FactoryResetExportResult,
   FactoryResetProgressEvent,
   FactoryResetResult,
+  LanPairedClientInfo,
+  LanPeerInfo,
+  LanStatus,
   LocalAdminAccessToken,
   LocalAdminAuthStatus,
+  LocalAdminLanDiscoverResponse,
+  LocalAdminLanPairedClientsResponse,
+  LocalAdminLanPairingQr,
+  LocalAdminLanPeerPairCancelResponse,
+  LocalAdminLanPeerPairPollResponse,
+  LocalAdminLanPeerPairStartResponse,
+  LocalAdminLanPeerRemoveResponse,
+  LocalAdminLanPeersResponse,
+  LocalAdminLanProbeResponse,
+  LocalAdminLanRevokeResponse,
   LocalAdminLocalMcpConfig,
   LocalAdminLoginCancelResponse,
   LocalAdminLoginHandoffStart,
@@ -145,6 +158,22 @@ const IPC = {
 
   notificationsShow: "aa:notifications:show",
   notificationsSetBadge: "aa:notifications:set-badge",
+
+  lanStatus: "aa:lan:status",
+  lanUpdateSettings: "aa:lan:update-settings",
+  lanCreatePairingQr: "aa:lan:create-pairing-qr",
+  lanListPairedClients: "aa:lan:list-paired-clients",
+  lanUpdatePairedClient: "aa:lan:update-paired-client",
+  lanRevokePairedClient: "aa:lan:revoke-paired-client",
+  lanDiscover: "aa:lan:discover",
+  lanProbe: "aa:lan:probe",
+  lanPeerPairStart: "aa:lan:peer-pair-start",
+  lanPeerPairPoll: "aa:lan:peer-pair-poll",
+  lanPeerPairCancel: "aa:lan:peer-pair-cancel",
+  lanPeerList: "aa:lan:peer-list",
+  lanPeerUpdate: "aa:lan:peer-update",
+  lanPeerRemove: "aa:lan:peer-remove",
+  lanPeerReconnect: "aa:lan:peer-reconnect",
 } as const;
 
 function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
@@ -299,6 +328,59 @@ const bridge: DesktopBridge = {
   notifications: Object.freeze({
     show: (payload: DesktopNotificationPayload) => invoke<boolean>(IPC.notificationsShow, payload),
     setBadge: (count: number) => invoke<void>(IPC.notificationsSetBadge, count),
+  }),
+  lan: Object.freeze({
+    status: () => invoke<LanStatus>(IPC.lanStatus),
+    updateSettings: (patch: {
+      enabled?: boolean;
+      port?: number;
+      bind_mode?: "all" | "selected";
+      selected_interfaces?: string[];
+      custom_endpoints?: string[];
+      mdns_enabled?: boolean;
+      allow_jump_relay?: boolean;
+      allow_being_relayed?: boolean;
+    }) => invoke<LanStatus>(IPC.lanUpdateSettings, patch ?? {}),
+    createPairingQr: (ttlSeconds?: number) =>
+      invoke<LocalAdminLanPairingQr>(IPC.lanCreatePairingQr, ttlSeconds),
+    listPairedClients: () => invoke<LocalAdminLanPairedClientsResponse>(IPC.lanListPairedClients),
+    updatePairedClient: (input: {
+      client_pub_key: string;
+      allow_relay_through?: boolean;
+      client_label?: string;
+    }) => invoke<LanPairedClientInfo>(IPC.lanUpdatePairedClient, input),
+    revokePairedClient: (clientPubKey: string) =>
+      invoke<LocalAdminLanRevokeResponse>(IPC.lanRevokePairedClient, clientPubKey),
+    discover: (input?: { timeout_ms?: number; known_device_ids?: string[] }) =>
+      invoke<LocalAdminLanDiscoverResponse>(IPC.lanDiscover, input ?? {}),
+    probe: (input: {
+      endpoints: string[];
+      expected_device_id?: string;
+      expected_e2e_public_key?: string;
+    }) => invoke<LocalAdminLanProbeResponse>(IPC.lanProbe, input),
+    startPeerPairing: (input: {
+      uri?: string;
+      endpoints?: string[];
+      client_label?: string;
+      allow_relay?: boolean;
+      known_device_ids?: string[];
+    }) => invoke<LocalAdminLanPeerPairStartResponse>(IPC.lanPeerPairStart, input),
+    pollPeerPairing: (pairingId: string) =>
+      invoke<LocalAdminLanPeerPairPollResponse>(IPC.lanPeerPairPoll, pairingId),
+    cancelPeerPairing: (pairingId: string) =>
+      invoke<LocalAdminLanPeerPairCancelResponse>(IPC.lanPeerPairCancel, pairingId),
+    listPeers: () => invoke<LocalAdminLanPeersResponse>(IPC.lanPeerList),
+    updatePeer: (input: {
+      peer_device_id: string;
+      allow_relay?: boolean;
+      pinned_endpoint?: string | null;
+      custom_endpoints?: string[];
+      name?: string;
+    }) => invoke<LanPeerInfo>(IPC.lanPeerUpdate, input),
+    removePeer: (peerDeviceId: string) =>
+      invoke<LocalAdminLanPeerRemoveResponse>(IPC.lanPeerRemove, peerDeviceId),
+    reconnectPeer: (peerDeviceId: string) =>
+      invoke<LanPeerInfo>(IPC.lanPeerReconnect, peerDeviceId),
   }),
   openExternal: (url: string) => invoke<void>(IPC.openExternal, url),
   showContextMenu: (

@@ -26,9 +26,22 @@ import { Mesh, Router } from "meshcall";
 import {
   LocalAdminClient,
   type DeviceRemoteUpdateState,
+  type LanPairedClientInfo,
+  type LanPeerInfo,
+  type LanStatus,
   type LocalAdminAccessToken,
   type LocalAdminAuthStatus,
   type LocalAdminHostUpdateCommand,
+  type LocalAdminLanDiscoverResponse,
+  type LocalAdminLanPairedClientsResponse,
+  type LocalAdminLanPairingQr,
+  type LocalAdminLanPeerPairCancelResponse,
+  type LocalAdminLanPeerPairPollResponse,
+  type LocalAdminLanPeerPairStartResponse,
+  type LocalAdminLanPeerRemoveResponse,
+  type LocalAdminLanPeersResponse,
+  type LocalAdminLanProbeResponse,
+  type LocalAdminLanRevokeResponse,
   type LocalAdminLocalMcpConfig,
   type LocalAdminLoginCancelResponse,
   type LocalAdminLoginHandoffStart,
@@ -1525,5 +1538,136 @@ export class ConnectorSupervisor extends EventEmitter {
   }): Promise<void> {
     if (!this.#localAdmin) return;
     await this.#localAdmin.set_service_proxy(input.mode, input.url, input.no_proxy);
+  }
+
+  // ── Independent LAN / VPN service & outbound LAN peers ──
+
+  async getLanStatus(): Promise<LanStatus> {
+    return this.#requireAdmin().lan_status();
+  }
+
+  async updateLanSettings(patch: {
+    enabled?: boolean;
+    port?: number;
+    bind_mode?: "all" | "selected";
+    selected_interfaces?: string[];
+    custom_endpoints?: string[];
+    mdns_enabled?: boolean;
+    allow_jump_relay?: boolean;
+    allow_being_relayed?: boolean;
+  }): Promise<LanStatus> {
+    const admin = this.#requireAdmin();
+    const res = await admin.lan_update_settings(
+      patch.enabled,
+      patch.port,
+      patch.bind_mode,
+      patch.selected_interfaces,
+      patch.custom_endpoints,
+      patch.mdns_enabled,
+      patch.allow_jump_relay,
+      patch.allow_being_relayed,
+    );
+    this.#status = await admin.status();
+    this.#emitState();
+    return res;
+  }
+
+  async createLanPairingQr(ttlSeconds?: number): Promise<LocalAdminLanPairingQr> {
+    return this.#requireAdmin().lan_create_pairing_qr(ttlSeconds);
+  }
+
+  async listLanPairedClients(): Promise<LocalAdminLanPairedClientsResponse> {
+    return this.#requireAdmin().lan_list_paired_clients();
+  }
+
+  async updateLanPairedClient(input: {
+    client_pub_key: string;
+    allow_relay_through?: boolean;
+    client_label?: string;
+  }): Promise<LanPairedClientInfo> {
+    return this.#requireAdmin().lan_update_paired_client(
+      input.client_pub_key,
+      input.allow_relay_through,
+      input.client_label,
+    );
+  }
+
+  async revokeLanPairedClient(clientPubKey: string): Promise<LocalAdminLanRevokeResponse> {
+    return this.#requireAdmin().lan_revoke_paired_client(clientPubKey);
+  }
+
+  async discoverLanDevices(input?: {
+    timeout_ms?: number;
+    known_device_ids?: string[];
+  }): Promise<LocalAdminLanDiscoverResponse> {
+    return this.#requireAdmin().lan_discover(input?.timeout_ms, input?.known_device_ids, {
+      timeoutMs: 12_000,
+    });
+  }
+
+  async probeLanEndpoints(input: {
+    endpoints: string[];
+    expected_device_id?: string;
+    expected_e2e_public_key?: string;
+  }): Promise<LocalAdminLanProbeResponse> {
+    return this.#requireAdmin().lan_probe(
+      input.endpoints,
+      input.expected_device_id,
+      input.expected_e2e_public_key,
+      { timeoutMs: 10_000 },
+    );
+  }
+
+  async startLanPeerPairing(input: {
+    uri?: string;
+    endpoints?: string[];
+    client_label?: string;
+    allow_relay?: boolean;
+    known_device_ids?: string[];
+  }): Promise<LocalAdminLanPeerPairStartResponse> {
+    return this.#requireAdmin().lan_peer_pair_start(
+      input.uri,
+      input.endpoints,
+      input.client_label,
+      input.allow_relay,
+      input.known_device_ids,
+      { timeoutMs: 15_000 },
+    );
+  }
+
+  async pollLanPeerPairing(pairingId: string): Promise<LocalAdminLanPeerPairPollResponse> {
+    return this.#requireAdmin().lan_peer_pair_poll(pairingId, { timeoutMs: 10_000 });
+  }
+
+  async cancelLanPeerPairing(pairingId: string): Promise<LocalAdminLanPeerPairCancelResponse> {
+    return this.#requireAdmin().lan_peer_pair_cancel(pairingId);
+  }
+
+  async listLanPeers(): Promise<LocalAdminLanPeersResponse> {
+    return this.#requireAdmin().lan_peer_list();
+  }
+
+  async updateLanPeer(input: {
+    peer_device_id: string;
+    allow_relay?: boolean;
+    pinned_endpoint?: string | null;
+    custom_endpoints?: string[];
+    name?: string;
+  }): Promise<LanPeerInfo> {
+    return this.#requireAdmin().lan_peer_update(
+      input.peer_device_id,
+      input.allow_relay,
+      input.pinned_endpoint,
+      input.custom_endpoints,
+      input.name,
+    );
+  }
+
+  async removeLanPeer(peerDeviceId: string): Promise<LocalAdminLanPeerRemoveResponse> {
+    return this.#requireAdmin().lan_peer_remove(peerDeviceId);
+  }
+
+  async reconnectLanPeer(peerDeviceId: string): Promise<LanPeerInfo> {
+    return this.#requireAdmin().lan_peer_reconnect(peerDeviceId, { timeoutMs: 15_000 });
   }
 }

@@ -1554,10 +1554,10 @@ export function partitionSidebarSessions<T extends Pick<SessionSummary, "id" | "
  * Desktop's own local Connector (`is_local` / `isLocalDevice`) speaks loopback `127.0.0.1` and stays on Page 1.
  */
 export function isRemoteEncryptedDevice(
-  dev: Pick<DeviceRecord, "id" | "mode_hint" | "is_local">,
+  dev: Pick<DeviceRecord, "id" | "mode_hint" | "is_local" | "is_lan">,
   opts: { isLocalDevice?: (id: string) => boolean; hasTrust?: boolean } = {}
 ): boolean {
-  const local = Boolean(dev.is_local || opts.isLocalDevice?.(dev.id))
+  const local = Boolean(dev.is_local || dev.is_lan || opts.isLocalDevice?.(dev.id))
   if (local) return false
   return dev.mode_hint === "encrypted" || Boolean(opts.hasTrust)
 }

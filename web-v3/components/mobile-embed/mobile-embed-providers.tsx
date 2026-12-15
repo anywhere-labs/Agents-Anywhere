@@ -566,6 +566,8 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
       desktopState: null,
       isLocalDevice: () => false,
       refreshDesktopState: async () => undefined,
+      lanPeers: [],
+      refreshLanPeers: async () => undefined,
       devices,
       devicesLoaded: true,
       deviceTrusts,
