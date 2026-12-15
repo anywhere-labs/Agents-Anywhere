@@ -7,9 +7,9 @@
 - **双 Mesh 物理隔离与 9 个服务**：
   - `LocalMesh`（本机嵌入式 `meshcall-router`，仅监听 `127.0.0.1`，无匿名用户）：`aa.v3.LocalAdmin` 独立常驻 Mesh + 7 个业务服务（`aap.v1.Agents`、`aap.v1.Sessions`、`aa.v3.Agents`、`aa.v3.Terminals`、`aa.v3.Device`、`aa.v3.Logs`、`aa.v3.Previews`），本机免配对。
   - `RemoteMesh`（云端边缘 Router，仅显式上线后连接）：`aa.v3.DeviceAdmin` + 7 个业务服务，由 `DeviceGate` 强制执行 `encrypted`（仅已配对 `Noise_IK` 密封隧道 + 实时吊销）/ `normal`（客户端隧道 + 可选 `allow_mcp`）安全边界。
-- **第一方 AAP v0.1 多 Agent 中枢与原生直连模型网关**：统一驱动 18 款内置 Agent 及自定义 ACP / AAP Agent（复合会话 ID `<agent_id>:<native_session_id>`、`ext["aa/*"]` 置顶/排序/归属叠加、10 分钟无侵入会话列表刷新、全局闲置休眠与自动唤醒、订阅用量查询）；内置原生直连模型配置读写引擎（`src/runtime/agent-config/`），零代理端口直写 12 款 Agent 真实配置文件并保留首次接管前无损备份。
+- **第一方 AAP v0.1 多 Agent 中枢与原生直连模型网关**：统一驱动 19 款内置 Agent（含 Claude Code、Codex、Antigravity、DeepSeek Harness、WorkBuddy、Pi、Oh My Pi 等）及任意自定义 ACP v1/v2 或 AAP Agent（复合会话 ID `<agent_id>:<native_session_id>`、`ext["aa/*"]` 置顶/排序/归属叠加、10 分钟无侵入会话列表刷新、全局闲置休眠与自动唤醒、订阅用量查询）；内置原生直连模型配置读写引擎（`src/runtime/agent-config/`），零代理端口直写 13 款支持自定义网关的 Agent 真实配置文件并保留首次接管前无损备份。
 - Codex 异步提问可以选择选项、填写自己的答案或跳过，等待回答期间仍可继续发消息。回答会发给正在运行的任务，任务已结束时会开始新一轮。重新打开会话后仍可回答未处理的问题，已回答或跳过的表单不会重复出现。
-- 新建对话时，Connector 不给任何 Agent 预设标题，反重力、DSH 等可自行命名。Codex 默认在首轮成功后额外调用一次当前模型生成标题。关闭、生成失败或本机 Codex 不支持时保留预览。手动命名的对话和已有对话不受影响。详见[会话标题设置](../docs/api/v3-session-titles.md)。
+- 新建对话时，Connector 不给任何 Agent 预设标题，反重力、DSH 等可自行命名。Codex 默认在首轮成功后额外调用一次当前模型生成标题。关闭、生成失败或本机 Codex 不支持时保留预览。手动命名的对话和已有对话不受影响。详见[会话标题设置](../docs/v3/session-titles.md)。
 - **SQLite 双库物理分离（`0600` + WAL）**：`state.db` 仅保存不可重建真相与 Sidecar（严禁写入消息正文）；`cache/cache.db` 保存可随时清空重建的扫描/能力/会话列表缓存。
 - **跨设备 Commit-Reveal SAS 配对**：8 位 Crockford Base32 核对码（仅设备侧可见）、防暴力枚举退避锁、实时吊销立即中止在途 RPC / 流。
 - **双接口与单实例互斥**：`anywhere-cli serve --rpc [--shutdown-on-stdin-close]`（单行 `ready` JSON 握手，日志不污染 stdio）与单写入者 CLI（npm 包 `anywhere-cli`，随包提供 `anywhere-cli` 与 `orches` 命令）；按 `dataDir` 使用原子 `wx` 锁 + `LocalAdmin/status` 活体探活互斥。
@@ -56,7 +56,8 @@ anywhere-cli login [start|poll|status] [--server <url>] [--access-level device|f
 anywhere-cli online --mode <encrypted|normal>
 anywhere-cli offline
 anywhere-cli mode [encrypted|normal]
-anywhere-cli mcp [on|off]
+anywhere-cli mcp [local|cloud] [on|off]
+anywhere-cli lan [status|enable|disable|qr|clients|peers] ...
 anywhere-cli agents [list|enable|disable|restart|settings] ...
 anywhere-cli agents settings codex --auto-title on|off
 anywhere-cli config [status|apply|set|diff|restore] ...

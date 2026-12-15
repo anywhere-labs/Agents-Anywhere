@@ -8,7 +8,7 @@ v3 的自动编译、打包与发布由 [`.github/workflows/release-v3.yml`](../
 | **Android v3（CI）** | 原生 Jetpack Compose + Liquid Glass 客户端（内嵌 `web-v3/out-mobile` 静态包与 `MiSans VF`），签名产出 `.apk` 与 `.aab` | GitHub Actions Artifact + GitHub Release（含 `SHA256SUMS.txt`） |
 | **iOS / iPadOS v3（本地）** | 原生 Swift 6 客户端 + 通知服务扩展 + 灵动岛扩展（内嵌 `web-v3/out-mobile` 静态包与 `PrivacyInfo.xcprivacy`） | TestFlight / App Store Connect（本地 Xcode Archive 上传） |
 | **Server v3 Docker** | `aa-control`（`server-v3`）、`aa-web`（`web-v3`）、`aa-router`（`meshcall-router`），原生双架构 `linux/amd64` + `linux/arm64` 合并 Manifest | `ghcr.io/anywhere-labs/aa-{control,web,router}` |
-| **Connector & Orches CLI** | `@agents-anywhere/connector`（提供 `aa-connector` 与 `orches` 命令，自动打包 vendored AAP 并执行独立 `npm install` + 真实 `serve --rpc` 冒烟测试） | npm Registry（`--provenance --access public`）+ GitHub Release `.tgz` 附件 |
+| **Connector & Orches CLI** | `anywhere-cli`（提供 `anywhere-cli` 与 `orches` 命令，自动打包 vendored AAP 并执行独立 `npm install` + 真实 `serve --rpc` 冒烟测试） | npm Registry（`--provenance --access public`）+ GitHub Release `.tgz` 附件 |
 
 ---
 
@@ -105,8 +105,8 @@ gh release upload v3.0.0-beta.x \
 
 在仓库 Settings → **Environments** 中配置名为 `npm` 的环境：
 
-1. **首次发布 `@agents-anywhere/connector`**（包尚未在 npmjs.com 上存在时）：
-   - 在 `npm` 环境下添加 Secret `NPM_TOKEN`（拥有 `@agents-anywhere` 发布权限的 Granular Access Token）。
+1. **首次发布 `anywhere-cli`**（包尚未在 npmjs.com 上存在时）：
+   - 在 `npm` 环境下添加 Secret `NPM_TOKEN`（拥有 `anywhere-cli` 发布权限的 Granular Access Token）。
    - 推送 Tag（或手动勾选 `publish_npm`）完成首次带 `--provenance` 发布。
 2. **切换为无密钥 Trusted Publishing（OIDC，推荐）**：
    - 包创建后，在 npmjs.com 该包的 **Settings → Publishing access → Trusted Publisher** 中绑定：
@@ -120,7 +120,7 @@ gh release upload v3.0.0-beta.x \
 ## 本地调试命令
 
 ```bash
-# 本地验证 @agents-anywhere/connector 打包 + 独立 npm install + 真实 serve --rpc 冒烟
+# 本地验证 anywhere-cli 打包 + 独立 npm install + 真实 serve --rpc 冒烟
 cd connector-v3 && corepack yarn pack:npm --smoke
 
 # 本地验证 Desktop 打包（按当前平台）

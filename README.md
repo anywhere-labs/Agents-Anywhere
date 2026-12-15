@@ -1,10 +1,10 @@
 <p align="center">
-  <a href="https://www.agents-anywhere.com"><img src="docs/images/readme-hero-zh.webp" alt="Agents Anywhere：跨设备的开源 Agent 工作台，展示 MacBook Pro 三栏工作区与 iPhone Duo 折叠屏展开态，内置 18 款主流 Agent。" width="100%"></a>
+  <a href="https://www.agents-anywhere.com"><img src="docs/images/readme-hero-zh.webp" alt="Agents Anywhere：跨设备的开源 Agent 工作台，展示 MacBook Pro 三栏工作区与 iPhone Duo 折叠屏展开态，内置 19 款主流 Agent。" width="100%"></a>
 </p>
 
 <p align="center">
   <strong>连接工作设备，在桌面、手机、平板和 Web 管理你的所有 AI Agent。</strong><br>
-  开源 · 18 款内置 Agent · 本地优先与可选端到端加密 · Orches 多 Agent 协同 · 原生模型网关 · 自托管
+  开源 · 19 款内置 Agent · 本地执行与可选端到端加密 · 本地直连 · Orches 多 Agent 协同 · 原生模型网关 · 自托管
 </p>
 
 <p align="center">
@@ -22,11 +22,57 @@
   <a href="#使用-docker-自托管-v3"><img src="https://img.shields.io/badge/self--hosted-Docker-222222?style=flat" alt="Self-host with Docker"></a>
 </p>
 
-**Agents Anywhere** 是跨设备的开源 Agent 工作台。在工作电脑上安装桌面端或运行 `anywhere-cli`，即可统一驱动 **Claude Code、Codex、Antigravity、DeepSeek Harness、Pi、WorkBuddy、OpenCode、CodeBuddy、Qoder 等 18 款内置 Agent（及自定义 ACP / AAP Agent）**，在 macOS、Windows、Linux、iOS、iPadOS、Android 与 Web 随时查看对话、审阅计划、审批操作、浏览文件与终端，并让多台设备上的 Agent 通过 `orches` 与 `@` 互相分工接力。所有任务均在你自己的工作设备上执行。
+**Agents Anywhere** 是跨设备的开源 Agent 工作台。在工作电脑上安装桌面端或运行 `anywhere-cli`，即可在 macOS、Windows、Linux、iOS、iPadOS、Android 与 Web 统一驱动你的所有编码 Agent，随时查看对话、审阅计划、审批操作、浏览文件与终端。所有任务均在你自己的工作设备上执行。
+
+## 一个工作台，驱动全部编码 Agent
+
+<p align="center">
+  <img src="docs/images/readme-agents-zh.webp" alt="Agents Anywhere 内置兼容的 19 款主流编码 Agent 图标阵列（Claude Code、Codex、Antigravity、DeepSeek Harness、Pi、WorkBuddy、Oh My Pi、OpenCode、Cursor、GitHub Copilot、Qoder、CodeBuddy、Qwen Code、Kimi Code、MiniMax Code、Kilo Code、Goose、Amp、Auggie），并兼容更多 ACP v1 / v2 Agent 与 AAP 协议。" width="100%">
+</p>
+
+开箱内置兼容 **19 款**主流编码 Agent（自动发现、一键托管安装与检查更新），并兼容更多支持 **ACP v1 与 v2（Agent Client Protocol）** 的外部 Agent。
+
+Agents Anywhere 原生基于并兼容我们开源的 **AAP（Anywhere Agent Protocol）**——一套面向跨设备、多客户端场景设计的统一 Agent 交互协议，用于标准化会话历史、实时流式时间线、审批与计划审阅、子代理以及能力协商，并内置对 ACP v1 / v2 的桥接能力。欢迎开发者参考与使用：[**`anywhere-labs/anywhere-agent-protocol` →**](https://github.com/anywhere-labs/anywhere-agent-protocol)
+
+## 移动端：iOS、iPadOS 与 Android
+
+<p align="center">
+  <img src="docs/images/readme-mobile.webp" alt="iPhone、Android 手机、iPad、iPhone Duo 折叠屏与 Android 平板原生客户端真实截图：覆盖对话、高风险命令审批卡片与跨设备 Agent 管理。" width="100%">
+</p>
+
+离开工位后用手机跟进进度、批准命令或审阅实现计划，在 iPad、**iPhone Duo** 折叠屏或 **Android 平板**分栏工作区对照日志与管理设备 Agent，回到电脑继续接着做。**手机负责控制，工作电脑负责执行。**
+
+> 也许你发现了，我们的 Android 和 iOS 看起来「一模一样」，了解更多请见 [Android 客户端说明](android-v3/README.md#ios-parity)。
+
+## Orches 多 Agent 编排与 `@` 跨设备协同
+
+<p align="center">
+  <img src="docs/images/readme-orches-zh.webp" alt="Orches 多 Agent 编排与 @ 跨设备协同：左侧介绍 @ 跨对话引用、跨设备分工与测试、CLI 与 MCP 即装即用，右侧展示 iPhone 端 @ 资源引用选择器。" width="100%">
+</p>
+
+在任意对话中输入 `@` 即可引用其他会话、项目目录、Agent、设备或文件，配合零依赖 `orches` CLI 与 MCP，让多台设备上的编码 Agent 自动分工、接力与互审。
+
+---
+
+<a id="可以做什么"></a>
+
+## 核心能力一览
+
+| 你想做的事 | 在 Agents Anywhere v3 中 |
+| --- | --- |
+| **统一驱动 19+ 款 Agent** | 内置发现、一键托管安装（内置运行时与国内镜像择优）与版本一键更新：**Claude Code、Codex、Antigravity、DeepSeek Harness、WorkBuddy、Pi、Oh My Pi、OpenCode、CodeBuddy、Qoder、Cursor、GitHub Copilot、Kimi Code、Qwen Code、MiniMax Code、Goose、Kilo Code、Amp、Auggie**，并兼容更多 ACP v1 / v2 与 AAP Agent。 |
+| **审阅计划与远程审批** | 统一呈现思考过程、工具调用、文件 Diff、高风险命令审批、多步提问表单与实现计划审阅卡片；支持运行中排队消息、插话引导、上下文压缩进度与订阅用量查询。 |
+| **原生直连模型网关** | 零本地代理进程、零端口占用——按各 Agent 原生协议将筛选后的模型、自定义名称与思考强度原子写入真实配置文件（支持 **13 款**自定义网关 Agent），退出应用后在外部终端照常直连可用；支持首次接管前自动无损备份与跨设备一键应用矩阵（`anywhere-cli config` / `profile` 同步支持命令行）。 |
+| **本地直连与单跳中转** | 在同一 Wi-Fi、公司局域网或 Tailscale 等虚拟内网下，桌面端与移动端均可直接通过端到端加密连接本机（支持扫码一步配对或附近发现核对 8 位安全码）；桌面端还可添加内网工作站并按设备开关允许由本机安全中转远程控制。 |
+| **工作区、终端与预览** | 跨设备浏览工作区与 Git 改动、在线代码与 Markdown/图片/HTML/PDF 预览、持久化交互终端、带鉴权的本机网页端口预览，以及云盘转存与可撤销短下载链接。 |
+| **跨账号分享设备** | 生成可复用分享链接，把工作电脑按需分享给协作者使用对话、文件与终端；实时展示协作者在线连接状态，随时移除并立即断开通道。 |
+| **Orches CLI 与 MCP** | 桌面端一键安装 `orches` 并自动同步 Agent Skill；支持本机直连毫秒级快路径与跨设备云端 MCP、短会话句柄、幂等发送键以及多行标准输入。 |
+
+模型账号与调用费用遵循你所使用的 Agent 或模型服务规则；各 Agent 的能力按协议动态呈现，具体选项以界面显示为准。[DeepSeek Harness 桥接插件仓库（`dsh-agent-bridge`）→](https://github.com/anywhere-labs/dsh-agent-bridge)
 
 ## 下载与入口
 
-本机桌面端**无需注册账号即可独立使用**；登录云端或自托管服务后，即可在手机、平板、网页和其他电脑间随时接续。
+登录官方云端服务（或你的自托管实例），即可在桌面、手机、平板与 Web 间随时无缝接续，并享受推送提醒、灵动岛实时活动、模型网关多端同步、云盘传输与设备共享；桌面端同样支持离线本机工作，以及在同一 Wi-Fi / Tailscale 内网下通过 **本地直连** 配对使用。
 
 **直接使用 Web：** 打开 [v3.agents-anywhere.com](https://v3.agents-anywhere.com)（或访问 [官网下载页](https://www.agents-anywhere.com/download) 获取各端安装包）。
 
@@ -41,14 +87,14 @@
 | **CLI / 无界面服务器** | `npm install -g anywhere-cli@beta`（含 `anywhere-cli` 与 `orches`，详见 [Connector v3 文档](connector-v3/README.md)） |
 
 <details>
-<summary>平台要求、自动更新与 v2.x 历史版本入口</summary>
+<summary>平台要求、自动更新与 v2.x 历史归档说明</summary>
 
 - **macOS**：Apple Silicon / Intel，已签名并公证；支持应用内静默更新。
 - **Windows**：x64 桌面工作台（内含托管 Connector 与 `anywhere-cli` / `orches` 一键安装到 PATH）；支持静默原位更新重启。
 - **Linux / 无界面服务器**：Node.js ≥ 22.5，运行 `npm install -g anywhere-cli@beta` 后执行 `anywhere-cli serve` 接入设备。
 - **iOS / iPadOS**：原生 SwiftUI 液态玻璃客户端，全面适配 iPhone、iPad 与 **iPhone Duo** 折叠屏（支持灵动岛与实时推送），iOS / iPadOS 26+；v3 测试版可通过 TestFlight 抢先体验。
 - **Android**：原生 Jetpack Compose 客户端，适配手机、平板与折叠屏（Android 10+ / API 29+），支持应用内更新检测与校验覆盖安装。
-- **版本说明与历史稳定线**：当前 `main` 为 v3 主线，最新预发布为 [v3.0.0-beta.8](docs/releases/3.0.0-beta.8.md)（完整改动见 [CHANGELOG.md](CHANGELOG.md)）。v3 与 v2.x 相互独立，不会覆盖原有 v2 数据；如需查阅或维护 v2.x 稳定线，见 [2.2.0 发布说明](docs/releases/2.2.0.md)、[2.0.3 发布说明](docs/releases/2.0.3.md) 与 [升级指南](docs/upgrading.md)。
+- **版本说明与历史归档**：当前 `main` 为 v3 主线，最新预发布为 [v3.0.0-beta.8](docs/releases/3.0.0-beta.8.md)（完整改动见 [CHANGELOG.md](CHANGELOG.md)）。历史 v2.x 代码与文档已归档至 `_deprecated/v2/`；如需查阅历史 v2.x 发布说明，见 [2.2.0 发布说明](docs/releases/2.2.0.md)、[2.0.3 发布说明](docs/releases/2.0.3.md) 与 [升级指南](docs/upgrading.md)。
 
 </details>
 
@@ -65,60 +111,22 @@
 
 </details>
 
-## 桌面工作台与多 Agent 管理
-
-<p align="center">
-  <img src="docs/images/readme-workbench.webp" alt="Agents Anywhere Windows 11 桌面工作台：深色三栏工作区，左侧切换设备与会话，中间进行多 Agent 对话，右侧实时浏览代码与文件。" width="100%">
-</p>
-
-<a id="可以做什么"></a>
-
-| 你想做的事 | 在 Agents Anywhere v3 中 |
-| --- | --- |
-| **统一驱动 18+ 款 Agent** | 内置发现、一键托管安装（内置运行时与国内镜像择优）与版本一键更新：**Claude Code、Codex、Antigravity、DeepSeek Harness、WorkBuddy、Pi、OpenCode、CodeBuddy、Qoder、Cursor、GitHub Copilot、Kimi Code、Qwen Code、MiniMax Code、Goose、Kilo Code、Amp、Auggie**，并支持自定义 ACP / AAP Agent。 |
-| **审阅计划与远程审批** | 统一呈现思考过程、工具调用、文件 Diff、高风险命令审批、多步提问表单与实现计划审阅卡片；支持运行中排队消息、插话引导、上下文压缩进度与订阅用量查询。 |
-| **原生直连模型网关** | 零本地代理进程、零端口占用——按各 Agent 原生协议将筛选后的模型、自定义名称与思考强度原子写入真实配置文件，退出应用后在外部终端照常直连可用；支持首次接管前自动无损备份与跨设备一键应用矩阵（`anywhere-cli config` / `profile` 同步支持命令行）。 |
-| **工作区、终端与预览** | 跨设备浏览工作区与 Git 改动、在线代码与 Markdown/图片/HTML/PDF 预览、持久化交互终端、带鉴权的本机网页端口预览，以及云盘转存与可撤销短下载链接。 |
-| **跨账号分享设备** | 生成可复用分享链接，把工作电脑按需分享给协作者使用对话、文件与终端；实时展示协作者在线连接状态，随时移除并立即断开通道。 |
-
-模型账号与调用费用遵循你所使用的 Agent 或模型服务规则；各 Agent 的能力按协议动态呈现，具体选项以界面显示为准。[DSH 接入说明 →](dsh-bridge-next/README.md)
-
-## 移动端：iOS、iPadOS 与 Android
-
-<p align="center">
-  <img src="docs/images/readme-mobile.webp" alt="iPhone、Android 手机、iPad、iPhone Duo 折叠屏与 Android 平板原生客户端真实截图：覆盖对话、高风险命令审批卡片与跨设备 Agent 管理。" width="100%">
-</p>
-
-离开工位后用手机跟进进度、批准命令或审阅实现计划，在 iPad、**iPhone Duo** 折叠屏或 **Android 平板**分栏工作区对照日志与管理设备 Agent，回到电脑继续接着做。**手机负责控制，工作电脑负责执行。**
-
-> 也许你发现了，我们的 Android 和 iOS 看起来「一模一样」，了解更多请见 [Android 客户端说明](android-v3/README.md#ios-parity)。
-
-## Orches 多 Agent 编排与 `@` 跨设备协同
-
-<p align="center">
-  <img src="docs/images/readme-orches.webp" alt="macOS Orches 一键安装与配置页、对话中已发与排队中的内联 @ 引用胶囊（覆盖会话、文件、项目、Agent 与加密设备），以及右侧 iPhone 端 @ 资源引用选择器。" width="100%">
-</p>
-
-让你的编码 Agent 彼此分工与接力：
-
-- **输入框与已发消息内联 `@` 引用胶囊**：在任意对话中输入 `@` 选中其他会话、项目目录、Agent、设备或本机/远程文件，发出的消息与排队条中直接以彩色图标胶囊清晰呈现（点击可跳转对应会话或打开文件预览），同时为 Agent 自动注入精确的 `orches` 读取与协同指引。
-- **零依赖 `orches` CLI & MCP**：桌面端一键安装 `orches` 并自动同步 Agent Skill；支持本机回环毫秒级快路径与跨设备云端 MCP、短会话句柄、幂等发送键以及多行标准输入，让不同电脑上的 Agent 互相读进度、派测试、互审代码或把产物存入云盘。
-
 ## 安全模型与自托管
 
 Agent 始终运行在你自己的工作设备上，使用本机工作区与权限。每台电脑都可以独立选择保护级别，并可随时在 **设备设置 › 远程与加密** 中切换：
 
 ```mermaid
 flowchart LR
-    Clients["macOS · Windows · Linux<br/>iOS · iPadOS · Android · Web"] <-->|"MeshCall 隧道<br/>（标准保护 / 端到端加密）"| Server["Control Plane & Router<br/>（官方云服务或 Docker 自托管）"]
-    Server <-->|"Connector 隧道"| Connector["工作设备 · anywhere-cli / Desktop"]
-    Connector <--> Agents["18 款内置 Agent + 自定义 ACP / AAP"]
+    Clients["macOS · Windows · Linux<br/>iOS · iPadOS · Android · Web"] <-->|"加密连接<br/>（标准保护 / 端到端加密）"| Server["控制面与转发服务<br/>（官方云服务或 Docker 自托管）"]
+    Clients <-.->|"本地直连（同 Wi-Fi / Tailscale）<br/>默认端到端加密"| Connector
+    Server <-->|"设备连接通道"| Connector["工作设备 · anywhere-cli / Desktop"]
+    Connector <--> Agents["19 款内置 Agent + 任意 ACP / AAP"]
     Connector <--> Workspace["本地工作区 · 文件 · 终端 · 端口预览"]
 ```
 
-- **本机独立使用**：桌面端开箱即用，不登录账号即可在本地管理所有 Agent、对话与模型网关。
 - **标准保护**：采用传输层加密，云端负责转发与路由，**不保存对话正文与代码文件**；仅临时保留会话标题、设备名、Agent 名称与待办进度，用于跨设备会话列表、推送通知与灵动岛。
-- **端到端加密（E2EE + 8 位安全码配对）**：客户端与工作设备之间建立 `Noise_IK` 端到端密封隧道，首次配对经由设备侧可见的 8 位安全码核验；**服务器无法获取会话标题、目录名与对话内容**，并默认隔离云端 MCP 访问。
+- **端到端加密（8 位安全码配对）**：客户端与工作设备之间建立端到端加密通道，首次配对需在两台设备上核对 8 位安全码并由你批准；**服务器无法获取会话标题、目录名与对话内容**，并默认隔离云端外部工具访问。
+- **本地直连（局域网 / 虚拟内网）**：在同一 Wi-Fi 或 Tailscale 等虚拟内网下，手机、平板与另一台电脑可直接点对点连接工作设备（离线亦可），全程强制端到端加密，并支持严格单跳的安全中转。
 - **同步加密（PIN）**：可选为跨设备同步的模型网关配置与密钥叠加仅由你持有口令的端到端密文保护。
 
 <a id="使用-docker-自托管-v3"></a>
@@ -155,7 +163,7 @@ docker compose up -d
 | Web 与桌面客户端 | [Web v3](web-v3/README.md) · [Desktop v3](desktop-v3/README.md) |
 | 原生移动客户端 | [iOS / iPadOS v3](ios-v3/README.md) · [Android v3](android-v3/README.md) |
 | 多 Agent 编排 CLI（Go） | [Orches CLI](orches-cli/README.md) |
-| 架构、契约与文档索引 | [文档目录](docs/README.md) · [协议契约](contracts/) · [更新日志](CHANGELOG.md) |
+| 架构、契约与文档索引 | [文档目录](docs/README.md) · [协议契约](contracts/aa-v3/README.md) · [AAP 开源协议](https://github.com/anywhere-labs/anywhere-agent-protocol) · [更新日志](CHANGELOG.md) |
 
 欢迎通过 [Issues](https://github.com/anywhere-labs/Agents-Anywhere/issues) 反馈问题，或通过 [Pull Requests](https://github.com/anywhere-labs/Agents-Anywhere/pulls) 参与贡献。提交问题时，请附上客户端版本、操作系统、Agent 类型与复现步骤，并务必移除日志中的密钥或个人凭据。
 

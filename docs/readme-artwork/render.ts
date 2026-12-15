@@ -51,9 +51,6 @@ const font = (await readFile(resolve(root, "sources/caveat.woff2"))).toString("b
 
 const [
   macbook,
-  windowsBloom,
-  macosOrches,
-  sentPills,
   iphoneChat,
   iphoneMentionPicker,
   ipadApproval,
@@ -63,9 +60,6 @@ const [
 ] = await Promise.all(
   [
     "macbook-v3.webp",
-    "windows-bloom.webp",
-    "macos-orches.webp",
-    "sent-mention-pills.webp",
     "iphone-chat-v3.webp",
     "iphone-mention-picker-v3.webp",
     "ipad-approval-v3.webp",
@@ -75,10 +69,49 @@ const [
   ].map(source),
 );
 
-const [markClaude, markCodex, markAntigravity, markDeepseek, markPi, markWorkbuddy] =
-  await Promise.all(
-    ["claude", "codex", "antigravity", "deepseek", "pi", "workbuddy"].map(agentMark),
-  );
+const [
+  markClaude,
+  markCodex,
+  markAntigravity,
+  markDeepseek,
+  markPi,
+  markWorkbuddy,
+  markOmp,
+  markOpencode,
+  markCursor,
+  markCopilot,
+  markQoder,
+  markCodebuddy,
+  markQwen,
+  markKimi,
+  markMinimax,
+  markKilo,
+  markGoose,
+  markAmp,
+  markAuggie,
+] = await Promise.all(
+  [
+    "claude",
+    "codex",
+    "antigravity",
+    "deepseek",
+    "pi",
+    "workbuddy",
+    "omp",
+    "opencode",
+    "cursor",
+    "copilot",
+    "qoder",
+    "codebuddy",
+    "qwen",
+    "kimi",
+    "minimax",
+    "kilo",
+    "goose",
+    "amp",
+    "auggie",
+  ].map(agentMark),
+);
 
 const css = `
 @font-face { font-family:Caveat; src:url(data:font/woff2;base64,${font}); font-weight:400 700; }
@@ -98,34 +131,6 @@ h1 span { color:#9c9ca4; }
 .agents-more { margin:20px 0 0; color:#7e7e86; font-size:19px; line-height:1.4; }
 .eyebrow { position:absolute; left:80px; top:44px; color:#b4b4bc; font-size:20px; font-weight:500; letter-spacing:2.2px; text-transform:uppercase; }
 .kicker { position:absolute; right:80px; top:45px; color:#7c7c85; font-size:19px; font-weight:400; letter-spacing:0.2px; }
-.panel {
-  position:absolute;
-  overflow:hidden;
-  border-radius:14px;
-  border:1px solid rgba(255,255,255,0.14);
-  background:#0a0a0c;
-  box-shadow:0 24px 70px rgba(0,0,0,0.65);
-}
-.panel-header {
-  display:flex;
-  align-items:center;
-  justify-content:space-between;
-  padding:10px 18px;
-  border-bottom:1px solid rgba(255,255,255,0.08);
-  background:rgba(255,255,255,0.025);
-  color:#b4b4bc;
-  font-size:13px;
-  font-weight:500;
-  letter-spacing:0.8px;
-  text-transform:uppercase;
-}
-.panel-header span { color:#72727c; font-weight:400; text-transform:none; letter-spacing:0.2px; }
-.crop-slice {
-  position:relative;
-  overflow:hidden;
-  width:100%;
-  background:#0a0a0c;
-}
 .device-label {
   position:absolute;
   color:#a8a8b2;
@@ -135,6 +140,125 @@ h1 span { color:#9c9ca4; }
   text-align:center;
 }
 .device-label span { color:#6e6e78; font-weight:400; }
+.eco-split {
+  position:absolute;
+  inset:0;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  padding:72px 104px;
+  gap:116px;
+}
+.eco-icons {
+  display:grid;
+  grid-template-columns:repeat(5, 1fr);
+  gap:48px 58px;
+  width:656px;
+  flex:none;
+  align-items:center;
+  justify-items:center;
+}
+.eco-icons img {
+  width:46px;
+  height:46px;
+  object-fit:contain;
+  opacity:0.94;
+}
+.eco-dots {
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  width:46px;
+  height:46px;
+}
+.eco-copy {
+  flex:1;
+  min-width:0;
+  display:flex;
+  flex-direction:column;
+  justify-content:center;
+}
+.eco-title {
+  margin:0;
+  font-size:70px;
+  font-weight:600;
+  line-height:1.15;
+  letter-spacing:-2.6px;
+  color:#ffffff;
+}
+.eco-title span { color:#9c9ca4; }
+.eco-desc {
+  margin:28px 0 0;
+  font-size:21.5px;
+  font-weight:400;
+  line-height:1.7;
+  color:#8a8a94;
+  letter-spacing:0.1px;
+}
+.eco-desc strong { color:#ebebef; font-weight:500; }
+.eco-protos {
+  margin:28px 0 0;
+  color:#6c6c76;
+  font-size:18px;
+  font-weight:500;
+  letter-spacing:1.2px;
+}
+.orches-split {
+  position:absolute;
+  inset:0;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  padding:54px 128px 54px 104px;
+  gap:104px;
+}
+.orches-copy {
+  flex:1;
+  min-width:0;
+  max-width:1040px;
+  display:flex;
+  flex-direction:column;
+  justify-content:center;
+}
+.orches-eyebrow {
+  margin:0 0 18px;
+  color:#7e7e88;
+  font-size:16px;
+  font-weight:600;
+  letter-spacing:2.8px;
+  text-transform:uppercase;
+}
+.orches-divider {
+  width:100%;
+  height:1px;
+  margin:44px 0 36px;
+  background:rgba(255,255,255,0.09);
+}
+.orches-points {
+  display:grid;
+  grid-template-columns:repeat(3, 1fr);
+  gap:38px;
+}
+.orches-point h3 {
+  margin:0 0 10px;
+  font-size:19.5px;
+  font-weight:600;
+  line-height:1.35;
+  color:#f0f0f4;
+  letter-spacing:-0.2px;
+}
+.orches-point p {
+  margin:0;
+  font-size:16.5px;
+  font-weight:400;
+  line-height:1.65;
+  color:#7e7e88;
+}
+.orches-phone {
+  flex:none;
+  width:344px;
+  height:auto;
+}
 `;
 
 const { chromium } = loadPlaywright();
@@ -179,12 +303,12 @@ try {
         : "An agent workbench.<br><span>Across your devices.</span>";
     const sub =
       locale === "zh"
-        ? "本地优先 · 可选端到端加密 · 多 Agent 协同 · 原生模型网关"
-        : "Local-first · Optional E2EE · Multi-agent orchestration · Native Model Gateway";
+        ? "本地执行 · 本地直连与可选端到端加密 · 多 Agent 协同 · 原生模型网关"
+        : "Runs locally · Local Direct & optional E2EE · Multi-agent orchestration · Model Gateway";
     const more =
       locale === "zh"
-        ? "内置 18 款主流 Agent · 支持自定义 ACP / AAP"
-        : "18 built-in agents · Custom ACP / AAP";
+        ? "内置 19 款主流 Agent · 支持任意 ACP / AAP"
+        : "19 built-in agents · Any ACP / AAP agent";
 
     await render(
       `readme-hero-${locale}`,
@@ -213,18 +337,59 @@ try {
     );
   }
 
-  // 2. Desktop Workbench: Clean, unobstructed full-width Windows 11 Bloom workspace (zero overlap, zero fake bezel)
-  await render(
-    "readme-workbench",
-    1080,
-    `
-    <div class="eyebrow">WINDOWS / DESKTOP WORKBENCH</div>
-    <div class="kicker">macOS · Windows · Linux · 18 Built-in Agents</div>
-    <div class="panel" style="left:80px;top:102px;width:1640px;">
-      <img src="${windowsBloom}" alt="Windows 11 three-pane Agents Anywhere workbench" style="width:100%;">
-    </div>
-    `,
-  );
+  // 2. Clean 19 Built-in Agents Grid (5 × 4 = 19 agents + ••• on left, editorial copy on right)
+  const ecosystemAgents: Array<{ name: string; mark: string }> = [
+    { name: "Claude Code", mark: markClaude },
+    { name: "Codex", mark: markCodex },
+    { name: "Antigravity", mark: markAntigravity },
+    { name: "DeepSeek Harness", mark: markDeepseek },
+    { name: "Pi", mark: markPi },
+    { name: "WorkBuddy", mark: markWorkbuddy },
+    { name: "Oh My Pi", mark: markOmp },
+    { name: "OpenCode", mark: markOpencode },
+    { name: "Cursor", mark: markCursor },
+    { name: "GitHub Copilot", mark: markCopilot },
+    { name: "Qoder", mark: markQoder },
+    { name: "CodeBuddy", mark: markCodebuddy },
+    { name: "Qwen Code", mark: markQwen },
+    { name: "Kimi Code", mark: markKimi },
+    { name: "MiniMax Code", mark: markMinimax },
+    { name: "Kilo Code", mark: markKilo },
+    { name: "Goose", mark: markGoose },
+    { name: "Amp", mark: markAmp },
+    { name: "Auggie", mark: markAuggie },
+  ];
+
+  for (const locale of ["zh", "en"] as const) {
+    const isZh = locale === "zh";
+    const headline = isZh
+      ? "一个工作台，<br><span>驱动全部编码 Agent。</span>"
+      : "One workbench.<br><span>Every coding agent.</span>";
+    const desc = isZh
+      ? "内置兼容 <strong>19 款</strong>主流编码 Agent，开箱自动发现、一键安装与更新。<br>同时兼容更多支持 <strong>ACP v1 / v2</strong> 的 Agent，并原生兼容 <strong>AAP</strong> 协议。"
+      : "Built-in support for <strong>19 coding agents</strong> — auto-discovery, install &amp; updates.<br>Also supports additional <strong>ACP v1 &amp; v2</strong> agents and the <strong>AAP</strong> protocol.";
+
+    const iconsHtml = [
+      ...ecosystemAgents.map((a) => `<img src="${a.mark}" alt="${a.name}">`),
+      `<div class="eco-dots" aria-label="More agents"><svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg"><circle cx="7" cy="18" r="3.2" fill="#8e8e98"/><circle cx="18" cy="18" r="3.2" fill="#8e8e98"/><circle cx="29" cy="18" r="3.2" fill="#8e8e98"/></svg></div>`,
+    ].join("");
+
+    await render(
+      `readme-agents-${locale}`,
+      560,
+      `
+      <div class="eco-split">
+        <div class="eco-icons">${iconsHtml}</div>
+        <div class="eco-copy">
+          <h2 class="eco-title">${headline}</h2>
+          <p class="eco-desc">${desc}</p>
+          <p class="eco-protos">ACP v1 · ACP v2 · AAP</p>
+        </div>
+      </div>
+      `,
+      isZh ? "zh-CN" : "en",
+    );
+  }
 
   // 3. Mobile, Tablet & Foldable Clients:
   //    Row 1: Official Apple iPhone + clean unframed Android phone (side by side) + Official Apple iPad Pro
@@ -254,35 +419,74 @@ try {
     `,
   );
 
-  // 4. Orches & Inline @ Mentions: Clean 2-column non-overlapping layout + Official Apple iPhone bezel
-  await render(
-    "readme-orches",
-    1120,
-    `
-    <div class="eyebrow">ORCHES · @ CROSS-DEVICE COLLABORATION</div>
-    <div class="kicker">CLI · MCP · Inline @ Mention Pills</div>
-    <div class="panel" style="left:80px;top:106px;width:1264px;height:604px;">
-      <img src="${macosOrches}" alt="Orches one-click multi-agent orchestration setup on macOS"
-           style="width:1264px;height:auto;">
-    </div>
-    <div class="panel" style="left:80px;top:734px;width:1264px;">
-      <div class="panel-header">
-        <div>INLINE @ MENTION PILLS · SENT &amp; QUEUED</div>
-        <span>Sessions · Files · Projects · Agents · Encrypted Devices</span>
+  // 4. Bilingual Orches & Inline @ Mentions: Clean borderless editorial left + Official Apple iPhone right
+  for (const locale of ["zh", "en"] as const) {
+    const isZh = locale === "zh";
+    const headline = isZh
+      ? "让你的 Agent，<br><span>彼此分工与接力。</span>"
+      : "Let your agents<br><span>work together.</span>";
+    const desc = isZh
+      ? "在任意对话中输入 <strong>@</strong>，即可引用其他会话、项目、文件或工作电脑；<br>配合零依赖 <strong>orches CLI</strong> 与 <strong>MCP</strong>，让不同设备上的编码 Agent 协同工作。"
+      : "Type <strong>@</strong> in any chat to reference another session, project, file, or computer.<br>Backed by the zero-dependency <strong>orches CLI</strong> and <strong>MCP</strong> across all your machines.";
+    const points = isZh
+      ? [
+          {
+            title: "@ 跨对话引用",
+            body: "在输入框直接 @ 其他对话、项目或文件，将上下文交接给下一位 Agent。",
+          },
+          {
+            title: "跨设备分工与测试",
+            body: "向另一台在线电脑派发任务、跑测试或审阅代码，完成后自动带回结果。",
+          },
+          {
+            title: "CLI 与 MCP 即装即用",
+            body: "桌面端一键启用 orches 与 Skill，支持本机直连与跨设备加密通道。",
+          },
+        ]
+      : [
+          {
+            title: "Inline @ mentions",
+            body: "Reference any session, project, agent, or file from your desktop or mobile composer.",
+          },
+          {
+            title: "Cross-device handoffs",
+            body: "Dispatch builds, tests, or reviews to another connected machine and bring results back.",
+          },
+          {
+            title: "CLI & MCP ready",
+            body: "One-click setup with synced Agent Skills — direct local fast-path on-device, encrypted across machines.",
+          },
+        ];
+
+    const pointsHtml = points
+      .map(
+        (point) => `
+          <div class="orches-point">
+            <h3>${point.title}</h3>
+            <p>${point.body}</p>
+          </div>
+        `,
+      )
+      .join("");
+
+    await render(
+      `readme-orches-${locale}`,
+      820,
+      `
+      <div class="orches-split">
+        <div class="orches-copy">
+          <p class="orches-eyebrow">ORCHES · @ COLLABORATION</p>
+          <h2 class="eco-title">${headline}</h2>
+          <p class="eco-desc">${desc}</p>
+          <div class="orches-divider"></div>
+          <div class="orches-points">${pointsHtml}</div>
+        </div>
+        <img class="orches-phone" src="${iphoneMentionPicker}" alt="iPhone inline @ cross-session and file mention picker">
       </div>
-      <div class="crop-slice" style="height:118px;">
-        <img src="${sentPills}" alt="Sent user message rendered with inline @ mention pills"
-             style="position:absolute;left:-320px;top:-64px;width:1520px;height:auto;max-width:none;">
-      </div>
-      <div class="crop-slice" style="height:208px;border-top:1px solid rgba(255,255,255,0.07);">
-        <img src="${sentPills}" alt="Queued tray and live composer with inline @ mention pills"
-             style="position:absolute;left:-280px;top:-796px;width:1520px;height:auto;max-width:none;">
-      </div>
-    </div>
-    <img src="${iphoneMentionPicker}" alt="iPhone inline @ cross-session and file mention picker"
-         style="position:absolute;right:74px;top:248px;width:326px;filter:drop-shadow(0 24px 32px rgba(0,0,0,0.75));">
-    `,
-  );
+      `,
+      isZh ? "zh-CN" : "en",
+    );
+  }
 } finally {
   await browser.close();
 }
