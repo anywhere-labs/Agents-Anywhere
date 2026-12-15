@@ -55,6 +55,7 @@ import dev.agentsanywhere.v3.core.aap.AapSelectionUpdate
 import dev.agentsanywhere.v3.core.composer.ComposerPlaceholderPolicy
 import dev.agentsanywhere.v3.core.generated.FsEntry
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
+import dev.agentsanywhere.v3.core.lan.LanDeviceMeta
 import dev.agentsanywhere.v3.core.merge.SidebarProjectInput
 import dev.agentsanywhere.v3.core.sync.DeviceSync
 import dev.agentsanywhere.v3.design.AA
@@ -474,6 +475,7 @@ fun NewSessionScreen(
                                     device = selectedDevice,
                                     isPaired = state.isDevicePaired(selectedDevice.id),
                                     resolvedColor = state.resolveDeviceColor(selectedDevice.id),
+                                    isLanDevice = state.isLanDevice(selectedDevice.id),
                                 )
                                 else -> AASymbol("Laptop", size = 15.dp, tint = c.secondaryLabel)
                             }
@@ -531,30 +533,43 @@ fun NewSessionScreen(
                     when {
                         noDevices -> Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.padding(horizontal = 12.dp),
                         ) {
                             AAText("没有已连接的设备", font = AAFonts.subheadline, weight = 500, color = c.label)
                             AAText(
-                                state.devicesError ?: "在电脑上打开桌面客户端或使用 CLI 登录后，即可在此发起对话。",
+                                state.devicesError ?: if (state.isSignedInCloud) {
+                                    "在电脑上打开桌面客户端登录后，或点击下方添加同一局域网 / VPN 中的电脑即可发起对话。"
+                                } else {
+                                    "扫描电脑端内网配对二维码、从局域网发现，或输入内网地址即可直连工作电脑。"
+                                },
                                 font = AAFonts.footnote,
                                 color = c.secondaryLabel,
                                 align = TextAlign.Center,
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(top = 4.dp)) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(top = 4.dp),
+                            ) {
+                                Row(
+                                    Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(c.primaryControlBackground)
+                                        .pressable(Press.Scale) { state.openAddLanDeviceSheet() }
+                                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    AASymbol("Wifi", size = 14.dp, tint = c.primaryControlForeground)
+                                    AAText("添加内网设备", font = AAFonts.footnote, weight = 600, color = c.primaryControlForeground)
+                                }
                                 AAText(
                                     "刷新设备",
                                     font = AAFonts.footnote,
                                     weight = 500,
                                     color = c.label,
                                     modifier = Modifier.pressable(Press.Dim) { state.refreshNow() },
-                                )
-                                AAText(
-                                    "打开侧边栏",
-                                    font = AAFonts.footnote,
-                                    weight = 500,
-                                    color = c.label,
-                                    modifier = Modifier.pressable(Press.Dim) { onOpenDrawer() },
                                 )
                             }
                         }
@@ -851,6 +866,7 @@ private fun DeviceStatusBadge(
     device: ListDevicesResponseDeviceRecord,
     isPaired: Boolean,
     resolvedColor: String? = device.color,
+    isLanDevice: Boolean = false,
 ) {
     DeviceStatusDotWithLock(
         device = device,
@@ -858,6 +874,7 @@ private fun DeviceStatusBadge(
         isDowngraded = false,
         compactLeading = true,
         resolvedColor = resolvedColor,
+        isLanDevice = isLanDevice,
     )
 }
 
@@ -920,9 +937,13 @@ private fun DevicePickerRow(
     val online = device.presence == "online"
     val paired = state.isDevicePaired(device.id)
     val shared = state.isSharedDevice(device)
+    val lanMeta = state.lanDeviceMeta(device.id)
+    val isLan = lanMeta != null
     val ownerHint = device.ownerDisplayName?.trim()?.takeIf { it.isNotEmpty() }
     val (statusText, isWarning) = when {
         !online -> "离线" to false
+        lanMeta is LanDeviceMeta.Relayed -> "经跳板" to false
+        lanMeta is LanDeviceMeta.Direct -> "内网" to false
         device.modeHint == "encrypted" && !paired -> "待配对" to true
         device.modeHint == "encrypted" -> "已加密" to false
         else -> "在线" to false
@@ -937,7 +958,12 @@ private fun DevicePickerRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        DeviceStatusBadge(device, paired, resolvedColor = state.resolveDeviceColor(device.id))
+        DeviceStatusBadge(
+            device = device,
+            isPaired = paired,
+            resolvedColor = state.resolveDeviceColor(device.id),
+            isLanDevice = isLan,
+        )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             AAText(
                 state.resolveDeviceName(device.id),
@@ -946,13 +972,27 @@ private fun DevicePickerRow(
                 color = if (online) c.label else c.secondaryLabel,
                 maxLines = 1,
             )
-            if (shared) {
-                AAText(
-                    if (ownerHint != null) "由 $ownerHint 共享" else "共享设备",
-                    font = AAFonts.caption,
-                    color = c.secondaryLabel,
-                    maxLines = 1,
-                )
+            when {
+                lanMeta is LanDeviceMeta.Relayed -> {
+                    AAText(
+                        "经由 ${lanMeta.entry.relayHostName} 跳转",
+                        font = AAFonts.caption,
+                        color = c.secondaryLabel,
+                        maxLines = 1,
+                    )
+                }
+                lanMeta is LanDeviceMeta.Direct -> {
+                    val ep = lanMeta.runtime.activeEndpoint?.displayBadgeLabel() ?: "内网直连"
+                    AAText(ep, font = AAFonts.caption, color = c.secondaryLabel, maxLines = 1)
+                }
+                shared -> {
+                    AAText(
+                        if (ownerHint != null) "由 $ownerHint 共享" else "共享设备",
+                        font = AAFonts.caption,
+                        color = c.secondaryLabel,
+                        maxLines = 1,
+                    )
+                }
             }
         }
         AAText(statusText, font = AAFonts.subheadline, color = if (isWarning) c.orange else c.secondaryLabel)

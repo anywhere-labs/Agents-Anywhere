@@ -39,9 +39,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.agentsanywhere.v3.App
 import dev.agentsanywhere.v3.DeviceSettingsRequest
+import dev.agentsanywhere.v3.DeviceSettingsSection
 import dev.agentsanywhere.v3.LocalDraftAttachment
 import dev.agentsanywhere.v3.PrimaryDestination
-import dev.agentsanywhere.v3.core.auth.AuthState
+import dev.agentsanywhere.v3.core.lan.LanDeviceMeta
+import dev.agentsanywhere.v3.core.lan.LanPeerConnectionStatus
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.design.AA
@@ -177,7 +179,7 @@ fun Root(
                         .let { if (recordRootForOverlays) it.layerBackdrop(rootOverlayBackdrop) else it }
                         .background(AA.colors.background),
                 ) {
-                if (state.authState !is AuthState.SignedIn) {
+                if (!state.canEnterWorkspace) {
                     SignInScreen(state = state, debugInitialSheet = debugDemoScreen)
                 } else {
                     val drawerGestureAllowed = state.panelSheet == null &&
@@ -188,6 +190,7 @@ fun Root(
                         !state.sessionDetailsOpen &&
                         !state.exportContextOpen &&
                         !state.newConversationOpen &&
+                        !state.addLanDeviceSheetOpen &&
                         state.sasPairingSheet == null &&
                         state.activeNormalFallbackDevice == null &&
                         state.unpairConfirmDeviceId == null &&
@@ -245,14 +248,10 @@ fun Root(
                             is PrimaryDestination.Device -> {
                                 val dev = state.devices.firstOrNull { it.id == dest.deviceId }
                                 val isNormalDowngraded = dev != null && state.isDeviceNormalDowngraded(dev)
+                                val lanMeta = state.lanDeviceMeta(dest.deviceId)
                                 val canCreateSession = dev == null || (dev.presence == "online" && state.isDeviceAccessible(dev))
-                                EmbeddedWebPage(
-                                    state = state,
-                                    ownerKey = "device:${dest.deviceId}",
-                                    showTitle = false,
-                                    isSplitLayout = isSplitLayout,
-                                    onOpenDrawer = toggleSidebar,
-                                    topBanner = if (isNormalDowngraded) {
+                                val deviceTopBanner: (@Composable () -> Unit)? = when {
+                                    isNormalDowngraded -> {
                                         {
                                             val c = AA.colors
                                             Row(
@@ -284,9 +283,138 @@ fun Root(
                                                 )
                                             }
                                         }
-                                    } else {
-                                        null
-                                    },
+                                    }
+                                    lanMeta is LanDeviceMeta.Relayed -> {
+                                        {
+                                            val c = AA.colors
+                                            val entry = lanMeta.entry
+                                            val hostOnline = entry.relayHostOnline
+                                            val devColor = semanticDeviceColor(dest.deviceId, state.resolveDeviceColor(dest.deviceId))
+                                            Row(
+                                                Modifier
+                                                    .claimTouches()
+                                                    .glass(RoundedCornerShape(50))
+                                                    .pressable(Press.Dim) {
+                                                        state.openDeviceSettings(dest.deviceId, DeviceSettingsSection.LAN_CONNECTION)
+                                                    }
+                                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                AASymbol(
+                                                    if (hostOnline) "Wifi" else "WifiOff",
+                                                    size = 15.dp,
+                                                    tint = if (hostOnline) devColor else c.orange,
+                                                )
+                                                AAText(
+                                                    if (hostOnline) {
+                                                        "经由 ${entry.relayHostName} 跳转"
+                                                    } else {
+                                                        "经由 ${entry.relayHostName} 跳转 · 跳板离线"
+                                                    },
+                                                    font = AAFonts.footnote,
+                                                    weight = 500,
+                                                    color = c.label,
+                                                    maxLines = 1,
+                                                    modifier = Modifier.weight(1f, fill = false),
+                                                )
+                                                AAText(
+                                                    if (hostOnline) "链路详情" else "重试",
+                                                    font = AAFonts.footnote,
+                                                    weight = 600,
+                                                    color = if (hostOnline) c.secondaryLabel else c.orange,
+                                                    maxLines = 1,
+                                                    modifier = Modifier.pressable(Press.Dim) {
+                                                        if (hostOnline) {
+                                                            state.openDeviceSettings(dest.deviceId, DeviceSettingsSection.LAN_CONNECTION)
+                                                        } else {
+                                                            state.reconnectLanPeer(dest.deviceId)
+                                                        }
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                    lanMeta is LanDeviceMeta.Direct -> {
+                                        {
+                                            val c = AA.colors
+                                            val runtime = lanMeta.runtime
+                                            val devColor = semanticDeviceColor(dest.deviceId, state.resolveDeviceColor(dest.deviceId))
+                                            val activeLabel = runtime.activeEndpoint?.displayBadgeLabel()
+                                                ?: lanMeta.record.pinnedEndpoint
+                                                ?: lanMeta.record.lastGoodEndpoint
+                                            val summaryText = when (runtime.status) {
+                                                LanPeerConnectionStatus.ONLINE ->
+                                                    if (activeLabel != null) "内网直连 · $activeLabel" else "内网直连 · 端到端加密"
+                                                LanPeerConnectionStatus.CONNECTING -> "正在探测内网地址…"
+                                                LanPeerConnectionStatus.REVOKED -> "内网配对权限已失效"
+                                                LanPeerConnectionStatus.OFFLINE, LanPeerConnectionStatus.ERROR -> "内网直连 · 当前离线"
+                                            }
+                                            val actionLabel = when (runtime.status) {
+                                                LanPeerConnectionStatus.ONLINE -> "管理地址"
+                                                LanPeerConnectionStatus.CONNECTING -> null
+                                                LanPeerConnectionStatus.REVOKED -> "重新配对"
+                                                LanPeerConnectionStatus.OFFLINE, LanPeerConnectionStatus.ERROR -> "重连"
+                                            }
+                                            Row(
+                                                Modifier
+                                                    .claimTouches()
+                                                    .glass(RoundedCornerShape(50))
+                                                    .pressable(Press.Dim) {
+                                                        state.openDeviceSettings(dest.deviceId, DeviceSettingsSection.LAN_CONNECTION)
+                                                    }
+                                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                AASymbol(
+                                                    if (runtime.status == LanPeerConnectionStatus.ONLINE || runtime.status == LanPeerConnectionStatus.CONNECTING) "Wifi" else "WifiOff",
+                                                    size = 15.dp,
+                                                    tint = when (runtime.status) {
+                                                        LanPeerConnectionStatus.ONLINE -> devColor
+                                                        LanPeerConnectionStatus.REVOKED -> c.orange
+                                                        else -> c.secondaryLabel
+                                                    },
+                                                )
+                                                AAText(
+                                                    summaryText,
+                                                    font = AAFonts.footnote,
+                                                    weight = 500,
+                                                    color = c.label,
+                                                    maxLines = 1,
+                                                    modifier = Modifier.weight(1f, fill = false),
+                                                )
+                                                if (actionLabel != null) {
+                                                    AAText(
+                                                        actionLabel,
+                                                        font = AAFonts.footnote,
+                                                        weight = 600,
+                                                        color = if (runtime.status == LanPeerConnectionStatus.REVOKED) c.orange else c.secondaryLabel,
+                                                        maxLines = 1,
+                                                        modifier = Modifier.pressable(Press.Dim) {
+                                                            when (runtime.status) {
+                                                                LanPeerConnectionStatus.ONLINE ->
+                                                                    state.openDeviceSettings(dest.deviceId, DeviceSettingsSection.LAN_CONNECTION)
+                                                                LanPeerConnectionStatus.REVOKED ->
+                                                                    state.openAddLanDeviceSheet()
+                                                                else ->
+                                                                    state.reconnectLanPeer(dest.deviceId)
+                                                            }
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    else -> null
+                                }
+                                EmbeddedWebPage(
+                                    state = state,
+                                    ownerKey = "device:${dest.deviceId}",
+                                    showTitle = false,
+                                    isSplitLayout = isSplitLayout,
+                                    onOpenDrawer = toggleSidebar,
+                                    topBanner = deviceTopBanner,
                                     trailingToolbar = {
                                         // 1:1 iOS Device page top-right bar: [+ 新对话 | 设备设置]
                                         GlassToolbarGroup { interaction ->
@@ -412,6 +540,12 @@ fun Root(
                 }
 
                     AppUpdateSheet(state = state, visible = state.updateSheetOpen)
+                    AddLanDeviceSheet(
+                        state = state,
+                        visible = state.addLanDeviceSheetOpen,
+                        initialUri = state.pendingLanPairingUri,
+                        onDismiss = { state.closeAddLanDeviceSheet() },
+                    )
 
                     // Root-level portal for all `AASheet` overlays (keeps bottom Composer/Queue layout rock-solid)
                     AASheetPortalHost(sheetPortal)

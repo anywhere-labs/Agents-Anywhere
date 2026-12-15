@@ -560,6 +560,66 @@ private fun SettingsRootPage(
                 SettingsDivider(hairline)
                 SettingsNavRow("同步加密（PIN）", "Lock", onClick = { onNavigate(SettingsPage.SyncPin) })
             }
+        } else {
+            // Standalone LAN-Only Workspace Hero Card (zero cloud dependencies)
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                    .background(c.sheetCard)
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(c.groupedFill),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AASymbol("Wifi", size = 20.dp, tint = c.label)
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        AAText("内网直连模式", font = AAFonts.headline, weight = 600, color = c.label)
+                        AAText(
+                            if (state.lanDirectPeers.isEmpty()) {
+                                "未登录云端账号 · 添加局域网或 VPN 电脑即可使用"
+                            } else {
+                                "已连接 ${state.lanDirectPeers.size} 台直连设备，数据全程端到端加密"
+                            },
+                            font = AAFonts.caption,
+                            color = c.secondaryLabel,
+                        )
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    GlassButton(
+                        title = "添加内网设备",
+                        symbol = "Wifi",
+                        height = 40.dp,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            state.settingsOpen = false
+                            state.openAddLanDeviceSheet()
+                        },
+                    )
+                    GlassButton(
+                        title = "登录云端账号",
+                        symbol = "CircleUserRound",
+                        prominent = true,
+                        height = 40.dp,
+                        modifier = Modifier.weight(1f),
+                        onClick = { state.exitLanOnlyModeToSignIn() },
+                    )
+                }
+            }
         }
 
         // Group 2: 此应用

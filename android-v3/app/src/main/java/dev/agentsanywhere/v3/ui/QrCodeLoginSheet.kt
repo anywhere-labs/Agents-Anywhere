@@ -57,6 +57,7 @@ import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.core.auth.MobileLoginPayload
 import dev.agentsanywhere.v3.core.auth.MobileQrParser
 import dev.agentsanywhere.v3.core.auth.MobileQrScanOutcome
+import dev.agentsanywhere.v3.core.lan.LanCrypto
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFont
 import dev.agentsanywhere.v3.design.AAFonts
@@ -133,6 +134,12 @@ fun QrCodeLoginSheet(
 
         fun handleScannedText(raw: String) {
             parseError = null
+            if (LanCrypto.parseLanPairingUri(raw) != null) {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                onDismiss()
+                state.openAddLanDeviceSheet(initialUri = raw)
+                return
+            }
             when (val parsed = MobileQrParser.parse(raw)) {
                 is MobileQrScanOutcome.MobileLogin -> {
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -477,7 +484,7 @@ internal fun AuthResultCard(
  * Pure CameraX + ZXing QR scanner preview (zero GMS dependency, works on all Android devices).
  */
 @Composable
-private fun QrCameraPreview(
+internal fun QrCameraPreview(
     modifier: Modifier = Modifier,
     onCodeDetected: (String) -> Unit,
     onCameraError: (String) -> Unit,

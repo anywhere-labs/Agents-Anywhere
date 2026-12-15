@@ -17,6 +17,7 @@ import kotlinx.serialization.serializer
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -609,7 +610,25 @@ class ControlHttpClient(
             return trimmed
         }
 
+        /**
+         * Enforces TLS-only for all non-loopback control-plane / cloud HTTP traffic, compensating for
+         * Android `network_security_config.xml` permitting cleartext LAN/VPN private CIDR traffic.
+         */
+        fun isCleartextControlHostAllowed(host: String): Boolean {
+            val clean = host.trim().lowercase().removePrefix("[").removeSuffix("]")
+            return clean == "127.0.0.1" || clean == "localhost" || clean == "::1" || clean == "10.0.2.2"
+        }
+
+        val cleartextControlGuardInterceptor = Interceptor { chain ->
+            val req = chain.request()
+            if (!req.url.isHttps && !isCleartextControlHostAllowed(req.url.host)) {
+                throw IOException("Cleartext HTTP is not permitted for non-loopback control server '${req.url.host}'")
+            }
+            chain.proceed(req)
+        }
+
         fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .addInterceptor(cleartextControlGuardInterceptor)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)

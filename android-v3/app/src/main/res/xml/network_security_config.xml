@@ -1,11 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Self-hosted control planes and Routers use HTTPS / WSS. Cleartext is allowed only for loopback and the emulator's
-     host alias (local development with `adb reverse`); every other host must use TLS. -->
+<!--
+  LAN / VPN direct mode connects to arbitrary private/CGNAT addresses (192.168/16, 10/8, 172.16/12,
+  100.64/10, ULA IPv6, *.local, *.ts.net) over http://<host>:<port>/lan/* and ws://<host>:<port>/mesh
+  carrying Noise_IK_25519_AESGCM_SHA256 end-to-end encryption. Because Android's XML domain-config
+  cannot match arbitrary private/VPN CIDRs, cleartext is enabled at the base OS layer while:
+  1. Official cloud domains (`*.agents-anywhere.com`) are strictly locked to TLS-only here.
+  2. All cloud/control-plane OkHttp clients enforce TLS-only for every non-loopback host in code
+     (`ControlHttpClient.cleartextControlGuardInterceptor`), preventing cleartext cloud downgrades.
+-->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false" />
-    <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">127.0.0.1</domain>
-        <domain includeSubdomains="false">localhost</domain>
-        <domain includeSubdomains="false">10.0.2.2</domain>
+    <base-config cleartextTrafficPermitted="true" />
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">agents-anywhere.com</domain>
     </domain-config>
 </network-security-config>

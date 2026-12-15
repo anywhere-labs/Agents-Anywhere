@@ -389,11 +389,21 @@ fun Sidebar(state: AppState) {
 
     fun openDeviceContextMenu(device: ListDevicesResponseDeviceRecord, anchor: Rect) {
         val shared = state.isSharedDevice(device)
+        val isLanDirect = state.isLanDirectDevice(device.id)
+        val isLanRelayed = state.isLanRelayedDevice(device.id)
+        val isLan = isLanDirect || isLanRelayed
         val items = mutableListOf(
             MenuItem("打开设备页", "Monitor") { state.openDevice(device.id) },
             MenuItem("设备设置", "Settings") { state.openDeviceSettings(device.id) },
         )
-        if (!shared) {
+        if (isLan) {
+            items.add(
+                MenuItem(if (isLanRelayed) "跳板连接信息" else "内网连接与地址", "Wifi") {
+                    state.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.LAN_CONNECTION)
+                },
+            )
+            items.add(MenuItem("重新连接", "RefreshCw") { state.reconnectLanPeer(device.id) })
+        } else if (!shared) {
             items.add(
                 MenuItem("分享设备", "Users") {
                     state.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.SHARING)
@@ -407,33 +417,41 @@ fun Sidebar(state: AppState) {
                 state.showToast("已复制设备 ID", "success")
             },
         )
-        if (state.isDeviceNormalDowngraded(device)) {
+        if (isLanDirect) {
             items.add(
-                MenuItem("以标准保护重新连接", "ShieldAlert", destructive = true) {
-                    state.requestNormalFallbackConfirm(device.id)
+                MenuItem("移除内网设备", "Trash2", destructive = true, divider = true) {
+                    state.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.LAN_CONNECTION)
                 },
             )
-        } else if (device.modeHint == "encrypted" && !state.isDevicePaired(device.id)) {
-            items.add(
-                MenuItem("核对 8 位安全码", "ShieldCheck") {
-                    state.drawerOpen = false
-                    state.sasPairingSheet = SasPairingUiState.Ready(device.id, state.resolveDeviceName(device.id))
-                },
-            )
-        }
-        if (state.isDevicePaired(device.id)) {
-            items.add(
-                MenuItem("取消配对", "Unlink", destructive = true, divider = true) {
-                    state.requestUnpairDeviceConfirm(device.id)
-                },
-            )
-        }
-        if (shared) {
-            items.add(
-                MenuItem("退出共享", "LogOut", destructive = true, divider = !state.isDevicePaired(device.id)) {
-                    state.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.GENERAL)
-                },
-            )
+        } else if (!isLan) {
+            if (state.isDeviceNormalDowngraded(device)) {
+                items.add(
+                    MenuItem("以标准保护重新连接", "ShieldAlert", destructive = true) {
+                        state.requestNormalFallbackConfirm(device.id)
+                    },
+                )
+            } else if (device.modeHint == "encrypted" && !state.isDevicePaired(device.id)) {
+                items.add(
+                    MenuItem("核对 8 位安全码", "ShieldCheck") {
+                        state.drawerOpen = false
+                        state.sasPairingSheet = SasPairingUiState.Ready(device.id, state.resolveDeviceName(device.id))
+                    },
+                )
+            }
+            if (state.isDevicePaired(device.id)) {
+                items.add(
+                    MenuItem("取消配对", "Unlink", destructive = true, divider = true) {
+                        state.requestUnpairDeviceConfirm(device.id)
+                    },
+                )
+            }
+            if (shared) {
+                items.add(
+                    MenuItem("退出共享", "LogOut", destructive = true, divider = !state.isDevicePaired(device.id)) {
+                        state.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.GENERAL)
+                    },
+                )
+            }
         }
         state.activeMenu = MenuRequest(anchor = anchor, alignEnd = true, items = items)
     }
@@ -497,15 +515,17 @@ fun Sidebar(state: AppState) {
                             AASymbol("Plus", size = 17.dp, tint = c.label)
                             AAText("新对话", font = AAFonts.callout, weight = 500, color = c.label)
                         }
-                        SidebarCapsuleRow(
-                            title = "云盘",
-                            symbol = "Cloud",
-                            selected = state.destination is PrimaryDestination.Drive,
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                state.openDrive("/")
-                            },
-                        )
+                        if (state.isSignedInCloud) {
+                            SidebarCapsuleRow(
+                                title = "云盘",
+                                symbol = "Cloud",
+                                selected = state.destination is PrimaryDestination.Drive,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    state.openDrive("/")
+                                },
+                            )
+                        }
                     }
                 }
 
@@ -521,17 +541,35 @@ fun Sidebar(state: AppState) {
                                     .size(28.dp)
                                     .onGloballyPositioned { addDeviceBtnAnchor = it.boundsInRoot() }
                                     .pressable(Press.Dim, label = "添加工作设备") {
+                                        val addItems = buildList {
+                                            add(
+                                                MenuItem("添加内网设备（直连 / 扫码）", "Wifi") {
+                                                    state.openAddLanDeviceSheet()
+                                                },
+                                            )
+                                            if (state.isSignedInCloud) {
+                                                add(
+                                                    MenuItem("加入共享设备（粘贴链接）", "UserPlus", divider = true) {
+                                                        pasteShareInviteOpen = true
+                                                    },
+                                                )
+                                                add(
+                                                    MenuItem("添加自己的电脑", "Laptop") {
+                                                        state.showToast("在电脑上安装并登录 Agents Anywhere 即可自动连接工作设备", "info")
+                                                    },
+                                                )
+                                            } else {
+                                                add(
+                                                    MenuItem("登录云端账号", "CircleUserRound", divider = true) {
+                                                        state.exitLanOnlyModeToSignIn()
+                                                    },
+                                                )
+                                            }
+                                        }
                                         state.activeMenu = MenuRequest(
                                             anchor = addDeviceBtnAnchor,
                                             alignEnd = true,
-                                            items = listOf(
-                                                MenuItem("加入共享设备（粘贴链接）", "UserPlus") {
-                                                    pasteShareInviteOpen = true
-                                                },
-                                                MenuItem("添加自己的电脑", "Laptop") {
-                                                    state.showToast("在电脑上安装并登录 Agents Anywhere 即可自动连接工作设备", "info")
-                                                },
-                                            ),
+                                            items = addItems,
                                         )
                                     },
                                 contentAlignment = Alignment.Center,
@@ -575,6 +613,7 @@ fun Sidebar(state: AppState) {
                                 resolvedColor = state.resolveDeviceColor(device.id),
                                 isPaired = state.isDevicePaired(device.id),
                                 isDowngraded = state.isDeviceDowngraded(device),
+                                isLanDevice = state.isLanDevice(device.id),
                                 showsDrillChevron = isIsolated,
                                 selected = (state.destination as? PrimaryDestination.Device)?.deviceId == device.id,
                                 onClick = {
@@ -1445,7 +1484,7 @@ fun Sidebar(state: AppState) {
                     Box(
                         Modifier
                             .size(48.dp)
-                            .pressable(Press.Scale, label = "账号与设置") {
+                            .pressable(Press.Scale, label = if (signedInUser != null) "账号与设置" else "设置") {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 state.drawerOpen = false
                                 state.settingsOpen = true
@@ -1453,11 +1492,15 @@ fun Sidebar(state: AppState) {
                             .glass(CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
-                        AccountAvatar(
-                            name = signedInUser?.label ?: "?",
-                            size = 38.dp,
-                            avatarUrl = state.currentUserAvatarUrl,
-                        )
+                        if (signedInUser != null) {
+                            AccountAvatar(
+                                name = signedInUser.label,
+                                size = 38.dp,
+                                avatarUrl = state.currentUserAvatarUrl,
+                            )
+                        } else {
+                            AASymbol("Settings", size = 20.dp, tint = c.label)
+                        }
                     }
                     AnimatedVisibility(
                         visible = state.appUpdateState.showsSidebarIndicator,
@@ -1737,6 +1780,7 @@ internal fun DeviceStatusDotWithLock(
     compactLeading: Boolean = false,
     resolvedColor: String? = device.color,
     ringColorOverride: Color? = null,
+    isLanDevice: Boolean = false,
 ) {
     val c = AA.colors
     val surface = LocalSidebarSurface.current
@@ -1745,13 +1789,22 @@ internal fun DeviceStatusDotWithLock(
     val isEncrypted = device.modeHint == "encrypted"
     val isShared = DeviceSync.isSharedDevice(device)
     val swatchColor = semanticDeviceColor(device.id, resolvedColor)
-    val isDotVariant = !isShared && (!online || isDowngraded || !isEncrypted)
+    val isDotVariant = !isLanDevice && !isShared && (!online || isDowngraded || !isEncrypted)
 
     Box(
         Modifier.size(width = if (compactLeading && isDotVariant) 8.dp else 16.dp, height = 16.dp),
         contentAlignment = Alignment.Center,
     ) {
         when {
+            isLanDevice -> {
+                // Spec §7.1: ALL LAN devices (direct & 1-hop relayed) show Wi-Fi icon + device_color.
+                val wifiTint = when {
+                    !isPaired -> c.orange
+                    online -> swatchColor
+                    else -> swatchColor.copy(alpha = 0.42f)
+                }
+                AASymbol("Wifi", size = 14.dp, tint = wifiTint)
+            }
             isShared -> {
                 // Dedicated group icon (`Users`) + bottom-right 6dp device-color dot (1:1 `device-status.tsx`).
                 val dotColor = when {
@@ -1815,6 +1868,7 @@ private fun SidebarDeviceRow(
     resolvedColor: String?,
     isPaired: Boolean,
     isDowngraded: Boolean,
+    isLanDevice: Boolean = false,
     showsDrillChevron: Boolean,
     selected: Boolean,
     onClick: () -> Unit,
@@ -1848,6 +1902,7 @@ private fun SidebarDeviceRow(
             isDowngraded = isDowngraded,
             resolvedColor = resolvedColor,
             ringColorOverride = if (selected) surface.selectionFill else surface.background,
+            isLanDevice = isLanDevice,
         )
         AAText(
             displayName,
