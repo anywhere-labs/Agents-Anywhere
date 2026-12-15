@@ -596,27 +596,28 @@ private fun SettingsRootPage(
                         )
                     }
                 }
-                Row(
+                Column(
                     Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    GlassButton(
-                        title = "添加内网设备",
-                        symbol = "Wifi",
-                        height = 40.dp,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            state.settingsOpen = false
-                            state.openAddLanDeviceSheet()
-                        },
-                    )
                     GlassButton(
                         title = "登录云端账号",
                         symbol = "CircleUserRound",
                         prominent = true,
-                        height = 40.dp,
-                        modifier = Modifier.weight(1f),
+                        height = 44.dp,
+                        modifier = Modifier.fillMaxWidth(),
                         onClick = { state.exitLanOnlyModeToSignIn() },
+                    )
+                    GlassButton(
+                        title = "添加内网设备",
+                        symbol = "Plus",
+                        prominent = false,
+                        height = 44.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            state.settingsOpen = false
+                            state.openAddLanDeviceSheet()
+                        },
                     )
                 }
             }

@@ -480,6 +480,7 @@ class AppState(
     var newSessionPrefill by mutableStateOf(NewSessionPrefill())
     var sasPairingSheet by mutableStateOf<SasPairingUiState?>(null)
     var addLanDeviceSheetOpen by mutableStateOf(false)
+    var addLanFromSignIn by mutableStateOf(false)
     var pendingLanPairingUri by mutableStateOf<String?>(null)
     var shareAcceptToken by mutableStateOf<String?>(null)
     var pendingShareInviteToken by mutableStateOf<String?>(null)
@@ -1325,15 +1326,17 @@ class AppState(
         return null
     }
 
-    fun openAddLanDeviceSheet(initialUri: String? = null) {
+    fun openAddLanDeviceSheet(initialUri: String? = null, fromSignIn: Boolean = false) {
         activeMenu = null
         drawerOpen = false
         pendingLanPairingUri = initialUri?.trim()?.takeIf { it.isNotEmpty() }
+        addLanFromSignIn = fromSignIn
         addLanDeviceSheetOpen = true
     }
 
     fun closeAddLanDeviceSheet() {
         addLanDeviceSheetOpen = false
+        addLanFromSignIn = false
         pendingLanPairingUri = null
     }
 
@@ -5570,6 +5573,7 @@ class AppState(
             debugDemoActive = true
             lanOnlyMode = false
             addLanDeviceSheetOpen = false
+            addLanFromSignIn = false
             pendingLanPairingUri = null
             controlWatchJob?.cancel()
             cancelAllDeviceWatchers()
@@ -5591,6 +5595,7 @@ class AppState(
         deviceSettingsRequest = null
         sasPairingSheet = null
         addLanDeviceSheetOpen = false
+        addLanFromSignIn = false
         pendingLanPairingUri = null
         newConversationOpen = false
 
@@ -5869,7 +5874,7 @@ class AppState(
             }
             "device_settings" -> deviceSettingsRequest = DeviceSettingsRequest("dev-mac", null)
             "device_settings_hidden" -> deviceSettingsRequest = DeviceSettingsRequest("dev-mac", DeviceSettingsSection.HIDDEN)
-            "lan_only", "lan_add", "lan_device_direct", "lan_device_relayed", "lan_settings_direct", "lan_settings_relayed" -> {
+            "lan_only", "lan_add", "lan_app_settings", "lan_device_direct", "lan_device_relayed", "lan_settings_direct", "lan_settings_relayed" -> {
                 val demoDirect = LanPeerRecord(
                     peerDeviceId = "lan-mac-studio",
                     name = "Mac Studio · 办公室",
@@ -5918,7 +5923,12 @@ class AppState(
                     }
                     "lan_add" -> {
                         destination = PrimaryDestination.NewSession("lan-mac-studio")
+                        addLanFromSignIn = true
                         addLanDeviceSheetOpen = true
+                    }
+                    "lan_app_settings" -> {
+                        destination = PrimaryDestination.NewSession("lan-mac-studio")
+                        settingsOpen = true
                     }
                     "lan_device_direct" -> destination = PrimaryDestination.Device("lan-mac-studio")
                     "lan_device_relayed" -> destination = PrimaryDestination.Device("lan-gpu-server")

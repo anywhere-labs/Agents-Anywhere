@@ -552,24 +552,19 @@ fun NewSessionScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(top = 4.dp),
                             ) {
-                                Row(
-                                    Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(c.primaryControlBackground)
-                                        .pressable(Press.Scale) { state.openAddLanDeviceSheet() }
-                                        .padding(horizontal = 14.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    AASymbol("Wifi", size = 14.dp, tint = c.primaryControlForeground)
-                                    AAText("添加内网设备", font = AAFonts.footnote, weight = 600, color = c.primaryControlForeground)
-                                }
-                                AAText(
-                                    "刷新设备",
+                                GlassButton(
+                                    title = "添加内网设备",
+                                    symbol = "Wifi",
+                                    prominent = true,
+                                    height = 38.dp,
                                     font = AAFonts.footnote,
-                                    weight = 500,
-                                    color = c.label,
-                                    modifier = Modifier.pressable(Press.Dim) { state.refreshNow() },
+                                    onClick = { state.openAddLanDeviceSheet() },
+                                )
+                                GlassButton(
+                                    title = "刷新设备",
+                                    height = 38.dp,
+                                    font = AAFonts.footnote,
+                                    onClick = { state.refreshNow() },
                                 )
                             }
                         }

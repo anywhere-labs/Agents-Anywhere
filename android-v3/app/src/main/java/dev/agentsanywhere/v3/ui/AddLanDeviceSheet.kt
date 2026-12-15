@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -18,17 +19,25 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -37,21 +46,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.core.lan.LanAntiDetour
 import dev.agentsanywhere.v3.core.lan.LanAntiDetourDecision
+import dev.agentsanywhere.v3.core.lan.LanConstants
 import dev.agentsanywhere.v3.core.lan.LanCrypto
 import dev.agentsanywhere.v3.core.lan.LanDiscoveredService
 import dev.agentsanywhere.v3.core.lan.LanEndpoint
-import dev.agentsanywhere.v3.core.lan.LanEndpointKind
 import dev.agentsanywhere.v3.core.lan.LanHelloPayload
 import dev.agentsanywhere.v3.core.lan.LanPairingBlockedException
 import dev.agentsanywhere.v3.core.lan.LanPairingPollOutcome
@@ -64,6 +76,7 @@ import dev.agentsanywhere.v3.design.AAFonts
 import dev.agentsanywhere.v3.design.AAHairline
 import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AASheet
+import dev.agentsanywhere.v3.design.AASheetNavStack
 import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
@@ -71,31 +84,33 @@ import dev.agentsanywhere.v3.design.GlassButton
 import dev.agentsanywhere.v3.design.GlassCapsule
 import dev.agentsanywhere.v3.design.LocalDark
 import dev.agentsanywhere.v3.design.Press
-import dev.agentsanywhere.v3.design.SheetHeader
+import dev.agentsanywhere.v3.design.SheetLargeTitleHeader
+import dev.agentsanywhere.v3.design.SheetSubpageHeader
 import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.pressable
 import dev.agentsanywhere.v3.design.style
 import dev.agentsanywhere.v3.platform.LanNsdDiscovery
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-private enum class LanAddTab(val title: String, val symbol: String) {
-    QR_OR_LINK("扫码 / 链接", "ScanQrCode"),
-    DISCOVER("局域网发现", "Wifi"),
-    MANUAL("手动地址", "Link"),
+private sealed interface LanConnectPage {
+    data object NearbyRoot : LanConnectPage
+    data object Scanner : LanConnectPage
+    data object Manual : LanConnectPage
+    data object Pairing : LanConnectPage
 }
 
-private sealed interface LanAddStep {
-    data object Choose : LanAddStep
-    data class Probing(val label: String) : LanAddStep
+private sealed interface LanPairingPhase {
+    data class Probing(val label: String) : LanPairingPhase
     data class WaitingAllow(
         val pairingId: String,
         val deviceName: String,
         val endpoint: LanEndpoint,
         val hello: LanHelloPayload,
-    ) : LanAddStep
+    ) : LanPairingPhase
     data class ConfirmSas(
         val pairingId: String,
         val deviceName: String,
@@ -105,26 +120,30 @@ private sealed interface LanAddStep {
         val remoteApproved: Boolean = false,
         val approvedRecord: LanPeerRecord? = null,
         val confirming: Boolean = false,
-    ) : LanAddStep
+    ) : LanPairingPhase
     data class Failed(
         val title: String,
         val message: String,
         val blocked: Boolean = false,
-    ) : LanAddStep
+    ) : LanPairingPhase
 }
 
 /**
- * Native Liquid Glass sheet for adding a direct LAN / VPN computer (`docs/v3/lan-mode-spec.md` §3–§5, §7):
- * - QR / `aa-lan://v1?...` pairing link (reuses CameraX + ZXing viewfinder + clipboard/manual paste)
- * - mDNS / NSD automatic discovery (`_agents-anywhere._tcp.`) with Anti-Detour greying out
- * - Manual `IP or hostname:port` entry (supporting LAN, Tailscale, ZeroTier, EasyTier, WireGuard)
- * - Full 4-stage Commit-Reveal 8-character SAS verification when no one-time `pair_token` is present.
+ * 1:1 Android counterpart to iOS `LanConnectSheet.swift`:
+ * - Single root screen immediately scanning `_agents-anywhere._tcp` via `NsdManager`, displaying
+ *   nearby computers (with Anti-Detour greying out) and an optional compact quick-enter card when
+ *   opened from `SignInScreen` with previously paired LAN devices.
+ * - Fixed bottom 2-button dock: primary「扫码添加设备」and secondary「手动添加」, pushing subpages
+ *   with native iOS-style horizontal slide transitions via [AASheetNavStack].
+ * - Pushed「手动添加」page provides「地址」+「端口」(default `17420`, also accepting full `IP:端口`
+ *   or `aa-lan://v1?...` links),「连接并核对安全码」, and a standalone「粘贴配对链接」button below「或」.
  */
 @Composable
 fun AddLanDeviceSheet(
     state: AppState,
     visible: Boolean,
     initialUri: String? = null,
+    fromSignIn: Boolean = false,
     onDismiss: () -> Unit,
 ) {
     AASheet(visible = visible, onDismiss = onDismiss, allowsLarge = true, allowsMedium = false, initialLarge = true) {
@@ -134,13 +153,41 @@ fun AddLanDeviceSheet(
         val haptics = LocalHapticFeedback.current
         val scope = rememberCoroutineScope()
 
-        var activeTab by remember(visible) { mutableStateOf(LanAddTab.QR_OR_LINK) }
-        var step by remember(visible) { mutableStateOf<LanAddStep>(LanAddStep.Choose) }
-        var uriInput by remember(visible, initialUri) { mutableStateOf(initialUri.orEmpty()) }
-        var manualInput by remember(visible) { mutableStateOf("") }
-        var inlineError by remember(visible) { mutableStateOf<String?>(null) }
+        val stack = remember(visible) { mutableStateListOf<LanConnectPage>(LanConnectPage.NearbyRoot) }
+        val currentPage = stack.lastOrNull() ?: LanConnectPage.NearbyRoot
+
+        var pairingPhase by remember(visible) { mutableStateOf<LanPairingPhase>(LanPairingPhase.Probing("正在连接…")) }
+        var pairingJob by remember(visible) { mutableStateOf<Job?>(null) }
+
+        var addressInput by remember(visible) { mutableStateOf("") }
+        var portInput by remember(visible) { mutableStateOf(LanConstants.DEFAULT_PORT.toString()) }
+        var manualError by remember(visible) { mutableStateOf<String?>(null) }
+        var scannerError by remember(visible) { mutableStateOf<String?>(null) }
         var showFingerprint by remember(visible) { mutableStateOf(false) }
 
+        // Live NSD / mDNS (`_agents-anywhere._tcp.`) discovery runs immediately when the sheet opens.
+        var scanGeneration by remember(visible) { mutableIntStateOf(0) }
+        var discovered by remember(visible) { mutableStateOf<List<LanDiscoveredService>>(emptyList()) }
+        var scanning by remember(visible) { mutableStateOf(true) }
+        var discoveryError by remember(visible) { mutableStateOf<String?>(null) }
+
+        val nsdBrowser = remember(visible, scanGeneration) {
+            if (visible) LanNsdDiscovery(context) else null
+        }
+        DisposableEffect(nsdBrowser) {
+            nsdBrowser?.start()
+            onDispose {
+                nsdBrowser?.stop()
+            }
+        }
+        LaunchedEffect(nsdBrowser) {
+            val browser = nsdBrowser ?: return@LaunchedEffect
+            launch { browser.services.collect { discovered = it } }
+            launch { browser.scanning.collect { scanning = it } }
+            launch { browser.error.collect { discoveryError = it } }
+        }
+
+        // Camera permission requested strictly lazily when entering Scanner subpage.
         var cameraGranted by remember(visible) {
             mutableStateOf(
                 ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED,
@@ -149,21 +196,40 @@ fun AddLanDeviceSheet(
         val cameraPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             cameraGranted = granted
             if (!granted) {
-                inlineError = "未获得相机权限，你可以在系统设置中开启，或直接粘贴配对链接。"
+                scannerError = "未获得相机权限，你可以在系统设置中开启，或点击下方「从剪贴板读取配对链接」。"
             }
         }
 
-        fun cancelPendingIfNeeded() {
-            when (val cur = step) {
-                is LanAddStep.WaitingAllow -> state.lanPairingCoordinator.cancel(cur.pairingId)
-                is LanAddStep.ConfirmSas -> state.lanPairingCoordinator.cancel(cur.pairingId)
+        fun cancelPendingPairing() {
+            pairingJob?.cancel()
+            pairingJob = null
+            when (val cur = pairingPhase) {
+                is LanPairingPhase.WaitingAllow -> state.lanPairingCoordinator.cancel(cur.pairingId)
+                is LanPairingPhase.ConfirmSas -> state.lanPairingCoordinator.cancel(cur.pairingId)
                 else -> Unit
             }
         }
 
         fun handleDismiss() {
-            cancelPendingIfNeeded()
+            cancelPendingPairing()
             onDismiss()
+        }
+
+        fun push(page: LanConnectPage) {
+            if (stack.lastOrNull() != page) {
+                stack.add(page)
+            }
+        }
+
+        fun pop() {
+            if (stack.size > 1) {
+                if (stack.lastOrNull() == LanConnectPage.Pairing) {
+                    cancelPendingPairing()
+                }
+                scannerError = null
+                manualError = null
+                stack.removeAt(stack.lastIndex)
+            }
         }
 
         fun beginPairing(
@@ -172,10 +238,13 @@ fun AddLanDeviceSheet(
             endpoints: List<LanEndpoint> = emptyList(),
             expectedDeviceId: String? = null,
         ) {
-            inlineError = null
+            cancelPendingPairing()
+            manualError = null
+            scannerError = null
             showFingerprint = false
-            step = LanAddStep.Probing(label)
-            scope.launch {
+            pairingPhase = LanPairingPhase.Probing(label)
+            push(LanConnectPage.Pairing)
+            pairingJob = scope.launch {
                 try {
                     val outcome = state.lanPairingCoordinator.startPairing(
                         uri = uri,
@@ -192,7 +261,7 @@ fun AddLanDeviceSheet(
                         }
                         is LanPairingStartOutcome.AwaitingAllow -> {
                             val name = outcome.hello.deviceName.trim().ifEmpty { outcome.hello.deviceId }
-                            step = LanAddStep.WaitingAllow(
+                            pairingPhase = LanPairingPhase.WaitingAllow(
                                 pairingId = outcome.pairingId,
                                 deviceName = name,
                                 endpoint = outcome.endpoint,
@@ -203,18 +272,38 @@ fun AddLanDeviceSheet(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (blocked: LanPairingBlockedException) {
-                    step = LanAddStep.Failed(
-                        title = "设备已在列表中",
+                    pairingPhase = LanPairingPhase.Failed(
+                        title = "已在设备列表中",
                         message = blocked.decision.userMessage(),
                         blocked = true,
                     )
                 } catch (err: Throwable) {
-                    step = LanAddStep.Failed(
-                        title = "无法添加内网设备",
-                        message = err.message?.takeIf { it.isNotBlank() } ?: "请确认电脑已开启内网服务且网络互通后重试。",
+                    pairingPhase = LanPairingPhase.Failed(
+                        title = "无法完成连接",
+                        message = err.message?.takeIf { it.isNotBlank() }
+                            ?: "请确认电脑已开启内网服务且与手机在同一局域网或虚拟内网中。",
                     )
                 }
             }
+        }
+
+        fun readClipboardPairingUri(onError: (String) -> Unit) {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            val pasted = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+            if (pasted.isEmpty()) {
+                onError("剪贴板为空，请先在电脑端复制 aa-lan://v1 配对链接。")
+                return
+            }
+            val parsed = LanCrypto.parseLanPairingUri(pasted)
+            if (parsed == null) {
+                onError("剪贴板内容不是有效的 aa-lan://v1 配对链接，请重新复制。")
+                return
+            }
+            val targetLabel = parsed.deviceName?.takeIf { it.isNotBlank() }
+                ?: parsed.endpoints.firstOrNull()?.key
+                ?: "内网设备"
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            beginPairing(label = "正在连接「$targetLabel」…", uri = pasted)
         }
 
         // Auto-start when opened via `aa-lan://v1?...` deep link or scanned from QrCodeLoginSheet.
@@ -225,11 +314,15 @@ fun AddLanDeviceSheet(
             }
         }
 
-        // Poll `/lan/pair/status` while waiting for host to click Allow or Confirm.
-        val activePollPairingId = when (val cur = step) {
-            is LanAddStep.WaitingAllow -> cur.pairingId
-            is LanAddStep.ConfirmSas -> if (!cur.remoteApproved) cur.pairingId else null
-            else -> null
+        // Poll `/lan/pair/status` while waiting for host approval or confirmation.
+        val activePollPairingId = if (currentPage == LanConnectPage.Pairing) {
+            when (val cur = pairingPhase) {
+                is LanPairingPhase.WaitingAllow -> cur.pairingId
+                is LanPairingPhase.ConfirmSas -> if (!cur.remoteApproved) cur.pairingId else null
+                else -> null
+            }
+        } else {
+            null
         }
         LaunchedEffect(activePollPairingId) {
             val pid = activePollPairingId ?: return@LaunchedEffect
@@ -240,7 +333,7 @@ fun AddLanDeviceSheet(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (err: Throwable) {
-                    step = LanAddStep.Failed(
+                    pairingPhase = LanPairingPhase.Failed(
                         title = "配对中断",
                         message = err.message ?: "与目标电脑失去连接，请重试。",
                     )
@@ -249,9 +342,9 @@ fun AddLanDeviceSheet(
                 when (poll) {
                     is LanPairingPollOutcome.StillWaiting -> Unit
                     is LanPairingPollOutcome.ChallengeReady -> {
-                        when (val cur = step) {
-                            is LanAddStep.WaitingAllow -> {
-                                step = LanAddStep.ConfirmSas(
+                        when (val cur = pairingPhase) {
+                            is LanPairingPhase.WaitingAllow -> {
+                                pairingPhase = LanPairingPhase.ConfirmSas(
                                     pairingId = cur.pairingId,
                                     deviceName = cur.deviceName,
                                     endpoint = cur.endpoint,
@@ -260,32 +353,31 @@ fun AddLanDeviceSheet(
                                     remoteApproved = poll.status == "approved",
                                 )
                             }
-                            is LanAddStep.ConfirmSas -> {
-                                step = cur.copy(remoteApproved = poll.status == "approved")
+                            is LanPairingPhase.ConfirmSas -> {
+                                pairingPhase = cur.copy(remoteApproved = poll.status == "approved")
                             }
                             else -> Unit
                         }
                     }
                     is LanPairingPollOutcome.Approved -> {
-                        val cur = step
-                        if (cur is LanAddStep.ConfirmSas) {
+                        val cur = pairingPhase
+                        if (cur is LanPairingPhase.ConfirmSas) {
                             if (cur.confirming) {
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 state.completeLanPeerPaired(poll.record, poll.endpoint, poll.hello)
                                 return@LaunchedEffect
                             } else {
-                                step = cur.copy(remoteApproved = true, approvedRecord = poll.record)
+                                pairingPhase = cur.copy(remoteApproved = true, approvedRecord = poll.record)
                                 return@LaunchedEffect
                             }
                         } else {
-                            // Never bypass local human SAS confirmation if challenge wasn't shown yet.
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             state.completeLanPeerPaired(poll.record, poll.endpoint, poll.hello)
                             return@LaunchedEffect
                         }
                     }
                     is LanPairingPollOutcome.TerminalError -> {
-                        step = LanAddStep.Failed(
+                        pairingPhase = LanPairingPhase.Failed(
                             title = "配对未完成",
                             message = poll.message,
                         )
@@ -295,611 +387,553 @@ fun AddLanDeviceSheet(
             }
         }
 
-        val headerTitle = when (step) {
-            LanAddStep.Choose -> "添加内网设备"
-            is LanAddStep.Probing -> "正在连接"
-            is LanAddStep.WaitingAllow -> "等待电脑确认"
-            is LanAddStep.ConfirmSas -> "核对安全码"
-            is LanAddStep.Failed -> "添加内网设备"
-        }
+        BackHandler(enabled = stack.size > 1) { pop() }
 
-        SheetHeader(title = headerTitle) { handleDismiss() }
+        AASheetNavStack(
+            currentPage = currentPage,
+            depth = stack.size - 1,
+            onClose = ::handleDismiss,
+            modifier = Modifier.fillMaxWidth().weight(1f),
+        ) { page ->
+            when (page) {
+                LanConnectPage.NearbyRoot -> {
+                    SheetLargeTitleHeader(
+                        title = if (fromSignIn) "在局域网内使用" else "添加内网设备",
+                        showCloseButton = false,
+                    )
+                    LanNearbyRootContent(
+                        state = state,
+                        fromSignIn = fromSignIn,
+                        discovered = discovered,
+                        scanning = scanning,
+                        discoveryError = discoveryError,
+                        onRescan = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            scanGeneration += 1
+                        },
+                        onQuickEnterExisting = {
+                            handleDismiss()
+                            state.enterLanOnlyMode(openAddIfEmpty = false)
+                        },
+                        onSelectDiscovered = { svc ->
+                            beginPairing(
+                                label = "正在连接「${svc.displayName}」…",
+                                endpoints = listOf(svc.toEndpoint()),
+                                expectedDeviceId = svc.deviceId,
+                            )
+                        },
+                        onOpenScanner = {
+                            scannerError = null
+                            push(LanConnectPage.Scanner)
+                        },
+                        onOpenManual = {
+                            manualError = null
+                            push(LanConnectPage.Manual)
+                        },
+                    )
+                }
 
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            when (val cur = step) {
-                LanAddStep.Choose -> {
-                    // 3-tab segmented switcher (aligned 1:1 with max 460dp content column on tablets)
-                    Row(
-                        Modifier
-                            .widthIn(max = 460.dp)
-                            .fillMaxWidth()
-                            .clip(continuousRect(16.dp))
-                            .background(c.sheetCard)
-                            .border(0.75.dp, c.separator, continuousRect(16.dp))
-                            .padding(4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        LanAddTab.entries.forEach { tab ->
-                            val selected = activeTab == tab
-                            Box(
-                                Modifier
-                                    .weight(1f)
-                                    .height(36.dp)
-                                    .clip(continuousRect(12.dp))
-                                    .background(if (selected) c.groupedFill else Color.Transparent)
-                                    .clickable {
-                                        activeTab = tab
-                                        inlineError = null
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    AASymbol(
-                                        tab.symbol,
-                                        size = 14.dp,
-                                        tint = if (selected) c.label else c.secondaryLabel,
-                                    )
-                                    AAText(
-                                        tab.title,
-                                        font = AAFonts.footnote,
-                                        weight = if (selected) 600 else 500,
-                                        color = if (selected) c.label else c.secondaryLabel,
-                                        maxLines = 1,
-                                    )
+                LanConnectPage.Scanner -> {
+                    SheetSubpageHeader(title = "扫码添加设备", onBack = ::pop)
+                    LanScannerSubpageContent(
+                        dark = dark,
+                        cameraGranted = cameraGranted,
+                        scannerError = scannerError,
+                        onRequestCamera = { cameraPermLauncher.launch(Manifest.permission.CAMERA) },
+                        onCodeDetected = { raw ->
+                            if (currentPage == LanConnectPage.Scanner) {
+                                val parsed = LanCrypto.parseLanPairingUri(raw)
+                                if (parsed != null) {
+                                    val label = parsed.deviceName?.takeIf { it.isNotBlank() }
+                                        ?: parsed.endpoints.firstOrNull()?.key
+                                        ?: "内网设备"
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    beginPairing(label = "正在连接「$label」…", uri = raw)
+                                } else {
+                                    scannerError = "这不是有效的内网配对二维码（需以 aa-lan://v1? 开头）。"
                                 }
                             }
-                        }
-                    }
+                        },
+                        onCameraError = { err -> scannerError = err },
+                        onPasteFromClipboard = {
+                            readClipboardPairingUri { err -> scannerError = err }
+                        },
+                    )
+                }
 
-                    when (activeTab) {
-                        LanAddTab.QR_OR_LINK -> {
-                            Column(
-                                Modifier.widthIn(max = 460.dp).fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(14.dp),
-                            ) {
-                                AAText(
-                                    "在电脑端打开「设置 › 内网访问」，扫描配对二维码或粘贴配对链接，即可直连并建立端到端加密。",
-                                    font = AAFonts.subheadline,
-                                    color = c.secondaryLabel,
-                                )
-
-                                Box(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .height(260.dp)
-                                        .clip(continuousRect(28.dp))
-                                        .background(if (dark) Color(0xFF141416) else Color(0xFF1C1C1E)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    if (cameraGranted) {
-                                        QrCameraPreview(
-                                            modifier = Modifier.fillMaxSize(),
-                                            onCodeDetected = { raw ->
-                                                if (step == LanAddStep.Choose) {
-                                                    if (LanCrypto.parseLanPairingUri(raw) != null) {
-                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                        beginPairing(label = "正在探测二维码地址…", uri = raw)
-                                                    } else {
-                                                        inlineError = "这不是有效的内网设备配对二维码（需以 aa-lan://v1? 开头）。"
-                                                    }
-                                                }
-                                            },
-                                            onCameraError = { err -> inlineError = err },
-                                        )
-                                        Box(
-                                            Modifier
-                                                .size(180.dp)
-                                                .clip(continuousRect(22.dp))
-                                                .border(1.5.dp, Color.White.copy(alpha = 0.55f), continuousRect(22.dp)),
-                                        )
-                                    } else {
-                                        Column(
-                                            Modifier.padding(20.dp),
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                                        ) {
-                                            AASymbol("ScanQrCode", size = 36.dp, tint = Color.White.copy(alpha = 0.85f))
-                                            AAText(
-                                                "开启相机以扫描电脑端配对二维码",
-                                                font = AAFonts.subheadline,
-                                                color = Color.White,
-                                                align = TextAlign.Center,
-                                            )
-                                            GlassButton(
-                                                title = "授权使用相机",
-                                                prominent = true,
-                                                height = 40.dp,
-                                                onClick = { cameraPermLauncher.launch(Manifest.permission.CAMERA) },
-                                            )
-                                        }
-                                    }
-
-                                    GlassCapsule(
-                                        minHeight = 32.dp,
-                                        horizontal = 12.dp,
-                                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp),
-                                    ) {
-                                        AAText("支持局域网与 Tailscale / ZeroTier 等虚拟内网", font = AAFonts.caption, color = c.label)
-                                    }
+                LanConnectPage.Manual -> {
+                    SheetSubpageHeader(title = "手动添加", onBack = ::pop)
+                    LanManualSubpageContent(
+                        addressInput = addressInput,
+                        portInput = portInput,
+                        errorMessage = manualError,
+                        onAddressChange = {
+                            addressInput = it
+                            manualError = null
+                        },
+                        onPortChange = { next ->
+                            // Keep digits only (max 5 chars) for clean numeric port input.
+                            val filtered = next.filter { ch -> ch.isDigit() }.take(5)
+                            portInput = filtered
+                            manualError = null
+                        },
+                        onSubmitManual = {
+                            when (val parsed = LanCrypto.parseManualAddressAndPort(addressInput, portInput)) {
+                                is LanCrypto.ManualAddressParseResult.PairingUri -> {
+                                    val label = parsed.payload.deviceName?.takeIf { it.isNotBlank() }
+                                        ?: parsed.payload.endpoints.firstOrNull()?.key
+                                        ?: "内网设备"
+                                    beginPairing(label = "正在连接「$label」…", uri = parsed.uri)
                                 }
-
-                                // Paste or type `aa-lan://v1?...` link
-                                Column(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
-                                        .background(c.sheetCard)
-                                        .border(0.75.dp, c.separator, continuousRect(AAMetrics.sheetCardCornerRadius))
-                                        .padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    AAText("或粘贴配对链接", font = AAFonts.footnote, weight = 600, color = c.secondaryLabel)
-                                    Box(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .clip(continuousRect(12.dp))
-                                            .background(c.background.copy(alpha = 0.55f))
-                                            .border(0.75.dp, c.separator, continuousRect(12.dp))
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    ) {
-                                        if (uriInput.isEmpty()) {
-                                            AAText("aa-lan://v1?id=…", font = AAFonts.subheadline, color = c.tertiaryLabel, mono = true)
-                                        }
-                                        BasicTextField(
-                                            value = uriInput,
-                                            onValueChange = {
-                                                uriInput = it
-                                                inlineError = null
-                                            },
-                                            singleLine = true,
-                                            textStyle = AAFonts.subheadline.style(color = c.label, mono = true),
-                                            cursorBrush = SolidColor(c.label),
-                                            modifier = Modifier.fillMaxWidth(),
-                                        )
-                                    }
-                                    Row(
-                                        Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        GlassButton(
-                                            title = "粘贴",
-                                            symbol = "Copy",
-                                            height = 42.dp,
-                                            modifier = Modifier.weight(1f),
-                                            onClick = {
-                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                                val pasted = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
-                                                if (pasted.isEmpty()) {
-                                                    inlineError = "剪贴板为空。"
-                                                } else {
-                                                    uriInput = pasted
-                                                    inlineError = null
-                                                    if (LanCrypto.parseLanPairingUri(pasted) != null) {
-                                                        beginPairing(label = "正在连接配对链接…", uri = pasted)
-                                                    } else {
-                                                        inlineError = "剪贴板内容不是有效的 aa-lan://v1 配对链接。"
-                                                    }
-                                                }
-                                            },
-                                        )
-                                        val canConnectUri = uriInput.trim().isNotEmpty()
-                                        GlassButton(
-                                            title = "连接",
-                                            symbol = "ArrowRight",
-                                            prominent = true,
-                                            height = 42.dp,
-                                            enabled = canConnectUri,
-                                            modifier = Modifier.weight(1.4f).alpha(if (canConnectUri) 1f else 0.45f),
-                                            onClick = {
-                                                val trimmed = uriInput.trim()
-                                                if (LanCrypto.parseLanPairingUri(trimmed) == null) {
-                                                    inlineError = "链接格式不正确，请确认以 aa-lan://v1? 开头。"
-                                                } else {
-                                                    beginPairing(label = "正在探测目标设备…", uri = trimmed)
-                                                }
-                                            },
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        LanAddTab.DISCOVER -> {
-                            LanDiscoveryTabContent(
-                                state = state,
-                                onSelectService = { svc ->
+                                is LanCrypto.ManualAddressParseResult.Endpoint -> {
                                     beginPairing(
-                                        label = "正在连接「${svc.displayName}」…",
-                                        endpoints = listOf(svc.toEndpoint()),
-                                        expectedDeviceId = svc.deviceId,
-                                    )
-                                },
-                                onSwitchManual = { activeTab = LanAddTab.MANUAL },
-                            )
-                        }
-
-                        LanAddTab.MANUAL -> {
-                            Column(
-                                Modifier.widthIn(max = 460.dp).fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(14.dp),
-                            ) {
-                                AAText(
-                                    "输入电脑的内网 IP、主机名或虚拟内网地址（如 Tailscale / ZeroTier / EasyTier / WireGuard）。省略端口时默认使用 17420。",
-                                    font = AAFonts.subheadline,
-                                    color = c.secondaryLabel,
-                                )
-
-                                Column(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
-                                        .background(c.sheetCard)
-                                        .border(0.75.dp, c.separator, continuousRect(AAMetrics.sheetCardCornerRadius))
-                                        .padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    AAText("主机地址与端口", font = AAFonts.footnote, weight = 600, color = c.secondaryLabel)
-                                    Box(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .clip(continuousRect(12.dp))
-                                            .background(c.background.copy(alpha = 0.55f))
-                                            .border(0.75.dp, c.separator, continuousRect(12.dp))
-                                            .padding(horizontal = 12.dp, vertical = 12.dp),
-                                    ) {
-                                        if (manualInput.isEmpty()) {
-                                            AAText(
-                                                "192.168.1.42:17420 或 100.88.1.9",
-                                                font = AAFonts.body,
-                                                color = c.tertiaryLabel,
-                                                mono = true,
-                                            )
-                                        }
-                                        BasicTextField(
-                                            value = manualInput,
-                                            onValueChange = {
-                                                manualInput = it
-                                                inlineError = null
-                                            },
-                                            singleLine = true,
-                                            textStyle = AAFonts.body.style(color = c.label, mono = true),
-                                            cursorBrush = SolidColor(c.label),
-                                            modifier = Modifier.fillMaxWidth(),
-                                        )
-                                    }
-                                    AAText(
-                                        "手动地址连接后，需要在电脑和手机上核对 8 位安全码以完成端到端加密配对。",
-                                        font = AAFonts.caption,
-                                        color = c.secondaryLabel,
+                                        label = "正在探测 ${parsed.endpoint.key}…",
+                                        endpoints = listOf(parsed.endpoint),
                                     )
                                 }
-
-                                val canProbeManual = manualInput.trim().isNotEmpty()
-                                GlassButton(
-                                    title = "探测并配对",
-                                    symbol = "Wifi",
-                                    prominent = true,
-                                    enabled = canProbeManual,
-                                    modifier = Modifier.fillMaxWidth().alpha(if (canProbeManual) 1f else 0.45f),
-                                    onClick = {
-                                        val ep = LanCrypto.parseEndpointString(manualInput, kind = LanEndpointKind.CUSTOM)
-                                        if (ep == null) {
-                                            inlineError = "地址格式不正确，请输入有效的 IP 或域名（例如 192.168.1.42:17420）。"
-                                        } else {
-                                            beginPairing(
-                                                label = "正在探测 ${ep.key}…",
-                                                endpoints = listOf(ep),
-                                            )
-                                        }
-                                    },
-                                )
+                                is LanCrypto.ManualAddressParseResult.Invalid -> {
+                                    manualError = parsed.message
+                                }
                             }
-                        }
-                    }
-
-                    inlineError?.let { err ->
-                        AAText(err, font = AAFonts.footnote, color = c.red, align = TextAlign.Center)
-                    }
+                        },
+                        onPastePairingLink = {
+                            readClipboardPairingUri { err -> manualError = err }
+                        },
+                    )
                 }
 
-                is LanAddStep.Probing -> {
-                    Column(
-                        Modifier.padding(vertical = 48.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        AASpinner(28.dp)
-                        AAText(cur.label, font = AAFonts.headline, color = c.label, align = TextAlign.Center)
-                        AAText(
-                            "正在确认目标电脑可达并核验设备身份…",
-                            font = AAFonts.subheadline,
-                            color = c.secondaryLabel,
-                            align = TextAlign.Center,
-                        )
+                LanConnectPage.Pairing -> {
+                    val pairingTitle = when (pairingPhase) {
+                        is LanPairingPhase.Probing -> "正在连接"
+                        is LanPairingPhase.WaitingAllow -> "等待电脑确认"
+                        is LanPairingPhase.ConfirmSas -> "核对安全码"
+                        is LanPairingPhase.Failed -> "添加内网设备"
                     }
-                }
-
-                is LanAddStep.WaitingAllow -> {
-                    Column(
-                        Modifier.widthIn(max = 420.dp).fillMaxWidth().padding(vertical = 24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        AASymbol("ShieldCheck", size = 40.dp, tint = c.green)
-                        AAText(
-                            "请在「${cur.deviceName}」上允许配对",
-                            font = AAFonts.title3,
-                            weight = 700,
-                            color = c.label,
-                            align = TextAlign.Center,
-                        )
-                        AAText(
-                            "电脑屏幕上会弹出内网配对提示，点击「允许」后会显示 8 位安全码。",
-                            font = AAFonts.subheadline,
-                            color = c.secondaryLabel,
-                            align = TextAlign.Center,
-                        )
-                        GlassCapsule(minHeight = 30.dp, horizontal = 12.dp) {
-                            AAText(cur.endpoint.displayBadgeLabel(), font = AAFonts.caption, color = c.secondaryLabel, mono = true)
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        AASpinner(22.dp)
-                        GlassButton(
-                            title = "取消",
-                            height = 42.dp,
-                            onClick = {
-                                cancelPendingIfNeeded()
-                                step = LanAddStep.Choose
-                            },
-                        )
-                    }
-                }
-
-                is LanAddStep.ConfirmSas -> {
-                    val formatted = formatLanSasCode(cur.challenge.sasCode)
-                    Column(
-                        Modifier.widthIn(max = 420.dp).fillMaxWidth().padding(vertical = 12.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        AASymbol("ShieldCheck", size = 38.dp, tint = c.green)
-                        AAText(
-                            "核对「${cur.deviceName}」的安全码",
-                            font = AAFonts.title3,
-                            weight = 700,
-                            color = c.label,
-                            align = TextAlign.Center,
-                        )
-                        AAText(
-                            if (cur.remoteApproved) {
-                                "电脑端已确认，核对一致后点击下方按钮即可完成连接。"
+                    SheetSubpageHeader(title = pairingTitle, onBack = ::pop)
+                    LanPairingSubpageContent(
+                        phase = pairingPhase,
+                        showFingerprint = showFingerprint,
+                        onToggleFingerprint = { showFingerprint = !showFingerprint },
+                        onConfirmSas = { cur ->
+                            val readyRecord = cur.approvedRecord
+                            if (cur.remoteApproved && readyRecord != null) {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                state.completeLanPeerPaired(readyRecord, cur.endpoint, cur.hello)
                             } else {
-                                "请确认电脑与手机显示的 8 位安全码完全一致，并在电脑端点击确认。"
-                            },
-                            font = AAFonts.subheadline,
-                            color = if (cur.remoteApproved) c.green else c.secondaryLabel,
-                            align = TextAlign.Center,
-                        )
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
-                                .background(c.sheetCard)
-                                .border(0.75.dp, c.separator, continuousRect(AAMetrics.sheetCardCornerRadius))
-                                .padding(vertical = 18.dp, horizontal = 16.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            AAText(
-                                formatted,
-                                font = AAFont(size = 36f, lineHeight = 42f, weight = 700),
-                                color = c.label,
-                                mono = true,
-                            )
-                        }
-
-                        // Tucked-away key fingerprint disclosure (apple-ux-writing)
-                        Column(
-                            Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Row(
-                                Modifier
-                                    .clip(CircleShape)
-                                    .pressable(Press.Dim) { showFingerprint = !showFingerprint }
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                AAText(
-                                    if (showFingerprint) "收起设备公钥指纹" else "查看设备公钥指纹",
-                                    font = AAFonts.caption,
-                                    color = c.secondaryLabel,
-                                )
-                                AASymbol(
-                                    if (showFingerprint) "ChevronUp" else "ChevronDown",
-                                    size = 13.dp,
-                                    tint = c.secondaryLabel,
-                                )
+                                pairingPhase = cur.copy(confirming = true)
                             }
-                            AnimatedVisibility(visible = showFingerprint) {
-                                AAText(
-                                    cur.challenge.fingerprint,
-                                    font = AAFonts.caption2,
-                                    color = c.secondaryLabel,
-                                    mono = true,
-                                    align = TextAlign.Center,
-                                )
-                            }
-                        }
-
-                        if (cur.confirming) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.padding(vertical = 8.dp),
-                            ) {
-                                AASpinner(18.dp)
-                                AAText(
-                                    if (cur.remoteApproved) "正在建立端到端加密连接…" else "已确认，等待电脑端点击确认…",
-                                    font = AAFonts.subheadline,
-                                    color = c.secondaryLabel,
-                                )
-                            }
-                        } else {
-                            GlassButton(
-                                title = "安全码一致，确认配对",
-                                symbol = "ShieldCheck",
-                                prominent = true,
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = {
-                                    val readyRecord = cur.approvedRecord
-                                    if (cur.remoteApproved && readyRecord != null) {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        state.completeLanPeerPaired(readyRecord, cur.endpoint, cur.hello)
-                                    } else {
-                                        step = cur.copy(confirming = true)
-                                    }
-                                },
-                            )
-                        }
-                    }
-                }
-
-                is LanAddStep.Failed -> {
-                    Column(
-                        Modifier.widthIn(max = 420.dp).fillMaxWidth().padding(vertical = 28.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        AASymbol(
-                            if (cur.blocked) "ShieldAlert" else "WifiOff",
-                            size = 40.dp,
-                            tint = if (cur.blocked) c.orange else c.red,
-                        )
-                        AAText(
-                            cur.title,
-                            font = AAFonts.title3,
-                            weight = 700,
-                            color = c.label,
-                            align = TextAlign.Center,
-                        )
-                        AAText(
-                            cur.message,
-                            font = AAFonts.subheadline,
-                            color = c.secondaryLabel,
-                            align = TextAlign.Center,
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        GlassButton(
-                            title = if (cur.blocked) "我知道了" else "返回重试",
-                            prominent = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                if (cur.blocked) handleDismiss() else step = LanAddStep.Choose
-                            },
-                        )
-                    }
+                        },
+                        onCancelWaiting = ::pop,
+                        onRetryFailed = { blocked ->
+                            if (blocked) handleDismiss() else pop()
+                        },
+                    )
                 }
             }
-
-            Spacer(Modifier.height(16.dp))
         }
     }
 }
 
+// ── Page 0: Single Root Screen (Live Nearby Scan + Fixed Bottom 2-Button Dock) ──
+
 @Composable
-private fun LanDiscoveryTabContent(
+private fun LanNearbyRootContent(
     state: AppState,
-    onSelectService: (LanDiscoveredService) -> Unit,
-    onSwitchManual: () -> Unit,
+    fromSignIn: Boolean,
+    discovered: List<LanDiscoveredService>,
+    scanning: Boolean,
+    discoveryError: String?,
+    onRescan: () -> Unit,
+    onQuickEnterExisting: () -> Unit,
+    onSelectDiscovered: (LanDiscoveredService) -> Unit,
+    onOpenScanner: () -> Unit,
+    onOpenManual: () -> Unit,
 ) {
     val c = AA.colors
-    val context = LocalContext.current
-    var discovered by remember { mutableStateOf<List<LanDiscoveredService>>(emptyList()) }
-    var scanning by remember { mutableStateOf(true) }
-    var discoveryError by remember { mutableStateOf<String?>(null) }
-
-    val browser = remember(context) { LanNsdDiscovery(context) }
-
-    DisposableEffect(browser) {
-        browser.start()
-        onDispose {
-            browser.stop()
-        }
-    }
-    LaunchedEffect(browser) {
-        launch { browser.services.collect { discovered = it } }
-        launch { browser.scanning.collect { scanning = it } }
-        launch { browser.error.collect { discoveryError = it } }
-    }
+    val existingPeers = state.lanDirectPeers
 
     Column(
-        Modifier.widthIn(max = 460.dp).fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier
+            .fillMaxSize()
+            .navigationBarsPadding(),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+        // Scrollable nearby scan area — flush with SheetLargeTitleHeader's 20.dp horizontal inset
+        Column(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            AAText(
-                "同一局域网中已开启内网服务的电脑",
-                font = AAFonts.footnote,
-                color = c.secondaryLabel,
-            )
-            if (scanning) {
-                AASpinner(14.dp)
+            // Optional compact quick-enter banner when entering from SignInScreen with previously saved LAN devices
+            if (fromSignIn && existingPeers.isNotEmpty()) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(continuousRect(16.dp))
+                        .background(c.sheetCard)
+                        .border(0.75.dp, c.separator, continuousRect(16.dp))
+                        .pressable(Press.Dim, onClick = onQuickEnterExisting)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(c.groupedFill),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AASymbol("Wifi", size = 16.dp, tint = c.label)
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        AAText(
+                            "已保存 ${existingPeers.size} 台内网设备",
+                            font = AAFonts.subheadline,
+                            weight = 600,
+                            color = c.label,
+                            maxLines = 1,
+                        )
+                        AAText(
+                            "可直接进入工作台继续使用",
+                            font = AAFonts.caption,
+                            color = c.secondaryLabel,
+                            maxLines = 1,
+                        )
+                    }
+                    GlassButton(
+                        title = "进入",
+                        prominent = true,
+                        height = 34.dp,
+                        font = AAFonts.footnote,
+                        onClick = onQuickEnterExisting,
+                    )
+                }
             }
-        }
 
-        discoveryError?.let { err ->
-            AAText(err, font = AAFonts.footnote, color = c.orange)
-        }
-
-        if (discovered.isEmpty()) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
-                    .background(c.sheetCard)
-                    .border(0.75.dp, c.separator, continuousRect(AAMetrics.sheetCardCornerRadius))
-                    .padding(horizontal = 18.dp, vertical = 24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+            // Section header with live scanning indicator + lightweight rescan glass pill (1:1 iOS)
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                AASymbol("Wifi", size = 28.dp, tint = c.tertiaryLabel)
                 AAText(
-                    "正在搜索局域网内的电脑…",
-                    font = AAFonts.subheadline,
+                    "附近的设备",
+                    font = AAFonts.headline,
                     weight = 600,
                     color = c.label,
                 )
-                AAText(
-                    "如果电脑在 Tailscale / ZeroTier 等虚拟内网或不同子网中，请切换到「手动地址」或扫描二维码连接。",
-                    font = AAFonts.caption,
-                    color = c.secondaryLabel,
-                    align = TextAlign.Center,
+                if (scanning) {
+                    AASpinner(13.dp)
+                }
+                Spacer(Modifier.weight(1f))
+                GlassCapsule(
+                    minHeight = 30.dp,
+                    horizontal = 11.dp,
+                    modifier = Modifier.pressable(Press.Scale, onClick = onRescan),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        AASymbol("RefreshCw", size = 13.dp, tint = c.secondaryLabel)
+                        AAText("重新扫描", font = AAFonts.footnote, weight = 500, color = c.secondaryLabel)
+                    }
+                }
+            }
+
+            discoveryError?.let { err ->
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(continuousRect(14.dp))
+                        .background(c.sheetCard)
+                        .padding(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    AASymbol("TriangleAlert", size = 16.dp, tint = c.orange)
+                    AAText(err, font = AAFonts.footnote, color = c.secondaryLabel, modifier = Modifier.weight(1f))
+                }
+            }
+
+            if (discovered.isEmpty()) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(continuousRect(16.dp))
+                        .background(c.sheetCard)
+                        .border(0.75.dp, c.separator, continuousRect(16.dp))
+                        .padding(horizontal = 20.dp, vertical = 36.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (scanning) {
+                        AASpinner(22.dp)
+                    } else {
+                        AASymbol("Wifi", size = 28.dp, tint = c.secondaryLabel)
+                    }
+                    AAText(
+                        if (scanning) "正在扫描局域网内的设备…" else "暂未发现附近的设备",
+                        font = AAFonts.subheadline,
+                        weight = 500,
+                        color = c.label,
+                        align = TextAlign.Center,
+                    )
+                    AAText(
+                        "在电脑端的「设备设置 › 内网连接」开启内网服务后会自动出现；也可点下方扫码或手动添加。",
+                        font = AAFonts.footnote,
+                        color = c.secondaryLabel,
+                        align = TextAlign.Center,
+                    )
+                }
+            } else {
+                Column(
+                    Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    discovered.forEach { svc ->
+                        val detour = LanAntiDetour.checkDiscoveredForDirectAdd(
+                            discovered = svc,
+                            cloudDevices = state.cloudDevices,
+                            directLanPeers = state.lanDirectPeers,
+                        )
+                        val blocked = detour is LanAntiDetourDecision.BlockedAlreadyInList
+                        val iconTint = semanticDeviceColor(svc.deviceId ?: svc.serviceName, svc.deviceColor)
+                        val subtitle = buildList {
+                            formatLanPlatform(svc.platform)?.let(::add)
+                            add(svc.endpointKey)
+                        }.joinToString(" · ")
+
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(continuousRect(14.dp))
+                                .background(c.sheetCard)
+                                .border(0.75.dp, c.separator, continuousRect(14.dp))
+                                .let {
+                                    if (blocked) it.alpha(0.65f)
+                                    else it.clickable { onSelectDiscovered(svc) }
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
+                                AASymbol("Wifi", size = 18.dp, tint = if (blocked) c.tertiaryLabel else iconTint)
+                            }
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                AAText(
+                                    svc.displayName,
+                                    font = AAFonts.body,
+                                    weight = 500,
+                                    color = if (blocked) c.secondaryLabel else c.label,
+                                    maxLines = 1,
+                                )
+                                AAText(
+                                    subtitle,
+                                    font = AAFonts.footnote,
+                                    color = c.secondaryLabel,
+                                    mono = true,
+                                    maxLines = 1,
+                                )
+                            }
+                            if (blocked) {
+                                Box(
+                                    Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(c.groupedFill)
+                                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                                ) {
+                                    AAText("已在设备列表中", font = AAFonts.caption, weight = 500, color = c.secondaryLabel)
+                                }
+                            } else {
+                                AASymbol("ChevronRight", size = 15.dp, tint = c.secondaryLabel)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+        }
+
+        // Fixed bottom 2-button dock: Primary「扫码添加设备」+ Secondary「手动添加」
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            c.sheetBackgroundOpaque.copy(alpha = 0f),
+                            c.sheetBackgroundOpaque.copy(alpha = 0.92f),
+                            c.sheetBackgroundOpaque,
+                        ),
+                    ),
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                GlassButton(
+                    title = "扫码添加设备",
+                    symbol = "ScanQrCode",
+                    prominent = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onOpenScanner,
                 )
                 GlassButton(
-                    title = "改用手动地址",
-                    symbol = "Link",
-                    height = 38.dp,
-                    onClick = onSwitchManual,
+                    title = "手动添加",
+                    symbol = "Server",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onOpenManual,
                 )
             }
-        } else {
+        }
+    }
+}
+
+// ── Page 1A: QR Scanner Subpage ──
+
+@Composable
+private fun LanScannerSubpageContent(
+    dark: Boolean,
+    cameraGranted: Boolean,
+    scannerError: String?,
+    onRequestCamera: () -> Unit,
+    onCodeDetected: (String) -> Unit,
+    onCameraError: (String) -> Unit,
+    onPasteFromClipboard: () -> Unit,
+) {
+    val c = AA.colors
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Column(
+            Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            AAText(
+                "在电脑端打开「设备设置 › 内网连接」，扫描屏幕上的配对二维码即可直连并建立端到端加密。",
+                font = AAFonts.subheadline,
+                color = c.secondaryLabel,
+            )
+
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(320.dp)
+                    .clip(continuousRect(28.dp))
+                    .background(if (dark) Color(0xFF141416) else Color(0xFF1C1C1E)),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (cameraGranted) {
+                    QrCameraPreview(
+                        modifier = Modifier.fillMaxSize(),
+                        onCodeDetected = onCodeDetected,
+                        onCameraError = onCameraError,
+                    )
+                    Box(
+                        Modifier
+                            .size(204.dp)
+                            .clip(continuousRect(24.dp))
+                            .border(1.5.dp, Color.White.copy(alpha = 0.55f), continuousRect(24.dp)),
+                    )
+                } else {
+                    Column(
+                        Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        AASymbol("ScanQrCode", size = 40.dp, tint = Color.White.copy(alpha = 0.85f))
+                        AAText(
+                            "开启相机以扫描电脑端配对二维码",
+                            font = AAFonts.subheadline,
+                            color = Color.White,
+                            align = TextAlign.Center,
+                        )
+                        GlassButton(
+                            title = "授权使用相机",
+                            prominent = true,
+                            height = 42.dp,
+                            onClick = onRequestCamera,
+                        )
+                    }
+                }
+
+                GlassCapsule(
+                    minHeight = 32.dp,
+                    horizontal = 14.dp,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
+                ) {
+                    AAText("支持局域网与 Tailscale / ZeroTier 等虚拟内网", font = AAFonts.caption, color = c.label)
+                }
+            }
+
+            GlassButton(
+                title = "从剪贴板读取配对链接",
+                symbol = "Copy",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onPasteFromClipboard,
+            )
+
+            scannerError?.let { err ->
+                AAText(err, font = AAFonts.footnote, color = c.red, align = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+    }
+}
+
+// ── Page 1B: Manual Add Subpage (Address + Port + Paste Pairing Link) ──
+
+@Composable
+private fun LanManualSubpageContent(
+    addressInput: String,
+    portInput: String,
+    errorMessage: String?,
+    onAddressChange: (String) -> Unit,
+    onPortChange: (String) -> Unit,
+    onSubmitManual: () -> Unit,
+    onPastePairingLink: () -> Unit,
+) {
+    val c = AA.colors
+    val canConnect = addressInput.trim().isNotEmpty()
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .imePadding()
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        Column(
+            Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            AAText(
+                "输入电脑的局域网或虚拟内网地址与端口；首次连接需在电脑上核对 8 位安全码。",
+                font = AAFonts.subheadline,
+                color = c.secondaryLabel,
+            )
+
+            // Grouped form card: Address + Port (default 17420)
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -907,52 +941,350 @@ private fun LanDiscoveryTabContent(
                     .background(c.sheetCard)
                     .border(0.75.dp, c.separator, continuousRect(AAMetrics.sheetCardCornerRadius)),
             ) {
-                discovered.forEachIndexed { idx, svc ->
-                    val detour = LanAntiDetour.checkDiscoveredForDirectAdd(
-                        discovered = svc,
-                        cloudDevices = state.cloudDevices,
-                        directLanPeers = state.lanDirectPeers,
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    AAText(
+                        "地址",
+                        font = AAFonts.body,
+                        weight = 500,
+                        color = c.label,
+                        modifier = Modifier.width(44.dp),
                     )
-                    val blocked = detour is LanAntiDetourDecision.BlockedAlreadyInList
-                    val iconTint = semanticDeviceColor(svc.deviceId ?: svc.serviceName, svc.deviceColor)
-
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .let {
-                                if (blocked) it.alpha(0.52f)
-                                else it.clickable { onSelectService(svc) }
-                            }
-                            .padding(horizontal = 16.dp, vertical = 13.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        AASymbol("Wifi", size = 18.dp, tint = if (blocked) c.tertiaryLabel else iconTint)
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Box(Modifier.weight(1f)) {
+                        if (addressInput.isEmpty()) {
                             AAText(
-                                svc.displayName,
+                                "192.168.1.42 或 100.88.1.9",
                                 font = AAFonts.body,
-                                weight = 500,
-                                color = c.label,
-                                maxLines = 1,
-                            )
-                            AAText(
-                                svc.endpointKey,
-                                font = AAFonts.caption,
-                                color = c.secondaryLabel,
+                                color = c.tertiaryLabel,
                                 mono = true,
                                 maxLines = 1,
                             )
                         }
-                        if (blocked) {
-                            AAText("已在列表", font = AAFonts.caption, color = c.secondaryLabel)
+                        BasicTextField(
+                            value = addressInput,
+                            onValueChange = onAddressChange,
+                            singleLine = true,
+                            textStyle = AAFonts.body.style(color = c.label, mono = true),
+                            cursorBrush = SolidColor(c.label),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Uri,
+                                imeAction = ImeAction.Next,
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+                AAHairline(indent = 16.dp)
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    AAText(
+                        "端口",
+                        font = AAFonts.body,
+                        weight = 500,
+                        color = c.label,
+                        modifier = Modifier.width(44.dp),
+                    )
+                    Box(Modifier.weight(1f)) {
+                        if (portInput.isEmpty()) {
+                            AAText(
+                                LanConstants.DEFAULT_PORT.toString(),
+                                font = AAFonts.body,
+                                color = c.tertiaryLabel,
+                                mono = true,
+                            )
+                        }
+                        BasicTextField(
+                            value = portInput,
+                            onValueChange = onPortChange,
+                            singleLine = true,
+                            textStyle = AAFonts.body.style(color = c.label, mono = true),
+                            cursorBrush = SolidColor(c.label),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Number,
+                                imeAction = ImeAction.Done,
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = { if (canConnect) onSubmitManual() },
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+
+            errorMessage?.let { err ->
+                AAText(
+                    err,
+                    font = AAFonts.footnote,
+                    color = c.red,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+            }
+
+            GlassButton(
+                title = "连接并核对安全码",
+                symbol = "ArrowRight",
+                prominent = true,
+                enabled = canConnect,
+                modifier = Modifier.fillMaxWidth().alpha(if (canConnect) 1f else 0.45f),
+                onClick = onSubmitManual,
+            )
+
+            // Centered "或" divider
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(Modifier.weight(1f).height(0.75.dp).background(c.separator))
+                AAText("或", font = AAFonts.footnote, color = c.secondaryLabel)
+                Box(Modifier.weight(1f).height(0.75.dp).background(c.separator))
+            }
+
+            GlassButton(
+                title = "粘贴配对链接",
+                symbol = "Link",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onPastePairingLink,
+            )
+
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(continuousRect(14.dp))
+                    .background(c.sheetCard)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                AAText("支持的地址格式", font = AAFonts.caption, weight = 600, color = c.secondaryLabel)
+                AAText(
+                    "• 物理局域网：192.168.1.42（默认端口 17420）\n• Tailscale / ZeroTier / WireGuard：100.88.1.9 或 mac.tail123.ts.net\n• IPv6：[fd00::1]，或直接在地址栏粘贴 IP:端口 或 aa-lan://v1?… 配对链接",
+                    font = AAFonts.caption,
+                    color = c.secondaryLabel,
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+    }
+}
+
+// ── Page 2: Pairing Progress / 8-Char Safety Code Confirmation / Failure Feedback ──
+
+@Composable
+private fun LanPairingSubpageContent(
+    phase: LanPairingPhase,
+    showFingerprint: Boolean,
+    onToggleFingerprint: () -> Unit,
+    onConfirmSas: (LanPairingPhase.ConfirmSas) -> Unit,
+    onCancelWaiting: () -> Unit,
+    onRetryFailed: (blocked: Boolean) -> Unit,
+) {
+    val c = AA.colors
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(horizontal = 24.dp, vertical = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        when (phase) {
+            is LanPairingPhase.Probing -> {
+                Column(
+                    Modifier.padding(vertical = 56.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    AASpinner(28.dp)
+                    AAText(phase.label, font = AAFonts.headline, color = c.label, align = TextAlign.Center)
+                    AAText(
+                        "正在确认目标电脑可达并核验设备身份…",
+                        font = AAFonts.subheadline,
+                        color = c.secondaryLabel,
+                        align = TextAlign.Center,
+                    )
+                }
+            }
+
+            is LanPairingPhase.WaitingAllow -> {
+                Column(
+                    Modifier.widthIn(max = 420.dp).fillMaxWidth().padding(vertical = 28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    AASymbol("ShieldCheck", size = 40.dp, tint = c.green)
+                    AAText(
+                        "请在「${phase.deviceName}」上允许配对",
+                        font = AAFonts.title3,
+                        weight = 700,
+                        color = c.label,
+                        align = TextAlign.Center,
+                    )
+                    AAText(
+                        "电脑屏幕上会弹出内网配对提示，点击「允许」后会显示 8 位安全码。",
+                        font = AAFonts.subheadline,
+                        color = c.secondaryLabel,
+                        align = TextAlign.Center,
+                    )
+                    GlassCapsule(minHeight = 30.dp, horizontal = 12.dp) {
+                        AAText(phase.endpoint.displayBadgeLabel(), font = AAFonts.caption, color = c.secondaryLabel, mono = true)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    AASpinner(22.dp)
+                    GlassButton(
+                        title = "取消",
+                        height = 42.dp,
+                        onClick = onCancelWaiting,
+                    )
+                }
+            }
+
+            is LanPairingPhase.ConfirmSas -> {
+                val formatted = formatLanSasCode(phase.challenge.sasCode)
+                Column(
+                    Modifier.widthIn(max = 420.dp).fillMaxWidth().padding(vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    AASymbol("ShieldCheck", size = 38.dp, tint = c.green)
+                    AAText(
+                        "核对「${phase.deviceName}」的安全码",
+                        font = AAFonts.title3,
+                        weight = 700,
+                        color = c.label,
+                        align = TextAlign.Center,
+                    )
+                    AAText(
+                        if (phase.remoteApproved) {
+                            "电脑端已确认，核对一致后点击下方按钮即可完成连接。"
                         } else {
-                            AASymbol("ChevronRight", size = 16.dp, tint = c.tertiaryLabel)
+                            "请确认电脑与手机显示的 8 位安全码完全一致，并在电脑端点击确认。"
+                        },
+                        font = AAFonts.subheadline,
+                        color = if (phase.remoteApproved) c.green else c.secondaryLabel,
+                        align = TextAlign.Center,
+                    )
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                            .background(c.sheetCard)
+                            .border(0.75.dp, c.separator, continuousRect(AAMetrics.sheetCardCornerRadius))
+                            .padding(vertical = 18.dp, horizontal = 16.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AAText(
+                            formatted,
+                            font = AAFont(size = 36f, lineHeight = 42f, weight = 700),
+                            color = c.label,
+                            mono = true,
+                        )
+                    }
+
+                    // Collapsible key fingerprint disclosure
+                    Column(
+                        Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            Modifier
+                                .clip(CircleShape)
+                                .pressable(Press.Dim, onClick = onToggleFingerprint)
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            AAText(
+                                if (showFingerprint) "收起设备公钥指纹" else "查看设备公钥指纹",
+                                font = AAFonts.caption,
+                                color = c.secondaryLabel,
+                            )
+                            AASymbol(
+                                if (showFingerprint) "ChevronUp" else "ChevronDown",
+                                size = 13.dp,
+                                tint = c.secondaryLabel,
+                            )
+                        }
+                        AnimatedVisibility(visible = showFingerprint) {
+                            AAText(
+                                phase.challenge.fingerprint,
+                                font = AAFonts.caption2,
+                                color = c.secondaryLabel,
+                                mono = true,
+                                align = TextAlign.Center,
+                            )
                         }
                     }
-                    if (idx < discovered.lastIndex) {
-                        AAHairline(Modifier.padding(start = 46.dp))
+
+                    if (phase.confirming) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        ) {
+                            AASpinner(18.dp)
+                            AAText(
+                                if (phase.remoteApproved) "正在建立端到端加密连接…" else "已确认，等待电脑端点击确认…",
+                                font = AAFonts.subheadline,
+                                color = c.secondaryLabel,
+                            )
+                        }
+                    } else {
+                        GlassButton(
+                            title = "安全码一致，确认配对",
+                            symbol = "ShieldCheck",
+                            prominent = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { onConfirmSas(phase) },
+                        )
                     }
+                }
+            }
+
+            is LanPairingPhase.Failed -> {
+                Column(
+                    Modifier.widthIn(max = 420.dp).fillMaxWidth().padding(vertical = 36.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    AASymbol(
+                        if (phase.blocked) "ShieldAlert" else "WifiOff",
+                        size = 40.dp,
+                        tint = if (phase.blocked) c.orange else c.red,
+                    )
+                    AAText(
+                        phase.title,
+                        font = AAFonts.title3,
+                        weight = 700,
+                        color = c.label,
+                        align = TextAlign.Center,
+                    )
+                    AAText(
+                        phase.message,
+                        font = AAFonts.subheadline,
+                        color = c.secondaryLabel,
+                        align = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    GlassButton(
+                        title = if (phase.blocked) "我知道了" else "返回重试",
+                        symbol = if (phase.blocked) null else "RefreshCw",
+                        prominent = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { onRetryFailed(phase.blocked) },
+                    )
                 }
             }
         }
@@ -962,4 +1294,12 @@ private fun LanDiscoveryTabContent(
 private fun formatLanSasCode(raw: String): String {
     val clean = raw.replace("-", "")
     return if (clean.length == 8) "${clean.substring(0, 4)}-${clean.substring(4)}" else raw
+}
+
+private fun formatLanPlatform(raw: String?): String? = when (raw?.trim()?.lowercase()) {
+    "macos", "darwin" -> "macOS"
+    "windows", "win32" -> "Windows"
+    "linux" -> "Linux"
+    null, "" -> null
+    else -> raw.trim()
 }

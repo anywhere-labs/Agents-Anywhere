@@ -544,6 +544,7 @@ fun Root(
                         state = state,
                         visible = state.addLanDeviceSheetOpen,
                         initialUri = state.pendingLanPairingUri,
+                        fromSignIn = state.addLanFromSignIn,
                         onDismiss = { state.closeAddLanDeviceSheet() },
                     )
 

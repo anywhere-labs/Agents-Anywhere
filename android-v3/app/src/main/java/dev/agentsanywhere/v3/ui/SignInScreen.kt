@@ -199,7 +199,7 @@ fun SignInScreen(
                             title = "在局域网内使用",
                             symbol = "Wifi",
                             modifier = Modifier.fillMaxWidth(),
-                            onClick = { state.enterLanOnlyMode(openAddIfEmpty = true) },
+                            onClick = { state.openAddLanDeviceSheet(fromSignIn = true) },
                         )
                     }
                 }

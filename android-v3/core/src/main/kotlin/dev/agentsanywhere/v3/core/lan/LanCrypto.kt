@@ -185,6 +185,46 @@ object LanCrypto {
         return LanEndpoint(host = trimmed, port = defaultPort, kind = kind.wire)
     }
 
+    sealed interface ManualAddressParseResult {
+        data class PairingUri(val uri: String, val payload: LanPairingUriPayload) : ManualAddressParseResult
+        data class Endpoint(val endpoint: LanEndpoint) : ManualAddressParseResult
+        data class Invalid(val message: String) : ManualAddressParseResult
+    }
+
+    /**
+     * Parses the split "Address" + "Port" inputs from the Manual Add screen:
+     * - Full `aa-lan://v1?...` pairing link pasted directly into Address -> [ManualAddressParseResult.PairingUri]
+     * - Explicit `host:port`, `[ipv6]:port`, or `http://host:port` -> uses the inline port directly
+     * - Bare `host` / IP -> combines with validated [portText] (defaults to `17420` when blank).
+     */
+    fun parseManualAddressAndPort(
+        address: String,
+        portText: String,
+    ): ManualAddressParseResult {
+        val cleanAddress = address.trim()
+        if (cleanAddress.isEmpty()) {
+            return ManualAddressParseResult.Invalid("请输入电脑的内网 IP、域名或配对链接。")
+        }
+        if (cleanAddress.startsWith("aa-lan://", ignoreCase = true)) {
+            val parsed = parseLanPairingUri(cleanAddress)
+                ?: return ManualAddressParseResult.Invalid("配对链接格式无法识别，请确认是完整的 aa-lan://v1 链接。")
+            return ManualAddressParseResult.PairingUri(cleanAddress, parsed)
+        }
+        val cleanPort = portText.trim()
+        val fallbackPort = if (cleanPort.isEmpty()) {
+            LanConstants.DEFAULT_PORT
+        } else {
+            val parsedPort = cleanPort.toIntOrNull()
+            if (parsedPort == null || parsedPort !in 1..65535) {
+                return ManualAddressParseResult.Invalid("端口号需为 1 到 65535 之间的整数。")
+            }
+            parsedPort
+        }
+        val endpoint = parseEndpointString(cleanAddress, defaultPort = fallbackPort, kind = LanEndpointKind.CUSTOM)
+            ?: return ManualAddressParseResult.Invalid("地址格式无法识别，请输入类似 192.168.1.42 或 100.88.1.9 的地址。")
+        return ManualAddressParseResult.Endpoint(endpoint)
+    }
+
     fun encodeLanPairingUri(payload: LanPairingUriPayload): String {
         fun enc(v: String): String = URLEncoder.encode(v, Charsets.UTF_8.name()).replace("+", "%20")
         val encodedHosts = payload.endpoints.joinToString(",") { ep ->

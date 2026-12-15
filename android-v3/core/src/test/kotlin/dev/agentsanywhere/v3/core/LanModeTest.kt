@@ -774,4 +774,52 @@ class LanModeTest {
             client.newCall(Request.Builder().url("http://v3.agents-anywhere.com/api/control/health").build()).execute()
         }
     }
+
+    @Test
+    fun manualAddressAndPortParserSupportsBareHostInlinePortAndPastedPairingUri() {
+        // Bare host + explicit port field
+        val ep1 = assertIs<LanCrypto.ManualAddressParseResult.Endpoint>(
+            LanCrypto.parseManualAddressAndPort("192.168.1.42", "17420"),
+        )
+        assertEquals("192.168.1.42:17420", ep1.endpoint.key)
+
+        // Bare host + blank port defaults to 17420
+        val ep2 = assertIs<LanCrypto.ManualAddressParseResult.Endpoint>(
+            LanCrypto.parseManualAddressAndPort("100.88.1.9", ""),
+        )
+        assertEquals("100.88.1.9:17420", ep2.endpoint.key)
+
+        // Inline host:port overrides default port field
+        val ep3 = assertIs<LanCrypto.ManualAddressParseResult.Endpoint>(
+            LanCrypto.parseManualAddressAndPort("192.168.1.42:18080", "17420"),
+        )
+        assertEquals("192.168.1.42:18080", ep3.endpoint.key)
+
+        // Full aa-lan://v1 URI pasted directly into address field
+        val kp = E2EKeyPair.generate()
+        val uri = LanCrypto.encodeLanPairingUri(
+            LanPairingUriPayload(
+                deviceId = "dev-pasted",
+                e2ePublicKey = kp.publicKey,
+                port = 17420,
+                endpoints = listOf(LanEndpoint("192.168.1.42", 17420, "lan")),
+                deviceName = "Mac Studio",
+                pairToken = "tok123",
+            ),
+        )
+        val uriRes = assertIs<LanCrypto.ManualAddressParseResult.PairingUri>(
+            LanCrypto.parseManualAddressAndPort(uri, "17420"),
+        )
+        assertEquals("dev-pasted", uriRes.payload.deviceId)
+        assertEquals("tok123", uriRes.payload.pairToken)
+
+        // Invalid port rejected cleanly
+        assertIs<LanCrypto.ManualAddressParseResult.Invalid>(
+            LanCrypto.parseManualAddressAndPort("192.168.1.42", "99999"),
+        )
+        // Malformed aa-lan:// link rejected cleanly
+        assertIs<LanCrypto.ManualAddressParseResult.Invalid>(
+            LanCrypto.parseManualAddressAndPort("aa-lan://v1?id=missing_pk", "17420"),
+        )
+    }
 }
