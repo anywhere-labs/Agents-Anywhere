@@ -82,6 +82,8 @@ describe("Help Center documentation completeness & contracts", () => {
     expect(searchHelpContent("en", "proxy").some((h) => h.href.includes("/help/proxies"))).toBe(true)
     expect(searchHelpContent("en", "WorkBuddy").some((h) => h.href.includes("/help/agents/workbuddy"))).toBe(true)
     expect(searchHelpContent("zh-CN", "端到端").some((h) => h.href.includes("/help/security"))).toBe(true)
+    expect(searchHelpContent("zh-CN", "谁能看到").some((h) => h.href.includes("/help/security/boundary"))).toBe(true)
+    expect(searchHelpContent("en", "who can see").some((h) => h.href.includes("/help/security/boundary"))).toBe(true)
     expect(searchHelpContent("zh-CN", "DSH").some((h) => h.href.includes("/help/agents/dsh"))).toBe(true)
     expect(searchHelpContent("zh-CN", "Claude Code").some((h) => h.href.includes("/help/agents/claude"))).toBe(true)
     expect(searchHelpContent("en", "Codex").some((h) => h.href.includes("/help/agents/codex"))).toBe(true)
@@ -92,12 +94,20 @@ describe("Help Center documentation completeness & contracts", () => {
     expect(searchHelpContent("en", "Goose").some((h) => h.href.includes("/help/agents/more"))).toBe(true)
     expect(searchHelpContent("zh-CN", "CodeBuddy").some((h) => h.href.includes("/help/agents/more"))).toBe(true)
     expect(searchHelpContent("en", "codebuddy").some((h) => h.href.includes("/help/agents/more"))).toBe(true)
+    expect(searchHelpContent("zh-CN", "Oh My Pi").some((h) => h.href.includes("/help/agents/more"))).toBe(true)
+    expect(searchHelpContent("en", "omp").some((h) => h.href.includes("/help/agents/more"))).toBe(true)
     expect(searchHelpContent("zh-CN", "模型凭据").some((h) => h.href.includes("/help/credentials"))).toBe(true)
     expect(searchHelpContent("en", "Apply to Devices").some((h) => h.href.includes("/help/credentials"))).toBe(true)
     expect(searchHelpContent("zh-CN", "灵动岛").some((h) => h.href.includes("/help/mobile"))).toBe(true)
     expect(searchHelpContent("en", "Dynamic Island").some((h) => h.href.includes("/help/mobile"))).toBe(true)
     expect(searchHelpContent("zh-CN", "重试接管").some((h) => h.href.includes("/help/agents/codex"))).toBe(true)
     expect(searchHelpContent("zh-CN", "远程应用更新").some((h) => h.href.includes("/help/settings"))).toBe(true)
+    expect(searchHelpContent("zh-CN", "本地直连").some((h) => h.href.includes("/help/local-direct"))).toBe(true)
+    expect(searchHelpContent("en", "Local Direct").some((h) => h.href.includes("/help/local-direct"))).toBe(true)
+    expect(searchHelpContent("zh-CN", "Oh My Pi").some((h) => h.href.includes("/help/agents/more"))).toBe(true)
+    expect(searchHelpContent("en", "Oh My Pi").some((h) => h.href.includes("/help/agents/more"))).toBe(true)
+    expect(searchHelpContent("zh-CN", "AES-256-GCM").some((h) => h.href.includes("/help/security"))).toBe(true)
+    expect(searchHelpContent("en", "AES-256-GCM").some((h) => h.href.includes("/help/security"))).toBe(true)
   })
 
   it("keeps Settings HelpLearnMoreLink anchors valid and avoids known stale paths or jargon", () => {
@@ -109,6 +119,7 @@ describe("Help Center documentation completeness & contracts", () => {
       "components/desktop/device-enrollment-dialog.tsx",
       "components/desktop/desktop-service-proxy-group.tsx",
       "components/workbench/device-settings-dialog.tsx",
+      "components/workbench/device-lan-settings.tsx",
       "components/workbench/settings-sync-pin.tsx",
       "components/workbench/agent-settings-dialog.tsx",
       "components/workbench/device-share-panel.tsx",
@@ -137,13 +148,18 @@ describe("Help Center documentation completeness & contracts", () => {
         }
       }
     }
-    expect(anchorCount).toBeGreaterThanOrEqual(9)
+    expect(anchorCount).toBeGreaterThanOrEqual(10)
 
-    // Guard against regressed copy / wrong Orches toggle location.
+    // Guard against regressed copy / wrong Orches toggle location / factual drift.
     const zhSrc = fs.readFileSync(path.join(ROOT, "lib/help/content-zh.ts"), "utf8")
     const enSrc = fs.readFileSync(path.join(ROOT, "lib/help/content-en.ts"), "utf8")
+    const agentsEnSrc = fs.readFileSync(path.join(ROOT, "lib/help/content-agents-en.ts"), "utf8")
     expect(zhSrc).not.toContain("零知识")
     expect(enSrc.toLowerCase()).not.toContain("zero-knowledge")
+    expect(zhSrc).not.toContain("ChaCha20-Poly1305")
+    expect(enSrc).not.toContain("ChaCha20-Poly1305")
+    expect(enSrc).not.toContain("Models & Usage")
+    expect(agentsEnSrc).not.toContain("Models & Usage")
     expect(zhSrc).toContain("设置（⌘,）› 此应用 › 开发者选项")
     expect(enSrc).toContain("Settings (⌘,) › This App › Developer")
   })

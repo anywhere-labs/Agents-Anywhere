@@ -8,8 +8,21 @@
 // Everything here is a safe no-op in the browser: `getDesktopBridge()` returns `null`.
 
 import type {
+  LanPairedClientInfo,
+  LanPeerInfo,
+  LanStatus,
   LocalAdminAccessToken,
   LocalAdminAuthStatus,
+  LocalAdminLanDiscoverResponse,
+  LocalAdminLanPairedClientsResponse,
+  LocalAdminLanPairingQr,
+  LocalAdminLanPeerPairCancelResponse,
+  LocalAdminLanPeerPairPollResponse,
+  LocalAdminLanPeerPairStartResponse,
+  LocalAdminLanPeerRemoveResponse,
+  LocalAdminLanPeersResponse,
+  LocalAdminLanProbeResponse,
+  LocalAdminLanRevokeResponse,
   LocalAdminLocalMcpConfig,
   LocalAdminLoginCancelResponse,
   LocalAdminLoginHandoffStart,
@@ -27,8 +40,21 @@ import type {
 import type { DeviceMode, TrustTier } from "@/lib/types/v3"
 
 export type {
+  LanPairedClientInfo,
+  LanPeerInfo,
+  LanStatus,
   LocalAdminAccessToken,
   LocalAdminAuthStatus,
+  LocalAdminLanDiscoverResponse,
+  LocalAdminLanPairedClientsResponse,
+  LocalAdminLanPairingQr,
+  LocalAdminLanPeerPairCancelResponse,
+  LocalAdminLanPeerPairPollResponse,
+  LocalAdminLanPeerPairStartResponse,
+  LocalAdminLanPeerRemoveResponse,
+  LocalAdminLanPeersResponse,
+  LocalAdminLanProbeResponse,
+  LocalAdminLanRevokeResponse,
   LocalAdminLocalMcpConfig,
   LocalAdminLoginCancelResponse,
   LocalAdminLoginHandoffStart,
@@ -43,6 +69,8 @@ export type {
   PairedClientsListResponse,
   RevokePairedClientResponse,
 }
+
+export type LanDiscoveredDevice = LocalAdminLanDiscoverResponse["devices"][number]
 
 export type DesktopConnectorMode = DeviceMode
 
@@ -463,6 +491,55 @@ export interface DesktopBridge {
     listClients(): Promise<PairedClientsListResponse>
     revokeClient(clientPubKey: string): Promise<RevokePairedClientResponse>
     onEvent(listener: (event: LocalAdminPairingEvent) => void): () => void
+  }
+  readonly lan?: {
+    status(): Promise<LanStatus>
+    updateSettings(patch: {
+      enabled?: boolean
+      port?: number
+      bind_mode?: "all" | "selected"
+      selected_interfaces?: string[]
+      custom_endpoints?: string[]
+      mdns_enabled?: boolean
+      allow_jump_relay?: boolean
+      allow_being_relayed?: boolean
+    }): Promise<LanStatus>
+    createPairingQr(ttlSeconds?: number): Promise<LocalAdminLanPairingQr>
+    listPairedClients(): Promise<LocalAdminLanPairedClientsResponse>
+    updatePairedClient(input: {
+      client_pub_key: string
+      allow_relay_through?: boolean
+      client_label?: string
+    }): Promise<LanPairedClientInfo>
+    revokePairedClient(clientPubKey: string): Promise<LocalAdminLanRevokeResponse>
+    discover(input?: {
+      timeout_ms?: number
+      known_device_ids?: string[]
+    }): Promise<LocalAdminLanDiscoverResponse>
+    probe(input: {
+      endpoints: string[]
+      expected_device_id?: string
+      expected_e2e_public_key?: string
+    }): Promise<LocalAdminLanProbeResponse>
+    startPeerPairing(input: {
+      uri?: string
+      endpoints?: string[]
+      client_label?: string
+      allow_relay?: boolean
+      known_device_ids?: string[]
+    }): Promise<LocalAdminLanPeerPairStartResponse>
+    pollPeerPairing(pairingId: string): Promise<LocalAdminLanPeerPairPollResponse>
+    cancelPeerPairing(pairingId: string): Promise<LocalAdminLanPeerPairCancelResponse>
+    listPeers(): Promise<LocalAdminLanPeersResponse>
+    updatePeer(input: {
+      peer_device_id: string
+      allow_relay?: boolean
+      pinned_endpoint?: string | null
+      custom_endpoints?: string[]
+      name?: string
+    }): Promise<LanPeerInfo>
+    removePeer(peerDeviceId: string): Promise<LocalAdminLanPeerRemoveResponse>
+    reconnectPeer(peerDeviceId: string): Promise<LanPeerInfo>
   }
   readonly settings: {
     get(): Promise<DesktopSettings>

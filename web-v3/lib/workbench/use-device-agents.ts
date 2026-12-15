@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { ControlApiError } from "@/lib/api/control-http"
 import { SessionExpiredError } from "@/lib/auth/session"
 import { inspectRpcError } from "@/lib/errors/rpc-error"
-import { mapGeneratedAgentToEntry, type DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import { mapGeneratedAgentToEntry, mapGeneratedInstallJob, type DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { PairingError } from "@/lib/mesh/pairing"
 import type { AgentsListResponseAgentInfo } from "@/lib/generated/agents"
 import type { AgentEntry, DeviceRecord } from "@/lib/types/v3"
@@ -54,6 +54,7 @@ function withLifecycle(entry: AgentEntry, info: AgentsListResponseAgentInfo): Ag
               available: m.available,
               ...(m.needs ? { needs: m.needs } : {}),
             })),
+            ...(info.install_job !== undefined ? { job: mapGeneratedInstallJob(info.install_job) } : {}),
           },
         }
       : {}),

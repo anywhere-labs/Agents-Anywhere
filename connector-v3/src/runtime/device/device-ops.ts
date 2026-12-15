@@ -21,6 +21,7 @@ export type DeviceOpsErrorCode =
   | "not_a_directory"
   | "is_a_directory"
   | "not_a_regular_file"
+  | "already_exists"
   | "file_too_large"
   | "attachment_too_large"
   | "drive_failed"
@@ -65,6 +66,7 @@ export function toDeviceMeshCallError(err: unknown): MeshCallError {
       case "not_a_directory":
       case "is_a_directory":
       case "not_a_regular_file":
+      case "already_exists":
         return new MeshCallError("failed_precondition", err.message, {
           retryable: false,
           details: { reason: err.code },
@@ -222,6 +224,8 @@ function mapFsError(err: unknown, target: string): DeviceOpsError {
       return new DeviceOpsError("not_a_directory", `not a directory: ${target}`, { cause: err });
     case "EISDIR":
       return new DeviceOpsError("is_a_directory", `is a directory: ${target}`, { cause: err });
+    case "EEXIST":
+      return new DeviceOpsError("already_exists", `already exists: ${target}`, { cause: err });
     default:
       return new DeviceOpsError("invalid_path", `${code ?? "fs_error"}: ${target}`, { cause: err });
   }
@@ -752,6 +756,71 @@ export async function fsWrite(
     };
   } catch (err) {
     throw mapFsError(err, target);
+  }
+}
+
+export interface FsMkdirResult {
+  path: string;
+  name: string;
+  created: boolean;
+  mtime: string;
+}
+
+export async function fsMkdir(
+  dirPath: string,
+  options: { recursive?: boolean } = {},
+): Promise<FsMkdirResult> {
+  if (isWindowsDrivesRootInput(dirPath)) {
+    throw new DeviceOpsError("invalid_path", "cannot create a folder at the Windows drives root");
+  }
+  const requested = resolveUserPath(dirPath);
+  const recursive = options.recursive === true;
+
+  if (recursive) {
+    let existingStat: Stats | null = null;
+    try {
+      existingStat = await fs.stat(requested);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+        throw mapFsError(err, requested);
+      }
+    }
+    if (existingStat) {
+      if (!existingStat.isDirectory()) {
+        throw new DeviceOpsError("already_exists", `already exists and is not a directory: ${requested}`);
+      }
+      let resolved = requested;
+      try {
+        resolved = await fs.realpath(requested);
+      } catch {
+        // Keep requested path when realpath is unavailable.
+      }
+      return {
+        path: resolved,
+        name: path.basename(resolved) || resolved,
+        created: false,
+        mtime: existingStat.mtime.toISOString(),
+      };
+    }
+  }
+
+  try {
+    await fs.mkdir(requested, { recursive });
+    let resolved = requested;
+    try {
+      resolved = await fs.realpath(requested);
+    } catch {
+      // Keep requested path when realpath is unavailable.
+    }
+    const stat = await fs.stat(resolved);
+    return {
+      path: resolved,
+      name: path.basename(resolved) || resolved,
+      created: true,
+      mtime: stat.mtime.toISOString(),
+    };
+  } catch (err) {
+    throw mapFsError(err, requested);
   }
 }
 

@@ -26,6 +26,7 @@ public struct AgentsListResponseAgentInfo: Codable, Sendable, Hashable {
     public var website: String?
     public var login: [String]?
     public var installMethods: [AgentInstallMethod]
+    public var installJob: AgentInstallJob?
     public var customized: Bool
     public var canSignOut: Bool
     public var scratchDirs: [String]
@@ -35,7 +36,7 @@ public struct AgentsListResponseAgentInfo: Codable, Sendable, Hashable {
     public var usageSupported: Bool
     public var ccSwitchSupported: Bool
 
-    public init(agentID: String, name: String, kind: String, `protocol`: String, enabled: Bool, status: String, sleeping: Bool, restartRequired: Bool, lastError: String? = nil, protocolVersion: Int? = nil, startedAt: String? = nil, providerID: String? = nil, sessionCount: Int, installed: Bool, program: String? = nil, missing: String? = nil, version: String? = nil, website: String? = nil, login: [String]? = nil, installMethods: [AgentInstallMethod], customized: Bool, canSignOut: Bool, scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, autoTitle: Bool? = nil, usageSupported: Bool, ccSwitchSupported: Bool) {
+    public init(agentID: String, name: String, kind: String, `protocol`: String, enabled: Bool, status: String, sleeping: Bool, restartRequired: Bool, lastError: String? = nil, protocolVersion: Int? = nil, startedAt: String? = nil, providerID: String? = nil, sessionCount: Int, installed: Bool, program: String? = nil, missing: String? = nil, version: String? = nil, website: String? = nil, login: [String]? = nil, installMethods: [AgentInstallMethod], installJob: AgentInstallJob? = nil, customized: Bool, canSignOut: Bool, scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, autoTitle: Bool? = nil, usageSupported: Bool, ccSwitchSupported: Bool) {
         self.agentID = agentID
         self.name = name
         self.kind = kind
@@ -56,6 +57,7 @@ public struct AgentsListResponseAgentInfo: Codable, Sendable, Hashable {
         self.website = website
         self.login = login
         self.installMethods = installMethods
+        self.installJob = installJob
         self.customized = customized
         self.canSignOut = canSignOut
         self.scratchDirs = scratchDirs
@@ -87,6 +89,7 @@ public struct AgentsListResponseAgentInfo: Codable, Sendable, Hashable {
         case website
         case login
         case installMethods = "install_methods"
+        case installJob = "install_job"
         case customized
         case canSignOut = "can_sign_out"
         case scratchDirs = "scratch_dirs"
@@ -119,6 +122,7 @@ public struct AgentsListResponseAgentInfo: Codable, Sendable, Hashable {
         try container.encode(website, forKey: .website)
         try container.encode(login, forKey: .login)
         try container.encode(installMethods, forKey: .installMethods)
+        try container.encodeIfPresent(installJob, forKey: .installJob)
         try container.encode(customized, forKey: .customized)
         try container.encode(canSignOut, forKey: .canSignOut)
         try container.encode(scratchDirs, forKey: .scratchDirs)
@@ -156,6 +160,45 @@ public struct AgentInstallMethod: Codable, Sendable, Hashable {
         try container.encode(command, forKey: .command)
         try container.encode(needs, forKey: .needs)
         try container.encode(available, forKey: .available)
+    }
+}
+
+public struct AgentInstallJob: Codable, Sendable, Hashable {
+    public var method: String
+    public var state: String
+    public var stage: String?
+    public var progress: Int?
+    public var detail: String?
+    public var startedAt: String
+    public var endedAt: String?
+    public var exitCode: Int?
+    public var error: String?
+    public var output: String?
+
+    public init(method: String, state: String, stage: String? = nil, progress: Int? = nil, detail: String? = nil, startedAt: String, endedAt: String? = nil, exitCode: Int? = nil, error: String? = nil, output: String? = nil) {
+        self.method = method
+        self.state = state
+        self.stage = stage
+        self.progress = progress
+        self.detail = detail
+        self.startedAt = startedAt
+        self.endedAt = endedAt
+        self.exitCode = exitCode
+        self.error = error
+        self.output = output
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case method
+        case state
+        case stage
+        case progress
+        case detail
+        case startedAt = "started_at"
+        case endedAt = "ended_at"
+        case exitCode = "exit_code"
+        case error
+        case output
     }
 }
 
@@ -532,6 +575,7 @@ public struct AgentInfo: Codable, Sendable, Hashable {
     public var website: String?
     public var login: [String]?
     public var installMethods: [AgentInstallMethod]
+    public var installJob: AgentInstallJob?
     public var customized: Bool
     public var canSignOut: Bool
     public var scratchDirs: [String]
@@ -541,7 +585,7 @@ public struct AgentInfo: Codable, Sendable, Hashable {
     public var usageSupported: Bool
     public var ccSwitchSupported: Bool
 
-    public init(agentID: String, name: String, kind: String, `protocol`: String, enabled: Bool, status: String, sleeping: Bool, restartRequired: Bool, lastError: String? = nil, protocolVersion: Int? = nil, startedAt: String? = nil, providerID: String? = nil, sessionCount: Int, installed: Bool, program: String? = nil, missing: String? = nil, version: String? = nil, website: String? = nil, login: [String]? = nil, installMethods: [AgentInstallMethod], customized: Bool, canSignOut: Bool, scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, autoTitle: Bool? = nil, usageSupported: Bool, ccSwitchSupported: Bool) {
+    public init(agentID: String, name: String, kind: String, `protocol`: String, enabled: Bool, status: String, sleeping: Bool, restartRequired: Bool, lastError: String? = nil, protocolVersion: Int? = nil, startedAt: String? = nil, providerID: String? = nil, sessionCount: Int, installed: Bool, program: String? = nil, missing: String? = nil, version: String? = nil, website: String? = nil, login: [String]? = nil, installMethods: [AgentInstallMethod], installJob: AgentInstallJob? = nil, customized: Bool, canSignOut: Bool, scratchDirs: [String], defaultScratchDirs: [String], agyAppDataDir: String? = nil, autoTitle: Bool? = nil, usageSupported: Bool, ccSwitchSupported: Bool) {
         self.agentID = agentID
         self.name = name
         self.kind = kind
@@ -562,6 +606,7 @@ public struct AgentInfo: Codable, Sendable, Hashable {
         self.website = website
         self.login = login
         self.installMethods = installMethods
+        self.installJob = installJob
         self.customized = customized
         self.canSignOut = canSignOut
         self.scratchDirs = scratchDirs
@@ -593,6 +638,7 @@ public struct AgentInfo: Codable, Sendable, Hashable {
         case website
         case login
         case installMethods = "install_methods"
+        case installJob = "install_job"
         case customized
         case canSignOut = "can_sign_out"
         case scratchDirs = "scratch_dirs"
@@ -625,6 +671,7 @@ public struct AgentInfo: Codable, Sendable, Hashable {
         try container.encode(website, forKey: .website)
         try container.encode(login, forKey: .login)
         try container.encode(installMethods, forKey: .installMethods)
+        try container.encodeIfPresent(installJob, forKey: .installJob)
         try container.encode(customized, forKey: .customized)
         try container.encode(canSignOut, forKey: .canSignOut)
         try container.encode(scratchDirs, forKey: .scratchDirs)
@@ -2529,7 +2576,7 @@ public struct AgentsClient: Sendable {
         return try await rpc.unary(Self.serviceName, "restart", AgentsServiceRestartRequest(agentID: agentID), as: AgentInfo.self, options: options)
     }
 
-    /// Install a built-in agent with one of the catalog's install commands for this platform (method id, default: the preferred one). Commands come from the catalog, never from the client, and honor the device's service proxy. Waits for the installer and returns the end of its output.
+    /// Install a built-in agent with one of the catalog's install commands for this platform (method id, default: the preferred one). Commands come from the catalog, never from the client, and honor the device's service proxy. Runs to completion in the background on the device even if the caller disconnects, streaming progress via `watch`, and returns the end of its output.
     public func install(agentID: String, method: String? = nil, options: CallOptions = CallOptions()) async throws -> InstallAgentResponse {
         var options = options
         options.instance = boundInstance

@@ -26,6 +26,24 @@ import type {
   SasPairingResolveResult,
   SasPairingView,
 } from "../security/sas-pairing.js";
+import {
+  LanBindModeSchema,
+  LanDiscoveredDeviceSchema,
+  LanEndpointSpecSchema,
+  LanHelloPayloadSchema,
+  LanPairedClientInfoSchema,
+  LanPeerInfoSchema,
+  LanStatusSchema,
+  LAN_PAIRING_PROFILE_ID,
+  type LanBindMode,
+  type LanDiscoveredDevice,
+  type LanHelloPayload,
+  type LanPairedClientInfo,
+  type LanPeerInfo,
+  type LanStatus,
+} from "../runtime/lan/types.js";
+import type { LanPairingQrResult } from "../runtime/lan/lan-gateway.js";
+import type { PollLanPeerPairingResult, StartLanPeerPairingResult } from "../runtime/lan/lan-peer-pool.js";
 import type { PairedClientRecord } from "../storage/state-db.js";
 import {
   PairedClientInfoSchema,
@@ -100,6 +118,14 @@ export const LocalAdminStatusSchema = z
     last_error: z.string().nullable(),
     /** Monotonic counter incremented whenever this device is signed out remotely (credentials revoked/deleted). */
     remote_logout_seq: z.number().int().nonnegative(),
+    /** Optional LAN service enabled flag (v3.0.0-beta.9+). */
+    lan_enabled: z.boolean().optional(),
+    /** Optional LAN gateway running flag (v3.0.0-beta.9+). */
+    lan_running: z.boolean().optional(),
+    /** Optional active LAN gateway TCP port (v3.0.0-beta.9+). */
+    lan_port: z.number().int().min(1).max(65535).nullable().optional(),
+    /** Optional profile-independent LAN device id (v3.0.0-beta.9+). */
+    lan_device_id: z.string().nullable().optional(),
   })
   .meta({ id: "LocalAdminStatus" });
 
@@ -263,6 +289,8 @@ export const LocalAdminPairingSchema = z
     requester_user_id: z.string().nullable().optional(),
     requester_display_name: z.string().nullable().optional(),
     requester_email: z.string().nullable().optional(),
+    /** Optional surface discriminator (`"remote"` for cloud SAS pairing, `"lan"` for LAN pairing). */
+    surface: z.enum(["remote", "lan"]).optional(),
   })
   .meta({ id: "LocalAdminPairing" });
 
@@ -308,6 +336,86 @@ export const LocalAdminClearCacheResponseSchema = z
     cleared: z.literal(true),
   })
   .meta({ id: "LocalAdminClearCacheResponse" });
+
+export const LocalAdminLanPairingQrSchema = z
+  .object({
+    uri: z.string(),
+    pair_token: z.string(),
+    expires_at: z.string(),
+    device_id: z.string(),
+    device_name: z.string(),
+    e2e_public_key: z.string(),
+    port: z.number().int().min(1).max(65535),
+    endpoints: z.array(LanEndpointSpecSchema),
+  })
+  .meta({ id: "LocalAdminLanPairingQr" });
+
+export const LocalAdminLanPairedClientsResponseSchema = z
+  .object({
+    clients: z.array(LanPairedClientInfoSchema),
+  })
+  .meta({ id: "LocalAdminLanPairedClientsResponse" });
+
+export const LocalAdminLanRevokeResponseSchema = z
+  .object({
+    revoked: z.boolean(),
+  })
+  .meta({ id: "LocalAdminLanRevokeResponse" });
+
+export const LocalAdminLanDiscoverResponseSchema = z
+  .object({
+    devices: z.array(LanDiscoveredDeviceSchema),
+  })
+  .meta({ id: "LocalAdminLanDiscoverResponse" });
+
+export const LocalAdminLanProbeResponseSchema = z
+  .object({
+    reachable: z.boolean(),
+    endpoint: z.string().nullable(),
+    hello: LanHelloPayloadSchema.nullable(),
+    latency_ms: z.number().int().nonnegative().nullable(),
+    error: z.string().nullable(),
+  })
+  .meta({ id: "LocalAdminLanProbeResponse" });
+
+export const LocalAdminLanPeerPairStartResponseSchema = z
+  .object({
+    status: z.enum(["approved", "awaiting_allow", "pending_reveal", "awaiting_approval"]),
+    pairing_id: z.string().nullable(),
+    peer_device_id: z.string(),
+    device_name: z.string(),
+    sas_code: z.string().nullable(),
+    endpoint: z.string(),
+    peer: LanPeerInfoSchema.nullable(),
+  })
+  .meta({ id: "LocalAdminLanPeerPairStartResponse" });
+
+export const LocalAdminLanPeerPairPollResponseSchema = z
+  .object({
+    pairing_id: z.string(),
+    status: SasPairingStatusSchema,
+    sas_code: z.string().nullable(),
+    peer: LanPeerInfoSchema.nullable(),
+  })
+  .meta({ id: "LocalAdminLanPeerPairPollResponse" });
+
+export const LocalAdminLanPeerPairCancelResponseSchema = z
+  .object({
+    cancelled: z.boolean(),
+  })
+  .meta({ id: "LocalAdminLanPeerPairCancelResponse" });
+
+export const LocalAdminLanPeersResponseSchema = z
+  .object({
+    peers: z.array(LanPeerInfoSchema),
+  })
+  .meta({ id: "LocalAdminLanPeersResponse" });
+
+export const LocalAdminLanPeerRemoveResponseSchema = z
+  .object({
+    removed: z.boolean(),
+  })
+  .meta({ id: "LocalAdminLanPeerRemoveResponse" });
 
 export type LocalAdminStatus = z.infer<typeof LocalAdminStatusSchema>;
 export type LocalAdminAuthStatus = z.infer<typeof LocalAdminAuthStatusSchema>;
@@ -411,6 +519,58 @@ export interface LocalAdminController {
   revokeClient(clientPubKey: string): boolean;
 
   clearCache(): void | Promise<void>;
+
+  // LAN service & outbound LAN/VPN peers (independent of cloud profiles)
+  getLanStatus?(): LanStatus | Promise<LanStatus>;
+  updateLanSettings?(patch: {
+    enabled?: boolean;
+    port?: number;
+    bindMode?: LanBindMode;
+    selectedInterfaces?: string[];
+    customEndpoints?: string[];
+    mdnsEnabled?: boolean;
+    allowJumpRelay?: boolean;
+    allowBeingRelayed?: boolean;
+  }): Promise<LanStatus>;
+  createLanPairingQr?(ttlSeconds?: number): LanPairingQrResult | Promise<LanPairingQrResult>;
+  listLanPairedClients?(): LanPairedClientInfo[];
+  updateLanPairedClient?(input: {
+    clientPubKey: string;
+    allowRelayThrough?: boolean;
+    clientLabel?: string;
+  }): LanPairedClientInfo;
+  revokeLanPairedClient?(clientPubKey: string): boolean;
+  discoverLanDevices?(input: { timeoutMs?: number; knownDeviceIds?: string[] }): Promise<LanDiscoveredDevice[]>;
+  probeLanEndpoints?(input: {
+    endpoints: string[];
+    expectedDeviceId?: string;
+    expectedE2EPublicKey?: string;
+  }): Promise<{
+    reachable: boolean;
+    endpoint: string | null;
+    hello: LanHelloPayload | null;
+    latency_ms: number | null;
+    error: string | null;
+  }>;
+  startLanPeerPairing?(input: {
+    uri?: string;
+    endpoints?: string[];
+    clientLabel?: string;
+    allowRelay?: boolean;
+    knownDeviceIds?: string[];
+  }): Promise<StartLanPeerPairingResult>;
+  pollLanPeerPairing?(pairingId: string): Promise<PollLanPeerPairingResult>;
+  cancelLanPeerPairing?(pairingId: string): boolean;
+  listLanPeers?(): LanPeerInfo[];
+  updateLanPeer?(input: {
+    peerDeviceId: string;
+    allowRelay?: boolean;
+    pinnedEndpoint?: string | null;
+    customEndpoints?: string[];
+    name?: string;
+  }): LanPeerInfo;
+  removeLanPeer?(peerDeviceId: string): Promise<boolean>;
+  reconnectLanPeer?(peerDeviceId: string): Promise<LanPeerInfo>;
 }
 
 export interface LocalAdminServiceOptions {
@@ -519,6 +679,7 @@ function toPairingView(view: SasPairingView): z.infer<typeof LocalAdminPairingSc
     requester_user_id: view.requester_user_id,
     requester_display_name: view.requester_display_name,
     requester_email: view.requester_email,
+    surface: view.profile_id === LAN_PAIRING_PROFILE_ID ? ("lan" as const) : ("remote" as const),
   };
 }
 
@@ -1154,5 +1315,330 @@ export class LocalAdminService {
     this.assertLocalAdmin(ctx);
     await this.controller.clearCache();
     return { cleared: true as const };
+  }
+
+  // ── LAN service & outbound LAN/VPN peers ───────────────────────────────────────────────────────────────────────
+
+  @query({
+    description:
+      "Return the independent LAN/VPN service status, bound port, detected network interfaces, advertised endpoints, and relay settings.",
+    output: LanStatusSchema,
+  })
+  async lan_status(ctx: RpcContext): Promise<LanStatus> {
+    this.assertLocalAdmin(ctx);
+    if (!this.controller.getLanStatus) {
+      throw new MeshCallError("unimplemented", "LAN service is not available on this Connector", { retryable: false });
+    }
+    return await this.controller.getLanStatus();
+  }
+
+  @mutates({
+    description:
+      "Update and immediately apply LAN/VPN service settings (enable/disable, port, bind interfaces, custom endpoints, mDNS, 1-hop jump relay toggles).",
+    idempotent: true,
+    input: {
+      enabled: z.boolean().optional(),
+      port: z.number().int().min(0).max(65535).optional(),
+      bind_mode: LanBindModeSchema.optional(),
+      selected_interfaces: z.array(z.string().min(1).max(64)).optional(),
+      custom_endpoints: z.array(z.string().min(1).max(255)).optional(),
+      mdns_enabled: z.boolean().optional(),
+      allow_jump_relay: z.boolean().optional(),
+      allow_being_relayed: z.boolean().optional(),
+    },
+    output: LanStatusSchema,
+  })
+  async lan_update_settings(
+    enabled: boolean | undefined,
+    port: number | undefined,
+    bind_mode: LanBindMode | undefined,
+    selected_interfaces: string[] | undefined,
+    custom_endpoints: string[] | undefined,
+    mdns_enabled: boolean | undefined,
+    allow_jump_relay: boolean | undefined,
+    allow_being_relayed: boolean | undefined,
+    ctx: RpcContext,
+  ): Promise<LanStatus> {
+    this.assertLocalAdmin(ctx);
+    if (!this.controller.updateLanSettings) {
+      throw new MeshCallError("unimplemented", "LAN service is not available on this Connector", { retryable: false });
+    }
+    return await this.controller.updateLanSettings({
+      ...(enabled !== undefined ? { enabled } : {}),
+      ...(port !== undefined ? { port } : {}),
+      ...(bind_mode !== undefined ? { bindMode: bind_mode } : {}),
+      ...(selected_interfaces !== undefined ? { selectedInterfaces: selected_interfaces } : {}),
+      ...(custom_endpoints !== undefined ? { customEndpoints: custom_endpoints } : {}),
+      ...(mdns_enabled !== undefined ? { mdnsEnabled: mdns_enabled } : {}),
+      ...(allow_jump_relay !== undefined ? { allowJumpRelay: allow_jump_relay } : {}),
+      ...(allow_being_relayed !== undefined ? { allowBeingRelayed: allow_being_relayed } : {}),
+    });
+  }
+
+  @mutates({
+    description:
+      "Generate a short-lived single-use LAN pairing QR URI (`aa-lan://v1?...`) bundling all advertised LAN/VPN endpoints and a one-time pairing token.",
+    idempotent: false,
+    input: {
+      ttl_seconds: z.number().int().min(30).max(1800).optional(),
+    },
+    output: LocalAdminLanPairingQrSchema,
+  })
+  async lan_create_pairing_qr(ttl_seconds: number | undefined, ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    if (!this.controller.createLanPairingQr) {
+      throw new MeshCallError("unimplemented", "LAN service is not available on this Connector", { retryable: false });
+    }
+    return await this.controller.createLanPairingQr(ttl_seconds);
+  }
+
+  @query({
+    description: "List paired inbound LAN clients (stored independently from cloud account paired clients).",
+    output: LocalAdminLanPairedClientsResponseSchema,
+  })
+  async lan_list_paired_clients(ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    if (!this.controller.listLanPairedClients) {
+      return { clients: [] };
+    }
+    return { clients: this.controller.listLanPairedClients() };
+  }
+
+  @mutates({
+    description: "Update a paired inbound LAN client's label or whether it may relay 1-hop jump calls into this device.",
+    idempotent: true,
+    input: {
+      client_pub_key: z.string().min(1),
+      allow_relay_through: z.boolean().optional(),
+      client_label: z.string().trim().min(1).max(80).optional(),
+    },
+    output: LanPairedClientInfoSchema,
+  })
+  async lan_update_paired_client(
+    client_pub_key: string,
+    allow_relay_through: boolean | undefined,
+    client_label: string | undefined,
+    ctx: RpcContext,
+  ): Promise<LanPairedClientInfo> {
+    this.assertLocalAdmin(ctx);
+    const key = assertX25519PublicKey(client_pub_key);
+    if (!this.controller.updateLanPairedClient) {
+      throw new MeshCallError("unimplemented", "LAN service is not available on this Connector", { retryable: false });
+    }
+    return this.controller.updateLanPairedClient({
+      clientPubKey: key,
+      ...(allow_relay_through !== undefined ? { allowRelayThrough: allow_relay_through } : {}),
+      ...(client_label !== undefined ? { clientLabel: client_label } : {}),
+    });
+  }
+
+  @mutates({
+    description: "Revoke a paired inbound LAN client and immediately abort its active LanMesh sessions.",
+    destructive: true,
+    input: {
+      client_pub_key: z.string().min(1),
+    },
+    output: LocalAdminLanRevokeResponseSchema,
+  })
+  async lan_revoke_paired_client(client_pub_key: string, ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    const key = assertX25519PublicKey(client_pub_key);
+    if (!this.controller.revokeLanPairedClient) {
+      return { revoked: false };
+    }
+    return { revoked: this.controller.revokeLanPairedClient(key) };
+  }
+
+  @query({
+    description: "Discover nearby Agents Anywhere LAN hosts via mDNS (`_agents-anywhere._tcp.local`).",
+    input: {
+      timeout_ms: z.number().int().min(300).max(8000).optional(),
+      known_device_ids: z.array(z.string().min(1)).optional(),
+    },
+    output: LocalAdminLanDiscoverResponseSchema,
+  })
+  async lan_discover(
+    timeout_ms: number | undefined,
+    known_device_ids: string[] | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertLocalAdmin(ctx);
+    if (!this.controller.discoverLanDevices) {
+      return { devices: [] };
+    }
+    const devices = await this.controller.discoverLanDevices({
+      ...(timeout_ms !== undefined ? { timeoutMs: timeout_ms } : {}),
+      ...(known_device_ids !== undefined ? { knownDeviceIds: known_device_ids } : {}),
+    });
+    return { devices };
+  }
+
+  @query({
+    description: "Probe one or more candidate LAN/VPN endpoints and verify the host's `/lan/hello` descriptor.",
+    input: {
+      endpoints: z.array(z.string().min(1)).min(1).max(16),
+      expected_device_id: z.string().min(1).optional(),
+      expected_e2e_public_key: z.string().min(1).optional(),
+    },
+    output: LocalAdminLanProbeResponseSchema,
+  })
+  async lan_probe(
+    endpoints: string[],
+    expected_device_id: string | undefined,
+    expected_e2e_public_key: string | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertLocalAdmin(ctx);
+    if (!this.controller.probeLanEndpoints) {
+      throw new MeshCallError("unimplemented", "LAN service is not available on this Connector", { retryable: false });
+    }
+    return await this.controller.probeLanEndpoints({
+      endpoints,
+      ...(expected_device_id !== undefined ? { expectedDeviceId: expected_device_id } : {}),
+      ...(expected_e2e_public_key !== undefined ? { expectedE2EPublicKey: expected_e2e_public_key } : {}),
+    });
+  }
+
+  @mutates({
+    description:
+      "Start pairing with a remote LAN/VPN device using an `aa-lan://v1` URI or manual host:port list. Refuses adding self or devices already in the caller's device list.",
+    idempotent: false,
+    input: {
+      uri: z.string().optional(),
+      endpoints: z.array(z.string().min(1)).max(16).optional(),
+      client_label: z.string().trim().min(1).max(80).optional(),
+      allow_relay: z.boolean().optional(),
+      known_device_ids: z.array(z.string().min(1)).optional(),
+    },
+    output: LocalAdminLanPeerPairStartResponseSchema,
+  })
+  async lan_peer_pair_start(
+    uri: string | undefined,
+    endpoints: string[] | undefined,
+    client_label: string | undefined,
+    allow_relay: boolean | undefined,
+    known_device_ids: string[] | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertLocalAdmin(ctx);
+    if (!this.controller.startLanPeerPairing) {
+      throw new MeshCallError("unimplemented", "LAN service is not available on this Connector", { retryable: false });
+    }
+    return await this.controller.startLanPeerPairing({
+      ...(uri !== undefined ? { uri } : {}),
+      ...(endpoints !== undefined ? { endpoints } : {}),
+      ...(client_label !== undefined ? { clientLabel: client_label } : {}),
+      ...(allow_relay !== undefined ? { allowRelay: allow_relay } : {}),
+      ...(known_device_ids !== undefined ? { knownDeviceIds: known_device_ids } : {}),
+    });
+  }
+
+  @mutates({
+    description: "Poll an in-progress outbound LAN SAS pairing session (automatically reveals nonce_c once host allows).",
+    idempotent: true,
+    input: {
+      pairing_id: z.string().min(1),
+    },
+    output: LocalAdminLanPeerPairPollResponseSchema,
+  })
+  async lan_peer_pair_poll(pairing_id: string, ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    if (!this.controller.pollLanPeerPairing) {
+      throw new MeshCallError("unimplemented", "LAN service is not available on this Connector", { retryable: false });
+    }
+    return await this.controller.pollLanPeerPairing(pairing_id);
+  }
+
+  @mutates({
+    description: "Cancel an in-progress outbound LAN SAS pairing session.",
+    idempotent: true,
+    input: {
+      pairing_id: z.string().min(1),
+    },
+    output: LocalAdminLanPeerPairCancelResponseSchema,
+  })
+  async lan_peer_pair_cancel(pairing_id: string, ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    if (!this.controller.cancelLanPeerPairing) {
+      return { cancelled: false };
+    }
+    return { cancelled: this.controller.cancelLanPeerPairing(pairing_id) };
+  }
+
+  @query({
+    description: "List outbound LAN/VPN peers added to this machine (independent of cloud accounts).",
+    output: LocalAdminLanPeersResponseSchema,
+  })
+  async lan_peer_list(ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    if (!this.controller.listLanPeers) {
+      return { peers: [] };
+    }
+    return { peers: this.controller.listLanPeers() };
+  }
+
+  @mutates({
+    description: "Update a saved LAN/VPN peer (per-peer jump relay toggle, pinned endpoint, custom endpoints, or display name).",
+    idempotent: true,
+    input: {
+      peer_device_id: z.string().min(1),
+      allow_relay: z.boolean().optional(),
+      pinned_endpoint: z.string().nullable().optional(),
+      custom_endpoints: z.array(z.string().min(1)).max(16).optional(),
+      name: z.string().trim().min(1).max(120).optional(),
+    },
+    output: LanPeerInfoSchema,
+  })
+  async lan_peer_update(
+    peer_device_id: string,
+    allow_relay: boolean | undefined,
+    pinned_endpoint: string | null | undefined,
+    custom_endpoints: string[] | undefined,
+    name: string | undefined,
+    ctx: RpcContext,
+  ): Promise<LanPeerInfo> {
+    this.assertLocalAdmin(ctx);
+    if (!this.controller.updateLanPeer) {
+      throw new MeshCallError("unimplemented", "LAN service is not available on this Connector", { retryable: false });
+    }
+    return this.controller.updateLanPeer({
+      peerDeviceId: peer_device_id,
+      ...(allow_relay !== undefined ? { allowRelay: allow_relay } : {}),
+      ...(pinned_endpoint !== undefined ? { pinnedEndpoint: pinned_endpoint } : {}),
+      ...(custom_endpoints !== undefined ? { customEndpoints: custom_endpoints } : {}),
+      ...(name !== undefined ? { name } : {}),
+    });
+  }
+
+  @mutates({
+    description: "Remove a saved LAN/VPN peer and close its outbound encrypted tunnel.",
+    destructive: true,
+    input: {
+      peer_device_id: z.string().min(1),
+    },
+    output: LocalAdminLanPeerRemoveResponseSchema,
+  })
+  async lan_peer_remove(peer_device_id: string, ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    if (!this.controller.removeLanPeer) {
+      return { removed: false };
+    }
+    return { removed: await this.controller.removeLanPeer(peer_device_id) };
+  }
+
+  @mutates({
+    description: "Force-reconnect and re-probe a saved LAN/VPN peer.",
+    idempotent: true,
+    input: {
+      peer_device_id: z.string().min(1),
+    },
+    output: LanPeerInfoSchema,
+  })
+  async lan_peer_reconnect(peer_device_id: string, ctx: RpcContext): Promise<LanPeerInfo> {
+    this.assertLocalAdmin(ctx);
+    if (!this.controller.reconnectLanPeer) {
+      throw new MeshCallError("unimplemented", "LAN service is not available on this Connector", { retryable: false });
+    }
+    return await this.controller.reconnectLanPeer(peer_device_id);
   }
 }

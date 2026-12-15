@@ -1,7 +1,7 @@
 "use client"
 
 // Picking a working directory on a device (v2 workspace-picker + file browser dialog): the home directory, the
-// device's recent project folders, a folder browser (Device/list_dirs, folders only) and a typed path.
+// device's recent project folders, a folder browser (Device/list_dirs + Device/fs_mkdir, folders only) and a typed path.
 import { useCallback, useEffect, useRef, useState } from "react"
 import {
   ArrowUpIcon,
@@ -9,17 +9,20 @@ import {
   EyeIcon,
   EyeOffIcon,
   FolderIcon,
+  FolderPlusIcon,
   HardDriveIcon,
   HomeIcon,
   LoaderCircleIcon,
   MessageSquareDashedIcon,
   PinIcon,
+  XIcon,
 } from "lucide-react"
 
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
+import { inspectRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { DeviceRecord, ListDirsResult } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
@@ -32,6 +35,34 @@ import {
 } from "@/lib/workbench/tree"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+
+export function validateNewFolderName(raw: string): "empty" | "invalid" | null {
+  const name = raw.trim()
+  if (!name) return "empty"
+  if (name === "." || name === ".." || /[\\/\0]/.test(name)) return "invalid"
+  return null
+}
+
+export function joinChildDirectoryPath(parentPath: string, folderName: string): string {
+  const name = folderName.trim()
+  if (isWindowsPath(parentPath)) {
+    const base = parentPath.replace(/[\\/]+$/, "")
+    return `${base}\\${name}`
+  }
+  if (parentPath === "/") return `/${name}`
+  return `${parentPath.replace(/\/+$/, "")}/${name}`
+}
+
+export function classifyNewFolderError(err: unknown): "unsupported" | "already_exists" | "other" {
+  const info = inspectRpcError(err)
+  if (info.meshCode === "method_not_found" || info.code === "method_not_found" || info.code === "unimplemented") {
+    return "unsupported"
+  }
+  if (info.reason === "already_exists" || info.message.includes("already_exists")) {
+    return "already_exists"
+  }
+  return "other"
+}
 
 export function FolderPickerDialog({
   open,
@@ -56,12 +87,28 @@ export function FolderPickerDialog({
   const [showHidden, setShowHidden] = useState(false)
   const showHiddenRef = useRef(false)
 
+  const [creatingOpen, setCreatingOpen] = useState(false)
+  const [newFolderName, setNewFolderName] = useState("")
+  const [creating, setCreating] = useState(false)
+  const [createError, setCreateError] = useState<string | null>(null)
+  const newFolderInputRef = useRef<HTMLInputElement>(null)
+
+  const resetCreateForm = useCallback(() => {
+    setCreatingOpen(false)
+    setNewFolderName("")
+    setCreateError(null)
+    setCreating(false)
+  }, [])
+
   const load = useCallback(
     async (path?: string, hidden?: boolean) => {
       if (!tunnelManager || !device) return
       const effectiveHidden = hidden ?? showHiddenRef.current
       setLoading(true)
       setError(null)
+      setCreateError(null)
+      setCreatingOpen(false)
+      setNewFolderName("")
       try {
         const res = await tunnelManager.listDirs(device, path || "~", effectiveHidden)
         const nextListing: ListDirsResult = {
@@ -82,7 +129,10 @@ export function FolderPickerDialog({
   )
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      resetCreateForm()
+      return
+    }
     let alive = true
     queueMicrotask(() => {
       if (alive) void load(start)
@@ -90,10 +140,48 @@ export function FolderPickerDialog({
     return () => {
       alive = false
     }
-  }, [load, open, start])
+  }, [load, open, resetCreateForm, start])
+
+  useEffect(() => {
+    if (!creatingOpen) return
+    const frame = requestAnimationFrame(() => {
+      newFolderInputRef.current?.focus()
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [creatingOpen])
 
   const atDrivesRoot = isWindowsDrivesRoot(listing)
   const showDrivesShortcut = isWindowsPath(listing?.path)
+
+  const handleCreateFolder = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!tunnelManager || !device || !listing || atDrivesRoot || creating) return
+    const invalid = validateNewFolderName(newFolderName)
+    if (invalid === "empty") return
+    if (invalid === "invalid") {
+      setCreateError(t("newConv.newFolderInvalidName"))
+      return
+    }
+    const targetPath = joinChildDirectoryPath(listing.path, newFolderName)
+    setCreating(true)
+    setCreateError(null)
+    try {
+      const created = await tunnelManager.makeDir(device, targetPath, false)
+      setCreating(false)
+      resetCreateForm()
+      await load(created.path)
+    } catch (err) {
+      setCreating(false)
+      const kind = classifyNewFolderError(err)
+      if (kind === "unsupported") {
+        setCreateError(t("newConv.newFolderUnsupported"))
+      } else if (kind === "already_exists") {
+        setCreateError(t("newConv.newFolderAlreadyExists"))
+      } else {
+        setCreateError(inspectRpcError(err).message)
+      }
+    }
+  }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -155,6 +243,55 @@ export function FolderPickerDialog({
           </Button>
         </form>
         <div className="h-72 overflow-y-auto rounded-2xl bg-background p-1.5">
+          {creatingOpen && (
+            <form
+              onSubmit={handleCreateFolder}
+              className="mb-1.5 flex flex-col gap-1.5 rounded-xl border border-border/80 bg-surface-raised/60 p-2"
+            >
+              <div className="flex items-center gap-1.5">
+                <FolderPlusIcon className="ml-1 size-4 shrink-0 text-muted-foreground" />
+                <Input
+                  ref={newFolderInputRef}
+                  value={newFolderName}
+                  onChange={(e) => {
+                    setNewFolderName(e.target.value)
+                    if (createError) setCreateError(null)
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape" && !e.nativeEvent.isComposing) {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      resetCreateForm()
+                    }
+                  }}
+                  aria-label={t("newConv.newFolderPlaceholder")}
+                  placeholder={t("newConv.newFolderPlaceholder")}
+                  disabled={creating}
+                  className="h-8 flex-1 text-xs"
+                />
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={creating || !newFolderName.trim()}
+                  className="h-8 shrink-0 px-2.5"
+                >
+                  {creating ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <CheckIcon className="size-3.5" />}
+                  {t("newConv.newFolderCreate")}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={t("common.cancel")}
+                  disabled={creating}
+                  onClick={resetCreateForm}
+                >
+                  <XIcon className="size-3.5" />
+                </Button>
+              </div>
+              {createError && <p className="px-1 text-xs text-destructive">{createError}</p>}
+            </form>
+          )}
           {loading && !listing && (
             <p className="flex items-center gap-2 p-3 text-xs text-muted-foreground">
               <LoaderCircleIcon className="size-3.5 animate-spin" />
@@ -162,7 +299,7 @@ export function FolderPickerDialog({
             </p>
           )}
           {error && <p className="p-3 text-xs text-destructive">{error}</p>}
-          {listing?.entries.length === 0 && (
+          {!creatingOpen && listing?.entries.length === 0 && (
             <p className="p-6 text-center text-xs text-muted-foreground">{t("panel.emptyDir")}</p>
           )}
           <ul className="flex flex-col gap-0.5">
@@ -184,21 +321,36 @@ export function FolderPickerDialog({
             ))}
           </ul>
         </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
-            {t("common.cancel")}
-          </Button>
+        <DialogFooter className="sm:items-center sm:justify-between">
           <Button
-            disabled={!listing || atDrivesRoot}
+            type="button"
+            variant="outline"
+            disabled={!listing || atDrivesRoot || loading || creating}
             onClick={() => {
-              if (!listing || atDrivesRoot) return
-              onPick(listing.path)
-              onOpenChange(false)
+              setCreateError(null)
+              setCreatingOpen(true)
+              requestAnimationFrame(() => newFolderInputRef.current?.focus())
             }}
           >
-            <CheckIcon className="size-4" />
-            {t("newConv.useThisFolder")}
+            <FolderPlusIcon className="size-4" />
+            {t("newConv.newFolder")}
           </Button>
+          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center">
+            <Button variant="outline" onClick={() => onOpenChange(false)}>
+              {t("common.cancel")}
+            </Button>
+            <Button
+              disabled={!listing || atDrivesRoot || creating}
+              onClick={() => {
+                if (!listing || atDrivesRoot) return
+                onPick(listing.path)
+                onOpenChange(false)
+              }}
+            >
+              <CheckIcon className="size-4" />
+              {t("newConv.useThisFolder")}
+            </Button>
+          </div>
         </DialogFooter>
       </DialogContent>
     </Dialog>

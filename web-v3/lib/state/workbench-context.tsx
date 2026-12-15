@@ -5,7 +5,7 @@ import { createContext, useContext } from "react"
 import type { ControlPlaneClient } from "@/lib/mesh/control-client"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { SessionMergeState } from "@/lib/mesh/session-merge"
-import type { DesktopStateSnapshot } from "@/lib/platform/desktop"
+import type { DesktopStateSnapshot, LanPeerInfo } from "@/lib/platform/desktop"
 import type {
   ClientIdentityRecord,
   StoredAccountSession,
@@ -35,6 +35,9 @@ export interface WorkbenchContextValue {
   desktopState: DesktopStateSnapshot | null
   isLocalDevice: (deviceId: string) => boolean
   refreshDesktopState: () => Promise<void>
+  lanPeers: LanPeerInfo[]
+  refreshLanPeers: (options?: { probeOffline?: boolean }) => Promise<void>
+  refreshCloudRelayedPeers: (hostDeviceId?: string) => Promise<void>
   devices: DeviceRecord[]
   /** True after the initial device snapshot (or offline local-only hydration) completes for the active account. */
   devicesLoaded: boolean
@@ -69,9 +72,14 @@ export interface WorkbenchContextValue {
   switchAccount: (accountId: string) => Promise<void>
   signOutAccount: (accountId?: string) => Promise<void>
   signOutAllAccounts: () => Promise<void>
-  refreshDevices: () => Promise<void>
-  refreshSessions: () => Promise<void>
+  refreshDevices: (opts?: { refreshSessions?: boolean }) => Promise<void>
+  refreshSessions: (deviceId?: string) => Promise<void>
   prependLocalSession: (session: SessionSummary, previewTitle?: string) => void
+  patchLocalSessionMeta: (
+    deviceId: string,
+    sessionId: string,
+    patch: Partial<Pick<SessionSummary, "archived" | "pinned" | "unread" | "title">>
+  ) => void
   refreshDeviceProjects: (deviceId?: string) => Promise<void>
   ensureDeviceProject: (deviceId: string, cwd: string, name?: string) => Promise<ProjectRecordView>
   updateDeviceProject: (

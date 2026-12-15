@@ -1,113 +1,72 @@
-# 安装与首次使用
+# 安装与首次使用（v3）
 
-连接运行 Agent 的工作设备后，你可以在桌面、手机、平板或 Web 查看会话并继续操作。以下步骤介绍如何登录服务、连接设备并开始第一个会话。
+连接运行 Agent 的工作设备后，你可以在 macOS、Windows、Linux、iPhone、iPad、Android 与 Web 之间随时查看对话、审阅计划、审批操作、浏览文件与运行终端。以下步骤介绍如何快速上手 **Agents Anywhere v3**。
 
-## 开始之前
+> 桌面端与网页端内置完整的双语「帮助中心」（在左下角菜单打开或访问 `/help`），涵盖设置分工、网络代理、本地直连、加密与数据边界以及每个内置 Agent 的专项说明。
 
-准备一台用于运行 Agent 的工作设备，并配置所用 Agent 的运行环境和账号。可使用 Codex、Claude Code、DeepSeek Harness（DSH），也可连接[已安装的 ACP Agent](#使用已安装的-acp-agent)。远程操作时，工作设备需要保持开机、联网。
+## 1. 获取客户端
 
-桌面客户端（Desktop）包含 Connector，用于将本机连接到服务。Linux 和无图形界面的服务器可单独运行 Connector，通过其他客户端操作。Runtime 是运行或连接具体 Agent 的组件，其状态和支持的能力决定哪些操作可用。
+从 [README 下载表](../README.md#下载与入口) 获取对应平台客户端：
 
-本文适用于当前 2.0 产品线。`main` 中的新修复可能尚未包含在 2.0.3 安装包中，发布范围见 [2.0.3 发布说明](releases/2.0.3.md)。
+- **macOS**：安装 Universal DMG（支持 Apple Silicon 与 Intel），已签名公证并支持静默自动更新。
+- **Windows**：安装 x64 桌面端安装包，支持静默原位更新与自动重启。
+- **Linux 桌面**：安装 AppImage 或 `.deb`。
+- **无界面 Linux 服务器**：运行 `npm install -g anywhere-cli@beta`（同时安装 `anywhere-cli` 与 `orches`）。
+- **iOS / iPadOS**：在 [App Store](https://apps.apple.com/cn/app/agents-anywhere/id6787125178) 或 [TestFlight（v3 测试版）](https://testflight.apple.com/join/GKGaut99) 安装，适配 iPhone、iPad 与 iPhone Duo 折叠屏（iOS / iPadOS 26+）。
+- **Android**：安装官方 APK（Android 10+ / API 29+），适配手机、平板与折叠屏并支持应用内更新。
+- **Web**：直接打开 [v3.agents-anywhere.com](https://v3.agents-anywhere.com)。
 
-## 1. 选择客户端
+## 2. 登录服务并连接工作电脑
 
-从 [README 下载表](../README.md#下载与入口)获取客户端：
+推荐登录官方云端服务（或你自己的 Docker 自托管实例），以获得完整的跨设备体验：随时随地远程访问、任务推送与灵动岛实时活动、跨设备同步模型网关配置、云盘大文件传输、端口预览与设备共享。
 
-- **macOS：** 安装 Universal DMG，适用于 Apple Silicon 和 Intel。
-- **Windows：** 安装 x64 桌面客户端。
-- **Android：** 安装 APK。
-- **iOS / iPadOS：** 在 [App Store](https://apps.apple.com/cn/app/agents-anywhere/id6787125178) 下载安装；也可以通过 [TestFlight](https://testflight.apple.com/join/GKGaut99) 安装测试版，以邀请页的可用状态为准。
-- **Web：** 打开 [web.agents-anywhere.com](https://web.agents-anywhere.com)。
+### 在桌面电脑上开始
 
-在工作设备上使用桌面客户端，或按 [Connector CLI 说明](../connector/README.md#run)接入无图形界面的机器。使用 DSH 时，也可以在 DSH 中安装 Agents Anywhere 插件，直接从 DSH 连接本机，步骤见 [DSH 插件说明](../dsh-bridge-next/README.md)。手机、平板和 Web 用于访问已连接的工作设备。
+1. 打开 **Agents Anywhere Desktop**，首次引导会自动扫描电脑上已安装的编码 Agent，并提供一键托管安装主力 Agent。
+2. 点击登录账号（或进入左下角菜单 › **登录**），选择官方云端服务或填入你的自托管服务器地址。
+3. 首次将电脑上线时，选择这台电脑的保护级别（随时可在 **设备设置 › 远程与加密** 中切换）：
+   - **标准保护**：传输全程加密，云端不保存对话正文与代码文件，仅临时保留会话标题、设备名、Agent 名称与待办进度，换设备登录即用。
+   - **端到端加密**：只有经你核对 8 位安全码批准的设备才能连接，服务器无法获取会话标题、目录名与对话内容。
 
-## 2. 登录服务
-
-### 使用 Cloud
-
-打开 Web，注册或登录，开始使用。Cloud 服务器位于中国大陆，在中国大陆使用可获得最佳体验。
-
-在桌面客户端中，选择“登录 Agents Anywhere Cloud”，按系统浏览器中的引导登录，然后返回应用。
-
-### 连接自托管服务
-
-展开连接自己的服务实例的选项，填入服务地址并登录。首次部署的管理员需要从 Server 日志取得 setup token，在 Web 完成首位管理员设置。后续账号由该实例的注册策略和管理员管理。
-
-使用 Connector CLI 时，`--server-url` 填写服务根地址，例如 `https://aa.example.com`，省略 `/api/v2`。部署步骤见 [Docker 文档](../docker/README.md)。
-
-## 3. 连接工作设备并创建会话
-
-1. 在工作设备上打开桌面客户端，按本机设备引导完成绑定。使用 CLI 时，按配对流程取得凭据并启动 Connector。
-2. 等待设备显示在线，选择或配置要使用的 Runtime。
-3. 确认 Runtime 可用后，选择项目工作目录，创建或打开会话。
-4. 发送任务，在会话时间线中查看 Agent 的回复和运行进度。
-
-看到设备在线、Runtime 可用，并收到会话回复后，即可在其他设备登录同一服务和账号，访问该设备的会话、工作区和终端。不同 Runtime 支持的模型、审批和终端等能力可能不同，以客户端显示为准。
-
-### 使用已安装的 ACP Agent
-
-在 Connector 所在的工作设备安装并配置对应的官方 CLI。打开 AA 的设备详情，添加对应 Agent。如果 Connector 的 PATH 找不到命令，在实例配置中填入可执行文件的绝对路径。随后在新建会话时选择该设备和 Agent。
-
-| Agent | Connector 启动的入口 |
-| --- | --- |
-| Command Code | `cmdc acp`，Windows 也使用 `cmdc` |
-| OpenCode | `opencode acp` |
-| Google Antigravity | `agy acp`，建议 CLI 1.5.4 或更新版本 |
-| MiniMax Code | `mcode acp` |
-| CodeBuddy Code | `codebuddy --acp` |
-| MiMo Code | `mimo acp` |
-
-模型和认证沿用工作设备上的 CLI 配置。审批、模型选择、附件及恢复入口取决于 Agent 实际返回的能力。上述 Agent 的会话列表同步由 AA 创建的会话，原来在 CLI 或桌面应用里创建的会话保留在其原客户端。
-
-## 保持工作设备在线
-
-远程操作依赖工作设备上的 Connector 和对应 Runtime 持续运行。为同一个系统用户选择一种 Connector 启动方式，避免 Desktop、CLI 和 DSH 启动的实例互相争用。
-
-在 Windows 上，关闭桌面窗口会将应用隐藏到托盘，Connector 继续运行。从托盘退出应用会停止本机 Connector。
-
-通过 SSH 启动 CLI 时，可使用 `screen` 或自行管理的系统服务，在 SSH 断开后保持运行。先完成配对并确认可用，再设置自动启动。
-
-## 常见问题
-
-### “该地址未返回正常的 Agents Anywhere 服务”
-
-客户端未能确认该地址提供可用的服务。先检查填写的服务根地址，再检查服务的健康状态：
+### 在无界面 Linux 服务器上接入
 
 ```bash
-curl -i https://web.agents-anywhere.com/api/v2/health
+npm install -g anywhere-cli@beta
+anywhere-cli login
+anywhere-cli serve
+# 首次上线选择保护级别（normal 或 encrypted）：
+anywhere-cli online --mode normal
 ```
 
-自托管时，将域名替换为自己的服务地址。正常响应应为 HTTP 200，内容类型为 JSON，并包含 `"status": "ok"`。
+可通过 `systemd`、`tmux` 或 `screen` 保持 `anywhere-cli serve` 在后台运行，并用 `anywhere-cli config` 在命令行直接管理本机 Agent 的模型配置。
 
-- 如果返回 HTML，检查地址和反向代理配置，确认 `/api/v2/health` 指向当前 Server。静态首页或错误页也可能返回 HTTP 200。
-- 如果无法连接，检查服务是否运行，以及当前网络能否访问该地址。
-- 如果健康检查正常但桌面客户端仍无法登录，记录客户端版本、错误提示和复现步骤，再反馈问题。
+### 手机与平板快速接续
 
-桌面客户端默认要求 Web 与 API 同源。分离部署的开发配置见 [Desktop 文档](../desktop-workbench/README.md#login-and-server-configuration)。健康检查由 Electron 主进程发起，网页开发者工具的 Network 面板可能看不到该请求。2.0.0 桌面客户端已禁用登录健康检查的 HTTP 缓存。
+- **扫码快速登录**：在已登录的桌面端或网页端打开左下角账号菜单 › **手机扫码登录**，使用 iOS / Android 客户端扫描二维码并在桌面端点击 **批准登录** 即可免输地址与密码。
+- **本地直连（同一 Wi-Fi / Tailscale 内网）**：如果设备处于同一局域网或 Tailscale 等虚拟内网，也可在电脑的 **设备设置 › 本地直连** 开启「允许局域网连接」并扫码配对（离线模式同样可用，全程强制端到端加密，并支持单跳中转访问同网其他工作站）。
 
-排查连接问题时保留用户数据目录，其中包含账号绑定和 Connector 数据。
+## 3. 接入内置编码 Agent 与自定义 ACP / AAP Agent
 
-### 桌面端提示“暂时无法检查 Connector 状态”
+Agents Anywhere v3 内置 **19 款**编码 Agent 的自动发现、一键安装与版本更新：
 
-桌面端启动时会先检查本机 Connector，弹窗中显示的是检查失败的具体错误。点击“复制错误信息”可以复制这段内容，点击“打开日志文件夹”可以查看完整日志。日志目录：
+- **原生 AAP 深度适配（5 款）**：Claude Code、Codex、DeepSeek Harness（DSH）、WorkBuddy、Pi
+- **内置 ACP 目录（14 款）**：Antigravity、Oh My Pi（`omp`）、OpenCode、Cursor、GitHub Copilot、Qoder、CodeBuddy、Qwen Code、Kimi Code、MiniMax Code、Kilo Code、Goose、Amp、Auggie
+- **更多外部 Agent**：可在设备页添加任意兼容 **ACP（Agent Client Protocol）** 或开源 **[AAP（Anywhere Agent Protocol）](https://github.com/anywhere-labs/anywhere-agent-protocol)** 的自定义命令行 Agent。
 
-- macOS：`~/Library/Application Support/Agents Anywhere/logs`
-- Windows：`%APPDATA%\Agents Anywhere\logs`
-- Linux：`~/.config/Agents Anywhere/logs`
+### 连接 DeepSeek Harness（DSH）
 
-如果错误中有 `timed out`，且最后的输出是 `Downloading …`，说明 Connector 仍在下载运行依赖，稍等后点击“重新检查”。反馈问题时，请附上错误信息和日志。
+- **DSH Next**：已内置 Agents Anywhere 插件，在 DSH Next 插件页面启用开关后，再在 Agents Anywhere 设备页打开 DeepSeek Harness 开关即可同步。
+- **官方 DSH 桌面版**：请前往独立的 DSH 桥接插件仓库 **[`anywhere-labs/dsh-agent-bridge`](https://github.com/anywhere-labs/dsh-agent-bridge)**（npm 包 `@agents-anywhere/dsh-agent-bridge`）按说明安装启用。
 
-### 设备在线，但某个操作不可用
+### 配置模型来源
 
-设备在线表示 Connector 已连接。继续检查所选 Runtime 的状态和错误信息，确认它已配置并可用，再查看当前会话是否支持该操作。需要进一步定位时，查看 Connector 日志。
+每个 Agent 可自由使用其官方账号订阅，或在 **设置（⌘,）› 账号与云端 › 模型网关** 中集中配置 Tokens Anywhere 或自定义多协议供应商，直接以原生格式写入 **13 款**支持自定义网关的 Agent 配置文件（零后台本地代理、首次接管前自动保存不可覆盖的原始备份，随时一键恢复）。
 
-### 更新提示无法下载
+## 4. 常见问题排查
 
-2.0.3 及更早版本的应用内更新地址是占位配置，点击「立即更新」会提示更新下载暂未开放，请从 [README 下载表](../README.md#下载与入口)手动获取安装包。从 2.1.0 起，Desktop（macOS、Windows）和 Android 的「立即更新」会从官网下载最新安装包；下载失败时检查网络后重试，仍然失败可以手动下载。
+- **电脑在手机或网页端显示离线**：确认工作电脑未进入系统休眠、网络连接正常且桌面端（或 `anywhere-cli serve`）仍在运行；可在 **设备设置 › 通用** 调大「空闲休眠」时长或设为永不休眠。
+- **开启 VPN / 代理后软件或某个 Agent 连不上**：软件内三处网络代理彼此完全隔离——软件自身连接在 **设置 › 此应用 › 通用 › 网络代理**；交互终端在 **设备设置 › 通用 › 终端代理**；单个 Agent 调用模型在 **Agent 设置 › 通用 › 网络代理**（修改后点击重启生效）。
+- **已配对的加密设备出现黄色「连接已暂停」告警**：说明客户端曾以端到端加密记住该设备，但服务端当前报告它变为标准保护。请先到该电脑本机的 **设备设置 › 远程与加密** 核实是否为你本人修改。
+- **自托管服务健康检查**：访问 `https://<你的域名>/api/control/healthz`，正常应返回 HTTP 200 JSON。
 
-### Agent 和数据在哪里？
-
-Agent 在 Connector 所在的工作设备上执行，使用该设备的工作区和终端权限。Server 负责登录验证、指令转发、会话保存和附件处理；消息、代码片段和附件可能经过或存储在服务端。使用自托管服务时，这些服务端数据由你部署的实例处理。
-
-如果问题仍未解决，可通过 [Issues](https://github.com/anywhere-labs/Agents-Anywhere/issues) 反馈。请提供客户端版本、操作系统、Runtime 类型、错误提示和复现步骤，并在提交日志前移除密码、令牌等凭据。
+更多排障与产品细节请见应用内帮助中心（`/help`）或通过 [GitHub Issues](https://github.com/anywhere-labs/Agents-Anywhere/issues) 反馈（提交日志前请务必移除个人令牌与密钥）。

@@ -7,6 +7,7 @@ import { gzipSync } from "node:zlib";
 
 import type { RpcContext } from "meshcall";
 
+import { resolveSpawnCommand } from "../src/common/executable.js";
 import { AGENT_CATALOG, findCatalogAgent, scanAgents } from "../src/runtime/agents/agent-catalog.js";
 import { readAgentAuthStatus } from "../src/runtime/agents/agent-auth.js";
 import { detectInstallOrigin, resolveAgentUpdatePlan } from "../src/runtime/agents/agent-updater.js";
@@ -21,7 +22,7 @@ import {
 } from "../src/runtime/agents/managed-npm.js";
 import { CcSwitchStore } from "../src/runtime/agents/cc-switch.js";
 import { MultiAgentAapHub } from "../src/runtime/agents/multi-agent-aap-hub.js";
-import { AgentsService } from "../src/services/agents-service.js";
+import { AgentInfoSchema, AgentsService } from "../src/services/agents-service.js";
 import { CacheDb } from "../src/storage/cache-db.js";
 import { StateDb } from "../src/storage/state-db.js";
 
@@ -350,6 +351,7 @@ test("AGENT_CATALOG defines verified CLI login commands for every built-in CLI a
     dsh: undefined,
     workbuddy: undefined,
     pi: [],
+    omp: ["login"],
     amp: ["login"],
     auggie: ["auth", "login"],
     copilot: ["login"],
@@ -371,4 +373,165 @@ test("AGENT_CATALOG defines verified CLI login commands for every built-in CLI a
   for (const agent of AGENT_CATALOG) {
     assert.deepEqual(agent.login, expected[agent.id], `verified login args mismatch for ${agent.id}`);
   }
+});
+
+test("Windows managed-npm wrappers prefer system node.exe and resolveSpawnCommand unwraps Codex directly to native codex.exe", (t) => {
+  const fakeHome = makeTempDir(t, "aa-win-tools-");
+  const toolsRoot = path.join(fakeHome, ".agents-anywhere", "tools");
+  const dotBin = path.join(toolsRoot, "node_modules", ".bin");
+  const runtimeBin = path.join(toolsRoot, ".runtime-bin");
+  const codexJs = path.join(toolsRoot, "node_modules", "@openai", "codex", "bin", "codex.js");
+  const codexExe = path.join(
+    toolsRoot,
+    "node_modules",
+    "@openai",
+    "codex-win32-x64",
+    "vendor",
+    "x86_64-pc-windows-msvc",
+    "bin",
+    "codex.exe",
+  );
+  mkdirSync(dotBin, { recursive: true });
+  mkdirSync(runtimeBin, { recursive: true });
+  mkdirSync(path.dirname(codexJs), { recursive: true });
+  mkdirSync(path.dirname(codexExe), { recursive: true });
+
+  writeFileSync(codexJs, "// codex launcher\n", "utf8");
+  writeFileSync(codexExe, "MZ-codex", "utf8");
+  writeFileSync(
+    path.join(dotBin, "codex.cmd"),
+    '@ECHO off\r\n"%_prog%" "%dp0%\\..\\@openai\\codex\\bin\\codex.js" %*\r\n',
+    "utf8",
+  );
+
+  syncManagedToolWrappers(toolsRoot, runtimeBin, "win32");
+  const wrapperPath = path.join(toolsRoot, "bin", "codex.cmd");
+  const wrapperText = readFileSync(wrapperPath, "utf8");
+  // Must NOT unconditionally prepend Electron-backed `.runtime-bin` ahead of system `node.exe`.
+  assert.match(wrapperText, /WHERE node\.exe >NUL 2>NUL \|\| SET "PATH=%PATH%;/i);
+  assert.doesNotMatch(wrapperText, /^SET "PATH=.*;%PATH%"/im);
+
+  // resolveSpawnCommand unwraps managed-npm `bin\codex.cmd` -> `node_modules\.bin\codex.cmd` -> `codex.js` -> native `codex.exe`.
+  const resolved = resolveSpawnCommand(wrapperPath, ["app-server"], {}, "win32", { arch: "x64" });
+  assert.deepEqual(resolved, {
+    file: codexExe,
+    args: ["app-server"],
+    windowsVerbatimArguments: false,
+  });
+});
+
+test("AgentsService.install streams staged install_job progress, continues in background if caller disconnects, and stays backward compatible", async (t) => {
+  const dir = makeTempDir(t, "aa-install-progress-");
+  const stateDb = new StateDb(dir);
+  const cacheDb = new CacheDb(dir);
+  const ccSwitch = new CcSwitchStore(path.join(dir, ".cc-switch"));
+  t.after(() => {
+    stateDb.close();
+    cacheDb.close();
+  });
+
+  let installedPath: string | undefined;
+  let releaseInstall!: () => void;
+  const installPaused = new Promise<void>((resolve) => {
+    releaseInstall = resolve;
+  });
+  let installStartedResolve!: () => void;
+  const installStarted = new Promise<void>((resolve) => {
+    installStartedResolve = resolve;
+  });
+
+  const hub = new MultiAgentAapHub({
+    stateDb,
+    cacheDb,
+    dataDir: dir,
+    ccSwitch,
+    tickIntervalMs: 0,
+    probeBinary: async (programs) => {
+      if (programs.includes("codex") && installedPath) {
+        return { path: installedPath, version: "0.177.4" };
+      }
+      return { path: undefined, version: null };
+    },
+    probeTool: async () => true,
+  });
+  t.after(() => hub.dispose());
+
+  const observedStages: Array<{ state: string; stage?: string; progress?: number | null; detail?: string | null }> = [];
+  const unsub = hub.subscribeRuntime((agentId) => {
+    if (agentId !== "codex") return;
+    const entry = svcInfoSync();
+    if (entry?.install_job) {
+      observedStages.push({
+        state: entry.install_job.state,
+        ...(entry.install_job.stage ? { stage: entry.install_job.stage } : {}),
+        progress: entry.install_job.progress ?? null,
+        detail: entry.install_job.detail ?? null,
+      });
+    }
+  });
+  t.after(() => unsub());
+
+  const svc = new AgentsService({
+    hub,
+    stateDb,
+    cacheDb,
+    catalog: AGENT_CATALOG,
+    ccSwitch,
+    platform: "macos",
+    managedNpmRunner: async (opts) => {
+      opts.onProgress?.({ stage: "probing_registry", progress: 18 });
+      opts.onProgress?.({ stage: "downloading", progress: 50, detail: "registry.npmmirror.com", output: "added 12 packages\n" });
+      installStartedResolve();
+      await installPaused;
+      installedPath = path.join(dir, ".agents-anywhere", "tools", "bin", "codex");
+      opts.onProgress?.({ stage: "installing", progress: 84, detail: "registry.npmmirror.com", output: "added 12 packages\n" });
+      return { exitCode: 0, output: "added 12 packages\n", registry: NPM_MIRROR_REGISTRY };
+    },
+  });
+
+  const svcInfoSync = () => {
+    // Synchronously read via internal map through list_ snapshot cached entries isn't sync, so inspect private installJobs safely via type cast in test.
+    const jobs = (svc as unknown as { installJobs: Map<string, { state: string; stage?: string; progress?: number | null; detail?: string | null }> }).installJobs;
+    const job = jobs.get("codex");
+    return job ? { install_job: job } : null;
+  };
+
+  // Start install with a caller AbortController, then abort it mid-flight (simulating closing the dialog / refreshing the tab).
+  const callerAbort = new AbortController();
+  const rpcCtx = { ...fakeCtx(), signal: callerAbort.signal } as RpcContext;
+  const rpcPromise = svc.install("codex", "npm", rpcCtx);
+  await installStarted;
+
+  // Caller disconnects while install is running.
+  callerAbort.abort();
+  await assert.rejects(() => rpcPromise, /cancelled/i);
+
+  // Release the background install and verify it still finishes cleanly on the device!
+  releaseInstall();
+  // Wait for detached install job to finish updating state.
+  for (let i = 0; i < 40; i += 1) {
+    const list = await svc.list(fakeCtx());
+    const codex = list.agents.find((a) => a.agent_id === "codex");
+    if (codex?.install_job?.state === "succeeded") break;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+
+  const finalList = await svc.list(fakeCtx());
+  const codex = finalList.agents.find((a) => a.agent_id === "codex");
+  assert.ok(codex);
+  assert.equal(codex.installed, true);
+  assert.equal(codex.install_job?.state, "succeeded");
+  assert.equal(codex.install_job?.stage, "succeeded");
+  assert.equal(codex.install_job?.progress, 100);
+  assert.equal(codex.install_job?.detail, "registry.npmmirror.com");
+  assert.ok(observedStages.some((s) => s.stage === "probing_registry" && s.progress === 18));
+  assert.ok(observedStages.some((s) => s.stage === "downloading" && s.progress === 50));
+  assert.ok(observedStages.some((s) => s.stage === "verifying" && s.progress === 92));
+  assert.ok(observedStages.some((s) => s.stage === "succeeded" && s.progress === 100));
+
+  // v3 backward-compat regression test: legacy AgentInfo payloads without `install_job` still parse cleanly.
+  const legacyPayload = { ...codex };
+  delete (legacyPayload as { install_job?: unknown }).install_job;
+  const parsedLegacy = AgentInfoSchema.parse(legacyPayload);
+  assert.equal(parsedLegacy.install_job, undefined);
 });

@@ -438,8 +438,14 @@ fun ConversationScreen(
 
     val blockingInteraction = if (isOffline) null else state.activeInteractions.firstOrNull { it.blocking }
     val nonBlockingInteraction = if (isOffline || blockingInteraction != null) null else state.activeInteractions.firstOrNull { !it.blocking }
-    // Decouple ApprovalDock `canInteract` from `canSend` (playbook §5.2)
-    val canInteract = isDeviceOnline && !isDeviceDowngraded && !isUnpairedEncrypted && (session?.capabilityAvailable("interact") ?: true)
+    // Decouple ApprovalDock `canInteract` from `canSend` (1:1 with iOS `ConversationModel.canInteract`):
+    // AAP v0.1 `SessionCapabilities` has no standard `"interact"` key, so absent `"interact"` defaults to enabled.
+    val canInteract = ComposerSessionAccess.canInteract(
+        session = session,
+        isOffline = isOffline,
+        isDeviceDowngraded = isDeviceDowngraded,
+        isUnpairedEncrypted = isUnpairedEncrypted,
+    )
     val canQueue = session?.capabilityAvailable("queue") ?: true
     val canSteer = session?.capabilityAvailable("steer") ?: false
     val isWaitingInteraction = session?.status == "waiting_interaction" || state.activeInteractions.isNotEmpty()

@@ -1675,6 +1675,16 @@ struct DeviceDirectoryBrowserSheet: View {
     @State private var entries: [FsEntry] = []
     @State private var isLoading = false
     @State private var errorMessage: String?
+    @State private var showsNewFolderAlert = false
+    @State private var newFolderName = ""
+    @State private var isCreatingFolder = false
+    @State private var createErrorMessage: String?
+
+    private var isWindowsDrivesRoot: Bool {
+        currentPath == "/" && entries.contains { entry in
+            entry.name.hasSuffix(":\\") || entry.name.hasSuffix(":/")
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -1691,6 +1701,17 @@ struct DeviceDirectoryBrowserSheet: View {
                         Button("返回上级目录", appSymbol: "arrow.uturn.backward") {
                             Task { await load(path: parentPath) }
                         }
+                    }
+                    Button("新建文件夹", appSymbol: "folder.badge.plus") {
+                        newFolderName = ""
+                        createErrorMessage = nil
+                        showsNewFolderAlert = true
+                    }
+                    .disabled(isLoading || isCreatingFolder || currentPath.isEmpty || isWindowsDrivesRoot)
+                    if let createErrorMessage {
+                        Text(createErrorMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
                     }
                 }
 
@@ -1714,7 +1735,7 @@ struct DeviceDirectoryBrowserSheet: View {
                         }
                         ForEach(dirs, id: \.name) { dir in
                             Button {
-                                let next = joinPath(base: currentPath, child: dir.name)
+                                let next = dir.path.isEmpty ? joinPath(base: currentPath, child: dir.name) : dir.path
                                 Task { await load(path: next) }
                             } label: {
                                 HStack(spacing: 10) {
@@ -1738,14 +1759,25 @@ struct DeviceDirectoryBrowserSheet: View {
             .toolbar {
                 SheetEditorToolbar(
                     saveTitle: "选择此目录",
-                    isWorking: isLoading,
-                    saveDisabled: isLoading || currentPath.isEmpty,
+                    isWorking: isLoading || isCreatingFolder,
+                    saveDisabled: isLoading || isCreatingFolder || currentPath.isEmpty || isWindowsDrivesRoot,
                     onCancel: { dismiss() },
                     onSave: {
                         onSelectDirectory(currentPath)
                         dismiss()
                     }
                 )
+            }
+            .alert("新建文件夹", isPresented: $showsNewFolderAlert) {
+                TextField("文件夹名称", text: $newFolderName)
+                Button("取消", role: .cancel) {
+                    newFolderName = ""
+                }
+                Button("创建") {
+                    Task { await createFolder() }
+                }
+            } message: {
+                Text("在 \(currentPath) 中创建子文件夹")
             }
             .task {
                 let seed = initialPath.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1755,15 +1787,59 @@ struct DeviceDirectoryBrowserSheet: View {
         .appSheetPresentation(.expanded)
     }
 
+    private func isWindowsStylePath(_ path: String) -> Bool {
+        if path.contains("\\") { return true }
+        let chars = Array(path)
+        return chars.count >= 2 && chars[0].isLetter && chars[1] == ":"
+    }
+
     private func joinPath(base: String, child: String) -> String {
+        if isWindowsStylePath(base) {
+            var trimmed = base
+            while trimmed.hasSuffix("\\") || trimmed.hasSuffix("/") {
+                trimmed.removeLast()
+            }
+            return "\(trimmed)\\\(child)"
+        }
         if base == "/" { return "/\(child)" }
         if base.hasSuffix("/") { return "\(base)\(child)" }
         return "\(base)/\(child)"
     }
 
+    private func createFolder() async {
+        let name = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        if name == "." || name == ".." || name.contains("/") || name.contains("\\") {
+            createErrorMessage = "文件夹名称不能包含斜杠，也不能是 . 或 .."
+            return
+        }
+        isCreatingFolder = true
+        createErrorMessage = nil
+        defer { isCreatingFolder = false }
+        let targetPath = joinPath(base: currentPath, child: name)
+        do {
+            let created = try await model.tunnels.withDeviceClient(for: device.id) { client in
+                try await client.fsMkdir(dirPath: targetPath, recursive: false)
+            }
+            newFolderName = ""
+            await load(path: created.path)
+        } catch {
+            let desc = error.localizedDescription
+            let lower = desc.lowercased()
+            if lower.contains("method_not_found") || lower.contains("unimplemented") {
+                createErrorMessage = "该设备的 Connector 版本较旧，升级后即可新建文件夹"
+            } else if lower.contains("already_exists") {
+                createErrorMessage = "当前位置已存在同名文件或文件夹"
+            } else {
+                createErrorMessage = desc
+            }
+        }
+    }
+
     private func load(path: String) async {
         isLoading = true
         errorMessage = nil
+        createErrorMessage = nil
         defer { isLoading = false }
         do {
             let res = try await model.tunnels.withDeviceClient(for: device.id) { client in

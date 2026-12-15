@@ -1,29 +1,28 @@
 # Agents Anywhere 文档
 
-选择要完成的任务，查看对应指南。首次使用可从安装客户端、登录和连接工作设备开始。
+当前主线 `main` 为 **Agents Anywhere v3**（最新预发布见 [3.0.0-beta.8 发布说明](releases/3.0.0-beta.8.md)）。当前 v2 为旧版本，官网目前仍以 v2 为主；全新 v3 即将正式发布，可先前往 [GitHub Releases](https://github.com/anywhere-labs/Agents-Anywhere/releases) 提前下载体验。日常使用也可直接打开应用内「帮助中心」（`/help`）或查阅以下核心文档。
+
+## v3 核心文档
 
 | 目标 | 文档 |
 | --- | --- |
-| 安装客户端、登录、连接设备 | [安装与首次使用](getting-started.md) |
+| 首次使用与快速上手 | [安装与首次使用](getting-started.md) |
 | 查看每个版本改了什么 | [更新日志](../CHANGELOG.md) |
-| 查看版本发布说明与接口变化 | **v3 预发布**：[3.0.0-alpha.1 发布说明](releases/3.0.0-alpha.1.md)（架构重写）；**v2 稳定线**：[2.2.0](releases/2.2.0.md)、[2.1.0](releases/2.1.0.md)、[2.0.3](releases/2.0.3.md)、[2.0.0](releases/2.0.0.md) |
-| 部署自己的服务 | [Docker](../docker/README.md)、[Server](../server/README.md) |
-| 升级已有部署或从 v1 迁移 | [升级指南](upgrading.md) |
-| 版本号含义与发版规则 | [版本号规则](versioning.md) |
-| 源码运行与 headless 验证 | [开发指南](development.md) |
-| Desktop 开发、打包、签名 | [Desktop Workbench](../desktop-workbench/README.md) |
-| Desktop 环境准备与故障恢复 | [Connector 环境](desktop-connector-environment.md) |
-| Connector 走哪条网络、代理与证书排查 | [Connector 网络](connector-network.md) |
-| 接入无图形界面的机器 | [Connector](../connector/README.md) |
-| Android 构建 | [Android](../android/README.md) |
-| 架构和 API | [Server 架构](server-architecture.md)、[API](api/README.md) |
-| 使用统一原生 Plan、流式卡片和执行确认 | [Plan 使用与 API](api/planning.md)；[设计与实施计划](runtime-protocol/unified-plan-implementation-plan.md) |
-| 使用 Codex、Claude Code 目标模式 | [Goal 使用、API 与持久化](api/goals.md) |
-| DSH 大历史内存 | [实现与验证](dsh-snapshot-uploads.md) |
-| DSH 慢速历史上传 | [实现与验证](dsh-slow-upload.md)、[2.1.0 发布说明](releases/2.1.0.md) |
-| 长会话流式更新卡顿 | [客户端优化方案与验证](performance/streaming-timeline-83.md) |
-| Runtime 和本机协议 | [Runtime protocol](runtime-protocol/README.md)、[Timeline 工具身份](runtime-protocol/timeline-identity.md)、[本机协议](../contracts/local-machine/2.0/README.md)、[Codex IPC 接管](codex-ipc-takeover.md) |
+| 查看 v3 发布说明与升级须知 | [3.0.0-beta.8](releases/3.0.0-beta.8.md) · [beta.7](releases/3.0.0-beta.7.md) · [beta.6](releases/3.0.0-beta.6.md) · [beta.5](releases/3.0.0-beta.5.md) · [beta.4](releases/3.0.0-beta.4.md) · [alpha.1](releases/3.0.0-alpha.1.md) |
+| 自托管部署与升级（Docker Compose） | [Docker 部署指南](../docker/README.md) · [进阶功能（对象存储 / FRP / 通知）](../docker/ADVANCED_FEATURES.md) · [升级与迁移指南](upgrading.md) · [泛域名预览 TLS](../docker/v3/PREVIEW_WILDCARD_TLS.md) |
+| 工作设备端、`anywhere-cli` 与模型网关 CLI | [Connector v3](../connector-v3/README.md) |
+| 控制面服务端与数据库迁移 | [Server v3](../server-v3/README.md) |
+| Web 与桌面客户端 | [Web v3](../web-v3/README.md) · [Desktop v3](../desktop-v3/README.md) · [桌面安装发现契约](v3/desktop-install.md) |
+| 原生移动客户端 | [iOS / iPadOS v3](../ios-v3/README.md) · [Android v3](../android-v3/README.md) · [iOS 架构](v3/ios-v3-architecture.md) · [Android 架构](v3/android-v3-architecture.md) · [移动端桥接协议](v3/mobile-bridge-v3.md) |
+| Orches CLI 与 MCP 多 Agent 编排 | [Orches CLI](../orches-cli/README.md) · [MCP 与 Orches 指南](v3/mcp-guide.md) |
+| DeepSeek Harness 桥接插件（独立仓库） | [`anywhere-labs/dsh-agent-bridge`](https://github.com/anywhere-labs/dsh-agent-bridge)（`@agents-anywhere/dsh-agent-bridge`） |
+| 开源统一 Agent 协议（AAP） | [`anywhere-labs/anywhere-agent-protocol`](https://github.com/anywhere-labs/anywhere-agent-protocol) |
+| 架构设计、协议契约与发版流水线 | [v3 全栈架构提案](v3/next-architecture-proposal.md) · [CI/CD 发布指南](v3/release-cicd.md) · [共享 SSOT 契约](../contracts/aa-v3/README.md) · [会话标题规范](v3/session-titles.md) |
+| 源码开发与贡献规范 | [Agent 开发指南](../AGENTS.md) · [开发指南](development.md) · [版本号规则](versioning.md) |
+| README 展示图来源与离线复现 | [README 展示图说明](readme-artwork/README.md) |
 
-当前开发版本为 2.2，开发主线为 `main`。API 路径使用 `/api/v2`，数据库修订号独立管理，版本号含义见[版本号规则](versioning.md)。已发布安装包的功能范围见发布说明。
+## 历史 v2.x 归档说明
 
-`docs/migrations/main-to-v2/` 保留早期迁移设计与历史基线。其旧版本号、移动端完成度和 Redis 策略不能替代当前升级指南。带 proposal、plan、target、gap 的文档描述设计或特定时间点的差距，使用前应与源码和契约核对。
+> 历史 v2.x 代码、脚本、部署模板、契约与文档已统一归档至仓库根目录 [`_deprecated/v2/`](../_deprecated/v2/)，不再参与主线构建与维护。历史发布说明保留在 [`docs/releases/`](releases/)（[2.2.0](releases/2.2.0.md) · [2.1.0](releases/2.1.0.md) · [2.0.3](releases/2.0.3.md) · [2.0.0](releases/2.0.0.md)）。
+>
+> 提示：名字含 `proposal`、`plan`、`target`、`gap` 的文档描述特定阶段的设计与演进，动手修改前请以当前源码与 `contracts/aa-v3/` 中的契约为准。

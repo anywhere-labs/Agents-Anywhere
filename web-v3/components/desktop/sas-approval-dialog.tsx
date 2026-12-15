@@ -6,7 +6,7 @@
 //   Stage 2 (`awaiting_approval`): Displays generated 8-char `XXXX-XXXX` code -> "Reject" or "Code matches, confirm" (`decision="approve"`).
 
 import { useEffect, useState } from "react"
-import { LoaderCircleIcon, ShieldAlertIcon, ShieldCheckIcon, ShieldXIcon, UsersIcon } from "lucide-react"
+import { LoaderCircleIcon, ShieldAlertIcon, ShieldCheckIcon, ShieldXIcon, UsersIcon, WifiIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { useI18n } from "@/components/i18n-provider"
@@ -107,6 +107,7 @@ export function SasApprovalDialog() {
 
   const stage = awaiting.status
   const isCollaborator = awaiting.role === "collaborator"
+  const isLanPairing = awaiting.surface === "lan" || awaiting.profile_id === "__lan__"
   const requesterLabel =
     awaiting.requester_display_name?.trim() ||
     awaiting.requester_email?.trim() ||
@@ -127,12 +128,20 @@ export function SasApprovalDialog() {
     >
       <DialogContent className="sm:max-w-md" data-pairing-role={isCollaborator ? "collaborator" : "owner"}>
         <DialogHeader>
-          {isCollaborator && (
-            <div className="mb-1">
-              <Badge variant="warning">
-                <UsersIcon className="size-3" />
-                {t("desktop.sasCollaboratorBadge")}
-              </Badge>
+          {(isCollaborator || isLanPairing) && (
+            <div className="mb-1 flex flex-wrap items-center gap-1.5">
+              {isLanPairing && (
+                <Badge variant="secondary">
+                  <WifiIcon className="size-3" />
+                  {t("lan.pairingSurfaceBadge")}
+                </Badge>
+              )}
+              {isCollaborator && (
+                <Badge variant="warning">
+                  <UsersIcon className="size-3" />
+                  {t("desktop.sasCollaboratorBadge")}
+                </Badge>
+              )}
             </div>
           )}
           <DialogTitle className="flex items-center gap-2">

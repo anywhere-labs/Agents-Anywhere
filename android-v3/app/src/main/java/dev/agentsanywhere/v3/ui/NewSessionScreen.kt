@@ -21,6 +21,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -33,10 +37,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1211,19 +1218,34 @@ private fun DeviceDirectoryBrowserSheet(
 ) {
     AASheet(visible = visible, onDismiss = onDismiss, allowsLarge = true, initialLarge = true) {
         val c = AA.colors
+        val scope = rememberCoroutineScope()
         var currentPath by remember(visible, deviceId, initialPath) { mutableStateOf(initialPath.ifBlank { "~" }) }
         var resolvedPath by remember(visible, deviceId) { mutableStateOf(initialPath.ifBlank { "~" }) }
+        var parentPath by remember(visible, deviceId) { mutableStateOf<String?>(null) }
         var entries by remember(visible, deviceId) { mutableStateOf<List<FsEntry>>(emptyList()) }
         var loading by remember(visible, deviceId) { mutableStateOf(false) }
         var loadError by remember(visible, deviceId) { mutableStateOf<String?>(null) }
+
+        var showCreateFolder by remember(visible, deviceId) { mutableStateOf(false) }
+        var newFolderName by remember(visible, deviceId) { mutableStateOf("") }
+        var creatingFolder by remember(visible, deviceId) { mutableStateOf(false) }
+        var createError by remember(visible, deviceId) { mutableStateOf<String?>(null) }
+
+        val atDrivesRoot = resolvedPath == "/" && entries.any {
+            it.name.endsWith(":\\") || it.name.endsWith(":/")
+        }
 
         LaunchedEffect(visible, deviceId, currentPath) {
             if (!visible || deviceId.isBlank()) return@LaunchedEffect
             loading = true
             loadError = null
+            createError = null
+            showCreateFolder = false
+            newFolderName = ""
             try {
                 val res = state.listDeviceDirectory(deviceId, currentPath)
                 resolvedPath = res.path
+                parentPath = res.parent
                 entries = res.entries.filter { it.kind == "dir" }.sortedBy { it.name.lowercase() }
             } catch (e: CancellationException) {
                 throw e
@@ -1231,6 +1253,40 @@ private fun DeviceDirectoryBrowserSheet(
                 loadError = err.message ?: "无法读取目录"
             } finally {
                 loading = false
+            }
+        }
+
+        fun submitCreateFolder() {
+            val trimmed = newFolderName.trim()
+            if (trimmed.isEmpty() || creatingFolder || atDrivesRoot) return
+            if (trimmed == "." || trimmed == ".." || trimmed.contains('/') || trimmed.contains('\\')) {
+                createError = "文件夹名称不能包含斜杠，也不能是 . 或 .."
+                return
+            }
+            val targetPath = joinChildDirPath(resolvedPath, trimmed)
+            creatingFolder = true
+            createError = null
+            scope.launch {
+                try {
+                    val created = state.createDeviceDirectory(deviceId, targetPath, recursive = false)
+                    creatingFolder = false
+                    showCreateFolder = false
+                    newFolderName = ""
+                    currentPath = created.path
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (err: Throwable) {
+                    creatingFolder = false
+                    val msg = err.message ?: "无法创建文件夹"
+                    val lower = msg.lowercase()
+                    createError = when {
+                        lower.contains("method_not_found") || lower.contains("unimplemented") ->
+                            "该设备的 Connector 版本较旧，升级后即可新建文件夹"
+                        lower.contains("already_exists") ->
+                            "当前位置已存在同名文件或文件夹"
+                        else -> msg
+                    }
+                }
             }
         }
 
@@ -1243,7 +1299,7 @@ private fun DeviceDirectoryBrowserSheet(
                 .padding(horizontal = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Current path pill + Up button
+            // Current path pill + Up button + New folder button
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -1253,20 +1309,101 @@ private fun DeviceDirectoryBrowserSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                val parentPath = resolvedPath.trimEnd('/').substringBeforeLast('/', "").ifEmpty { "/" }
-                if (resolvedPath != "/" && parentPath != resolvedPath) {
+                val upTarget = parentPath
+                if (upTarget != null && upTarget != resolvedPath) {
                     Box(
                         Modifier
                             .size(28.dp)
                             .clip(CircleShape)
                             .background(c.groupedFill)
-                            .pressable(Press.Scale, label = "上级目录") { currentPath = parentPath },
+                            .pressable(Press.Scale, label = "上级目录") { currentPath = upTarget },
                         contentAlignment = Alignment.Center,
                     ) {
                         AASymbol("ArrowLeft", size = 14.dp, tint = c.label)
                     }
                 }
                 AAText(abbreviateHomePath(resolvedPath), font = AAFonts.caption, color = c.label, mono = true, maxLines = 1, modifier = Modifier.weight(1f))
+                if (!atDrivesRoot && !loading) {
+                    Box(
+                        Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(if (showCreateFolder) c.primaryControlBackground else c.groupedFill)
+                            .pressable(Press.Scale, label = "新建文件夹") {
+                                showCreateFolder = !showCreateFolder
+                                createError = null
+                                if (!showCreateFolder) newFolderName = ""
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AASymbol("FolderPlus", size = 14.dp, tint = if (showCreateFolder) c.primaryControlForeground else c.label)
+                    }
+                }
+            }
+
+            if (showCreateFolder) {
+                PickerGroupCard {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            AASymbol("FolderPlus", size = 18.dp, tint = c.secondaryLabel)
+                            Box(Modifier.weight(1f)) {
+                                if (newFolderName.isEmpty()) {
+                                    AAText("输入文件夹名称", font = AAFonts.body, color = c.tertiaryLabel)
+                                }
+                                BasicTextField(
+                                    value = newFolderName,
+                                    onValueChange = {
+                                        newFolderName = it
+                                        if (createError != null) createError = null
+                                    },
+                                    enabled = !creatingFolder,
+                                    singleLine = true,
+                                    textStyle = TextStyle(
+                                        color = c.label,
+                                        fontSize = 15.sp,
+                                    ),
+                                    cursorBrush = SolidColor(c.label),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                    keyboardActions = KeyboardActions(onDone = { submitCreateFolder() }),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            if (creatingFolder) {
+                                AASpinner(16.dp)
+                            } else {
+                                Box(
+                                    Modifier
+                                        .clip(CircleShape)
+                                        .background(if (newFolderName.isNotBlank()) c.primaryControlBackground else c.groupedFill)
+                                        .pressable(Press.Scale, enabled = newFolderName.isNotBlank(), label = "创建") {
+                                            submitCreateFolder()
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    AAText(
+                                        "创建",
+                                        font = AAFonts.footnote,
+                                        weight = 600,
+                                        color = if (newFolderName.isNotBlank()) c.primaryControlForeground else c.tertiaryLabel,
+                                    )
+                                }
+                            }
+                        }
+                        if (createError != null) {
+                            AAText(createError!!, font = AAFonts.caption, color = c.red)
+                        }
+                    }
+                }
             }
 
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -1310,11 +1447,22 @@ private fun DeviceDirectoryBrowserSheet(
                 title = "选择此目录",
                 symbol = "Check",
                 prominent = true,
+                enabled = !loading && !creatingFolder && !atDrivesRoot,
                 modifier = Modifier.fillMaxWidth().padding(bottom = 18.dp),
                 onClick = { onSelectPath(resolvedPath) },
             )
         }
     }
+}
+
+private fun joinChildDirPath(parentPath: String, name: String): String {
+    val isWindows = parentPath.contains('\\') || (parentPath.length >= 2 && parentPath[0].isLetter() && parentPath[1] == ':')
+    if (isWindows) {
+        val base = parentPath.trimEnd('\\', '/')
+        return "$base\\$name"
+    }
+    if (parentPath == "/") return "/$name"
+    return "${parentPath.trimEnd('/')}/$name"
 }
 
 @Composable

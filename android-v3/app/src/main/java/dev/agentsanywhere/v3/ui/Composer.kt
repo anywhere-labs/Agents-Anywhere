@@ -236,11 +236,16 @@ fun Composer(
         }
     }
 
-    // Lossless recall of queued message (text + attachments) back into Composer (`6a2e873cd`)
+    // Lossless recall of queued message (text + @ mentions + attachments) back into Composer (`6a2e873cd`)
     LaunchedEffect(recalledDraft) {
         val recalled = recalledDraft ?: return@LaunchedEffect
-        val combinedText = if (textValue.text.isBlank()) recalled.text else "${textValue.text}\n${recalled.text}"
-        textValue = TextFieldValue(combinedText, selection = TextRange(combinedText.length))
+        if (recalled.text.isNotEmpty()) {
+            val baseSegments = ComposerMentions.segmentsFromTokenText(textValue.text, mentions)
+            val merged = ComposerMentions.appendPromptToSegments(baseSegments, recalled.text)
+            val tokenized = ComposerMentions.tokenTextFromSegments(merged)
+            mentions = tokenized.mentions
+            textValue = TextFieldValue(tokenized.text, selection = TextRange(tokenized.caret))
+        }
         val restoredAtts = recalled.attachmentParts.map { part ->
             LocalDraftAttachment(
                 filename = part.name ?: part.label ?: part.path?.substringAfterLast('/') ?: "附件",

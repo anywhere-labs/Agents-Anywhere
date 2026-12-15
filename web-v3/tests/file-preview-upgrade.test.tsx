@@ -339,7 +339,7 @@ describe("SSR rendering smoke for upgraded preview viewers", () => {
       </ul>
     )
     expect(hashingHtml).toContain('role="progressbar"')
-    expect(hashingHtml).toMatch(/正在设备上计算校验|Preparing file on device/)
+    expect(hashingHtml).toMatch(/正在设备上准备文件|Preparing file on device/)
   })
 
   it("renders HtmlFileViewer inside an isolated opaque-origin sandbox without allow-same-origin", () => {
