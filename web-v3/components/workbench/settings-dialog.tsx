@@ -736,6 +736,20 @@ function SettingsBody({
                 </div>
               </Row>
               <Row label={t("settings.general.showHints")} hint={t("settings.general.showHintsDesc")}>
+                {localPrefs.showHints !== false && (localPrefs.dismissedHints?.length ?? 0) > 0 && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    className="text-muted-foreground hover:text-foreground"
+                    onClick={() => {
+                      setLocalPrefs({ dismissedHints: [], lastHintShownId: undefined })
+                      toast.success(t("settings.general.resetHintsDone"))
+                    }}
+                  >
+                    {t("settings.general.resetHints")}
+                  </Button>
+                )}
                 <Switch
                   checked={localPrefs.showHints !== false}
                   aria-label={t("settings.general.showHints")}

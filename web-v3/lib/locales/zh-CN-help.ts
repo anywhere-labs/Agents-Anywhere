@@ -28,6 +28,7 @@ export const zhCNHelp: HelpMessages = {
   "help.page.mobile": "iOS 与 Android 客户端",
   "help.page.settings": "设置功能",
   "help.page.proxies": "网络代理",
+  "help.page.localDirect": "本地直连（局域网模式）",
   "help.page.security": "安全、加密与配对",
   "help.page.securityBoundary": "谁能看到你的数据",
   "help.page.agents": "Agent 与更新管理",

@@ -7,8 +7,21 @@
  */
 
 import type {
+  LanPairedClientInfo,
+  LanPeerInfo,
+  LanStatus,
   LocalAdminAccessToken,
   LocalAdminAuthStatus,
+  LocalAdminLanDiscoverResponse,
+  LocalAdminLanPairedClientsResponse,
+  LocalAdminLanPairingQr,
+  LocalAdminLanPeerPairCancelResponse,
+  LocalAdminLanPeerPairPollResponse,
+  LocalAdminLanPeerPairStartResponse,
+  LocalAdminLanPeerRemoveResponse,
+  LocalAdminLanPeersResponse,
+  LocalAdminLanProbeResponse,
+  LocalAdminLanRevokeResponse,
   LocalAdminLocalMcpConfig,
   LocalAdminLoginCancelResponse,
   LocalAdminLoginHandoffStart,
@@ -25,8 +38,21 @@ import type {
 } from "../../generated/local-admin.js";
 
 export type {
+  LanPairedClientInfo,
+  LanPeerInfo,
+  LanStatus,
   LocalAdminAccessToken,
   LocalAdminAuthStatus,
+  LocalAdminLanDiscoverResponse,
+  LocalAdminLanPairedClientsResponse,
+  LocalAdminLanPairingQr,
+  LocalAdminLanPeerPairCancelResponse,
+  LocalAdminLanPeerPairPollResponse,
+  LocalAdminLanPeerPairStartResponse,
+  LocalAdminLanPeerRemoveResponse,
+  LocalAdminLanPeersResponse,
+  LocalAdminLanProbeResponse,
+  LocalAdminLanRevokeResponse,
   LocalAdminLocalMcpConfig,
   LocalAdminLoginCancelResponse,
   LocalAdminLoginHandoffStart,
@@ -147,6 +173,23 @@ export const IPC = {
   // Native desktop notifications & Dock / taskbar unread badge
   notificationsShow: "aa:notifications:show",
   notificationsSetBadge: "aa:notifications:set-badge",
+
+  // Independent LAN / VPN service & outbound LAN peers (delegated to LocalAdmin)
+  lanStatus: "aa:lan:status",
+  lanUpdateSettings: "aa:lan:update-settings",
+  lanCreatePairingQr: "aa:lan:create-pairing-qr",
+  lanListPairedClients: "aa:lan:list-paired-clients",
+  lanUpdatePairedClient: "aa:lan:update-paired-client",
+  lanRevokePairedClient: "aa:lan:revoke-paired-client",
+  lanDiscover: "aa:lan:discover",
+  lanProbe: "aa:lan:probe",
+  lanPeerPairStart: "aa:lan:peer-pair-start",
+  lanPeerPairPoll: "aa:lan:peer-pair-poll",
+  lanPeerPairCancel: "aa:lan:peer-pair-cancel",
+  lanPeerList: "aa:lan:peer-list",
+  lanPeerUpdate: "aa:lan:peer-update",
+  lanPeerRemove: "aa:lan:peer-remove",
+  lanPeerReconnect: "aa:lan:peer-reconnect",
 } as const;
 
 export type DeviceMode = "normal" | "encrypted";
@@ -596,6 +639,55 @@ export interface DesktopBridge {
   readonly notifications: {
     show(payload: DesktopNotificationPayload): Promise<boolean>;
     setBadge(count: number): Promise<void>;
+  };
+  readonly lan: {
+    status(): Promise<LanStatus>;
+    updateSettings(patch: {
+      enabled?: boolean;
+      port?: number;
+      bind_mode?: "all" | "selected";
+      selected_interfaces?: string[];
+      custom_endpoints?: string[];
+      mdns_enabled?: boolean;
+      allow_jump_relay?: boolean;
+      allow_being_relayed?: boolean;
+    }): Promise<LanStatus>;
+    createPairingQr(ttlSeconds?: number): Promise<LocalAdminLanPairingQr>;
+    listPairedClients(): Promise<LocalAdminLanPairedClientsResponse>;
+    updatePairedClient(input: {
+      client_pub_key: string;
+      allow_relay_through?: boolean;
+      client_label?: string;
+    }): Promise<LanPairedClientInfo>;
+    revokePairedClient(clientPubKey: string): Promise<LocalAdminLanRevokeResponse>;
+    discover(input?: {
+      timeout_ms?: number;
+      known_device_ids?: string[];
+    }): Promise<LocalAdminLanDiscoverResponse>;
+    probe(input: {
+      endpoints: string[];
+      expected_device_id?: string;
+      expected_e2e_public_key?: string;
+    }): Promise<LocalAdminLanProbeResponse>;
+    startPeerPairing(input: {
+      uri?: string;
+      endpoints?: string[];
+      client_label?: string;
+      allow_relay?: boolean;
+      known_device_ids?: string[];
+    }): Promise<LocalAdminLanPeerPairStartResponse>;
+    pollPeerPairing(pairingId: string): Promise<LocalAdminLanPeerPairPollResponse>;
+    cancelPeerPairing(pairingId: string): Promise<LocalAdminLanPeerPairCancelResponse>;
+    listPeers(): Promise<LocalAdminLanPeersResponse>;
+    updatePeer(input: {
+      peer_device_id: string;
+      allow_relay?: boolean;
+      pinned_endpoint?: string | null;
+      custom_endpoints?: string[];
+      name?: string;
+    }): Promise<LanPeerInfo>;
+    removePeer(peerDeviceId: string): Promise<LocalAdminLanPeerRemoveResponse>;
+    reconnectPeer(peerDeviceId: string): Promise<LanPeerInfo>;
   };
   openExternal(url: string): Promise<void>;
   showContextMenu(

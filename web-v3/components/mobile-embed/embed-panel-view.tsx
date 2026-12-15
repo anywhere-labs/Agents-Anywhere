@@ -13,6 +13,7 @@ import { SidePanel, type PanelTabSpec, type PanelViewKind } from "@/components/c
 import { useMobileEmbed } from "@/components/mobile-embed/mobile-embed-providers"
 import { randomUuid } from "@/lib/crypto/webcrypto"
 import { DriveTransfersProvider } from "@/lib/drive/transfers-context"
+import { fileRefOfUrl, resolveOpenTarget } from "@/lib/file-refs"
 import type { SessionLayout, WorkbenchSessionMeta } from "@/lib/generated/device"
 import { isNativeExternalDocumentPath } from "@/lib/mobile-embed/native-ui"
 import type { BridgeRoute } from "@/lib/mobile-embed/protocol"
@@ -34,7 +35,7 @@ import {
   toSessionLayoutTab,
   writeCachedSessionPanel,
 } from "@/lib/workbench/panel-tabs"
-import { canonicalFileTabPathKey } from "@/lib/workbench/tree"
+import { canonicalFileTabPathKey, resolveDevicePath } from "@/lib/workbench/tree"
 
 const newPanelTabId = () => `tab:${randomUuid()}`
 
@@ -95,8 +96,30 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
       ? currentPanel.active
       : (tabs[0]?.id ?? null)
 
-  const [sessionCwd, setSessionCwd] = useState<string | undefined>(undefined)
+  const [sessionCwdState, setSessionCwdState] = useState<{ key: string; cwd?: string }>(() => ({
+    key: panelSessionKey,
+    cwd: undefined,
+  }))
+  const sessionCwd = sessionCwdState.key === panelSessionKey ? sessionCwdState.cwd : undefined
+  const sessionCwdRef = useRef<{ key: string; cwd?: string }>({
+    key: panelSessionKey,
+    cwd: undefined,
+  })
+  const [hydratedSessionKey, setHydratedSessionKey] = useState<string>("")
   const [control, setControl] = useState<Control | null>(null)
+
+  const getActiveSessionCwd = useCallback(
+    () => (sessionCwdRef.current.key === panelSessionKey ? sessionCwdRef.current.cwd : sessionCwd),
+    [panelSessionKey, sessionCwd]
+  )
+  const updateSessionCwd = useCallback(
+    (nextCwd: string | undefined) => {
+      if (!nextCwd) return
+      sessionCwdRef.current = { key: panelSessionKey, cwd: nextCwd }
+      setSessionCwdState({ key: panelSessionKey, cwd: nextCwd })
+    },
+    [panelSessionKey]
+  )
 
   const panelTabsRef = useRef<PanelTabSpec[]>(tabs)
   const panelActiveRef = useRef<string | null>(activeId)
@@ -129,7 +152,8 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
     panelTabsRef.current = seeded.tabs
     panelActiveRef.current = seeded.active
     setPanelState({ key: panelSessionKey, tabs: seeded.tabs, active: seeded.active })
-    setSessionCwd(undefined)
+    sessionCwdRef.current = { key: panelSessionKey, cwd: undefined }
+    setSessionCwdState({ key: panelSessionKey, cwd: undefined })
     setControl(null)
   }, [panelSessionKey, sessionId])
 
@@ -326,16 +350,28 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
 
   const openPath = useCallback(
     (path: string, line?: number) => {
-      if (isNativeExternalDocumentPath(path) && deviceId) {
-        bridge.navOpenFile(deviceId, path, line)
+      const effectiveCwd = getActiveSessionCwd()
+      const resolved = resolveDevicePath(path, effectiveCwd)
+      if (!resolved) return
+      if (isNativeExternalDocumentPath(resolved) && deviceId) {
+        bridge.navOpenFile(deviceId, resolved, line)
         return
       }
       const currentTabs = panelTabsRef.current
-      const targetKey = canonicalFileTabPathKey(path)
+      const targetKey = canonicalFileTabPathKey(resolved)
       const existing = currentTabs.find(
-        (t) => t.kind === "file" && t.path && canonicalFileTabPathKey(t.path) === targetKey
+        (t) =>
+          t.kind === "file" &&
+          t.path &&
+          canonicalFileTabPathKey(resolveDevicePath(t.path, effectiveCwd)) === targetKey
       )
-      const next = addFileTab(currentTabs, panelActiveRef.current, path, newPanelTabId, line)
+      const next = addFileTab(
+        currentTabs,
+        panelActiveRef.current,
+        existing?.path ?? resolved,
+        newPanelTabId,
+        line
+      )
       if (existing) {
         setLocalFocus(next.active, next.tabs)
         return
@@ -353,12 +389,14 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
             remoteTabs.find(
               (t) =>
                 t.id === created.id ||
-                (t.kind === "file" && t.path && canonicalFileTabPathKey(t.path) === targetKey)
+                (t.kind === "file" &&
+                  t.path &&
+                  canonicalFileTabPathKey(resolveDevicePath(t.path, effectiveCwd)) === targetKey)
             )?.id ?? null,
         }
       )
     },
-    [bridge, deviceId, runTabMutation, sessionId, setLocalFocus, tunnelDevice, tunnelManager]
+    [bridge, deviceId, getActiveSessionCwd, runTabMutation, sessionId, setLocalFocus, tunnelDevice, tunnelManager]
   )
 
   const openSubagent = useCallback(
@@ -483,11 +521,14 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
     const tab = route.tab
     if (!tab || tab === "restore") return
     if (tab === "file" && route.path) {
-      if (isNativeExternalDocumentPath(route.path)) {
-        if (deviceId) bridge.navOpenFile(deviceId, route.path)
+      const fileRef = fileRefOfUrl(route.path)
+      const resolved = resolveDevicePath(fileRef ? fileRef.path : route.path, getActiveSessionCwd())
+      if (!resolved) return
+      if (isNativeExternalDocumentPath(resolved)) {
+        if (deviceId) bridge.navOpenFile(deviceId, resolved, fileRef?.line)
         return
       }
-      openPath(route.path)
+      openPath(resolved, fileRef?.line)
       return
     }
     if (tab === "subagent" && route.slot_id) {
@@ -530,6 +571,7 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
   }, [
     bridge,
     deviceId,
+    getActiveSessionCwd,
     openPath,
     openSubagent,
     openView,
@@ -577,7 +619,7 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
           tunnelManager.getSessionSlots(tunnelDevice, sessionId).catch(() => []),
         ])
         if (!alive) return
-        if (sessionRes?.session?.cwd) setSessionCwd(sessionRes.session.cwd)
+        if (sessionRes?.session?.cwd) updateSessionCwd(sessionRes.session.cwd)
         const remoteLayout = extractLayout(sessionRes?.session)
         if (remoteLayout) {
           applyAuthoritativeLayout(remoteLayout)
@@ -598,6 +640,7 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
       }
       if (!alive) return
       hydratedSessionKeyRef.current = panelSessionKey
+      setHydratedSessionKey(panelSessionKey)
       const pendingKey = latestRouteIntentKeyRef.current
       if (appliedIntentRef.current !== pendingKey) {
         appliedIntentRef.current = pendingKey
@@ -629,7 +672,7 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
         for await (const ev of stream) {
           if (!alive || ac.signal.aborted) break
           const liveSession = ev?.session ?? ev?.snapshot?.session
-          if (liveSession?.cwd) setSessionCwd(liveSession.cwd)
+          if (liveSession?.cwd) updateSessionCwd(liveSession.cwd)
           const layout = extractLayout(liveSession)
           if (layout) {
             applyAuthoritativeLayout(layout)
@@ -645,7 +688,7 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
       ac.abort()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [applyAuthoritativeLayout, bridge, panelSessionKey, sessionId, tunnelDevice, tunnelManager])
+  }, [applyAuthoritativeLayout, bridge, panelSessionKey, sessionId, tunnelDevice, tunnelManager, updateSessionCwd])
 
   // Apply subsequent native route intents ONLY after initial `get_session` hydration has settled,
   // so clicking a file in chat never races against initial hydration and gets overwritten locally.
@@ -671,12 +714,28 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
       me: route.me ?? "",
       approvals: "host",
       reduceMotion: false,
-      imageSrc: () => "",
+      imageSrc: (path, mime) => {
+        const resolved = resolveDevicePath(path, getActiveSessionCwd())
+        if (deviceId && resolved) {
+          if (bridge.transport === "ios") {
+            const query = new URLSearchParams({ path: resolved })
+            if (mime) query.set("mime", mime)
+            return `aa-app://device-file/${encodeURIComponent(deviceId)}?${query.toString()}`
+          }
+          if (bridge.transport === "android-webmsg" || bridge.transport === "android-jsi") {
+            const query = new URLSearchParams({ path: resolved })
+            if (mime) query.set("mime", mime)
+            return `https://appassets.androidplatform.net/__aa/device-file/${encodeURIComponent(deviceId)}?${query.toString()}`
+          }
+        }
+        return ""
+      },
       answer: () => undefined,
       open: (target: OpenTarget) => {
-        if (target.kind === "url") bridge.navOpenLink(target.url)
-        else if (target.kind === "drive") bridge.navOpenDrive(target.ref)
-        else openPath(target.path, target.line)
+        const resolved = resolveOpenTarget(target, getActiveSessionCwd())
+        if (resolved.kind === "url") bridge.navOpenLink(resolved.url)
+        else if (resolved.kind === "drive") bridge.navOpenDrive(resolved.ref)
+        else if (resolved.path) openPath(resolved.path, resolved.line)
       },
       openSubagent,
       copy: (text) => {
@@ -692,17 +751,32 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
         tunnelManager && tunnelDevice && sessionId
           ? (slotId, signal) => tunnelManager.watchSlot(tunnelDevice, sessionId, slotId, signal)
           : undefined,
+      sessionMeta: sessionId
+        ? {
+            id: sessionId,
+            agent: "",
+            cwd: sessionCwd ?? "",
+            title: "",
+          }
+        : undefined,
       markdownControls: false,
     }),
     [
       bridge,
+      deviceId,
+      getActiveSessionCwd,
       openPath,
       openSubagent,
       route.me,
+      sessionCwd,
       sessionId,
       tunnelDevice,
       tunnelManager,
     ]
+  )
+
+  const cwdPending = Boolean(
+    sessionId && tunnelManager && tunnelDevice && !sessionCwd && hydratedSessionKey !== panelSessionKey
   )
 
   const activeTabKind = useMemo(
@@ -727,6 +801,7 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
         device={tunnelDevice}
         sessionId={sessionId}
         cwd={sessionCwd}
+        cwdPending={cwdPending}
         messages={[]}
         control={control}
         threadEnv={threadEnv}

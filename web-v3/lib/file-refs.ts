@@ -4,7 +4,13 @@
 // This remark plugin turns such links and image targets into the app's own `/file?path=…` URL so the thread's
 // link/image handlers open the file in the side panel or render the image over the device tunnel.
 
-import { isUncPath, isWindowsPath, stripWindowsUriLeadingSlash } from "@/lib/workbench/tree"
+import {
+  isAbsoluteDevicePath,
+  isUncPath,
+  isWindowsPath,
+  resolveDevicePath,
+  stripWindowsUriLeadingSlash,
+} from "@/lib/workbench/tree"
 
 const FILE_SCHEME = /^file:\/\//i
 const LINE = /^L(\d+)/i
@@ -108,6 +114,129 @@ function pathRefOfUrl(url: string): FileRef | null {
   const normalized = repaired.startsWith("./") || repaired.startsWith(".\\") ? repaired.slice(2) : repaired
   if (!normalized) return null
   return Number.isFinite(line) ? { path: normalized, line } : { path: normalized }
+}
+
+export type ResolvableOpenTarget =
+  | { kind: "url"; url: string }
+  | { kind: "file"; path: string; line?: number }
+  | { kind: "drive"; ref: string }
+
+/**
+ * Resolve an `OpenTarget` from Markdown/thread interactions against an optional conversation `cwd`.
+ * - `drive` targets pass through untouched.
+ * - `file` targets resolve relative paths against `cwd` across POSIX & Windows.
+ * - `url` targets unwrap `file://` URIs, synthetic `/file?path=…` hrefs, Windows drive/UNC paths,
+ *   and bare relative file paths into resolved `file` targets while leaving web/mailto/in-page URLs intact.
+ */
+export function resolveOpenTarget(
+  target: ResolvableOpenTarget,
+  cwd?: string | null
+): ResolvableOpenTarget {
+  if (target.kind === "drive") return target
+  if (target.kind === "file") {
+    const resolved = resolveDevicePath(target.path, cwd)
+    return {
+      kind: "file",
+      path: resolved,
+      ...(target.line !== undefined ? { line: target.line } : {}),
+    }
+  }
+
+  const url = target.url
+  const fileRef = fileRefOfUrl(url) ?? fileRefOfHref(url)
+  if (fileRef) {
+    return {
+      kind: "file",
+      path: resolveDevicePath(fileRef.path, cwd),
+      ...(fileRef.line !== undefined ? { line: fileRef.line } : {}),
+    }
+  }
+
+  const hashIdx = url.indexOf("#")
+  const rawBeforeHash = hashIdx >= 0 ? url.slice(0, hashIdx) : url
+  const rawFragment = hashIdx >= 0 ? url.slice(hashIdx + 1) : ""
+  const beforeHash = decodePathSafe(rawBeforeHash.split("?")[0] ?? "")
+  const isWinLocal =
+    isWindowsPath(beforeHash) || (beforeHash.startsWith("\\\\") && isUncPath(beforeHash))
+  if (
+    !beforeHash ||
+    (!isWinLocal &&
+      (/^[a-z][a-z0-9+.-]*:/i.test(url) || PROTOCOL_RELATIVE_WEB_URL.test(url)))
+  ) {
+    return target
+  }
+
+  const line = rawFragment ? Number(LINE.exec(rawFragment)?.[1]) : NaN
+  return {
+    kind: "file",
+    path: resolveDevicePath(beforeHash, cwd),
+    ...(Number.isFinite(line) && line > 0 ? { line } : {}),
+  }
+}
+
+const EXPLICIT_RELATIVE_PREFIX = /^\.\.?[\\/]/
+
+/**
+ * Resolve a Markdown document link target inside `currentFilePath` (with optional session `cwd`):
+ * - `drive` and external `url` targets pass through as-is.
+ * - Absolute paths and `file://` links resolve directly.
+ * - `./` / `.\` / `../` / `..\` paths resolve relative to `currentFilePath`'s directory via `resolveFromDoc`.
+ * - Bare relative paths resolve against `cwd` when available (with optional fallback `docRelativePath`
+ *   so callers with tunnel access can prefer sibling files written as `./foo.md` after `remarkFileRefs`).
+ */
+export function resolveMarkdownLinkTarget(
+  target: ResolvableOpenTarget,
+  currentFilePath: string,
+  cwd: string | null | undefined,
+  resolveFromDoc: (baseFilePath: string, rawPath: string) => string | null
+):
+  | { kind: "url"; url: string }
+  | { kind: "drive"; ref: string }
+  | { kind: "file"; path: string; line?: number; docRelativePath?: string } {
+  if (target.kind === "drive") return target
+
+  let rawPath: string
+  let line: number | undefined
+  if (target.kind === "file") {
+    rawPath = target.path
+    line = target.line
+  } else {
+    const pre = resolveOpenTarget(target, null)
+    if (pre.kind !== "file") return pre
+    rawPath = pre.path
+    line = pre.line
+  }
+
+  const cleaned = stripWindowsUriLeadingSlash(rawPath.trim())
+  if (!cleaned) return { kind: "file", path: cleaned, ...(line !== undefined ? { line } : {}) }
+  if (isAbsoluteDevicePath(cleaned)) {
+    return { kind: "file", path: cleaned, ...(line !== undefined ? { line } : {}) }
+  }
+
+  const docRelative = currentFilePath ? resolveFromDoc(currentFilePath, cleaned) : null
+  if (EXPLICIT_RELATIVE_PREFIX.test(cleaned)) {
+    return {
+      kind: "file",
+      path: docRelative ?? resolveDevicePath(cleaned, cwd),
+      ...(line !== undefined ? { line } : {}),
+    }
+  }
+
+  if (cwd && cwd.trim()) {
+    const cwdResolved = resolveDevicePath(cleaned, cwd)
+    return {
+      kind: "file",
+      path: cwdResolved,
+      ...(line !== undefined ? { line } : {}),
+      ...(docRelative && docRelative !== cwdResolved ? { docRelativePath: docRelative } : {}),
+    }
+  }
+
+  return {
+    kind: "file",
+    path: docRelative ?? cleaned,
+    ...(line !== undefined ? { line } : {}),
+  }
 }
 
 /** The app's own link for a file: the thread's link handler turns it back into a side-panel tab. */

@@ -1600,7 +1600,7 @@ export function OrchesWorkspace({
                 {encryptionEnabled && (
                   <Badge variant="secondary" className="shrink-0 gap-1 text-xs text-muted-foreground">
                     <LockIcon className="size-3" />
-                    {encryptionUnlocked ? "E2EE" : t("assistant.e2eeLockedBadge")}
+                    {encryptionUnlocked ? t("assistant.vfsEncrypted") : t("assistant.e2eeLockedBadge")}
                   </Badge>
                 )}
                 {offlineLocal && (

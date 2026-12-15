@@ -11,6 +11,9 @@ import {
   CLIENT_PLATFORM_METADATA_KEY,
   CLIENT_USER_NAME_METADATA_KEY,
   collaboratorForbiddenError,
+  lanRelayHopLimitError,
+  lanRelayNotPermittedError,
+  lanScopeForbiddenError,
   mcpForbiddenError,
   parseClientAuthorPlatform,
   parseClientUserName,
@@ -24,6 +27,7 @@ import {
   AAP_MESHCALL_AGENTS_SERVICE,
   AAP_MESHCALL_SESSIONS_SERVICE,
 } from "../contracts/timeline-types.js";
+import { LAN_HOP_METADATA_KEY, LAN_PAIRING_PROFILE_ID } from "../runtime/lan/types.js";
 import type { ProfileRecord, StateDb } from "../storage/state-db.js";
 
 export const LOCAL_ADMIN_SERVICE = "aa.v3.LocalAdmin";
@@ -163,6 +167,79 @@ export function isCollaboratorMethodAllowed(serviceName: string, methodName: str
   const allowed = COLLABORATOR_ALLOWED_METHODS.get(serviceName);
   if (!allowed) return false;
   return allowed.has("*") || allowed.has(methodName);
+}
+
+/**
+ * Local business methods on `aa.v3.Device` allowed over `LanMesh` (both direct and 1-hop relayed).
+ * Strictly excludes cloud Drive (`fetch_drive_file`, `push_drive_file`), cloud paired-client management
+ * (`list_paired_clients`, `revoke_paired_client`), host binary self-update, and relay methods.
+ */
+export const LAN_DEVICE_BASE_METHODS: ReadonlySet<string> = new Set([
+  "info",
+  "update_settings",
+  "list_projects",
+  "ensure_project",
+  "update_project",
+  "reorder_project",
+  "delete_project",
+  "set_session_pinned",
+  "reorder_session",
+  "mark_session_read",
+  "set_session_layout",
+  "open_session_tab",
+  "update_session_tab",
+  "close_session_tabs",
+  "reorder_session_tabs",
+  "rename_session",
+  "set_session_archived",
+  "fs_list",
+  "fs_search",
+  "fs_stat",
+  "fs_read",
+  "fs_write",
+  "git_status",
+  "git_diff",
+  "save_attachment",
+  "watch",
+]);
+
+/** 1-hop jump relay methods on `aa.v3.Device` — allowed ONLY for direct (`hop === 0`) callers, NEVER chained. */
+export const LAN_DEVICE_RELAY_METHODS: ReadonlySet<string> = new Set([
+  "lan_list_peers",
+  "lan_relay_unary",
+  "lan_relay_stream",
+  "lan_relay_terminal_attach",
+]);
+
+export const LAN_FULL_ACCESS_SERVICES: ReadonlySet<string> = new Set([
+  AAP_MESHCALL_AGENTS_SERVICE,
+  AAP_MESHCALL_SESSIONS_SERVICE,
+  "aa.v3.Agents",
+  "aa.v3.Terminals",
+  "aa.v3.Logs",
+]);
+
+/** Allowed `(service, method)` targets for a 1-hop relayed call (`hop >= 1`): strictly own device services only. */
+export function isLanRelayTargetMethodAllowed(serviceName: string, methodName: string): boolean {
+  if (LAN_FULL_ACCESS_SERVICES.has(serviceName)) return true;
+  if (serviceName === "aa.v3.Device") return LAN_DEVICE_BASE_METHODS.has(methodName);
+  return false;
+}
+
+/** Allowed `(service, method)` for a direct (`hop === 0`) `LanMesh` client. */
+export function isLanDirectMethodAllowed(serviceName: string, methodName: string): boolean {
+  if (isLanRelayTargetMethodAllowed(serviceName, methodName)) return true;
+  if (serviceName === "aa.v3.Device") return LAN_DEVICE_RELAY_METHODS.has(methodName);
+  return false;
+}
+
+export function parseLanHopHeader(raw: unknown): number {
+  if (typeof raw !== "string") return 0;
+  const trimmed = raw.trim();
+  if (!trimmed) return 0;
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isFinite(parsed) || parsed < 0) return 0;
+  return parsed;
 }
 
 const NOISE_IK_PROTOCOL = "Noise_IK_25519_AESGCM_SHA256";
@@ -331,6 +408,35 @@ export class DeviceGate {
   }
 
   /**
+   * MeshCall `authorizeE2EPeer` hook for `LanMesh`.
+   * Always requires sealed `Noise_IK` (never `IKpsk2`, never `NK`) and verifies against the
+   * profile-independent `lan_paired_clients` table.
+   */
+  authorizeLanE2EPeer(peer: E2EPeer): boolean {
+    if (peer.pairingId !== null && peer.pairingId !== undefined && peer.pairingId !== "") {
+      return false;
+    }
+    if (peer.protocol !== NOISE_IK_PROTOCOL) {
+      return false;
+    }
+    if (peer.peerKey === null || peer.peerKey.length === 0) {
+      return false;
+    }
+    if (peer.tunnel && !peer.tunnel.sealed) {
+      return false;
+    }
+
+    const paired = this.stateDb.getLanPairedClient(peer.peerKey);
+    if (!paired) {
+      return false;
+    }
+
+    this.revokedPeers.delete(peerScopeKey(LAN_PAIRING_PROFILE_ID, peer.peerKey));
+    this.stateDb.touchLanPairedClient(peer.peerKey);
+    return true;
+  }
+
+  /**
    * Classifies the caller identity strictly by physical mesh surface (`local` vs `remote`)
    * and router-verified context (`tunnel`, `e2e`, `tokenPrincipal`).
    */
@@ -373,6 +479,25 @@ export class DeviceGate {
         ...(clientPlatform ? { clientPlatform } : {}),
         ...(ctx.tunnel ? { tunnelId: ctx.tunnel.id, tunnelSealed: ctx.tunnel.sealed } : {}),
         ...(ctx.tokenPrincipal ? { tokenPrincipal: ctx.tokenPrincipal } : {}),
+      };
+    }
+
+    if (surface === "lan") {
+      const peerKey = ctx.e2e?.peerKey ?? undefined;
+      const paired = peerKey ? this.stateDb.getLanPairedClient(peerKey) : null;
+      const clientPlatform = declaredPlatform ?? parseClientAuthorPlatform(paired?.platform);
+      const lanHop = parseLanHopHeader(ctx.metadata[LAN_HOP_METADATA_KEY]);
+      return {
+        surface: "lan",
+        kind: "lan_e2e_client",
+        clientId: peerKey ? `lan:${peerKey}` : "lan:unauthenticated",
+        ...(paired ? { label: paired.clientLabel } : {}),
+        ...(clientPlatform ? { clientPlatform } : {}),
+        role: "owner",
+        ...(peerKey ? { e2ePeerKey: peerKey } : {}),
+        ...(ctx.tunnel ? { tunnelId: ctx.tunnel.id, tunnelSealed: ctx.tunnel.sealed } : {}),
+        ...(ctx.tokenPrincipal ? { tokenPrincipal: ctx.tokenPrincipal } : {}),
+        lanHop,
       };
     }
 
@@ -545,6 +670,29 @@ export class DeviceGate {
     return removed;
   }
 
+  /** Revokes a LAN paired client and immediately aborts all of its active `LanMesh` calls/streams. */
+  revokeLanClient(clientPubKey: string): boolean {
+    const removed = this.stateDb.deleteLanPairedClient(clientPubKey);
+    const revokeError = createClientRevokedError();
+    const scopeKey = peerScopeKey(LAN_PAIRING_PROFILE_ID, clientPubKey);
+    this.revokedPeers.add(scopeKey);
+    if (this.revokedPeers.size > 512) {
+      const oldest = this.revokedPeers.values().next().value;
+      if (oldest !== undefined) this.revokedPeers.delete(oldest);
+    }
+    const controller = this.peerControllers.get(scopeKey);
+    if (controller) {
+      this.peerControllers.delete(scopeKey);
+      controller.abort(revokeError);
+    }
+    return removed;
+  }
+
+  /** Closes all active `LanMesh` peer sessions (e.g. when LAN service is turned off). */
+  closeAllLanSessions(): number {
+    return this.closePeerSessions(LAN_PAIRING_PROFILE_ID);
+  }
+
   /**
    * Aborts the in-flight calls/streams of one paired client (or of every client of `profileId` when
    * `clientPubKey` is omitted) WITHOUT touching the allowlist: the client may simply reconnect.
@@ -684,6 +832,71 @@ export class DeviceGate {
           retryable: false,
           details: { reason: "service_not_allowed", service: ctx.service },
         });
+      });
+    };
+  }
+
+  /**
+   * Server interceptor for `LanMesh` (independent LAN permission surface, Spec §6):
+   * - Requires sealed `Noise_IK` tunnel + `lan_paired_clients` membership (zero plaintext exceptions).
+   * - Strictly forbids `LocalAdmin`, `DeviceAdmin`, `Previews`, cloud Drive, cloud paired-client ops,
+   *   and host binary self-update.
+   * - Enforces strict 1-hop invariant: when `aa-lan-hop >= 1`, unconditionally blocks `lan_list_peers`
+   *   and all `lan_relay_*` methods, and verifies target machine opt-in (`allowBeingRelayed && allowRelayThrough`).
+   */
+  createLanInterceptor(): ServerInterceptor {
+    return async (ctx: RpcContext, _request: unknown, next: ServerCallNext): Promise<unknown> => {
+      const caller = this.resolveCaller("lan", ctx);
+      this.callers.set(ctx, caller);
+
+      return runWithCaller(caller, async () => {
+        if (ctx.service === LOCAL_ADMIN_SERVICE || ctx.service === DEVICE_ADMIN_SERVICE) {
+          throw lanScopeForbiddenError(ctx.service, ctx.method);
+        }
+
+        if (
+          ctx.tunnel?.sealed !== true ||
+          ctx.e2e === null ||
+          ctx.e2e.peerKey === null ||
+          ctx.e2e.peerKey.length === 0 ||
+          (ctx.e2e.pairingId !== null && ctx.e2e.pairingId !== "")
+        ) {
+          throw createE2EPeerRequiredError("Authenticated LAN Noise_IK peer is required");
+        }
+
+        const peerKey = ctx.e2e.peerKey;
+        const scopeKey = peerScopeKey(LAN_PAIRING_PROFILE_ID, peerKey);
+        const paired = this.stateDb.getLanPairedClient(peerKey);
+        if (!paired) {
+          if (this.revokedPeers.has(scopeKey)) {
+            throw createClientRevokedError();
+          }
+          throw new UnauthenticatedError("Client peer key is not paired for LAN access", {
+            retryable: false,
+            details: { reason: "client_not_paired" },
+          });
+        }
+
+        const hop = caller.lanHop ?? 0;
+        if (hop >= 1) {
+          if (ctx.service === "aa.v3.Device" && LAN_DEVICE_RELAY_METHODS.has(ctx.method)) {
+            throw lanRelayHopLimitError();
+          }
+          if (!isLanRelayTargetMethodAllowed(ctx.service, ctx.method)) {
+            throw lanScopeForbiddenError(ctx.service, ctx.method);
+          }
+          const lanSettings = this.stateDb.getLanSettings();
+          if (!lanSettings.allowBeingRelayed || !paired.allowRelayThrough) {
+            throw lanRelayNotPermittedError(
+              "lan_relay_not_permitted_by_target",
+              "Target device does not allow jump-host relayed access",
+            );
+          }
+        } else if (!isLanDirectMethodAllowed(ctx.service, ctx.method)) {
+          throw lanScopeForbiddenError(ctx.service, ctx.method);
+        }
+
+        return this.runWithPeerRevocation(LAN_PAIRING_PROFILE_ID, peerKey, ctx.tunnel.id, next);
       });
     };
   }

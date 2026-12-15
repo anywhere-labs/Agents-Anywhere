@@ -4,6 +4,7 @@ export type HelpPageId =
   | "mobile"
   | "settings"
   | "proxies"
+  | "local-direct"
   | "security"
   | "security-boundary"
   | "agents"

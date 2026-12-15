@@ -53,7 +53,7 @@ import { isDesktopApp } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { applyAutoReorderOnSend } from "@/lib/workbench/auto-reorder"
 import type { AgentsListResponseAgentInfo } from "@/lib/generated/agents"
-import { getDesktopSingleDevice } from "@/lib/workbench/desktop-single-device"
+import { getDesktopSingleDevice, resolveDesktopLocalDeviceId } from "@/lib/workbench/desktop-single-device"
 import { deviceInfoCache, useDevice, useDriveQuota, useTemporarySessionContext } from "@/lib/workbench/device-info"
 import { rememberStart, rememberStartSelection, useLocalPrefs } from "@/lib/workbench/local-prefs"
 import { changedPicks, usePreparedAgent, withPicks } from "@/lib/workbench/prepared-agent"
@@ -80,6 +80,7 @@ function NewConversationInner() {
   const search = useSearchParams()
   const {
     activeAccount,
+    desktopState,
     devices,
     devicesLoaded,
     deviceProjectsMap,
@@ -95,6 +96,9 @@ function NewConversationInner() {
     isLocalDevice,
   } = useWorkbench()
   const desktopMode = isDesktopApp()
+  const localDeviceId = desktopMode
+    ? resolveDesktopLocalDeviceId({ desktopState, devices, isLocalDevice })
+    : null
   const isDesktopSingleDevice = Boolean(getDesktopSingleDevice({ desktopMode, devicesLoaded, devices }))
 
   const { openRegisterDevice } = useWorkbenchUi()
@@ -772,6 +776,7 @@ function NewConversationInner() {
         prefs={prefs}
         onUpdatePrefs={setPrefs}
         desktopMode={desktopMode}
+        localDeviceId={localDeviceId}
         signedIn={Boolean(activeAccount)}
         conversationCount={Math.max(sessions.length, prefs.startedConversationsCount ?? 0)}
         suppressed={Boolean(

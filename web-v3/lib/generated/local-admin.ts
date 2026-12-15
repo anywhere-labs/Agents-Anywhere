@@ -38,6 +38,10 @@ export interface LocalAdminStatus {
   connection: "offline" | "connecting" | "online" | "error";
   last_error: string | null;
   remote_logout_seq: number;
+  lan_enabled?: boolean;
+  lan_running?: boolean;
+  lan_port?: number | null;
+  lan_device_id?: string | null;
 }
 
 export const LocalAdminStatusSchema: JsonSchema = {
@@ -177,6 +181,30 @@ export const LocalAdminStatusSchema: JsonSchema = {
     "remote_logout_seq": {
       "type": "integer",
       "minimum": 0
+    },
+    "lan_enabled": {
+      "type": "boolean"
+    },
+    "lan_running": {
+      "type": "boolean"
+    },
+    "lan_port": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "lan_device_id": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [
@@ -1070,6 +1098,7 @@ export interface LocalAdminPairing {
   requester_user_id?: string | null;
   requester_display_name?: string | null;
   requester_email?: string | null;
+  surface?: "remote" | "lan";
 }
 
 export interface LocalAdminPairingList {
@@ -1170,6 +1199,13 @@ export const LocalAdminPairingListSchema: JsonSchema = {
           "type": [
             "string",
             "null"
+          ]
+        },
+        "surface": {
+          "type": "string",
+          "enum": [
+            "remote",
+            "lan"
           ]
         }
       },
@@ -1373,6 +1409,13 @@ export const LocalAdminPairingEventSchema: JsonSchema = {
             "string",
             "null"
           ]
+        },
+        "surface": {
+          "type": "string",
+          "enum": [
+            "remote",
+            "lan"
+          ]
         }
       },
       "required": [
@@ -1541,6 +1584,13 @@ export const LocalAdminResolvePairingResponseSchema: JsonSchema = {
           "type": [
             "string",
             "null"
+          ]
+        },
+        "surface": {
+          "type": "string",
+          "enum": [
+            "remote",
+            "lan"
           ]
         }
       },
@@ -2064,6 +2114,1655 @@ export const LocalAdminClearCacheResponseSchema: JsonSchema = {
   ]
 };
 
+export interface LocalAdminServiceLanStatusRequest {
+}
+
+export interface LanEndpointSpec {
+  host: string;
+  port: number;
+  kind: "lan" | "vpn" | "mdns" | "custom";
+  label?: string;
+  interface_name?: string;
+}
+
+export interface LanInterfaceInfo {
+  name: string;
+  address: string;
+  family: "ipv4" | "ipv6";
+  kind: "lan" | "vpn" | "virtual_bridge";
+  label: string;
+  default_included: boolean;
+}
+
+export interface LanStatus {
+  enabled: boolean;
+  running: boolean;
+  port: number;
+  actual_port: number | null;
+  bind_mode: "all" | "selected";
+  selected_interfaces: Array<string>;
+  custom_endpoints: Array<string>;
+  mdns_enabled: boolean;
+  allow_jump_relay: boolean;
+  allow_being_relayed: boolean;
+  device_id: string;
+  device_name: string;
+  device_color: string | null;
+  e2e_public_key: string;
+  endpoints: Array<LanEndpointSpec>;
+  interfaces: Array<LanInterfaceInfo>;
+  paired_clients_count: number;
+  peers_count: number;
+  last_error: string | null;
+}
+
+export const LanStatusSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "enabled": {
+      "type": "boolean"
+    },
+    "running": {
+      "type": "boolean"
+    },
+    "port": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 65535
+    },
+    "actual_port": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "bind_mode": {
+      "type": "string",
+      "enum": [
+        "all",
+        "selected"
+      ]
+    },
+    "selected_interfaces": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "custom_endpoints": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "mdns_enabled": {
+      "type": "boolean"
+    },
+    "allow_jump_relay": {
+      "type": "boolean"
+    },
+    "allow_being_relayed": {
+      "type": "boolean"
+    },
+    "device_id": {
+      "type": "string"
+    },
+    "device_name": {
+      "type": "string"
+    },
+    "device_color": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "e2e_public_key": {
+      "type": "string"
+    },
+    "endpoints": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/LanEndpointSpec"
+      }
+    },
+    "interfaces": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/LanInterfaceInfo"
+      }
+    },
+    "paired_clients_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "peers_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "last_error": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "enabled",
+    "running",
+    "port",
+    "actual_port",
+    "bind_mode",
+    "selected_interfaces",
+    "custom_endpoints",
+    "mdns_enabled",
+    "allow_jump_relay",
+    "allow_being_relayed",
+    "device_id",
+    "device_name",
+    "device_color",
+    "e2e_public_key",
+    "endpoints",
+    "interfaces",
+    "paired_clients_count",
+    "peers_count",
+    "last_error"
+  ],
+  "$defs": {
+    "LanEndpointSpec": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "lan",
+            "vpn",
+            "mdns",
+            "custom"
+          ]
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "interface_name": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "host",
+        "port",
+        "kind"
+      ]
+    },
+    "LanInterfaceInfo": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "address": {
+          "type": "string"
+        },
+        "family": {
+          "type": "string",
+          "enum": [
+            "ipv4",
+            "ipv6"
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "lan",
+            "vpn",
+            "virtual_bridge"
+          ]
+        },
+        "label": {
+          "type": "string"
+        },
+        "default_included": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "address",
+        "family",
+        "kind",
+        "label",
+        "default_included"
+      ]
+    }
+  }
+};
+
+export interface LocalAdminServiceLanUpdateSettingsRequest {
+  enabled?: boolean;
+  port?: number;
+  bind_mode?: "all" | "selected";
+  selected_interfaces?: Array<string>;
+  custom_endpoints?: Array<string>;
+  mdns_enabled?: boolean;
+  allow_jump_relay?: boolean;
+  allow_being_relayed?: boolean;
+}
+
+export interface LocalAdminServiceLanCreatePairingQrRequest {
+  ttl_seconds?: number;
+}
+
+export interface LocalAdminLanPairingQr {
+  uri: string;
+  pair_token: string;
+  expires_at: string;
+  device_id: string;
+  device_name: string;
+  e2e_public_key: string;
+  port: number;
+  endpoints: Array<LanEndpointSpec>;
+}
+
+export const LocalAdminLanPairingQrSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "uri": {
+      "type": "string"
+    },
+    "pair_token": {
+      "type": "string"
+    },
+    "expires_at": {
+      "type": "string"
+    },
+    "device_id": {
+      "type": "string"
+    },
+    "device_name": {
+      "type": "string"
+    },
+    "e2e_public_key": {
+      "type": "string"
+    },
+    "port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "endpoints": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/LanEndpointSpec"
+      }
+    }
+  },
+  "required": [
+    "uri",
+    "pair_token",
+    "expires_at",
+    "device_id",
+    "device_name",
+    "e2e_public_key",
+    "port",
+    "endpoints"
+  ],
+  "$defs": {
+    "LanEndpointSpec": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "lan",
+            "vpn",
+            "mdns",
+            "custom"
+          ]
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "interface_name": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "host",
+        "port",
+        "kind"
+      ]
+    }
+  }
+};
+
+export interface LocalAdminServiceLanListPairedClientsRequest {
+}
+
+export interface LocalAdminLanPairedClientsResponseLanPairedClientInfo {
+  client_pub_key: string;
+  client_label: string;
+  platform: string | null;
+  allow_relay_through: boolean;
+  paired_at: string;
+  last_seen_at: string | null;
+}
+
+export interface LocalAdminLanPairedClientsResponse {
+  clients: Array<LocalAdminLanPairedClientsResponseLanPairedClientInfo>;
+}
+
+export const LocalAdminLanPairedClientsResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "clients": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/LanPairedClientInfo"
+      }
+    }
+  },
+  "required": [
+    "clients"
+  ],
+  "$defs": {
+    "LanPairedClientInfo": {
+      "type": "object",
+      "properties": {
+        "client_pub_key": {
+          "type": "string"
+        },
+        "client_label": {
+          "type": "string"
+        },
+        "platform": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "allow_relay_through": {
+          "type": "boolean"
+        },
+        "paired_at": {
+          "type": "string"
+        },
+        "last_seen_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "client_pub_key",
+        "client_label",
+        "platform",
+        "allow_relay_through",
+        "paired_at",
+        "last_seen_at"
+      ]
+    }
+  }
+};
+
+export interface LocalAdminServiceLanUpdatePairedClientRequest {
+  client_pub_key: string;
+  allow_relay_through?: boolean;
+  client_label?: string;
+}
+
+export interface LanPairedClientInfo {
+  client_pub_key: string;
+  client_label: string;
+  platform: string | null;
+  allow_relay_through: boolean;
+  paired_at: string;
+  last_seen_at: string | null;
+}
+
+export const LanPairedClientInfoSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "client_pub_key": {
+      "type": "string"
+    },
+    "client_label": {
+      "type": "string"
+    },
+    "platform": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "allow_relay_through": {
+      "type": "boolean"
+    },
+    "paired_at": {
+      "type": "string"
+    },
+    "last_seen_at": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "client_pub_key",
+    "client_label",
+    "platform",
+    "allow_relay_through",
+    "paired_at",
+    "last_seen_at"
+  ]
+};
+
+export interface LocalAdminServiceLanRevokePairedClientRequest {
+  client_pub_key: string;
+}
+
+export interface LocalAdminLanRevokeResponse {
+  revoked: boolean;
+}
+
+export const LocalAdminLanRevokeResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "revoked": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "revoked"
+  ]
+};
+
+export interface LocalAdminServiceLanDiscoverRequest {
+  timeout_ms?: number;
+  known_device_ids?: Array<string>;
+}
+
+export interface LanDiscoveredDevice {
+  device_id: string;
+  cloud_device_id?: string | null;
+  name: string;
+  device_color?: string | null;
+  platform: string | null;
+  port: number;
+  endpoints: Array<LanEndpointSpec>;
+  e2e_public_key?: string | null;
+  already_in_list?: boolean;
+}
+
+export interface LocalAdminLanDiscoverResponse {
+  devices: Array<LanDiscoveredDevice>;
+}
+
+export const LocalAdminLanDiscoverResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "devices": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/LanDiscoveredDevice"
+      }
+    }
+  },
+  "required": [
+    "devices"
+  ],
+  "$defs": {
+    "LanDiscoveredDevice": {
+      "type": "object",
+      "properties": {
+        "device_id": {
+          "type": "string"
+        },
+        "cloud_device_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "device_color": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "platform": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "endpoints": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LanEndpointSpec"
+          }
+        },
+        "e2e_public_key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "already_in_list": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "device_id",
+        "name",
+        "platform",
+        "port",
+        "endpoints"
+      ]
+    },
+    "LanEndpointSpec": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "lan",
+            "vpn",
+            "mdns",
+            "custom"
+          ]
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "interface_name": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "host",
+        "port",
+        "kind"
+      ]
+    }
+  }
+};
+
+export interface LocalAdminServiceLanProbeRequest {
+  endpoints: Array<string>;
+  expected_device_id?: string;
+  expected_e2e_public_key?: string;
+}
+
+export interface LanHelloPayload {
+  protocol_version: 1;
+  device_id: string;
+  cloud_device_id?: string | null;
+  device_name: string;
+  device_color?: string | null;
+  platform: string;
+  connector_version: string;
+  e2e_public_key: string;
+  endpoints: Array<LanEndpointSpec>;
+  server_time_ms: number;
+}
+
+export interface LocalAdminLanProbeResponse {
+  reachable: boolean;
+  endpoint: string | null;
+  hello: LanHelloPayload | null;
+  latency_ms: number | null;
+  error: string | null;
+}
+
+export const LocalAdminLanProbeResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "reachable": {
+      "type": "boolean"
+    },
+    "endpoint": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "hello": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LanHelloPayload"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "latency_ms": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "error": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "reachable",
+    "endpoint",
+    "hello",
+    "latency_ms",
+    "error"
+  ],
+  "$defs": {
+    "LanHelloPayload": {
+      "type": "object",
+      "properties": {
+        "protocol_version": {
+          "type": "number",
+          "const": 1
+        },
+        "device_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cloud_device_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "device_name": {
+          "type": "string"
+        },
+        "device_color": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "platform": {
+          "type": "string"
+        },
+        "connector_version": {
+          "type": "string"
+        },
+        "e2e_public_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "endpoints": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LanEndpointSpec"
+          }
+        },
+        "server_time_ms": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "protocol_version",
+        "device_id",
+        "device_name",
+        "platform",
+        "connector_version",
+        "e2e_public_key",
+        "endpoints",
+        "server_time_ms"
+      ]
+    },
+    "LanEndpointSpec": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "lan",
+            "vpn",
+            "mdns",
+            "custom"
+          ]
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "interface_name": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "host",
+        "port",
+        "kind"
+      ]
+    }
+  }
+};
+
+export interface LocalAdminServiceLanPeerPairStartRequest {
+  uri?: string;
+  endpoints?: Array<string>;
+  client_label?: string;
+  allow_relay?: boolean;
+  known_device_ids?: Array<string>;
+}
+
+export interface LocalAdminLanPeerPairStartResponseLanPeerInfo {
+  peer_device_id: string;
+  cloud_device_id?: string | null;
+  name: string;
+  device_color?: string | null;
+  platform: string | null;
+  e2e_public_key: string;
+  endpoints: Array<LanEndpointSpec>;
+  last_good_endpoint: string | null;
+  pinned_endpoint: string | null;
+  active_endpoint?: string | null;
+  active_endpoint_kind?: "lan" | "vpn" | "mdns" | "custom" | null;
+  allow_relay: boolean;
+  status: "online" | "offline" | "connecting" | "revoked" | "error";
+  last_error: string | null;
+  added_at: string;
+  last_connected_at: string | null;
+}
+
+export interface LocalAdminLanPeerPairStartResponse {
+  status: "approved" | "awaiting_allow" | "pending_reveal" | "awaiting_approval";
+  pairing_id: string | null;
+  peer_device_id: string;
+  device_name: string;
+  sas_code: string | null;
+  endpoint: string;
+  peer: LocalAdminLanPeerPairStartResponseLanPeerInfo | null;
+}
+
+export const LocalAdminLanPeerPairStartResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": [
+        "approved",
+        "awaiting_allow",
+        "pending_reveal",
+        "awaiting_approval"
+      ]
+    },
+    "pairing_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "peer_device_id": {
+      "type": "string"
+    },
+    "device_name": {
+      "type": "string"
+    },
+    "sas_code": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "endpoint": {
+      "type": "string"
+    },
+    "peer": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LanPeerInfo"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "status",
+    "pairing_id",
+    "peer_device_id",
+    "device_name",
+    "sas_code",
+    "endpoint",
+    "peer"
+  ],
+  "$defs": {
+    "LanPeerInfo": {
+      "type": "object",
+      "properties": {
+        "peer_device_id": {
+          "type": "string"
+        },
+        "cloud_device_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "device_color": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "platform": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "e2e_public_key": {
+          "type": "string"
+        },
+        "endpoints": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LanEndpointSpec"
+          }
+        },
+        "last_good_endpoint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pinned_endpoint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "active_endpoint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "active_endpoint_kind": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "lan",
+                "vpn",
+                "mdns",
+                "custom"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "allow_relay": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "online",
+            "offline",
+            "connecting",
+            "revoked",
+            "error"
+          ]
+        },
+        "last_error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "added_at": {
+          "type": "string"
+        },
+        "last_connected_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "peer_device_id",
+        "name",
+        "platform",
+        "e2e_public_key",
+        "endpoints",
+        "last_good_endpoint",
+        "pinned_endpoint",
+        "allow_relay",
+        "status",
+        "last_error",
+        "added_at",
+        "last_connected_at"
+      ]
+    },
+    "LanEndpointSpec": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "lan",
+            "vpn",
+            "mdns",
+            "custom"
+          ]
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "interface_name": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "host",
+        "port",
+        "kind"
+      ]
+    }
+  }
+};
+
+export interface LocalAdminServiceLanPeerPairPollRequest {
+  pairing_id: string;
+}
+
+export interface LocalAdminLanPeerPairPollResponse {
+  pairing_id: string;
+  status: "awaiting_allow" | "pending_reveal" | "awaiting_approval" | "approved" | "rejected" | "expired" | "invalidated";
+  sas_code: string | null;
+  peer: LocalAdminLanPeerPairStartResponseLanPeerInfo | null;
+}
+
+export const LocalAdminLanPeerPairPollResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "pairing_id": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "awaiting_allow",
+        "pending_reveal",
+        "awaiting_approval",
+        "approved",
+        "rejected",
+        "expired",
+        "invalidated"
+      ]
+    },
+    "sas_code": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "peer": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LanPeerInfo"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "pairing_id",
+    "status",
+    "sas_code",
+    "peer"
+  ],
+  "$defs": {
+    "LanPeerInfo": {
+      "type": "object",
+      "properties": {
+        "peer_device_id": {
+          "type": "string"
+        },
+        "cloud_device_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "device_color": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "platform": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "e2e_public_key": {
+          "type": "string"
+        },
+        "endpoints": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LanEndpointSpec"
+          }
+        },
+        "last_good_endpoint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pinned_endpoint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "active_endpoint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "active_endpoint_kind": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "lan",
+                "vpn",
+                "mdns",
+                "custom"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "allow_relay": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "online",
+            "offline",
+            "connecting",
+            "revoked",
+            "error"
+          ]
+        },
+        "last_error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "added_at": {
+          "type": "string"
+        },
+        "last_connected_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "peer_device_id",
+        "name",
+        "platform",
+        "e2e_public_key",
+        "endpoints",
+        "last_good_endpoint",
+        "pinned_endpoint",
+        "allow_relay",
+        "status",
+        "last_error",
+        "added_at",
+        "last_connected_at"
+      ]
+    },
+    "LanEndpointSpec": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "lan",
+            "vpn",
+            "mdns",
+            "custom"
+          ]
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "interface_name": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "host",
+        "port",
+        "kind"
+      ]
+    }
+  }
+};
+
+export interface LocalAdminServiceLanPeerPairCancelRequest {
+  pairing_id: string;
+}
+
+export interface LocalAdminLanPeerPairCancelResponse {
+  cancelled: boolean;
+}
+
+export const LocalAdminLanPeerPairCancelResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "cancelled": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "cancelled"
+  ]
+};
+
+export interface LocalAdminServiceLanPeerListRequest {
+}
+
+export interface LocalAdminLanPeersResponse {
+  peers: Array<LocalAdminLanPeerPairStartResponseLanPeerInfo>;
+}
+
+export const LocalAdminLanPeersResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "peers": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/LanPeerInfo"
+      }
+    }
+  },
+  "required": [
+    "peers"
+  ],
+  "$defs": {
+    "LanPeerInfo": {
+      "type": "object",
+      "properties": {
+        "peer_device_id": {
+          "type": "string"
+        },
+        "cloud_device_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "device_color": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "platform": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "e2e_public_key": {
+          "type": "string"
+        },
+        "endpoints": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LanEndpointSpec"
+          }
+        },
+        "last_good_endpoint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pinned_endpoint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "active_endpoint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "active_endpoint_kind": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "lan",
+                "vpn",
+                "mdns",
+                "custom"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "allow_relay": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "online",
+            "offline",
+            "connecting",
+            "revoked",
+            "error"
+          ]
+        },
+        "last_error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "added_at": {
+          "type": "string"
+        },
+        "last_connected_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "peer_device_id",
+        "name",
+        "platform",
+        "e2e_public_key",
+        "endpoints",
+        "last_good_endpoint",
+        "pinned_endpoint",
+        "allow_relay",
+        "status",
+        "last_error",
+        "added_at",
+        "last_connected_at"
+      ]
+    },
+    "LanEndpointSpec": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "lan",
+            "vpn",
+            "mdns",
+            "custom"
+          ]
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "interface_name": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "host",
+        "port",
+        "kind"
+      ]
+    }
+  }
+};
+
+export interface LocalAdminServiceLanPeerUpdateRequest {
+  peer_device_id: string;
+  allow_relay?: boolean;
+  pinned_endpoint?: string | null;
+  custom_endpoints?: Array<string>;
+  name?: string;
+}
+
+export interface LanPeerInfo {
+  peer_device_id: string;
+  cloud_device_id?: string | null;
+  name: string;
+  device_color?: string | null;
+  platform: string | null;
+  e2e_public_key: string;
+  endpoints: Array<LanEndpointSpec>;
+  last_good_endpoint: string | null;
+  pinned_endpoint: string | null;
+  active_endpoint?: string | null;
+  active_endpoint_kind?: "lan" | "vpn" | "mdns" | "custom" | null;
+  allow_relay: boolean;
+  status: "online" | "offline" | "connecting" | "revoked" | "error";
+  last_error: string | null;
+  added_at: string;
+  last_connected_at: string | null;
+}
+
+export const LanPeerInfoSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "peer_device_id": {
+      "type": "string"
+    },
+    "cloud_device_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "name": {
+      "type": "string"
+    },
+    "device_color": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "platform": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "e2e_public_key": {
+      "type": "string"
+    },
+    "endpoints": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/LanEndpointSpec"
+      }
+    },
+    "last_good_endpoint": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "pinned_endpoint": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "active_endpoint": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "active_endpoint_kind": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "lan",
+            "vpn",
+            "mdns",
+            "custom"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "allow_relay": {
+      "type": "boolean"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "online",
+        "offline",
+        "connecting",
+        "revoked",
+        "error"
+      ]
+    },
+    "last_error": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "added_at": {
+      "type": "string"
+    },
+    "last_connected_at": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "peer_device_id",
+    "name",
+    "platform",
+    "e2e_public_key",
+    "endpoints",
+    "last_good_endpoint",
+    "pinned_endpoint",
+    "allow_relay",
+    "status",
+    "last_error",
+    "added_at",
+    "last_connected_at"
+  ],
+  "$defs": {
+    "LanEndpointSpec": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "lan",
+            "vpn",
+            "mdns",
+            "custom"
+          ]
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "interface_name": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "host",
+        "port",
+        "kind"
+      ]
+    }
+  }
+};
+
+export interface LocalAdminServiceLanPeerRemoveRequest {
+  peer_device_id: string;
+}
+
+export interface LocalAdminLanPeerRemoveResponse {
+  removed: boolean;
+}
+
+export const LocalAdminLanPeerRemoveResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "removed": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "removed"
+  ]
+};
+
+export interface LocalAdminServiceLanPeerReconnectRequest {
+  peer_device_id: string;
+}
+
 /**
  * Local-only administration of this Connector for the Desktop main process and CLI: lifecycle and shutdown, account login and token custody, explicit online/mode enrollment, local tunnels and tokens, SAS pairing approval, paired client allow-list and cache clearing.
  */
@@ -2584,6 +4283,292 @@ export class LocalAdminClient {
       "clear_cache",
       {},
       { idempotent: true, ...options, responseSchema: LocalAdminClearCacheResponseSchema },
+    );
+  }
+
+  /**
+   * Return the independent LAN/VPN service status, bound port, detected network interfaces, advertised endpoints, and relay settings.
+   */
+  public lan_status(
+    options?: CallOptions,
+  ): Promise<LanStatus> {
+    return this.rpc.unary<LocalAdminServiceLanStatusRequest, LanStatus>(
+      "aa.v3.LocalAdmin",
+      "lan_status",
+      {},
+      { idempotent: true, ...options, responseSchema: LanStatusSchema },
+    );
+  }
+
+  /**
+   * Update and immediately apply LAN/VPN service settings (enable/disable, port, bind interfaces, custom endpoints, mDNS, 1-hop jump relay toggles).
+   */
+  public lan_update_settings(
+    enabled?: boolean,
+    port?: number,
+    bind_mode?: "all" | "selected",
+    selected_interfaces?: Array<string>,
+    custom_endpoints?: Array<string>,
+    mdns_enabled?: boolean,
+    allow_jump_relay?: boolean,
+    allow_being_relayed?: boolean,
+    options?: CallOptions,
+  ): Promise<LanStatus> {
+    return this.rpc.unary<LocalAdminServiceLanUpdateSettingsRequest, LanStatus>(
+      "aa.v3.LocalAdmin",
+      "lan_update_settings",
+      {
+        enabled: enabled,
+        port: port,
+        bind_mode: bind_mode,
+        selected_interfaces: selected_interfaces,
+        custom_endpoints: custom_endpoints,
+        mdns_enabled: mdns_enabled,
+        allow_jump_relay: allow_jump_relay,
+        allow_being_relayed: allow_being_relayed,
+      },
+      { idempotent: true, ...options, responseSchema: LanStatusSchema },
+    );
+  }
+
+  /**
+   * Generate a short-lived single-use LAN pairing QR URI (`aa-lan://v1?...`) bundling all advertised LAN/VPN endpoints and a one-time pairing token.
+   */
+  public lan_create_pairing_qr(
+    ttl_seconds?: number,
+    options?: CallOptions,
+  ): Promise<LocalAdminLanPairingQr> {
+    return this.rpc.unary<LocalAdminServiceLanCreatePairingQrRequest, LocalAdminLanPairingQr>(
+      "aa.v3.LocalAdmin",
+      "lan_create_pairing_qr",
+      {
+        ttl_seconds: ttl_seconds,
+      },
+      { ...options, responseSchema: LocalAdminLanPairingQrSchema },
+    );
+  }
+
+  /**
+   * List paired inbound LAN clients (stored independently from cloud account paired clients).
+   */
+  public lan_list_paired_clients(
+    options?: CallOptions,
+  ): Promise<LocalAdminLanPairedClientsResponse> {
+    return this.rpc.unary<LocalAdminServiceLanListPairedClientsRequest, LocalAdminLanPairedClientsResponse>(
+      "aa.v3.LocalAdmin",
+      "lan_list_paired_clients",
+      {},
+      { idempotent: true, ...options, responseSchema: LocalAdminLanPairedClientsResponseSchema },
+    );
+  }
+
+  /**
+   * Update a paired inbound LAN client's label or whether it may relay 1-hop jump calls into this device.
+   */
+  public lan_update_paired_client(
+    client_pub_key: string,
+    allow_relay_through?: boolean,
+    client_label?: string,
+    options?: CallOptions,
+  ): Promise<LanPairedClientInfo> {
+    return this.rpc.unary<LocalAdminServiceLanUpdatePairedClientRequest, LanPairedClientInfo>(
+      "aa.v3.LocalAdmin",
+      "lan_update_paired_client",
+      {
+        client_pub_key: client_pub_key,
+        allow_relay_through: allow_relay_through,
+        client_label: client_label,
+      },
+      { idempotent: true, ...options, responseSchema: LanPairedClientInfoSchema },
+    );
+  }
+
+  /**
+   * Revoke a paired inbound LAN client and immediately abort its active LanMesh sessions.
+   */
+  public lan_revoke_paired_client(
+    client_pub_key: string,
+    options?: CallOptions,
+  ): Promise<LocalAdminLanRevokeResponse> {
+    return this.rpc.unary<LocalAdminServiceLanRevokePairedClientRequest, LocalAdminLanRevokeResponse>(
+      "aa.v3.LocalAdmin",
+      "lan_revoke_paired_client",
+      {
+        client_pub_key: client_pub_key,
+      },
+      { ...options, responseSchema: LocalAdminLanRevokeResponseSchema },
+    );
+  }
+
+  /**
+   * Discover nearby Agents Anywhere LAN hosts via mDNS (`_agents-anywhere._tcp.local`).
+   */
+  public lan_discover(
+    timeout_ms?: number,
+    known_device_ids?: Array<string>,
+    options?: CallOptions,
+  ): Promise<LocalAdminLanDiscoverResponse> {
+    return this.rpc.unary<LocalAdminServiceLanDiscoverRequest, LocalAdminLanDiscoverResponse>(
+      "aa.v3.LocalAdmin",
+      "lan_discover",
+      {
+        timeout_ms: timeout_ms,
+        known_device_ids: known_device_ids,
+      },
+      { idempotent: true, ...options, responseSchema: LocalAdminLanDiscoverResponseSchema },
+    );
+  }
+
+  /**
+   * Probe one or more candidate LAN/VPN endpoints and verify the host's `/lan/hello` descriptor.
+   */
+  public lan_probe(
+    endpoints: Array<string>,
+    expected_device_id?: string,
+    expected_e2e_public_key?: string,
+    options?: CallOptions,
+  ): Promise<LocalAdminLanProbeResponse> {
+    return this.rpc.unary<LocalAdminServiceLanProbeRequest, LocalAdminLanProbeResponse>(
+      "aa.v3.LocalAdmin",
+      "lan_probe",
+      {
+        endpoints: endpoints,
+        expected_device_id: expected_device_id,
+        expected_e2e_public_key: expected_e2e_public_key,
+      },
+      { idempotent: true, ...options, responseSchema: LocalAdminLanProbeResponseSchema },
+    );
+  }
+
+  /**
+   * Start pairing with a remote LAN/VPN device using an `aa-lan://v1` URI or manual host:port list. Refuses adding self or devices already in the caller's device list.
+   */
+  public lan_peer_pair_start(
+    uri?: string,
+    endpoints?: Array<string>,
+    client_label?: string,
+    allow_relay?: boolean,
+    known_device_ids?: Array<string>,
+    options?: CallOptions,
+  ): Promise<LocalAdminLanPeerPairStartResponse> {
+    return this.rpc.unary<LocalAdminServiceLanPeerPairStartRequest, LocalAdminLanPeerPairStartResponse>(
+      "aa.v3.LocalAdmin",
+      "lan_peer_pair_start",
+      {
+        uri: uri,
+        endpoints: endpoints,
+        client_label: client_label,
+        allow_relay: allow_relay,
+        known_device_ids: known_device_ids,
+      },
+      { ...options, responseSchema: LocalAdminLanPeerPairStartResponseSchema },
+    );
+  }
+
+  /**
+   * Poll an in-progress outbound LAN SAS pairing session (automatically reveals nonce_c once host allows).
+   */
+  public lan_peer_pair_poll(
+    pairing_id: string,
+    options?: CallOptions,
+  ): Promise<LocalAdminLanPeerPairPollResponse> {
+    return this.rpc.unary<LocalAdminServiceLanPeerPairPollRequest, LocalAdminLanPeerPairPollResponse>(
+      "aa.v3.LocalAdmin",
+      "lan_peer_pair_poll",
+      {
+        pairing_id: pairing_id,
+      },
+      { idempotent: true, ...options, responseSchema: LocalAdminLanPeerPairPollResponseSchema },
+    );
+  }
+
+  /**
+   * Cancel an in-progress outbound LAN SAS pairing session.
+   */
+  public lan_peer_pair_cancel(
+    pairing_id: string,
+    options?: CallOptions,
+  ): Promise<LocalAdminLanPeerPairCancelResponse> {
+    return this.rpc.unary<LocalAdminServiceLanPeerPairCancelRequest, LocalAdminLanPeerPairCancelResponse>(
+      "aa.v3.LocalAdmin",
+      "lan_peer_pair_cancel",
+      {
+        pairing_id: pairing_id,
+      },
+      { idempotent: true, ...options, responseSchema: LocalAdminLanPeerPairCancelResponseSchema },
+    );
+  }
+
+  /**
+   * List outbound LAN/VPN peers added to this machine (independent of cloud accounts).
+   */
+  public lan_peer_list(
+    options?: CallOptions,
+  ): Promise<LocalAdminLanPeersResponse> {
+    return this.rpc.unary<LocalAdminServiceLanPeerListRequest, LocalAdminLanPeersResponse>(
+      "aa.v3.LocalAdmin",
+      "lan_peer_list",
+      {},
+      { idempotent: true, ...options, responseSchema: LocalAdminLanPeersResponseSchema },
+    );
+  }
+
+  /**
+   * Update a saved LAN/VPN peer (per-peer jump relay toggle, pinned endpoint, custom endpoints, or display name).
+   */
+  public lan_peer_update(
+    peer_device_id: string,
+    allow_relay?: boolean,
+    pinned_endpoint?: string | null,
+    custom_endpoints?: Array<string>,
+    name?: string,
+    options?: CallOptions,
+  ): Promise<LanPeerInfo> {
+    return this.rpc.unary<LocalAdminServiceLanPeerUpdateRequest, LanPeerInfo>(
+      "aa.v3.LocalAdmin",
+      "lan_peer_update",
+      {
+        peer_device_id: peer_device_id,
+        allow_relay: allow_relay,
+        pinned_endpoint: pinned_endpoint,
+        custom_endpoints: custom_endpoints,
+        name: name,
+      },
+      { idempotent: true, ...options, responseSchema: LanPeerInfoSchema },
+    );
+  }
+
+  /**
+   * Remove a saved LAN/VPN peer and close its outbound encrypted tunnel.
+   */
+  public lan_peer_remove(
+    peer_device_id: string,
+    options?: CallOptions,
+  ): Promise<LocalAdminLanPeerRemoveResponse> {
+    return this.rpc.unary<LocalAdminServiceLanPeerRemoveRequest, LocalAdminLanPeerRemoveResponse>(
+      "aa.v3.LocalAdmin",
+      "lan_peer_remove",
+      {
+        peer_device_id: peer_device_id,
+      },
+      { ...options, responseSchema: LocalAdminLanPeerRemoveResponseSchema },
+    );
+  }
+
+  /**
+   * Force-reconnect and re-probe a saved LAN/VPN peer.
+   */
+  public lan_peer_reconnect(
+    peer_device_id: string,
+    options?: CallOptions,
+  ): Promise<LanPeerInfo> {
+    return this.rpc.unary<LocalAdminServiceLanPeerReconnectRequest, LanPeerInfo>(
+      "aa.v3.LocalAdmin",
+      "lan_peer_reconnect",
+      {
+        peer_device_id: peer_device_id,
+      },
+      { idempotent: true, ...options, responseSchema: LanPeerInfoSchema },
     );
   }
 }

@@ -77,12 +77,15 @@ export function searchHelpContent(locale: Locale, rawQuery: string, limit = 8): 
       .toLowerCase()
 
     if (tokens.every((tok) => pageHaystack.includes(tok))) {
+      const exactKeyword =
+        primary.keywords.some((k) => k.toLowerCase() === query) ||
+        fallback.keywords.some((k) => k.toLowerCase() === query)
       hits.push({
         key: `page:${page.id}`,
         href: page.href,
         pageTitle: primary.title,
         snippet: stripInlineMarkup(primary.description),
-        score: primary.title.toLowerCase().includes(query) ? 100 : 70,
+        score: primary.title.toLowerCase().includes(query) ? 100 : exactKeyword ? 95 : 70,
       })
     }
 
@@ -104,13 +107,16 @@ export function searchHelpContent(locale: Locale, rawQuery: string, limit = 8): 
       if (tokens.every((tok) => secHaystack.includes(tok))) {
         const cleanBody = stripInlineMarkup(bodyText).replace(/\s+/g, " ").trim()
         const snippet = cleanBody.length > 96 ? `${cleanBody.slice(0, 96)}…` : cleanBody
+        const exactSecKeyword =
+          (sec.keywords ?? []).some((k) => k.toLowerCase() === query) ||
+          (fbSec?.keywords ?? []).some((k) => k.toLowerCase() === query)
         hits.push({
           key: `sec:${page.id}:${sec.id}`,
           href: `${page.href}#${sec.id}`,
           pageTitle: primary.title,
           sectionTitle: sec.title,
           snippet,
-          score: sec.title.toLowerCase().includes(query) ? 90 : 50,
+          score: sec.title.toLowerCase().includes(query) ? 90 : exactSecKeyword ? 80 : 50,
         })
       }
     }

@@ -27,6 +27,7 @@ export const HELP_NAV: readonly HelpNavGroup[] = [
     items: [
       { id: "settings", href: "/help/settings", titleKey: "help.page.settings" },
       { id: "proxies", href: "/help/proxies", titleKey: "help.page.proxies" },
+      { id: "local-direct", href: "/help/local-direct", titleKey: "help.page.localDirect" },
       { id: "security", href: "/help/security", titleKey: "help.page.security" },
       { id: "security-boundary", href: "/help/security/boundary", titleKey: "help.page.securityBoundary" },
       { id: "agents", href: "/help/agents", titleKey: "help.page.agents" },

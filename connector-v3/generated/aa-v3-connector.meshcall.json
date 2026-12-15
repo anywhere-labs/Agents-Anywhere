@@ -165,6 +165,30 @@
                 "remote_logout_seq": {
                   "type": "integer",
                   "minimum": 0
+                },
+                "lan_enabled": {
+                  "type": "boolean"
+                },
+                "lan_running": {
+                  "type": "boolean"
+                },
+                "lan_port": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "lan_device_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               },
               "required": [
@@ -385,6 +409,30 @@
                 "remote_logout_seq": {
                   "type": "integer",
                   "minimum": 0
+                },
+                "lan_enabled": {
+                  "type": "boolean"
+                },
+                "lan_running": {
+                  "type": "boolean"
+                },
+                "lan_port": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "lan_device_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               },
               "required": [
@@ -1578,6 +1626,30 @@
                 "remote_logout_seq": {
                   "type": "integer",
                   "minimum": 0
+                },
+                "lan_enabled": {
+                  "type": "boolean"
+                },
+                "lan_running": {
+                  "type": "boolean"
+                },
+                "lan_port": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "lan_device_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               },
               "required": [
@@ -1796,6 +1868,30 @@
                 "remote_logout_seq": {
                   "type": "integer",
                   "minimum": 0
+                },
+                "lan_enabled": {
+                  "type": "boolean"
+                },
+                "lan_running": {
+                  "type": "boolean"
+                },
+                "lan_port": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "lan_device_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               },
               "required": [
@@ -2027,6 +2123,30 @@
                 "remote_logout_seq": {
                   "type": "integer",
                   "minimum": 0
+                },
+                "lan_enabled": {
+                  "type": "boolean"
+                },
+                "lan_running": {
+                  "type": "boolean"
+                },
+                "lan_port": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "lan_device_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               },
               "required": [
@@ -2716,6 +2836,13 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "surface": {
+                      "type": "string",
+                      "enum": [
+                        "remote",
+                        "lan"
+                      ]
                     }
                   },
                   "required": [
@@ -2926,6 +3053,13 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "surface": {
+                      "type": "string",
+                      "enum": [
+                        "remote",
+                        "lan"
+                      ]
                     }
                   },
                   "required": [
@@ -3123,6 +3257,13 @@
                       "type": [
                         "string",
                         "null"
+                      ]
+                    },
+                    "surface": {
+                      "type": "string",
+                      "enum": [
+                        "remote",
+                        "lan"
                       ]
                     }
                   },
@@ -4012,6 +4153,2438 @@
             "key": null
           },
           "description": "Delete the rebuildable disk cache (agent scan, capabilities, cached session lists); state.db is untouched.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "lan_status",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "LocalAdminServiceLanStatusRequest",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "parameters": [],
+          "response": {
+            "module": "typescript",
+            "qualname": "LanStatus",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "running": {
+                  "type": "boolean"
+                },
+                "port": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 65535
+                },
+                "actual_port": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "bind_mode": {
+                  "type": "string",
+                  "enum": [
+                    "all",
+                    "selected"
+                  ]
+                },
+                "selected_interfaces": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "custom_endpoints": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "mdns_enabled": {
+                  "type": "boolean"
+                },
+                "allow_jump_relay": {
+                  "type": "boolean"
+                },
+                "allow_being_relayed": {
+                  "type": "boolean"
+                },
+                "device_id": {
+                  "type": "string"
+                },
+                "device_name": {
+                  "type": "string"
+                },
+                "device_color": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "e2e_public_key": {
+                  "type": "string"
+                },
+                "endpoints": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/LanEndpointSpec"
+                  }
+                },
+                "interfaces": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/LanInterfaceInfo"
+                  }
+                },
+                "paired_clients_count": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "peers_count": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "last_error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "enabled",
+                "running",
+                "port",
+                "actual_port",
+                "bind_mode",
+                "selected_interfaces",
+                "custom_endpoints",
+                "mdns_enabled",
+                "allow_jump_relay",
+                "allow_being_relayed",
+                "device_id",
+                "device_name",
+                "device_color",
+                "e2e_public_key",
+                "endpoints",
+                "interfaces",
+                "paired_clients_count",
+                "peers_count",
+                "last_error"
+              ],
+              "$defs": {
+                "LanEndpointSpec": {
+                  "type": "object",
+                  "properties": {
+                    "host": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 255
+                    },
+                    "port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "lan",
+                        "vpn",
+                        "mdns",
+                        "custom"
+                      ]
+                    },
+                    "label": {
+                      "type": "string",
+                      "maxLength": 120
+                    },
+                    "interface_name": {
+                      "type": "string",
+                      "maxLength": 64
+                    }
+                  },
+                  "required": [
+                    "host",
+                    "port",
+                    "kind"
+                  ]
+                },
+                "LanInterfaceInfo": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "address": {
+                      "type": "string"
+                    },
+                    "family": {
+                      "type": "string",
+                      "enum": [
+                        "ipv4",
+                        "ipv6"
+                      ]
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "lan",
+                        "vpn",
+                        "virtual_bridge"
+                      ]
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "default_included": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "address",
+                    "family",
+                    "kind",
+                    "label",
+                    "default_included"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Return the independent LAN/VPN service status, bound port, detected network interfaces, advertised endpoints, and relay settings.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "lan_update_settings",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "LocalAdminServiceLanUpdateSettingsRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "port": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 65535
+                },
+                "bind_mode": {
+                  "type": "string",
+                  "enum": [
+                    "all",
+                    "selected"
+                  ]
+                },
+                "selected_interfaces": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  }
+                },
+                "custom_endpoints": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255
+                  }
+                },
+                "mdns_enabled": {
+                  "type": "boolean"
+                },
+                "allow_jump_relay": {
+                  "type": "boolean"
+                },
+                "allow_being_relayed": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "parameters": [
+            "enabled",
+            "port",
+            "bind_mode",
+            "selected_interfaces",
+            "custom_endpoints",
+            "mdns_enabled",
+            "allow_jump_relay",
+            "allow_being_relayed"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "LanStatus",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "running": {
+                  "type": "boolean"
+                },
+                "port": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 65535
+                },
+                "actual_port": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "bind_mode": {
+                  "type": "string",
+                  "enum": [
+                    "all",
+                    "selected"
+                  ]
+                },
+                "selected_interfaces": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "custom_endpoints": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "mdns_enabled": {
+                  "type": "boolean"
+                },
+                "allow_jump_relay": {
+                  "type": "boolean"
+                },
+                "allow_being_relayed": {
+                  "type": "boolean"
+                },
+                "device_id": {
+                  "type": "string"
+                },
+                "device_name": {
+                  "type": "string"
+                },
+                "device_color": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "e2e_public_key": {
+                  "type": "string"
+                },
+                "endpoints": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/LanEndpointSpec"
+                  }
+                },
+                "interfaces": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/LanInterfaceInfo"
+                  }
+                },
+                "paired_clients_count": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "peers_count": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "last_error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "enabled",
+                "running",
+                "port",
+                "actual_port",
+                "bind_mode",
+                "selected_interfaces",
+                "custom_endpoints",
+                "mdns_enabled",
+                "allow_jump_relay",
+                "allow_being_relayed",
+                "device_id",
+                "device_name",
+                "device_color",
+                "e2e_public_key",
+                "endpoints",
+                "interfaces",
+                "paired_clients_count",
+                "peers_count",
+                "last_error"
+              ],
+              "$defs": {
+                "LanEndpointSpec": {
+                  "type": "object",
+                  "properties": {
+                    "host": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 255
+                    },
+                    "port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "lan",
+                        "vpn",
+                        "mdns",
+                        "custom"
+                      ]
+                    },
+                    "label": {
+                      "type": "string",
+                      "maxLength": 120
+                    },
+                    "interface_name": {
+                      "type": "string",
+                      "maxLength": 64
+                    }
+                  },
+                  "required": [
+                    "host",
+                    "port",
+                    "kind"
+                  ]
+                },
+                "LanInterfaceInfo": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "address": {
+                      "type": "string"
+                    },
+                    "family": {
+                      "type": "string",
+                      "enum": [
+                        "ipv4",
+                        "ipv6"
+                      ]
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "lan",
+                        "vpn",
+                        "virtual_bridge"
+                      ]
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "default_included": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "address",
+                    "family",
+                    "kind",
+                    "label",
+                    "default_included"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Update and immediately apply LAN/VPN service settings (enable/disable, port, bind interfaces, custom endpoints, mDNS, 1-hop jump relay toggles).",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "lan_create_pairing_qr",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "LocalAdminServiceLanCreatePairingQrRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "ttl_seconds": {
+                  "type": "integer",
+                  "minimum": 30,
+                  "maximum": 1800
+                }
+              }
+            }
+          },
+          "parameters": [
+            "ttl_seconds"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "LocalAdminLanPairingQr",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "uri": {
+                  "type": "string"
+                },
+                "pair_token": {
+                  "type": "string"
+                },
+                "expires_at": {
+                  "type": "string"
+                },
+                "device_id": {
+                  "type": "string"
+                },
+                "device_name": {
+                  "type": "string"
+                },
+                "e2e_public_key": {
+                  "type": "string"
+                },
+                "port": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                },
+                "endpoints": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/LanEndpointSpec"
+                  }
+                }
+              },
+              "required": [
+                "uri",
+                "pair_token",
+                "expires_at",
+                "device_id",
+                "device_name",
+                "e2e_public_key",
+                "port",
+                "endpoints"
+              ],
+              "$defs": {
+                "LanEndpointSpec": {
+                  "type": "object",
+                  "properties": {
+                    "host": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 255
+                    },
+                    "port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "lan",
+                        "vpn",
+                        "mdns",
+                        "custom"
+                      ]
+                    },
+                    "label": {
+                      "type": "string",
+                      "maxLength": 120
+                    },
+                    "interface_name": {
+                      "type": "string",
+                      "maxLength": 64
+                    }
+                  },
+                  "required": [
+                    "host",
+                    "port",
+                    "kind"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Generate a short-lived single-use LAN pairing QR URI (`aa-lan://v1?...`) bundling all advertised LAN/VPN endpoints and a one-time pairing token.",
+          "annotations": {
+            "idempotent": false,
+            "read_only": false,
+            "destructive": true
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "lan_list_paired_clients",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "LocalAdminServiceLanListPairedClientsRequest",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "parameters": [],
+          "response": {
+            "module": "typescript",
+            "qualname": "LocalAdminLanPairedClientsResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "clients": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/LanPairedClientInfo"
+                  }
+                }
+              },
+              "required": [
+                "clients"
+              ],
+              "$defs": {
+                "LanPairedClientInfo": {
+                  "type": "object",
+                  "properties": {
+                    "client_pub_key": {
+                      "type": "string"
+                    },
+                    "client_label": {
+                      "type": "string"
+                    },
+                    "platform": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "allow_relay_through": {
+                      "type": "boolean"
+                    },
+                    "paired_at": {
+                      "type": "string"
+                    },
+                    "last_seen_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "client_pub_key",
+                    "client_label",
+                    "platform",
+                    "allow_relay_through",
+                    "paired_at",
+                    "last_seen_at"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "List paired inbound LAN clients (stored independently from cloud account paired clients).",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "lan_update_paired_client",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "LocalAdminServiceLanUpdatePairedClientRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "client_pub_key": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "allow_relay_through": {
+                  "type": "boolean"
+                },
+                "client_label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                }
+              },
+              "required": [
+                "client_pub_key"
+              ]
+            }
+          },
+          "parameters": [
+            "client_pub_key",
+            "allow_relay_through",
+            "client_label"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "LanPairedClientInfo",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "client_pub_key": {
+                  "type": "string"
+                },
+                "client_label": {
+                  "type": "string"
+                },
+                "platform": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "allow_relay_through": {
+                  "type": "boolean"
+                },
+                "paired_at": {
+                  "type": "string"
+                },
+                "last_seen_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "client_pub_key",
+                "client_label",
+                "platform",
+                "allow_relay_through",
+                "paired_at",
+                "last_seen_at"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Update a paired inbound LAN client's label or whether it may relay 1-hop jump calls into this device.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "lan_revoke_paired_client",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "LocalAdminServiceLanRevokePairedClientRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "client_pub_key": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "client_pub_key"
+              ]
+            }
+          },
+          "parameters": [
+            "client_pub_key"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "LocalAdminLanRevokeResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "revoked": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "revoked"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Revoke a paired inbound LAN client and immediately abort its active LanMesh sessions.",
+          "annotations": {
+            "idempotent": false,
+            "read_only": false,
+            "destructive": true
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "lan_discover",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "LocalAdminServiceLanDiscoverRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "timeout_ms": {
+                  "type": "integer",
+                  "minimum": 300,
+                  "maximum": 8000
+                },
+                "known_device_ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          },
+          "parameters": [
+            "timeout_ms",
+            "known_device_ids"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "LocalAdminLanDiscoverResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "devices": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/LanDiscoveredDevice"
+                  }
+                }
+              },
+              "required": [
+                "devices"
+              ],
+              "$defs": {
+                "LanDiscoveredDevice": {
+                  "type": "object",
+                  "properties": {
+                    "device_id": {
+                      "type": "string"
+                    },
+                    "cloud_device_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "device_color": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "platform": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "endpoints": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/LanEndpointSpec"
+                      }
+                    },
+                    "e2e_public_key": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "already_in_list": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "device_id",
+                    "name",
+                    "platform",
+                    "port",
+                    "endpoints"
+                  ]
+                },
+                "LanEndpointSpec": {
+                  "type": "object",
+                  "properties": {
+                    "host": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 255
+                    },
+                    "port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "lan",
+                        "vpn",
+                        "mdns",
+                        "custom"
+                      ]
+                    },
+                    "label": {
+                      "type": "string",
+                      "maxLength": 120
+                    },
+                    "interface_name": {
+                      "type": "string",
+                      "maxLength": 64
+                    }
+                  },
+                  "required": [
+                    "host",
+                    "port",
+                    "kind"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Discover nearby Agents Anywhere LAN hosts via mDNS (`_agents-anywhere._tcp.local`).",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "lan_probe",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "LocalAdminServiceLanProbeRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "endpoints": {
+                  "minItems": 1,
+                  "maxItems": 16,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "expected_device_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "expected_e2e_public_key": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "endpoints"
+              ]
+            }
+          },
+          "parameters": [
+            "endpoints",
+            "expected_device_id",
+            "expected_e2e_public_key"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "LocalAdminLanProbeResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "reachable": {
+                  "type": "boolean"
+                },
+                "endpoint": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "hello": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/LanHelloPayload"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "latency_ms": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "reachable",
+                "endpoint",
+                "hello",
+                "latency_ms",
+                "error"
+              ],
+              "$defs": {
+                "LanHelloPayload": {
+                  "type": "object",
+                  "properties": {
+                    "protocol_version": {
+                      "type": "number",
+                      "const": 1
+                    },
+                    "device_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "cloud_device_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "device_name": {
+                      "type": "string"
+                    },
+                    "device_color": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "platform": {
+                      "type": "string"
+                    },
+                    "connector_version": {
+                      "type": "string"
+                    },
+                    "e2e_public_key": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "endpoints": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/LanEndpointSpec"
+                      }
+                    },
+                    "server_time_ms": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "protocol_version",
+                    "device_id",
+                    "device_name",
+                    "platform",
+                    "connector_version",
+                    "e2e_public_key",
+                    "endpoints",
+                    "server_time_ms"
+                  ]
+                },
+                "LanEndpointSpec": {
+                  "type": "object",
+                  "properties": {
+                    "host": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 255
+                    },
+                    "port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "lan",
+                        "vpn",
+                        "mdns",
+                        "custom"
+                      ]
+                    },
+                    "label": {
+                      "type": "string",
+                      "maxLength": 120
+                    },
+                    "interface_name": {
+                      "type": "string",
+                      "maxLength": 64
+                    }
+                  },
+                  "required": [
+                    "host",
+                    "port",
+                    "kind"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Probe one or more candidate LAN/VPN endpoints and verify the host's `/lan/hello` descriptor.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "lan_peer_pair_start",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "LocalAdminServiceLanPeerPairStartRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "uri": {
+                  "type": "string"
+                },
+                "endpoints": {
+                  "maxItems": 16,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "client_label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                },
+                "allow_relay": {
+                  "type": "boolean"
+                },
+                "known_device_ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          },
+          "parameters": [
+            "uri",
+            "endpoints",
+            "client_label",
+            "allow_relay",
+            "known_device_ids"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "LocalAdminLanPeerPairStartResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "approved",
+                    "awaiting_allow",
+                    "pending_reveal",
+                    "awaiting_approval"
+                  ]
+                },
+                "pairing_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "peer_device_id": {
+                  "type": "string"
+                },
+                "device_name": {
+                  "type": "string"
+                },
+                "sas_code": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "endpoint": {
+                  "type": "string"
+                },
+                "peer": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/LanPeerInfo"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "status",
+                "pairing_id",
+                "peer_device_id",
+                "device_name",
+                "sas_code",
+                "endpoint",
+                "peer"
+              ],
+              "$defs": {
+                "LanPeerInfo": {
+                  "type": "object",
+                  "properties": {
+                    "peer_device_id": {
+                      "type": "string"
+                    },
+                    "cloud_device_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "device_color": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "platform": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "e2e_public_key": {
+                      "type": "string"
+                    },
+                    "endpoints": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/LanEndpointSpec"
+                      }
+                    },
+                    "last_good_endpoint": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "pinned_endpoint": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "active_endpoint": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "active_endpoint_kind": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "lan",
+                            "vpn",
+                            "mdns",
+                            "custom"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "allow_relay": {
+                      "type": "boolean"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "online",
+                        "offline",
+                        "connecting",
+                        "revoked",
+                        "error"
+                      ]
+                    },
+                    "last_error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "added_at": {
+                      "type": "string"
+                    },
+                    "last_connected_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "peer_device_id",
+                    "name",
+                    "platform",
+                    "e2e_public_key",
+                    "endpoints",
+                    "last_good_endpoint",
+                    "pinned_endpoint",
+                    "allow_relay",
+                    "status",
+                    "last_error",
+                    "added_at",
+                    "last_connected_at"
+                  ]
+                },
+                "LanEndpointSpec": {
+                  "type": "object",
+                  "properties": {
+                    "host": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 255
+                    },
+                    "port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "lan",
+                        "vpn",
+                        "mdns",
+                        "custom"
+                      ]
+                    },
+                    "label": {
+                      "type": "string",
+                      "maxLength": 120
+                    },
+                    "interface_name": {
+                      "type": "string",
+                      "maxLength": 64
+                    }
+                  },
+                  "required": [
+                    "host",
+                    "port",
+                    "kind"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Start pairing with a remote LAN/VPN device using an `aa-lan://v1` URI or manual host:port list. Refuses adding self or devices already in the caller's device list.",
+          "annotations": {
+            "idempotent": false,
+            "read_only": false,
+            "destructive": true
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "lan_peer_pair_poll",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "LocalAdminServiceLanPeerPairPollRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "pairing_id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "pairing_id"
+              ]
+            }
+          },
+          "parameters": [
+            "pairing_id"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "LocalAdminLanPeerPairPollResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "pairing_id": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "awaiting_allow",
+                    "pending_reveal",
+                    "awaiting_approval",
+                    "approved",
+                    "rejected",
+                    "expired",
+                    "invalidated"
+                  ]
+                },
+                "sas_code": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "peer": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/LanPeerInfo"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "pairing_id",
+                "status",
+                "sas_code",
+                "peer"
+              ],
+              "$defs": {
+                "LanPeerInfo": {
+                  "type": "object",
+                  "properties": {
+                    "peer_device_id": {
+                      "type": "string"
+                    },
+                    "cloud_device_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "device_color": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "platform": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "e2e_public_key": {
+                      "type": "string"
+                    },
+                    "endpoints": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/LanEndpointSpec"
+                      }
+                    },
+                    "last_good_endpoint": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "pinned_endpoint": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "active_endpoint": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "active_endpoint_kind": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "lan",
+                            "vpn",
+                            "mdns",
+                            "custom"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "allow_relay": {
+                      "type": "boolean"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "online",
+                        "offline",
+                        "connecting",
+                        "revoked",
+                        "error"
+                      ]
+                    },
+                    "last_error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "added_at": {
+                      "type": "string"
+                    },
+                    "last_connected_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "peer_device_id",
+                    "name",
+                    "platform",
+                    "e2e_public_key",
+                    "endpoints",
+                    "last_good_endpoint",
+                    "pinned_endpoint",
+                    "allow_relay",
+                    "status",
+                    "last_error",
+                    "added_at",
+                    "last_connected_at"
+                  ]
+                },
+                "LanEndpointSpec": {
+                  "type": "object",
+                  "properties": {
+                    "host": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 255
+                    },
+                    "port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "lan",
+                        "vpn",
+                        "mdns",
+                        "custom"
+                      ]
+                    },
+                    "label": {
+                      "type": "string",
+                      "maxLength": 120
+                    },
+                    "interface_name": {
+                      "type": "string",
+                      "maxLength": 64
+                    }
+                  },
+                  "required": [
+                    "host",
+                    "port",
+                    "kind"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Poll an in-progress outbound LAN SAS pairing session (automatically reveals nonce_c once host allows).",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "lan_peer_pair_cancel",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "LocalAdminServiceLanPeerPairCancelRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "pairing_id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "pairing_id"
+              ]
+            }
+          },
+          "parameters": [
+            "pairing_id"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "LocalAdminLanPeerPairCancelResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "cancelled": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "cancelled"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Cancel an in-progress outbound LAN SAS pairing session.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "lan_peer_list",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "LocalAdminServiceLanPeerListRequest",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "parameters": [],
+          "response": {
+            "module": "typescript",
+            "qualname": "LocalAdminLanPeersResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "peers": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/LanPeerInfo"
+                  }
+                }
+              },
+              "required": [
+                "peers"
+              ],
+              "$defs": {
+                "LanPeerInfo": {
+                  "type": "object",
+                  "properties": {
+                    "peer_device_id": {
+                      "type": "string"
+                    },
+                    "cloud_device_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "device_color": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "platform": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "e2e_public_key": {
+                      "type": "string"
+                    },
+                    "endpoints": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/LanEndpointSpec"
+                      }
+                    },
+                    "last_good_endpoint": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "pinned_endpoint": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "active_endpoint": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "active_endpoint_kind": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "lan",
+                            "vpn",
+                            "mdns",
+                            "custom"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "allow_relay": {
+                      "type": "boolean"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "online",
+                        "offline",
+                        "connecting",
+                        "revoked",
+                        "error"
+                      ]
+                    },
+                    "last_error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "added_at": {
+                      "type": "string"
+                    },
+                    "last_connected_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "peer_device_id",
+                    "name",
+                    "platform",
+                    "e2e_public_key",
+                    "endpoints",
+                    "last_good_endpoint",
+                    "pinned_endpoint",
+                    "allow_relay",
+                    "status",
+                    "last_error",
+                    "added_at",
+                    "last_connected_at"
+                  ]
+                },
+                "LanEndpointSpec": {
+                  "type": "object",
+                  "properties": {
+                    "host": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 255
+                    },
+                    "port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "lan",
+                        "vpn",
+                        "mdns",
+                        "custom"
+                      ]
+                    },
+                    "label": {
+                      "type": "string",
+                      "maxLength": 120
+                    },
+                    "interface_name": {
+                      "type": "string",
+                      "maxLength": 64
+                    }
+                  },
+                  "required": [
+                    "host",
+                    "port",
+                    "kind"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "List outbound LAN/VPN peers added to this machine (independent of cloud accounts).",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "lan_peer_update",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "LocalAdminServiceLanPeerUpdateRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "peer_device_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "allow_relay": {
+                  "type": "boolean"
+                },
+                "pinned_endpoint": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "custom_endpoints": {
+                  "maxItems": 16,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120
+                }
+              },
+              "required": [
+                "peer_device_id"
+              ]
+            }
+          },
+          "parameters": [
+            "peer_device_id",
+            "allow_relay",
+            "pinned_endpoint",
+            "custom_endpoints",
+            "name"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "LanPeerInfo",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "peer_device_id": {
+                  "type": "string"
+                },
+                "cloud_device_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                },
+                "device_color": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "platform": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "e2e_public_key": {
+                  "type": "string"
+                },
+                "endpoints": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/LanEndpointSpec"
+                  }
+                },
+                "last_good_endpoint": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "pinned_endpoint": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "active_endpoint": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "active_endpoint_kind": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "lan",
+                        "vpn",
+                        "mdns",
+                        "custom"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "allow_relay": {
+                  "type": "boolean"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "online",
+                    "offline",
+                    "connecting",
+                    "revoked",
+                    "error"
+                  ]
+                },
+                "last_error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "added_at": {
+                  "type": "string"
+                },
+                "last_connected_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "peer_device_id",
+                "name",
+                "platform",
+                "e2e_public_key",
+                "endpoints",
+                "last_good_endpoint",
+                "pinned_endpoint",
+                "allow_relay",
+                "status",
+                "last_error",
+                "added_at",
+                "last_connected_at"
+              ],
+              "$defs": {
+                "LanEndpointSpec": {
+                  "type": "object",
+                  "properties": {
+                    "host": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 255
+                    },
+                    "port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "lan",
+                        "vpn",
+                        "mdns",
+                        "custom"
+                      ]
+                    },
+                    "label": {
+                      "type": "string",
+                      "maxLength": 120
+                    },
+                    "interface_name": {
+                      "type": "string",
+                      "maxLength": 64
+                    }
+                  },
+                  "required": [
+                    "host",
+                    "port",
+                    "kind"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Update a saved LAN/VPN peer (per-peer jump relay toggle, pinned endpoint, custom endpoints, or display name).",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "lan_peer_remove",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "LocalAdminServiceLanPeerRemoveRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "peer_device_id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "peer_device_id"
+              ]
+            }
+          },
+          "parameters": [
+            "peer_device_id"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "LocalAdminLanPeerRemoveResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "removed": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "removed"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Remove a saved LAN/VPN peer and close its outbound encrypted tunnel.",
+          "annotations": {
+            "idempotent": false,
+            "read_only": false,
+            "destructive": true
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "lan_peer_reconnect",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "LocalAdminServiceLanPeerReconnectRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "peer_device_id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "peer_device_id"
+              ]
+            }
+          },
+          "parameters": [
+            "peer_device_id"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "LanPeerInfo",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "peer_device_id": {
+                  "type": "string"
+                },
+                "cloud_device_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                },
+                "device_color": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "platform": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "e2e_public_key": {
+                  "type": "string"
+                },
+                "endpoints": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/LanEndpointSpec"
+                  }
+                },
+                "last_good_endpoint": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "pinned_endpoint": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "active_endpoint": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "active_endpoint_kind": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": [
+                        "lan",
+                        "vpn",
+                        "mdns",
+                        "custom"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "allow_relay": {
+                  "type": "boolean"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "online",
+                    "offline",
+                    "connecting",
+                    "revoked",
+                    "error"
+                  ]
+                },
+                "last_error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "added_at": {
+                  "type": "string"
+                },
+                "last_connected_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "peer_device_id",
+                "name",
+                "platform",
+                "e2e_public_key",
+                "endpoints",
+                "last_good_endpoint",
+                "pinned_endpoint",
+                "allow_relay",
+                "status",
+                "last_error",
+                "added_at",
+                "last_connected_at"
+              ],
+              "$defs": {
+                "LanEndpointSpec": {
+                  "type": "object",
+                  "properties": {
+                    "host": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 255
+                    },
+                    "port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "lan",
+                        "vpn",
+                        "mdns",
+                        "custom"
+                      ]
+                    },
+                    "label": {
+                      "type": "string",
+                      "maxLength": 120
+                    },
+                    "interface_name": {
+                      "type": "string",
+                      "maxLength": 64
+                    }
+                  },
+                  "required": [
+                    "host",
+                    "port",
+                    "kind"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Force-reconnect and re-probe a saved LAN/VPN peer.",
           "annotations": {
             "idempotent": true,
             "read_only": false,
@@ -13849,6 +16422,15 @@
                 },
                 "settings": {
                   "$ref": "#/$defs/DeviceSettings"
+                },
+                "lan_endpoints": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/LanEndpointSpec"
+                  }
+                },
+                "lan_relay_enabled": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -13948,6 +16530,43 @@
                     "mode",
                     "url",
                     "no_proxy"
+                  ]
+                },
+                "LanEndpointSpec": {
+                  "type": "object",
+                  "properties": {
+                    "host": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 255
+                    },
+                    "port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "lan",
+                        "vpn",
+                        "mdns",
+                        "custom"
+                      ]
+                    },
+                    "label": {
+                      "type": "string",
+                      "maxLength": 120
+                    },
+                    "interface_name": {
+                      "type": "string",
+                      "maxLength": 64
+                    }
+                  },
+                  "required": [
+                    "host",
+                    "port",
+                    "kind"
                   ]
                 }
               }
@@ -18916,6 +21535,544 @@
           "duplex_reason": null
         },
         {
+          "name": "lan_list_peers",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceServiceLanListPeersRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "include_disabled": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "parameters": [
+            "include_disabled"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "LanListPeersResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "peers": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/LanRelayedPeerInfo"
+                  }
+                }
+              },
+              "required": [
+                "peers"
+              ],
+              "$defs": {
+                "LanRelayedPeerInfo": {
+                  "type": "object",
+                  "properties": {
+                    "peer_device_id": {
+                      "type": "string"
+                    },
+                    "cloud_device_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "device_color": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "platform": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "e2e_public_key": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "online",
+                        "offline",
+                        "connecting",
+                        "revoked",
+                        "error"
+                      ]
+                    },
+                    "last_error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "relay_host_device_id": {
+                      "type": "string"
+                    },
+                    "relay_host_name": {
+                      "type": "string"
+                    },
+                    "allow_relay": {
+                      "type": "boolean"
+                    },
+                    "active_endpoint": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "active_endpoint_kind": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "lan",
+                            "vpn",
+                            "mdns",
+                            "custom"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "peer_device_id",
+                    "name",
+                    "platform",
+                    "status",
+                    "relay_host_device_id",
+                    "relay_host_name"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "List local direct peers added on this machine (local Desktop UI & remote owner with include_disabled=true see all; remote owner default and direct hop=0 LAN clients see only relay-enabled peers; collaborators, MCP, and chained hop>=1 callers are always rejected).",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "lan_set_peer_relay",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceServiceLanSetPeerRelayRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "peer_device_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "allow_relay": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "peer_device_id",
+                "allow_relay"
+              ]
+            }
+          },
+          "parameters": [
+            "peer_device_id",
+            "allow_relay"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "LanSetPeerRelayResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "peer": {
+                  "$ref": "#/$defs/LanRelayedPeerInfo"
+                }
+              },
+              "required": [
+                "peer"
+              ],
+              "$defs": {
+                "LanRelayedPeerInfo": {
+                  "type": "object",
+                  "properties": {
+                    "peer_device_id": {
+                      "type": "string"
+                    },
+                    "cloud_device_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "device_color": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "platform": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "e2e_public_key": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "online",
+                        "offline",
+                        "connecting",
+                        "revoked",
+                        "error"
+                      ]
+                    },
+                    "last_error": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "relay_host_device_id": {
+                      "type": "string"
+                    },
+                    "relay_host_name": {
+                      "type": "string"
+                    },
+                    "allow_relay": {
+                      "type": "boolean"
+                    },
+                    "active_endpoint": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "active_endpoint_kind": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "lan",
+                            "vpn",
+                            "mdns",
+                            "custom"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "peer_device_id",
+                    "name",
+                    "platform",
+                    "status",
+                    "relay_host_device_id",
+                    "relay_host_name"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Toggle whether other devices may remotely access a local direct peer through this host (owner-only: local Desktop UI or remote cloud owner; never exposed to collaborators, MCP, or LAN-only clients).",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "lan_relay_unary",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceServiceLanRelayUnaryRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "peer_device_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "service": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "payload": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
+                },
+                "timeout_ms": {
+                  "type": "integer",
+                  "minimum": 500,
+                  "maximum": 300000
+                }
+              },
+              "required": [
+                "peer_device_id",
+                "service",
+                "method"
+              ]
+            }
+          },
+          "parameters": [
+            "peer_device_id",
+            "service",
+            "method",
+            "payload",
+            "timeout_ms"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "LanRelayPayload",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "payload": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
+                }
+              },
+              "required": [
+                "payload"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Forward a unary business RPC to a directly paired LAN peer (strictly 1 hop; never chains relay/admin/cloud methods).",
+          "annotations": {
+            "idempotent": false,
+            "read_only": false,
+            "destructive": true
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "lan_relay_stream",
+          "stream": "server_stream",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceServiceLanRelayStreamRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "peer_device_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "service": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "method": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "payload": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
+                }
+              },
+              "required": [
+                "peer_device_id",
+                "service",
+                "method"
+              ]
+            }
+          },
+          "parameters": [
+            "peer_device_id",
+            "service",
+            "method",
+            "payload"
+          ],
+          "response": null,
+          "input_item": null,
+          "output_item": {
+            "module": "typescript",
+            "qualname": "LanRelayPayload",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "payload": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
+                }
+              },
+              "required": [
+                "payload"
+              ]
+            }
+          },
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Forward a server-streaming business RPC to a directly paired LAN peer (strictly 1 hop; never chains relay/admin/cloud methods).",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "lan_relay_terminal_attach",
+          "stream": "duplex",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceServiceLanRelayTerminalAttachRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "peer_device_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "terminal_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "mode": {
+                  "type": "string",
+                  "enum": [
+                    "view",
+                    "control"
+                  ]
+                },
+                "cols": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1000
+                },
+                "rows": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1000
+                },
+                "resume_seq": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "label": {
+                  "type": "string",
+                  "maxLength": 80
+                }
+              },
+              "required": [
+                "peer_device_id",
+                "terminal_id"
+              ]
+            }
+          },
+          "parameters": [
+            "peer_device_id",
+            "terminal_id",
+            "mode",
+            "cols",
+            "rows",
+            "resume_seq",
+            "label"
+          ],
+          "response": null,
+          "input_item": {
+            "module": "typescript",
+            "qualname": "LanRelayTerminalInputFrame",
+            "schema": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
+          "output_item": {
+            "module": "typescript",
+            "qualname": "LanRelayTerminalOutputFrame",
+            "schema": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {}
+            }
+          },
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Attach interactively to a terminal on a directly paired LAN peer over a 1-hop relayed duplex stream.",
+          "annotations": {
+            "idempotent": false,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": "Interactive terminal I/O requires concurrent low-latency interleaving of input and PTY output frames."
+        },
+        {
           "name": "watch",
           "stream": "server_stream",
           "request": {
@@ -19042,6 +22199,15 @@
                     },
                     "settings": {
                       "$ref": "#/$defs/DeviceSettings"
+                    },
+                    "lan_endpoints": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/LanEndpointSpec"
+                      }
+                    },
+                    "lan_relay_enabled": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -19141,6 +22307,43 @@
                     "mode",
                     "url",
                     "no_proxy"
+                  ]
+                },
+                "LanEndpointSpec": {
+                  "type": "object",
+                  "properties": {
+                    "host": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 255
+                    },
+                    "port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "lan",
+                        "vpn",
+                        "mdns",
+                        "custom"
+                      ]
+                    },
+                    "label": {
+                      "type": "string",
+                      "maxLength": 120
+                    },
+                    "interface_name": {
+                      "type": "string",
+                      "maxLength": 64
+                    }
+                  },
+                  "required": [
+                    "host",
+                    "port",
+                    "kind"
                   ]
                 },
                 "ProjectRecord": {

@@ -1,10 +1,10 @@
 "use client"
 
 // System Setup-style 5-step onboarding for AA v3:
-//   Page 0 — Welcome ("欢迎来到 Agents Anywhere", 0ms background pre-scan, no account mention)
-//   Page 1 — Prepare Local Agents (4 curated quick-install cards + "Show more agents" secondary modal)
+//   Page 0 — Welcome ("欢迎来到 Agents Anywhere", Mac showcase visual, 0ms background pre-scan)
+//   Page 1 — Prepare Local Agents (borderless curated rows, live install progress, in-page full <DeviceAgents /> modal)
 //   Page 2 — Sign In to Your Account (single "Sign in" button launching global <SignInDialog />, or "Not now")
-//   Page 3 — Set Up This Device (post-login only: Device Name + 16-color indicator swatch)
+//   Page 3 — Set Up This Device (Device Name + 16-color indicator swatch)
 //   Page 4 — Complete (bilingual i18n, symmetric back navigation)
 import "@/components/onboarding/onboarding.css"
 
@@ -19,6 +19,7 @@ import {
   LoaderCircleIcon,
   PlusIcon,
   RefreshCwIcon,
+  Settings2Icon,
   XIcon,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -27,6 +28,7 @@ import { BrandWordmark } from "@/components/brand-wordmark"
 import { UserAvatar } from "@/components/console/user-avatar"
 import { useI18n } from "@/components/i18n-provider"
 import { SlideFrame } from "@/components/onboarding/slide-frame"
+import { TerminalsPanel } from "@/components/terminal/terminals-panel"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -202,6 +204,7 @@ function OnboardingFlow({
   const [installingIds, setInstallingIds] = useState<Record<string, boolean>>({})
   const [installErrorById, setInstallErrorById] = useState<Record<string, { message: string; isNetwork?: boolean }>>({})
   const [dshOpenedDownload, setDshOpenedDownload] = useState(false)
+  const [terminalOpen, setTerminalOpen] = useState(false)
 
   const pageRef = useRef<HTMLDivElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
@@ -360,13 +363,13 @@ function OnboardingFlow({
       }
       if (event.key === "ArrowLeft" && page > 0) {
         event.preventDefault()
-        const backPage = page === 4 ? (enteredIdentityStep && signedIn ? 3 : 2) : page - 1
+        const backPage = page === 4 ? (enteredIdentityStep ? 3 : 2) : page - 1
         void navigate(backPage)
       }
     }
     window.addEventListener("keydown", onKeyDown)
     return () => window.removeEventListener("keydown", onKeyDown)
-  }, [enteredIdentityStep, finish, moreAgentsOpen, navigate, page, signedIn, transitioning])
+  }, [enteredIdentityStep, finish, moreAgentsOpen, navigate, page, transitioning])
 
   // Auto-recheck DSH plugin installation when user returns to window after downloading DSH.
   const dshEntry = deviceAgents.entries?.find((e) => e.id === "dsh") ?? null
@@ -388,7 +391,7 @@ function OnboardingFlow({
     }
   }, [deviceAgents, deviceOnline, dshInstalled, dshOpenedDownload, page])
 
-  // Device identity state (Step 4 — post-login only).
+  // Device identity state (Step 4 — shown whether signed in or continuing offline/LAN).
   const suggestedDeviceName = useMemo(
     () =>
       resolveSuggestedDeviceName({
@@ -487,6 +490,34 @@ function OnboardingFlow({
     return counts
   }, [sessions, targetId])
 
+  const allListedAgents = useMemo((): ListedAgent[] => {
+    if (deviceAgents.entries && deviceAgents.managed) {
+      return deviceAgents.entries.map((entry) => ({
+        id: entry.id,
+        name: entry.name,
+        entry,
+        installed: isInstalled(entry),
+        enabled: entry.enabled,
+        running: entry.running > 0,
+        count: sessionCountByAgent.get(entry.id) ?? 0,
+      }))
+    }
+    return (deviceInfo.status?.runtimes ?? []).map((r) => ({
+      id: r.id,
+      name: agentLabel(r.id, deviceInfo.status?.runtimes),
+      entry: null,
+      installed: true,
+      enabled: true,
+      running: false,
+      count: sessionCountByAgent.get(r.id) ?? 0,
+    }))
+  }, [deviceAgents.entries, deviceAgents.managed, deviceInfo.status?.runtimes, sessionCountByAgent])
+
+  const extraEnabledCount = useMemo(() => {
+    const curatedSet = new Set<string>(CURATED_ONBOARDING_AGENTS)
+    return allListedAgents.filter((a) => !curatedSet.has(a.id) && a.installed && a.enabled).length
+  }, [allListedAgents])
+
   const curatedItems = useMemo<Array<{ id: CuratedAgentId; agent: ListedAgent }>>(() => {
     const entriesById = new Map((deviceAgents.entries ?? []).map((e) => [e.id, e]))
     const runtimeIds = new Set((deviceInfo.status?.runtimes ?? []).map((r) => r.id))
@@ -508,31 +539,6 @@ function OnboardingFlow({
         },
       }
     })
-  }, [deviceAgents.entries, deviceInfo.status?.runtimes, sessionCountByAgent])
-
-  const allListedAgents = useMemo<ListedAgent[]>(() => {
-    const entries = deviceAgents.entries
-    const runtimes = deviceInfo.status?.runtimes ?? []
-    if (entries) {
-      return entries.map((entry) => ({
-        id: entry.id,
-        name: entry.name,
-        entry,
-        installed: isInstalled(entry),
-        enabled: entry.enabled,
-        running: (entry.running ?? 0) > 0,
-        count: sessionCountByAgent.get(entry.id) ?? 0,
-      }))
-    }
-    return runtimes.map((rt) => ({
-      id: rt.id,
-      name: agentLabel(rt.id, runtimes),
-      entry: null,
-      installed: true,
-      enabled: true,
-      running: true,
-      count: sessionCountByAgent.get(rt.id) ?? 0,
-    }))
   }, [deviceAgents.entries, deviceInfo.status?.runtimes, sessionCountByAgent])
 
   const anyTrackedInstallOnDevice = useAnyTrackedAgentInstall(targetId)
@@ -647,7 +653,6 @@ function OnboardingFlow({
     if (!targetDevice) return
     setMoreAgentsOpen(true)
   }, [targetDevice])
-
   const renderBackButton = (targetPage: number, disabled = false) => (
     <button
       type="button"
@@ -660,7 +665,7 @@ function OnboardingFlow({
     </button>
   )
 
-  const completeBackTarget = enteredIdentityStep && signedIn ? 3 : 2
+  const completeBackTarget = enteredIdentityStep ? 3 : 2
 
   return (
     <div
@@ -702,6 +707,20 @@ function OnboardingFlow({
                   id="welcome"
                   title={t("onboarding.welcomeTitle")}
                   description={t("onboarding.welcomeDesc")}
+                  sideContent={
+                    <figure className="onboarding-welcome-media">
+                      <img
+                        src="/onboarding/mac-preview.webp"
+                        alt={t("onboarding.welcomePreviewAlt")}
+                        width={1600}
+                        height={966}
+                        fetchPriority="high"
+                        decoding="async"
+                        draggable={false}
+                        className="onboarding-welcome-shot"
+                      />
+                    </figure>
+                  }
                   actions={
                     <>
                       <Button size="lg" onClick={() => void navigate(1)}>
@@ -716,7 +735,7 @@ function OnboardingFlow({
                 />
               )}
 
-              {/* Slide 1 — Prepare Local Agents (4 Curated Quick-Install Cards + Full Page Fallback) */}
+              {/* Slide 1 — Prepare Local Agents (Borderless Curated Rows + In-Page Full Management Modal) */}
               {page === 1 && (
                 <SlideFrame
                   id="agents"
@@ -729,27 +748,10 @@ function OnboardingFlow({
                       : t("onboarding.step1DescNoDevice")
                   }
                   sideContent={
-                    <div className="onboarding-panel-card flex flex-col gap-3">
+                    <div className="onboarding-panel-plain flex flex-col">
                       {targetDevice ? (
                         <>
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-medium text-muted-foreground">
-                              {t("onboarding.curatedHeading")}
-                            </span>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              disabled={!deviceOnline || deviceInfo.loading}
-                              onClick={refreshAgents}
-                              className="h-7 gap-1.5 text-xs text-muted-foreground hover:text-foreground"
-                            >
-                              <RefreshCwIcon className={cn("size-3", deviceInfo.loading && "animate-spin")} />
-                              {t("common.refresh")}
-                            </Button>
-                          </div>
-
-                          <ul className="flex flex-col gap-2">
+                          <ul className="divide-y divide-border/45">
                             {curatedItems.map(({ id, agent }) => {
                               const busy =
                                 Boolean(installingIds[id]) ||
@@ -767,25 +769,22 @@ function OnboardingFlow({
                                     : t("onboarding.curatedAgyDesc")
 
                               return (
-                                <li
-                                  key={id}
-                                  className="flex flex-col gap-2 rounded-xl bg-background/70 px-3.5 py-2.5 ring-1 ring-border/60"
-                                >
-                                  <div className="flex items-center gap-3">
-                                    <AgentIcon agent={id} name={agent.name} className="size-5 shrink-0 text-foreground" />
+                                <li key={id} className="flex flex-col gap-2 py-4 first:pt-1">
+                                  <div className="flex items-center gap-3.5">
+                                    <AgentIcon agent={id} name={agent.name} className="size-5.5 shrink-0 text-foreground" />
                                     <div className="min-w-0 flex-1">
                                       <div className="flex items-center gap-2">
-                                        <span className="truncate text-sm font-medium text-foreground">
+                                        <span className="truncate text-[15px] font-medium text-foreground">
                                           {agent.name}
                                         </span>
                                         {agent.installed && (
-                                          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-success/10 px-2 py-0.5 text-[11px] font-medium text-success">
+                                          <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-success">
                                             <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
                                             {t("onboarding.installedBadge")}
                                           </span>
                                         )}
                                       </div>
-                                      <p className="truncate text-xs text-muted-foreground">{subtitle}</p>
+                                      <p className="mt-0.5 truncate text-xs text-muted-foreground">{subtitle}</p>
                                     </div>
 
                                     {agent.installed ? (
@@ -797,29 +796,29 @@ function OnboardingFlow({
                                         className="shrink-0"
                                       />
                                     ) : (
-                                        <Button
-                                          type="button"
-                                          variant="outline"
-                                          size="xs"
-                                          disabled={busy || (id !== "dsh" && !deviceOnline)}
-                                          onClick={() => void quickInstallCurated(id)}
-                                          className="h-7 shrink-0 gap-1 rounded-lg px-2.5 text-xs"
-                                        >
-                                          {busy && <LoaderCircleIcon className="size-3 animate-spin" />}
-                                          <span>
-                                            {busy
-                                              ? t("install.inProgress")
-                                              : id === "claude" || id === "codex"
-                                                ? t("onboarding.curatedNpmAction")
-                                                : id === "dsh"
-                                                  ? t("onboarding.curatedDshAction")
-                                                  : t("onboarding.curatedAgyAction")}
-                                          </span>
-                                          {!busy && id === "dsh" && (
-                                            <ArrowUpRightIcon className="size-3 opacity-70" aria-hidden="true" />
-                                          )}
-                                        </Button>
-                                      )}
+                                      <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="xs"
+                                        disabled={busy || (id !== "dsh" && !deviceOnline)}
+                                        onClick={() => void quickInstallCurated(id)}
+                                        className="h-7.5 shrink-0 gap-1 rounded-full px-3 text-xs"
+                                      >
+                                        {busy && <LoaderCircleIcon className="size-3 animate-spin" />}
+                                        <span>
+                                          {busy
+                                            ? t("install.inProgress")
+                                            : id === "claude" || id === "codex"
+                                              ? t("onboarding.curatedNpmAction")
+                                              : id === "dsh"
+                                                ? t("onboarding.curatedDshAction")
+                                                : t("onboarding.curatedAgyAction")}
+                                        </span>
+                                        {!busy && id === "dsh" && (
+                                          <ArrowUpRightIcon className="size-3 opacity-70" aria-hidden="true" />
+                                        )}
+                                      </Button>
+                                    )}
                                   </div>
 
                                   {busy && !agent.installed && targetId && (
@@ -831,7 +830,7 @@ function OnboardingFlow({
                                   )}
 
                                   {id === "dsh" && dshOpenedDownload && !agent.installed && (
-                                    <p className="text-xs leading-relaxed text-muted-foreground">
+                                    <p className="pl-9 text-xs leading-relaxed text-muted-foreground">
                                       {t("onboarding.curatedDshOpenedHint")}
                                     </p>
                                   )}
@@ -839,7 +838,7 @@ function OnboardingFlow({
                                     <p
                                       role="status"
                                       className={cn(
-                                        "text-xs leading-relaxed",
+                                        "pl-9 text-xs leading-relaxed",
                                         err.isNetwork ? "text-warning" : "text-destructive"
                                       )}
                                     >
@@ -854,24 +853,44 @@ function OnboardingFlow({
                           {anyAgentInstalling && (
                             <p
                               data-slot="onboarding-install-background-hint"
-                              className="flex items-start gap-1.5 rounded-xl bg-background/60 px-3 py-2 text-xs leading-relaxed text-muted-foreground"
+                              className="mt-2 flex items-start gap-1.5 rounded-xl bg-muted/40 px-3 py-2 text-xs leading-relaxed text-muted-foreground"
                             >
                               <InfoIcon className="mt-0.5 size-3.5 shrink-0 opacity-75" aria-hidden="true" />
                               <span>{t("install.onboardingBackgroundSafeHint")}</span>
                             </p>
                           )}
 
-                          <div className="flex items-center justify-between gap-3 border-t border-border/60 pt-3">
-                            <span className="text-xs text-muted-foreground">{t("onboarding.otherToolsHint")}</span>
+                          <div className="mt-1 flex items-center justify-between gap-3 border-t border-border/45 pt-4">
                             <button
                               type="button"
-                              data-slot="onboarding-show-more-agents"
+                              data-slot="onboarding-manage-all-agents"
+                              disabled={!deviceOnline}
                               onClick={openMoreAgentsModal}
-                              className="inline-flex items-center gap-1 rounded-sm text-xs font-medium text-foreground underline-offset-4 transition-colors hover:underline focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+                              className="group inline-flex items-center gap-2 rounded-md py-1 text-sm font-medium text-foreground/90 transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-45"
                             >
-                              <span>{t("onboarding.openFullAgentsPage")}</span>
-                              <ArrowRightIcon className="size-3" aria-hidden="true" />
+                              <Settings2Icon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                              <span>{t("onboarding.manageAllAgents")}</span>
+                              {extraEnabledCount > 0 && (
+                                <span className="text-xs font-normal text-muted-foreground">
+                                  {t("onboarding.extraEnabledCount", { count: extraEnabledCount })}
+                                </span>
+                              )}
+                              <ArrowRightIcon
+                                className="size-3.5 text-muted-foreground transition-transform group-hover:translate-x-0.5"
+                                aria-hidden="true"
+                              />
                             </button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              disabled={!deviceOnline || deviceInfo.loading}
+                              onClick={refreshAgents}
+                              className="h-7 gap-1.5 text-xs text-muted-foreground hover:text-foreground"
+                            >
+                              <RefreshCwIcon className={cn("size-3", deviceInfo.loading && "animate-spin")} />
+                              {t("common.refresh")}
+                            </Button>
                           </div>
                         </>
                       ) : (
@@ -993,8 +1012,8 @@ function OnboardingFlow({
                           variant="ghost"
                           size="lg"
                           onClick={() => {
-                            setEnteredIdentityStep(false)
-                            void navigate(4)
+                            setEnteredIdentityStep(true)
+                            void navigate(3)
                           }}
                         >
                           {t("onboarding.continueOffline")}
@@ -1005,7 +1024,7 @@ function OnboardingFlow({
                 />
               )}
 
-              {/* Slide 3 — Set Up This Device (post-login only) */}
+              {/* Slide 3 — Set Up This Device (shown both after sign-in and when continuing offline/LAN) */}
               {page === 3 && (
                 <SlideFrame
                   id="identity"
@@ -1013,7 +1032,7 @@ function OnboardingFlow({
                   title={t("onboarding.identityTitle")}
                   description={t("onboarding.identityDesc")}
                   sideContent={
-                    <div className="onboarding-panel-card">
+                    <div className="onboarding-panel-plain">
                       {targetDevice ? (
                         <form
                           id="onboarding-identity-form"
@@ -1125,16 +1144,16 @@ function OnboardingFlow({
         </div>
       </div>
 
-      {/* Secondary modal for browsing/enabling/installing all device agents without leaving Onboarding */}
+      {/* Secondary in-page modal for browsing/enabling/installing/configuring all device agents without leaving Onboarding */}
       <Dialog open={moreAgentsOpen} onOpenChange={setMoreAgentsOpen}>
         <DialogContent
           data-onboarding-more-agents=""
-          className="flex max-h-[min(680px,calc(100dvh-5rem))] flex-col gap-0 p-0 sm:max-w-2xl"
+          className="flex max-h-[min(82dvh,760px)] flex-col gap-0 p-0 sm:max-w-2xl"
         >
           <DialogHeader className="flex-row items-start justify-between gap-3 border-b border-border px-6 py-4 pr-12 text-left">
             <div className="min-w-0 space-y-1">
-              <DialogTitle>{t("onboarding.moreAgentsTitle")}</DialogTitle>
-              <DialogDescription>{t("onboarding.moreAgentsDesc")}</DialogDescription>
+              <DialogTitle>{t("onboarding.allAgentsDialogTitle")}</DialogTitle>
+              <DialogDescription>{t("onboarding.allAgentsDialogDesc")}</DialogDescription>
             </div>
             <Button
               type="button"
@@ -1156,12 +1175,13 @@ function OnboardingFlow({
                 online={deviceOnline}
                 state={deviceAgents}
                 agents={allListedAgents}
-                loading={deviceAgents.entries === null && deviceOnline}
-                error={deviceAgents.error}
+                loading={!deviceInfo.status && !deviceAgents.entries && !deviceAgents.error}
+                error={deviceAgents.error ?? deviceInfo.error?.message ?? null}
                 refreshing={deviceInfo.loading}
                 defaultUnfolded
                 hideSectionHeader
                 onRefresh={refreshAgents}
+                onOpenTerminal={() => setTerminalOpen(true)}
               />
             )}
           </div>
@@ -1170,6 +1190,24 @@ function OnboardingFlow({
               {t("onboarding.moreAgentsDone")}
             </Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* In-page terminal modal for manual Agent installation commands triggered from AgentInstallDialog */}
+      <Dialog open={terminalOpen} onOpenChange={setTerminalOpen}>
+        <DialogContent className="flex h-[min(76dvh,640px)] flex-col gap-4 sm:max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>{t("onboarding.terminalDialogTitle")}</DialogTitle>
+          </DialogHeader>
+          <div className="min-h-0 flex-1 overflow-hidden">
+            {terminalOpen && (
+              <TerminalsPanel
+                tunnelManager={tunnelManager}
+                device={tunnelDevice}
+                openNew={terminalOpen}
+              />
+            )}
+          </div>
         </DialogContent>
       </Dialog>
     </div>
