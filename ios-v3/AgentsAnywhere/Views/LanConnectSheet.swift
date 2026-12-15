@@ -65,8 +65,8 @@ enum LanEntryCopy {
     // Manual entry page
     static var manualIntro: String {
         isEnglish
-            ? "Enter your computer's local or virtual network address and port. First-time connection requires verifying an 8-character security code on both screens."
-            : "输入电脑的局域网或虚拟内网地址与端口（需在同一网络下）；首次连接需在电脑上核对 8 位安全码。"
+            ? "Enter the address and port of a computer on the same network (such as the same Wi-Fi or Tailscale). First-time connection requires verifying an 8-character security code on both screens."
+            : "输入同一网络下（如同一 Wi-Fi 或 Tailscale 内网）电脑的地址与端口；首次连接需在电脑上核对 8 位安全码。"
     }
     static var addressLabel: String { isEnglish ? "Address" : "地址" }
     static var addressPlaceholder: String { isEnglish ? "192.168.1.20 or 100.64.0.8" : "192.168.1.20 或 100.64.0.8" }
@@ -77,8 +77,8 @@ enum LanEntryCopy {
     static var supportedFormatsTitle: String { isEnglish ? "Supported Formats" : "支持的地址格式" }
     static var supportedFormatsBody: String {
         isEnglish
-            ? "• Local network: 192.168.1.42 (default port 17420)\n• Tailscale / ZeroTier / WireGuard: 100.88.1.9 or mac.tail123.ts.net\n• IPv6: [fd00::1] or a full host:port address"
-            : "• 物理局域网：192.168.1.42（默认端口 17420）\n• Tailscale / ZeroTier / WireGuard：100.88.1.9 或 mac.tail123.ts.net\n• IPv6：[fd00::1] 或直接填入完整 地址:端口"
+            ? "• Local Wi-Fi / LAN: 192.168.1.42 (default port 17420)\n• Tailscale / ZeroTier / WireGuard: 100.88.1.9 or mac.tail123.ts.net\n• IPv6: [fd00::1] or a full host:port address"
+            : "• 局域网：192.168.1.42（默认端口 17420）\n• Tailscale / ZeroTier / WireGuard：100.88.1.9 或 mac.tail123.ts.net\n• IPv6：[fd00::1] 或直接填入完整 地址:端口"
     }
 
     // Confirm URI consent page
@@ -168,7 +168,7 @@ enum LanEntryCopy {
             : "无法识别该配对链接，请确认是电脑端「本地直连」生成的链接。"
     }
     static var emptyAddressError: String {
-        isEnglish ? "Enter your computer's local or virtual network address." : "请输入电脑的局域网或虚拟内网地址。"
+        isEnglish ? "Enter your computer's network address." : "请输入电脑的网络地址。"
     }
     static var invalidPortError: String {
         isEnglish ? "Port must be a number between 1 and 65535 (default 17420)." : "端口号需为 1–65535 之间的数字（默认 17420）。"

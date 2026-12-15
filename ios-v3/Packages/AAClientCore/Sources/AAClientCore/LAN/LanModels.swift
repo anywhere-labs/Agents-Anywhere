@@ -34,7 +34,7 @@ public enum LanEndpointKind: String, Codable, Sendable, Hashable, CaseIterable {
         switch self {
         case .custom: return "自定义地址"
         case .lan: return "局域网"
-        case .vpn: return "虚拟内网"
+        case .vpn: return "VPN / Tailscale"
         case .mdns: return "自动发现"
         }
     }

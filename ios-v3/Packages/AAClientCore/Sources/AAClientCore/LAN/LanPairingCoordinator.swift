@@ -60,7 +60,7 @@ public actor LanPairingCoordinator {
 
         if let rawURI = uri?.trimmingCharacters(in: .whitespacesAndNewlines), !rawURI.isEmpty {
             guard let parsed = LanCrypto.parsePairingURI(rawURI) else {
-                throw LanError(.invalidPairingURI, "无法识别该内网配对链接，请确认是完整的 aa-lan://v1 链接。")
+                throw LanError(.invalidPairingURI, "无法识别该配对链接，请确认是完整的 aa-lan://v1 链接。")
             }
             candidates.append(contentsOf: parsed.endpoints)
             expectedDeviceID = parsed.deviceID
@@ -70,7 +70,7 @@ public actor LanPairingCoordinator {
         candidates.append(contentsOf: manualEndpoints)
         candidates = LanCrypto.dedupeEndpoints(candidates)
         guard !candidates.isEmpty else {
-            throw LanError(.invalidEndpoints, "请输入有效的局域网或虚拟内网地址（例如 192.168.1.42:17420）。")
+            throw LanError(.invalidEndpoints, "请输入有效的网络地址（例如 192.168.1.42:17420 或 100.64.0.8:17420）。")
         }
 
         // Step 1: Happy Eyeballs probe with strict fingerprint verification.
@@ -97,7 +97,7 @@ public actor LanPairingCoordinator {
         ) {
             throw LanError(
                 .deviceAlreadyInList,
-                "「\(match.hello.deviceName)」已在当前设备列表中，无需通过内网重复添加。"
+                "「\(match.hello.deviceName)」已在当前设备列表中，无需重复添加。"
             )
         }
 
@@ -118,7 +118,7 @@ public actor LanPairingCoordinator {
                 pairToken: pairToken
             )
             guard resp.status == "approved" else {
-                throw LanError(.invalidPairToken, "内网配对未获批准（状态：\(resp.status)）。")
+                throw LanError(.invalidPairToken, "本地配对未获批准（状态：\(resp.status)）。")
             }
             let record = try persistPairedHost(
                 hello: match.hello,
@@ -188,7 +188,7 @@ public actor LanPairingCoordinator {
             throw PairingError(.invalidPairingCode, "目标设备未返回有效的加密核对信息。")
         }
         guard devicePub == match.hello.e2ePublicKey else {
-            throw LanError(.e2ePublicKeyMismatch, "目标设备配对公钥与握手信息不一致，已中止配对。")
+            throw LanError(.e2ePublicKeyMismatch, "目标设备身份校验不一致，已中止配对。")
         }
 
         let revealed = try await http.pairReveal(

@@ -54,7 +54,7 @@ public actor ControlPlaneClient: TunnelIssuer, SASRelayClient {
         let clientID = try await auth.clientID()
         let tokenResponse = try await http.issueRouterToken(accessToken: accessToken, clientID: clientID, platform: "ios")
         guard let first = tokenResponse.tokens.first else {
-            throw ControlHTTPError.serverError(status: 503, code: "no_router_token", message: "控制面未返回可用的 Router 节点")
+            throw ControlHTTPError.serverError(status: 503, code: "no_router_token", message: "服务器暂未返回可用连接节点，请稍后重试。")
         }
 
         let urls = tokenResponse.tokens.map { Self.toWebSocketURL($0.routerURL) }

@@ -152,7 +152,7 @@ public struct LanEndpointProber: Sendable {
             var remainingProbes = candidates.count
             var launchedRest = (candidates.count <= 1)
             var lastCode: LanErrorCode = .unreachable
-            var lastMessage = "无法连接到内网设备，请确认两台设备在同一局域网或虚拟内网中。"
+            var lastMessage = "无法连接到这台电脑，请确认两台设备在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）。"
             var mismatchDetected = false
 
             // Launch primary candidate immediately.

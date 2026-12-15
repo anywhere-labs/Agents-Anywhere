@@ -497,7 +497,7 @@ public actor DeviceTunnelPool {
         let requireE2EE = pinned?.requireE2EE == true || modeHints[deviceID] == "encrypted"
 
         if requireE2EE && pinned == nil {
-            throw PairingError(.e2eNotPaired, "这台加密设备尚未与本机配对，请先通过 8 位安全核对码完成配对。")
+            throw PairingError(.e2eNotPaired, "这台加密设备尚未与本机配对，请先核对 8 位安全码完成配对。")
         }
 
         let response = try await issuer.openTunnel(deviceID: deviceID, e2eKey: pinned?.devicePub)
@@ -506,10 +506,10 @@ public actor DeviceTunnelPool {
 
         if requireE2EE {
             guard let pinned else {
-                throw PairingError(.e2eNotPaired, "缺少已钉扎的设备加密公钥")
+                throw PairingError(.e2eNotPaired, "缺少这台设备的加密信任记录，请重新配对。")
             }
             guard isE2ECredential else {
-                throw PairingError(.e2eRequiredLocally, "服务端为加密设备返回了明文隧道，已拒绝连接以防止降级。")
+                throw PairingError(.e2eRequiredLocally, "服务器返回了非加密连接，为保障安全已拒绝连接。")
             }
             let privateKey = try identity.privateKey()
             let grant = TunnelGrant(
@@ -567,7 +567,7 @@ public actor DeviceTunnelPool {
         let deviceID = record.deviceID
         let pinnedPub = trust.record(for: deviceID)?.devicePub ?? record.e2ePublicKey
         guard !pinnedPub.isEmpty else {
-            throw PairingError(.e2eNotPaired, "这台内网设备缺少加密配对记录，请重新配对。")
+            throw PairingError(.e2eNotPaired, "缺少这台设备的加密配对记录，请重新配对。")
         }
 
         let probeResult = await lanProber.probe(
@@ -667,7 +667,7 @@ public actor DeviceTunnelPool {
                 throw PairingError(.tunnelRevoked, msg.isEmpty ? "此客户端的配对已被设备移除，请重新配对。" : msg)
             }
             lanConnectionFailedHandler?(deviceID, error.localizedDescription)
-            throw PairingError(.e2eHandshakeFailed, "内网端到端加密隧道建立失败：\(error.localizedDescription)")
+            throw PairingError(.e2eHandshakeFailed, "建立本地端到端加密连接失败：\(error.localizedDescription)")
         }
     }
 
@@ -675,7 +675,7 @@ public actor DeviceTunnelPool {
         let hostID = peer.relayHostDeviceID
         // Strict 1-hop invariant: never chain through another relayed peer.
         guard lanRelayedPeers[hostID] == nil else {
-            throw LanError(.relayHopLimit, "中转设备不支持多级跳转（仅允许单跳中转）。")
+            throw LanError(.relayHopLimit, "中转设备暂不支持继续中转其他设备。")
         }
         if !peer.viaCloud {
             guard lanDirectDevices[hostID] != nil else {

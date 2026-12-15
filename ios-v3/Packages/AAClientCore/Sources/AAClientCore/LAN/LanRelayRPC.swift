@@ -114,7 +114,7 @@ public enum LanRelayPolicy {
         if service == "aa.v3.Device" && chainedRelayMethods.contains(method) {
             throw MeshCallError(
                 .permissionDenied,
-                "跳板设备不支持多级跳转（仅允许单跳连接）。",
+                "中转设备暂不支持继续中转其他设备。",
                 details: [
                     "source": .string("client"),
                     "reason": .string(LanErrorCode.relayHopLimit.rawValue),
@@ -124,7 +124,7 @@ public enum LanRelayPolicy {
         guard allowedRelayedServices.contains(service) else {
             throw MeshCallError(
                 .permissionDenied,
-                "内网跳板不支持调用服务 \(service)。",
+                "通过中转连接暂不支持此功能（\(service)）。",
                 details: [
                     "source": .string("client"),
                     "reason": .string(LanErrorCode.lanScopeForbidden.rawValue),
@@ -134,7 +134,7 @@ public enum LanRelayPolicy {
         if service == "aa.v3.Device" && forbiddenDeviceMethods.contains(method) {
             throw MeshCallError(
                 .permissionDenied,
-                "内网模式不支持此云端或管理操作（\(method)）。",
+                "本地直连暂不支持此云端或管理操作（\(method)）。",
                 details: [
                     "source": .string("client"),
                     "reason": .string(LanErrorCode.lanScopeForbidden.rawValue),
@@ -270,7 +270,7 @@ public final class LanRelayedMeshCallRPC: MeshCallRPC, @unchecked Sendable {
         // which returns `DeviceEventStream<Item>`.
         throw MeshCallError(
             .methodNotFound,
-            "请通过 DeviceTunnelPool 的流式接口订阅跳板设备事件流。",
+            "请通过 DeviceTunnelPool 的流式接口订阅中转设备事件流。",
             details: [
                 "source": .string("client"),
                 "reason": .string("use_device_event_stream"),
@@ -286,7 +286,7 @@ public final class LanRelayedMeshCallRPC: MeshCallRPC, @unchecked Sendable {
         as responseType: Response.Type,
         options: CallOptions
     ) async throws -> Response where Items.Element: Encodable & Sendable {
-        throw MeshCallError(.methodNotFound, "内网跳板暂不支持客户端流式调用。")
+        throw MeshCallError(.methodNotFound, "通过中转连接暂不支持此流式操作。")
     }
 
     public func duplex<Request: Encodable & Sendable, Input: Encodable & Sendable, Output: Decodable & Sendable>(
@@ -299,7 +299,7 @@ public final class LanRelayedMeshCallRPC: MeshCallRPC, @unchecked Sendable {
     ) async throws -> DuplexCall<Input, Output> {
         try LanRelayPolicy.validateTarget(service: service, method: method)
         guard service == "aa.v3.Terminals", method == "attach" else {
-            throw MeshCallError(.methodNotFound, "内网跳板双向流仅支持终端会话（aa.v3.Terminals/attach）。")
+            throw MeshCallError(.methodNotFound, "通过中转连接暂仅支持终端会话（aa.v3.Terminals/attach）。")
         }
         let payload = try LanRelayCodec.encodeRequestObject(request)
         guard let terminalID = payload["terminal_id"]?.stringValue, !terminalID.isEmpty else {

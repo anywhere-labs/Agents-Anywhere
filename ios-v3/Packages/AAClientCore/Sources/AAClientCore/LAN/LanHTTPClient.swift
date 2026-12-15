@@ -175,7 +175,7 @@ public struct LanHTTPClient: Sendable {
               !hello.deviceID.isEmpty,
               !hello.e2ePublicKey.isEmpty
         else {
-            throw LanError(.invalidHello, "内网设备返回的握手信息格式无效")
+            throw LanError(.invalidHello, "目标电脑返回的设备信息格式无效")
         }
         return (hello, res.latencyMs)
     }
@@ -369,7 +369,7 @@ public struct LanHTTPClient: Sendable {
         case "pairing_rate_limited":
             return PairingError(.pairingRateLimited, "配对请求过于频繁，请稍后再试。")
         default:
-            let fallback = (rawMessage?.isEmpty == false ? rawMessage! : "内网设备请求失败（HTTP \(status)）")
+            let fallback = (rawMessage?.isEmpty == false ? rawMessage! : "请求这台电脑失败（HTTP \(status)）")
             return LanError(.httpError, fallback, serverTimeMs: envelope?.serverTimeMs, httpStatus: status)
         }
     }

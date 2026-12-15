@@ -20,9 +20,9 @@
 		<string>INSendMessageIntent</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
-	<string>用于扫描登录与内网配对二维码，或拍摄照片附加到对话中。</string>
+	<string>用于扫描登录与配对二维码，或拍摄照片附加到对话中。</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>用于发现并直连同一局域网或虚拟内网中的 Agents Anywhere 工作电脑与自托管服务器。</string>
+	<string>用于发现并连接同一网络下的 Agents Anywhere 工作电脑与自托管服务器。</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_agents-anywhere._tcp</string>
