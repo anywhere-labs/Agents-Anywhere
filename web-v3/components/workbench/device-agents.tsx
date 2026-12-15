@@ -44,6 +44,7 @@ export function DeviceAgents({
   showErrorRetry = true,
   refreshing,
   readOnly = false,
+  defaultUnfolded = false,
   onRefresh,
   onOpenTerminal,
 }: {
@@ -61,6 +62,8 @@ export function DeviceAgents({
   refreshing: boolean
   /** Collaborator read-only mode: hides install, add, toggle, restart, and settings controls. */
   readOnly?: boolean
+  /** Expand the remaining uninstalled built-in agents section by default (e.g. inside onboarding's full-list modal). */
+  defaultUnfolded?: boolean
   onRefresh: () => void
   onOpenTerminal: () => void
 }) {
@@ -76,7 +79,7 @@ export function DeviceAgents({
   const authProbedKeyRef = useRef<string>("")
 
   const { usable, more } = splitAgents(agents)
-  const open = unfolded ?? usable.length === 0
+  const open = unfolded ?? (defaultUnfolded || usable.length === 0)
   const shownMore = open ? more : more.filter((a) => isInstalling(a.entry?.install?.job))
   const updatesSnap = useDeviceAgentUpdates(device?.id)
   const installedIdsKey = usable

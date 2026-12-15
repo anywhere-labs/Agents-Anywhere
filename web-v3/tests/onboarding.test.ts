@@ -70,6 +70,15 @@ describe("v2-style onboarding flow", () => {
     expect(onboardingSrc).toContain('t("onboarding.completeTitle")')
     expect(onboardingSrc).toContain("backAction={renderBackButton(")
     expect(onboardingSrc).toContain('data-slot="onboarding-signed-in-check"')
+    // Welcome slide showcases Mac desktop preview; Slide 1 uses borderless layout & in-page full DeviceAgents modal
+    expect(onboardingSrc).toContain('src="/onboarding/mac-preview.webp"')
+    expect(onboardingSrc).toContain("onboarding-panel-plain")
+    expect(onboardingSrc).not.toContain("onboarding-panel-card")
+    expect(onboardingSrc).not.toContain('t("onboarding.curatedHeading")')
+    expect(onboardingSrc).toContain("<DeviceAgents")
+    expect(onboardingSrc).toContain('data-slot="onboarding-manage-all-agents"')
+    expect(onboardingSrc).not.toContain("router.push(deviceHref")
+    expect(fs.existsSync(path.join(ROOT, "public/onboarding/mac-preview.webp"))).toBe(true)
   })
 
   it("prefills onboarding device naming from real OS name (never 'This Computer') and persists it on save", () => {
