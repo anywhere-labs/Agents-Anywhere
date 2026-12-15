@@ -1,6 +1,5 @@
 package dev.agentsanywhere.v3.ui
 
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -24,7 +23,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -79,6 +77,7 @@ import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.design.SheetHeader
 import dev.agentsanywhere.v3.design.claimTouches
+import dev.agentsanywhere.v3.design.ContinuousCapsule
 import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.iosSpring
 import dev.agentsanywhere.v3.design.pressable
@@ -525,11 +524,10 @@ fun NewSessionScreen(
                     )
                 }
 
-                // Status Notices (1:1 `NewSessionView.swift`) — `animateContentSize` scoped solely to non-glass notices
-                Box(
-                    Modifier.animateContentSize(iosSpring(AAMotion.panelSpring.response, AAMotion.panelSpring.dampingRatio)),
-                    contentAlignment = Alignment.Center,
-                ) {
+                // Status Notices (1:1 `NewSessionView.swift`) — DO NOT apply `animateContentSize()` here because
+                // Compose's `animateContentSize` enforces `clipToBounds()`, which clips `GlassButton` / `Press.Scale`
+                // press swell and outer drop shadows when buttons sit inside the notice block.
+                Box(contentAlignment = Alignment.Center) {
                     when {
                         noDevices -> Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -539,7 +537,7 @@ fun NewSessionScreen(
                             AAText("没有已连接的设备", font = AAFonts.subheadline, weight = 500, color = c.label)
                             AAText(
                                 state.devicesError ?: if (state.isSignedInCloud) {
-                                    "在电脑上打开桌面客户端登录后，或点击下方添加同一局域网 / VPN 中的电脑即可发起对话。"
+                                    "在电脑上打开 Agents Anywhere 桌面客户端并登录同一账号即可自动连接。"
                                 } else {
                                     "扫描电脑端内网配对二维码、从局域网发现，或输入内网地址即可直连工作电脑。"
                                 },
@@ -552,14 +550,16 @@ fun NewSessionScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(top = 4.dp),
                             ) {
-                                GlassButton(
-                                    title = "添加内网设备",
-                                    symbol = "Wifi",
-                                    prominent = true,
-                                    height = 38.dp,
-                                    font = AAFonts.footnote,
-                                    onClick = { state.openAddLanDeviceSheet() },
-                                )
+                                if (!state.isSignedInCloud) {
+                                    GlassButton(
+                                        title = "连接内网设备",
+                                        symbol = "Wifi",
+                                        prominent = true,
+                                        height = 38.dp,
+                                        font = AAFonts.footnote,
+                                        onClick = { state.openAddLanDeviceSheet(fromSignIn = true) },
+                                    )
+                                }
                                 GlassButton(
                                     title = "刷新设备",
                                     height = 38.dp,
@@ -581,11 +581,11 @@ fun NewSessionScreen(
                             )
                             Row(
                                 Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .border(1.dp, c.orange.copy(alpha = 0.7f), RoundedCornerShape(50))
                                     .pressable(Press.Scale) {
                                         state.requestNormalFallbackConfirm(selectedDevice.id)
                                     }
+                                    .clip(ContinuousCapsule)
+                                    .border(1.dp, c.orange.copy(alpha = 0.7f), ContinuousCapsule)
                                     .padding(horizontal = 14.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -604,20 +604,16 @@ fun NewSessionScreen(
                                 color = c.secondaryLabel,
                                 align = TextAlign.Center,
                             )
-                            Row(
-                                Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(c.primaryControlBackground)
-                                    .pressable(Press.Scale) {
-                                        state.sasPairingSheet = SasPairingUiState.Ready(selectedDevice.id, selectedDeviceName ?: selectedDevice.id)
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                AASymbol("ShieldCheck", size = 14.dp, tint = c.primaryControlForeground)
-                                AAText("配对 ${selectedDeviceName ?: selectedDevice.id}", font = AAFonts.footnote, weight = 600, color = c.primaryControlForeground)
-                            }
+                            GlassButton(
+                                title = "配对 ${selectedDeviceName ?: selectedDevice.id}",
+                                symbol = "ShieldCheck",
+                                prominent = true,
+                                height = 38.dp,
+                                font = AAFonts.footnote,
+                                onClick = {
+                                    state.sasPairingSheet = SasPairingUiState.Ready(selectedDevice.id, selectedDeviceName ?: selectedDevice.id)
+                                },
+                            )
                         }
                         selectedDevice != null && !isDeviceOnline -> {
                             AAText("这台设备离线，需要在线才能开始对话。", font = AAFonts.footnote, color = c.secondaryLabel, align = TextAlign.Center)
@@ -647,8 +643,8 @@ fun NewSessionScreen(
                             )
                             Box(
                                 Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .border(1.dp, c.secondaryControlStroke, RoundedCornerShape(50))
+                                    .clip(ContinuousCapsule)
+                                    .border(1.dp, c.secondaryControlStroke, ContinuousCapsule)
                                     .pressable(Press.Dim) { state.openDevice(selectedDevice.id) }
                                     .padding(horizontal = 14.dp, vertical = 7.dp),
                             ) {
@@ -842,8 +838,8 @@ private fun WebCapsuleChip(
     Row(
         Modifier
             .height(36.dp)
-            .clip(RoundedCornerShape(50))
-            .border(1.dp, c.secondaryControlStroke, RoundedCornerShape(50))
+            .clip(ContinuousCapsule)
+            .border(1.dp, c.secondaryControlStroke, ContinuousCapsule)
             .graphicsLayer { alpha = if (disabled) 0.45f else 1f }
             .pressable(Press.Dim, enabled = !disabled, onClick = onClick)
             .padding(horizontal = 14.dp),
@@ -1244,9 +1240,9 @@ private fun DeviceDirectoryBrowserSheet(
                     Box(
                         Modifier
                             .size(28.dp)
+                            .pressable(Press.Scale, label = "上级目录") { currentPath = parentPath }
                             .clip(CircleShape)
-                            .background(c.groupedFill)
-                            .pressable(Press.Scale, label = "上级目录") { currentPath = parentPath },
+                            .background(c.groupedFill),
                         contentAlignment = Alignment.Center,
                     ) {
                         AASymbol("ArrowLeft", size = 14.dp, tint = c.label)

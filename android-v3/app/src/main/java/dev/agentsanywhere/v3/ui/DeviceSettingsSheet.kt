@@ -2086,23 +2086,18 @@ private fun LanDirectConnectionSection(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             AAText(
-                "移除后将断开连接并清除本机保存的内网配对信息，不会影响电脑上的数据或云端账号。",
+                "断开后将清除本机保存的内网连接状态并返回登录页，不会影响电脑上的数据或云端账号。",
                 font = AAFonts.footnote,
                 color = c.secondaryLabel,
             )
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .height(44.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(c.red.copy(alpha = 0.12f))
-                    .pressable(Press.Dim) { removeConfirmOpen = true },
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                AASymbol("Trash2", size = 16.dp, tint = c.red)
-                AAText("移除这台内网设备", font = AAFonts.subheadline, weight = 600, color = c.red)
-            }
+            GlassButton(
+                title = "断开连接",
+                symbol = "WifiOff",
+                destructive = true,
+                height = 44.dp,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { removeConfirmOpen = true },
+            )
         }
 
         Spacer(Modifier.height(16.dp))
@@ -2110,9 +2105,9 @@ private fun LanDirectConnectionSection(
 
     if (removeConfirmOpen) {
         NativeConfirmDialog(
-            title = "移除内网设备「$deviceName」？",
-            message = "移除后将清除本机保存的地址和加密信任记录；若需再次连接，可重新扫码或配对。",
-            confirmLabel = "移除设备",
+            title = "断开与「$deviceName」的连接？",
+            message = "断开后将清除本机保存的内网连接状态并返回登录页；若需再次使用，可重新扫码或配对。",
+            confirmLabel = "断开连接",
             cancelLabel = "取消",
             destructive = true,
             busy = false,

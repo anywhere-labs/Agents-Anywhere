@@ -529,53 +529,39 @@ fun Sidebar(state: AppState) {
                     }
                 }
 
-                // 2. `工作设备` Section
+                // 2. `工作设备` Section (always visible even when only 1 LAN primary host is connected)
                 item(key = "sec_devices") {
                     SidebarCollapsibleHeader(
                         title = "工作设备",
                         expanded = devicesExpanded,
                         onToggle = { devicesExpanded = !devicesExpanded },
-                        trailing = {
-                            Box(
-                                Modifier
-                                    .size(28.dp)
-                                    .onGloballyPositioned { addDeviceBtnAnchor = it.boundsInRoot() }
-                                    .pressable(Press.Dim, label = "添加工作设备") {
-                                        val addItems = buildList {
-                                            add(
-                                                MenuItem("添加内网设备", "Wifi") {
-                                                    state.openAddLanDeviceSheet()
-                                                },
-                                            )
-                                            if (state.isSignedInCloud) {
-                                                add(
-                                                    MenuItem("加入共享设备（粘贴链接）", "UserPlus", divider = true) {
+                        trailing = if (state.isSignedInCloud) {
+                            {
+                                Box(
+                                    Modifier
+                                        .size(28.dp)
+                                        .onGloballyPositioned { addDeviceBtnAnchor = it.boundsInRoot() }
+                                        .pressable(Press.Dim, label = "添加工作设备") {
+                                            state.activeMenu = MenuRequest(
+                                                anchor = addDeviceBtnAnchor,
+                                                alignEnd = true,
+                                                items = listOf(
+                                                    MenuItem("加入共享设备（粘贴链接）", "UserPlus") {
                                                         pasteShareInviteOpen = true
                                                     },
-                                                )
-                                                add(
                                                     MenuItem("添加自己的电脑", "Laptop") {
                                                         state.showToast("在电脑上安装并登录 Agents Anywhere 即可自动连接工作设备", "info")
                                                     },
-                                                )
-                                            } else {
-                                                add(
-                                                    MenuItem("登录云端账号", "CircleUserRound", divider = true) {
-                                                        state.exitLanOnlyModeToSignIn()
-                                                    },
-                                                )
-                                            }
-                                        }
-                                        state.activeMenu = MenuRequest(
-                                            anchor = addDeviceBtnAnchor,
-                                            alignEnd = true,
-                                            items = addItems,
-                                        )
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                AASymbol("Plus", size = 15.dp, tint = c.secondaryLabel)
+                                                ),
+                                            )
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    AASymbol("Plus", size = 15.dp, tint = c.secondaryLabel)
+                                }
                             }
+                        } else {
+                            null
                         },
                     )
                 }

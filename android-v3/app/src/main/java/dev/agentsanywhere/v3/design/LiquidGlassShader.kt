@@ -521,6 +521,21 @@ internal object IOSLiquidGlass {
         shader.setFloatUniform("params", if (dark) 1f else 0f, pressed.coerceIn(0f, 1f))
     }
 
+    /**
+     * Exact uniform interior glass base color matching [toneParams] evaluated over a solid canvas
+     * (`#000000` dark / `#FFFFFF` light) so static-canvas Liquid Glass buttons (inside `AASheet`,
+     * `NewSessionScreen` phone, etc.) match live-backdrop `downsampledLiquidGlass` to <1/255 with zero FBOs.
+     */
+    fun staticBaseGlassColor(dark: Boolean, frost: Float, isSheet: Boolean): Color {
+        val tone = toneParams(dark = dark, frost = frost, panelWeight = if (isSheet) 1f else 0f, isSheet = isSheet)
+        val v = if (dark) {
+            tone.c0.coerceIn(0f, 1f)
+        } else {
+            (tone.c0 + tone.c1 + tone.c2).coerceIn(0f, 1f)
+        }
+        return Color(v, v, v, 1f)
+    }
+
     /** Configures an analytical full-1.0× native-resolution hairline contour shader (`BlendMode.Multiply`). */
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     fun updateRimHairShader(
@@ -530,11 +545,17 @@ internal object IOSLiquidGlass {
         density: Float,
         dark: Boolean,
         pressed: Float,
+        includeLightInnerBevel: Boolean = false,
     ) {
         shader.setFloatUniform("size", size.width, size.height)
         shader.setFloatUniform("cornerRadii", cornerRadiiPx)
         shader.setFloatUniform("density", density)
-        shader.setFloatUniform("params", if (dark) 1f else 0f, pressed.coerceIn(0f, 1f))
+        shader.setFloatUniform(
+            "params",
+            if (dark) 1f else 0f,
+            pressed.coerceIn(0f, 1f),
+            if (!dark && includeLightInnerBevel) 1f else 0f,
+        )
     }
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
@@ -1017,7 +1038,7 @@ half4 main(float2 coord) {
 uniform float2 size;
 uniform float4 cornerRadii;
 uniform float density;
-uniform float2 params; // (isDark, pressed)
+uniform float3 params; // (isDark, pressed, includeLightInnerBevel)
 
 float radiusAt(float2 p, float4 radii) {
     if (p.x >= 0.0) {
@@ -1057,13 +1078,20 @@ half4 main(float2 coord) {
 
     float isDark = params.x;
     float pressed = params.y;
+    float includeInnerBevel = params.z;
     float sideLobe = pow(abs(n.x), 1.5);
     float boundaryHair = 1.0 - smoothstep(0.0, max(1.15, density * 0.72), dPx);
     float hairAlpha = 0.19 * sideLobe
                     + (1.0 - isDark) * (0.112 + 0.045 * sideLobe + 0.038 * clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
     float outerDark = hairAlpha * boundaryHair;
     float sideInner = (isDark > 0.5 ? 0.014 : 0.022) * sideLobe * exp(-dDp / 4.8);
-    float darkFactor = outerDark + sideInner + ((isDark < 0.5) ? 0.05 * pressed : 0.0);
+    float innerShade = 0.0;
+    if (includeInnerBevel > 0.5 && isDark < 0.5) {
+        float topWeight = 0.32 + 0.68 * clamp(-n.y * 0.5 + 0.5, 0.0, 1.0);
+        float innerBand = smoothstep(0.7, 2.8, dDp) * exp(-max(dDp - 2.8, 0.0) / 5.5);
+        innerShade = 0.025 * topWeight * innerBand;
+    }
+    float darkFactor = outerDark + sideInner + innerShade + ((isDark < 0.5) ? 0.05 * pressed : 0.0);
     float mul = clamp(1.0 - darkFactor, 0.0, 1.0);
     return half4(half(mul), half(mul), half(mul), half(1.0));
 }

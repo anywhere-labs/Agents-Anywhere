@@ -292,12 +292,12 @@ fun ApprovalDock(
                                     Box(
                                         Modifier
                                             .size(28.dp)
-                                            .clip(CircleShape)
-                                            .background(softFill)
                                             .pressable(Press.Scale, label = "复制命令") {
                                                 onCopy(cmd)
                                                 copiedCmd = true
-                                            },
+                                            }
+                                            .clip(CircleShape)
+                                            .background(softFill),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         AASymbol(

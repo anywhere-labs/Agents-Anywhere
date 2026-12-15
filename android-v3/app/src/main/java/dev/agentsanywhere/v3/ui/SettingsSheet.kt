@@ -100,6 +100,7 @@ import dev.agentsanywhere.v3.design.LocalWebBackdrop
 import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.SheetLargeTitleHeader
 import dev.agentsanywhere.v3.design.SheetSubpageHeader
+import dev.agentsanywhere.v3.design.ContinuousCapsule
 import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.glass
 import dev.agentsanywhere.v3.design.pressable
@@ -561,65 +562,80 @@ private fun SettingsRootPage(
                 SettingsNavRow("同步加密（PIN）", "Lock", onClick = { onNavigate(SettingsPage.SyncPin) })
             }
         } else {
-            // Standalone LAN-Only Workspace Hero Card (zero cloud dependencies)
+            // Single-host LAN-only top hero card (1:1 `docs/v3/lan-mode-spec.md` §7.3):
+            // Primary host name -> stacked Prominent「设备设置」+ Secondary「断开连接」G2 Liquid Glass buttons -> helper note.
+            val primaryHost = state.primaryLanHost
+            val primaryHostName = primaryHost?.let { state.resolveDeviceName(it.peerDeviceId) } ?: "局域网设备"
+            val hostColor = primaryHost?.let {
+                semanticDeviceColor(it.peerDeviceId, state.resolveDeviceColor(it.peerDeviceId))
+            } ?: c.label
             Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
-                    .background(c.sheetCard)
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                        .background(c.sheetCard)
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Box(
-                        Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(c.groupedFill),
-                        contentAlignment = Alignment.Center,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        AASymbol("Wifi", size = 20.dp, tint = c.label)
-                    }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        AAText("在局域网内使用", font = AAFonts.headline, weight = 600, color = c.label)
+                        Box(
+                            Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(c.groupedFill),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AASymbol("Wifi", size = 20.dp, tint = hostColor)
+                        }
                         AAText(
-                            if (state.lanDirectPeers.isEmpty()) {
-                                "未登录云端账号 · 添加局域网或 VPN 电脑即可使用"
-                            } else {
-                                "已连接 ${state.lanDirectPeers.size} 台直连设备，数据全程端到端加密"
+                            primaryHostName,
+                            font = AAFonts.title3,
+                            weight = 700,
+                            color = c.label,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Column(
+                        Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        GlassButton(
+                            title = "设备设置",
+                            symbol = "Settings2",
+                            prominent = true,
+                            enabled = primaryHost != null,
+                            height = 44.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                val target = primaryHost ?: return@GlassButton
+                                state.settingsOpen = false
+                                state.openDeviceSettings(target.peerDeviceId, null)
                             },
-                            font = AAFonts.caption,
-                            color = c.secondaryLabel,
+                        )
+                        GlassButton(
+                            title = "断开连接",
+                            symbol = "WifiOff",
+                            prominent = false,
+                            height = 44.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { state.disconnectLanAndReturnToSignIn() },
                         )
                     }
                 }
-                Column(
-                    Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    GlassButton(
-                        title = "登录云端账号",
-                        symbol = "CircleUserRound",
-                        prominent = true,
-                        height = 44.dp,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = { state.exitLanOnlyModeToSignIn() },
-                    )
-                    GlassButton(
-                        title = "添加内网设备",
-                        symbol = "Plus",
-                        prominent = false,
-                        height = 44.dp,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            state.settingsOpen = false
-                            state.openAddLanDeviceSheet()
-                        },
-                    )
-                }
+                AAText(
+                    "若要登录账号或连接其他设备使用，请先断开此设备的连接。",
+                    font = AAFonts.footnote,
+                    color = c.secondaryLabel,
+                    modifier = Modifier.padding(horizontal = 6.dp),
+                )
             }
         }
 
@@ -1269,7 +1285,7 @@ private fun SettingsLiquidGlassPage(
                             Modifier
                                 .weight(1f)
                                 .height(44.dp)
-                                .glass(RoundedCornerShape(50))
+                                .glass(ContinuousCapsule)
                                 .padding(horizontal = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),

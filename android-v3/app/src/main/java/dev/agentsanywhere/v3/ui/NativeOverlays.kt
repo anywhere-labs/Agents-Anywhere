@@ -32,7 +32,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -85,6 +84,7 @@ import dev.agentsanywhere.v3.design.MenuRequest
 import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.RegisterGlassOverlay
 import dev.agentsanywhere.v3.design.SheetHeader
+import dev.agentsanywhere.v3.design.ContinuousCapsule
 import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.glass
 import dev.agentsanywhere.v3.design.iosDropShadow
@@ -274,7 +274,7 @@ internal fun AAAlertActionButton(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed && enabled) 0.97f else 1f, AAMotion.liquidPress, label = "alertBtnScale")
-    val pillShape = RoundedCornerShape(50)
+    val pillShape = ContinuousCapsule
 
     val bgColor = when (role) {
         AlertButtonRole.Cancel -> if (dark) {

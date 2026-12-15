@@ -27,7 +27,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -86,6 +85,7 @@ import dev.agentsanywhere.v3.design.LocalDark
 import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.SheetLargeTitleHeader
 import dev.agentsanywhere.v3.design.SheetSubpageHeader
+import dev.agentsanywhere.v3.design.ContinuousCapsule
 import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.pressable
 import dev.agentsanywhere.v3.design.style
@@ -567,8 +567,9 @@ private fun LanNearbyRootContent(
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // Optional compact quick-enter banner when entering from SignInScreen with previously saved LAN devices
-            if (fromSignIn && existingPeers.isNotEmpty()) {
+            // Optional compact quick-enter banner when entering from SignInScreen with an active saved LAN host
+            val existingHost = existingPeers.firstOrNull()
+            if (fromSignIn && existingHost != null) {
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -591,7 +592,7 @@ private fun LanNearbyRootContent(
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         AAText(
-                            "已保存 ${existingPeers.size} 台内网设备",
+                            "已连接「${existingHost.name}」",
                             font = AAFonts.subheadline,
                             weight = 600,
                             color = c.label,
@@ -744,7 +745,7 @@ private fun LanNearbyRootContent(
                             if (blocked) {
                                 Box(
                                     Modifier
-                                        .clip(RoundedCornerShape(50))
+                                        .clip(ContinuousCapsule)
                                         .background(c.groupedFill)
                                         .padding(horizontal = 9.dp, vertical = 4.dp),
                                 ) {

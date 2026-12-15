@@ -815,7 +815,7 @@ class AppState(
                 trustStoreRevision += 1
                 wireMainBridge()
 
-                lanDirectPeers = lanPeerStore.all()
+                lanDirectPeers = emptyList()
                 lanRelayedByHost = emptyMap()
                 lanRuntimeById = emptyMap()
                 val cachedDevices = cache.devices()
@@ -827,7 +827,6 @@ class AppState(
                 }
 
                 startControlPlaneSync()
-                connectAllLanDirectPeers(forceRefresh = false)
                 syncAccountProfile(force = false)
                 syncPush()
                 syncPushPreferencesFromServer(force = true)
@@ -856,7 +855,7 @@ class AppState(
         observeSubscriptionUsageStore()
         wireMainBridge()
 
-        lanDirectPeers = lanPeerStore.all()
+        lanDirectPeers = lanPeerStore.all().take(1)
         devicesLoaded = true
         devicesError = null
         recomputeUnifiedDevices(notifyWebViews = false)
@@ -1326,7 +1325,13 @@ class AppState(
         return null
     }
 
+    /** Single primary direct LAN computer in signed-out LAN-only mode (`docs/v3/lan-mode-spec.md`). */
+    val primaryLanHost: LanPeerRecord?
+        get() = if (isSignedInCloud) null else lanDirectPeers.firstOrNull()
+
     fun openAddLanDeviceSheet(initialUri: String? = null, fromSignIn: Boolean = false) {
+        // Mobile LAN mode is strictly signed-out single-host mode; cloud sign-in uses cloud devices exclusively.
+        if (isSignedInCloud) return
         activeMenu = null
         drawerOpen = false
         pendingLanPairingUri = initialUri?.trim()?.takeIf { it.isNotEmpty() }
@@ -1341,10 +1346,7 @@ class AppState(
     }
 
     fun enterLanOnlyMode(openAddIfEmpty: Boolean = true) {
-        if (isSignedInCloud) {
-            openAddLanDeviceSheet()
-            return
-        }
+        if (isSignedInCloud) return
         val alreadyEmpty = lanPeerStore.all().isEmpty()
         if (!lanOnlyMode) {
             lanOnlyMode = true
@@ -1352,45 +1354,79 @@ class AppState(
             activateLanOnlyWorkspaceScope()
         }
         if (openAddIfEmpty && alreadyEmpty) {
-            openAddLanDeviceSheet()
+            openAddLanDeviceSheet(fromSignIn = true)
         }
     }
 
-    fun exitLanOnlyModeToSignIn() {
+    /** Disconnects the active single primary LAN host, clears its local connection/tunnel state, and returns to SignInScreen. */
+    fun disconnectLanAndReturnToSignIn() {
         if (isSignedInCloud) return
+        val previousHostIds = lanDirectPeers.map { it.peerDeviceId }
+        val previousRelayedIds = lanRelayedPeers.map { it.peerDeviceId }
         lanOnlyMode = false
         prefs.edit().putBoolean(PREF_LAN_ONLY_MODE, false).apply()
         settingsOpen = false
+        deviceSettingsRequest = null
+        panelSheet = null
+        complexWebSheet = null
         drawerOpen = false
+        addLanDeviceSheetOpen = false
+        addLanFromSignIn = false
+        pendingLanPairingUri = null
         cancelAllDeviceWatchers()
         cancelAllLanConnectJobs()
         stopConversationWatch(clearState = true)
-        scope.launch { tunnelPool.closeAll() }
+        lanPeerStore.clear()
+        lanDirectPeers = emptyList()
         lanRelayedByHost = emptyMap()
+        lanRelayedPeers = emptyList()
         lanRuntimeById = emptyMap()
+        lanRouteSnapshot = emptyMap()
+        for (id in previousHostIds + previousRelayedIds) {
+            cleanupRemovedDevice(id)
+        }
+        mergeState = SessionMerge.createState()
+        scope.launch { tunnelPool.closeAll() }
         recomputeUnifiedDevices(notifyWebViews = false)
         destination = PrimaryDestination.NewSession()
     }
 
+    fun exitLanOnlyModeToSignIn() = disconnectLanAndReturnToSignIn()
+
     fun completeLanPeerPaired(record: LanPeerRecord, endpoint: LanEndpoint, hello: LanHelloPayload) {
+        if (isSignedInCloud) return
+        // Single primary host invariant: clear any previous direct LAN peer before storing the new host.
+        val previousHosts = lanPeerStore.all().filter { it.peerDeviceId != record.peerDeviceId }
+        if (previousHosts.isNotEmpty()) {
+            cancelAllDeviceWatchers()
+            cancelAllLanConnectJobs()
+            stopConversationWatch(clearState = true)
+            for (old in previousHosts) {
+                lanRelayedByHost[old.peerDeviceId].orEmpty().forEach { cleanupRemovedDevice(it.peerDeviceId) }
+                cleanupRemovedDevice(old.peerDeviceId)
+            }
+            lanPeerStore.clear()
+            lanRelayedByHost = emptyMap()
+            lanRuntimeById = emptyMap()
+        }
         val saved = lanPeerStore.upsert(record)
-        lanDirectPeers = lanPeerStore.all()
-        lanRuntimeById = lanRuntimeById + (
+        lanDirectPeers = listOf(saved)
+        lanRuntimeById = mapOf(
             saved.peerDeviceId to LanPeerRuntimeState(
                 status = LanPeerConnectionStatus.ONLINE,
                 activeEndpoint = endpoint,
                 latencyMs = null,
                 lastError = null,
-            )
+            ),
         )
-        if (!isSignedInCloud && !lanOnlyMode) {
+        if (!lanOnlyMode) {
             lanOnlyMode = true
             prefs.edit().putBoolean(PREF_LAN_ONLY_MODE, true).apply()
             activateLanOnlyWorkspaceScope()
         }
         recomputeUnifiedDevices(notifyWebViews = true)
         closeAddLanDeviceSheet()
-        showToast("已连接内网设备「${saved.name}」", "success")
+        showToast("已连接「${saved.name}」", "success")
         connectLanDirectPeer(saved.peerDeviceId, forceRefresh = true)
         openDevice(saved.peerDeviceId)
     }
@@ -1437,12 +1473,18 @@ class AppState(
     }
 
     fun removeLanPeer(deviceId: String) {
-        val removed = lanPeerStore.remove(deviceId) ?: return
+        val removed = lanPeerStore.get(deviceId) ?: return
+        if (!isSignedInCloud && lanOnlyMode) {
+            disconnectLanAndReturnToSignIn()
+            showToast("已断开「${removed.name}」的连接")
+            return
+        }
+        lanPeerStore.remove(deviceId)
         lanConnectJobs.remove(deviceId)?.cancel()
         val relayedIds = lanRelayedByHost[deviceId].orEmpty().map { it.peerDeviceId }
         lanRelayedByHost = lanRelayedByHost - deviceId
         lanRuntimeById = lanRuntimeById - deviceId
-        lanDirectPeers = lanPeerStore.all()
+        lanDirectPeers = lanPeerStore.all().take(1)
         cleanupRemovedDevice(deviceId)
         for (rid in relayedIds) {
             if (!isLanDevice(rid) && cloudDevices.none { it.id == rid }) {
@@ -1460,17 +1502,14 @@ class AppState(
     }
 
     fun connectAllLanDirectPeers(forceRefresh: Boolean = false) {
-        if (debugDemoActive || !canEnterWorkspace) return
-        val peers = lanDirectPeers
-        for (peer in peers) {
-            connectLanDirectPeer(peer.peerDeviceId, forceRefresh = forceRefresh)
-        }
+        if (debugDemoActive || !canEnterWorkspace || isSignedInCloud) return
+        val host = primaryLanHost ?: return
+        connectLanDirectPeer(host.peerDeviceId, forceRefresh = forceRefresh)
     }
 
     fun connectLanDirectPeer(peerDeviceId: String, forceRefresh: Boolean = false) {
-        if (debugDemoActive || !canEnterWorkspace) return
+        if (debugDemoActive || !canEnterWorkspace || isSignedInCloud) return
         if (!isLanDirectDevice(peerDeviceId)) return
-        // Skip if cloud already has this exact device while signed in.
         val peer = lanDirectPeers.firstOrNull { it.peerDeviceId == peerDeviceId } ?: return
         if (isShadowedByCloudDevice(peer)) return
 
@@ -1620,12 +1659,20 @@ class AppState(
     }
 
     private fun recomputeUnifiedDevices(notifyWebViews: Boolean) {
-        val visibleDirect = lanDirectPeers.filterNot(::isShadowedByCloudDevice)
-        val filteredRelayed = LanAntiDetour.filterRelayedPeers(
-            relayedPeers = lanRelayedByHost.values.flatten(),
-            cloudDevices = cloudDevices,
-            directLanPeers = visibleDirect,
-        )
+        // Mobile LAN mode is strictly signed-out single-host mode: cloud sign-in shows cloud devices only;
+        // LAN-only mode shows the 1 primary direct host plus its 1-hop relayed peers.
+        val visibleDirect = if (isSignedInCloud) emptyList() else lanDirectPeers.take(1).filterNot(::isShadowedByCloudDevice)
+        val activeHostId = visibleDirect.firstOrNull()?.peerDeviceId
+        val rawRelayed = if (activeHostId != null) lanRelayedByHost[activeHostId].orEmpty() else emptyList()
+        val filteredRelayed = if (isSignedInCloud) {
+            emptyList()
+        } else {
+            LanAntiDetour.filterRelayedPeers(
+                relayedPeers = rawRelayed,
+                cloudDevices = cloudDevices,
+                directLanPeers = visibleDirect,
+            )
+        }
         lanRelayedPeers = filteredRelayed
 
         val nextRoutes = LinkedHashMap<String, LanDeviceRoute>(visibleDirect.size + filteredRelayed.size)
@@ -5874,7 +5921,7 @@ class AppState(
             }
             "device_settings" -> deviceSettingsRequest = DeviceSettingsRequest("dev-mac", null)
             "device_settings_hidden" -> deviceSettingsRequest = DeviceSettingsRequest("dev-mac", DeviceSettingsSection.HIDDEN)
-            "lan_only", "lan_add", "lan_app_settings", "lan_device_direct", "lan_device_relayed", "lan_settings_direct", "lan_settings_relayed" -> {
+            "lan_only", "lan_add", "lan_empty", "lan_app_settings", "lan_device_direct", "lan_device_relayed", "lan_settings_direct", "lan_settings_relayed" -> {
                 val demoDirect = LanPeerRecord(
                     peerDeviceId = "lan-mac-studio",
                     name = "Mac Studio · 办公室",
@@ -5922,9 +5969,18 @@ class AppState(
                         drawerOpen = true
                     }
                     "lan_add" -> {
-                        destination = PrimaryDestination.NewSession("lan-mac-studio")
+                        lanDirectPeers = emptyList()
+                        lanRelayedByHost = emptyMap()
+                        recomputeUnifiedDevices(notifyWebViews = false)
+                        destination = PrimaryDestination.NewSession()
                         addLanFromSignIn = true
                         addLanDeviceSheetOpen = true
+                    }
+                    "lan_empty" -> {
+                        lanDirectPeers = emptyList()
+                        lanRelayedByHost = emptyMap()
+                        recomputeUnifiedDevices(notifyWebViews = false)
+                        destination = PrimaryDestination.NewSession()
                     }
                     "lan_app_settings" -> {
                         destination = PrimaryDestination.NewSession("lan-mac-studio")

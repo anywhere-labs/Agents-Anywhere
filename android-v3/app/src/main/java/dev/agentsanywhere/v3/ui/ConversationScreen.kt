@@ -3,6 +3,7 @@ package dev.agentsanywhere.v3.ui
 import android.provider.Settings
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -35,7 +36,6 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -80,6 +80,7 @@ import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
 import dev.agentsanywhere.v3.design.AgentIcon
+import dev.agentsanywhere.v3.design.ContinuousCapsule
 import dev.agentsanywhere.v3.design.GlassCircleButton
 import dev.agentsanywhere.v3.design.GlassMode
 import dev.agentsanywhere.v3.design.GlassToolbarAction
@@ -438,7 +439,7 @@ fun ConversationScreen(
                         Box(
                             Modifier
                                 .claimTouches()
-                                .glass(RoundedCornerShape(50))
+                                .glass(ContinuousCapsule)
                                 .padding(horizontal = 16.dp, vertical = 9.dp),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -622,11 +623,12 @@ fun ConversationScreen(
                 }
 
                 // Plan A: Blocking ApprovalDock morphs cleanly IN PLACE of Composer!
+                // Disable SizeTransform clipping so Composer's `[+]` Press.Scale swell and bottom shadow never clip.
                 AnimatedContent(
                     targetState = blockingInteraction,
                     transitionSpec = {
-                        (slideInVertically(iosSpring(0.25f, 0.92f)) { it / 4 } + fadeIn(AAMotion.iosTween(170))) togetherWith
-                            fadeOut(AAMotion.iosTween(120))
+                        ((slideInVertically(iosSpring(0.25f, 0.92f)) { it / 4 } + fadeIn(AAMotion.iosTween(170))) togetherWith
+                            fadeOut(AAMotion.iosTween(120))) using SizeTransform(clip = false)
                     },
                     label = "primaryBottomDock",
                 ) { blocking ->
@@ -842,13 +844,13 @@ fun TerminalExtraKeysBar(
     Box(
         Modifier
             .fillMaxWidth()
-            .glass(RoundedCornerShape(50))
+            .glass(ContinuousCapsule)
             .padding(horizontal = 6.dp),
     ) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(50))
+                .clip(ContinuousCapsule)
                 .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                 .drawWithContent {
                     drawContent()
@@ -871,13 +873,13 @@ fun TerminalExtraKeysBar(
             Box(
                 Modifier
                     .height(30.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(if (ctrlLatched) c.primaryControlBackground else c.fillTertiary)
                     .pressable(Press.Scale) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         ctrlLatched = !ctrlLatched
                         onSendKey("ctrl", false, false, false)
                     }
+                    .clip(ContinuousCapsule)
+                    .background(if (ctrlLatched) c.primaryControlBackground else c.fillTertiary)
                     .padding(horizontal = 11.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -894,13 +896,13 @@ fun TerminalExtraKeysBar(
             Box(
                 Modifier
                     .height(30.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(c.fillTertiary)
                     .pressable(Press.Scale) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         ctrlLatched = false
                         onSendKey("c", true, false, false)
                     }
+                    .clip(ContinuousCapsule)
+                    .background(c.fillTertiary)
                     .padding(horizontal = 11.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -911,13 +913,13 @@ fun TerminalExtraKeysBar(
                 Box(
                     Modifier
                         .height(30.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(c.fillTertiary)
                         .pressable(Press.Scale) {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onSendKey(code, ctrlLatched, false, false)
                             if (ctrlLatched) ctrlLatched = false
                         }
+                        .clip(ContinuousCapsule)
+                        .background(c.fillTertiary)
                         .padding(horizontal = 11.dp),
                     contentAlignment = Alignment.Center,
                 ) {

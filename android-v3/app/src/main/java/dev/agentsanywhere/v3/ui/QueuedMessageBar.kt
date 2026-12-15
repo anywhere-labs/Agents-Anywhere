@@ -252,9 +252,9 @@ private fun QueuedCircleAction(
     Box(
         Modifier
             .size(34.dp)
+            .pressable(Press.Scale, label = label, onClick = onClick)
             .clip(CircleShape)
-            .background(fill)
-            .pressable(Press.Scale, label = label, onClick = onClick),
+            .background(fill),
         contentAlignment = Alignment.Center,
     ) {
         AASymbol(symbol, size = iconSize, tint = tint)

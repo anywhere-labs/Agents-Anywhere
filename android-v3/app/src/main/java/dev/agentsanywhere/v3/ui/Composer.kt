@@ -729,11 +729,11 @@ fun Composer(
                                     Modifier
                                         .size(34.dp)
                                         .onGloballyPositioned { expandedPlusAnchor = it.boundsInRoot() }
-                                        .clip(CircleShape)
-                                        .background(softChipFill)
                                         .pressable(Press.Scale, enabled = !disabled && !sending && !uploading, label = "插入附件或命令") {
                                             openInsertMenu(expandedPlusAnchor)
-                                        },
+                                        }
+                                        .clip(CircleShape)
+                                        .background(softChipFill),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     AASymbol("Plus", size = 18.dp, tint = c.label.copy(alpha = 0.88f))
@@ -840,15 +840,15 @@ fun Composer(
                                                 Box(
                                                     Modifier
                                                         .size(34.dp)
-                                                        .clip(CircleShape)
-                                                        .background(
-                                                            if (level.isElevatedWarning) c.orange.copy(alpha = if (dark) 0.18f else 0.11f) else softChipFill,
-                                                        )
                                                         .pressable(Press.Scale, enabled = !sending, label = mode.label) {
                                                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                             focusManager.clearFocus()
                                                             optionsSheetOpen = true
-                                                        },
+                                                        }
+                                                        .clip(CircleShape)
+                                                        .background(
+                                                            if (level.isElevatedWarning) c.orange.copy(alpha = if (dark) 0.18f else 0.11f) else softChipFill,
+                                                        ),
                                                     contentAlignment = Alignment.Center,
                                                 ) {
                                                     AASymbol(
@@ -947,12 +947,12 @@ fun Composer(
                                 Box(
                                     Modifier
                                         .size(34.dp)
-                                        .clip(CircleShape)
-                                        .background(c.primaryControlBackground)
                                         .pressable(Press.Scale, label = "停止生成") {
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             onInterrupt()
-                                        },
+                                        }
+                                        .clip(CircleShape)
+                                        .background(c.primaryControlBackground),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Box(
