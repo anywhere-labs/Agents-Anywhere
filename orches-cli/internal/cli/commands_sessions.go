@@ -107,7 +107,12 @@ func (a *App) cacheSessionsFromList(data any) {
 	if !ok {
 		return
 	}
-	mapping := make(map[string]string, len(items))
+	offset := 0
+	if offF, ok := m["offset"].(float64); ok && offF > 0 {
+		offset = int(offF)
+	}
+	upserts := make([]config.SessionCacheUpsert, 0, len(items))
+	itemMaps := make([]map[string]any, 0, len(items))
 	for _, raw := range items {
 		sm, ok := raw.(map[string]any)
 		if !ok {
@@ -115,22 +120,132 @@ func (a *App) cacheSessionsFromList(data any) {
 		}
 		sid, _ := sm["id"].(string)
 		devID, _ := sm["device_id"].(string)
-		if sid != "" && devID != "" {
-			mapping[sid] = devID
+		if sid == "" || devID == "" {
+			continue
+		}
+		devName, _ := sm["device_name"].(string)
+		if devName == "" {
+			devName = a.resolver.lookupDeviceName(devID)
+		}
+		title, _ := sm["title"].(string)
+		agent, _ := sm["agent"].(string)
+		upserts = append(upserts, config.SessionCacheUpsert{
+			SessionID:  sid,
+			DeviceID:   devID,
+			DeviceName: devName,
+			Title:      title,
+			Agent:      agent,
+		})
+		itemMaps = append(itemMaps, sm)
+	}
+	handles := config.RecordSessionList(a.dataDir, offset, upserts)
+	for i, sm := range itemMaps {
+		if i < len(handles) && handles[i] != "" {
+			sm["handle"] = handles[i]
+		}
+		if _, hasName := sm["device_name"]; !hasName && i < len(upserts) && upserts[i].DeviceName != "" {
+			sm["device_name"] = upserts[i].DeviceName
 		}
 	}
-	config.RememberSessionDevices(a.dataDir, mapping)
+}
+
+func (a *App) enrichAndRecordSession(data any, target resolvedSession) resolvedSession {
+	title := target.Title
+	agent := target.Agent
+	devName := target.DeviceName
+	if m, ok := data.(map[string]any); ok {
+		if sm, ok := m["session"].(map[string]any); ok {
+			if t, ok := sm["title"].(string); ok && strings.TrimSpace(t) != "" {
+				title = t
+			}
+			if ag, ok := sm["agent"].(string); ok && strings.TrimSpace(ag) != "" {
+				agent = ag
+			} else if agm, ok := sm["agent"].(map[string]any); ok {
+				if agID, ok := agm["id"].(string); ok && strings.TrimSpace(agID) != "" {
+					agent = agID
+				}
+			}
+			if dn, ok := sm["device_name"].(string); ok && strings.TrimSpace(dn) != "" {
+				devName = dn
+			}
+		}
+	}
+	if devName == "" {
+		devName = a.resolver.lookupDeviceName(target.DeviceID)
+	}
+	saved := config.RecordLastSession(a.dataDir, config.SessionCacheUpsert{
+		SessionID:  target.SessionID,
+		DeviceID:   target.DeviceID,
+		DeviceName: devName,
+		Title:      title,
+		Agent:      agent,
+	})
+	if saved.Handle != "" {
+		target.Handle = saved.Handle
+	}
+	if saved.DeviceName != "" {
+		target.DeviceName = saved.DeviceName
+	}
+	if saved.Title != "" {
+		target.Title = saved.Title
+	}
+	if saved.Agent != "" {
+		target.Agent = saved.Agent
+	}
+	if m, ok := data.(map[string]any); ok {
+		if target.Handle != "" {
+			m["handle"] = target.Handle
+		}
+		if target.DeviceName != "" {
+			if _, exists := m["device_name"]; !exists {
+				m["device_name"] = target.DeviceName
+			}
+		}
+		if sm, ok := m["session"].(map[string]any); ok {
+			if target.Handle != "" {
+				sm["handle"] = target.Handle
+			}
+			if target.DeviceName != "" {
+				if _, exists := sm["device_name"]; !exists {
+					sm["device_name"] = target.DeviceName
+				}
+			}
+		}
+	}
+	return target
+}
+
+func withRetryKeyHint(err error, flagName string, key string, extra string) error {
+	retryNote := fmt.Sprintf("Retry safely with `--%s %s` so this operation is not duplicated.", flagName, key)
+	if extra != "" {
+		retryNote = extra + " " + retryNote
+	}
+	if ce, ok := err.(*mcp.ClientError); ok {
+		cloned := *ce
+		if cloned.Hint != "" {
+			cloned.Hint = cloned.Hint + " " + retryNote
+		} else {
+			cloned.Hint = retryNote
+		}
+		return &cloned
+	}
+	return &mcp.ClientError{
+		Code:     "tool_error",
+		Message:  err.Error(),
+		ExitCode: mcp.ExitError,
+		Hint:     retryNote,
+	}
 }
 
 func (a *App) cmdSessionsRead(ctx context.Context, p *parsedArgs, args []string) int {
 	flagDev, _ := p.lastVal("device")
-	devID, sid, err := a.resolver.resolveDeviceAndSession(ctx, flagDev, args)
+	target, err := a.resolver.resolveSession(ctx, flagDev, args, false)
 	if err != nil {
 		return a.fail(err)
 	}
 	toolArgs := map[string]any{
-		"device_id":  devID,
-		"session_id": sid,
+		"device_id":  target.DeviceID,
+		"session_id": target.SessionID,
 	}
 	if n, ok, err := parseIntFlag(p, "max-turns", 1, 50); err != nil {
 		return a.fail(err)
@@ -161,7 +276,7 @@ func (a *App) cmdSessionsRead(ctx context.Context, p *parsedArgs, args []string)
 	if err != nil {
 		return a.fail(err)
 	}
-	config.RememberSessionDevices(a.dataDir, map[string]string{sid: devID})
+	a.enrichAndRecordSession(out.Data, target)
 	if a.isJSON {
 		return a.emitJSON(out.Mode, out.Tool, out.Data)
 	}
@@ -224,7 +339,7 @@ func (a *App) waitSessionSliced(ctx context.Context, p *parsedArgs, devID, sid s
 
 func (a *App) cmdSessionsWait(ctx context.Context, p *parsedArgs, args []string) int {
 	flagDev, _ := p.lastVal("device")
-	devID, sid, err := a.resolver.resolveDeviceAndSession(ctx, flagDev, args)
+	target, err := a.resolver.resolveSession(ctx, flagDev, args, false)
 	if err != nil {
 		return a.fail(err)
 	}
@@ -240,11 +355,11 @@ func (a *App) cmdSessionsWait(ctx context.Context, p *parsedArgs, args []string)
 	} else if ok {
 		afterTurn = &n
 	}
-	out, timedOut, err := a.waitSessionSliced(ctx, p, devID, sid, timeoutSec, afterTurn)
+	out, timedOut, err := a.waitSessionSliced(ctx, p, target.DeviceID, target.SessionID, timeoutSec, afterTurn)
 	if err != nil {
 		return a.fail(err)
 	}
-	config.RememberSessionDevices(a.dataDir, map[string]string{sid: devID})
+	a.enrichAndRecordSession(out.Data, target)
 	if a.isJSON {
 		code := a.emitJSON(out.Mode, out.Tool, out.Data)
 		if timedOut {
@@ -284,14 +399,20 @@ func (a *App) cmdSessionsCreate(ctx context.Context, p *parsedArgs, args []strin
 		return a.fail(newUsageError("Usage: orches sessions create [device] <agent> [flags]", ""))
 	}
 
-	devID, err := a.resolver.resolveDevice(ctx, devArg)
+	idemKey, _, err := resolveIdempotencyKeyFlags(p, "req_")
+	if err != nil {
+		return a.fail(err)
+	}
+
+	dev, err := a.resolver.resolveDeviceWithMeta(ctx, devArg)
 	if err != nil {
 		return a.fail(err)
 	}
 
 	toolArgs := map[string]any{
-		"device_id": devID,
-		"agent":     agentID,
+		"device_id":       dev.ID,
+		"agent":           agentID,
+		"idempotency_key": idemKey,
 	}
 	if v, ok := p.lastVal("cwd"); ok {
 		toolArgs["cwd"] = v
@@ -305,14 +426,14 @@ func (a *App) cmdSessionsCreate(ctx context.Context, p *parsedArgs, args []strin
 		if err != nil {
 			return a.fail(fmt.Errorf("failed to read --prompt-file %s: %w", pf, err))
 		}
-		prompt = string(raw)
+		prompt = strings.TrimRight(string(raw), "\r\n")
 		hasPrompt = true
 	} else if p.has("stdin") && !hasPrompt {
 		raw, err := io.ReadAll(a.io.Stdin)
 		if err != nil {
 			return a.fail(err)
 		}
-		prompt = string(raw)
+		prompt = strings.TrimRight(string(raw), "\r\n")
 		hasPrompt = true
 	}
 	if hasPrompt && strings.TrimSpace(prompt) != "" {
@@ -339,17 +460,40 @@ func (a *App) cmdSessionsCreate(ctx context.Context, p *parsedArgs, args []strin
 
 	out, err := a.client.CallTool(ctx, "create_session", toolArgs)
 	if err != nil {
-		return a.fail(err)
+		return a.fail(withRetryKeyHint(err, "idempotency-key", idemKey, ""))
 	}
 	m, _ := out.Data.(map[string]any)
 	sid, _ := m["session_id"].(string)
-	if sid == "" {
-		if sm, ok := m["session"].(map[string]any); ok {
+	title, _ := p.lastVal("title")
+	if sm, ok := m["session"].(map[string]any); ok {
+		if sid == "" {
 			sid, _ = sm["id"].(string)
 		}
+		if t, ok := sm["title"].(string); ok && strings.TrimSpace(t) != "" {
+			title = t
+		}
+	}
+	deduplicated, _ := m["deduplicated"].(bool)
+	returnedKey := idemKey
+	if rk, ok := m["idempotency_key"].(string); ok && rk != "" {
+		returnedKey = rk
+	} else if m != nil {
+		m["idempotency_key"] = idemKey
+	}
+
+	target := resolvedSession{
+		DeviceID:   dev.ID,
+		DeviceName: dev.Name,
+		SessionID:  sid,
+		Title:      title,
+		Agent:      agentID,
 	}
 	if sid != "" {
-		config.RememberSessionDevices(a.dataDir, map[string]string{sid: devID})
+		target = a.enrichAndRecordSession(out.Data, target)
+	}
+	cmdRef := target.Handle
+	if cmdRef == "" {
+		cmdRef = format.ShortSessionID(sid)
 	}
 
 	if p.has("wait") && sid != "" {
@@ -359,9 +503,23 @@ func (a *App) cmdSessionsCreate(ctx context.Context, p *parsedArgs, args []strin
 		} else if ok {
 			timeoutSec = n
 		}
-		waitOut, timedOut, err := a.waitSessionSliced(ctx, p, devID, sid, timeoutSec, nil)
+		if !a.isJSON {
+			verb := "Created"
+			if deduplicated {
+				verb = "Reused existing"
+			}
+			fmt.Fprintf(a.io.Stdout, "%s %s %s (idempotency_key: %s).\n", verb, agentID, formatSessionTarget(target, a.style), returnedKey)
+		}
+		waitOut, timedOut, err := a.waitSessionSliced(ctx, p, dev.ID, sid, timeoutSec, nil)
 		if err != nil {
 			return a.fail(err)
+		}
+		a.enrichAndRecordSession(waitOut.Data, target)
+		if wm, ok := waitOut.Data.(map[string]any); ok {
+			wm["idempotency_key"] = returnedKey
+			if deduplicated {
+				wm["deduplicated"] = true
+			}
 		}
 		if a.isJSON {
 			code := a.emitJSON(waitOut.Mode, waitOut.Tool, waitOut.Data)
@@ -380,11 +538,15 @@ func (a *App) cmdSessionsCreate(ctx context.Context, p *parsedArgs, args []strin
 	if a.isJSON {
 		return a.emitJSON(out.Mode, out.Tool, out.Data)
 	}
-	fmt.Fprintf(a.io.Stdout, "Created %s session %s on device %s.\n", agentID, a.style.Cyan(sid), format.ShortID(devID))
-	if hasPrompt {
-		fmt.Fprintf(a.io.Stdout, "Prompt dispatched. Next: `orches sessions wait %s` or `orches sessions read %s`.\n", sid, sid)
+	if deduplicated {
+		fmt.Fprintf(a.io.Stdout, "Reused existing %s %s (deduplicated, idempotency_key: %s).\n", agentID, formatSessionTarget(target, a.style), returnedKey)
 	} else {
-		fmt.Fprintf(a.io.Stdout, "Next: `orches sessions send %s \"<message>\" --wait`.\n", sid)
+		fmt.Fprintf(a.io.Stdout, "Created %s %s (idempotency_key: %s).\n", agentID, formatSessionTarget(target, a.style), returnedKey)
+	}
+	if hasPrompt {
+		fmt.Fprintf(a.io.Stdout, "Prompt dispatched. Next: `orches sessions wait %s` or `orches sessions read %s`.\n", cmdRef, cmdRef)
+	} else {
+		fmt.Fprintf(a.io.Stdout, "Next: `orches sessions send %s \"<message>\" --wait`.\n", cmdRef)
 	}
 	return mcp.ExitOK
 }
@@ -392,43 +554,108 @@ func (a *App) cmdSessionsCreate(ctx context.Context, p *parsedArgs, args []strin
 func (a *App) cmdSessionsSend(ctx context.Context, p *parsedArgs, args []string) int {
 	flagDev, _ := p.lastVal("device")
 	text, hasText := p.lastVal("text")
+	useStdin := p.has("stdin")
 
-	var devArg, sid string
+	if delivery, ok := p.lastVal("delivery"); ok {
+		switch delivery {
+		case "auto", "steer", "queue":
+		default:
+			return a.fail(newUsageError(fmt.Sprintf("Invalid --delivery %q (expected auto, steer, or queue).", delivery), ""))
+		}
+	}
+
+	clientMsgID, _, err := resolveIdempotencyKeyFlags(p, "msg_")
+	if err != nil {
+		return a.fail(err)
+	}
+
+	var devArg, sessionRef string
 	var trailing []string
-	if flagDev != "" {
-		if len(args) == 0 {
-			return a.fail(newUsageError("Usage: orches sessions send [device] <session_id> [text]", ""))
-		}
-		devArg = flagDev
-		sid = args[0]
-		trailing = args[1:]
-	} else if len(args) >= 3 || (len(args) == 2 && (hasText || p.has("stdin"))) {
-		devArg = args[0]
-		sid = args[1]
-		trailing = args[2:]
-	} else if len(args) == 2 {
-		// Ambiguous: `<device> <sid>` vs `<sid> <text>`.
-		// If args[0] contains ':' (composite session id like `codex:...` or `antigravity:...`), it's `<sid> <text>`!
-		if strings.Contains(args[0], ":") {
-			sid = args[0]
-			trailing = args[1:]
-		} else {
+
+	if hasText || useStdin {
+		switch {
+		case flagDev != "":
+			devArg = flagDev
+			if len(args) == 1 && args[0] == "-" && !hasText {
+				useStdin = true
+			} else if len(args) >= 1 {
+				sessionRef = args[0]
+				if len(args) >= 2 && args[1] == "-" && !hasText {
+					useStdin = true
+				}
+			}
+		case len(args) == 0:
+			// Implicit last session with --text or --stdin
+		case len(args) == 1:
+			if args[0] == "-" && !hasText {
+				useStdin = true
+			} else {
+				sessionRef = args[0]
+			}
+		case len(args) == 2:
+			if args[1] == "-" && !hasText {
+				sessionRef = args[0]
+				useStdin = true
+			} else {
+				devArg = args[0]
+				sessionRef = args[1]
+			}
+		default:
 			devArg = args[0]
-			sid = args[1]
+			sessionRef = args[1]
+			if args[2] == "-" && !hasText {
+				useStdin = true
+			}
 		}
-	} else if len(args) == 1 {
-		sid = args[0]
 	} else {
-		return a.fail(newUsageError("Usage: orches sessions send [device] <session_id> <text>", ""))
+		switch {
+		case len(args) == 0:
+			return a.fail(newUsageError(
+				"Missing message text.",
+				"Pass text as an argument, `--text \"...\"`, or pipe via `--stdin` / `-` (e.g. `orches sessions send s1 - <<'EOF'`).",
+			))
+		case len(args) == 1:
+			if args[0] == "-" {
+				devArg = flagDev
+				useStdin = true
+			} else if a.resolver.isLikelySessionRef(args[0]) {
+				return a.fail(newUsageError(
+					fmt.Sprintf("Missing message text for session %q.", args[0]),
+					fmt.Sprintf("Pass the message after %s, use `--text \"...\"`, or pipe via `--stdin` / `-`.", args[0]),
+				))
+			} else {
+				// 1-arg prose -> target implicit last session!
+				devArg = flagDev
+				text = args[0]
+				hasText = true
+			}
+		case flagDev != "":
+			devArg = flagDev
+			sessionRef = args[0]
+			trailing = args[1:]
+		case len(args) == 2:
+			sessionRef = args[0]
+			trailing = args[1:]
+		default:
+			// 3+ args without -d: check if args[0] is a known device name/ID (not a handle/index/composite session id).
+			if _, isDev := a.resolver.tryMatchKnownDevice(ctx, args[0]); isDev {
+				devArg = args[0]
+				sessionRef = args[1]
+				trailing = args[2:]
+			} else {
+				sessionRef = args[0]
+				trailing = args[1:]
+			}
+		}
 	}
 
 	if !hasText {
-		if p.has("stdin") || (len(trailing) == 1 && trailing[0] == "-") {
+		if useStdin || (len(trailing) == 1 && trailing[0] == "-") {
 			raw, err := io.ReadAll(a.io.Stdin)
 			if err != nil {
 				return a.fail(err)
 			}
-			text = string(raw)
+			text = strings.TrimRight(string(raw), "\r\n")
 			hasText = true
 		} else if len(trailing) > 0 {
 			text = strings.Join(trailing, " ")
@@ -436,16 +663,14 @@ func (a *App) cmdSessionsSend(ctx context.Context, p *parsedArgs, args []string)
 		}
 	}
 	if !hasText || strings.TrimSpace(text) == "" {
-		return a.fail(newUsageError("Missing message text.", "Pass text as an argument, --text \"...\", or --stdin."))
+		return a.fail(newUsageError("Missing message text.", "Pass text as an argument, --text \"...\", or --stdin / -."))
 	}
 
-	var devID string
-	var err error
-	if devArg != "" {
-		devID, err = a.resolver.resolveDevice(ctx, devArg)
-	} else {
-		devID, sid, err = a.resolver.resolveDeviceAndSession(ctx, "", []string{sid})
+	var refPos []string
+	if sessionRef != "" {
+		refPos = []string{sessionRef}
 	}
+	target, err := a.resolver.resolveSession(ctx, devArg, refPos, true)
 	if err != nil {
 		return a.fail(err)
 	}
@@ -454,8 +679,8 @@ func (a *App) cmdSessionsSend(ctx context.Context, p *parsedArgs, args []string)
 	var prevSeq *int
 	if p.has("wait") {
 		if pre, preErr := a.client.CallTool(ctx, "read_session", map[string]any{
-			"device_id":  devID,
-			"session_id": sid,
+			"device_id":  target.DeviceID,
+			"session_id": target.SessionID,
 			"max_turns":  1,
 		}); preErr == nil {
 			if m, ok := pre.Data.(map[string]any); ok {
@@ -472,18 +697,35 @@ func (a *App) cmdSessionsSend(ctx context.Context, p *parsedArgs, args []string)
 	}
 
 	toolArgs := map[string]any{
-		"device_id":  devID,
-		"session_id": sid,
-		"text":       text,
+		"device_id":     target.DeviceID,
+		"session_id":    target.SessionID,
+		"text":          text,
+		"client_msg_id": clientMsgID,
 	}
 	if v, ok := p.lastVal("delivery"); ok {
 		toolArgs["delivery"] = v
 	}
 	out, err := a.client.CallTool(ctx, "send_message", toolArgs)
 	if err != nil {
-		return a.fail(err)
+		cmdRef := target.Handle
+		if cmdRef == "" {
+			cmdRef = format.ShortSessionID(target.SessionID)
+		}
+		return a.fail(withRetryKeyHint(err, "client-msg-id", clientMsgID, fmt.Sprintf("If delivery is uncertain, inspect with `orches sessions read %s` or", cmdRef)))
 	}
-	config.RememberSessionDevices(a.dataDir, map[string]string{sid: devID})
+	target = a.enrichAndRecordSession(out.Data, target)
+	m, _ := out.Data.(map[string]any)
+	deduplicated, _ := m["deduplicated"].(bool)
+	returnedKey := clientMsgID
+	if rk, ok := m["client_msg_id"].(string); ok && rk != "" {
+		returnedKey = rk
+	} else if m != nil {
+		m["client_msg_id"] = clientMsgID
+	}
+	cmdRef := target.Handle
+	if cmdRef == "" {
+		cmdRef = format.ShortSessionID(target.SessionID)
+	}
 
 	if p.has("wait") {
 		timeoutSec := 120
@@ -492,9 +734,23 @@ func (a *App) cmdSessionsSend(ctx context.Context, p *parsedArgs, args []string)
 		} else if ok {
 			timeoutSec = n
 		}
-		waitOut, timedOut, err := a.waitSessionSliced(ctx, p, devID, sid, timeoutSec, prevSeq)
+		if !a.isJSON {
+			if deduplicated {
+				fmt.Fprintf(a.io.Stdout, "Message already delivered (deduplicated) to %s (client_msg_id: %s).\n", formatSessionTarget(target, a.style), returnedKey)
+			} else {
+				fmt.Fprintf(a.io.Stdout, "Sent message to %s (client_msg_id: %s).\n", formatSessionTarget(target, a.style), returnedKey)
+			}
+		}
+		waitOut, timedOut, err := a.waitSessionSliced(ctx, p, target.DeviceID, target.SessionID, timeoutSec, prevSeq)
 		if err != nil {
 			return a.fail(err)
+		}
+		a.enrichAndRecordSession(waitOut.Data, target)
+		if wm, ok := waitOut.Data.(map[string]any); ok {
+			wm["client_msg_id"] = returnedKey
+			if deduplicated {
+				wm["deduplicated"] = true
+			}
 		}
 		if a.isJSON {
 			code := a.emitJSON(waitOut.Mode, waitOut.Tool, waitOut.Data)
@@ -513,49 +769,64 @@ func (a *App) cmdSessionsSend(ctx context.Context, p *parsedArgs, args []string)
 	if a.isJSON {
 		return a.emitJSON(out.Mode, out.Tool, out.Data)
 	}
-	fmt.Fprintf(a.io.Stdout, "Sent message to session %s on %s.\nNext: `orches sessions wait %s` or `orches sessions read %s`.\n",
-		a.style.Cyan(sid), format.ShortID(devID), sid, sid)
+	if deduplicated {
+		fmt.Fprintf(a.io.Stdout, "Message already delivered (deduplicated) to %s (client_msg_id: %s).\nNext: `orches sessions wait %s` or `orches sessions read %s`.\n",
+			formatSessionTarget(target, a.style), returnedKey, cmdRef, cmdRef)
+	} else {
+		fmt.Fprintf(a.io.Stdout, "Sent message to %s (client_msg_id: %s).\nNext: `orches sessions wait %s` or `orches sessions read %s`.\n",
+			formatSessionTarget(target, a.style), returnedKey, cmdRef, cmdRef)
+	}
 	return mcp.ExitOK
 }
 
 func (a *App) cmdSessionsStop(ctx context.Context, p *parsedArgs, args []string) int {
 	flagDev, _ := p.lastVal("device")
-	devID, sid, err := a.resolver.resolveDeviceAndSession(ctx, flagDev, args)
+	target, err := a.resolver.resolveSession(ctx, flagDev, args, true)
 	if err != nil {
 		return a.fail(err)
 	}
 	out, err := a.client.CallTool(ctx, "stop_session", map[string]any{
-		"device_id":  devID,
-		"session_id": sid,
+		"device_id":  target.DeviceID,
+		"session_id": target.SessionID,
 	})
 	if err != nil {
 		return a.fail(err)
 	}
+	target = a.enrichAndRecordSession(out.Data, target)
 	if a.isJSON {
 		return a.emitJSON(out.Mode, out.Tool, out.Data)
 	}
-	fmt.Fprintf(a.io.Stdout, "Interrupted running turn on session %s (%s).\n", a.style.Cyan(sid), format.ShortID(devID))
+	fmt.Fprintf(a.io.Stdout, "Interrupted running turn on %s.\n", formatSessionTarget(target, a.style))
 	return mcp.ExitOK
 }
 
 func (a *App) cmdSessionsApprove(ctx context.Context, p *parsedArgs, args []string) int {
 	flagDev, _ := p.lastVal("device")
-	var devID, sid, approvalID string
+	var target resolvedSession
+	var approvalID string
 	var err error
-	if flagDev != "" {
-		if len(args) < 2 {
-			return a.fail(newUsageError("Usage: orches sessions approve -d <device> <session_id> <approval_id> --action <id>", ""))
+	switch {
+	case flagDev != "":
+		if len(args) >= 2 {
+			target, err = a.resolver.resolveSession(ctx, flagDev, []string{args[0]}, true)
+			approvalID = args[1]
+		} else if len(args) == 1 {
+			target, err = a.resolver.resolveSession(ctx, flagDev, nil, true)
+			approvalID = args[0]
+		} else {
+			return a.fail(newUsageError("Usage: orches sessions approve -d <device> [session] <approval_id> --action <id>", ""))
 		}
-		devID, err = a.resolver.resolveDevice(ctx, flagDev)
-		sid, approvalID = args[0], args[1]
-	} else if len(args) >= 3 {
-		devID, err = a.resolver.resolveDevice(ctx, args[0])
-		sid, approvalID = args[1], args[2]
-	} else if len(args) == 2 {
-		devID, sid, err = a.resolver.resolveDeviceAndSession(ctx, "", []string{args[0]})
+	case len(args) >= 3:
+		target, err = a.resolver.resolveSession(ctx, "", []string{args[0], args[1]}, true)
+		approvalID = args[2]
+	case len(args) == 2:
+		target, err = a.resolver.resolveSession(ctx, "", []string{args[0]}, true)
 		approvalID = args[1]
-	} else {
-		return a.fail(newUsageError("Usage: orches sessions approve [device] <session_id> <approval_id> --action <id>", ""))
+	case len(args) == 1:
+		target, err = a.resolver.resolveSession(ctx, "", nil, true)
+		approvalID = args[0]
+	default:
+		return a.fail(newUsageError("Usage: orches sessions approve [device] [session] <approval_id> --action <id>", ""))
 	}
 	if err != nil {
 		return a.fail(err)
@@ -566,12 +837,12 @@ func (a *App) cmdSessionsApprove(ctx context.Context, p *parsedArgs, args []stri
 		actionID, ok = p.lastVal("decision")
 	}
 	if !ok || strings.TrimSpace(actionID) == "" {
-		return a.fail(newUsageError("Missing --action <option_id>.", "Inspect options with `orches sessions read <session_id>`."))
+		return a.fail(newUsageError("Missing --action <option_id>.", "Inspect options with `orches sessions read`."))
 	}
 
 	toolArgs := map[string]any{
-		"device_id":   devID,
-		"session_id":  sid,
+		"device_id":   target.DeviceID,
+		"session_id":  target.SessionID,
 		"approval_id": approvalID,
 		"action_id":   actionID,
 	}
@@ -590,10 +861,15 @@ func (a *App) cmdSessionsApprove(ctx context.Context, p *parsedArgs, args []stri
 	if err != nil {
 		return a.fail(err)
 	}
+	target = a.enrichAndRecordSession(out.Data, target)
 	if a.isJSON {
 		return a.emitJSON(out.Mode, out.Tool, out.Data)
 	}
-	fmt.Fprintf(a.io.Stdout, "Submitted approval %s (action: %s) on session %s.\nNext: `orches sessions wait %s` to monitor progress.\n",
-		approvalID, actionID, a.style.Cyan(sid), sid)
+	cmdRef := target.Handle
+	if cmdRef == "" {
+		cmdRef = format.ShortSessionID(target.SessionID)
+	}
+	fmt.Fprintf(a.io.Stdout, "Submitted approval %s (action: %s) on %s.\nNext: `orches sessions wait %s` to monitor progress.\n",
+		approvalID, actionID, formatSessionTarget(target, a.style), cmdRef)
 	return mcp.ExitOK
 }

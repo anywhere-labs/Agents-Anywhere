@@ -667,12 +667,23 @@ func commandHelpText(cmd string) string {
 
 Subcommands:
   list, ls [--device D]... [-a AGENT] [-C CWD] [-q QUERY] [--state idle|running|waiting|error] [-n LIMIT] [--offset N]
-  read [device] <session_id> [--max-turns N] [--before-turn SEQ] [--role all|user|assistant] [--include-thinking] [--include-tool-details] [--max-chars N]
-  wait [device] <session_id> [--timeout SEC] [--after-turn SEQ] [--include-thinking] [--include-tool-details]
-  create [device] <agent> [-C CWD] [-t TITLE] [-p PROMPT | --prompt-file F] [-m MODEL] [--mode MODE] [--selection K=V]... [-w|--wait] [--timeout SEC]
-  send [device] <session_id> [text | -] [--text TEXT | --stdin] [--delivery auto|steer|queue] [-w|--wait] [--timeout SEC]
-  stop [device] <session_id>
-  approve [device] <session_id> <approval_id> (--action ID | --decision ID) [--answers JSON] [--reason TEXT]
+  read [device] [session] [--max-turns N] [--before-turn SEQ] [--role all|user|assistant] [--include-thinking] [--include-tool-details] [--max-chars N]
+  wait [device] [session] [--timeout SEC] [--after-turn SEQ] [--include-thinking] [--include-tool-details]
+  create [device] <agent> [-C CWD] [-t TITLE] [-p PROMPT | --prompt-file F | --stdin] [-m MODEL] [--mode MODE] [--selection K=V]... [--idempotency-key KEY] [-w|--wait] [--timeout SEC]
+  send [device] [session] [text | -] [--text TEXT | --stdin] [--delivery auto|steer|queue] [--client-msg-id KEY] [-w|--wait] [--timeout SEC]
+  stop [device] [session]
+  approve [device] [session] <approval_id> (--action ID | --decision ID) [--answers JSON] [--reason TEXT]
+
+Session addressing ([session] is optional after read/wait/create/send and defaults to the last session):
+  s1, s2, ...             Stable short handle printed by 'orches sessions'
+  1, 2, ...               1-based index from the most recent 'orches sessions' list
+  <id-prefix> | <title>   Unique ID prefix (e.g. antigravity:d916ffa1 or d916ffa1) or title
+                          (write commands refuse ambiguous matches and echo the resolved target)
+
+Multi-line & retry-safe sending:
+  orches sessions send s1 - <<'EOF'        # Safe for quotes, backticks & multi-line text (or omit s1 for last session)
+  orches sessions create mac codex --prompt-file task.md --idempotency-key req_task_1
+  orches sessions send s1 --stdin --client-msg-id msg_...   # Retry with the printed key if delivery was uncertain
 `
 	case "files":
 		return `Usage: orches files <subcommand> [args...]
