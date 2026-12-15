@@ -584,7 +584,7 @@ private fun SettingsRootPage(
                         AASymbol("Wifi", size = 20.dp, tint = c.label)
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        AAText("内网直连模式", font = AAFonts.headline, weight = 600, color = c.label)
+                        AAText("在局域网内使用", font = AAFonts.headline, weight = 600, color = c.label)
                         AAText(
                             if (state.lanDirectPeers.isEmpty()) {
                                 "未登录云端账号 · 添加局域网或 VPN 电脑即可使用"

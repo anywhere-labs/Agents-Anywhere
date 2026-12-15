@@ -196,7 +196,7 @@ fun SignInScreen(
                             onClick = { activeSheet = ActiveSignInSheet.Manual },
                         )
                         GlassButton(
-                            title = "内网直连（免登录）",
+                            title = "在局域网内使用",
                             symbol = "Wifi",
                             modifier = Modifier.fillMaxWidth(),
                             onClick = { state.enterLanOnlyMode(openAddIfEmpty = true) },

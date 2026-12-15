@@ -543,7 +543,7 @@ fun Sidebar(state: AppState) {
                                     .pressable(Press.Dim, label = "添加工作设备") {
                                         val addItems = buildList {
                                             add(
-                                                MenuItem("添加内网设备（直连 / 扫码）", "Wifi") {
+                                                MenuItem("添加内网设备", "Wifi") {
                                                     state.openAddLanDeviceSheet()
                                                 },
                                             )
