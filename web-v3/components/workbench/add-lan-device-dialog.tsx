@@ -59,7 +59,7 @@ export function AddLanDeviceDialog({
   const [scanning, setScanning] = useState(false)
   const [discovered, setDiscovered] = useState<LanDiscoveredDevice[]>([])
   const [manualInput, setManualInput] = useState("")
-  const [allowRelay, setAllowRelay] = useState(false)
+  const [allowRelay, setAllowRelay] = useState(true)
   const [submitting, setSubmitting] = useState(false)
   const [errorText, setErrorText] = useState<string | null>(null)
 

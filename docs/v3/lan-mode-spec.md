@@ -1,25 +1,28 @@
-# Agents Anywhere v3 — 内网模式与单跳跳板协议规范（LAN Mode & 1-Hop Jump Spec）
+# Agents Anywhere v3 — 本地直连（局域网模式）与单跳中转协议规范
 
-> 状态：定稿实施中（目标分支 `feat/con+fe+dsk/lan-mode`，严格遵循 v3 向后兼容红线：仅新增可选字段与新方法，不破坏 `v3.0.0-beta.8` 客户端）
+> 状态：已落地实施（分支 `feat/con+fe+dsk/lan-mode`，严格遵循 v3 向后兼容红线：仅新增可选字段与新方法，不破坏 `v3.0.0-beta.8` 客户端）
 
 ## 1. 产品定位与核心原则
 
-1. **独立于云端账号的内网工作台（桌面多对端宿主 + 手机单入口轻客户端）**：
-   - **桌面端（工作电脑）**：无论是否登录云端账号，都可开启内网服务并添加多台同局域网或虚拟内网（Tailscale / ZeroTier / EasyTier / WireGuard / 公司 VPN）的工作电脑，同时可担任手机的 1 跳跳板主机。
-   - **手机端（iOS / Android）**：「在局域网内使用」是纯粹的**未登录独立模式**，一次**仅直连 1 台主电脑**；该主电脑上开放单跳跳板的其他内网设备会自动以 1 跳中转出现在手机侧边栏（手机无需二次配对）。登录云端账号后仅使用云端设备体系，不再混加手机直连内网设备。
-   - 不做云端 ↔ 局域网之间的全局自动选路；唯一自动探测仅限于 **单台内网设备的多个内网/虚拟内网候选地址之间** 选出可达地址。
+1. **桌面端「本地直连」多对端宿主 + 手机端「在局域网内使用」单入口轻客户端**：
+   - **桌面端（工作电脑）**：在「设备设置 › 本地直连」提供「允许局域网连接」开关（默认关闭）与「允许远程访问本地直连的设备」列表（每台直连设备单一开关，默认开启），侧边栏 `+` 菜单提供「添加本地直连设备」。无论是否登录云端账号，桌面端均可添加多台同局域网或虚拟内网（Tailscale / ZeroTier / EasyTier / WireGuard / 公司 VPN）的工作电脑，并可作为单跳中转主机：开启对应设备的开关后，其他设备既可通过**机主云端账号中转**（Owner 专属，协作者与云端 MCP 严禁访问），也可通过**局域网直连**经由该主机控制对应的本地直连设备。
+   - **手机端（iOS / Android）**：
+     - **未登录状态**：「在局域网内使用」是纯粹的独立局域网模式，一次**仅直连 1 台主电脑**；该主电脑上开启远程访问的本地直连设备会自动以 1 跳中转出现在手机侧边栏（手机无需二次配对）。
+     - **已登录云端账号**：通过云端账号连接名下在线主机 A 时，可自动发现并控制 A 上开启了远程访问的本地直连设备（严格 1 跳中转，不提供手机端直连内网设备入口）。
+   - 不做云端 ↔ 局域网之间的全局自动选路；唯一自动探测仅限于 **单台本地直连设备的多个内网/虚拟内网候选地址之间** 选出可达地址。
 2. **独立的内网服务权限面（`LanMesh`）**：
    - Connector 在 `LocalMesh`（`127.0.0.1`）和 `RemoteMesh`（云端）之外，维护第三条物理隔离的通道 **`LanMesh`**。
    - 使用本机独立的持久化 `lan_identity`（`lan_device_id = machineId` + 独立 X25519 密钥对）与独立的 `lan_paired_clients` / `lan_peers` 表，与云端账号完全解耦：电脑登录、登出或切换账号不影响内网连接。
    - **强制端到端加密配对（`Noise_IK_25519_AESGCM_SHA256`）**：零明文例外，无论云端是否开启 E2EE。
-   - **零账号权限**：严禁通过 `LanMesh` 访问 `aa.v3.LocalAdmin`、`aa.v3.DeviceAdmin`、机主云盘（`fetch_drive_file` / `push_drive_file`）、云端 FRP 端口预览（`aa.v3.Previews`）、云端配对列表或本机宿主升级。
-3. **严格单跳跳板（Strict 1-Hop Jump Relay）与防绕路红线（Anti-Detour）**：
-   - 桌面端/Connector A 添加了同内网/虚拟内网设备 B 后，可显式为 B 开启「允许经由本机跳板访问」（默认关闭）。
-   - 被跳板设备 B 侧也需显式允许被中继（`allow_being_relayed`，默认关闭，防止借道越权）。
-   - **硬性 1 跳不可穿透红线**：如果被跳板设备 B 自己也添加了其他内网设备 C，通过 B 的 `LanMesh` 以跳板身份（`aa-lan-hop >= 1`）访问时，**B 仅暴露它自己的本地服务，绝不暴露 C，亦绝不允许再次调用 `lan_list_peers` 或 `lan_relay_*`**（在跳板机 A 和目标机 B 两侧同时硬拦截）。
-   - **严格防绕路（Anti-Detour）**：客户端**不应也不能**通过内网或跳板去连接**已经在当前设备列表中的设备**（含本机、已登录账号的云端设备列表、或已直连的内网设备）。`/lan/hello` 与 `LanRelayedPeerInfo` 附带不透明可选字段 `cloud_device_id`（仅 UUID，不含任何账号/邮箱/服务器信息），客户端与 Connector 侧同时比对 `device_id` 与 `cloud_device_id`：
-     - 添加内网设备时：命中本机或已有设备列表直接拦截（`reason: "device_already_in_list"` / `"cannot_add_self"`），mDNS 发现列表同样过滤/置灰不可添加；
-     - 展示跳板子设备时：命中一级设备列表的设备强制过滤隐藏，绝不经由跳板绕路访问。
+   - **零账号权限**：严禁通过 `LanMesh` 访问 `aa.v3.LocalAdmin`、`aa.v3.DeviceAdmin`、机主云盘（`fetch_drive_file` / `push_drive_file`）、云端 FRP 端口预览（`aa.v3.Previews`）、云端配对列表、`lan_set_peer_relay` 或本机宿主升级。
+3. **严格单跳中转（Strict 1-Hop Relay）与防绕路红线（Anti-Detour）**：
+   - 桌面端/Connector A 添加了本地直连设备 B 后，B 的远程访问开关（`allow_relay`）**默认开启**（A/B 侧底层 `allowJumpRelay`、`allowBeingRelayed`、`allowRelayThrough` 同样默认开启，无需多处叠加繁琐开关；所有开关统一在中转主机 A 的「本地直连」页面逐设备管理）。
+   - 只要 A 对 B 开启了远程访问开关，机主的其他设备即可经由 A（通过云端账号 Owner 隧道或直连 A 的 `LanMesh`）以严格 1 跳控制 B；关闭该开关后立即隐藏并阻断中转。
+   - **硬性 1 跳不可穿透红线**：如果被中转设备 B 自己也添加了其他本地直连设备 C，通过 B 的 `LanMesh` 以中转身份（`aa-lan-hop >= 1`）访问时，**B 仅暴露它自己的本地服务，绝不暴露 C，亦绝不允许再次调用 `lan_list_peers`、`lan_set_peer_relay` 或 `lan_relay_*`**（在跳板机 A 和目标机 B 两侧同时硬拦截）。
+   - **协作者与云端 MCP 隔离红线**：云端协作者（`role === "collaborator"`）与云端 MCP（`kind === "mcp" | "control_plane"`）**严禁**调用 `lan_list_peers`、`lan_set_peer_relay` 与 `lan_relay_*`，绝不向协作者暴露机主挂载的内网设备。
+   - **严格防绕路（Anti-Detour）**：客户端**不应也不能**通过本地直连或中转去连接**已经在当前设备列表中的设备**（含本机、已登录账号的云端设备列表、或已直连的本地直连设备）。`/lan/hello` 与 `LanRelayedPeerInfo` 附带不透明可选字段 `cloud_device_id`（仅 UUID，不含任何账号/邮箱/服务器信息），客户端与 Connector 侧同时比对 `device_id` 与 `cloud_device_id`：
+     - 添加本地直连设备时：命中本机或已有设备列表直接拦截（`reason: "device_already_in_list"` / `"cannot_add_self"`），mDNS 发现列表同样置灰不可添加；
+     - 展示中转子设备时：命中一级设备列表的设备强制过滤隐藏，绝不经由中转绕路访问。
 
 ---
 
@@ -171,33 +174,43 @@ aa-lan://v1?id=<lan_device_id>&pk=<e2e_pub_b64url>&p=<port>&h=<host1>,<host2>&n=
 | `aa.v3.Device`（跳板方法） | `lan_list_peers`、`lan_relay_unary`、`lan_relay_stream`、`lan_relay_terminal_attach`（需主开关开启） | **严格禁止（`lan_relay_hop_limit`）** |
 | `aa.v3.LocalAdmin` / `DeviceAdmin` / `Previews` / 云盘 / 云端配对管理 / 宿主升级 | **严格禁止（`lan_scope_forbidden`）** | **严格禁止** |
 
-### 6.2 `aa.v3.Device` 新增跳板方法（全部可选向后兼容）
-- `lan_list_peers()` (`@query`):
-  - `surface === "local"`（本机 Desktop UI）：返回本机全部 `lan_peers`（含完整状态、端点、跳板开关）。
-  - `surface === "lan"` 且 `hop === 0`：仅返回 `allowJumpRelay && peer.allowRelay` 的直连对端（字段：`peer_device_id`, `name`, `device_color`, `platform`, `status`, `relay_host_device_id`, `relay_host_name`, `e2e_public_key`, `last_error`）。
-  - `hop >= 1` 或 `surface === "remote"`：拒绝。
+### 6.2 `aa.v3.Device` 新增中转方法（全部可选向后兼容）
+- `lan_list_peers({ include_disabled?: boolean })` (`@query`):
+  - `surface === "local"`（本机 Desktop UI）：默认返回全部 `lan_peers`（`include_disabled: false` 时仅返回启用项）。
+  - `surface === "remote"` 且 `role === "owner"`（机主云端账号隧道）：`include_disabled: true` 返回全部本地直连设备（供远程在「设备设置 › 本地直连」切换开关），默认仅返回 `allowJumpRelay && peer.allowRelay` 的设备；`relay_host_device_id` 自动归一化为主机 A 的云端 `device_id`。
+  - `surface === "lan"` 且 `hop === 0`：仅返回 `allowJumpRelay && peer.allowRelay` 的直连对端（`relay_host_device_id` 为主机 A 的 `lan_device_id`）。
+  - `hop >= 1`、`role === "collaborator"`、`kind === "mcp" | "control_plane"`：严格拒绝。
+- `lan_set_peer_relay({ peer_device_id, allow_relay })` (`@mutates`, Owner 专属):
+  - 仅允许 `surface === "local"` 或 `surface === "remote"` 且 `role === "owner"`（严禁 `surface === "lan"`、协作者或 MCP 调用），更新指定本地直连设备的 `allow_relay` 并立即广播 `Device/watch` `settings_updated` 通知全端刷新。
 - `lan_relay_unary({ peer_device_id, service, method, payload, timeout_ms? })` (`@mutates`) → `{ payload }`
 - `lan_relay_stream({ peer_device_id, service, method, payload })` (`@stream`) → stream of `{ payload }`
-- `lan_relay_terminal_attach({ peer_device_id, terminal_id, mode?, cols?, rows?, resume_seq?, label? })` (`@mutates` duplex: `TerminalInputFrame` ↔ `TerminalOutputFrame`)
+- `lan_relay_terminal_attach({ peer_device_id, terminal_id, mode?, cols?, rows?, resume_seq?, label? })` (`@mutates` duplex: `LanRelayTerminalInputFrame` ↔ `LanRelayTerminalOutputFrame`)
 - **传递头 `aa-lan-hop`**：
-  - 当调用方来自 `surface === "local"`（本机 Desktop UI 直接操作本机添加的内网设备 B）：Connector 发往 B 时带 `aa-lan-hop: "0"`（直连操作）。
-  - 当调用方来自 `surface === "lan"`（远端内网客户端经由 A 跳板操作 B）：Connector 发往 B 时带 `aa-lan-hop: "1"`；B 侧校验 `allowBeingRelayed && pairedClient.allowRelayThrough`，且硬拦截 B 上所有 `lan_list_peers` / `lan_relay_*`。
+  - 当调用方来自 `surface === "local"`（本机 Desktop UI 直接操作本机添加的本地直连设备 B）：Connector 发往 B 时带 `aa-lan-hop: "0"`（直连操作）。
+  - 当调用方来自 `surface === "lan"`（直连内网客户端）或 `surface === "remote"`（机主云端账号）经由 A 中转操作 B：Connector 发往 B 时带 `aa-lan-hop: "1"`；B 侧硬拦截 B 上所有 `lan_list_peers` / `lan_set_peer_relay` / `lan_relay_*`，确保严格单跳不可穿透。
 
 ---
 
 ## 7. 客户端 UI 约定（全端一致）
 
-1. **侧边栏设备标识**：
-   - 所有内网连接设备（含直连内网设备与跳板内网设备）统一显示 **Wi-Fi 图标 + 设备标志颜色（`device_color`）**，一眼区分于云端设备，保持侧边栏极简清爽。
-2. **设备详情页**：
-   - 直连内网设备显示 `内网直连 · 端到端加密`、当前命中的地址（如 `Wi-Fi · 192.168.1.42:17420` 或 `VPN · 100.88.1.9:17420`）及候选/固定地址管理。
-   - 跳板设备在设备详情页明确显示 **「经由 `<跳板设备名>` 跳转」**（含 `本机 ⇄ <跳板设备名> ⇄ <当前设备名>` 链路状态；跳板机离线时明示原因）。
-3. **移动端局域网单入口模式（iOS / Android，严格对齐）**：
+1. **命名规范**：
+   - 桌面端功能名称：**「本地直连」**（英文 `Local Direct`）；侧边栏 `+` 菜单及添加弹窗：**「添加本地直连设备」**（英文 `Add Local Direct Device`）。
+   - 桌面端「设备设置 › 本地直连」仅包含两大核心区块：
+     1. **「允许局域网连接」**（默认关闭，提示语明确说明端到端加密保护与首次连接需配对；开启后展开配对二维码/链接、可用地址、端口网卡与已配对局域网设备）；
+     2. **「允许远程访问本地直连的设备」**（列出每台本地直连设备，每项单一开关默认开启，开启后支持账号中转与局域网直连访问）。
+   - 移动端未登录启动入口：**「在局域网内使用」**（英文 `Use on Local Network`）。
+2. **侧边栏与详情页设备图标区分**：
+   - **局域网直连设备**（`is_lan && !lan_via_cloud`）：显示 **Wi-Fi 图标 + 设备标志颜色（`device_color`）**。
+   - **云端账号中转设备**（`is_lan && lan_via_cloud`）：显示 **独立中转/跳板图标（Web `WaypointsIcon` / iOS SF Symbol `point.3.connected.trianglepath.dotted` / Android 对应中转矢量图标）+ 设备标志颜色（`device_color`）**，与局域网直连及普通云端设备一目了然区分。
+3. **中转设备详情页与一键跳转中转主机设置**：
+   - 直连设备显示 `本地直连`、当前命中的地址及固定地址/重连/移除控制。
+   - 经由中转主机 A 连接的设备（无论通过账号中转还是局域网中转），在设备详情页概览横幅与「设备设置 › 通用」均明确展示 **「经由「`<A>`」中转连接」**，并提供一键按钮 **「前往「`<A>`」的本地直连设置」**，点击直接跳转并打开中转主机 A 的「本地直连」设置页（在非本机端访问远程在线主机 A 时，直接通过 `lan_list_peers(include_disabled=true)` + `lan_set_peer_relay` 在线管理每台本地直连设备的远程访问开关）。
+4. **移动端局域网单入口模式（iOS / Android，严格对齐）**：
    - **入口与单主设备约束**：
-     - 仅在未登录启动页提供 **「在局域网内使用」**（英文 `Use on Local Network`）入口；登录云端账号后仅展示云端设备，不提供手机端直连内网设备入口。
-     - 手机一次**仅直连 1 台内网主电脑**（不维护多台直连列表，侧边栏不显示「添加内网设备」按钮）。
-     - 连上主电脑 A 后，拉取 `Device/lan_list_peers`，把 A 开放 1 跳跳板的设备直接展示在侧边栏（同样显示 Wi-Fi 图标 + 标志颜色，手机**无需二次配对**），所有业务 RPC 经由 A 的 `Device/lan_relay_*` 透明转发。
-   - **移动端内网模式「设置」页顶部布局**：
+     - 仅在未登录启动页提供 **「在局域网内使用」**（英文 `Use on Local Network`）入口；手机一次**仅直连 1 台内网主电脑**（不维护多台直连列表，侧边栏不显示「添加内网设备」按钮）。
+     - 未登录连上主电脑 A 后，拉取 `Device/lan_list_peers`，把 A 开启远程访问的设备直接展示在侧边栏（手机**无需二次配对**），所有业务 RPC 经由 A 的 `Device/lan_relay_*` 透明转发。
+     - **已登录云端账号时**：移动端对名下已连接的云端在线主机 A 同样拉取 `Device/lan_list_peers()`（静默兼容旧版 Connector），经防绕路去重后展示在侧边栏（以独立彩色中转图标标识），支持点击进入会话/文件/终端并在设备设置中一键跳转到主机 A 的「本地直连」设置。
+   - **移动端未登录内网模式「设置」页顶部布局**：
      - 顶部仅展示当前连接到的**主电脑名称**（替代云端账号卡片），隐藏云盘、云端账号、同步加密、授权应用等云端专属项。
      - 名称下方提供两个操作按钮：
        - **强调主按钮**：**「设备设置」**（`Device Settings`，进入当前所连主电脑的设备设置）；

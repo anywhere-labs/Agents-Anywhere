@@ -583,6 +583,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           getSelfDeviceName: () => this.#activeDeviceName(),
           getDefaultClientLabel: () => this.#activeDeviceName(),
           onPeerChanged: () => {
+            this.#deviceService?.notifySettingsChanged();
             this.#emitStatus();
           },
           onLog: (level, message, fields) => this.#log(level, message, fields),
@@ -2920,6 +2921,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     if (input.pinnedEndpoint !== undefined && input.pinnedEndpoint !== existing.pinnedEndpoint) {
       void this.#lanPeers.disconnectPeer(input.peerDeviceId);
     }
+    this.#deviceService?.notifySettingsChanged();
     this.#emitStatus();
     return this.#lanPeers.toPeerInfo(updated);
   }

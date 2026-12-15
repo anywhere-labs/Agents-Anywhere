@@ -561,7 +561,9 @@ public data class DeviceInstallUpdateResponse(
 )
 
 @Serializable
-public class DeviceServiceLanListPeersRequest()
+public data class DeviceServiceLanListPeersRequest(
+    @SerialName("include_disabled") val includeDisabled: Boolean? = null,
+)
 
 @Serializable
 public data class LanRelayedPeerInfo(
@@ -583,6 +585,17 @@ public data class LanRelayedPeerInfo(
 @Serializable
 public data class LanListPeersResponse(
     val peers: List<LanRelayedPeerInfo>,
+)
+
+@Serializable
+public data class DeviceServiceLanSetPeerRelayRequest(
+    @SerialName("peer_device_id") val peerDeviceId: String,
+    @SerialName("allow_relay") val allowRelay: Boolean,
+)
+
+@Serializable
+public data class LanSetPeerRelayResponse(
+    val peer: LanRelayedPeerInfo,
 )
 
 @Serializable
@@ -968,14 +981,23 @@ public class DeviceClient(private val rpc: MeshCallRpc, private val boundInstanc
     public fun installUpdateAsync(options: CallOptions = CallOptions.DEFAULT): CompletableFuture<DeviceInstallUpdateResponse> =
         rpc.future { installUpdate(options) }
 
-    /** List LAN peers directly added on this machine (local Desktop UI sees all; direct hop=0 LAN clients see only relay-enabled peers; chained hop>=1 callers are always rejected). */
-    public suspend fun lanListPeers(options: CallOptions = CallOptions.DEFAULT): LanListPeersResponse =
-        rpc.unary(SERVICE_NAME, "lan_list_peers", DeviceServiceLanListPeersRequest(), serializer<DeviceServiceLanListPeersRequest>(), serializer<LanListPeersResponse>(), options.withInstance(boundInstance).withIdempotent(true))
+    /** List local direct peers added on this machine (local Desktop UI & remote owner with include_disabled=true see all; remote owner default and direct hop=0 LAN clients see only relay-enabled peers; collaborators, MCP, and chained hop>=1 callers are always rejected). */
+    public suspend fun lanListPeers(includeDisabled: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): LanListPeersResponse =
+        rpc.unary(SERVICE_NAME, "lan_list_peers", DeviceServiceLanListPeersRequest(includeDisabled = includeDisabled), serializer<DeviceServiceLanListPeersRequest>(), serializer<LanListPeersResponse>(), options.withInstance(boundInstance).withIdempotent(true))
 
     /** [lanListPeers] for Java. */
     @JvmOverloads
-    public fun lanListPeersAsync(options: CallOptions = CallOptions.DEFAULT): CompletableFuture<LanListPeersResponse> =
-        rpc.future { lanListPeers(options) }
+    public fun lanListPeersAsync(includeDisabled: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<LanListPeersResponse> =
+        rpc.future { lanListPeers(includeDisabled, options) }
+
+    /** Toggle whether other devices may remotely access a local direct peer through this host (owner-only: local Desktop UI or remote cloud owner; never exposed to collaborators, MCP, or LAN-only clients). */
+    public suspend fun lanSetPeerRelay(peerDeviceId: String, allowRelay: Boolean, options: CallOptions = CallOptions.DEFAULT): LanSetPeerRelayResponse =
+        rpc.unary(SERVICE_NAME, "lan_set_peer_relay", DeviceServiceLanSetPeerRelayRequest(peerDeviceId = peerDeviceId, allowRelay = allowRelay), serializer<DeviceServiceLanSetPeerRelayRequest>(), serializer<LanSetPeerRelayResponse>(), options.withInstance(boundInstance).withIdempotent(true))
+
+    /** [lanSetPeerRelay] for Java. */
+    @JvmOverloads
+    public fun lanSetPeerRelayAsync(peerDeviceId: String, allowRelay: Boolean, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<LanSetPeerRelayResponse> =
+        rpc.future { lanSetPeerRelay(peerDeviceId, allowRelay, options) }
 
     /** Forward a unary business RPC to a directly paired LAN peer (strictly 1 hop; never chains relay/admin/cloud methods). */
     public suspend fun lanRelayUnary(peerDeviceId: String, service: String, method: String, payload: Map<String, JsonElement>? = null, timeoutMs: Long? = null, options: CallOptions = CallOptions.DEFAULT): LanRelayPayload =

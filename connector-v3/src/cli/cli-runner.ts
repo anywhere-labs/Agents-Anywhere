@@ -2302,9 +2302,9 @@ export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promis
 
         if (sub === "peer-add") {
           const target = parsed.positionals[2] ?? lastVal(parsed, "uri") ?? lastVal(parsed, "endpoint");
-          if (!target) throw new CliUsageError("Usage: anywhere-cli lan peer-add <aa-lan://...|host:port> [--relay]");
+          if (!target) throw new CliUsageError("Usage: anywhere-cli lan peer-add <aa-lan://...|host:port> [--no-relay]");
           const isUri = target.trim().toLowerCase().startsWith("aa-lan://");
-          const allowRelay = parsed.booleans.has("relay") ? true : undefined;
+          const allowRelay = parsed.booleans.has("no-relay") ? false : parsed.booleans.has("relay") ? true : undefined;
           const label = lastVal(parsed, "label");
           const res = await live.localAdmin.lan_peer_pair_start(
             isUri ? target : undefined,

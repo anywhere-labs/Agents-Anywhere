@@ -4,8 +4,8 @@ import type { CallOptions, MeshCallRpc, RpcStream } from "meshcall/web"
 import { DEVICE_COLOR_PALETTE, resolveDeviceColor } from "@/components/workbench/device-status"
 import { enV3 } from "@/lib/locales/en-v3"
 import { zhCNV3 } from "@/lib/locales/zh-CN-v3"
-import { createLocalLanRelayRpc } from "@/lib/mesh/device-tunnel"
-import { isLanDevice, isLanRelayedDevice, type DeviceRecord } from "@/lib/types/v3"
+import { createLocalLanRelayRpc, DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import { isCloudRelayedLanDevice, isLanDevice, isLanRelayedDevice, type DeviceRecord } from "@/lib/types/v3"
 import { isRemoteEncryptedDevice } from "@/lib/workbench/tree"
 
 function makeDevice(overrides: Partial<DeviceRecord> = {}): DeviceRecord {
@@ -33,15 +33,43 @@ describe("LAN Mode UI helpers & invariants", () => {
       lan_relay_host_id: "dev_mac",
       lan_relay_host_name: "Mac Studio",
     })
+    const cloudRelayedLan = makeDevice({
+      id: "dev_cloud_hop",
+      is_lan: true,
+      lan_via_cloud: true,
+      lan_relay_host_id: "dev_cloud_mac",
+      lan_relay_host_name: "Office Mac",
+    })
 
     expect(isLanDevice(cloudDev)).toBe(false)
     expect(isLanRelayedDevice(cloudDev)).toBe(false)
+    expect(isCloudRelayedLanDevice(cloudDev)).toBe(false)
 
     expect(isLanDevice(directLan)).toBe(true)
     expect(isLanRelayedDevice(directLan)).toBe(false)
+    expect(isCloudRelayedLanDevice(directLan)).toBe(false)
 
     expect(isLanDevice(relayedLan)).toBe(true)
     expect(isLanRelayedDevice(relayedLan)).toBe(true)
+    expect(isCloudRelayedLanDevice(relayedLan)).toBe(false)
+
+    expect(isLanDevice(cloudRelayedLan)).toBe(true)
+    expect(isLanRelayedDevice(cloudRelayedLan)).toBe(true)
+    expect(isCloudRelayedLanDevice(cloudRelayedLan)).toBe(true)
+  })
+
+  it("distinguishes direct local LAN peers from cloud-relayed peers in DeviceTunnelManager", () => {
+    const mgr = new DeviceTunnelManager("acct_1", null)
+    mgr.setLanPeerIds(["peer_direct"])
+    mgr.setCloudRelayedPeers([
+      [
+        "peer_cloud_hop",
+        { id: "host_cloud_a", mode_hint: "normal", presence: "online" },
+      ],
+    ])
+    expect(mgr.isLanPeer({ id: "peer_direct", is_lan: true })).toBe(true)
+    expect(mgr.isLanPeer({ id: "peer_cloud_hop", is_lan: true, lan_via_cloud: true })).toBe(false)
+    expect(mgr.isLanPeer({ id: "peer_cloud_hop", is_lan: true })).toBe(false)
   })
 
   it("never classifies LAN peers as unpaired remote cloud encrypted devices", () => {
@@ -78,6 +106,10 @@ describe("LAN Mode UI helpers & invariants", () => {
     const enLanKeys = Object.keys(enV3).filter((k) => k.startsWith("lan.")).sort()
     expect(zhLanKeys.length).toBeGreaterThan(50)
     expect(zhLanKeys).toEqual(enLanKeys)
+    expect(zhCNV3["lan.tab"]).toBe("本地直连")
+    expect(zhCNV3["lan.sidebarAddLan"]).toBe("添加本地直连设备")
+    expect(zhCNV3["lan.enableLabel"]).toBe("允许局域网连接")
+    expect(zhCNV3["lan.remoteAccessTitle"]).toBe("允许远程访问本地直连的设备")
 
     const forbiddenJargon = /\b(Noise_IK|X25519|mtun_|HMAC-SHA256|mDNS)\b/i
     for (const key of zhLanKeys) {

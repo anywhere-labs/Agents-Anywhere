@@ -28,6 +28,8 @@ import type { TemporarySessionContext } from "@/lib/workbench/tree"
 export type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence"> & {
   e2e_public_key_hint?: string | null
   is_lan?: boolean
+  lan_via_cloud?: boolean
+  lan_relay_host_id?: string | null
 }
 
 export interface DeviceInfoState {
@@ -368,10 +370,20 @@ export function useDevice(deviceId: string | null | undefined, opts: { load?: bo
             presence: device.presence,
             e2e_public_key_hint: device.e2e_public_key_hint ?? null,
             ...(device.is_lan ? { is_lan: true } : {}),
+            ...(device.lan_via_cloud ? { lan_via_cloud: true } : {}),
+            ...(device.lan_relay_host_id ? { lan_relay_host_id: device.lan_relay_host_id } : {}),
           }
         : null,
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [device?.id, device?.mode_hint, device?.presence, device?.e2e_public_key_hint, device?.is_lan]
+    [
+      device?.id,
+      device?.mode_hint,
+      device?.presence,
+      device?.e2e_public_key_hint,
+      device?.is_lan,
+      device?.lan_via_cloud,
+      device?.lan_relay_host_id,
+    ]
   )
   const trust = deviceId ? deviceTrusts[deviceId] : undefined
   const encrypted = device?.mode_hint === "encrypted" || Boolean(trust)

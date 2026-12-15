@@ -73,8 +73,8 @@ export const DEFAULT_LAN_SETTINGS: LanSettings = {
   selectedInterfaces: [],
   customEndpoints: [],
   mdnsEnabled: true,
-  allowJumpRelay: false,
-  allowBeingRelayed: false,
+  allowJumpRelay: true,
+  allowBeingRelayed: true,
 };
 
 export interface LanPairedClientRecord {
@@ -245,7 +245,7 @@ export function normalizeLanSettings(raw: Partial<LanSettings> | null | undefine
     selectedInterfaces,
     customEndpoints,
     mdnsEnabled: raw.mdnsEnabled !== false,
-    allowJumpRelay: Boolean(raw.allowJumpRelay),
-    allowBeingRelayed: Boolean(raw.allowBeingRelayed),
+    allowJumpRelay: raw.allowJumpRelay !== false,
+    allowBeingRelayed: raw.allowBeingRelayed !== false,
   };
 }

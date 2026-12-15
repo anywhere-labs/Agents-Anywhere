@@ -3,11 +3,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
 import {
   CheckIcon,
+  ChevronRightIcon,
   CopyIcon,
   LoaderCircleIcon,
   PlusIcon,
   RefreshCwIcon,
   Trash2Icon,
+  WaypointsIcon,
   WifiIcon,
   XIcon,
 } from "lucide-react"
@@ -22,8 +24,9 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { resolveDeviceColor } from "@/components/workbench/device-status"
-import { Card, Group, Row } from "@/components/workbench/settings-parts"
+import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
+import type { DeviceTunnelManager, LanRelayedPeerInfo, TunnelDeviceTarget } from "@/lib/mesh/device-tunnel"
 import {
   getDesktopBridge,
   type LanPairedClientInfo,
@@ -33,6 +36,7 @@ import {
 } from "@/lib/platform/desktop"
 import { buildQrSvgPath, encodeQrMatrix } from "@/lib/qr/qr-svg"
 import { useWorkbench } from "@/lib/state/workbench-context"
+import type { DeviceRecord } from "@/lib/types/v3"
 import { isImeComposing } from "@/lib/ui/ime"
 import { cn } from "@/lib/utils"
 
@@ -254,22 +258,6 @@ export function DeviceLanSettings({ active }: { active: boolean }) {
     }
   }
 
-  const handleToggleClientRelay = async (client: LanPairedClientInfo, next: boolean) => {
-    if (!bridge?.lan) return
-    setBusyId(client.client_pub_key)
-    try {
-      const updated = await bridge.lan.updatePairedClient({
-        client_pub_key: client.client_pub_key,
-        allow_relay_through: next,
-      })
-      setClients((prev) => prev.map((c) => (c.client_pub_key === updated.client_pub_key ? updated : c)))
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusyId(null)
-    }
-  }
-
   const handleRevokeClient = async () => {
     if (!bridge?.lan || !revokeClientTarget) return
     setBusyId(revokeClientTarget.client_pub_key)
@@ -342,9 +330,8 @@ export function DeviceLanSettings({ active }: { active: boolean }) {
 
   return (
     <div className="space-y-6">
-      {/* Main enable toggle + status */}
+      {/* Block 1: Allow Local Network Connections (default OFF) */}
       <div className="space-y-2.5">
-        <p className="text-xs leading-relaxed text-muted-foreground">{t("lan.desc")}</p>
         <Card>
           <Row label={t("lan.enableLabel")} hint={t("lan.enableHint")}>
             <Badge variant={status.running ? "success" : status.last_error ? "destructive" : "secondary"}>
@@ -439,171 +426,10 @@ export function DeviceLanSettings({ active }: { active: boolean }) {
         </Group>
       )}
 
-      {/* Port, Network Interfaces & Custom Endpoints */}
-      <Group title={t("lan.networkGroup")}>
-        <Card>
-          <Row label={t("lan.portLabel")} hint={t("lan.portHint")}>
-            <Input
-              value={portDraft}
-              onChange={(e) => setPortDraft(e.target.value.replace(/[^0-9]/g, ""))}
-              onBlur={handlePortCommit}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !isImeComposing(e)) handlePortCommit()
-              }}
-              disabled={saving}
-              inputMode="numeric"
-              className="h-8 w-24 text-right font-mono text-xs tabular-nums"
-            />
-          </Row>
-          <Row label={t("lan.mdnsLabel")} hint={t("lan.mdnsHint")}>
-            <Switch
-              checked={status.mdns_enabled}
-              disabled={saving}
-              onCheckedChange={(checked) => void applyPatch({ mdns_enabled: checked })}
-            />
-          </Row>
-          <div className="space-y-2.5 py-3.5">
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-sm font-medium text-foreground">{t("lan.bindModeLabel")}</p>
-              <div className="inline-flex rounded-lg bg-muted/70 p-0.5 text-xs">
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => void applyPatch({ bind_mode: "all", selected_interfaces: [] }, { toastOnSuccess: true })}
-                  className={cn(
-                    "rounded-md px-2.5 py-1 transition-colors",
-                    status.bind_mode === "all"
-                      ? "bg-background font-medium text-foreground shadow-xs"
-                      : "text-muted-foreground hover:text-foreground"
-                  )}
-                >
-                  {t("lan.bindAll")}
-                </button>
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => {
-                    const defaults =
-                      status.selected_interfaces.length > 0
-                        ? status.selected_interfaces
-                        : status.interfaces.filter((i) => i.default_included).map((i) => i.name)
-                    void applyPatch({ bind_mode: "selected", selected_interfaces: defaults })
-                  }}
-                  className={cn(
-                    "rounded-md px-2.5 py-1 transition-colors",
-                    status.bind_mode === "selected"
-                      ? "bg-background font-medium text-foreground shadow-xs"
-                      : "text-muted-foreground hover:text-foreground"
-                  )}
-                >
-                  {t("lan.bindSelected")}
-                </button>
-              </div>
-            </div>
-            {status.bind_mode === "selected" && status.interfaces.length > 0 && (
-              <div className="space-y-1.5 pt-1">
-                <p className="text-xs text-muted-foreground">{t("lan.selectInterfacesHint")}</p>
-                <div className="grid gap-1.5 sm:grid-cols-2">
-                  {status.interfaces
-                    .filter((i) => i.kind !== "virtual_bridge" || status.selected_interfaces.includes(i.name))
-                    .map((iface) => {
-                      const checked = status.selected_interfaces.includes(iface.name)
-                      return (
-                        <button
-                          key={`${iface.name}:${iface.address}`}
-                          type="button"
-                          disabled={saving}
-                          onClick={() => handleToggleInterface(iface.name)}
-                          className={cn(
-                            "flex items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs ring-1 transition-colors",
-                            checked
-                              ? "bg-primary/10 text-foreground ring-primary/40"
-                              : "bg-background/60 text-muted-foreground ring-border/60 hover:bg-muted/60"
-                          )}
-                        >
-                          <span className="min-w-0 truncate font-medium">{iface.label}</span>
-                          <span className="ml-2 shrink-0 font-mono text-[11px] tabular-nums">{iface.address}</span>
-                        </button>
-                      )
-                    })}
-                </div>
-              </div>
-            )}
-          </div>
-          <div className="space-y-2 py-3.5">
-            <div>
-              <p className="text-sm font-medium text-foreground">{t("lan.customEndpointsLabel")}</p>
-              <p className="text-xs text-muted-foreground">{t("lan.customEndpointsHint")}</p>
-            </div>
-            <div className="flex items-center gap-2">
-              <Input
-                value={customDraft}
-                onChange={(e) => setCustomDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !isImeComposing(e)) handleAddCustomEndpoint()
-                }}
-                placeholder={t("lan.customEndpointPlaceholder")}
-                disabled={saving}
-                className="h-8 flex-1 font-mono text-xs"
-              />
-              <Button
-                type="button"
-                size="sm"
-                variant="secondary"
-                disabled={saving || !customDraft.trim()}
-                onClick={handleAddCustomEndpoint}
-              >
-                <PlusIcon className="size-3.5" />
-                {t("lan.addCustomEndpoint")}
-              </Button>
-            </div>
-            {status.custom_endpoints.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {status.custom_endpoints.map((ep) => (
-                  <span
-                    key={ep}
-                    className="inline-flex items-center gap-1 rounded-lg bg-muted/60 px-2 py-1 font-mono text-xs ring-1 ring-border/50"
-                  >
-                    {ep}
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveCustomEndpoint(ep)}
-                      className="text-muted-foreground hover:text-foreground"
-                      aria-label={`Remove ${ep}`}
-                    >
-                      <XIcon className="size-3" />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
-        </Card>
-      </Group>
-
-      {/* 1-Hop Jump Relay settings */}
-      <Group title={t("lan.relayGroup")}>
-        <Card>
-          <Row label={t("lan.allowJumpRelayLabel")} hint={t("lan.allowJumpRelayHint")}>
-            <Switch
-              checked={status.allow_jump_relay}
-              disabled={saving}
-              onCheckedChange={(checked) => void applyPatch({ allow_jump_relay: checked }, { refreshQrAfter: false })}
-            />
-          </Row>
-          <Row label={t("lan.allowBeingRelayedLabel")} hint={t("lan.allowBeingRelayedHint")}>
-            <Switch
-              checked={status.allow_being_relayed}
-              disabled={saving}
-              onCheckedChange={(checked) => void applyPatch({ allow_being_relayed: checked }, { refreshQrAfter: false })}
-            />
-          </Row>
-        </Card>
-      </Group>
-
-      {/* Added outbound LAN peers (and per-peer relay switches) */}
+      {/* Block 2: Allow Remote Access to Local Direct Devices (single switch per peer, default ON) */}
       <Group
-        title={t("lan.peersTitle")}
+        title={t("lan.remoteAccessTitle")}
+        description={t("lan.remoteAccessDesc")}
         action={
           <Button type="button" size="xs" variant="ghost" onClick={openAddLanDevice}>
             <PlusIcon className="size-3.5" />
@@ -635,15 +461,13 @@ export function DeviceLanSettings({ active }: { active: boolean }) {
                       </p>
                     </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-3">
-                    <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                      <span>{t("lan.pairedClientAllowRelay")}</span>
-                      <Switch
-                        checked={peer.allow_relay}
-                        disabled={busy || !status.allow_jump_relay}
-                        onCheckedChange={(checked) => void handleTogglePeerRelay(peer, checked)}
-                      />
-                    </label>
+                  <div className="flex shrink-0 items-center gap-2.5">
+                    <Switch
+                      checked={peer.allow_relay}
+                      disabled={busy}
+                      aria-label={peer.name}
+                      onCheckedChange={(checked) => void handleTogglePeerRelay(peer, checked)}
+                    />
                     <Button
                       type="button"
                       size="icon-xs"
@@ -662,49 +486,185 @@ export function DeviceLanSettings({ active }: { active: boolean }) {
         </Card>
       </Group>
 
-      {/* Paired inbound LAN clients */}
-      <Group title={t("lan.pairedClientsTitle")}>
-        <Card>
-          {clients.length === 0 ? (
-            <div className="py-4 text-xs text-muted-foreground">{t("lan.pairedClientsEmpty")}</div>
-          ) : (
-            clients.map((client) => {
-              const busy = busyId === client.client_pub_key
-              return (
-                <div key={client.client_pub_key} className="flex items-center justify-between gap-3 py-3">
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-medium text-foreground">{client.client_label}</p>
-                    <p className="truncate text-xs text-muted-foreground">
-                      {formatPlatformLabel(client.platform)} · {client.paired_at.slice(0, 10)}
-                    </p>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-3">
-                    {status.allow_being_relayed && (
-                      <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                        <span>{t("lan.pairedClientAllowRelay")}</span>
-                        <Switch
-                          checked={client.allow_relay_through}
-                          disabled={busy}
-                          onCheckedChange={(checked) => void handleToggleClientRelay(client, checked)}
-                        />
-                      </label>
+      {/* Block 3: Port, Network Interfaces & Custom Endpoints (shown when LAN listening is enabled) */}
+      {status.enabled && (
+        <Group title={t("lan.networkGroup")}>
+          <Card>
+            <Row label={t("lan.portLabel")} hint={t("lan.portHint")}>
+              <Input
+                value={portDraft}
+                onChange={(e) => setPortDraft(e.target.value.replace(/[^0-9]/g, ""))}
+                onBlur={handlePortCommit}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !isImeComposing(e)) handlePortCommit()
+                }}
+                disabled={saving}
+                inputMode="numeric"
+                className="h-8 w-24 text-right font-mono text-xs tabular-nums"
+              />
+            </Row>
+            <Row label={t("lan.mdnsLabel")} hint={t("lan.mdnsHint")}>
+              <Switch
+                checked={status.mdns_enabled}
+                disabled={saving}
+                onCheckedChange={(checked) => void applyPatch({ mdns_enabled: checked })}
+              />
+            </Row>
+            <div className="space-y-2.5 py-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-sm font-medium text-foreground">{t("lan.bindModeLabel")}</p>
+                <div className="inline-flex rounded-lg bg-muted/70 p-0.5 text-xs">
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void applyPatch({ bind_mode: "all", selected_interfaces: [] }, { toastOnSuccess: true })}
+                    className={cn(
+                      "rounded-md px-2.5 py-1 transition-colors",
+                      status.bind_mode === "all"
+                        ? "bg-background font-medium text-foreground shadow-xs"
+                        : "text-muted-foreground hover:text-foreground"
                     )}
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      disabled={busy}
-                      onClick={() => setRevokeClientTarget(client)}
-                    >
-                      {t("lan.pairedClientRevoke")}
-                    </Button>
+                  >
+                    {t("lan.bindAll")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => {
+                      const defaults =
+                        status.selected_interfaces.length > 0
+                          ? status.selected_interfaces
+                          : status.interfaces.filter((i) => i.default_included).map((i) => i.name)
+                      void applyPatch({ bind_mode: "selected", selected_interfaces: defaults })
+                    }}
+                    className={cn(
+                      "rounded-md px-2.5 py-1 transition-colors",
+                      status.bind_mode === "selected"
+                        ? "bg-background font-medium text-foreground shadow-xs"
+                        : "text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    {t("lan.bindSelected")}
+                  </button>
+                </div>
+              </div>
+              {status.bind_mode === "selected" && status.interfaces.length > 0 && (
+                <div className="space-y-1.5 pt-1">
+                  <p className="text-xs text-muted-foreground">{t("lan.selectInterfacesHint")}</p>
+                  <div className="grid gap-1.5 sm:grid-cols-2">
+                    {status.interfaces
+                      .filter((i) => i.kind !== "virtual_bridge" || status.selected_interfaces.includes(i.name))
+                      .map((iface) => {
+                        const checked = status.selected_interfaces.includes(iface.name)
+                        return (
+                          <button
+                            key={`${iface.name}:${iface.address}`}
+                            type="button"
+                            disabled={saving}
+                            onClick={() => handleToggleInterface(iface.name)}
+                            className={cn(
+                              "flex items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs ring-1 transition-colors",
+                              checked
+                                ? "bg-primary/10 text-foreground ring-primary/40"
+                                : "bg-background/60 text-muted-foreground ring-border/60 hover:bg-muted/60"
+                            )}
+                          >
+                            <span className="min-w-0 truncate font-medium">{iface.label}</span>
+                            <span className="ml-2 shrink-0 font-mono text-[11px] tabular-nums">{iface.address}</span>
+                          </button>
+                        )
+                      })}
                   </div>
                 </div>
-              )
-            })
-          )}
-        </Card>
-      </Group>
+              )}
+            </div>
+            <div className="space-y-2 py-3.5">
+              <div>
+                <p className="text-sm font-medium text-foreground">{t("lan.customEndpointsLabel")}</p>
+                <p className="text-xs text-muted-foreground">{t("lan.customEndpointsHint")}</p>
+              </div>
+              <div className="flex items-center gap-2">
+                <Input
+                  value={customDraft}
+                  onChange={(e) => setCustomDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !isImeComposing(e)) handleAddCustomEndpoint()
+                  }}
+                  placeholder={t("lan.customEndpointPlaceholder")}
+                  disabled={saving}
+                  className="h-8 flex-1 font-mono text-xs"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  disabled={saving || !customDraft.trim()}
+                  onClick={handleAddCustomEndpoint}
+                >
+                  <PlusIcon className="size-3.5" />
+                  {t("lan.addCustomEndpoint")}
+                </Button>
+              </div>
+              {status.custom_endpoints.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {status.custom_endpoints.map((ep) => (
+                    <span
+                      key={ep}
+                      className="inline-flex items-center gap-1 rounded-lg bg-muted/60 px-2 py-1 font-mono text-xs ring-1 ring-border/50"
+                    >
+                      {ep}
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveCustomEndpoint(ep)}
+                        className="text-muted-foreground hover:text-foreground"
+                        aria-label={`Remove ${ep}`}
+                      >
+                        <XIcon className="size-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          </Card>
+        </Group>
+      )}
+
+      {/* Block 4: Paired inbound LAN clients (shown when enabled or when previously paired clients exist) */}
+      {(status.enabled || clients.length > 0) && (
+        <Group title={t("lan.pairedClientsTitle")}>
+          <Card>
+            {clients.length === 0 ? (
+              <div className="py-4 text-xs text-muted-foreground">{t("lan.pairedClientsEmpty")}</div>
+            ) : (
+              clients.map((client) => {
+                const busy = busyId === client.client_pub_key
+                return (
+                  <div key={client.client_pub_key} className="flex items-center justify-between gap-3 py-3">
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium text-foreground">{client.client_label}</p>
+                      <p className="truncate text-xs text-muted-foreground">
+                        {formatPlatformLabel(client.platform)} · {client.paired_at.slice(0, 10)}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() => setRevokeClientTarget(client)}
+                      >
+                        {t("lan.pairedClientRevoke")}
+                      </Button>
+                    </div>
+                  </div>
+                )
+              })
+            )}
+          </Card>
+        </Group>
+      )}
 
       <ConfirmDialog
         open={Boolean(revokeClientTarget)}
@@ -732,24 +692,218 @@ export function DeviceLanSettings({ active }: { active: boolean }) {
 }
 
 /**
- * Per-peer LAN connection controls rendered inside Device Settings › General when viewing a LAN peer device.
+ * Remote owner's view of an owned cloud host's Local Direct peers (`Device Settings › 本地直连`):
+ * lists every local direct device attached to that host with its single remote-access toggle.
+ */
+export function RemoteHostLanSettings({
+  active,
+  device,
+  deviceName,
+  tunnelManager,
+  online,
+  unpaired,
+}: {
+  active: boolean
+  device: TunnelDeviceTarget
+  deviceName: string
+  tunnelManager: DeviceTunnelManager | null
+  online: boolean
+  unpaired: boolean
+}) {
+  const { t } = useI18n()
+  const { refreshCloudRelayedPeers } = useWorkbench()
+  const [peers, setPeers] = useState<LanRelayedPeerInfo[]>([])
+  const [supported, setSupported] = useState(true)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [busyId, setBusyId] = useState<string | null>(null)
+
+  const loadPeers = useCallback(async () => {
+    if (!tunnelManager || !online || unpaired) {
+      setLoading(false)
+      return
+    }
+    setLoading(true)
+    setError(null)
+    try {
+      const res = await tunnelManager.listDeviceLanPeers(device, true)
+      setSupported(res.supported)
+      setPeers(res.peers)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setLoading(false)
+    }
+  }, [device, online, tunnelManager, unpaired])
+
+  useEffect(() => {
+    if (!active) return
+    void loadPeers()
+  }, [active, loadPeers])
+
+  const handleToggle = async (peer: LanRelayedPeerInfo, allow: boolean) => {
+    if (!tunnelManager) return
+    setBusyId(peer.peer_device_id)
+    try {
+      const updated = await tunnelManager.setDeviceLanPeerRelay(device, peer.peer_device_id, allow)
+      setPeers((prev) => prev.map((p) => (p.peer_device_id === updated.peer_device_id ? updated : p)))
+      await refreshCloudRelayedPeers(device.id)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  if (unpaired) {
+    return (
+      <Card>
+        <Note>{t("lan.remoteHostUnpaired", { host: deviceName })}</Note>
+      </Card>
+    )
+  }
+
+  if (!online) {
+    return (
+      <Card>
+        <Note>{t("lan.remoteHostOffline", { host: deviceName })}</Note>
+      </Card>
+    )
+  }
+
+  if (loading) {
+    return (
+      <div className="flex items-center gap-2 py-8 text-sm text-muted-foreground">
+        <LoaderCircleIcon className="size-4 animate-spin" />
+        <span>{t("common.loading")}</span>
+      </div>
+    )
+  }
+
+  if (error) {
+    return (
+      <Card className="p-4">
+        <p className="text-sm text-destructive">{error}</p>
+        <Button size="sm" variant="outline" className="mt-3" onClick={() => void loadPeers()}>
+          <RefreshCwIcon className="size-3.5" />
+          {t("wb.retry")}
+        </Button>
+      </Card>
+    )
+  }
+
+  if (!supported) {
+    return (
+      <Card>
+        <Note>{t("lan.remoteHostUnavailable")}</Note>
+      </Card>
+    )
+  }
+
+  return (
+    <div className="space-y-6">
+      <Group title={t("lan.remoteAccessTitle")} description={t("lan.remoteAccessDesc")}>
+        <Card>
+          {peers.length === 0 ? (
+            <div className="py-4 text-xs text-muted-foreground">{t("lan.peersEmpty")}</div>
+          ) : (
+            peers.map((peer) => {
+              const color = resolveDeviceColor(peer.peer_device_id, peer.device_color)
+              const busy = busyId === peer.peer_device_id
+              return (
+                <div key={peer.peer_device_id} className="flex items-center justify-between gap-3 py-3">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <WifiIcon
+                      className={cn(
+                        "size-4 shrink-0",
+                        peer.status === "online" ? color.textClass : "text-muted-foreground/45"
+                      )}
+                      strokeWidth={2.2}
+                    />
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium text-foreground">{peer.name}</p>
+                      <p className="truncate font-mono text-[11px] text-muted-foreground tabular-nums">
+                        {peer.active_endpoint ?? (peer.status === "online" ? t("devices.online") : t("devices.offline"))}
+                      </p>
+                    </div>
+                  </div>
+                  <Switch
+                    checked={peer.allow_relay !== false}
+                    disabled={busy}
+                    aria-label={peer.name}
+                    onCheckedChange={(checked) => void handleToggle(peer, checked)}
+                  />
+                </div>
+              )
+            })
+          )}
+        </Card>
+      </Group>
+      <p className="px-1 text-xs leading-relaxed text-muted-foreground">
+        {t("lan.remoteHostLocalOnlyNote", { host: deviceName })}
+      </p>
+    </div>
+  )
+}
+
+/**
+ * Per-peer Local Direct connection controls rendered inside Device Settings › General when viewing a LAN/relayed device.
  */
 export function LanPeerConnectionSection({
-  peerDeviceId,
+  device,
+  onNavigateHostSettings,
   onRemoved,
 }: {
-  peerDeviceId: string
+  device: Pick<DeviceRecord, "id" | "lan_via_cloud" | "lan_relay_host_id" | "lan_relay_host_name">
+  onNavigateHostSettings?: (hostDeviceId: string) => void
   onRemoved?: () => void
 }) {
   const { t } = useI18n()
   const { lanPeers, refreshLanPeers } = useWorkbench()
   const bridge = getDesktopBridge()
   const peer = useMemo(
-    () => lanPeers.find((p) => p.peer_device_id === peerDeviceId) ?? null,
-    [lanPeers, peerDeviceId]
+    () => lanPeers.find((p) => p.peer_device_id === device.id) ?? null,
+    [lanPeers, device.id]
   )
   const [busy, setBusy] = useState(false)
   const [confirmRemove, setConfirmRemove] = useState(false)
+
+  // Relayed device (via cloud account or LAN jump host): direct user to the relay host's Local Direct settings.
+  if (device.lan_relay_host_id && device.lan_relay_host_name) {
+    const hostId = device.lan_relay_host_id
+    const hostName = device.lan_relay_host_name
+    return (
+      <Group title={t("lan.detailRelayedTitle", { host: hostName })}>
+        <Card>
+          <div className="space-y-3 py-3.5">
+            <div className="flex items-start gap-2.5">
+              {device.lan_via_cloud ? (
+                <WaypointsIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" strokeWidth={2.2} />
+              ) : (
+                <WifiIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" strokeWidth={2.2} />
+              )}
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {t("lan.relayedSettingsHint", { host: hostName })}
+              </p>
+            </div>
+            {onNavigateHostSettings && (
+              <div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => onNavigateHostSettings(hostId)}
+                >
+                  {t("lan.jumpToRelayHostSettings", { host: hostName })}
+                  <ChevronRightIcon className="size-3.5" />
+                </Button>
+              </div>
+            )}
+          </div>
+        </Card>
+      </Group>
+    )
+  }
 
   if (!peer || !bridge?.lan) return null
 

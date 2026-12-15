@@ -29,6 +29,7 @@ import {
   Settings2Icon,
   SquarePenIcon,
   UsersIcon,
+  WaypointsIcon,
   WifiIcon,
   XIcon,
 } from "lucide-react"
@@ -59,6 +60,7 @@ import { DeviceAgents } from "@/components/workbench/device-agents"
 import { DeviceLogsPanel } from "@/components/workbench/device-logs-panel"
 import { DevicePreviewsPanel } from "@/components/workbench/device-previews-panel"
 import { DeviceSettingsDialog, type DeviceSection } from "@/components/workbench/device-settings-dialog"
+import { buildDeviceSettingsDeepLink } from "@/components/workbench/device-settings-signpost"
 import { SessionStatusIndicator, useDeviceState } from "@/components/workbench/device-status"
 import { E2eeLockBadge } from "@/components/workbench/e2ee-lock-badge"
 import { FileBrowser } from "@/components/workbench/file-browser"
@@ -79,7 +81,13 @@ import { jitteredBackoffMs, sleepAbortableWithWake } from "@/lib/platform/networ
 import { useRouteParams } from "@/lib/platform/route-params"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { isImeComposing } from "@/lib/ui/ime"
-import { isLanDevice, isSharedDevice, type ProjectRecordView, type SessionSummary } from "@/lib/types/v3"
+import {
+  isCloudRelayedLanDevice,
+  isLanDevice,
+  isSharedDevice,
+  type ProjectRecordView,
+  type SessionSummary,
+} from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { isInstalled, type ListedAgent } from "@/lib/workbench/agents"
 import { deviceInfoCache, useDevice, useTemporarySessionContext } from "@/lib/workbench/device-info"
@@ -359,6 +367,7 @@ function DeviceWorkbenchPageInner() {
   const { device, tunnelDevice, trust, encrypted, info, reload, tunnelManager } = useDevice(deviceId)
   const isLocal = Boolean(device?.is_local || isLocalDevice(deviceId))
   const isLan = Boolean(device && isLanDevice(device))
+  const isCloudRelayed = Boolean(device && isCloudRelayedLanDevice(device))
   const isShared = Boolean(device && isSharedDevice(device))
   const sharedOwner = device?.owner_display_name?.trim() || t("devices.sharedBadge")
   const unpaired = encrypted && !trust && !isLocal && !isLan
@@ -1068,7 +1077,15 @@ function DeviceWorkbenchPageInner() {
               title={liveDeviceState.label}
               className="flex shrink-0 items-center gap-1.5 text-sm text-muted-foreground"
             >
-              {isLan ? (
+              {isCloudRelayed ? (
+                <WaypointsIcon
+                  aria-hidden="true"
+                  className={cn(
+                    "size-3.5 shrink-0",
+                    !online ? "text-muted-foreground/50" : degraded ? "text-warning" : deviceColor.textClass
+                  )}
+                />
+              ) : isLan ? (
                 <WifiIcon
                   aria-hidden="true"
                   className={cn(
@@ -1088,7 +1105,9 @@ function DeviceWorkbenchPageInner() {
             </span>
             {isLan && device.lan_relay_host_name && (
               <Badge variant="secondary" className="shrink-0">
-                {t("lan.badgeRelayed", { host: device.lan_relay_host_name })}
+                {t(isCloudRelayed ? "lan.badgeCloudRelayed" : "lan.badgeRelayed", {
+                  host: device.lan_relay_host_name,
+                })}
               </Badge>
             )}
             {encrypted && <E2eeLockBadge paired={Boolean(trust || isLocalDevice(device.id) || isLan)} compact className="shrink-0" />}
@@ -1163,13 +1182,23 @@ function DeviceWorkbenchPageInner() {
                 {isLan && (
                   <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-card px-4 py-3 ring-1 ring-border/70">
                     <div className="flex min-w-0 items-center gap-2.5">
-                      <WifiIcon
-                        aria-hidden="true"
-                        className={cn(
-                          "size-4 shrink-0",
-                          !online ? "text-muted-foreground/50" : degraded ? "text-warning" : deviceColor.textClass
-                        )}
-                      />
+                      {isCloudRelayed ? (
+                        <WaypointsIcon
+                          aria-hidden="true"
+                          className={cn(
+                            "size-4 shrink-0",
+                            !online ? "text-muted-foreground/50" : degraded ? "text-warning" : deviceColor.textClass
+                          )}
+                        />
+                      ) : (
+                        <WifiIcon
+                          aria-hidden="true"
+                          className={cn(
+                            "size-4 shrink-0",
+                            !online ? "text-muted-foreground/50" : degraded ? "text-warning" : deviceColor.textClass
+                          )}
+                        />
+                      )}
                       <div className="min-w-0">
                         <p className="truncate text-sm font-medium text-foreground">
                           {device.lan_relay_host_name
@@ -1179,10 +1208,12 @@ function DeviceWorkbenchPageInner() {
                         <p className="truncate text-xs text-muted-foreground">
                           {device.lan_relay_host_name
                             ? online
-                              ? t("lan.detailRelayedHint", {
-                                  host: device.lan_relay_host_name,
-                                  target: device.name,
-                                })
+                              ? isCloudRelayed
+                                ? t("lan.detailCloudRelayedHint", { host: device.lan_relay_host_name })
+                                : t("lan.detailRelayedHint", {
+                                    host: device.lan_relay_host_name,
+                                    target: device.name,
+                                  })
                               : t("lan.detailRelayedOffline", { host: device.lan_relay_host_name })
                             : device.lan_endpoint
                               ? `${t("lan.detailDirectHint")} · ${device.lan_endpoint}`
@@ -1190,17 +1221,31 @@ function DeviceWorkbenchPageInner() {
                         </p>
                       </div>
                     </div>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="xs"
-                      onClick={() => {
-                        setSettingsSection("general")
-                        setSettingsOpen(true)
-                      }}
-                    >
-                      {t("lan.detailManage")}
-                    </Button>
+                    {device.lan_relay_host_id && device.lan_relay_host_name ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={() =>
+                          router.push(buildDeviceSettingsDeepLink(device.lan_relay_host_id!, "lan"))
+                        }
+                      >
+                        {t("lan.jumpToRelayHostSettings", { host: device.lan_relay_host_name })}
+                        <ChevronRightIcon className="size-3.5" />
+                      </Button>
+                    ) : (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={() => {
+                          setSettingsSection("general")
+                          setSettingsOpen(true)
+                        }}
+                      >
+                        {t("lan.detailManage")}
+                      </Button>
+                    )}
                   </div>
                 )}
                 <DeviceAgents

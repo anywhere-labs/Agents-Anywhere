@@ -135,6 +135,12 @@ export const LanListPeersResponseSchema = z
   })
   .meta({ id: "LanListPeersResponse" });
 
+export const LanSetPeerRelayResponseSchema = z
+  .object({
+    peer: LanRelayedPeerInfoSchema,
+  })
+  .meta({ id: "LanSetPeerRelayResponse" });
+
 export const LanRelayPayloadSchema = z
   .object({
     payload: z.record(z.string(), z.unknown()),
@@ -517,7 +523,9 @@ export class DeviceService {
         terminal_proxy: proxyConfigToWire(settings.terminalProxy),
       },
       ...(lanEndpoints && lanEndpoints.length > 0 ? { lan_endpoints: lanEndpoints } : {}),
-      ...(isLan ? { lan_relay_enabled: lanSettings.allowJumpRelay } : {}),
+      ...(isLan || (caller?.surface === "remote" && caller.role !== "collaborator")
+        ? { lan_relay_enabled: lanSettings.allowJumpRelay }
+        : {}),
     };
   }
 
@@ -1520,7 +1528,16 @@ export class DeviceService {
     return { accepted: true as const, state };
   }
 
-  // ── 1-hop LAN jump relay (local Desktop UI + direct hop=0 LanMesh clients only) ───────────────────────────────
+  // ── 1-hop LAN / Cloud-Account jump relay (local Desktop UI, owner Cloud tunnel, and direct hop=0 LanMesh clients) ──
+
+  private resolveRelayHostDeviceId(caller: CallerIdentity): string {
+    if (caller.surface === "lan") {
+      return this.stateDb.getOrCreateLanIdentity().deviceId;
+    }
+    const activeProfileId = this.stateDb.getActiveProfileId();
+    const binding = activeProfileId ? this.stateDb.getProfile(activeProfileId)?.binding ?? null : null;
+    return binding?.deviceId ?? this.stateDb.getMachineId();
+  }
 
   private assertLanRelayCaller(
     ctx: RpcContext,
@@ -1528,8 +1545,27 @@ export class DeviceService {
     peerDeviceId?: string,
   ): { caller: CallerIdentity; forwardHop: number } {
     const caller = this.resolveCaller(ctx);
+    if (caller.kind === "mcp" || caller.kind === "control_plane") {
+      throw mcpForbiddenError("aa.v3.Device");
+    }
     if (caller.surface === "remote") {
-      throw lanScopeForbiddenError("aa.v3.Device", methodName);
+      if (caller.role === "collaborator") {
+        throw collaboratorForbiddenError("aa.v3.Device", methodName);
+      }
+      const lanSettings = this.stateDb.getLanSettings();
+      if (!lanSettings.allowJumpRelay) {
+        throw lanRelayNotPermittedError("lan_relay_disabled", "Remote access to local direct devices is disabled on this host");
+      }
+      if (peerDeviceId !== undefined) {
+        const peer = this.stateDb.getLanPeer(peerDeviceId);
+        if (!peer || !peer.allowRelay) {
+          throw lanRelayNotPermittedError(
+            "lan_relay_disabled",
+            "Remote access is not enabled for the requested local direct device",
+          );
+        }
+      }
+      return { caller, forwardHop: 1 };
     }
     if (caller.surface === "lan") {
       if ((caller.lanHop ?? 0) >= 1) {
@@ -1551,21 +1587,41 @@ export class DeviceService {
       return { caller, forwardHop: 1 };
     }
     // surface === "local": machine's own Desktop UI directly reaching its paired LAN peers (hop 0)
-    if (caller.kind === "mcp" || caller.kind === "control_plane") {
-      throw mcpForbiddenError("aa.v3.Device");
-    }
     return { caller, forwardHop: 0 };
   }
 
   @query({
     description:
-      "List LAN peers directly added on this machine (local Desktop UI sees all; direct hop=0 LAN clients see only relay-enabled peers; chained hop>=1 callers are always rejected).",
+      "List local direct peers added on this machine (local Desktop UI & remote owner with include_disabled=true see all; remote owner default and direct hop=0 LAN clients see only relay-enabled peers; collaborators, MCP, and chained hop>=1 callers are always rejected).",
+    input: {
+      include_disabled: z.boolean().optional(),
+    },
     output: LanListPeersResponseSchema,
   })
-  async lan_list_peers(ctx: RpcContext): Promise<{ peers: LanRelayedPeerInfo[] }> {
+  async lan_list_peers(
+    include_disabled: boolean | undefined,
+    ctx: RpcContext,
+  ): Promise<{ peers: LanRelayedPeerInfo[] }> {
     const caller = this.resolveCaller(ctx);
+    if (caller.kind === "mcp" || caller.kind === "control_plane") {
+      throw mcpForbiddenError("aa.v3.Device");
+    }
+    const relayHostDeviceId = this.resolveRelayHostDeviceId(caller);
     if (caller.surface === "remote") {
-      throw lanScopeForbiddenError("aa.v3.Device", "lan_list_peers");
+      if (caller.role === "collaborator") {
+        throw collaboratorForbiddenError("aa.v3.Device", "lan_list_peers");
+      }
+      if (include_disabled === true) {
+        return {
+          peers: this.lanPeers ? this.lanPeers.listRelayedPeers({ includeDisabled: true, relayHostDeviceId }) : [],
+        };
+      }
+      if (!this.stateDb.getLanSettings().allowJumpRelay) {
+        return { peers: [] };
+      }
+      return {
+        peers: this.lanPeers ? this.lanPeers.listRelayedPeers({ includeDisabled: false, relayHostDeviceId }) : [],
+      };
     }
     if (caller.surface === "lan") {
       if ((caller.lanHop ?? 0) >= 1) {
@@ -1574,9 +1630,47 @@ export class DeviceService {
       if (!this.stateDb.getLanSettings().allowJumpRelay) {
         return { peers: [] };
       }
-      return { peers: this.lanPeers ? this.lanPeers.listRelayedPeers({ includeDisabled: false }) : [] };
+      return {
+        peers: this.lanPeers ? this.lanPeers.listRelayedPeers({ includeDisabled: false, relayHostDeviceId }) : [],
+      };
     }
-    return { peers: this.lanPeers ? this.lanPeers.listRelayedPeers({ includeDisabled: true }) : [] };
+    return {
+      peers: this.lanPeers
+        ? this.lanPeers.listRelayedPeers({ includeDisabled: include_disabled !== false, relayHostDeviceId })
+        : [],
+    };
+  }
+
+  @mutates({
+    description:
+      "Toggle whether other devices may remotely access a local direct peer through this host (owner-only: local Desktop UI or remote cloud owner; never exposed to collaborators, MCP, or LAN-only clients).",
+    idempotent: true,
+    input: {
+      peer_device_id: z.string().min(1),
+      allow_relay: z.boolean(),
+    },
+    output: LanSetPeerRelayResponseSchema,
+  })
+  async lan_set_peer_relay(
+    peer_device_id: string,
+    allow_relay: boolean,
+    ctx: RpcContext,
+  ): Promise<{ peer: LanRelayedPeerInfo }> {
+    const caller = this.resolveCaller(ctx);
+    if (caller.kind === "mcp" || caller.kind === "control_plane") {
+      throw mcpForbiddenError("aa.v3.Device");
+    }
+    if (caller.surface === "lan") {
+      throw lanScopeForbiddenError("aa.v3.Device", "lan_set_peer_relay");
+    }
+    if (caller.surface === "remote" && caller.role === "collaborator") {
+      throw collaboratorForbiddenError("aa.v3.Device", "lan_set_peer_relay");
+    }
+    if (!this.lanPeers) {
+      throw new MeshCallError("unimplemented", "LAN peer pool is not configured", { retryable: false });
+    }
+    const peer = this.lanPeers.setPeerAllowRelay(peer_device_id, allow_relay, this.resolveRelayHostDeviceId(caller));
+    return { peer };
   }
 
   @mutates({
