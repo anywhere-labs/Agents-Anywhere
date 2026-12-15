@@ -69,6 +69,7 @@ import {
   type DeviceInfo,
   type DeviceWatchEvent,
   type FsListResponse,
+  type FsMkdirResponse,
   type FsReadResponse,
   type FsWriteResponse,
   type ProjectRecord,
@@ -2766,6 +2767,16 @@ export class DeviceTunnelManager {
   ): Promise<FsWriteResponse> {
     return this.withRefresh(device, (mesh) =>
       new DeviceClient(mesh, device.id).fs_write(filePath, content, encoding)
+    )
+  }
+
+  makeDir(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    dirPath: string,
+    recursive = false
+  ): Promise<FsMkdirResponse> {
+    return this.withRefresh(device, (mesh) =>
+      new DeviceClient(mesh, device.id).fs_mkdir(dirPath, recursive)
     )
   }
 

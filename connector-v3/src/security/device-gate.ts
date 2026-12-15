@@ -65,6 +65,7 @@ export const DEVICE_READ_ONLY_METHODS: ReadonlySet<string> = new Set([
 /** Explicit mutating `aa.v3.Device` methods permitted for MCP when `allowMcp` is enabled (never for `control_plane`). */
 export const MCP_DEVICE_WRITE_METHODS: ReadonlySet<string> = new Set([
   "fs_write",
+  "fs_mkdir",
   "push_drive_file",
 ]);
 
@@ -133,6 +134,7 @@ export const COLLABORATOR_ALLOWED_METHODS: ReadonlyMap<string, ReadonlySet<strin
       "fs_stat",
       "fs_read",
       "fs_write",
+      "fs_mkdir",
       "git_status",
       "git_diff",
       "save_attachment",

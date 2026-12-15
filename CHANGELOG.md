@@ -18,6 +18,7 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 在 Web、Desktop、iOS 与 Android 的「选择目录」弹窗中新增「新建文件夹」入口，支持在设备当前浏览目录下直接创建并进入新子文件夹，并兼容旧版 Connector 优雅提示升级。（[#1132](https://github.com/anywhere-labs/Agents-Anywhere/pull/1132)）
 - 内置支持 Oh My Pi（`omp`）：自动探测本机安装路径（含 `~/.local/bin/omp`、`$PI_INSTALL_DIR/omp`、`~/.bun/bin/omp`、Homebrew 及 Windows 预编译二进制路径），支持官方免 Bun 脚本、Homebrew 与 npm 一键安装、版本检查（`omp update --check`）与一键更新（`omp update`），通过原生 ACP（`omp acp`）驱动会话、模型与思考强度切换及计划模式；接入双路径鉴权检测（`~/.omp/agent/agent.db` 凭据库、`models.yml` 与环境变量）与 `omp login` 终端登录，新增 `~/.omp/agent/models.yml` 与 `config.yml` 原生多协议模型网关直写与无损恢复驱动（支持 `anywhere-cli config` 全套命令），并同步补齐 Web、iOS 与 Android 的 Oh My Pi 品牌图标、默认临时目录及帮助中心说明。（[#1131](https://github.com/anywhere-labs/Agents-Anywhere/pull/1131)）
 - 修复 Windows 桌面版启动或扫描 Codex 等 npm 封装 Agent 时频繁弹出黑色命令行窗口的问题：自动解包多层 `.cmd` 包装并将 Codex、GitHub Copilot 等自带原生程序的封装直接指向底层 `.exe`，为其余 Node.js 封装 Agent 注入隐藏窗口保护，同时优化受管 npm 工具包装优先使用系统 `node.exe` 并为 PowerShell 安装命令启用隐藏窗口模式。
 - 优化安装 Agent 体验并改进首次引导「显示更多 Agent」流程：一键安装现实时显示分阶段进度条、百分比或已用时与可展开日志，并在进度区明确提示「安装会在设备后台继续进行，关闭此窗口不会中断」（关闭弹窗、切换页面或刷新后后台安装仍会继续完成并同步状态）；首次引导中的入口现更名为「显示更多 Agent」并改为二级弹窗展示，关闭后直接回到引导页继续后续步骤，不再跳过登录与设备设置。
