@@ -2166,6 +2166,19 @@ export default function SessionWorkspacePage() {
       openThread: (threadId) => {
         router.push(sessionHref(deviceId, threadId))
       },
+      canOpenMention: (mention) =>
+        mention.kind === "session" ||
+        mention.kind === "device" ||
+        (mention.kind === "file" && !mention.isDir && mention.deviceId === deviceId),
+      openMention: (mention) => {
+        if (mention.kind === "session") {
+          router.push(sessionHref(mention.deviceId, mention.sessionId))
+        } else if (mention.kind === "device") {
+          router.push(`/devices/${encodeURIComponent(mention.deviceId)}`)
+        } else if (mention.kind === "file" && !mention.isDir && mention.deviceId === deviceId) {
+          panelOpenRef.current.openPath(resolveDevicePath(mention.path, cwd))
+        }
+      },
       copy,
       rewind: canRewind
         ? (messageId, filesRestorable) => {

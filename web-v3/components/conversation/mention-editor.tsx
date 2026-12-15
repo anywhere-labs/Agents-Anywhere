@@ -22,6 +22,7 @@ import { cn } from "@/lib/utils"
 import {
   detectAtTrigger,
   hasComposerContent,
+  mentionTooltip,
   normalizeSegments,
   segmentsEqual,
   type ComposerMention,
@@ -160,21 +161,6 @@ const LOCK_PATHS = [
   "M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Z",
 ]
 const X_PATHS = ["M18 6 6 18", "m6 6 12 12"]
-
-function mentionTooltip(mention: ComposerMention): string {
-  switch (mention.kind) {
-    case "session":
-      return `${mention.label} · ${mention.agentName} · ${mention.deviceName}`
-    case "project":
-      return `${mention.cwd} · ${mention.deviceName}`
-    case "agent":
-      return `${mention.agentName} (${mention.agentId}) · ${mention.deviceName}`
-    case "device":
-      return `${mention.deviceName} (${mention.deviceId})`
-    case "file":
-      return `${mention.path} · ${mention.deviceName}`
-  }
-}
 
 /** Build an atomic, non-editable inline pill DOM element styled purely with semantic Anywhere UI tokens. */
 function createMentionPillElement(

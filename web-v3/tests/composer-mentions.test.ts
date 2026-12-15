@@ -1,6 +1,12 @@
+import { titleFromMessage } from "@/lib/workbench/title"
+import { readFileSync } from "node:fs"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+
 import { describe, expect, it } from "vitest"
 
 import {
+  appendPromptToSegments,
   appendTextToSegments,
   compileComposerPrompt,
   decodeComposerDraft,
@@ -9,14 +15,37 @@ import {
   hasComposerContent,
   hasMentions,
   normalizeSegments,
+  parseCompiledComposerPrompt,
   segmentsEqual,
+  segmentsToDisplayText,
   type AgentMention,
+  type CompilePromptContext,
   type ComposerSegment,
   type DeviceMention,
   type FileMention,
   type ProjectMention,
   type SessionMention,
 } from "@/lib/workbench/composer-mentions"
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const VECTORS_PATH = path.resolve(__dirname, "..", "..", "contracts", "aa-v3", "composer-mentions-vectors.json")
+
+interface MentionVectorsFile {
+  compile_and_parse_cases: Array<{
+    name: string
+    context: {
+      current_device_id: string | null
+      is_orches_assistant: boolean
+      locale: "zh-CN" | "en"
+    }
+    segments: ComposerSegment[]
+    expected_compiled: string
+    expected_display_text: string
+  }>
+  non_matching_raw_inputs: string[]
+}
+
+const VECTORS = JSON.parse(readFileSync(VECTORS_PATH, "utf8")) as MentionVectorsFile
 
 const SAMPLE_SESSION: SessionMention = {
   kind: "session",
@@ -150,79 +179,72 @@ describe("composer draft serialization & normalization", () => {
   })
 })
 
-describe("compileComposerPrompt", () => {
+describe("compileComposerPrompt & parseCompiledComposerPrompt (Option B SSOT vectors)", () => {
   it("returns plain trimmed text unchanged when no mentions are present", () => {
     const compiled = compileComposerPrompt([{ type: "text", text: "  just plain text  " }], {
       currentDeviceId: "mac",
       locale: "zh-CN",
     })
     expect(compiled).toBe("just plain text")
+    expect(parseCompiledComposerPrompt(compiled)).toBeNull()
   })
 
-  it("expands all 5 resource types inline and appends deduplicated orches CLI guidance", () => {
-    const segments: ComposerSegment[] = [
-      { type: "text", text: "请参考" },
+  for (const vec of VECTORS.compile_and_parse_cases) {
+    it(`matches SSOT vector: ${vec.name}`, () => {
+      const ctx: CompilePromptContext = {
+        currentDeviceId: vec.context.current_device_id,
+        isOrchesAssistant: vec.context.is_orches_assistant,
+        locale: vec.context.locale,
+      }
+      const compiled = compileComposerPrompt(vec.segments, ctx)
+      expect(compiled).toBe(vec.expected_compiled)
+
+      const parsed = parseCompiledComposerPrompt(compiled)
+      expect(parsed).not.toBeNull()
+      expect(parsed!.segments).toEqual(normalizeSegments(vec.segments))
+      expect(parsed!.displayText).toBe(vec.expected_display_text)
+      expect(segmentsToDisplayText(parsed!.segments)).toBe(vec.expected_display_text)
+
+      // Lossless re-compilation produces byte-for-byte identical wire output
+      expect(compileComposerPrompt(parsed!.segments, ctx)).toBe(vec.expected_compiled)
+    })
+  }
+
+  it("returns null for plain text, legacy guidance format, and malformed/orphan <aa-refs> blocks", () => {
+    for (const raw of VECTORS.non_matching_raw_inputs) {
+      expect(parseCompiledComposerPrompt(raw)).toBeNull()
+    }
+  })
+
+  it("restores mention pills when injecting a sent/queued compiled prompt back into the composer", () => {
+    const compiled = compileComposerPrompt(
+      [
+        { type: "text", text: "请看 " },
+        { type: "mention", mention: SAMPLE_SESSION },
+        { type: "text", text: " 和 " },
+        { type: "mention", mention: SAMPLE_FILE_LOCAL },
+      ],
+      { currentDeviceId: "mac", locale: "zh-CN" }
+    )
+
+    // Into empty composer (rewind / queue edit)
+    const restoredEmpty = appendPromptToSegments([], compiled)
+    expect(restoredEmpty).toEqual([
+      { type: "text", text: "请看 " },
       { type: "mention", mention: SAMPLE_SESSION },
-      { type: "text", text: "和" },
-      { type: "mention", mention: SAMPLE_PROJECT },
-      { type: "text", text: "，修改" },
+      { type: "text", text: " 和 " },
       { type: "mention", mention: SAMPLE_FILE_LOCAL },
-      { type: "text", text: "以及" },
-      { type: "mention", mention: SAMPLE_FILE_REMOTE },
-      { type: "text", text: "，必要时让" },
-      { type: "mention", mention: SAMPLE_AGENT },
-      { type: "text", text: "在" },
-      { type: "mention", mention: SAMPLE_DEVICE },
-      { type: "text", text: "上复核" },
-      // Duplicate mention should still expand inline, but appear only once in guidance.
-      { type: "mention", mention: SAMPLE_SESSION },
-    ]
+    ])
 
-    const compiled = compileComposerPrompt(segments, { currentDeviceId: "mac", locale: "zh-CN" })
+    // Appended after existing draft content
+    const restoredAfter = appendPromptToSegments([{ type: "text", text: "补充：" }], compiled)
+    expect(restoredAfter[0]).toEqual({ type: "text", text: "补充：\n请看 " })
+    expect(restoredAfter[1]).toEqual({ type: "mention", mention: SAMPLE_SESSION })
 
-    // Inline expansions
-    expect(compiled).toContain("「修复自动更新」(`session:antigravity:abc-123`, Antigravity @ MacBook Pro)")
-    expect(compiled).toContain("dsh-desktop (`C:\\code\\dsh-desktop`, HUAWEI-MateBook-Pro)")
-    expect(compiled).toContain("`/Users/me/Agents-Anywhere/web-v3/composer.tsx`")
-    expect(compiled).toContain("`C:\\My Projects\\README.md` (HUAWEI-MateBook-Pro)")
-    expect(compiled).toContain("Codex (`codex` @ HUAWEI-MateBook-Pro)")
-    expect(compiled).toContain("HUAWEI-MateBook-Pro (`device:win`)")
+    // Also decodes cleanly through decodeComposerDraft (used when rewinding turn 0)
+    expect(decodeComposerDraft(compiled)).toEqual(restoredEmpty)
 
-    // Exact orches CLI guidance commands
-    expect(compiled).toContain("orches sessions read mac antigravity:abc-123 --max-turns 6")
-    expect(compiled).toContain('orches sessions send mac antigravity:abc-123 "<message>" --delivery auto --wait')
-    expect(compiled).toContain('orches files ls win "C:\\\\code\\\\dsh-desktop"')
-    expect(compiled).toContain('orches files read mac "/Users/me/Agents-Anywhere/web-v3/composer.tsx"')
-    expect(compiled).toContain('orches files read win "C:\\\\My Projects\\\\README.md"')
-    expect(compiled).toContain('orches sessions create win codex -C "<cwd>" -p "<prompt>" --wait')
-    expect(compiled).toContain("orches projects win")
-    expect(compiled).toContain("当前设备可直接读取本地路径")
-
-    // Deduplicated guidance lines for repeated session mention
-    const sessionGuidanceCount = compiled.split("orches sessions read mac antigravity:abc-123").length - 1
-    expect(sessionGuidanceCount).toBe(1)
-  })
-
-  it("notes E2EE restriction for encrypted remote devices and supports Orches assistant MCP guidance", () => {
-    const encryptedCompiled = compileComposerPrompt(
-      [
-        { type: "text", text: "Check " },
-        { type: "mention", mention: SAMPLE_ENCRYPTED_DEVICE },
-      ],
-      { currentDeviceId: "mac", locale: "en" }
-    )
-    expect(encryptedCompiled).toContain("Secret Mac (`device:secret-mac`)")
-    expect(encryptedCompiled).toContain("End-to-end encrypted device (excluded from cloud `orches` MCP)")
-    expect(encryptedCompiled).not.toContain("orches projects secret-mac")
-
-    const orchesCompiled = compileComposerPrompt(
-      [
-        { type: "text", text: "Inspect " },
-        { type: "mention", mention: SAMPLE_LOCAL_PROJECT },
-      ],
-      { isOrchesAssistant: true, locale: "en" }
-    )
-    expect(orchesCompiled).toContain("Agents Anywhere tools")
-    expect(orchesCompiled).toContain("`list_files` / `search_files` / `run_shell`")
+    // Session preview title strips <aa-refs> and renders clean @label
+    expect(titleFromMessage(compiled)).toBe("请看 @修复自动更新 和 @composer.tsx")
   })
 })

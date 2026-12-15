@@ -190,6 +190,12 @@ final class ComposerDraft {
         externalSyncRevision &+= 1
     }
 
+    func appendPrompt(_ raw: String) {
+        guard !raw.isEmpty else { return }
+        setSegments(ComposerMentions.appendPromptToSegments(segments, raw))
+        externalSyncRevision &+= 1
+    }
+
     func clear() {
         segments.removeAll()
         text = ""
@@ -1093,7 +1099,7 @@ final class ConversationModel {
         }
         let restoredText = textChunks.joined(separator: "\n")
         if !restoredText.isEmpty {
-            draft.appendPlainText(restoredText)
+            draft.appendPrompt(restoredText)
         }
         if !restoredAttachments.isEmpty {
             draft.attachments.append(contentsOf: restoredAttachments)
