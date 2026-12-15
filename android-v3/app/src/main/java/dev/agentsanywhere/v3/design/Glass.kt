@@ -215,14 +215,27 @@ fun RegisterGlassOverlay() {
 fun Modifier.glass(shape: Shape, kind: GlassKind = GlassKind.Regular, pressed: Float = 0f,
                    exportTo: LayerBackdrop? = null,
                    /** The size the blur radius follows, if not the drawn size (a sheet sliding off screen: its visible part). */
-                   blurSize: (() -> androidx.compose.ui.geometry.Size)? = null): Modifier {
+                   blurSize: (() -> androidx.compose.ui.geometry.Size)? = null,
+                   fillOverride: Color? = null): Modifier {
     val mode = LocalGlassMode.current
     val source = LocalFrostedSource.current
     val web = LocalWebBackdrop.current
     val c = AA.colors
     val dark = LocalDark.current
     if (kind == GlassKind.Prominent) {
-        // Tinted prominent glass (e.g. Sidebar "新对话", primary confirm CTAs): opaque fill + crisp glass rim + soft drop shadow.
+        // Prominent Liquid Glass capsule (e.g. Sidebar "新对话", primary CTAs): G2 continuous shape + calibrated
+        // outer drop shadow + API 33+ analytical 1.0× AGSL optical rim matching non-prominent Liquid Glass.
+        val prominentFill = fillOverride ?: c.primaryControlBackground
+        val prominentIsLightFill = fillOverride == null && dark
+        if (mode == GlassMode.Blur && Build.VERSION.SDK_INT >= 33) {
+            return this.prominentLiquidGlass(
+                shape = shape,
+                fill = prominentFill,
+                lightFill = prominentIsLightFill,
+                dark = dark,
+                pressed = pressed,
+            )
+        }
         return this
             .iosDropShadow(
                 shape = shape,
@@ -231,13 +244,13 @@ fun Modifier.glass(shape: Shape, kind: GlassKind = GlassKind.Regular, pressed: F
                 color = Color.Black.copy(alpha = if (dark) 0.36f else 0.18f),
                 punchOutInterior = false,
             )
-            .background(c.primaryControlBackground, shape)
-            .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = if (dark) 0.5f else 0.28f), Color.Transparent)), shape)
+            .background(prominentFill, shape)
+            .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = if (prominentIsLightFill) 0.5f else 0.28f), Color.Transparent)), shape)
             // Pressed: a tint of the opposite tone, clipped to the shape (a bare drawRect filled the whole bounds,
             // which showed as a pale rectangle around the capsule once the button grows under the finger).
             .drawBehind {
                 if (pressed > 0f) drawOutline(shape.createOutline(size, layoutDirection, this),
-                    (if (dark) Color.Black else Color.White).copy(alpha = 0.18f * pressed))
+                    (if (prominentIsLightFill) Color.Black else Color.White).copy(alpha = 0.18f * pressed))
             }
     }
     val on = mode == GlassMode.Blur && Build.VERSION.SDK_INT >= 31
@@ -335,6 +348,21 @@ fun Modifier.glass(shape: Shape, kind: GlassKind = GlassKind.Regular, pressed: F
     val blurLayer = if (nativeBlur) rememberGraphicsLayer() else null
     var origin by remember { mutableStateOf(Offset.Zero) }
     val isSheet = kind == GlassKind.Sheet
+
+    // API 33+ static-canvas Liquid Glass path (inside `AASheet`, `NewSessionScreen` phone, etc. where
+    // `LocalWebBackdrop` is null): uses the exact same analytical 1.0× AGSL polar specular rim, hairline
+    // contour, Light-mode 3D inner bevel, tone base, and outer drop shadow as live `downsampledLiquidGlass`,
+    // with ZERO extra FBOs so every non-prominent glass button looks 100% identical across the entire app!
+    if (on && !nativeBlur && Build.VERSION.SDK_INT >= 33) {
+        return this.staticLiquidGlass(
+            shape = shape,
+            dark = dark,
+            frost = frost,
+            isSheet = isSheet,
+            pressed = pressed,
+        )
+    }
+
     val fallbackShadowRadius = if (isSheet) (if (dark) 24.dp else 22.dp) else (if (dark) 14.dp else 12.5.dp)
     val fallbackShadowOffsetY = if (isSheet) 8.dp else (if (dark) 4.5.dp else 4.dp)
     val fallbackShadowColor = Color.Black.copy(
@@ -376,6 +404,179 @@ fun Modifier.glass(shape: Shape, kind: GlassKind = GlassKind.Regular, pressed: F
         }
         .then(stroke)
         .then(Modifier.rim(shape, dark))
+}
+
+/**
+ * Zero-FBO analytical Liquid Glass renderer for API 33+ surfaces over uniform canvases (`AASheet` buttons,
+ * sheet close/back circles, phone `NewSessionScreen`, etc.): shares the exact same `IOSLiquidGlass` base tone,
+ * 1.0× `RIM_SPEC_AGSL` (`BlendMode.Screen`), 1.0× `RIM_HAIR_AGSL` (`BlendMode.Multiply` + Light inner bevel),
+ * and calibrated outer drop shadow as [downsampledLiquidGlass].
+ */
+@androidx.annotation.RequiresApi(Build.VERSION_CODES.TIRAMISU)
+@Composable
+private fun Modifier.staticLiquidGlass(
+    shape: Shape,
+    dark: Boolean,
+    frost: Float,
+    isSheet: Boolean,
+    pressed: Float,
+): Modifier {
+    val baseFill = IOSLiquidGlass.staticBaseGlassColor(dark = dark, frost = frost, isSheet = isSheet)
+    val shadowSpec = IOSLiquidGlass.outerShadow(dark, isSheet)
+    val rimSpecShader = remember { IOSLiquidGlass.newRimSpecShader() }
+    val rimHairShader = remember { IOSLiquidGlass.newRimHairShader() }
+    val rimSpecBrush = remember(rimSpecShader) { ShaderBrush(rimSpecShader) }
+    val rimHairBrush = remember(rimHairShader) { ShaderBrush(rimHairShader) }
+    val outlineCache = remember { ShadowPathCache() }
+    var lastW by remember { mutableStateOf(-1f) }
+    var lastH by remember { mutableStateOf(-1f) }
+    var lastDensity by remember { mutableStateOf(-1f) }
+    var lastDark by remember { mutableStateOf(dark) }
+    var lastPressed by remember { mutableStateOf(-1f) }
+    var lastShape by remember { mutableStateOf<Shape?>(null) }
+    var lastDir by remember { mutableStateOf<LayoutDirection?>(null) }
+
+    return this
+        .iosDropShadow(
+            shape = shape,
+            radius = shadowSpec.radius,
+            offsetY = shadowSpec.offset.y,
+            color = shadowSpec.color,
+            punchOutInterior = true,
+        )
+        .drawBehind {
+            val w = size.width
+            val h = size.height
+            if (!w.isFinite() || !h.isFinite() || w <= 1f || h <= 1f) return@drawBehind
+            val clipPath = outlineCache.getOrBuild(size, shape, layoutDirection, this)
+            if (
+                abs(lastW - w) >= 0.25f ||
+                abs(lastH - h) >= 0.25f ||
+                abs(lastDensity - density) >= 0.001f ||
+                lastDark != dark ||
+                abs(lastPressed - pressed) >= 0.005f ||
+                lastShape != shape ||
+                lastDir != layoutDirection
+            ) {
+                val radii = IOSLiquidGlass.resolveCornerRadiiPx(shape, size, layoutDirection, this)
+                IOSLiquidGlass.updateRimSpecShader(
+                    shader = rimSpecShader,
+                    size = size,
+                    cornerRadiiPx = radii,
+                    density = density,
+                    dark = dark,
+                    pressed = pressed,
+                )
+                IOSLiquidGlass.updateRimHairShader(
+                    shader = rimHairShader,
+                    size = size,
+                    cornerRadiiPx = radii,
+                    density = density,
+                    dark = dark,
+                    pressed = pressed,
+                    includeLightInnerBevel = true,
+                )
+                lastW = w
+                lastH = h
+                lastDensity = density
+                lastDark = dark
+                lastPressed = pressed
+                lastShape = shape
+                lastDir = layoutDirection
+            }
+            clipPath(clipPath) {
+                drawRect(baseFill)
+                drawRect(brush = rimSpecBrush, blendMode = BlendMode.Screen)
+                drawRect(brush = rimHairBrush, blendMode = BlendMode.Multiply)
+            }
+        }
+}
+
+/**
+ * Prominent Liquid Glass renderer (API 33+): high-contrast primary fill clipped to the exact G2 continuous
+ * [shape], finished with the same 1.0× analytical AGSL polar specular rim (`RIM_SPEC_AGSL` on dark fill in
+ * Light mode) and jewel boundary contour (`RIM_HAIR_AGSL` on white fill in Dark mode) as regular Liquid Glass.
+ */
+@androidx.annotation.RequiresApi(Build.VERSION_CODES.TIRAMISU)
+@Composable
+private fun Modifier.prominentLiquidGlass(
+    shape: Shape,
+    fill: Color,
+    lightFill: Boolean,
+    dark: Boolean,
+    pressed: Float,
+): Modifier {
+    val rimSpecShader = remember { IOSLiquidGlass.newRimSpecShader() }
+    val rimHairShader = remember { IOSLiquidGlass.newRimHairShader() }
+    val rimSpecBrush = remember(rimSpecShader) { ShaderBrush(rimSpecShader) }
+    val rimHairBrush = remember(rimHairShader) { ShaderBrush(rimHairShader) }
+    val outlineCache = remember { ShadowPathCache() }
+    var lastW by remember { mutableStateOf(-1f) }
+    var lastH by remember { mutableStateOf(-1f) }
+    var lastDensity by remember { mutableStateOf(-1f) }
+    var lastLightFill by remember { mutableStateOf(lightFill) }
+    var lastPressed by remember { mutableStateOf(-1f) }
+    var lastShape by remember { mutableStateOf<Shape?>(null) }
+    var lastDir by remember { mutableStateOf<LayoutDirection?>(null) }
+
+    return this
+        .iosDropShadow(
+            shape = shape,
+            radius = if (dark) 14.dp else 12.dp,
+            offsetY = 4.dp,
+            color = Color.Black.copy(alpha = if (dark) 0.36f else 0.18f),
+            punchOutInterior = false,
+        )
+        .drawBehind {
+            val w = size.width
+            val h = size.height
+            if (!w.isFinite() || !h.isFinite() || w <= 1f || h <= 1f) return@drawBehind
+            val clipPath = outlineCache.getOrBuild(size, shape, layoutDirection, this)
+            if (
+                abs(lastW - w) >= 0.25f ||
+                abs(lastH - h) >= 0.25f ||
+                abs(lastDensity - density) >= 0.001f ||
+                lastLightFill != lightFill ||
+                abs(lastPressed - pressed) >= 0.005f ||
+                lastShape != shape ||
+                lastDir != layoutDirection
+            ) {
+                val radii = IOSLiquidGlass.resolveCornerRadiiPx(shape, size, layoutDirection, this)
+                IOSLiquidGlass.updateRimSpecShader(
+                    shader = rimSpecShader,
+                    size = size,
+                    cornerRadiiPx = radii,
+                    density = density,
+                    dark = true,
+                    pressed = pressed,
+                )
+                IOSLiquidGlass.updateRimHairShader(
+                    shader = rimHairShader,
+                    size = size,
+                    cornerRadiiPx = radii,
+                    density = density,
+                    dark = false,
+                    pressed = pressed,
+                    includeLightInnerBevel = true,
+                )
+                lastW = w
+                lastH = h
+                lastDensity = density
+                lastLightFill = lightFill
+                lastPressed = pressed
+                lastShape = shape
+                lastDir = layoutDirection
+            }
+            clipPath(clipPath) {
+                drawRect(fill)
+                if (!lightFill) {
+                    drawRect(brush = rimSpecBrush, blendMode = BlendMode.Screen)
+                } else {
+                    drawRect(brush = rimHairBrush, blendMode = BlendMode.Multiply)
+                    if (pressed > 0f) drawRect(Color.Black.copy(alpha = 0.14f * pressed))
+                }
+            }
+        }
 }
 
 /**
@@ -804,7 +1005,7 @@ internal fun edgeHighlight(dark: Boolean) = com.kyant.backdrop.highlight.Highlig
     style = com.kyant.backdrop.highlight.HighlightStyle.Default(angle = 90f, falloff = 2f),
 )
 
-/** iOS `AppGlassButton` (capsule, `controlSize(.large)`): regular glass or prominent (black / white). */
+/** iOS `AppGlassButton` (G2 continuous capsule, `controlSize(.large)`): regular glass or prominent. */
 @Composable
 fun GlassButton(
     title: String?,
@@ -812,40 +1013,54 @@ fun GlassButton(
     symbol: String? = null,
     prominent: Boolean = false,
     destructive: Boolean = false,
+    loading: Boolean = false,
     enabled: Boolean = true,
     font: AAFont = AAFonts.body,
     height: Dp = AAMetrics.glassButtonHeight,
     onClick: () -> Unit,
 ) {
+    val interactive = enabled && !loading
     val interaction = remember { MutableInteractionSource() }
     var immediateDown by remember { mutableStateOf(false) }
     val interactionPressed by interaction.collectIsPressedAsState()
-    val pressed = (immediateDown || interactionPressed) && enabled
+    val pressed = (immediateDown || interactionPressed) && interactive
     val c = AA.colors
     val content = when {
+        prominent && destructive -> Color.White
         prominent -> c.primaryControlForeground
         destructive -> c.red
         else -> c.label
     }
-    val shape = if (title == null) CircleShape else continuousCapsule
+    val shape = if (title == null) CircleShape else ContinuousCapsule
+    val fillOverride = if (prominent && destructive) c.red else null
     Box(
         modifier
             .height(height)
             .then(if (title == null) Modifier.width(height) else Modifier)
             .pressable(
                 Press.Scale,
-                enabled,
+                interactive,
                 interaction = interaction,
                 onPressedChange = { immediateDown = it },
                 onClick = onClick,
             )
-            .glass(shape, if (prominent) GlassKind.Prominent else GlassKind.Button, if (pressed) 1f else 0f)
+            .glass(
+                shape = shape,
+                kind = if (prominent) GlassKind.Prominent else GlassKind.Button,
+                pressed = if (pressed) 1f else 0f,
+                fillOverride = fillOverride,
+            )
             .padding(horizontal = if (title == null) 0.dp else AAMetrics.glassButtonHorizontalPadding),
         contentAlignment = Alignment.Center,
     ) {
-        CompositionLocalProvider(LocalContentColor provides content.copy(alpha = if (enabled) 1f else 0.4f)) {
+        val effectiveContent = content.copy(alpha = if (enabled) 1f else 0.4f)
+        CompositionLocalProvider(LocalContentColor provides effectiveContent) {
             Row(horizontalArrangement = Arrangement.spacedBy(AAMetrics.glassButtonIconGap), verticalAlignment = Alignment.CenterVertically) {
-                symbol?.let { AASymbol(it, size = 19.dp) }
+                if (loading) {
+                    AASpinner(size = 16.dp, color = effectiveContent)
+                } else {
+                    symbol?.let { AASymbol(it, size = if (height < 40.dp) 15.dp else 19.dp) }
+                }
                 title?.let { AAText(it, font = font, maxLines = 1) }
             }
         }
@@ -887,7 +1102,7 @@ fun GlassToolbarGroup(content: @Composable RowScope.(MutableInteractionSource) -
             .height(AAMetrics.toolbarButtonDiameter)
             .observeImmediatePress(true) { immediateDown = it }
             .graphicsLayer { liquidScale(progress) }
-            .glass(continuousCapsule, pressed = if (pressed) 1f else 0f),
+            .glass(ContinuousCapsule, pressed = if (pressed) 1f else 0f),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) { content(interaction) }
@@ -920,7 +1135,7 @@ fun GlassToolbarAction(
 @Composable
 fun GlassCapsule(modifier: Modifier = Modifier, minHeight: Dp, horizontal: Dp, vertical: Dp = 0.dp, content: @Composable () -> Unit) {
     Box(
-        modifier.defaultMinSize(minHeight = minHeight).glass(continuousCapsule).padding(horizontal = horizontal, vertical = vertical),
+        modifier.defaultMinSize(minHeight = minHeight).glass(ContinuousCapsule).padding(horizontal = horizontal, vertical = vertical),
         contentAlignment = Alignment.Center,
     ) { content() }
 }

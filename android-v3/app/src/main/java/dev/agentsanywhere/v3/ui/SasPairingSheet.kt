@@ -1,5 +1,6 @@
 package dev.agentsanywhere.v3.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -11,8 +12,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,8 +35,10 @@ import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
 import dev.agentsanywhere.v3.design.GlassButton
+import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.SheetHeader
 import dev.agentsanywhere.v3.design.continuousRect
+import dev.agentsanywhere.v3.design.pressable
 
 /**
  * 1:1 Android counterpart to iOS `SASPairingView.swift`:
@@ -80,7 +88,7 @@ fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
                         align = TextAlign.Center,
                     )
                     AAText(
-                        "核对两台屏幕上的 8 位安全校验码，确认一致后再锁定设备公钥。本机私钥始终保存在系统安全硬件中。",
+                        "核对两台屏幕上的 8 位安全码，确认一致后即可建立端到端加密连接。",
                         font = AAFonts.subheadline,
                         color = c.secondaryLabel,
                         align = TextAlign.Center,
@@ -132,6 +140,7 @@ fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
 
                 is SasPairingUiState.ConfirmCode -> {
                     val formatted = formatSasCode(current.challenge.sasCode)
+                    var showFingerprint by remember(current.challenge.pairingId) { mutableStateOf(false) }
                     if (current.confirming) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -146,7 +155,7 @@ fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
                             AASpinner(20.dp)
                             AAText(
                                 if (current.remoteStatus == "approved") {
-                                    "双方已确认，正在验证 Noise_IK 端到端加密握手…"
+                                    "双方已确认，正在建立端到端加密连接…"
                                 } else {
                                     "你已确认安全码，正在等待「${current.deviceName}」点击确认…"
                                 },
@@ -187,15 +196,42 @@ fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
                                     mono = true,
                                 )
                             }
-                            AAText(
-                                "公钥指纹：${current.challenge.fingerprint}",
-                                font = AAFonts.caption2,
-                                color = c.secondaryLabel,
-                                mono = true,
-                                align = TextAlign.Center,
-                            )
+                            Column(
+                                Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    Modifier
+                                        .clip(CircleShape)
+                                        .pressable(Press.Dim) { showFingerprint = !showFingerprint }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    AAText(
+                                        if (showFingerprint) "收起安全指纹" else "查看安全指纹",
+                                        font = AAFonts.caption,
+                                        color = c.secondaryLabel,
+                                    )
+                                    AASymbol(
+                                        if (showFingerprint) "ChevronUp" else "ChevronDown",
+                                        size = 13.dp,
+                                        tint = c.secondaryLabel,
+                                    )
+                                }
+                                AnimatedVisibility(visible = showFingerprint) {
+                                    AAText(
+                                        current.challenge.fingerprint,
+                                        font = AAFonts.caption2,
+                                        color = c.secondaryLabel,
+                                        mono = true,
+                                        align = TextAlign.Center,
+                                    )
+                                }
+                            }
                             GlassButton(
-                                title = "安全码一致，确认配对",
+                                title = "安全码一致，允许连接",
                                 symbol = "ShieldCheck",
                                 prominent = true,
                                 modifier = Modifier.fillMaxWidth(),
@@ -216,7 +252,7 @@ fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             AASymbol("CheckCircle2", size = 20.dp, tint = c.green)
-                            AAText("端到端加密隧道已验证", font = AAFonts.headline, color = c.green)
+                            AAText("端到端加密连接已建立", font = AAFonts.headline, color = c.green)
                         }
                         GlassButton(
                             title = "进入设备",

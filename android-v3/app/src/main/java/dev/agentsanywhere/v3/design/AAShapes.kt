@@ -8,10 +8,11 @@ import com.kyant.shapes.RoundedRectangle
 import com.kyant.shapes.UnevenRoundedRectangle
 
 /**
- * SwiftUI's `Capsule(style: .continuous)`: full-height pill with G2 continuous curvature blend into the
- * straight edges (used for `GlassToolbarGroup`, `GlassButton`, `GlassCapsule`, floating pills, and switches).
+ * SwiftUI's `Capsule(style: .continuous)`: G2 continuous-curvature capsule whose ends blend smoothly
+ * into the straight top & bottom edges without the curvature jump of circular-arc `RoundedCornerShape(50)`.
+ * Used by all prominent & non-prominent glass buttons, toolbar groups, capsules, floating pills, and switches.
  */
-val continuousCapsule: Shape = Capsule(RoundedCornerStyle.Continuous)
+val ContinuousCapsule: Shape = Capsule(RoundedCornerStyle.Continuous)
 
 /**
  * SwiftUI's `RoundedRectangle(cornerRadius:style: .continuous)`: corners with continuous curvature (G2, a squircle-like

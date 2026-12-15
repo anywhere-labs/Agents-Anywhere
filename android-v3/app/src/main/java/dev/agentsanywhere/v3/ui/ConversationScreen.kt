@@ -8,6 +8,7 @@ import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -37,7 +38,6 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -89,6 +89,7 @@ import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
 import dev.agentsanywhere.v3.design.AgentIcon
 import dev.agentsanywhere.v3.design.BottomSafeAreaPolicy
+import dev.agentsanywhere.v3.design.ContinuousCapsule
 import dev.agentsanywhere.v3.design.GlassCircleButton
 import dev.agentsanywhere.v3.design.GlassMode
 import dev.agentsanywhere.v3.design.GlassToolbarAction
@@ -102,7 +103,6 @@ import dev.agentsanywhere.v3.design.MenuRequest
 import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.SheetHeader
 import dev.agentsanywhere.v3.design.claimTouches
-import dev.agentsanywhere.v3.design.continuousCapsule
 import dev.agentsanywhere.v3.design.glass
 import dev.agentsanywhere.v3.design.imeAwareBottomPadding
 import dev.agentsanywhere.v3.design.pressable
@@ -164,11 +164,19 @@ fun ConversationScreen(
     val pendingLayoutSyncRef = remember { arrayOfNulls<Runnable>(1) }
     var isTodoExpanded by remember(sessionId, state.debugTodoExpanded) { mutableStateOf(state.debugTodoExpanded) }
 
-    fun currentPersistentBottomDp(): Float = ConversationBottomInsetPolicy.effectiveBottomInsetDp(
-        dockedColumnHeightDp = dockedChromeDpState.floatValue,
-        floatingPopoverHeightDp = composerPopoverDpState.floatValue,
-        minFloorDp = restingBottomInsetFloorDp,
-    )
+    fun currentPersistentBottomDp(): Float {
+        val measured = ConversationBottomInsetPolicy.effectiveBottomInsetDp(
+            dockedColumnHeightDp = dockedChromeDpState.floatValue,
+            floatingPopoverHeightDp = composerPopoverDpState.floatValue,
+            minFloorDp = restingBottomInsetFloorDp,
+        )
+        val forecastFloor = restingBottomInsetFloorDp + (if (state.activeQueued.isNotEmpty()) 56f else 0f)
+        return bridge.effectiveConversationBottomInsetDp(
+            measuredChromeDp = measured,
+            restingCollapsedChromeDp = forecastFloor,
+            imeVisible = false,
+        )
+    }
 
     fun cancelDeferredShrink() {
         pendingDeferredShrinkRef[0]?.let { mainHandler.removeCallbacks(it) }
@@ -383,9 +391,25 @@ fun ConversationScreen(
     LaunchedEffect(deviceId, sessionId, restingBottomInsetFloorDp) {
         imeGlideEngine.reset(currentPersistentBottomDp(), densityScale)
     }
+    LaunchedEffect(bridge.sendCollapseForecastActive) {
+        if (bridge.sendCollapseForecastActive) {
+            scheduleLayoutSync()
+        }
+    }
 
     // Static theme / typography / safe-top / detail preference sync — NEVER re-runs on scroll or IME ticks.
-    LaunchedEffect(dark, headerHeight, statusTop, config.fontScale, state.chatFontSize, state.chatDetail, reduceMotion, bridge.isReady) {
+    LaunchedEffect(
+        dark,
+        headerHeight,
+        statusTop,
+        config.fontScale,
+        state.chatFontSize,
+        state.chatDetail,
+        state.subagentDetail,
+        state.sendWhileRunning,
+        reduceMotion,
+        bridge.isReady,
+    ) {
         bridge.setTheme(
             dark = dark,
             topDp = headerHeight.value,
@@ -399,7 +423,7 @@ fun ConversationScreen(
         )
         if (bridge.isReady) {
             bridge.setSafeTop(statusTop.value)
-            bridge.send(NativeToWebMessage.ChromePrefs(mapOf("chat_detail" to kotlinx.serialization.json.JsonPrimitive(state.chatDetail))))
+            bridge.send(NativeToWebMessage.ChromePrefs(state.chromePrefsPayload()))
         }
     }
 
@@ -699,7 +723,7 @@ fun ConversationScreen(
                         Box(
                             Modifier
                                 .claimTouches()
-                                .glass(continuousCapsule)
+                                .glass(ContinuousCapsule)
                                 .padding(horizontal = 16.dp, vertical = 9.dp),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -897,11 +921,12 @@ fun ConversationScreen(
                     }
 
                     // Plan A: Blocking ApprovalDock morphs cleanly IN PLACE of Composer!
+                    // Disable SizeTransform clipping so Composer's `[+]` Press.Scale swell and bottom shadow never clip.
                     AnimatedContent(
                         targetState = blockingInteraction,
                         transitionSpec = {
-                            (slideInVertically(iosSpring(0.25f, 0.92f)) { it / 4 } + fadeIn(AAMotion.iosTween(170))) togetherWith
-                                fadeOut(AAMotion.iosTween(120))
+                            ((slideInVertically(iosSpring(0.25f, 0.92f)) { it / 4 } + fadeIn(AAMotion.iosTween(170))) togetherWith
+                                fadeOut(AAMotion.iosTween(120))) using SizeTransform(clip = false)
                         },
                         label = "primaryBottomDock",
                     ) { blocking ->
@@ -941,6 +966,10 @@ fun ConversationScreen(
                                 pickedAttachments = state.pendingPickedAttachments,
                                 onConsumePickedAttachments = { state.pendingPickedAttachments = emptyList() },
                                 onSend = { text, atts, delivery -> state.sendMessage(text, atts, delivery) },
+                                onBeforeSend = { bridge.beginSendFollowToBottom() },
+                                onSendWithRestore = { text, atts, delivery, restore ->
+                                    state.sendMessage(text, atts, delivery, restoreOnFailure = restore)
+                                },
                                 onInterrupt = { state.interruptActiveTurn() },
                                 onPickPhotos = onPickPhotos,
                                 onPickFiles = onPickFiles,
@@ -1018,7 +1047,16 @@ fun ConversationPanelSheet(
         val panelTopDp = 16f
         val panelTabHeightDp = AAMetrics.toolbarButtonDiameter.value // 44dp matching [+ ×] pill height
 
-        LaunchedEffect(dark, config.fontScale, restingBottomSafe, showTerminalExtraKeys, sheetBridge.isReady) {
+        LaunchedEffect(
+            dark,
+            config.fontScale,
+            restingBottomSafe,
+            showTerminalExtraKeys,
+            state.chatDetail,
+            state.subagentDetail,
+            state.sendWhileRunning,
+            sheetBridge.isReady,
+        ) {
             snapshotFlow { terminalBarHeightDpState.floatValue }.collectLatest { barH ->
                 val bottomDp = if (showTerminalExtraKeys) {
                     barH.takeIf { it > 0f } ?: (restingBottomSafe.value + 54f)
@@ -1034,6 +1072,7 @@ fun ConversationPanelSheet(
                     highContrast = false,
                 )
                 if (sheetBridge.isReady) {
+                    sheetBridge.send(NativeToWebMessage.ChromePrefs(state.chromePrefsPayload()))
                     sheetBridge.setPanelHeaderMetrics(
                         topDp = panelTopDp,
                         heightDp = panelTabHeightDp,
@@ -1150,13 +1189,13 @@ fun TerminalExtraKeysBar(
     Box(
         Modifier
             .fillMaxWidth()
-            .glass(continuousCapsule)
+            .glass(ContinuousCapsule)
             .padding(horizontal = 6.dp),
     ) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .clip(continuousCapsule)
+                .clip(ContinuousCapsule)
                 .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                 .drawWithContent {
                     drawContent()
@@ -1179,13 +1218,13 @@ fun TerminalExtraKeysBar(
             Box(
                 Modifier
                     .height(30.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(if (ctrlLatched) c.primaryControlBackground else c.fillTertiary)
                     .pressable(Press.Scale) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         ctrlLatched = !ctrlLatched
                         onSendKey("ctrl", false, false, false)
                     }
+                    .clip(ContinuousCapsule)
+                    .background(if (ctrlLatched) c.primaryControlBackground else c.fillTertiary)
                     .padding(horizontal = 11.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1202,13 +1241,13 @@ fun TerminalExtraKeysBar(
             Box(
                 Modifier
                     .height(30.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(c.fillTertiary)
                     .pressable(Press.Scale) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         ctrlLatched = false
                         onSendKey("c", true, false, false)
                     }
+                    .clip(ContinuousCapsule)
+                    .background(c.fillTertiary)
                     .padding(horizontal = 11.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1219,13 +1258,13 @@ fun TerminalExtraKeysBar(
                 Box(
                     Modifier
                         .height(30.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(c.fillTertiary)
                         .pressable(Press.Scale) {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onSendKey(code, ctrlLatched, false, false)
                             if (ctrlLatched) ctrlLatched = false
                         }
+                        .clip(ContinuousCapsule)
+                        .background(c.fillTertiary)
                         .padding(horizontal = 11.dp),
                     contentAlignment = Alignment.Center,
                 ) {

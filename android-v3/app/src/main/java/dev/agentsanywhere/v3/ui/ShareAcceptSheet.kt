@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -40,6 +39,8 @@ import dev.agentsanywhere.v3.design.AASheet
 import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
+import dev.agentsanywhere.v3.design.ContinuousCapsule
+import dev.agentsanywhere.v3.design.GlassButton
 import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.SheetHeader
 import dev.agentsanywhere.v3.design.continuousRect
@@ -218,64 +219,51 @@ fun ShareAcceptSheet(
                         }
                     }
 
-                    // Primary Accept / Already Accepted CTA + Decline
+                    // Primary Accept / Already Accepted CTA + Decline (unified G2 Liquid Glass)
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(c.primaryControlBackground)
-                                .pressable(Press.Dim, enabled = !accepting) {
-                                    if (p.alreadyAccepted) {
-                                        state.dismissShareAcceptSheet()
-                                        state.openDevice(p.deviceId)
-                                        return@pressable
+                        GlassButton(
+                            title = when {
+                                accepting -> "正在加入…"
+                                p.alreadyAccepted -> "打开设备"
+                                else -> "接受共享"
+                            },
+                            prominent = true,
+                            loading = accepting,
+                            enabled = !accepting,
+                            height = 48.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                if (p.alreadyAccepted) {
+                                    state.dismissShareAcceptSheet()
+                                    state.openDevice(p.deviceId)
+                                    return@GlassButton
+                                }
+                                accepting = true
+                                scope.launch {
+                                    try {
+                                        val resp = state.acceptShareInvite(cur.token)
+                                        uiState = ShareAcceptUiState.Accepted(
+                                            deviceId = resp.device.id,
+                                            deviceName = resp.device.name.ifBlank { p.deviceName },
+                                            requiresHostPairing = resp.requiresHostPairing,
+                                        )
+                                    } catch (err: Throwable) {
+                                        val (msg, allowSwitch) = mapShareInviteError(err)
+                                        uiState = ShareAcceptUiState.Invalid(msg, allowAccountSwitch = allowSwitch)
+                                    } finally {
+                                        accepting = false
                                     }
-                                    accepting = true
-                                    scope.launch {
-                                        try {
-                                            val resp = state.acceptShareInvite(cur.token)
-                                            uiState = ShareAcceptUiState.Accepted(
-                                                deviceId = resp.device.id,
-                                                deviceName = resp.device.name.ifBlank { p.deviceName },
-                                                requiresHostPairing = resp.requiresHostPairing,
-                                            )
-                                        } catch (err: Throwable) {
-                                            val (msg, allowSwitch) = mapShareInviteError(err)
-                                            uiState = ShareAcceptUiState.Invalid(msg, allowAccountSwitch = allowSwitch)
-                                        } finally {
-                                            accepting = false
-                                        }
-                                    }
-                                },
-                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (accepting) {
-                                AASpinner(16.dp, color = c.primaryControlForeground)
-                                AAText("正在加入…", font = AAFonts.body, weight = 600, color = c.primaryControlForeground)
-                            } else {
-                                AAText(
-                                    if (p.alreadyAccepted) "打开设备" else "接受共享",
-                                    font = AAFonts.body,
-                                    weight = 600,
-                                    color = c.primaryControlForeground,
-                                )
-                            }
-                        }
-
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .height(44.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(c.groupedFill)
-                                .pressable(Press.Dim, enabled = !accepting) { state.dismissShareAcceptSheet() },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            AAText("暂不加入", font = AAFonts.subheadline, weight = 500, color = c.label)
-                        }
+                                }
+                            },
+                        )
+                        GlassButton(
+                            title = "暂不加入",
+                            enabled = !accepting,
+                            height = 44.dp,
+                            font = AAFonts.subheadline,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { state.dismissShareAcceptSheet() },
+                        )
                     }
                 }
 
@@ -308,41 +296,28 @@ fun ShareAcceptSheet(
                         )
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(c.primaryControlBackground)
-                                .pressable(Press.Dim) {
-                                    state.dismissShareAcceptSheet()
-                                    if (cur.requiresHostPairing && !state.isDevicePaired(cur.deviceId)) {
-                                        state.openDevice(cur.deviceId)
-                                        state.sasPairingSheet = SasPairingUiState.Ready(cur.deviceId, cur.deviceName)
-                                    } else {
-                                        state.openDevice(cur.deviceId)
-                                    }
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            AAText(
-                                if (cur.requiresHostPairing && !state.isDevicePaired(cur.deviceId)) "打开设备并配对" else "打开设备",
-                                font = AAFonts.body,
-                                weight = 600,
-                                color = c.primaryControlForeground,
-                            )
-                        }
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .height(44.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(c.groupedFill)
-                                .pressable(Press.Dim) { state.dismissShareAcceptSheet() },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            AAText("返回工作台", font = AAFonts.subheadline, weight = 500, color = c.label)
-                        }
+                        GlassButton(
+                            title = if (cur.requiresHostPairing && !state.isDevicePaired(cur.deviceId)) "打开设备并配对" else "打开设备",
+                            prominent = true,
+                            height = 48.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                state.dismissShareAcceptSheet()
+                                if (cur.requiresHostPairing && !state.isDevicePaired(cur.deviceId)) {
+                                    state.openDevice(cur.deviceId)
+                                    state.sasPairingSheet = SasPairingUiState.Ready(cur.deviceId, cur.deviceName)
+                                } else {
+                                    state.openDevice(cur.deviceId)
+                                }
+                            },
+                        )
+                        GlassButton(
+                            title = "返回工作台",
+                            height = 44.dp,
+                            font = AAFonts.subheadline,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { state.dismissShareAcceptSheet() },
+                        )
                     }
                 }
 
@@ -367,29 +342,21 @@ fun ShareAcceptSheet(
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (cur.allowAccountSwitch) {
-                            Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                                    .clip(RoundedCornerShape(50))
-                                    .background(c.primaryControlBackground)
-                                    .pressable(Press.Dim) { state.switchAccountForShareInvite(currentToken) },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                AAText("切换账号", font = AAFonts.body, weight = 600, color = c.primaryControlForeground)
-                            }
+                            GlassButton(
+                                title = "切换账号",
+                                prominent = true,
+                                height = 48.dp,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = { state.switchAccountForShareInvite(currentToken) },
+                            )
                         }
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .height(44.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(c.groupedFill)
-                                .pressable(Press.Dim) { state.dismissShareAcceptSheet() },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            AAText("关闭", font = AAFonts.subheadline, weight = 500, color = c.label)
-                        }
+                        GlassButton(
+                            title = "关闭",
+                            height = 44.dp,
+                            font = AAFonts.subheadline,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { state.dismissShareAcceptSheet() },
+                        )
                     }
                 }
             }
@@ -455,7 +422,7 @@ private fun ShareInfoTag(text: String) {
     val c = AA.colors
     Box(
         Modifier
-            .clip(RoundedCornerShape(50))
+            .clip(ContinuousCapsule)
             .background(c.groupedFill)
             .padding(horizontal = 10.dp, vertical = 4.dp),
     ) {

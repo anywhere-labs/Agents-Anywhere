@@ -71,7 +71,6 @@ import dev.agentsanywhere.v3.design.AAText
 import dev.agentsanywhere.v3.design.AAWordmark
 import dev.agentsanywhere.v3.design.GlassButton
 import dev.agentsanywhere.v3.design.GlassCircleButton
-import dev.agentsanywhere.v3.design.GlassMode
 import dev.agentsanywhere.v3.design.GlassToolbarAction
 import dev.agentsanywhere.v3.design.GlassToolbarGroup
 import dev.agentsanywhere.v3.design.LocalDark
@@ -142,76 +141,71 @@ fun SignInScreen(
         )
     }
 
-    val signInBackdrop = if (LocalGlassMode.current == GlassMode.Blur) rememberLayerBackdrop() else null
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(c.background)
+            .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.navigationBars)),
+    ) {
+        // Centered Welcome Lockup + G2 Continuous Liquid Glass Action Capsules
+        Column(
+            Modifier
+                .align(Alignment.Center)
+                .fillMaxWidth()
+                .padding(horizontal = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(28.dp),
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                AAWordmark(fontSize = 42f)
+                AAText(
+                    "将这台设备连接到你的工作区。",
+                    font = AAFonts.body,
+                    color = c.secondaryLabel,
+                    align = TextAlign.Center,
+                )
+            }
 
-    Box(Modifier.fillMaxSize().background(c.background)) {
+            Column(
+                Modifier.widthIn(max = 340.dp).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                GlassButton(
+                    title = "扫码登录",
+                    symbol = "ScanQrCode",
+                    prominent = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { activeSheet = ActiveSignInSheet.Qr() },
+                )
+                GlassButton(
+                    title = "手动登录",
+                    symbol = "Link",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { activeSheet = ActiveSignInSheet.Manual },
+                )
+                GlassButton(
+                    title = "在局域网内使用",
+                    symbol = "Wifi",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { state.openAddLanDeviceSheet(fromSignIn = true) },
+                )
+            }
+        }
+
+        // Bottom safe-area Privacy Policy link
         Box(
             Modifier
-                .fillMaxSize()
-                .let { if (signInBackdrop != null) it.layerBackdrop(signInBackdrop) else it }
-                .background(c.background),
-        )
-        CompositionLocalProvider(LocalWebBackdrop provides signInBackdrop) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.navigationBars)),
-            ) {
-                // Centered Welcome Lockup + 2 Liquid Glass Action Capsules
-                Column(
-                    Modifier
-                        .align(Alignment.Center)
-                        .fillMaxWidth()
-                        .padding(horizontal = 28.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(28.dp),
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(18.dp),
-                    ) {
-                        AAWordmark(fontSize = 42f)
-                        AAText(
-                            "将这台设备连接到你的工作区。",
-                            font = AAFonts.body,
-                            color = c.secondaryLabel,
-                            align = TextAlign.Center,
-                        )
-                    }
-
-                    Column(
-                        Modifier.widthIn(max = 340.dp).fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        GlassButton(
-                            title = "扫码登录",
-                            symbol = "ScanQrCode",
-                            prominent = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = { activeSheet = ActiveSignInSheet.Qr() },
-                        )
-                        GlassButton(
-                            title = "手动登录",
-                            symbol = "Link",
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = { activeSheet = ActiveSignInSheet.Manual },
-                        )
-                    }
-                }
-
-                // Bottom safe-area Privacy Policy link
-                Box(
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 12.dp)
-                        .height(44.dp)
-                        .pressable(Press.Dim) { activeSheet = ActiveSignInSheet.Privacy }
-                        .padding(horizontal = 24.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    AAText("隐私政策", font = AAFonts.footnote, color = c.secondaryLabel)
-                }
-            }
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 12.dp)
+                .height(44.dp)
+                .pressable(Press.Dim) { activeSheet = ActiveSignInSheet.Privacy }
+                .padding(horizontal = 24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            AAText("隐私政策", font = AAFonts.footnote, color = c.secondaryLabel)
         }
     }
 
@@ -373,7 +367,7 @@ private fun ManualLoginSheet(
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
                             AAText(
-                                "选择要连接的控制面服务器，或输入你自己的自托管地址。",
+                                "选择官方服务，或输入你的自托管服务器地址。",
                                 font = AAFonts.subheadline,
                                 color = c.secondaryLabel,
                             )
@@ -758,7 +752,7 @@ fun PrivacyPolicySheet(
         ) {
             PrivacySection(
                 "本地凭证与加密隔离",
-                "账号令牌、设备 X25519 私钥和公钥钉扎仅保存在本机 Android Keystore 加密存储中，绝不写入网页存储或离开设备。",
+                "登录凭据、本机加密密钥与已配对设备信任记录仅保存在系统安全存储中，不会同步到云端或离开这台手机。",
             )
             PrivacySection(
                 "端到端加密设备",

@@ -57,6 +57,7 @@ import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.core.auth.MobileLoginPayload
 import dev.agentsanywhere.v3.core.auth.MobileQrParser
 import dev.agentsanywhere.v3.core.auth.MobileQrScanOutcome
+import dev.agentsanywhere.v3.core.lan.LanCrypto
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFont
 import dev.agentsanywhere.v3.design.AAFonts
@@ -133,6 +134,12 @@ fun QrCodeLoginSheet(
 
         fun handleScannedText(raw: String) {
             parseError = null
+            if (LanCrypto.parseLanPairingUri(raw) != null) {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                onDismiss()
+                state.openAddLanDeviceSheet(initialUri = raw)
+                return
+            }
             when (val parsed = MobileQrParser.parse(raw)) {
                 is MobileQrScanOutcome.MobileLogin -> {
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -369,7 +376,7 @@ fun QrCodeLoginSheet(
                             AASpinner(28.dp, color = c.label)
                             AAText("请在网页上确认", font = AAFonts.headline, align = TextAlign.Center)
                             AAText(
-                                "已在「${payload.resolvedUserLabel}」的网页或桌面端弹出确认提示，点击「允许登录」即可完成。",
+                                "已在「${payload.resolvedUserLabel}」的网页或桌面端弹出确认提示，点击「批准登录」即可完成。",
                                 font = AAFonts.subheadline,
                                 color = c.secondaryLabel,
                                 align = TextAlign.Center,
@@ -477,7 +484,7 @@ internal fun AuthResultCard(
  * Pure CameraX + ZXing QR scanner preview (zero GMS dependency, works on all Android devices).
  */
 @Composable
-private fun QrCameraPreview(
+internal fun QrCameraPreview(
     modifier: Modifier = Modifier,
     onCodeDetected: (String) -> Unit,
     onCameraError: (String) -> Unit,

@@ -1,6 +1,5 @@
 package dev.agentsanywhere.v3.ui
 
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -59,6 +58,7 @@ import dev.agentsanywhere.v3.core.auth.AuthState
 import dev.agentsanywhere.v3.core.composer.ComposerPlaceholderPolicy
 import dev.agentsanywhere.v3.core.generated.FsEntry
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
+import dev.agentsanywhere.v3.core.lan.LanDeviceMeta
 import dev.agentsanywhere.v3.core.merge.SidebarProjectInput
 import dev.agentsanywhere.v3.core.sync.DeviceSync
 import dev.agentsanywhere.v3.design.AA
@@ -85,7 +85,7 @@ import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.design.SheetHeader
 import dev.agentsanywhere.v3.design.claimTouches
-import dev.agentsanywhere.v3.design.continuousCapsule
+import dev.agentsanywhere.v3.design.ContinuousCapsule
 import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.iosSpring
 import dev.agentsanywhere.v3.design.pressable
@@ -486,6 +486,8 @@ fun NewSessionScreen(
                                     device = selectedDevice,
                                     isPaired = state.isDevicePaired(selectedDevice.id),
                                     resolvedColor = state.resolveDeviceColor(selectedDevice.id),
+                                    isLanDevice = state.isLanDevice(selectedDevice.id),
+                                    isCloudRelayed = state.isCloudRelayedLanDevice(selectedDevice.id),
                                 )
                                 else -> AASymbol("Laptop", size = 15.dp, tint = c.secondaryLabel)
                             }
@@ -536,8 +538,9 @@ fun NewSessionScreen(
                 }
 
                 // Status Notices (1:1 `NewSessionView.swift`) — only mount inside `spacedBy(20.dp)`
-                // when a notice is actually active, so normal state keeps the exact 20–24dp gap
-                // between the 3 selector pills and the centered Composer (no phantom 64dp void!).
+                // when a notice is actually active (no phantom 64dp void!), and DO NOT apply
+                // `animateContentSize()` because it enforces `clipToBounds()` which clips `GlassButton`
+                // press swell and outer drop shadows.
                 val needsPairNotice = selectedDevice != null && selectedDevice.modeHint == "encrypted" && !state.isDevicePaired(selectedDevice.id)
                 val offlineNotice = selectedDevice != null && !isDeviceOnline
                 val inventoryErrorNotice = selectedDevice != null && inventoryErrors[selectedDevice.id] != null
@@ -549,37 +552,44 @@ fun NewSessionScreen(
                     inventoryErrorNotice ||
                     emptyAgentsNotice
                 if (hasStatusNotice) {
-                    Box(
-                        Modifier.animateContentSize(iosSpring(AAMotion.panelSpring.response, AAMotion.panelSpring.dampingRatio)),
-                        contentAlignment = Alignment.Center,
-                    ) {
+                    Box(contentAlignment = Alignment.Center) {
                         when {
                             noDevices -> Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.padding(horizontal = 12.dp),
                             ) {
                                 AAText("没有已连接的设备", font = AAFonts.subheadline, weight = 500, color = c.label)
                                 AAText(
-                                    state.devicesError ?: "在电脑上打开桌面客户端或使用 CLI 登录后，即可在此发起对话。",
+                                    state.devicesError ?: if (state.isSignedInCloud) {
+                                        "在电脑上打开 Agents Anywhere 桌面客户端并登录同一账号即可自动连接。"
+                                    } else {
+                                        "离线模式下也可使用，需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网），扫码或输入地址即可连接工作电脑。"
+                                    },
                                     font = AAFonts.footnote,
                                     color = c.secondaryLabel,
                                     align = TextAlign.Center,
                                 )
-                                Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(top = 4.dp)) {
-                                    AAText(
-                                        "刷新设备",
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(top = 4.dp),
+                                ) {
+                                    if (!state.isSignedInCloud) {
+                                        GlassButton(
+                                            title = "连接局域网电脑",
+                                            symbol = "Wifi",
+                                            prominent = true,
+                                            height = 38.dp,
+                                            font = AAFonts.footnote,
+                                            onClick = { state.openAddLanDeviceSheet(fromSignIn = true) },
+                                        )
+                                    }
+                                    GlassButton(
+                                        title = "刷新设备",
+                                        height = 38.dp,
                                         font = AAFonts.footnote,
-                                        weight = 500,
-                                        color = c.label,
-                                        modifier = Modifier.pressable(Press.Dim) { state.refreshNow() },
-                                    )
-                                    AAText(
-                                        "打开侧边栏",
-                                        font = AAFonts.footnote,
-                                        weight = 500,
-                                        color = c.label,
-                                        modifier = Modifier.pressable(Press.Dim) { onOpenDrawer() },
+                                        onClick = { state.refreshNow() },
                                     )
                                 }
                             }
@@ -596,11 +606,11 @@ fun NewSessionScreen(
                                 )
                                 Row(
                                     Modifier
-                                        .clip(continuousCapsule)
-                                        .border(1.dp, c.orange.copy(alpha = 0.7f), continuousCapsule)
                                         .pressable(Press.Scale) {
                                             state.requestNormalFallbackConfirm(selectedDevice.id)
                                         }
+                                        .clip(ContinuousCapsule)
+                                        .border(1.dp, c.orange.copy(alpha = 0.7f), ContinuousCapsule)
                                         .padding(horizontal = 14.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -620,20 +630,16 @@ fun NewSessionScreen(
                                     color = c.secondaryLabel,
                                     align = TextAlign.Center,
                                 )
-                                Row(
-                                    Modifier
-                                        .clip(continuousCapsule)
-                                        .background(c.primaryControlBackground)
-                                        .pressable(Press.Scale) {
-                                            state.sasPairingSheet = SasPairingUiState.Ready(dev.id, selectedDeviceName ?: dev.id)
-                                        }
-                                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    AASymbol("ShieldCheck", size = 14.dp, tint = c.primaryControlForeground)
-                                    AAText("配对 ${selectedDeviceName ?: dev.id}", font = AAFonts.footnote, weight = 600, color = c.primaryControlForeground)
-                                }
+                                GlassButton(
+                                    title = "配对 ${selectedDeviceName ?: dev.id}",
+                                    symbol = "ShieldCheck",
+                                    prominent = true,
+                                    height = 38.dp,
+                                    font = AAFonts.footnote,
+                                    onClick = {
+                                        state.sasPairingSheet = SasPairingUiState.Ready(dev.id, selectedDeviceName ?: dev.id)
+                                    },
+                                )
                             }
                             offlineNotice -> {
                                 AAText("这台设备离线，需要在线才能开始对话。", font = AAFonts.footnote, color = c.secondaryLabel, align = TextAlign.Center)
@@ -665,8 +671,8 @@ fun NewSessionScreen(
                                 )
                                 Box(
                                     Modifier
-                                        .clip(continuousCapsule)
-                                        .border(1.dp, c.secondaryControlStroke, continuousCapsule)
+                                        .clip(ContinuousCapsule)
+                                        .border(1.dp, c.secondaryControlStroke, ContinuousCapsule)
                                         .pressable(Press.Dim) { state.openDevice(dev.id) }
                                         .padding(horizontal = 14.dp, vertical = 7.dp),
                                 ) {
@@ -819,7 +825,7 @@ fun NewSessionScreen(
                 title = "输入工作目录",
                 initialValue = directoryChoice.rpcCwd.orEmpty(),
                 placeholder = "~/code/project",
-                confirmLabel = "确定",
+                confirmLabel = "使用此目录",
                 onConfirm = { entered ->
                     directoryChoice = NewSessionDirectoryChoice.fromPreset(entered)
                     activePicker = null
@@ -837,9 +843,7 @@ private fun NewSessionTopBar(
     onOpenDrawer: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val haptics = LocalHapticFeedback.current
     val showHomeIdentity = !isSplitLayout || !state.splitSidebarOpen
-    val signedInUser = (state.authState as? AuthState.SignedIn)?.user
 
     Row(
         modifier = modifier,
@@ -855,24 +859,7 @@ private fun NewSessionTopBar(
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                 AAWordmark()
             }
-            // 1:1 iOS `EmbeddedWebPageViewController.homeAccountBarItem`: circular Liquid Glass
-            // account avatar in top-right whenever the sidebar is not visibly tiled beside Home.
-            Box(
-                Modifier
-                    .size(AAMetrics.toolbarButtonDiameter)
-                    .pressable(Press.Scale, label = "账号与设置") {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        state.settingsOpen = true
-                    }
-                    .glass(CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                AccountAvatar(
-                    name = signedInUser?.label ?: "?",
-                    size = 34.dp,
-                    avatarUrl = state.currentUserAvatarUrl,
-                )
-            }
+            HomeAccountToolbarButton(state = state)
         }
     }
 }
@@ -888,8 +875,8 @@ private fun WebCapsuleChip(
     Row(
         Modifier
             .height(36.dp)
-            .clip(continuousCapsule)
-            .border(1.dp, c.secondaryControlStroke, continuousCapsule)
+            .clip(ContinuousCapsule)
+            .border(1.dp, c.secondaryControlStroke, ContinuousCapsule)
             .graphicsLayer { alpha = if (disabled) 0.45f else 1f }
             .pressable(Press.Dim, enabled = !disabled, onClick = onClick)
             .padding(horizontal = 14.dp),
@@ -903,10 +890,40 @@ private fun WebCapsuleChip(
 }
 
 @Composable
+private fun HomeAccountToolbarButton(state: AppState) {
+    val c = AA.colors
+    val haptics = LocalHapticFeedback.current
+    val signedInUser = (state.authState as? AuthState.SignedIn)?.user
+    Box(
+        Modifier
+            .size(AAMetrics.toolbarButtonDiameter)
+            .pressable(Press.Scale, label = if (signedInUser != null) "账号与设置" else "设置") {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                state.settingsOpen = true
+            }
+            .glass(CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (signedInUser != null) {
+            AccountAvatar(
+                name = signedInUser.label,
+                size = 34.dp,
+                avatarUrl = state.currentUserAvatarUrl,
+            )
+        } else {
+            AASymbol("Settings", size = 20.dp, tint = c.label)
+        }
+    }
+}
+
+@Composable
 private fun DeviceStatusBadge(
     device: ListDevicesResponseDeviceRecord,
     isPaired: Boolean,
     resolvedColor: String? = device.color,
+    ringColorOverride: androidx.compose.ui.graphics.Color? = null,
+    isLanDevice: Boolean = false,
+    isCloudRelayed: Boolean = false,
 ) {
     DeviceStatusDotWithLock(
         device = device,
@@ -914,6 +931,9 @@ private fun DeviceStatusBadge(
         isDowngraded = false,
         compactLeading = true,
         resolvedColor = resolvedColor,
+        ringColorOverride = ringColorOverride,
+        isLanDevice = isLanDevice,
+        isCloudRelayed = isCloudRelayed,
     )
 }
 
@@ -976,9 +996,14 @@ private fun DevicePickerRow(
     val online = device.presence == "online"
     val paired = state.isDevicePaired(device.id)
     val shared = state.isSharedDevice(device)
+    val lanMeta = state.lanDeviceMeta(device.id)
+    val isLan = lanMeta != null
+    val isCloudRelayed = (lanMeta as? LanDeviceMeta.Relayed)?.entry?.viaCloud == true
     val ownerHint = device.ownerDisplayName?.trim()?.takeIf { it.isNotEmpty() }
     val (statusText, isWarning) = when {
         !online -> "离线" to false
+        lanMeta is LanDeviceMeta.Relayed -> (if (isCloudRelayed) "账号中转" else "中转") to false
+        lanMeta is LanDeviceMeta.Direct -> "本地直连" to false
         device.modeHint == "encrypted" && !paired -> "待配对" to true
         device.modeHint == "encrypted" -> "已加密" to false
         else -> "在线" to false
@@ -993,7 +1018,14 @@ private fun DevicePickerRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        DeviceStatusBadge(device, paired, resolvedColor = state.resolveDeviceColor(device.id))
+        DeviceStatusBadge(
+            device = device,
+            isPaired = paired,
+            resolvedColor = state.resolveDeviceColor(device.id),
+            ringColorOverride = c.sheetCard,
+            isLanDevice = isLan,
+            isCloudRelayed = isCloudRelayed,
+        )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             AAText(
                 state.resolveDeviceName(device.id),
@@ -1002,13 +1034,27 @@ private fun DevicePickerRow(
                 color = if (online) c.label else c.secondaryLabel,
                 maxLines = 1,
             )
-            if (shared) {
-                AAText(
-                    if (ownerHint != null) "由 $ownerHint 共享" else "共享设备",
-                    font = AAFonts.caption,
-                    color = c.secondaryLabel,
-                    maxLines = 1,
-                )
+            when {
+                lanMeta is LanDeviceMeta.Relayed -> {
+                    AAText(
+                        "经由「${lanMeta.entry.relayHostName}」中转连接",
+                        font = AAFonts.caption,
+                        color = c.secondaryLabel,
+                        maxLines = 1,
+                    )
+                }
+                lanMeta is LanDeviceMeta.Direct -> {
+                    val ep = lanMeta.runtime.activeEndpoint?.displayBadgeLabel() ?: "内网直连"
+                    AAText(ep, font = AAFonts.caption, color = c.secondaryLabel, maxLines = 1)
+                }
+                shared -> {
+                    AAText(
+                        if (ownerHint != null) "由 $ownerHint 共享" else "共享设备",
+                        font = AAFonts.caption,
+                        color = c.secondaryLabel,
+                        maxLines = 1,
+                    )
+                }
             }
         }
         AAText(statusText, font = AAFonts.subheadline, color = if (isWarning) c.orange else c.secondaryLabel)
@@ -1314,9 +1360,9 @@ private fun DeviceDirectoryBrowserSheet(
                     Box(
                         Modifier
                             .size(28.dp)
+                            .pressable(Press.Scale, label = "上级目录") { currentPath = upTarget }
                             .clip(CircleShape)
-                            .background(c.groupedFill)
-                            .pressable(Press.Scale, label = "上级目录") { currentPath = upTarget },
+                            .background(c.groupedFill),
                         contentAlignment = Alignment.Center,
                     ) {
                         AASymbol("ArrowLeft", size = 14.dp, tint = c.label)
@@ -1327,13 +1373,13 @@ private fun DeviceDirectoryBrowserSheet(
                     Box(
                         Modifier
                             .size(28.dp)
-                            .clip(CircleShape)
-                            .background(if (showCreateFolder) c.primaryControlBackground else c.groupedFill)
                             .pressable(Press.Scale, label = "新建文件夹") {
                                 showCreateFolder = !showCreateFolder
                                 createError = null
                                 if (!showCreateFolder) newFolderName = ""
-                            },
+                            }
+                            .clip(CircleShape)
+                            .background(if (showCreateFolder) c.primaryControlBackground else c.groupedFill),
                         contentAlignment = Alignment.Center,
                     ) {
                         AASymbol("FolderPlus", size = 14.dp, tint = if (showCreateFolder) c.primaryControlForeground else c.label)
@@ -1382,11 +1428,11 @@ private fun DeviceDirectoryBrowserSheet(
                             } else {
                                 Box(
                                     Modifier
-                                        .clip(CircleShape)
-                                        .background(if (newFolderName.isNotBlank()) c.primaryControlBackground else c.groupedFill)
                                         .pressable(Press.Scale, enabled = newFolderName.isNotBlank(), label = "创建") {
                                             submitCreateFolder()
                                         }
+                                        .clip(CircleShape)
+                                        .background(if (newFolderName.isNotBlank()) c.primaryControlBackground else c.groupedFill)
                                         .padding(horizontal = 12.dp, vertical = 6.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {

@@ -64,6 +64,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.PrimaryDestination
@@ -91,7 +92,7 @@ import dev.agentsanywhere.v3.design.AAWordmark
 import dev.agentsanywhere.v3.design.AccountAvatar
 import dev.agentsanywhere.v3.design.AgentIcon
 import dev.agentsanywhere.v3.design.BackdropFreezeState
-import dev.agentsanywhere.v3.design.continuousCapsule
+import dev.agentsanywhere.v3.design.ContinuousCapsule
 import dev.agentsanywhere.v3.design.GlassButton
 import dev.agentsanywhere.v3.design.GlassMode
 import dev.agentsanywhere.v3.design.LocalBackdropFreeze
@@ -389,11 +390,43 @@ fun Sidebar(state: AppState) {
 
     fun openDeviceContextMenu(device: ListDevicesResponseDeviceRecord, anchor: Rect) {
         val shared = state.isSharedDevice(device)
+        val lanMeta = state.lanDeviceMeta(device.id)
+        val isLanDirect = lanMeta is dev.agentsanywhere.v3.core.lan.LanDeviceMeta.Direct
+        val isLanRelayed = lanMeta is dev.agentsanywhere.v3.core.lan.LanDeviceMeta.Relayed
+        val isCloudRelayed = (lanMeta as? dev.agentsanywhere.v3.core.lan.LanDeviceMeta.Relayed)?.entry?.viaCloud == true
+        val isLan = lanMeta != null
         val items = mutableListOf(
             MenuItem("打开设备页", "Monitor") { state.openDevice(device.id) },
             MenuItem("设备设置", "Settings") { state.openDeviceSettings(device.id) },
         )
-        if (!shared) {
+        if (isLan) {
+            if (lanMeta is dev.agentsanywhere.v3.core.lan.LanDeviceMeta.Relayed) {
+                items.add(
+                    MenuItem(
+                        "中转链路",
+                        if (isCloudRelayed) "Waypoints" else "Wifi",
+                    ) {
+                        state.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.LAN_CONNECTION)
+                    },
+                )
+                if (lanMeta.entry.viaCloud) {
+                    items.add(
+                        MenuItem("中转主机本地直连设置", "Wifi") {
+                            state.openDeviceSettings(
+                                lanMeta.entry.relayHostDeviceId,
+                                dev.agentsanywhere.v3.DeviceSettingsSection.LAN_CONNECTION,
+                            )
+                        },
+                    )
+                }
+            }
+            items.add(MenuItem("重新连接", "RefreshCw") { state.reconnectLanPeer(device.id) })
+        } else if (!shared) {
+            items.add(
+                MenuItem("本地直连", "Wifi") {
+                    state.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.LAN_CONNECTION)
+                },
+            )
             items.add(
                 MenuItem("分享设备", "Users") {
                     state.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.SHARING)
@@ -407,33 +440,41 @@ fun Sidebar(state: AppState) {
                 state.showToast("已复制设备 ID", "success")
             },
         )
-        if (state.isDeviceNormalDowngraded(device)) {
+        if (isLanDirect) {
             items.add(
-                MenuItem("以标准保护重新连接", "ShieldAlert", destructive = true) {
-                    state.requestNormalFallbackConfirm(device.id)
-                },
-            )
-        } else if (device.modeHint == "encrypted" && !state.isDevicePaired(device.id)) {
-            items.add(
-                MenuItem("核对 8 位安全码", "ShieldCheck") {
-                    state.drawerOpen = false
-                    state.sasPairingSheet = SasPairingUiState.Ready(device.id, state.resolveDeviceName(device.id))
-                },
-            )
-        }
-        if (state.isDevicePaired(device.id)) {
-            items.add(
-                MenuItem("取消配对", "Unlink", destructive = true, divider = true) {
-                    state.requestUnpairDeviceConfirm(device.id)
-                },
-            )
-        }
-        if (shared) {
-            items.add(
-                MenuItem("退出共享", "LogOut", destructive = true, divider = !state.isDevicePaired(device.id)) {
+                MenuItem("断开连接", "WifiOff", destructive = true, divider = true) {
                     state.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.GENERAL)
                 },
             )
+        } else if (!isLan) {
+            if (state.isDeviceNormalDowngraded(device)) {
+                items.add(
+                    MenuItem("以标准保护重新连接", "ShieldAlert", destructive = true) {
+                        state.requestNormalFallbackConfirm(device.id)
+                    },
+                )
+            } else if (device.modeHint == "encrypted" && !state.isDevicePaired(device.id)) {
+                items.add(
+                    MenuItem("核对 8 位安全码", "ShieldCheck") {
+                        state.drawerOpen = false
+                        state.sasPairingSheet = SasPairingUiState.Ready(device.id, state.resolveDeviceName(device.id))
+                    },
+                )
+            }
+            if (state.isDevicePaired(device.id)) {
+                items.add(
+                    MenuItem("取消配对", "Unlink", destructive = true, divider = true) {
+                        state.requestUnpairDeviceConfirm(device.id)
+                    },
+                )
+            }
+            if (shared) {
+                items.add(
+                    MenuItem("退出共享", "LogOut", destructive = true, divider = !state.isDevicePaired(device.id)) {
+                        state.openDeviceSettings(device.id, dev.agentsanywhere.v3.DeviceSettingsSection.GENERAL)
+                    },
+                )
+            }
         }
         state.activeMenu = MenuRequest(anchor = anchor, alignEnd = true, items = items)
     }
@@ -475,7 +516,7 @@ fun Sidebar(state: AppState) {
                             Modifier
                                 .fillMaxWidth()
                                 .height(42.dp)
-                                .clip(continuousCapsule)
+                                .clip(ContinuousCapsule)
                                 .background(if (isNewSelected) surface.selectionFill else Color.Transparent)
                                 .border(
                                     1.dp,
@@ -484,7 +525,7 @@ fun Sidebar(state: AppState) {
                                     } else {
                                         c.secondaryControlStroke.copy(alpha = 0.72f)
                                     },
-                                    continuousCapsule,
+                                    ContinuousCapsule,
                                 )
                                 .pressable(Press.Dim) {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -497,47 +538,53 @@ fun Sidebar(state: AppState) {
                             AASymbol("Plus", size = 17.dp, tint = c.label)
                             AAText("新对话", font = AAFonts.callout, weight = 500, color = c.label)
                         }
-                        SidebarCapsuleRow(
-                            title = "云盘",
-                            symbol = "Cloud",
-                            selected = state.destination is PrimaryDestination.Drive,
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                state.openDrive("/")
-                            },
-                        )
+                        if (state.isSignedInCloud) {
+                            SidebarCapsuleRow(
+                                title = "云盘",
+                                symbol = "Cloud",
+                                selected = state.destination is PrimaryDestination.Drive,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    state.openDrive("/")
+                                },
+                            )
+                        }
                     }
                 }
 
-                // 2. `工作设备` Section
+                // 2. `工作设备` Section (always visible even when only 1 LAN primary host is connected)
                 item(key = "sec_devices") {
                     SidebarCollapsibleHeader(
                         title = "工作设备",
                         expanded = devicesExpanded,
                         onToggle = { devicesExpanded = !devicesExpanded },
-                        trailing = {
-                            Box(
-                                Modifier
-                                    .size(28.dp)
-                                    .onGloballyPositioned { addDeviceBtnAnchor = it.boundsInRoot() }
-                                    .pressable(Press.Dim, label = "添加工作设备") {
-                                        state.activeMenu = MenuRequest(
-                                            anchor = addDeviceBtnAnchor,
-                                            alignEnd = true,
-                                            items = listOf(
-                                                MenuItem("加入共享设备（粘贴链接）", "UserPlus") {
-                                                    pasteShareInviteOpen = true
-                                                },
-                                                MenuItem("添加自己的电脑", "Laptop") {
-                                                    state.showToast("在电脑上安装并登录 Agents Anywhere 即可自动连接工作设备", "info")
-                                                },
-                                            ),
-                                        )
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                AASymbol("Plus", size = 15.dp, tint = c.secondaryLabel)
+                        trailing = if (state.isSignedInCloud) {
+                            {
+                                Box(
+                                    Modifier
+                                        .size(28.dp)
+                                        .onGloballyPositioned { addDeviceBtnAnchor = it.boundsInRoot() }
+                                        .pressable(Press.Dim, label = "添加工作设备") {
+                                            state.activeMenu = MenuRequest(
+                                                anchor = addDeviceBtnAnchor,
+                                                alignEnd = true,
+                                                items = listOf(
+                                                    MenuItem("加入共享设备（粘贴链接）", "UserPlus") {
+                                                        pasteShareInviteOpen = true
+                                                    },
+                                                    MenuItem("添加自己的电脑", "Laptop") {
+                                                        state.showToast("在电脑上安装并登录 Agents Anywhere 即可自动连接工作设备", "info")
+                                                    },
+                                                ),
+                                            )
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    AASymbol("Plus", size = 15.dp, tint = c.secondaryLabel)
+                                }
                             }
+                        } else {
+                            null
                         },
                     )
                 }
@@ -575,6 +622,8 @@ fun Sidebar(state: AppState) {
                                 resolvedColor = state.resolveDeviceColor(device.id),
                                 isPaired = state.isDevicePaired(device.id),
                                 isDowngraded = state.isDeviceDowngraded(device),
+                                isLanDevice = state.isLanDevice(device.id),
+                                isCloudRelayed = state.isCloudRelayedLanDevice(device.id),
                                 showsDrillChevron = isIsolated,
                                 selected = (state.destination as? PrimaryDestination.Device)?.deviceId == device.id,
                                 onClick = {
@@ -1002,7 +1051,7 @@ fun Sidebar(state: AppState) {
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .clip(continuousCapsule)
+                                .clip(ContinuousCapsule)
                                 .background(if (devActive) surface.selectionFill else Color.Transparent)
                                 .pressable(Press.Dim) { state.openDevice(dev.id) }
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -1071,8 +1120,8 @@ fun Sidebar(state: AppState) {
                                     Modifier
                                         .fillMaxWidth()
                                         .height(40.dp)
-                                        .clip(continuousCapsule)
-                                        .border(1.dp, c.orange.copy(alpha = 0.65f), continuousCapsule)
+                                        .clip(ContinuousCapsule)
+                                        .border(1.dp, c.orange.copy(alpha = 0.65f), ContinuousCapsule)
                                         .pressable(Press.Dim) {
                                             state.requestNormalFallbackConfirm(dev.id)
                                         },
@@ -1104,8 +1153,8 @@ fun Sidebar(state: AppState) {
                                         Modifier
                                             .fillMaxWidth()
                                             .height(40.dp)
-                                            .clip(continuousCapsule)
-                                            .border(1.dp, c.secondaryControlStroke.copy(alpha = 0.72f), continuousCapsule)
+                                            .clip(ContinuousCapsule)
+                                            .border(1.dp, c.secondaryControlStroke.copy(alpha = 0.72f), ContinuousCapsule)
                                             .pressable(Press.Dim) {
                                                 state.drawerOpen = false
                                                 state.sasPairingSheet = SasPairingUiState.Ready(dev.id, state.resolveDeviceName(dev.id))
@@ -1137,8 +1186,8 @@ fun Sidebar(state: AppState) {
                                         if (isDowngradedAny) {
                                             Box(
                                                 Modifier
-                                                    .clip(continuousCapsule)
-                                                    .border(1.dp, c.red.copy(alpha = 0.55f), continuousCapsule)
+                                                    .clip(ContinuousCapsule)
+                                                    .border(1.dp, c.red.copy(alpha = 0.55f), ContinuousCapsule)
                                                     .pressable(Press.Dim) { state.requestUnpairDeviceConfirm(dev.id) }
                                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                                             ) {
@@ -1147,8 +1196,8 @@ fun Sidebar(state: AppState) {
                                         } else {
                                             Box(
                                                 Modifier
-                                                    .clip(continuousCapsule)
-                                                    .border(1.dp, c.secondaryControlStroke.copy(alpha = 0.72f), continuousCapsule)
+                                                    .clip(ContinuousCapsule)
+                                                    .border(1.dp, c.secondaryControlStroke.copy(alpha = 0.72f), ContinuousCapsule)
                                                     .pressable(Press.Dim) { state.retryEncryptedDevice(dev.id) }
                                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                                             ) {
@@ -1166,7 +1215,7 @@ fun Sidebar(state: AppState) {
                                     .fillMaxWidth()
                                     .padding(top = 4.dp)
                                     .height(42.dp)
-                                    .clip(continuousCapsule)
+                                    .clip(ContinuousCapsule)
                                     .background(if (isNewOnDev) surface.selectionFill else Color.Transparent)
                                     .border(
                                         1.dp,
@@ -1175,7 +1224,7 @@ fun Sidebar(state: AppState) {
                                         } else {
                                             c.secondaryControlStroke.copy(alpha = 0.72f)
                                         },
-                                        continuousCapsule,
+                                        ContinuousCapsule,
                                     )
                                     .pressable(Press.Dim) { state.openNewConversation(deviceId = dev.id) }
                                     .padding(horizontal = 14.dp),
@@ -1477,7 +1526,7 @@ fun Sidebar(state: AppState) {
                     Box(
                         Modifier
                             .size(48.dp)
-                            .pressable(Press.Scale, label = "账号与设置") {
+                            .pressable(Press.Scale, label = if (signedInUser != null) "账号与设置" else "设置") {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 state.drawerOpen = false
                                 state.settingsOpen = true
@@ -1485,11 +1534,15 @@ fun Sidebar(state: AppState) {
                             .glass(CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
-                        AccountAvatar(
-                            name = signedInUser?.label ?: "?",
-                            size = 38.dp,
-                            avatarUrl = state.currentUserAvatarUrl,
-                        )
+                        if (signedInUser != null) {
+                            AccountAvatar(
+                                name = signedInUser.label,
+                                size = 38.dp,
+                                avatarUrl = state.currentUserAvatarUrl,
+                            )
+                        } else {
+                            AASymbol("Settings", size = 20.dp, tint = c.label)
+                        }
                     }
                     AnimatedVisibility(
                         visible = state.appUpdateState.showsSidebarIndicator,
@@ -1742,7 +1795,7 @@ private fun SidebarCapsuleRow(
         Modifier
             .fillMaxWidth()
             .height(40.dp)
-            .clip(continuousCapsule)
+            .clip(ContinuousCapsule)
             .background(if (selected) surface.selectionFill else Color.Transparent)
             .pressable(Press.Dim, onClick = onClick)
             .padding(horizontal = 12.dp),
@@ -1760,6 +1813,44 @@ private fun SidebarCapsuleRow(
     }
 }
 
+/**
+ * Monochrome `Wifi` / `Waypoints` icon (`c.label` online, `c.secondaryLabel` offline)
+ * with a bottom-right semantic device-color dot badge ringed by [ringColor] (1:1 iOS `DevicePalette.swift`).
+ */
+@Composable
+internal fun LanDeviceBadgeIcon(
+    swatchColor: Color,
+    online: Boolean = true,
+    isCloudRelayed: Boolean = false,
+    ringColor: Color = AA.colors.background,
+    dotColorOverride: Color? = null,
+    iconTintOverride: Color? = null,
+    boxSize: Dp = 16.dp,
+    iconSize: Dp = 14.dp,
+    dotSize: Dp = 7.dp,
+    ringWidth: Dp = 1.2.dp,
+    dotOffsetX: Dp = 2.dp,
+    dotOffsetY: Dp = 2.dp,
+) {
+    val c = AA.colors
+    val symbolTint = iconTintOverride ?: if (online) c.label else c.secondaryLabel
+    val dotTint = dotColorOverride ?: if (online) swatchColor else c.secondaryLabel.copy(alpha = 0.42f)
+    Box(Modifier.size(boxSize), contentAlignment = Alignment.Center) {
+        AASymbol(if (isCloudRelayed) "Waypoints" else "Wifi", size = iconSize, tint = symbolTint)
+        Box(
+            Modifier
+                .align(Alignment.BottomEnd)
+                .offset(x = dotOffsetX, y = dotOffsetY)
+                .size(dotSize)
+                .clip(CircleShape)
+                .background(ringColor)
+                .padding(ringWidth)
+                .clip(CircleShape)
+                .background(dotTint),
+        )
+    }
+}
+
 /** 1:1 Android counterpart to iOS `DeviceStatusIconView` (`DevicePalette.swift:88-142`). */
 @Composable
 internal fun DeviceStatusDotWithLock(
@@ -1769,6 +1860,8 @@ internal fun DeviceStatusDotWithLock(
     compactLeading: Boolean = false,
     resolvedColor: String? = device.color,
     ringColorOverride: Color? = null,
+    isLanDevice: Boolean = false,
+    isCloudRelayed: Boolean = false,
 ) {
     val c = AA.colors
     val surface = LocalSidebarSurface.current
@@ -1777,13 +1870,28 @@ internal fun DeviceStatusDotWithLock(
     val isEncrypted = device.modeHint == "encrypted"
     val isShared = DeviceSync.isSharedDevice(device)
     val swatchColor = semanticDeviceColor(device.id, resolvedColor)
-    val isDotVariant = !isShared && (!online || isDowngraded || !isEncrypted)
+    val isDotVariant = !isLanDevice && !isShared && (!online || isDowngraded || !isEncrypted)
 
     Box(
         Modifier.size(width = if (compactLeading && isDotVariant) 8.dp else 16.dp, height = 16.dp),
         contentAlignment = Alignment.Center,
     ) {
         when {
+            isLanDevice -> {
+                // Monochrome `Wifi` / `Waypoints` foreground + bottom-right semantic color badge dot (1:1 iOS).
+                val dotColor = when {
+                    !isPaired -> c.orange
+                    online -> swatchColor
+                    else -> c.secondaryLabel.copy(alpha = 0.42f)
+                }
+                LanDeviceBadgeIcon(
+                    swatchColor = swatchColor,
+                    online = online,
+                    isCloudRelayed = isCloudRelayed,
+                    ringColor = ringColor,
+                    dotColorOverride = dotColor,
+                )
+            }
             isShared -> {
                 // Dedicated group icon (`Users`) + bottom-right 6dp device-color dot (1:1 `device-status.tsx`).
                 val dotColor = when {
@@ -1847,6 +1955,8 @@ private fun SidebarDeviceRow(
     resolvedColor: String?,
     isPaired: Boolean,
     isDowngraded: Boolean,
+    isLanDevice: Boolean = false,
+    isCloudRelayed: Boolean = false,
     showsDrillChevron: Boolean,
     selected: Boolean,
     onClick: () -> Unit,
@@ -1862,7 +1972,7 @@ private fun SidebarDeviceRow(
             .fillMaxWidth()
             .height(40.dp)
             .onGloballyPositioned { rowBounds = it.boundsInRoot() }
-            .clip(continuousCapsule)
+            .clip(ContinuousCapsule)
             .background(if (selected) surface.selectionFill else Color.Transparent)
             .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -1880,6 +1990,8 @@ private fun SidebarDeviceRow(
             isDowngraded = isDowngraded,
             resolvedColor = resolvedColor,
             ringColorOverride = if (selected) surface.selectionFill else surface.background,
+            isLanDevice = isLanDevice,
+            isCloudRelayed = isCloudRelayed,
         )
         AAText(
             displayName,
@@ -1914,7 +2026,7 @@ private fun SidebarProjectRow(
             .fillMaxWidth()
             .height(40.dp)
             .onGloballyPositioned { rowBounds = it.boundsInRoot() }
-            .clip(continuousCapsule)
+            .clip(ContinuousCapsule)
             .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -1981,7 +2093,7 @@ private fun SidebarSessionRow(
             .fillMaxWidth()
             .height(40.dp)
             .onGloballyPositioned { rowBounds = it.boundsInRoot() }
-            .clip(continuousCapsule)
+            .clip(ContinuousCapsule)
             .background(if (selected) surface.selectionFill else Color.Transparent)
             .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -2027,7 +2139,7 @@ private fun SidebarSessionRow(
                     val pillFg = if (dark) Color(0xFF2DD4BF) else Color(0xFF0D9488)
                     Box(
                         Modifier
-                            .clip(continuousCapsule)
+                            .clip(ContinuousCapsule)
                             .background(pillBg)
                             .padding(horizontal = 8.dp, vertical = 2.dp),
                     ) {
@@ -2069,7 +2181,7 @@ private fun SidebarShowMoreRow(
     Box(
         Modifier
             .fillMaxWidth()
-            .clip(continuousCapsule)
+            .clip(ContinuousCapsule)
             .pressable(Press.Dim, label = text, onClick = onClick)
             .padding(start = if (indented) 24.dp else 12.dp, end = 12.dp, top = 7.dp, bottom = 7.dp),
         contentAlignment = Alignment.CenterStart,

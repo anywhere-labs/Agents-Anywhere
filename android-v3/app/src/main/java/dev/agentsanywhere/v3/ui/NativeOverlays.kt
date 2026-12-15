@@ -87,7 +87,7 @@ import dev.agentsanywhere.v3.design.MenuRequest
 import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.RegisterGlassOverlay
 import dev.agentsanywhere.v3.design.SheetHeader
-import dev.agentsanywhere.v3.design.continuousCapsule
+import dev.agentsanywhere.v3.design.ContinuousCapsule
 import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.glass
 import dev.agentsanywhere.v3.design.iosDropShadow
@@ -278,7 +278,7 @@ internal fun AAAlertActionButton(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed && enabled) 0.97f else 1f, AAMotion.liquidPress, label = "alertBtnScale")
-    val pillShape = continuousCapsule
+    val pillShape = ContinuousCapsule
 
     val bgColor = when (role) {
         AlertButtonRole.Cancel -> if (dark) {
@@ -618,7 +618,7 @@ private fun NativePromptDialog(
                 onClick = { onResolve(null) },
             )
             AAAlertActionButton(
-                title = ov.confirmLabel ?: "确定",
+                title = ov.confirmLabel ?: "继续",
                 role = AlertButtonRole.Primary,
                 modifier = Modifier.weight(1f),
                 onClick = { onResolve(input) },

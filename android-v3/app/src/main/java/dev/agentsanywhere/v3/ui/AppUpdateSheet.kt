@@ -61,6 +61,7 @@ import dev.agentsanywhere.v3.design.AASheet
 import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
+import dev.agentsanywhere.v3.design.GlassButton
 import dev.agentsanywhere.v3.design.LocalDark
 import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.SheetHeader
@@ -649,54 +650,22 @@ private fun UpdateActionButton(
     title: String,
     symbol: String? = null,
     prominent: Boolean = true,
-    outlined: Boolean = false,
+    @Suppress("UNUSED_PARAMETER") outlined: Boolean = false,
     loading: Boolean = false,
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    val c = AA.colors
-    val shape = RoundedCornerShape(50)
-    val bgColor = when {
-        prominent -> if (enabled) c.primaryControlBackground else c.primaryControlBackground.copy(alpha = 0.45f)
-        outlined -> Color.Transparent
-        else -> c.groupedFill
-    }
-    val fgColor = when {
-        prominent -> c.primaryControlForeground
-        else -> if (enabled) c.label else c.secondaryLabel
-    }
-
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .height(48.dp)
-            .clip(shape)
-            .background(bgColor)
-            .then(
-                if (outlined) {
-                    Modifier.border(1.dp, c.secondaryControlStroke, shape)
-                } else {
-                    Modifier
-                },
-            )
-            .pressable(Press.Dim, enabled = enabled, onClick = onClick)
-            .padding(horizontal = 20.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (loading) {
-            AASpinner(size = 16.dp, color = fgColor)
-        } else if (symbol != null) {
-            AASymbol(symbol, size = 18.dp, tint = fgColor)
-        }
-        AAText(
-            text = title,
-            font = AAFonts.body,
-            weight = 600,
-            color = fgColor,
-            maxLines = 1,
-        )
-    }
+    GlassButton(
+        title = title,
+        symbol = symbol,
+        prominent = prominent,
+        loading = loading,
+        enabled = enabled,
+        height = 48.dp,
+        font = AAFonts.body,
+        modifier = Modifier.fillMaxWidth(),
+        onClick = onClick,
+    )
 }
 
 @Composable
@@ -708,23 +677,15 @@ private fun SecondaryActionPill(
     onClick: () -> Unit,
 ) {
     val c = AA.colors
-    Box(
-        modifier
-            .height(44.dp)
-            .clip(RoundedCornerShape(50))
-            .background(c.groupedFill)
-            .pressable(Press.Dim, enabled = enabled, onClick = onClick)
-            .padding(horizontal = 16.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        AAText(
-            text = title,
-            font = AAFonts.subheadline,
-            weight = 500,
-            color = if (enabled) textColor else c.tertiaryLabel,
-            maxLines = 1,
-        )
-    }
+    GlassButton(
+        title = title,
+        destructive = textColor == c.red,
+        enabled = enabled,
+        height = 44.dp,
+        font = AAFonts.subheadline,
+        modifier = modifier,
+        onClick = onClick,
+    )
 }
 
 private sealed interface ReleaseNoteBlock {

@@ -133,9 +133,9 @@ fun ConversationFloatingPillRow(
                     Box(
                         Modifier
                             .size(28.dp)
+                            .pressable(Press.Scale, label = "收起待办事项", onClick = onToggleTodoExpanded)
                             .clip(CircleShape)
-                            .background(softFill)
-                            .pressable(Press.Scale, label = "收起待办事项", onClick = onToggleTodoExpanded),
+                            .background(softFill),
                         contentAlignment = Alignment.Center,
                     ) {
                         AASymbol("X", size = 13.dp, tint = c.controlSecondaryLabel)

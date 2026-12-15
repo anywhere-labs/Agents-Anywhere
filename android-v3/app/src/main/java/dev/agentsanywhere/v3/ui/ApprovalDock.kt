@@ -295,12 +295,12 @@ fun ApprovalDock(
                                     Box(
                                         Modifier
                                             .size(28.dp)
-                                            .clip(CircleShape)
-                                            .background(softFill)
                                             .pressable(Press.Scale, label = "复制命令") {
                                                 onCopy(cmd)
                                                 copiedCmd = true
-                                            },
+                                            }
+                                            .clip(CircleShape)
+                                            .background(softFill),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         AASymbol(
@@ -467,8 +467,6 @@ fun ApprovalDock(
                                 Box(
                                     Modifier
                                         .size(28.dp)
-                                        .clip(CircleShape)
-                                        .background(if (hasText) c.primaryControlBackground else softFill)
                                         .pressable(
                                             Press.Scale,
                                             enabled = enabled && hasText,
@@ -476,7 +474,9 @@ fun ApprovalDock(
                                         ) {
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             onInteract(interaction.id, txtAct.id, JsonPrimitive(trimmedVal))
-                                        },
+                                        }
+                                        .clip(CircleShape)
+                                        .background(if (hasText) c.primaryControlBackground else softFill),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     AASymbol(
@@ -631,7 +631,7 @@ private fun ApprovalFormBody(
             if (formState.isLastStep) {
                 key("form_submit_${formState.currentStep}") {
                     GlassButton(
-                        title = formAction.label.ifBlank { "提交" },
+                        title = formAction.label.ifBlank { "发送回答" },
                         prominent = true,
                         enabled = enabled,
                         height = 44.dp,
@@ -892,10 +892,9 @@ private fun localizeInteractionActionLabel(raw: String): String {
 private fun localizeInteractionPlaceholder(actionId: String, raw: String): String {
     val trimmed = raw.trim()
     return when {
-        actionId == "deny_feedback" && (
-            trimmed.equals("Tell Claude what to do instead", ignoreCase = true) ||
-                trimmed.equals("Deny with feedback", ignoreCase = true)
-            ) -> "告诉 Agent 为什么拒绝，或改用什么方案…"
+        trimmed.equals("Tell Claude what to do instead", ignoreCase = true) ||
+            trimmed.equals("Deny with feedback", ignoreCase = true) ||
+            (actionId == "deny_feedback" && trimmed.isEmpty()) -> "告诉 Agent 为什么拒绝，或改用什么方案…"
         trimmed.equals("What should change?", ignoreCase = true) -> "输入要调整的细节，发送反馈…"
         else -> raw
     }

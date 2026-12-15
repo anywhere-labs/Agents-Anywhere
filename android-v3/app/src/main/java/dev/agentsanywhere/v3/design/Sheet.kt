@@ -166,6 +166,7 @@ class AASheetPortalEntry(
     showGrabberHeader: Boolean,
     initialLarge: Boolean,
     tabletWide: Boolean,
+    dismissible: Boolean,
     onDetentChanged: ((Boolean) -> Unit)?,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -177,6 +178,7 @@ class AASheetPortalEntry(
     var showGrabberHeader by mutableStateOf(showGrabberHeader)
     var initialLarge by mutableStateOf(initialLarge)
     var tabletWide by mutableStateOf(tabletWide)
+    var dismissible by mutableStateOf(dismissible)
     var onDetentChanged by mutableStateOf(onDetentChanged)
     var content by mutableStateOf(content)
 }
@@ -272,6 +274,7 @@ fun AASheetPortalHost(portal: AASheetPortalState) {
                     showGrabberHeader = entry.showGrabberHeader,
                     initialLarge = entry.initialLarge,
                     tabletWide = entry.tabletWide,
+                    dismissible = entry.dismissible,
                     onDetentChanged = entry.onDetentChanged,
                     onHidden = { portal.remove(entry.id) },
                     content = entry.content,
@@ -298,6 +301,7 @@ fun AASheet(
     initialLarge: Boolean = false,
     allowsMedium: Boolean = !initialLarge,
     tabletWide: Boolean = !allowsMedium,
+    dismissible: Boolean = true,
     onDetentChanged: ((Boolean) -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -314,6 +318,7 @@ fun AASheet(
                 showGrabberHeader = showGrabberHeader,
                 initialLarge = initialLarge,
                 tabletWide = tabletWide,
+                dismissible = dismissible,
                 onDetentChanged = onDetentChanged,
                 content = content,
             )
@@ -327,6 +332,7 @@ fun AASheet(
             entry.showGrabberHeader = showGrabberHeader
             entry.initialLarge = initialLarge
             entry.tabletWide = tabletWide
+            entry.dismissible = dismissible
             entry.onDetentChanged = onDetentChanged
             entry.content = content
             if (visible) portal.add(entry)
@@ -345,6 +351,7 @@ fun AASheet(
         showGrabberHeader = showGrabberHeader,
         initialLarge = initialLarge,
         tabletWide = tabletWide,
+        dismissible = dismissible,
         onDetentChanged = onDetentChanged,
         onHidden = {},
         content = content,
@@ -361,6 +368,7 @@ private fun AASheetOverlay(
     showGrabberHeader: Boolean,
     initialLarge: Boolean,
     tabletWide: Boolean,
+    dismissible: Boolean,
     onDetentChanged: ((Boolean) -> Unit)?,
     onHidden: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
@@ -386,6 +394,7 @@ private fun AASheetOverlay(
         val navBottomDp = rememberRestingBottomSafeInset()
         val spec = iosSpring<Float>(AAMotion.sheetSpring.response, AAMotion.sheetSpring.dampingRatio, 0.5f)
 
+        val latestDismissible by rememberUpdatedState(dismissible)
         // 1:1 iPadOS `UIModalPresentationPageSheet` (`AppSheetPresentation.swift` on tablets):
         // centered floating rounded card that SLIDES UP FROM THE BOTTOM (and dismisses back down
         // off the bottom — including interactive swipe-down from header or scrolled-to-top content).
@@ -441,7 +450,7 @@ private fun AASheetOverlay(
                 latestOnDismiss()
             }
 
-            BackHandler(enabled = shouldBeOpen) { requestTabletDismiss() }
+            BackHandler(enabled = shouldBeOpen) { if (latestDismissible) requestTabletDismiss() }
 
             LaunchedEffect(shouldBeOpen) {
                 cancelTabletSettle()
@@ -500,7 +509,7 @@ private fun AASheetOverlay(
             fun settleTablet(velocityPxPerSec: Float) {
                 if (!latestShouldBeOpen) return
                 val currentY = animOffsetY.value + dragDeltaY
-                if (SheetDismissPolicy.tabletShouldDismiss(currentY, velocityPxPerSec, cardHeightPx, flickVelocityPx)) {
+                if (latestDismissible && SheetDismissPolicy.tabletShouldDismiss(currentY, velocityPxPerSec, cardHeightPx, flickVelocityPx)) {
                     pendingExitVelocity = velocityPxPerSec.coerceAtLeast(0f)
                     requestTabletDismiss()
                 } else {
@@ -575,7 +584,7 @@ private fun AASheetOverlay(
                     }
                     .background(c.sheetScrim)
                     .clickable(remember { MutableInteractionSource() }, null) {
-                        requestTabletDismiss()
+                        if (latestDismissible) requestTabletDismiss()
                     },
             )
             val sheetBg = if (opaqueCanvas) c.background else c.sheetBackgroundOpaque
@@ -708,7 +717,7 @@ private fun AASheetOverlay(
             latestPhoneOnDismiss()
         }
 
-        BackHandler(enabled = phoneShouldBeOpen) { requestPhoneDismiss() }
+        BackHandler(enabled = phoneShouldBeOpen) { if (latestDismissible) requestPhoneDismiss() }
 
         LaunchedEffect(phoneShouldBeOpen, effectiveAllowsMedium) {
             cancelPhoneSettle()
@@ -745,7 +754,7 @@ private fun AASheetOverlay(
         fun settle(velocity: Float) {
             if (!latestPhoneOpen) return
             val curH = (height.value + dragDeltaH).coerceIn(0f, maxOpenHeight)
-            val target = SheetDismissPolicy.phoneSettleTargetPx(
+            val rawTarget = SheetDismissPolicy.phoneSettleTargetPx(
                 currentHeightPx = curH,
                 velocityYPxPerSec = velocity,
                 mediumPx = medium,
@@ -753,6 +762,15 @@ private fun AASheetOverlay(
                 effectiveAllowsMedium = effectiveAllowsMedium,
                 allowsLarge = allowsLarge,
             )
+            val target = if (!latestDismissible && rawTarget == 0f) {
+                if (effectiveAllowsMedium && allowsLarge) {
+                    listOf(medium, large).minBy { abs(it - curH) }
+                } else {
+                    targetOpenHeight
+                }
+            } else {
+                rawTarget
+            }
             if (target == 0f) {
                 requestPhoneDismiss()
             } else {
@@ -864,7 +882,7 @@ private fun AASheetOverlay(
                 }
                 .background(c.sheetScrim)
                 .clickable(remember { MutableInteractionSource() }, null) {
-                    requestPhoneDismiss()
+                    if (latestDismissible) requestPhoneDismiss()
                 },
         )
         val systemPhoneRadii = rememberSystemSheetCornerRadii(isTabletCard = false)
@@ -1219,6 +1237,7 @@ fun <T> AASheetNavStack(
     depth: Int,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    showCloseButton: Boolean = true,
     trailingContent: (@Composable () -> Unit)? = null,
     pageContent: @Composable (T) -> Unit,
 ) {
@@ -1271,32 +1290,34 @@ fun <T> AASheetNavStack(
 
         // Pinned top-right `44.dp` Liquid Glass `[×]` (or custom page actions) stays rock-solid above pushed/popped pages
         // and live-refracts the sliding `AnimatedContent` stack via `navContentBackdrop`.
-        val topInset = sheetHeaderTopInset()
-        val notifyDismissing = LocalSheetNotifyDismissing.current
-        CompositionLocalProvider(
-            LocalWebBackdrop provides (navContentBackdrop ?: LocalWebBackdrop.current),
-            LocalBackdropFreeze provides sheetFreeze,
-        ) {
-            Box(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .zIndex(100f)
-                    .padding(top = topInset, end = 16.dp)
-                    .height(48.dp),
-                contentAlignment = Alignment.CenterEnd,
+        if (trailingContent != null || showCloseButton) {
+            val topInset = sheetHeaderTopInset()
+            val notifyDismissing = LocalSheetNotifyDismissing.current
+            CompositionLocalProvider(
+                LocalWebBackdrop provides (navContentBackdrop ?: LocalWebBackdrop.current),
+                LocalBackdropFreeze provides sheetFreeze,
             ) {
-                if (trailingContent != null) {
-                    trailingContent()
-                } else {
-                    GlassCircleButton(
-                        symbol = "X",
-                        label = "关闭",
-                        iconSize = AAMetrics.sheetCloseIcon,
-                        onClick = {
-                            notifyDismissing?.invoke()
-                            onClose()
-                        },
-                    )
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .zIndex(100f)
+                        .padding(top = topInset, end = 16.dp)
+                        .height(48.dp),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    if (trailingContent != null) {
+                        trailingContent()
+                    } else {
+                        GlassCircleButton(
+                            symbol = "X",
+                            label = "关闭",
+                            iconSize = AAMetrics.sheetCloseIcon,
+                            onClick = {
+                                notifyDismissing?.invoke()
+                                onClose()
+                            },
+                        )
+                    }
                 }
             }
         }

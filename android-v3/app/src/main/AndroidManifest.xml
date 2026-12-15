@@ -3,6 +3,9 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Install-time permissions for local-network mDNS / NSD discovery (`_agents-anywhere._tcp`). -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <!-- Play-Store-compliant on-demand foreground service while Agent runs or remote terminal is active. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
@@ -47,6 +50,15 @@
                     android:host="auth"
                     android:pathPrefix="/callback"
                     android:scheme="agents-anywhere" />
+            </intent-filter>
+            <!-- LAN / VPN direct pairing URI deep link (aa-lan://v1?id=...&pk=...&p=...&h=...) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="v1"
+                    android:scheme="aa-lan" />
             </intent-filter>
             <!-- Device Sharing invite deep link (agents-anywhere://share/accept?token=... and https://*/share/accept) -->
             <intent-filter>

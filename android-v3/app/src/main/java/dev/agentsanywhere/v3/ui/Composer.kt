@@ -88,6 +88,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.LocalDraftAttachment
+import dev.agentsanywhere.v3.PendingRestoredDraft
 import dev.agentsanywhere.v3.core.aap.AapCommand
 import dev.agentsanywhere.v3.core.aap.AapSelection
 import dev.agentsanywhere.v3.core.aap.AapSelectionUpdate
@@ -156,6 +157,8 @@ fun Composer(
     pickedAttachments: List<LocalDraftAttachment> = emptyList(),
     onConsumePickedAttachments: () -> Unit = {},
     onSend: (text: String, attachments: List<LocalDraftAttachment>, delivery: String) -> Unit,
+    onBeforeSend: () -> Unit = {},
+    onSendWithRestore: ((text: String, attachments: List<LocalDraftAttachment>, delivery: String, restoreDraft: PendingRestoredDraft) -> Unit)? = null,
     onInterrupt: () -> Unit,
     onPickPhotos: () -> Unit,
     onPickFiles: () -> Unit,
@@ -258,6 +261,19 @@ fun Composer(
             attachments = attachments + restoredAtts
         }
         onConsumeRecalledDraft()
+    }
+
+    // Restore optimistically cleared draft if upload or send RPC fails and user hasn't typed anything new (iOS PR #1121).
+    val pendingRestored = state?.pendingRestoredDraft
+    LaunchedEffect(pendingRestored?.nonce, draftKey) {
+        val restored = pendingRestored ?: return@LaunchedEffect
+        if (!draftKey.isNullOrBlank() && restored.draftKey != draftKey) return@LaunchedEffect
+        if (textValue.text.isEmpty() && mentions.isEmpty() && attachments.isEmpty()) {
+            textValue = TextFieldValue(restored.text, selection = TextRange(restored.text.length))
+            mentions = restored.mentions
+            attachments = restored.attachments
+        }
+        state.pendingRestoredDraft = null
     }
 
     val currentSegments = remember(textValue.text, mentions) {
@@ -394,14 +410,28 @@ fun Composer(
                 locale = "zh-CN",
             ),
         )
+        val snapshotText = textValue.text
+        val snapshotMentions = mentions
         val outAtts = attachments
+        val restoreSnapshot = PendingRestoredDraft(
+            draftKey = draftKey.orEmpty(),
+            text = snapshotText,
+            mentions = snapshotMentions,
+            attachments = outAtts,
+        )
+        // Arm frame-0 collapsed bottom-inset forecast + 2.2s smooth follow-to-bottom BEFORE clearing focus / dismissing IME.
+        onBeforeSend()
         textValue = TextFieldValue("")
         mentions = emptyList()
         attachments = emptyList()
         slashMenuForced = false
         if (!draftKey.isNullOrBlank()) draftPrefs.edit().remove(draftKey).apply()
         focusManager.clearFocus()
-        onSend(compiledText, outAtts, delivery)
+        if (onSendWithRestore != null) {
+            onSendWithRestore(compiledText, outAtts, delivery, restoreSnapshot)
+        } else {
+            onSend(compiledText, outAtts, delivery)
+        }
     }
 
     fun openInsertMenu(anchor: Rect) {
