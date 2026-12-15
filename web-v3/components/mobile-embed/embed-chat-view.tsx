@@ -22,6 +22,7 @@ import { ScrollRootContext, threadMemory, useWindowTrimmer } from "@/components/
 import { useI18n } from "@/components/i18n-provider"
 import { useMobileEmbed } from "@/components/mobile-embed/mobile-embed-providers"
 import { Button } from "@/components/ui/button"
+import { resolveOpenTarget } from "@/lib/file-refs"
 import type { AapChatController } from "@/lib/mobile-embed/aap-chat-controller"
 import type { BridgeRoute } from "@/lib/mobile-embed/protocol"
 import { useWorkbench } from "@/lib/state/workbench-context"
@@ -30,6 +31,7 @@ import { resolveMessageAuthorLabel, type ClientAuthorPlatform } from "@/lib/work
 import { bytesOfReadResult } from "@/lib/workbench/file-preview-utils"
 import { mimeOfPath } from "@/lib/workbench/file-lang"
 import { useLocalPrefs } from "@/lib/workbench/local-prefs"
+import { resolveDevicePath } from "@/lib/workbench/tree"
 
 const AT_BOTTOM_PX = 48
 const STICK_REENGAGE_PX = 8
@@ -168,44 +170,47 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
       // while scrolling and sweep/positional animations still honor `theme.reduce_motion`.
       reduceMotion: false,
       imageSrc: (path, mime) => {
-        if (deviceId && path) {
+        const resolved = resolveDevicePath(path, sessionMetaCwd)
+        if (deviceId && resolved) {
           if (bridge.transport === "ios") {
-            const query = new URLSearchParams({ path })
+            const query = new URLSearchParams({ path: resolved })
             if (mime) query.set("mime", mime)
             return `aa-app://device-file/${encodeURIComponent(deviceId)}?${query.toString()}`
           }
           if (bridge.transport === "android-webmsg" || bridge.transport === "android-jsi") {
-            const query = new URLSearchParams({ path })
+            const query = new URLSearchParams({ path: resolved })
             if (mime) query.set("mime", mime)
             return `https://appassets.androidplatform.net/__aa/device-file/${encodeURIComponent(deviceId)}?${query.toString()}`
           }
         }
-        return imageCacheRef.current.get(path) ?? ""
+        return resolved ? (imageCacheRef.current.get(resolved) ?? "") : ""
       },
       loadImage: async (path, mime) => {
-        if (deviceId && path) {
+        const resolved = resolveDevicePath(path, sessionMetaCwd)
+        if (!resolved) return null
+        if (deviceId) {
           if (bridge.transport === "ios") {
-            const query = new URLSearchParams({ path })
+            const query = new URLSearchParams({ path: resolved })
             if (mime) query.set("mime", mime)
             return `aa-app://device-file/${encodeURIComponent(deviceId)}?${query.toString()}`
           }
           if (bridge.transport === "android-webmsg" || bridge.transport === "android-jsi") {
-            const query = new URLSearchParams({ path })
+            const query = new URLSearchParams({ path: resolved })
             if (mime) query.set("mime", mime)
             return `https://appassets.androidplatform.net/__aa/device-file/${encodeURIComponent(deviceId)}?${query.toString()}`
           }
         }
-        const cached = imageCacheRef.current.get(path)
+        const cached = imageCacheRef.current.get(resolved)
         if (cached) return cached
         if (!tunnelManager || !tunnelDevice) return null
         try {
-          const res = await tunnelManager.readFile(tunnelDevice, path, { maxBytes: 8 * 1024 * 1024 })
+          const res = await tunnelManager.readFile(tunnelDevice, resolved, { maxBytes: 8 * 1024 * 1024 })
           const bytes = bytesOfReadResult(res)
           const copy = new Uint8Array(bytes.byteLength)
           copy.set(bytes)
-          const blob = new Blob([copy], { type: mime || mimeOfPath(path) || "image/png" })
+          const blob = new Blob([copy], { type: mime || mimeOfPath(resolved) || "image/png" })
           const url = URL.createObjectURL(blob)
-          imageCacheRef.current.set(path, url)
+          imageCacheRef.current.set(resolved, url)
           return url
         } catch {
           return null
@@ -216,12 +221,13 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
         controller.interact(interactionId, actionId, input)
       },
       open: (target: OpenTarget) => {
-        if (target.kind === "url") {
-          bridge.navOpenLink(target.url)
-        } else if (target.kind === "drive") {
-          bridge.navOpenDrive(target.ref)
-        } else if (deviceId) {
-          bridge.navOpenFile(deviceId, target.path, target.line)
+        const resolved = resolveOpenTarget(target, sessionMetaCwd)
+        if (resolved.kind === "url") {
+          bridge.navOpenLink(resolved.url)
+        } else if (resolved.kind === "drive") {
+          bridge.navOpenDrive(resolved.ref)
+        } else if (deviceId && resolved.path) {
+          bridge.navOpenFile(deviceId, resolved.path, resolved.line)
         }
       },
       openSubagent: (slotId) => {

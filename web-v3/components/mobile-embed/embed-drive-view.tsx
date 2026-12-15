@@ -89,7 +89,10 @@ function EmbedDriveContent({ route }: { route: BridgeRoute }) {
         path={folderPath}
         file={openFileId}
         tab={tab}
-        onTabChange={setTab}
+        onTabChange={(next) => {
+          setOpenFileId(null)
+          setTab(next)
+        }}
         onNavigate={(nextPath) => {
           setFolderPath(normalizeDrivePath(nextPath))
           setOpenFileId(null)
