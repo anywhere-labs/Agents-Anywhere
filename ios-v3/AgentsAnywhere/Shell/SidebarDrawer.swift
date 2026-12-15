@@ -280,6 +280,7 @@ private struct SidebarDrawerInteractive<
                         header: sidebarHeader,
                         content: sidebarContent
                     )
+                    .environment(\.aaAnimationsPaused, !interaction.acceptsSidebarTouches)
                     .modifier(SidebarDrawerOverlaySidebarMotion(
                         motion: motion,
                         revealWidth: revealWidth
@@ -296,6 +297,7 @@ private struct SidebarDrawerInteractive<
                         header: sidebarHeader,
                         content: sidebarContent
                     )
+                    .environment(\.aaAnimationsPaused, !interaction.acceptsSidebarTouches)
                     .modifier(SidebarDrawerSidebarMotion(
                         motion: motion,
                         closedScale: configuration.sidebarClosedScale.clamped(to: 0 ... 1),

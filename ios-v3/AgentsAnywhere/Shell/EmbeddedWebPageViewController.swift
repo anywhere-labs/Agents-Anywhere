@@ -508,7 +508,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     func setCompactDrawerObscuringDetail(_ obscuring: Bool) {
         guard isCompactDrawerObscuringDetail != obscuring else { return }
         isCompactDrawerObscuringDetail = obscuring
-        guard isViewLoaded else { return }
+        guard isViewLoaded, hasVerticalBar else { return }
         updateNavigationBar()
     }
 

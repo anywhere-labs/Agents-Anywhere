@@ -41,6 +41,7 @@ struct SidebarView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.sidebarDrawerPresentation) private var drawerPresentation
 
     @AppStorage(SidebarPreferences.devicesExpandedKey) private var devicesExpanded = true
     @AppStorage(SidebarPreferences.pinnedExpandedKey) private var pinnedExpanded = true
@@ -48,7 +49,6 @@ struct SidebarView: View {
     @AppStorage(SidebarPreferences.recentExpandedKey) private var recentExpanded = true
 
     @State private var drill = SidebarDrillState()
-    @State private var scrollSafeAreaInsets = EdgeInsets()
     #if DEBUG
     @State private var debugScrollPosition = ScrollPosition(edge: .top)
     #endif
@@ -111,10 +111,8 @@ struct SidebarView: View {
         model.devices.filter { !isolatedDrillDeviceIDs.contains($0.id) }
     }
 
-    private var availableAgentsForFilter: [String] {
-        let agents = Set(model.visibleSessions(forDeviceIDs: homeNonEncryptedDevices.map(\.id))
-            .map(\.agent)
-            .filter { !$0.isEmpty })
+    private func availableAgentsForFilter(from visibleSessions: [MergedSessionItem]) -> [String] {
+        let agents = Set(visibleSessions.map(\.agent).filter { !$0.isEmpty })
         return agents.sorted {
             SessionAgentIcon.displayName(for: $0)
                 .localizedCaseInsensitiveCompare(SessionAgentIcon.displayName(for: $1)) == .orderedAscending
@@ -132,21 +130,13 @@ struct SidebarView: View {
                 encryptedDevicePane(deviceID: deviceID)
             }
         )
-        .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { newInsets in
-            if abs(scrollSafeAreaInsets.top - newInsets.top) > 0.5
-                || abs(scrollSafeAreaInsets.bottom - newInsets.bottom) > 0.5 {
-                scrollSafeAreaInsets = newInsets
-            }
-        }
-        .mask {
-            SidebarEdgeFadeMask(
-                topInset: scrollSafeAreaInsets.top,
-                bottomInset: scrollSafeAreaInsets.bottom,
+        .modifier(
+            SidebarEdgeFadeModifier(
+                presentation: drawerPresentation,
                 fallbackTopInset: safeAreaInsets.top + 44,
                 fallbackBottomInset: max(safeAreaInsets.bottom, 12) + 54
             )
-            .ignoresSafeArea()
-        }
+        )
         .scrollEdgeEffectHidden(true, for: [.top, .bottom])
         .safeAreaBar(edge: .bottom, spacing: 0) {
             bottomFloatingBar
@@ -450,7 +440,7 @@ struct SidebarView: View {
                     isExpanded: $projectsExpanded,
                     reduceMotion: reduceMotion,
                     leadingAccessory: {
-                        projectFilterMenu
+                        projectFilterMenu(visibleSessions: homeVisibleSessions)
                     },
                     trailingActions: {
                         SidebarHeaderIconButton(symbol: "plus", accessibilityLabel: "创建项目") {
@@ -1251,8 +1241,9 @@ struct SidebarView: View {
 
     // MARK: - Project Filter Menu (3-dot `ellipsis` icon right next to `项目` label)
 
-    private var projectFilterMenu: some View {
-        Menu {
+    private func projectFilterMenu(visibleSessions: [MergedSessionItem]) -> some View {
+        let agents = availableAgentsForFilter(from: visibleSessions)
+        return Menu {
             Section("按工作设备筛选") {
                 Picker("工作设备", selection: $filterDeviceID) {
                     Text("全部设备").tag("all")
@@ -1261,11 +1252,11 @@ struct SidebarView: View {
                     }
                 }
             }
-            if !availableAgentsForFilter.isEmpty {
+            if !agents.isEmpty {
                 Section("按 Agent 筛选") {
                     Picker("Agent", selection: $filterAgentID) {
                         Text("全部 Agent").tag("all")
-                        ForEach(availableAgentsForFilter, id: \.self) { agentID in
+                        ForEach(agents, id: \.self) { agentID in
                             Text(SessionAgentIcon.displayName(for: agentID)).tag(agentID)
                         }
                     }
@@ -1483,65 +1474,151 @@ private struct SidebarDrillDetailHost<Detail: View>: View {
     }
 }
 
-/// 2-pane horizontal slide track modeled on `web-v3`'s `workbench-sidebar.tsx`.
-/// Observing `SidebarDrillState` exclusively here keeps `SidebarView.body`, `homePane`,
-/// and `encryptedDevicePane` completely idle during Enter/Exit, while driving pure
-/// CoreAnimation GPU `offset` + `opacity`.
-/// Pure cosine S-curve alpha fade mask on top & bottom sidebar edges:
-/// - Zero Gaussian / frosted blur (replaces iOS 26/27 `.scrollEdgeEffectStyle(.soft)` on both edges).
-/// - Full-bleed top-to-bottom scroll extent with smooth fade transitions instead of hard clipping,
-///   keeping the top `Agents Anywhere` wordmark crisp and readable while rows glide behind the
-///   bottom floating Liquid Glass controls.
-private struct SidebarEdgeFadeMask: View {
-    let topInset: CGFloat
-    let bottomInset: CGFloat
+/// Symmetric top & bottom sidebar edge fade without `.soft` blur:
+/// - Both top and bottom edges share the exact same `fadeSpan` (56pt), overhang (10pt), and
+///   smooth cosine-eased alpha ramp so scrolling rows enter the top wordmark area and bottom
+///   floating Liquid Glass bar with identical visual softness and full-bleed screen-edge extent.
+/// - On the compact slide-over drawer (`.drawer`), the sidebar rests on an opaque solid
+///   `systemBackground` canvas; using two lightweight `.overlay` gradient strips instead of
+///   `.mask` produces mathematically identical pixels (`S·α + B·(1-α)`) with ZERO CoreAnimation
+///   offscreen render passes or FBO re-rasterization during 120Hz `scaleEffect` open/close motion.
+/// - On translucent native Liquid Glass split sidebars (`.nativeSidebar`), uses a `GeometryReader`-free
+///   `VStack` `.mask` with the exact same symmetric fade spec.
+private enum SidebarEdgeFadeSpec {
+    static let fadeSpan: CGFloat = 56
+    static let overhang: CGFloat = 10
+    /// Monotonic cosine-eased veil opacity (`1` at screen edge -> `0` at inner fade boundary).
+    static let ramp: [(fraction: Double, veilOpacity: Double)] = [
+        (0.00, 1.00),
+        (0.20, 0.94),
+        (0.40, 0.76),
+        (0.60, 0.44),
+        (0.80, 0.14),
+        (1.00, 0.00),
+    ]
+
+    static func topOverlayStops(height: CGFloat, background: Color) -> [Gradient.Stop] {
+        let total = max(1, height)
+        let span = min(fadeSpan, total)
+        let solidEnd = Double(max(0, total - span) / total)
+        let spanFrac = 1.0 - solidEnd
+        var stops: [Gradient.Stop] = [.init(color: background, location: 0)]
+        for step in ramp {
+            let loc = min(1, max(0, solidEnd + spanFrac * step.fraction))
+            stops.append(.init(color: background.opacity(step.veilOpacity), location: loc))
+        }
+        return stops
+    }
+
+    static func bottomOverlayStops(height: CGFloat, background: Color) -> [Gradient.Stop] {
+        let total = max(1, height)
+        let span = min(fadeSpan, total)
+        let fadeEnd = Double(span / total)
+        var stops: [Gradient.Stop] = []
+        for step in ramp.reversed() {
+            let loc = min(1, max(0, fadeEnd * (1.0 - step.fraction)))
+            stops.append(.init(color: background.opacity(step.veilOpacity), location: loc))
+        }
+        if fadeEnd < 0.999 {
+            stops.append(.init(color: background, location: 1))
+        }
+        return stops
+    }
+
+    static func topMaskStops(height: CGFloat) -> [Gradient.Stop] {
+        let total = max(1, height)
+        let span = min(fadeSpan, total)
+        let clearEnd = Double(max(0, total - span) / total)
+        let spanFrac = 1.0 - clearEnd
+        var stops: [Gradient.Stop] = [.init(color: .clear, location: 0)]
+        for step in ramp {
+            let loc = min(1, max(0, clearEnd + spanFrac * step.fraction))
+            stops.append(.init(color: .black.opacity(1.0 - step.veilOpacity), location: loc))
+        }
+        return stops
+    }
+
+    static func bottomMaskStops(height: CGFloat) -> [Gradient.Stop] {
+        let total = max(1, height)
+        let span = min(fadeSpan, total)
+        let fadeEnd = Double(span / total)
+        var stops: [Gradient.Stop] = []
+        for step in ramp.reversed() {
+            let loc = min(1, max(0, fadeEnd * (1.0 - step.fraction)))
+            stops.append(.init(color: .black.opacity(1.0 - step.veilOpacity), location: loc))
+        }
+        if fadeEnd < 0.999 {
+            stops.append(.init(color: .clear, location: 1))
+        }
+        return stops
+    }
+}
+
+private struct SidebarEdgeFadeModifier: ViewModifier {
+    let presentation: SidebarDrawerPresentation
     let fallbackTopInset: CGFloat
     let fallbackBottomInset: CGFloat
 
-    var body: some View {
-        GeometryReader { geo in
-            let totalH = max(1, geo.size.height)
-            let effectiveTop = max(topInset, fallbackTopInset)
-            let effectiveBottom = max(bottomInset, fallbackBottomInset)
+    @State private var measuredSafeAreaInsets = EdgeInsets()
 
-            // Top: transparent across status bar + `Agents Anywhere` wordmark so scrolled rows
-            // never collide with the title glyphs, then smoothly cosine-fading across the 20pt
-            // corridor right below the wordmark to full opacity right where the first resting
-            // row (`+ 新对话` / `返回工作台`) begins (`effectiveTop + 12`).
-            let topSolidY = min(totalH * 0.35, effectiveTop + 12)
-            let topClearY = min(topSolidY, max(0, effectiveTop - 8))
-            // Bottom: full opacity down to just above the bottom floating bar, then smoothly
-            // cosine-fading across the bar height to transparent before the bottom screen edge
-            // so rows extend full-bleed behind the floating glass controls with zero hard clip.
-            let bottomStartY = max(topSolidY, totalH - effectiveBottom - 12)
-            let bottomClearY = max(bottomStartY, totalH - 4)
+    func body(content: Content) -> some View {
+        if presentation == .nativeSidebar {
+            let topHeight = max(measuredSafeAreaInsets.top, fallbackTopInset) + SidebarEdgeFadeSpec.overhang
+            let bottomHeight = max(measuredSafeAreaInsets.bottom, fallbackBottomInset) + SidebarEdgeFadeSpec.overhang
+            content
+                .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { newInsets in
+                    if abs(measuredSafeAreaInsets.top - newInsets.top) > 0.5
+                        || abs(measuredSafeAreaInsets.bottom - newInsets.bottom) > 0.5 {
+                        measuredSafeAreaInsets = newInsets
+                    }
+                }
+                .mask {
+                    VStack(spacing: 0) {
+                        LinearGradient(
+                            stops: SidebarEdgeFadeSpec.topMaskStops(height: topHeight),
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: topHeight)
 
-            let tClear = Double(topClearY / totalH)
-            let tSolid = Double(topSolidY / totalH)
-            let tSpan = max(0.0001, tSolid - tClear)
+                        Color.black
+                            .frame(maxHeight: .infinity)
 
-            let bStart = Double(bottomStartY / totalH)
-            let bEnd = Double(bottomClearY / totalH)
-            let bSpan = max(0.0001, bEnd - bStart)
+                        LinearGradient(
+                            stops: SidebarEdgeFadeSpec.bottomMaskStops(height: bottomHeight),
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: bottomHeight)
+                    }
+                    .ignoresSafeArea()
+                }
+        } else {
+            let topHeight = fallbackTopInset + SidebarEdgeFadeSpec.overhang
+            let bottomHeight = fallbackBottomInset + SidebarEdgeFadeSpec.overhang
+            let bg = Color(uiColor: .systemBackground)
+            content
+                .overlay {
+                    VStack(spacing: 0) {
+                        LinearGradient(
+                            stops: SidebarEdgeFadeSpec.topOverlayStops(height: topHeight, background: bg),
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: topHeight)
 
-            LinearGradient(
-                stops: [
-                    .init(color: .clear, location: 0),
-                    .init(color: .clear, location: tClear),
-                    .init(color: .black.opacity(0.14), location: tClear + tSpan * 0.25),
-                    .init(color: .black.opacity(0.50), location: tClear + tSpan * 0.50),
-                    .init(color: .black.opacity(0.86), location: tClear + tSpan * 0.75),
-                    .init(color: .black, location: tSolid),
-                    .init(color: .black, location: bStart),
-                    .init(color: .black.opacity(0.86), location: bStart + bSpan * 0.25),
-                    .init(color: .black.opacity(0.50), location: bStart + bSpan * 0.50),
-                    .init(color: .black.opacity(0.14), location: bStart + bSpan * 0.75),
-                    .init(color: .clear, location: bEnd),
-                    .init(color: .clear, location: 1),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+                        Spacer(minLength: 0)
+
+                        LinearGradient(
+                            stops: SidebarEdgeFadeSpec.bottomOverlayStops(height: bottomHeight, background: bg),
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: bottomHeight)
+                    }
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                }
         }
     }
 }

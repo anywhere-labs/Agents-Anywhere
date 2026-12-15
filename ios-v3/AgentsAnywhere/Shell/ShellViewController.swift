@@ -423,6 +423,10 @@ private struct CompactDrawerShellView: View {
     let onObscuresDetailChanged: (Bool) -> Void
 
     var body: some View {
+        // Never read `drawerState.isOpen` directly in `body` (passing `$drawerState.isOpen`
+        // keeps `CompactDrawerShellView`, `SidebarDrawer`, and `SidebarView` completely idle
+        // on Frame 0 when toggling the drawer). Pause spinners and defer stale metadata refresh
+        // via drawer environment inside the drawer so the 120Hz open spring stays unobstructed.
         SidebarDrawer(
             isOpen: $drawerState.isOpen,
             presentation: .drawer,
@@ -436,17 +440,35 @@ private struct CompactDrawerShellView: View {
                 safeAreaInsets: safeAreaInsets,
                 onSelectDestination: onSelectDestination
             )
-            .environment(\.aaAnimationsPaused, !drawerState.isOpen)
+            .modifier(CompactDrawerSettledRefreshBridge(onSettledOpen: {
+                model.refreshSidebarMetadataIfStale()
+            }))
         } content: { _ in
             PersistentNavigationContainer(navigationController: compactNav)
                 .modifier(CompactDrawerObscureBridge(onChanged: onObscuresDetailChanged))
         }
         .ignoresSafeArea(.keyboard)
-        .onChange(of: drawerState.isOpen) { _, opened in
-            if opened {
-                model.refreshSidebarMetadataIfStale()
+    }
+}
+
+private struct CompactDrawerSettledRefreshBridge: ViewModifier {
+    @Environment(\.sidebarDrawerObscuresDetail) private var obscuresDetail
+    @Environment(\.sidebarDrawerIsTransitioning) private var isTransitioning
+    @State private var wasSettledOpen = false
+    let onSettledOpen: () -> Void
+
+    private var isSettledOpen: Bool {
+        obscuresDetail && !isTransitioning
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: isSettledOpen) { _, settledOpen in
+                if settledOpen && !wasSettledOpen {
+                    onSettledOpen()
+                }
+                wasSettledOpen = settledOpen
             }
-        }
     }
 }
 
