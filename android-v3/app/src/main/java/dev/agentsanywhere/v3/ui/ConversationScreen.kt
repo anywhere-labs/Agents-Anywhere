@@ -103,7 +103,6 @@ import dev.agentsanywhere.v3.design.MenuRequest
 import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.SheetHeader
 import dev.agentsanywhere.v3.design.claimTouches
-import dev.agentsanywhere.v3.design.continuousCapsule
 import dev.agentsanywhere.v3.design.glass
 import dev.agentsanywhere.v3.design.imeAwareBottomPadding
 import dev.agentsanywhere.v3.design.pressable

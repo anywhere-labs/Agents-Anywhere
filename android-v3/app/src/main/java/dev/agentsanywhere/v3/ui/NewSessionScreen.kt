@@ -49,7 +49,6 @@ import androidx.compose.ui.unit.sp
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.LocalDraftAttachment
 import dev.agentsanywhere.v3.SasPairingUiState
-import dev.agentsanywhere.v3.core.auth.AuthState
 import dev.agentsanywhere.v3.core.aap.AapAgentAuthInfo
 import dev.agentsanywhere.v3.core.aap.AapAgentDescriptor
 import dev.agentsanywhere.v3.core.aap.AapCommand
@@ -682,7 +681,6 @@ fun NewSessionScreen(
                             }
                         }
                     }
-                }
                 }
 
                 errorMessage?.let {

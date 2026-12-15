@@ -146,7 +146,7 @@ fun AASwitch(checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> U
                 },
         )
         // Thumb: placed by its centre so it grows evenly around it (and past the track) while held.
-        val thumbShape = continuousCapsule
+        val thumbShape = ContinuousCapsule
         val thumb = Modifier.layout { measurable, _ ->
             val scale = 1f + (HeldScale - 1f) * held.value
             val w = (ThumbWidth.toPx() * scale).roundToInt()

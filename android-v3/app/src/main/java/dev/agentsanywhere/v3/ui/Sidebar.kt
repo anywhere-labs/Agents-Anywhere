@@ -92,7 +92,7 @@ import dev.agentsanywhere.v3.design.AAWordmark
 import dev.agentsanywhere.v3.design.AccountAvatar
 import dev.agentsanywhere.v3.design.AgentIcon
 import dev.agentsanywhere.v3.design.BackdropFreezeState
-import dev.agentsanywhere.v3.design.continuousCapsule
+import dev.agentsanywhere.v3.design.ContinuousCapsule
 import dev.agentsanywhere.v3.design.GlassButton
 import dev.agentsanywhere.v3.design.GlassMode
 import dev.agentsanywhere.v3.design.LocalBackdropFreeze
@@ -516,7 +516,7 @@ fun Sidebar(state: AppState) {
                             Modifier
                                 .fillMaxWidth()
                                 .height(42.dp)
-                                .clip(continuousCapsule)
+                                .clip(ContinuousCapsule)
                                 .background(if (isNewSelected) surface.selectionFill else Color.Transparent)
                                 .border(
                                     1.dp,
@@ -525,7 +525,7 @@ fun Sidebar(state: AppState) {
                                     } else {
                                         c.secondaryControlStroke.copy(alpha = 0.72f)
                                     },
-                                    continuousCapsule,
+                                    ContinuousCapsule,
                                 )
                                 .pressable(Press.Dim) {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1051,7 +1051,7 @@ fun Sidebar(state: AppState) {
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .clip(continuousCapsule)
+                                .clip(ContinuousCapsule)
                                 .background(if (devActive) surface.selectionFill else Color.Transparent)
                                 .pressable(Press.Dim) { state.openDevice(dev.id) }
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -1120,8 +1120,8 @@ fun Sidebar(state: AppState) {
                                     Modifier
                                         .fillMaxWidth()
                                         .height(40.dp)
-                                        .clip(continuousCapsule)
-                                        .border(1.dp, c.orange.copy(alpha = 0.65f), continuousCapsule)
+                                        .clip(ContinuousCapsule)
+                                        .border(1.dp, c.orange.copy(alpha = 0.65f), ContinuousCapsule)
                                         .pressable(Press.Dim) {
                                             state.requestNormalFallbackConfirm(dev.id)
                                         },
@@ -1153,8 +1153,8 @@ fun Sidebar(state: AppState) {
                                         Modifier
                                             .fillMaxWidth()
                                             .height(40.dp)
-                                            .clip(continuousCapsule)
-                                            .border(1.dp, c.secondaryControlStroke.copy(alpha = 0.72f), continuousCapsule)
+                                            .clip(ContinuousCapsule)
+                                            .border(1.dp, c.secondaryControlStroke.copy(alpha = 0.72f), ContinuousCapsule)
                                             .pressable(Press.Dim) {
                                                 state.drawerOpen = false
                                                 state.sasPairingSheet = SasPairingUiState.Ready(dev.id, state.resolveDeviceName(dev.id))
@@ -1186,8 +1186,8 @@ fun Sidebar(state: AppState) {
                                         if (isDowngradedAny) {
                                             Box(
                                                 Modifier
-                                                    .clip(continuousCapsule)
-                                                    .border(1.dp, c.red.copy(alpha = 0.55f), continuousCapsule)
+                                                    .clip(ContinuousCapsule)
+                                                    .border(1.dp, c.red.copy(alpha = 0.55f), ContinuousCapsule)
                                                     .pressable(Press.Dim) { state.requestUnpairDeviceConfirm(dev.id) }
                                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                                             ) {
@@ -1196,8 +1196,8 @@ fun Sidebar(state: AppState) {
                                         } else {
                                             Box(
                                                 Modifier
-                                                    .clip(continuousCapsule)
-                                                    .border(1.dp, c.secondaryControlStroke.copy(alpha = 0.72f), continuousCapsule)
+                                                    .clip(ContinuousCapsule)
+                                                    .border(1.dp, c.secondaryControlStroke.copy(alpha = 0.72f), ContinuousCapsule)
                                                     .pressable(Press.Dim) { state.retryEncryptedDevice(dev.id) }
                                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                                             ) {
@@ -1215,7 +1215,7 @@ fun Sidebar(state: AppState) {
                                     .fillMaxWidth()
                                     .padding(top = 4.dp)
                                     .height(42.dp)
-                                    .clip(continuousCapsule)
+                                    .clip(ContinuousCapsule)
                                     .background(if (isNewOnDev) surface.selectionFill else Color.Transparent)
                                     .border(
                                         1.dp,
@@ -1224,7 +1224,7 @@ fun Sidebar(state: AppState) {
                                         } else {
                                             c.secondaryControlStroke.copy(alpha = 0.72f)
                                         },
-                                        continuousCapsule,
+                                        ContinuousCapsule,
                                     )
                                     .pressable(Press.Dim) { state.openNewConversation(deviceId = dev.id) }
                                     .padding(horizontal = 14.dp),
@@ -1795,7 +1795,7 @@ private fun SidebarCapsuleRow(
         Modifier
             .fillMaxWidth()
             .height(40.dp)
-            .clip(continuousCapsule)
+            .clip(ContinuousCapsule)
             .background(if (selected) surface.selectionFill else Color.Transparent)
             .pressable(Press.Dim, onClick = onClick)
             .padding(horizontal = 12.dp),
@@ -1972,7 +1972,7 @@ private fun SidebarDeviceRow(
             .fillMaxWidth()
             .height(40.dp)
             .onGloballyPositioned { rowBounds = it.boundsInRoot() }
-            .clip(continuousCapsule)
+            .clip(ContinuousCapsule)
             .background(if (selected) surface.selectionFill else Color.Transparent)
             .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -2026,7 +2026,7 @@ private fun SidebarProjectRow(
             .fillMaxWidth()
             .height(40.dp)
             .onGloballyPositioned { rowBounds = it.boundsInRoot() }
-            .clip(continuousCapsule)
+            .clip(ContinuousCapsule)
             .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -2093,7 +2093,7 @@ private fun SidebarSessionRow(
             .fillMaxWidth()
             .height(40.dp)
             .onGloballyPositioned { rowBounds = it.boundsInRoot() }
-            .clip(continuousCapsule)
+            .clip(ContinuousCapsule)
             .background(if (selected) surface.selectionFill else Color.Transparent)
             .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -2139,7 +2139,7 @@ private fun SidebarSessionRow(
                     val pillFg = if (dark) Color(0xFF2DD4BF) else Color(0xFF0D9488)
                     Box(
                         Modifier
-                            .clip(continuousCapsule)
+                            .clip(ContinuousCapsule)
                             .background(pillBg)
                             .padding(horizontal = 8.dp, vertical = 2.dp),
                     ) {
@@ -2181,7 +2181,7 @@ private fun SidebarShowMoreRow(
     Box(
         Modifier
             .fillMaxWidth()
-            .clip(continuousCapsule)
+            .clip(ContinuousCapsule)
             .pressable(Press.Dim, label = text, onClick = onClick)
             .padding(start = if (indented) 24.dp else 12.dp, end = 12.dp, top = 7.dp, bottom = 7.dp),
         contentAlignment = Alignment.CenterStart,

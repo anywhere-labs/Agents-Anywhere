@@ -13,7 +13,6 @@ import com.kyant.shapes.UnevenRoundedRectangle
  * Used by all prominent & non-prominent glass buttons, toolbar groups, capsules, floating pills, and switches.
  */
 val ContinuousCapsule: Shape = Capsule(RoundedCornerStyle.Continuous)
-val continuousCapsule: Shape = ContinuousCapsule
 
 /**
  * SwiftUI's `RoundedRectangle(cornerRadius:style: .continuous)`: corners with continuous curvature (G2, a squircle-like

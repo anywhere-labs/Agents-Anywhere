@@ -195,7 +195,7 @@ class BottomSafeAreaPolicyTest {
             "Tablet sheet & drawer corners must use smooth G2 continuous squircle",
             tabletRadii.toShape() is UnevenRoundedRectangle,
         )
-        val capsule = continuousCapsule as? Capsule
+        val capsule = ContinuousCapsule as? Capsule
         assertTrue("Toolbar/button capsules must use Kyant Capsule", capsule != null)
         assertEquals(
             "Toolbar/button capsules must use G2 Continuous curvature",
