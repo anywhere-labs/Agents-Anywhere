@@ -72,6 +72,7 @@ import dev.agentsanywhere.v3.design.LocalWebBackdrop
 import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.SheetLargeTitleHeader
 import dev.agentsanywhere.v3.design.SheetSubpageHeader
+import dev.agentsanywhere.v3.design.ContinuousCapsule
 import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.pressable
 import dev.agentsanywhere.v3.design.style
@@ -735,37 +736,29 @@ private fun CollaboratorEncryptionSection(
                 AAText("设备公钥指纹：$fp", font = AAFonts.caption, color = c.secondaryLabel, mono = true)
             }
             if (!isPaired && isEncrypted && deviceOnline) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(c.primaryControlBackground)
-                        .pressable(Press.Dim) {
-                            state.closeDeviceSettingsSheet()
-                            state.sasPairingSheet = SasPairingUiState.Ready(deviceId, deviceName)
-                        },
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    AASymbol("ShieldCheck", size = 16.dp, tint = c.primaryControlForeground)
-                    AAText("核对 8 位安全码并连接", font = AAFonts.subheadline, weight = 600, color = c.primaryControlForeground)
-                }
+                GlassButton(
+                    title = "核对 8 位安全码并连接",
+                    symbol = "ShieldCheck",
+                    prominent = true,
+                    height = 44.dp,
+                    font = AAFonts.subheadline,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        state.closeDeviceSettingsSheet()
+                        state.sasPairingSheet = SasPairingUiState.Ready(deviceId, deviceName)
+                    },
+                )
             }
             if (isPaired) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(c.red.copy(alpha = 0.12f))
-                        .pressable(Press.Dim) { state.requestUnpairDeviceConfirm(deviceId) },
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    AASymbol("Unlink", size = 16.dp, tint = c.red)
-                    AAText("解除本机信任并取消配对", font = AAFonts.subheadline, weight = 600, color = c.red)
-                }
+                GlassButton(
+                    title = "解除本机信任并取消配对",
+                    symbol = "Unlink",
+                    destructive = true,
+                    height = 44.dp,
+                    font = AAFonts.subheadline,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { state.requestUnpairDeviceConfirm(deviceId) },
+                )
             }
         }
     }
@@ -969,28 +962,18 @@ private fun OwnerSharingSection(
                                 color = c.label,
                                 modifier = Modifier.weight(1f),
                             )
-                            Row(
-                                Modifier
-                                    .height(34.dp)
-                                    .clip(RoundedCornerShape(50))
-                                    .background(c.primaryControlBackground)
-                                    .pressable(Press.Dim) {
-                                        expiryHours = 168
-                                        createdShareUrl = null
-                                        createModalOpen = true
-                                    }
-                                    .padding(horizontal = 14.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                AASymbol("Link", size = 14.dp, tint = c.primaryControlForeground)
-                                AAText(
-                                    "生成分享链接",
-                                    font = AAFonts.footnote,
-                                    weight = 600,
-                                    color = c.primaryControlForeground,
-                                )
-                            }
+                            GlassButton(
+                                title = "生成分享链接",
+                                symbol = "Link",
+                                prominent = true,
+                                height = 36.dp,
+                                font = AAFonts.footnote,
+                                onClick = {
+                                    expiryHours = 168
+                                    createdShareUrl = null
+                                    createModalOpen = true
+                                },
+                            )
                         }
                         AAText(
                             "链接仅控制何时失效，有效期内可多次接受；成员加入后不会随链接过期而自动失效。",
@@ -1400,29 +1383,22 @@ private fun CreateShareLinkModal(
                     color = c.secondaryLabel,
                 )
 
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(44.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(c.primaryControlBackground)
-                            .pressable(Press.Dim, onClick = onDismiss),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        AAText("完成", font = AAFonts.subheadline, weight = 600, color = c.primaryControlForeground)
-                    }
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(44.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(c.groupedFill)
-                            .pressable(Press.Dim, onClick = onCreateAnother),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        AAText("再生成一个", font = AAFonts.subheadline, weight = 500, color = c.label)
-                    }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    GlassButton(
+                        title = "完成",
+                        prominent = true,
+                        height = 44.dp,
+                        font = AAFonts.subheadline,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onDismiss,
+                    )
+                    GlassButton(
+                        title = "再生成一个",
+                        height = 44.dp,
+                        font = AAFonts.subheadline,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onCreateAnother,
+                    )
                 }
             } else {
                 Column(
@@ -1452,36 +1428,26 @@ private fun CreateShareLinkModal(
                     color = c.secondaryLabel,
                 )
 
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(44.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(c.primaryControlBackground)
-                            .pressable(Press.Dim, enabled = !creating, onClick = onCreate),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (creating) {
-                            AASpinner(15.dp, color = c.primaryControlForeground)
-                            AAText("正在生成…", font = AAFonts.subheadline, weight = 600, color = c.primaryControlForeground)
-                        } else {
-                            AASymbol("Link", size = 15.dp, tint = c.primaryControlForeground)
-                            AAText("生成链接", font = AAFonts.subheadline, weight = 600, color = c.primaryControlForeground)
-                        }
-                    }
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(44.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(c.groupedFill)
-                            .pressable(Press.Dim, enabled = !creating, onClick = onDismiss),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        AAText("取消", font = AAFonts.subheadline, weight = 500, color = c.label)
-                    }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    GlassButton(
+                        title = if (creating) "正在生成…" else "生成链接",
+                        symbol = "Link",
+                        prominent = true,
+                        loading = creating,
+                        enabled = !creating,
+                        height = 44.dp,
+                        font = AAFonts.subheadline,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onCreate,
+                    )
+                    GlassButton(
+                        title = "取消",
+                        enabled = !creating,
+                        height = 44.dp,
+                        font = AAFonts.subheadline,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onDismiss,
+                    )
                 }
             }
         }
@@ -1648,9 +1614,9 @@ private fun OptionChipPill(
     Box(
         modifier
             .height(34.dp)
-            .clip(RoundedCornerShape(50))
+            .clip(ContinuousCapsule)
             .background(if (selected) c.primaryControlBackground else c.background)
-            .border(1.dp, if (selected) Color.Transparent else c.separator, RoundedCornerShape(50))
+            .border(1.dp, if (selected) Color.Transparent else c.separator, ContinuousCapsule)
             .pressable(Press.Dim, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -1687,36 +1653,26 @@ private fun NativeConfirmDialog(
         ) {
             AAText(title, font = AAFonts.headline, color = c.label)
             AAText(message, font = AAFonts.subheadline, color = c.secondaryLabel)
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(if (destructive) c.red else c.primaryControlBackground)
-                        .pressable(Press.Dim, enabled = !busy, onClick = onConfirm),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (busy) AASpinner(15.dp, color = Color.White)
-                    AAText(
-                        confirmLabel,
-                        font = AAFonts.subheadline,
-                        weight = 600,
-                        color = if (destructive) Color.White else c.primaryControlForeground,
-                    )
-                }
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(c.groupedFill)
-                        .pressable(Press.Dim, enabled = !busy, onClick = onDismiss),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    AAText(cancelLabel, font = AAFonts.subheadline, weight = 500, color = c.label)
-                }
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                GlassButton(
+                    title = confirmLabel,
+                    prominent = true,
+                    destructive = destructive,
+                    loading = busy,
+                    enabled = !busy,
+                    height = 44.dp,
+                    font = AAFonts.subheadline,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onConfirm,
+                )
+                GlassButton(
+                    title = cancelLabel,
+                    enabled = !busy,
+                    height = 44.dp,
+                    font = AAFonts.subheadline,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onDismiss,
+                )
             }
         }
     }
@@ -1741,21 +1697,13 @@ private fun HiddenNoticeCard(symbol: String, text: String) {
 
 @Composable
 private fun RestorePillButton(enabled: Boolean, onClick: () -> Unit) {
-    val c = AA.colors
-    Box(
-        Modifier
-            .clip(RoundedCornerShape(50))
-            .background(c.groupedFill)
-            .pressable(Press.Dim, enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-    ) {
-        AAText(
-            "恢复显示",
-            font = AAFonts.footnote,
-            weight = 500,
-            color = if (enabled) c.label else c.tertiaryLabel,
-        )
-    }
+    GlassButton(
+        title = "恢复显示",
+        enabled = enabled,
+        height = 32.dp,
+        font = AAFonts.footnote,
+        onClick = onClick,
+    )
 }
 
 private fun formatDevicePlatform(raw: String): String = when (raw.lowercase()) {

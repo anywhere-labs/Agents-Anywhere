@@ -214,7 +214,8 @@ fun RegisterGlassOverlay() {
 fun Modifier.glass(shape: Shape, kind: GlassKind = GlassKind.Regular, pressed: Float = 0f,
                    exportTo: LayerBackdrop? = null,
                    /** The size the blur radius follows, if not the drawn size (a sheet sliding off screen: its visible part). */
-                   blurSize: (() -> androidx.compose.ui.geometry.Size)? = null): Modifier {
+                   blurSize: (() -> androidx.compose.ui.geometry.Size)? = null,
+                   fillOverride: Color? = null): Modifier {
     val mode = LocalGlassMode.current
     val source = LocalFrostedSource.current
     val web = LocalWebBackdrop.current
@@ -223,10 +224,13 @@ fun Modifier.glass(shape: Shape, kind: GlassKind = GlassKind.Regular, pressed: F
     if (kind == GlassKind.Prominent) {
         // Prominent Liquid Glass capsule (e.g. Sidebar "新对话", primary CTAs): G2 continuous shape + calibrated
         // outer drop shadow + API 33+ analytical 1.0× AGSL optical rim matching non-prominent Liquid Glass.
+        val prominentFill = fillOverride ?: c.primaryControlBackground
+        val prominentIsLightFill = fillOverride == null && dark
         if (mode == GlassMode.Blur && Build.VERSION.SDK_INT >= 33) {
             return this.prominentLiquidGlass(
                 shape = shape,
-                fill = c.primaryControlBackground,
+                fill = prominentFill,
+                lightFill = prominentIsLightFill,
                 dark = dark,
                 pressed = pressed,
             )
@@ -239,13 +243,13 @@ fun Modifier.glass(shape: Shape, kind: GlassKind = GlassKind.Regular, pressed: F
                 color = Color.Black.copy(alpha = if (dark) 0.36f else 0.18f),
                 punchOutInterior = false,
             )
-            .background(c.primaryControlBackground, shape)
-            .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = if (dark) 0.5f else 0.28f), Color.Transparent)), shape)
+            .background(prominentFill, shape)
+            .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = if (prominentIsLightFill) 0.5f else 0.28f), Color.Transparent)), shape)
             // Pressed: a tint of the opposite tone, clipped to the shape (a bare drawRect filled the whole bounds,
             // which showed as a pale rectangle around the capsule once the button grows under the finger).
             .drawBehind {
                 if (pressed > 0f) drawOutline(shape.createOutline(size, layoutDirection, this),
-                    (if (dark) Color.Black else Color.White).copy(alpha = 0.18f * pressed))
+                    (if (prominentIsLightFill) Color.Black else Color.White).copy(alpha = 0.18f * pressed))
             }
     }
     val on = mode == GlassMode.Blur && Build.VERSION.SDK_INT >= 31
@@ -497,6 +501,7 @@ private fun Modifier.staticLiquidGlass(
 private fun Modifier.prominentLiquidGlass(
     shape: Shape,
     fill: Color,
+    lightFill: Boolean,
     dark: Boolean,
     pressed: Float,
 ): Modifier {
@@ -508,7 +513,7 @@ private fun Modifier.prominentLiquidGlass(
     var lastW by remember { mutableStateOf(-1f) }
     var lastH by remember { mutableStateOf(-1f) }
     var lastDensity by remember { mutableStateOf(-1f) }
-    var lastDark by remember { mutableStateOf(dark) }
+    var lastLightFill by remember { mutableStateOf(lightFill) }
     var lastPressed by remember { mutableStateOf(-1f) }
     var lastShape by remember { mutableStateOf<Shape?>(null) }
     var lastDir by remember { mutableStateOf<LayoutDirection?>(null) }
@@ -530,14 +535,12 @@ private fun Modifier.prominentLiquidGlass(
                 abs(lastW - w) >= 0.25f ||
                 abs(lastH - h) >= 0.25f ||
                 abs(lastDensity - density) >= 0.001f ||
-                lastDark != dark ||
+                lastLightFill != lightFill ||
                 abs(lastPressed - pressed) >= 0.005f ||
                 lastShape != shape ||
                 lastDir != layoutDirection
             ) {
                 val radii = IOSLiquidGlass.resolveCornerRadiiPx(shape, size, layoutDirection, this)
-                // Dark fill (Light mode) gets crisp top/bottom polar specular rim; bright white fill (Dark mode)
-                // gets subtle boundary contour + clean darkened press feedback.
                 IOSLiquidGlass.updateRimSpecShader(
                     shader = rimSpecShader,
                     size = size,
@@ -558,18 +561,16 @@ private fun Modifier.prominentLiquidGlass(
                 lastW = w
                 lastH = h
                 lastDensity = density
-                lastDark = dark
+                lastLightFill = lightFill
                 lastPressed = pressed
                 lastShape = shape
                 lastDir = layoutDirection
             }
             clipPath(clipPath) {
                 drawRect(fill)
-                if (!dark) {
-                    // Black prominent pill in Light mode: crisp polar specular rim + press sheen
+                if (!lightFill) {
                     drawRect(brush = rimSpecBrush, blendMode = BlendMode.Screen)
                 } else {
-                    // White prominent pill in Dark mode: jewel hairline contour + clean press tint
                     drawRect(brush = rimHairBrush, blendMode = BlendMode.Multiply)
                     if (pressed > 0f) drawRect(Color.Black.copy(alpha = 0.14f * pressed))
                 }
@@ -959,7 +960,7 @@ internal fun edgeHighlight(dark: Boolean) = com.kyant.backdrop.highlight.Highlig
     style = com.kyant.backdrop.highlight.HighlightStyle.Default(angle = 90f, falloff = 2f),
 )
 
-/** iOS `AppGlassButton` (capsule, `controlSize(.large)`): regular glass or prominent (black / white). */
+/** iOS `AppGlassButton` (G2 continuous capsule, `controlSize(.large)`): regular glass or prominent. */
 @Composable
 fun GlassButton(
     title: String?,
@@ -967,40 +968,54 @@ fun GlassButton(
     symbol: String? = null,
     prominent: Boolean = false,
     destructive: Boolean = false,
+    loading: Boolean = false,
     enabled: Boolean = true,
     font: AAFont = AAFonts.body,
     height: Dp = AAMetrics.glassButtonHeight,
     onClick: () -> Unit,
 ) {
+    val interactive = enabled && !loading
     val interaction = remember { MutableInteractionSource() }
     var immediateDown by remember { mutableStateOf(false) }
     val interactionPressed by interaction.collectIsPressedAsState()
-    val pressed = (immediateDown || interactionPressed) && enabled
+    val pressed = (immediateDown || interactionPressed) && interactive
     val c = AA.colors
     val content = when {
+        prominent && destructive -> Color.White
         prominent -> c.primaryControlForeground
         destructive -> c.red
         else -> c.label
     }
     val shape = if (title == null) CircleShape else ContinuousCapsule
+    val fillOverride = if (prominent && destructive) c.red else null
     Box(
         modifier
             .height(height)
             .then(if (title == null) Modifier.width(height) else Modifier)
             .pressable(
                 Press.Scale,
-                enabled,
+                interactive,
                 interaction = interaction,
                 onPressedChange = { immediateDown = it },
                 onClick = onClick,
             )
-            .glass(shape, if (prominent) GlassKind.Prominent else GlassKind.Button, if (pressed) 1f else 0f)
+            .glass(
+                shape = shape,
+                kind = if (prominent) GlassKind.Prominent else GlassKind.Button,
+                pressed = if (pressed) 1f else 0f,
+                fillOverride = fillOverride,
+            )
             .padding(horizontal = if (title == null) 0.dp else AAMetrics.glassButtonHorizontalPadding),
         contentAlignment = Alignment.Center,
     ) {
-        CompositionLocalProvider(LocalContentColor provides content.copy(alpha = if (enabled) 1f else 0.4f)) {
+        val effectiveContent = content.copy(alpha = if (enabled) 1f else 0.4f)
+        CompositionLocalProvider(LocalContentColor provides effectiveContent) {
             Row(horizontalArrangement = Arrangement.spacedBy(AAMetrics.glassButtonIconGap), verticalAlignment = Alignment.CenterVertically) {
-                symbol?.let { AASymbol(it, size = 19.dp) }
+                if (loading) {
+                    AASpinner(size = 16.dp, color = effectiveContent)
+                } else {
+                    symbol?.let { AASymbol(it, size = if (height < 40.dp) 15.dp else 19.dp) }
+                }
                 title?.let { AAText(it, font = font, maxLines = 1) }
             }
         }

@@ -2202,44 +2202,19 @@ private fun SettingsUpdatePill(
     title: String,
     symbol: String? = null,
     prominent: Boolean = false,
-    outlined: Boolean = false,
+    @Suppress("UNUSED_PARAMETER") outlined: Boolean = false,
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    val c = AA.colors
-    val shape = RoundedCornerShape(50)
-    val bgColor = when {
-        prominent -> if (enabled) c.primaryControlBackground else c.primaryControlBackground.copy(alpha = 0.45f)
-        outlined -> Color.Transparent
-        else -> c.groupedFill
-    }
-    val fgColor = when {
-        prominent -> c.primaryControlForeground
-        else -> if (enabled) c.label else c.tertiaryLabel
-    }
-
-    Row(
-        Modifier
-            .height(36.dp)
-            .clip(shape)
-            .background(bgColor)
-            .then(if (outlined) Modifier.border(1.dp, c.secondaryControlStroke, shape) else Modifier)
-            .pressable(Press.Dim, enabled = enabled, onClick = onClick)
-            .padding(horizontal = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        if (symbol != null) {
-            AASymbol(symbol, size = 14.dp, tint = fgColor)
-        }
-        AAText(
-            text = title,
-            font = AAFonts.footnote,
-            weight = if (prominent) 600 else 500,
-            color = fgColor,
-            maxLines = 1,
-        )
-    }
+    GlassButton(
+        title = title,
+        symbol = symbol,
+        prominent = prominent,
+        enabled = enabled,
+        height = 36.dp,
+        font = AAFonts.footnote,
+        onClick = onClick,
+    )
 }
 
 private val ABOUT_CHECK_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.CHINA)
