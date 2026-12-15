@@ -207,7 +207,7 @@ try {
       <img src="${macbook}" alt="Desktop workbench on MacBook Pro"
            style="position:absolute;left:28px;top:424px;width:1320px;">
       <img src="${iphoneDuo}" alt="Unfolded workspace on iPhone Duo"
-           style="position:absolute;right:44px;top:798px;width:600px;filter:drop-shadow(0 28px 42px rgba(0,0,0,0.85));">
+           style="position:absolute;right:40px;top:658px;width:784px;">
       `,
       locale === "zh" ? "zh-CN" : "en",
     );
