@@ -1,6 +1,6 @@
 # README 图片
 
-README 使用 AA 官网的纯色黑白视觉和真实产品截图，参考 DSH Desktop 的图文阅读顺序。文案面向开源仓库，优先说明项目定位、能力、使用和开发入口。图像针对 GitHub 正文宽度重新排版；没有生成、翻译或改写截图内的产品 UI。
+README 使用统一的纯色暗黑画布（`#080808`）与 Agents Anywhere v3 真实产品截图，针对 GitHub 正文宽度离线排版为 1800px 宽的轻量 WebP 展图。除对真实截图中的个人账号邮箱与共享设备昵称做无痕示例化脱敏（`alex@example.com` / `studio`）外，不篡改或生成产品界面。
 
 ## 品牌规则
 
@@ -14,32 +14,25 @@ README 使用 AA 官网的纯色黑白视觉和真实产品截图，参考 DSH D
 
 | 输出 | 内容 |
 | --- | --- |
-| `../images/readme-hero-zh.webp` / `readme-hero-en.webp` | 小尺寸独立 wordmark、双语标题、Agent 图标与名称、后续支持提示，以及 MacBook 与 iPhone 的真实产品界面。 |
-| `../images/readme-workbench.webp` | Windows 的项目、会话和任务结果界面。 |
-| `../images/readme-mobile.webp` | iPhone、iPad 与 Android 的跨端组合。iPad 内容是用户输入请求，不是工具权限审批。 |
+| `../images/readme-hero-zh.webp` / `readme-hero-en.webp` | 独立 Caveat wordmark、双语主标题、6 款主力 Agent 标识矩阵（含 18 款内置 Agent 说明）、Windows 11 Bloom 悬浮三栏工作台与 iPhone 计划审阅卡片。 |
+| `../images/readme-workbench.webp` | macOS 深色设备 18 款内置 Agent 管理页 + macOS 浅色毛玻璃三栏工作区与右侧预览叠层对照。 |
+| `../images/readme-mobile.webp` | iPadOS 横屏分栏高风险命令审批卡片 + iPhone 与像素级 1:1 液态玻璃复刻的 Android 手机同页面对照。 |
+| `../images/readme-orches.webp` | macOS Orches 一键安装与多 Agent 分工页 + 已发与排队中的内联 `@` 引用胶囊特写 + iPhone `@` 资源选择器浮层。 |
 
-输入来自相邻工作区的 [AA-landingpage](https://github.com/Bensonwang-owl/AA-landingpage)，原始来源和 SHA-256 记录在 `provenance.json`。`sources/` 保留本次使用的完整输入，复现不依赖相邻仓库或开发机的目录结构。截图文字和状态属于拍摄时刻，不代表每个 Runtime 支持相同的功能。
-
-MacBook、iPhone、iPad 图片沿用官网已合成的 Apple 设备展示图。设备边框来源与适用条款见官网仓库的 `assets/README.md`（Apple Design Resources）；这些成品不作为可复用设备边框库分发，不应将第三方设备素材理解为本项目开源许可证授权的范围。没有复制独立 Apple 边框源文件。Windows 和 Android 保留原始截图比例。Caveat 字体及其 SIL Open Font License 一并保留在 `sources/`。
-
-Agent 标识沿用官网 `public/agents/` 的 Codex、Claude Code 与 DeepSeek Harness SVG，用于说明相应工具的兼容支持；名称与图形归各自权利人。来源细节见官网仓库 `assets/README.md`。后续支持使用“更多 Agent，即将支持 / More agents coming soon”表达，不将尚未支持的工具列为已支持。
+所有脱敏后的原始输入与 SHA-256 校验均保留在 `sources/` 与 `provenance.json` 中，复现不依赖外部仓库或本机路径。设备外框采用极简 CSS 圆角描边与阴影绘制，不复制任何第三方官方设备边框资源库。Caveat 字体及其 SIL Open Font License 保留在 `sources/`；Agent 单色标识取自本仓库 `web-v3/components/workbench/agent-marks.ts` 与既有 `sources/agents/`，名称与图形归各自权利人所有。
 
 ## 离线渲染
 
-需要 Node.js 22+、Corepack/Yarn 和 Chromium。首次准备依赖：
+需要 Node.js ≥ 22.5、Chromium（macOS 自动识别 `/Applications/Google Chrome.app`，或通过 `CHROME_PATH` 指定）以及 `sharp` 或 `cwebp`。渲染阶段完全离线，屏蔽一切外网请求：
 
 ```bash
+# 方式 1：使用本仓库已有的 web-v3 playwright-core + 系统 cwebp（无需额外安装）
+node --experimental-strip-types docs/readme-artwork/render.ts
+
+# 方式 2：在当前目录独立运行
 cd docs/readme-artwork
 corepack yarn install
-corepack yarn exec playwright install chromium
-```
-
-之后渲染：
-
-```bash
 corepack yarn render
 ```
 
-有本地 Chrome 时可用 `CHROME_PATH=/path/to/chrome corepack yarn render`，macOS 上也会自动识别标准 Google Chrome 路径。安装阶段需要网络；渲染阶段只使用内嵌的本地图片、字体，不启动服务，也不连接产品或第三方网站。
-
-输出直接写入 `docs/images/`。单张图为 1800 像素宽，正文以 `width="100%"` 显示，GitHub 在浅色和深色主题下使用同一块深色画布。可检查被 Git 忽略的 `preview/` HTML，并在提交前检查截图显示、留白、裁切以及图像体积。
+输出直接写入 `docs/images/`。单张图为 1800 像素宽，正文以 `width="100%"` 显示，GitHub 浅色与深色主题共享同一深色画布。可查看被 Git 忽略的 `preview/` HTML，提交前请逐张核验视觉构图、留白与文件体积。

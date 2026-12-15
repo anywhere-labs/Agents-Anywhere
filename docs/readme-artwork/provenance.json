@@ -1,58 +1,97 @@
 {
-  "repository": "https://github.com/Bensonwang-owl/AA-landingpage",
-  "commit": "90e1da55743462af76ec87e418fc8d126ecdcbd7",
+  "version": "v3",
+  "generatedAt": "2026-12-15",
+  "notes": "All product captures are real Agents Anywhere v3 screens with personal account email and shared-device emoji replaced with alex@example.com and studio.",
   "files": [
     {
-      "file": "macbook.webp",
-      "source": "public/images/placeholder-01-desktop.webp",
-      "sha256": "3e3987b337c79052f1dc747b375808bb3d30e16f8c0e2496ba4cbec6e531ec4b"
+      "file": "windows-bloom.webp",
+      "source": "Real Agents Anywhere Desktop v3 capture on Windows 11 (account & shared-device label de-identified; taskbar cropped)",
+      "sha256": "41c9b288e9d0841dcc52d01a34d21173f30c2faab850915c88a4e7fb26cc1145"
     },
     {
-      "file": "iphone.webp",
-      "source": "public/images/placeholder-03-mobile.webp",
-      "sha256": "115326adbc29a3a41d5712eeb1b7cebc917a800dd0035553399b54d1858c6a8b"
+      "file": "macos-agents.webp",
+      "source": "Real Agents Anywhere Desktop v3 capture on macOS Dark (18 built-in agents device page; account & shared-device label de-identified)",
+      "sha256": "ec1fab43b31d266c820d537625a7a26fdefb7b24823fc7227823b549647a377c"
     },
     {
-      "file": "ipad.webp",
-      "source": "public/images/placeholder-04-tablet.webp",
-      "sha256": "1b0f898f2f3c3407e92711e1ebd65f83167d4dc63286e73bc10a5ffe02717969"
+      "file": "macos-light.webp",
+      "source": "Real Agents Anywhere Desktop v3 capture on macOS Light (3-pane workspace + preview; account, email & shared-device label de-identified)",
+      "sha256": "b0495717acebef32c7d93d5a1c584866a4131857462053817ca1f3fb6da74759"
     },
     {
-      "file": "android.webp",
-      "source": "public/images/placeholder-10-download-android.webp",
-      "sha256": "816b11487ab26d0873dcd849e8f0e11da9b2b7cddd4409912f8ed85cc863f5c7"
+      "file": "macos-orches.webp",
+      "source": "Real Agents Anywhere Desktop v3 capture on macOS (Orches orchestration page; account & shared-device label de-identified)",
+      "sha256": "484c1c8f326a1c18b55519cee3e0dd95846b37a9cd4a76f66cfa57a99eb00caf"
     },
     {
-      "file": "windows.webp",
-      "source": "public/images/placeholder-09-download-windows.webp",
-      "sha256": "cf442ab095e28feeed50d5f8c9be33af948e652235bbeb105763c5c817b0a0f2"
+      "file": "sent-mention-pills.webp",
+      "source": "Real Agents Anywhere Web/Desktop v3 capture (sent & queued inline @ mention pills; account de-identified)",
+      "sha256": "13ddd3661a71882a061007135583a860fe40e091ae610332c1545a59a094e6a6"
+    },
+    {
+      "file": "iphone-chat.webp",
+      "source": "Real Agents Anywhere iOS v3 simulator capture (iPhone 18 Pro dark Liquid Glass conversation)",
+      "sha256": "2605396970bb638d33861f8f3a8e88026a19f71b48774d916f1a7362a72bd72e"
+    },
+    {
+      "file": "iphone-plan.webp",
+      "source": "Real Agents Anywhere iOS v3 simulator capture (iPhone 18 Pro native plan review card)",
+      "sha256": "d0d127e39597b3aaf788baba924e6f86b2f3ebc482092352a817287e403ec1f3"
+    },
+    {
+      "file": "iphone-mention-picker.webp",
+      "source": "Real Agents Anywhere iOS v3 simulator capture (iPhone 18 Pro @ cross-device mention picker)",
+      "sha256": "0b1f292747fee314f0ce1cd16b28252cff230a8578d07670a78c633d723a86ed"
+    },
+    {
+      "file": "ipad-approval.webp",
+      "source": "Real Agents Anywhere iPadOS v3 simulator capture (iPad Pro 11 split-view high-risk approval; shared-device label de-identified)",
+      "sha256": "068f88442d45124f6d7f2676754d80bada10d9dcc92e4879f4b50e9a1d3ef78a"
+    },
+    {
+      "file": "android-chat.webp",
+      "source": "Real Agents Anywhere Android v3 capture (Jetpack Compose 1:1 Liquid Glass conversation, status bar hidden)",
+      "sha256": "c0dcf7a46a65a376e6919258892f70e8f5fbd92fac7217a7a669809905a023a5"
     },
     {
       "file": "caveat.woff2",
-      "source": "public/fonts/caveat-latin.woff2",
+      "source": "Google Fonts Caveat latin woff2 (SIL OFL 1.1)",
       "sha256": "7a0049db01fdd8fc7af7ef36675862a72a5c76d0cb45ae63c9f5b6f1b769dac7"
     },
     {
       "file": "OFL-Caveat.txt",
-      "source": "public/fonts/OFL-Caveat.txt",
-      "sha256": "163a2b400e16916ad3196296c946c526d0efce6baf22a2164269ffc62fb9f671",
-      "sourceSha256": "1f9d81d094273d82f3898a1ee8b598a717d050ecbf5ff7bede105b704880157b",
-      "transformation": "Trailing whitespace normalized; license wording unchanged."
-    },
-    {
-      "file": "agents/codex.svg",
-      "source": "public/agents/codex.svg",
-      "sha256": "95991c16f035d1759d1d24385aa87b2772bebc9c7091610712cf19013f3e869b"
+      "source": "SIL Open Font License 1.1 for Caveat",
+      "sha256": "163a2b400e16916ad3196296c946c526d0efce6baf22a2164269ffc62fb9f671"
     },
     {
       "file": "agents/claude.svg",
-      "source": "public/agents/claude.svg",
+      "source": "Monochrome Claude mark (belongs to Anthropic)",
       "sha256": "39d451d3e373d33b81d69e9c62b1ea63bfbe936c702be3fdfc3747ddad05f943"
     },
     {
+      "file": "agents/codex.svg",
+      "source": "Monochrome Codex mark (belongs to OpenAI)",
+      "sha256": "95991c16f035d1759d1d24385aa87b2772bebc9c7091610712cf19013f3e869b"
+    },
+    {
+      "file": "agents/antigravity.svg",
+      "source": "Monochrome Antigravity arch mark from web-v3/components/workbench/agent-marks.ts",
+      "sha256": "5542fdc59a758e71ad9527e4db8c9db2a30b80c79276cc04eb48f42d45ad246f"
+    },
+    {
       "file": "agents/deepseek.svg",
-      "source": "public/agents/deepseek.svg",
+      "source": "Monochrome DeepSeek Harness mark",
       "sha256": "2822fcef001e6b0ad308988aa352bc9633c2bb1d8fad184379c031c1e08e3db6"
+    },
+    {
+      "file": "agents/pi.svg",
+      "source": "Monochrome Pi mark from web-v3/components/workbench/agent-marks.ts",
+      "sha256": "c4b07e4e01b2a090266c86585ef22f33ce98b8ade3e088f5ddf01818160bda99"
+    },
+    {
+      "file": "agents/workbuddy.svg",
+      "source": "Monochrome WorkBuddy mark from web-v3/components/workbench/agent-marks.ts",
+      "sha256": "0ca8e49354d30adc4eb88830dd7d6aef6e088860bffb88a66018729d406c3796"
     }
   ]
 }

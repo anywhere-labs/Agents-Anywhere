@@ -1,6 +1,30 @@
-# Docker
+# Docker 部署
 
-> AA v3 正在按 [新版架构](../docs/v3/next-architecture-proposal.md) 重写，旧的 v3 自托管部署已移到 [`_deprecated/docker/v3/`](../_deprecated/docker/v3/)（说明见 [docs/_deprecated/v3/self-hosting.md](../docs/_deprecated/v3/self-hosting.md)）。本页其余内容只适用于 v2。
+## Agents Anywhere v3（推荐）
+
+v3 生产与自托管模板位于 [`docker/v3/`](v3/)，单域名一键启动 **Caddy（自动 HTTPS）+ `web-v3` + `server-v3` + `meshcall-router` + PostgreSQL 17 + Redis 8**，并支持按需开启云盘对象存储与端口预览：
+
+```bash
+cd docker/v3
+cp .env.example .env
+# 编辑 .env：填写 AA_DOMAIN（公网域名）与强随机密码/密钥
+
+# 启动基础控制面 + Web + Router
+docker compose up -d
+
+# 可选：同时启用内置 S3 兼容云盘（RustFS）与带鉴权端口预览（frps）
+# 启用 previews 时必须配置非空的 AA_PREVIEW_FRP_PLUGIN_SECRET
+docker compose --profile drive --profile previews up -d
+```
+
+- **多架构预构建镜像（`linux/amd64` + `linux/arm64`）**：`ghcr.io/anywhere-labs/aa-control`、`ghcr.io/anywhere-labs/aa-web`、`ghcr.io/anywhere-labs/aa-router`。
+- **关键配置文件**：[`docker/v3/compose.yml`](v3/compose.yml)（单机）、[`docker/v3/compose.cluster.yml`](v3/compose.cluster.yml)（多节点）、[`docker/v3/.env.example`](v3/.env.example)、[`docker/v3/Caddyfile`](v3/Caddyfile)（已包含 `/d/*` 云盘短链转发）及泛域名预览证书指南 [`docker/v3/PREVIEW_WILDCARD_TLS.md`](v3/PREVIEW_WILDCARD_TLS.md)。
+
+---
+
+## Agents Anywhere v2（历史稳定线）
+
+> 以下内容仅适用于维护旧版 v2 部署（`server/` + `web-next/`）。新部署请直接使用上方的 **v3** 模板。
 
 Docker deployment for the Agents Anywhere v2 mainline. For existing databases,
 read [Upgrading](../docs/upgrading.md) before running Compose. The current

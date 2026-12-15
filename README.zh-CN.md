@@ -1,57 +1,54 @@
 <p align="center">
-  <a href="https://www.agents-anywhere.com"><img src="docs/images/readme-hero-zh.webp" alt="Agents Anywhere：跨设备的开源 Agent 工作台。支持 Codex、Claude Code 和 DeepSeek Harness，更多 Agent 即将支持。" width="100%"></a>
+  <a href="https://www.agents-anywhere.com"><img src="docs/images/readme-hero-zh.webp" alt="Agents Anywhere：跨设备的开源 Agent 工作台。内置 18 款主流 Agent，支持本地优先、可选端到端加密、多 Agent 协同与原生模型网关。" width="100%"></a>
 </p>
 
 <p align="center">
-  <strong>连接工作设备，在桌面、手机和 Web 管理 AI Agent。</strong><br>
-  开源 · 多种 Agent · 会话与工作区 · 自托管
+  <strong>连接工作设备，在桌面、手机、平板和 Web 管理你的所有 AI Agent。</strong><br>
+  开源 · 18 款内置 Agent · 本地优先与可选端到端加密 · Orches 多 Agent 协同 · 原生模型网关 · 自托管
 </p>
 
 <p align="center">
   <a href="https://www.agents-anywhere.com">官网</a> ·
   <a href="#下载与入口">下载客户端</a> ·
-  <a href="https://web.agents-anywhere.com">打开 Web</a> ·
+  <a href="https://v3.agents-anywhere.com">打开 Web</a> ·
   <a href="docs/README.md">使用文档</a> ·
   <a href="README.en.md">English</a>
 </p>
 
 <p align="center">
-  <a href="docs/releases/2.0.3.md"><img src="https://img.shields.io/badge/release-2.0.3-222222?style=flat" alt="Release 2.0.3"></a>
+  <a href="docs/releases/3.0.0-beta.8.md"><img src="https://img.shields.io/badge/release-v3.0.0--beta.8-222222?style=flat" alt="Release v3.0.0-beta.8"></a>
+  <a href="https://www.npmjs.com/package/anywhere-cli"><img src="https://img.shields.io/badge/npm-anywhere--cli-222222?style=flat" alt="npm anywhere-cli"></a>
   <a href="#开源许可"><img src="https://img.shields.io/badge/license-Apache--2.0-222222?style=flat" alt="Apache-2.0"></a>
-  <a href="docker/README.md"><img src="https://img.shields.io/badge/self--hosted-Docker-222222?style=flat" alt="Self-host with Docker"></a>
+  <a href="#使用-docker-自托管-v3"><img src="https://img.shields.io/badge/self--hosted-Docker-222222?style=flat" alt="Self-host with Docker"></a>
 </p>
 
-**Agents Anywhere** 是跨设备的开源 Agent 工作台。连接运行 **Codex、Claude Code 或 DeepSeek Harness** 的工作设备，在桌面、手机和 Web 查看会话、回复请求、管理文件与终端。Agent 在连接的工作设备上执行任务。
+**Agents Anywhere** 是跨设备的开源 Agent 工作台。在工作电脑上安装桌面端或运行 `anywhere-cli`，即可统一驱动 **Claude Code、Codex、Antigravity、DeepSeek Harness、Pi、WorkBuddy、OpenCode、CodeBuddy、Qoder 等 18 款内置 Agent（及自定义 ACP / AAP Agent）**，在 macOS、Windows、Linux、iOS、iPadOS、Android 与 Web 随时查看对话、审阅计划、审批操作、浏览文件与终端，并让多台设备上的 Agent 通过 `orches` 与 `@` 互相分工接力。所有任务均在你自己的工作设备上执行。
 
 ## 下载与入口
 
-在工作设备上安装桌面客户端，再通过手机、平板或 Web 访问。Linux 和无图形界面的服务器可使用 Connector CLI 接入。各客户端均可连接 Cloud 或自托管服务。
+本机桌面端**无需注册账号即可独立使用**；登录云端或自托管服务后，即可在手机、平板、网页和其他电脑间随时接续。
 
-**直接使用 Web：** 打开 [web.agents-anywhere.com](https://web.agents-anywhere.com)，注册或登录，开始使用。服务器位于中国大陆，在中国大陆使用可获得最佳体验。
+**直接使用 Web：** 打开 [v3.agents-anywhere.com](https://v3.agents-anywhere.com)（或访问 [官网下载页](https://www.agents-anywhere.com/download) 获取各端安装包）。
 
 | 平台 | 获取客户端 |
 | --- | --- |
-| **macOS** | [Universal DMG · 2.0.3](https://modelscope.cn/models/t4wefan/deepseek-harness-desktop/resolve/master/Agents%20Anywhere-2.0.3-universal.dmg) |
-| **Windows** | [x64 安装包 · 2.0.3](https://modelscope.cn/models/t4wefan/deepseek-harness-desktop/resolve/master/Agents%20Anywhere%20Setup%202.0.3.exe) |
-| **iOS / iPadOS** | [在 App Store 下载](https://apps.apple.com/cn/app/agents-anywhere/id6787125178) · [加入 TestFlight](https://testflight.apple.com/join/GKGaut99) |
-| **Android** | [APK · 2.0.3](https://modelscope.cn/models/t4wefan/deepseek-harness-desktop/resolve/master/agents-anywhere-2.0.3-release.apk) |
-| **Web** | [立即打开 Web](https://web.agents-anywhere.com) |
-| **Linux / headless** | [运行 Connector CLI](connector/README.md) |
-
-更多平台说明见[官网下载页](https://www.agents-anywhere.com/download)。旧版部署升级前请阅读[升级指南](docs/upgrading.md)。
+| **macOS** | [GitHub Releases（Apple Silicon / Intel）](https://github.com/anywhere-labs/Agents-Anywhere/releases) · [官网下载页](https://www.agents-anywhere.com/download) |
+| **Windows** | [GitHub Releases（x64 安装包）](https://github.com/anywhere-labs/Agents-Anywhere/releases) · [官网下载页](https://www.agents-anywhere.com/download) |
+| **Linux** | [GitHub Releases（x64 / arm64）](https://github.com/anywhere-labs/Agents-Anywhere/releases) |
+| **iOS / iPadOS** | [App Store](https://apps.apple.com/cn/app/agents-anywhere/id6787125178) · [TestFlight（v3 测试版）](https://testflight.apple.com/join/GKGaut99) |
+| **Android** | [GitHub Releases（APK）](https://github.com/anywhere-labs/Agents-Anywhere/releases) · [官网下载页](https://www.agents-anywhere.com/download) |
+| **Web** | [立即打开 Web（v3）](https://v3.agents-anywhere.com) |
+| **CLI / 无界面服务器** | `npm install -g anywhere-cli@beta`（含 `anywhere-cli` 与 `orches`，详见 [Connector v3 文档](connector-v3/README.md)） |
 
 <details>
-<summary>平台要求、安装包与更新说明</summary>
+<summary>平台要求、自动更新与 v2.x 历史版本入口</summary>
 
-- macOS：Apple Silicon / Intel 通用，已签名、公证；需要 macOS 13 及以上。
-- Windows：x64 桌面工作台，含本机 Connector；当前安装包未做代码签名。
-- Android：Android 8.0 及以上。
-- iOS / iPadOS：在 App Store 下载安装；也可以通过 TestFlight 安装测试版，以邀请页显示的可用状态为准。
-- Linux / headless：运行 Connector 接入工作设备，通过其他客户端操作。
-
-macOS、Windows 和 Android 的下载文件均为 **Agents Anywhere** 安装包，托管在 ModelScope 的 `t4wefan/deepseek-harness-desktop` 仓库中，同样的文件也发布在 GitHub 的 [v2.0.3 Release](https://github.com/anywhere-labs/Agents-Anywhere/releases/tag/v2.0.3)。历史 GitHub Releases 中的 0.1.x 安装包不作为 2.0 下载入口。2.0.3 及更早版本的应用内更新地址是占位配置，请通过上面的链接手动下载；从 2.1.0 起，Desktop（macOS、Windows）和 Android 的「立即更新」会从官网下载最新安装包。
-
-`main` 是当前开发主线。源码中的新修复不一定已进入上面的 2.0.3 安装包；各端的 PATCH 版本独立发布，数据库 schema revision 单独编号，见[版本号规则](docs/versioning.md)。发布范围见 [2.0.3 发布说明](docs/releases/2.0.3.md)。
+- **macOS**：Apple Silicon / Intel，已签名并公证；支持应用内静默更新。
+- **Windows**：x64 桌面工作台（内含托管 Connector 与 `anywhere-cli` / `orches` 一键安装到 PATH）；支持静默原位更新重启。
+- **Linux / 无界面服务器**：Node.js ≥ 22.5，运行 `npm install -g anywhere-cli@beta` 后执行 `anywhere-cli serve` 接入设备。
+- **iOS / iPadOS**：原生 SwiftUI 液态玻璃客户端（支持灵动岛与实时推送），iOS / iPadOS 26+；v3 测试版可通过 TestFlight 抢先体验。
+- **Android**：原生 Jetpack Compose 客户端（Android 10+ / API 29+），支持应用内更新检测与校验覆盖安装。
+- **版本说明与历史稳定线**：当前 `main` 为 v3 主线，最新预发布为 [v3.0.0-beta.8](docs/releases/3.0.0-beta.8.md)（完整改动见 [CHANGELOG.md](CHANGELOG.md)）。v3 与 v2.x 相互独立，不会覆盖原有 v2 数据；如需查阅或维护 v2.x 稳定线，见 [2.2.0 发布说明](docs/releases/2.2.0.md)、[2.0.3 发布说明](docs/releases/2.0.3.md) 与 [升级指南](docs/upgrading.md)。
 
 </details>
 
@@ -68,88 +65,99 @@ macOS、Windows 和 Android 的下载文件均为 **Agents Anywhere** 安装包�
 
 </details>
 
-## Agent 与工作区管理
+## 桌面工作台与多 Agent 管理
 
 <p align="center">
-  <img src="docs/images/readme-workbench.webp" alt="Windows 桌面工作台：左侧管理设备、项目和会话，右侧查看 Agent 的任务结果。" width="100%">
+  <img src="docs/images/readme-workbench.webp" alt="Agents Anywhere 桌面工作台：左侧为深色设备 18 款内置 Agent 管理页，右侧为 macOS 浅色毛玻璃三栏工作区与文档预览。" width="100%">
 </p>
 
 <a id="可以做什么"></a>
 
-| 你想做的事 | 在 Agents Anywhere 中 |
+| 你想做的事 | 在 Agents Anywhere v3 中 |
 | --- | --- |
-| **管理项目与会话** | 在设备、项目和会话之间切换，通过时间线（Timeline）查看运行进度。 |
-| **审批操作与回复请求** | 响应工具审批和输入请求；按 Runtime 能力打断或继续任务。 |
-| **查看文件与使用终端** | 浏览与预览文件、上传下载附件，打开远程 shell 和交互式终端。 |
-| **配置 Agent** | 配置 Codex、Claude Code 和 DSH；根据对应 Runtime 支持的能力选择模型、权限与操作。 |
+| **统一驱动 18+ 款 Agent** | 内置发现、一键托管安装（内置运行时与国内镜像择优）与版本一键更新：**Claude Code、Codex、Antigravity、DeepSeek Harness、WorkBuddy、Pi、OpenCode、CodeBuddy、Qoder、Cursor、GitHub Copilot、Kimi Code、Qwen Code、MiniMax Code、Goose、Kilo Code、Amp、Auggie**，并支持自定义 ACP / AAP Agent。 |
+| **审阅计划与远程审批** | 统一呈现思考过程、工具调用、文件 Diff、高风险命令审批、多步提问表单与实现计划审阅卡片；支持运行中排队消息、插话引导、上下文压缩进度与订阅用量查询。 |
+| **原生直连模型网关** | 零本地代理进程、零端口占用——按各 Agent 原生协议将筛选后的模型、自定义名称与思考强度原子写入真实配置文件，退出应用后在外部终端照常直连可用；支持首次接管前自动无损备份与跨设备一键应用矩阵（`anywhere-cli config` / `profile` 同步支持命令行）。 |
+| **工作区、终端与预览** | 跨设备浏览工作区与 Git 改动、在线代码与 Markdown/图片/HTML/PDF 预览、持久化交互终端、带鉴权的本机网页端口预览，以及云盘转存与可撤销短下载链接。 |
+| **跨账号分享设备** | 生成可复用分享链接，把工作电脑按需分享给协作者使用对话、文件与终端；实时展示协作者在线连接状态，随时移除并立即断开通道。 |
 
-Runtime 是工作设备上运行和连接 Agent 的组件。模型账号和调用费用遵循所使用 Agent 的规则。各 Runtime 的能力存在差异，具体操作以客户端显示为准。[DSH 接入说明 →](dsh-bridge-next/README.md)
+模型账号与调用费用遵循你所使用的 Agent 或模型服务规则；各 Agent 的能力按协议动态呈现，具体选项以界面显示为准。[DSH 接入说明 →](dsh-bridge-next/README.md)
 
-## 桌面、移动端与 Web
+## 移动端：iOS、iPadOS 与 Android
 
 <p align="center">
-  <img src="docs/images/readme-mobile.webp" alt="iPhone、iPad 和 Android 的真实客户端截图：查看会话、继续对话，以及回复 Agent 的输入请求。" width="100%">
+  <img src="docs/images/readme-mobile.webp" alt="iOS、iPadOS 与 Android 原生客户端真实截图：iPadOS 展示高风险命令审批卡片，左右分别为 iPhone 与像素级 1:1 复刻液态玻璃的 Android 手机界面。" width="100%">
 </p>
 
-用手机查看进展、回复 Agent，在平板上打开工作区，回到电脑后继续处理。同一服务、同一账号下，自己的设备和会话可以从不同客户端访问。
+离开工位后用手机跟进进度、批准命令或审阅实现计划，在 iPad 分栏工作区对照日志与代码，回到电脑继续接着做。**手机负责控制，工作电脑负责执行。**
 
-**手机负责控制，工作设备负责执行。** 远程使用时，工作设备需要保持开机、联网，并让 Connector 与对应 Runtime 正常运行。上图 iPad 展示了回复 Agent 输入请求的界面。
+> 顺便一提——上面右侧的 **Android 客户端** 并不是放错了图：我们用 Jetpack Compose 为 Android 做了像素级 1:1 校准的 iOS 液态玻璃光学材质、柔和边缘与跟手手势，让双端手感同样顺滑。
 
-## 首次使用
+## Orches 多 Agent 编排与 `@` 跨设备协同
 
-1. **登录服务。** 安装客户端或打开 Web，登录 Cloud，或填写自托管服务地址。
-2. **连接工作设备。** Desktop 集成本机 Connector；服务器与无图形环境使用 [Connector CLI](connector/README.md)。
-3. **准备 Agent 和项目。** 在工作设备上配置 Runtime、账号与工作目录，创建或打开会话。
-4. **从其他设备访问。** 在手机、平板或另一台电脑登录同一服务和账号，访问自己的设备与任务。
+<p align="center">
+  <img src="docs/images/readme-orches.webp" alt="Orches 一键安装页、对话中已发与排队中的内联 @ 引用胶囊（覆盖会话、文件、项目、Agent 与加密设备），以及手机端 @ 资源引用选择器。" width="100%">
+</p>
 
-详细配对步骤、登录排查和后台运行说明见[安装与首次使用](docs/getting-started.md)。
+让你的编码 Agent 彼此分工与接力：
 
-## 执行位置与自托管
+- **输入框与已发消息内联 `@` 引用胶囊**：在任意对话中输入 `@` 选中其他会话、项目目录、Agent、设备或本机/远程文件，发出的消息与排队条中直接以彩色图标胶囊清晰呈现（点击可跳转对应会话或打开文件预览），同时为 Agent 自动注入精确的 `orches` 读取与协同指引。
+- **零依赖 `orches` CLI & MCP**：桌面端一键安装 `orches` 并自动同步 Agent Skill；支持本机回环毫秒级快路径与跨设备云端 MCP、短会话句柄、幂等发送键以及多行标准输入，让不同电脑上的 Agent 互相读进度、派测试、互审代码或把产物存入云盘。
 
-Agent 使用 Connector 所在机器的工作区与权限。可以连接 Cloud，也可以在自己的服务器上部署 Agents Anywhere 服务。
+## 安全模型与自托管
+
+Agent 始终运行在你自己的工作设备上，使用本机工作区与权限。每台电脑都可以独立选择保护级别，并可随时在 **设备设置 › 远程与加密** 中切换：
 
 ```mermaid
 flowchart LR
-    Clients["桌面 · 手机 · Web"] <-->|"访问与控制"| Server["Agents Anywhere Server"]
-    Server <-->|"Connector RPC"| Connector["工作设备上的 Connector"]
-    Connector <--> Agents["Codex · Claude Code · DSH"]
-    Connector <--> Workspace["工作区 · 文件 · 终端"]
+    Clients["macOS · Windows · Linux<br/>iOS · iPadOS · Android · Web"] <-->|"MeshCall 隧道<br/>（标准保护 / 端到端加密）"| Server["Control Plane & Router<br/>（官方云服务或 Docker 自托管）"]
+    Server <-->|"Connector 隧道"| Connector["工作设备 · anywhere-cli / Desktop"]
+    Connector <--> Agents["18 款内置 Agent + 自定义 ACP / AAP"]
+    Connector <--> Workspace["本地工作区 · 文件 · 终端 · 端口预览"]
 ```
 
-会话内容、Timeline 和上传附件等数据会按功能经过或存储在 Server。自托管时，这些服务端数据由你部署的实例处理。
+- **本机独立使用**：桌面端开箱即用，不登录账号即可在本地管理所有 Agent、对话与模型网关。
+- **标准保护**：采用传输层加密，云端负责转发与路由，**不保存对话正文与代码文件**；仅临时保留会话标题、设备名、Agent 名称与待办进度，用于跨设备会话列表、推送通知与灵动岛。
+- **端到端加密（E2EE + 8 位安全码配对）**：客户端与工作设备之间建立 `Noise_IK` 端到端密封隧道，首次配对经由设备侧可见的 8 位安全码核验；**服务器无法获取会话标题、目录名与对话内容**，并默认隔离云端 MCP 访问。
+- **同步加密（PIN）**：可选为跨设备同步的模型网关配置与密钥叠加仅由你持有口令的端到端密文保护。
 
+<a id="使用-docker-自托管-v3"></a>
 <a id="自托管快速开始"></a>
 
-### 使用 Docker 部署
+### 使用 Docker 自托管 v3
 
-克隆仓库后，在根目录运行以下命令，先替换示例密码和密钥：
+v3 生产与自托管模板位于 [docker/v3/](docker/v3/)，包含 Caddy（自动 HTTPS）、`web-v3`、`server-v3`、`meshcall-router`、PostgreSQL 17 与 Redis 8，并内置可选 `--profile drive`（S3/RustFS 云盘）与 `--profile previews`（`frps` 端口预览）：
 
 ```bash
-POSTGRES_PASSWORD=replace-with-a-strong-password \
-AGENT_SERVER_SECRET=replace-with-a-long-random-secret \
-docker compose -f docker/docker-compose.postgres.yml up --build
+cd docker/v3
+cp .env.example .env
+# 编辑 .env，填写你的域名 AA_DOMAIN 以及随机密码/密钥
+
+docker compose up -d
+# 如需一并启用内置对象存储云盘或端口预览：
+# docker compose --profile drive --profile previews up -d
 ```
 
-打开 `http://127.0.0.1:5174`，从 Server 日志取得 setup token，完成首位管理员设置。Compose 包含 PostgreSQL、Redis、迁移任务以及托管 Web 的 Server。
+也可直接拉取 GHCR 多架构镜像（`linux/amd64` + `linux/arm64`）：`ghcr.io/anywhere-labs/aa-control`、`ghcr.io/anywhere-labs/aa-web`、`ghcr.io/anywhere-labs/aa-router`。
 
-[完整部署步骤](docker/README.md) · [备份与升级](docs/upgrading.md) · [Server 文档](server/README.md)
+[Docker 部署说明](docker/README.md) · [Server v3 文档](server-v3/README.md) · [MCP 与 Orches 指南](docs/v3/mcp-guide.md)
 
 <a id="架构与源码"></a>
 
 ## 开发与贡献
 
-开发环境使用 **Python 3.12+ / uv / Node.js 22 / Corepack + Yarn**。从[开发指南](docs/development.md)开始，查看源码运行方式与 headless 检查。
+开发环境使用 **Node.js ≥ 22.5（Corepack + Yarn 4）、Python 3.12+（`uv`）、Go ≥ 1.24、Xcode 26+（iOS）、JDK 17（Android）**。各子项目独立安装依赖与检查，详情见 [开发指南](docs/development.md) 与 [AGENTS.md](AGENTS.md)。
 
 | 想了解什么 | 从这里开始 |
 | --- | --- |
-| 整体架构与 API | [Server 架构](docs/server-architecture.md) · [API 文档](docs/api/README.md) |
-| Agent 接入与本机执行 | [Connector](connector/README.md) · [Runtime 协议](docs/runtime-protocol/README.md) |
-| Web 与桌面客户端 | [Web 源码](web-next/) · [Desktop Workbench](desktop-workbench/README.md) |
-| 原生移动客户端 | [Android](android/README.md) · [iOS 源码](ios/) |
-| DSH 集成 | [DSH Bridge Next](dsh-bridge-next/README.md) |
-| 更多文档 | [文档目录](docs/README.md) · [协议契约](contracts/) |
+| 工作设备端与 `anywhere-cli` | [Connector v3](connector-v3/README.md) |
+| 控制面服务端 | [Server v3](server-v3/README.md) |
+| Web 与桌面客户端 | [Web v3](web-v3/README.md) · [Desktop v3](desktop-v3/README.md) |
+| 原生移动客户端 | [iOS / iPadOS v3](ios-v3/README.md) · [Android v3](android-v3/README.md) |
+| 多 Agent 编排 CLI（Go） | [Orches CLI](orches-cli/README.md) |
+| 架构、契约与文档索引 | [文档目录](docs/README.md) · [协议契约](contracts/) · [更新日志](CHANGELOG.md) |
 
-欢迎通过 [Issues](https://github.com/anywhere-labs/Agents-Anywhere/issues) 反馈问题，或通过 [Pull Requests](https://github.com/anywhere-labs/Agents-Anywhere/pulls) 参与改进。报告问题时，请附上客户端版本、系统、Runtime 类型和复现步骤，并移除日志中的凭据。
+欢迎通过 [Issues](https://github.com/anywhere-labs/Agents-Anywhere/issues) 反馈问题，或通过 [Pull Requests](https://github.com/anywhere-labs/Agents-Anywhere/pulls) 参与贡献。提交问题时，请附上客户端版本、操作系统、Agent 类型与复现步骤，并务必移除日志中的密钥或个人凭据。
 
 <a id="申请内测与联系方式"></a>
 
