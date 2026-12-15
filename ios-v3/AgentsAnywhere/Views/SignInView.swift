@@ -24,6 +24,7 @@ struct AuthScreen<Content: View>: View {
     let showsCancel: Bool
     let onCancel: () -> Void
     @ViewBuilder let content: Content
+    @Environment(\.colorScheme) private var colorScheme
 
     init(
         title: String,
@@ -57,6 +58,7 @@ struct AuthScreen<Content: View>: View {
             .frame(maxWidth: 520, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
+        .background(AppTheme.appBackground(colorScheme).ignoresSafeArea())
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
@@ -80,7 +82,7 @@ struct AuthWelcomeLayout<Content: View>: View {
         .padding(.horizontal, 28)
         .padding(.vertical, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(AppTheme.appBackground(colorScheme))
+        .background(AppTheme.appBackground(colorScheme).ignoresSafeArea())
     }
 }
 
@@ -188,6 +190,15 @@ struct SignInView: View {
                     ) {
                         activeSheet = .manual(.chooser)
                     }
+
+                    AppGlassButton(
+                        LanEntryCopy.useOnLocalNetwork,
+                        systemImage: "wifi"
+                    ) {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        model.showingLanConnectSheet = true
+                    }
+                    .accessibilityIdentifier("signin.lanDirect")
                 }
                 .frame(maxWidth: 340)
             }
@@ -254,6 +265,8 @@ struct SignInView: View {
                     activeSheet = .manual(.chooser)
                 } else if raw == "privacy" {
                     activeSheet = .privacy
+                } else if raw == "lan" || raw == "lan_manual" || raw == "lan_scan" || raw == "lan_confirm" {
+                    model.showingLanConnectSheet = true
                 }
             }
             #endif
@@ -346,7 +359,11 @@ struct ManualLoginView: View {
                 }
             }
         }
-        .appSheetPresentation(path.isEmpty && initialLaunch == .chooser ? .compact : .expanded)
+        .appSheetPresentation(
+            initialLaunch == .chooser ? .compact : .expanded,
+            preferLarge: !path.isEmpty,
+            collapseWhenCompact: true
+        )
         .onAppear {
             if serverInput.isEmpty && !model.serverURLText.isEmpty && model.serverURLText != Self.cloudServer {
                 serverInput = model.serverURLText
@@ -427,7 +444,7 @@ struct ManualLoginView: View {
             } else {
                 AuthScreen(
                     title: "连接 Anywhere Cloud",
-                    subtitle: "正在向云端控制面申请安全登录会话…",
+                    subtitle: "正在准备安全登录…",
                     onCancel: close
                 ) {
                     VStack(alignment: .leading, spacing: 20) {

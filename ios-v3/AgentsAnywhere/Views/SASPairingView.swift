@@ -165,6 +165,7 @@ struct AddDeviceGuideSheet: View {
                 .frame(maxWidth: 560, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
+            .background(AppTheme.appBackground(colorScheme).ignoresSafeArea())
             .navigationTitle("配对设备")
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
@@ -182,6 +183,7 @@ struct SASPairingView: View {
     @Bindable var model: AppModel
     let device: ListDevicesResponseDeviceRecord
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
 
     enum Phase {
         case idle
@@ -207,7 +209,7 @@ struct SASPairingView: View {
                             Text("与「\(device.name)」建立端到端加密")
                                 .font(.title3.weight(.bold))
                                 .multilineTextAlignment(.center)
-                            Text("核对两台屏幕上的 8 位安全校验码，确认一致后再锁定设备公钥。本机私钥始终保存在系统钥匙串中。")
+                            Text("核对两台屏幕上的 8 位安全码，确认一致后即可建立端到端加密连接。")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                                 .multilineTextAlignment(.center)
@@ -222,6 +224,7 @@ struct SASPairingView: View {
                 .frame(maxWidth: 520)
                 .frame(maxWidth: .infinity)
             }
+            .background(AppTheme.appBackground(colorScheme).ignoresSafeArea())
             .navigationTitle("端到端加密配对")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -267,12 +270,19 @@ struct SASPairingView: View {
                     .frame(maxWidth: .infinity)
                     .glassEffect(.regular, in: .rect(cornerRadius: 22))
 
-                Text("公钥指纹：\(challenge.deviceKeyFingerprint)")
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
+                DisclosureGroup("查看安全指纹") {
+                    Text(challenge.deviceKeyFingerprint)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 6)
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .tint(.secondary)
 
-                AppGlassButton("安全码一致，确认配对", systemImage: "checkmark.shield", style: .prominent) {
+                AppGlassButton("安全码一致，允许连接", systemImage: "checkmark.shield", style: .prominent) {
                     confirmAndVerify(challenge)
                 }
             }
@@ -283,7 +293,7 @@ struct SASPairingView: View {
                     .font(.system(size: 28, weight: .semibold, design: .monospaced))
                     .foregroundStyle(.secondary)
                 WebSpinner(size: 20)
-                Text("正在等待电脑端确认并验证 Noise_IK 端到端加密握手…")
+                Text("正在等待电脑端确认并建立端到端加密连接…")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -294,7 +304,7 @@ struct SASPairingView: View {
                 HStack(spacing: 8) {
                     AppSymbol("checkmark.circle", size: 20)
                         .foregroundStyle(.green)
-                    Text("端到端加密隧道已验证")
+                    Text("端到端加密连接已建立")
                         .font(.headline)
                         .foregroundStyle(.green)
                 }
@@ -363,6 +373,9 @@ struct SASPairingView: View {
                 }
                 _ = try await model.tunnels.verifyPairedConnection(deviceID: device.id)
                 model.notifyTrustStateChanged()
+                if !device.isShared {
+                    Task { await model.refreshCloudRelayedPeers(hostDeviceID: device.id) }
+                }
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
                 phase = .paired
             } catch {

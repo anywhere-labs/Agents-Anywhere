@@ -154,7 +154,74 @@ public enum SidebarTree {
     private static let macPrivatePrefixRegex = try! NSRegularExpression(pattern: #"^/private/(tmp|var)(?=/|$)"#)
     private static let worktreeRegex = try! NSRegularExpression(pattern: #"^(.*)/\.[a-z0-9-]+/worktrees/[^/]+(?:/.*)?$"#, options: .caseInsensitive)
     private static let windowsDrivePrefixRegex = try! NSRegularExpression(pattern: #"^([a-z]):(?:[\\/]|$)"#, options: .caseInsensitive)
+    private static let windowsUncPathRegex = try! NSRegularExpression(pattern: #"^(?:\\\\|//)[^\\/]+[\\/][^\\/]+"#)
+    private static let windowsUriLeadingSlashRegex = try! NSRegularExpression(pattern: #"^[\\/]([A-Za-z]:(?:[\\/]|$).*)$"#)
     private static let connectorWorkspacesRegex = try! NSRegularExpression(pattern: #"/connector-v3/workspaces(?:/|$)"#)
+
+    /// True when `path` begins with a Windows drive letter (`C:\…`, `D:/…`, `D:`).
+    public static func isWindowsPath(_ path: String?) -> Bool {
+        guard let trimmed = path?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return false
+        }
+        return matches(windowsDrivePrefixRegex, trimmed)
+    }
+
+    /// True when `path` is a Windows UNC share path (`\\server\share\…` or `//server/share/…`).
+    public static func isUncPath(_ path: String?) -> Bool {
+        guard let trimmed = path?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return false
+        }
+        return matches(windowsUncPathRegex, trimmed)
+    }
+
+    /// Strips a single RFC 8089 URI leading slash/backslash before a Windows drive letter
+    /// (`/D:/foo` -> `D:/foo`, `\d:\foo` -> `d:\foo`), leaving POSIX paths and UNC shares untouched.
+    public static func stripWindowsUriLeadingSlash(_ path: String) -> String {
+        let range = NSRange(path.startIndex..<path.endIndex, in: path)
+        guard let match = windowsUriLeadingSlashRegex.firstMatch(in: path, range: range),
+              match.numberOfRanges >= 2,
+              let innerRange = Range(match.range(at: 1), in: path)
+        else {
+            return path
+        }
+        return String(path[innerRange])
+    }
+
+    /// True when `path` is absolute on either POSIX (`/…`, `~…`) or Windows (`D:\…`, `D:/…`, `\\server\share\…`).
+    public static func isAbsoluteDevicePath(_ path: String?) -> Bool {
+        guard let trimmed = path?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return false
+        }
+        return trimmed.hasPrefix("/")
+            || trimmed == "~"
+            || trimmed.hasPrefix("~/")
+            || trimmed.hasPrefix("~\\")
+            || isWindowsPath(trimmed)
+            || isUncPath(trimmed)
+    }
+
+    /// 1:1 port of `resolveDevicePath(rawPath, cwd)` in `web-v3/lib/workbench/tree.ts`:
+    /// - repairs URI-prefixed Windows drive paths (`/D:/…` -> `D:/…`)
+    /// - preserves absolute POSIX, home (`~`), Windows drive, and UNC paths without prefixing `cwd`
+    /// - joins relative paths using `cwd`'s native separator (`\` vs `/`).
+    public static func resolveDevicePath(_ rawPath: String, cwd: String?) -> String {
+        let trimmed = stripWindowsUriLeadingSlash(rawPath.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard !trimmed.isEmpty else { return "" }
+        if isAbsoluteDevicePath(trimmed) { return trimmed }
+        let base = cwd.map { stripWindowsUriLeadingSlash($0.trimmingCharacters(in: .whitespacesAndNewlines)) } ?? ""
+        guard !base.isEmpty else { return trimmed }
+        var rel = trimmed
+        if rel.hasPrefix("./") || rel.hasPrefix(".\\") {
+            rel = String(rel.dropFirst(2))
+        }
+        let useBackslash = (isWindowsPath(base) || isUncPath(base)) && !base.contains("/")
+        let sep = useBackslash ? "\\" : "/"
+        let cleanRel = useBackslash ? rel.replacingOccurrences(of: "/", with: "\\") : rel
+        if base.hasSuffix("/") || base.hasSuffix("\\") {
+            return "\(base)\(cleanRel)"
+        }
+        return "\(base)\(sep)\(cleanRel)"
+    }
     private static let throwawayPatterns: [NSRegularExpression] = [
         try! NSRegularExpression(pattern: #"^(?:/private)?/tmp(?:/|$)"#),
         try! NSRegularExpression(pattern: #"^(?:/private)?/var/tmp(?:/|$)"#),

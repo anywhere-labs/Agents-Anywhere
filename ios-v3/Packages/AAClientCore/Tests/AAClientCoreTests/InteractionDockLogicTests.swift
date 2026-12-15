@@ -290,4 +290,48 @@ struct InteractionDockLogicTests {
         #expect(blobHttp["body_blob_url"]?.stringValue == "aa-app://blob/abc")
         #expect(BridgeOutboundQueue.isHeavyEnvelope(blobHttp) == true)
     }
+
+    @Test("text_input answers encode as bare JSON strings per AAP v0.1 spec for legacy adapter compatibility")
+    func textInputPayloadUsesBareString() {
+        #expect(InteractionTextInputPayload.encode("  use git status instead  ") == .string("use git status instead"))
+        #expect(InteractionTextInputPayload.encode("   \n\t ") == nil)
+        #expect(InteractionTextInputPayload.encode("") == nil)
+    }
+
+    @Test("InteractionActionLocalizer localizes standard English adapter actions while preserving custom and English mode")
+    func actionLocalizerCoversStandardAdapters() {
+        #expect(InteractionActionLocalizer.localizedLabel("Allow", preferChinese: true) == "允许")
+        #expect(InteractionActionLocalizer.localizedLabel("Deny", preferChinese: true) == "拒绝")
+        #expect(InteractionActionLocalizer.localizedLabel("Allow for this session", preferChinese: true) == "本次会话始终允许")
+        #expect(InteractionActionLocalizer.localizedLabel("Always allow Bash(git status)", preferChinese: true) == "始终允许 Bash(git status)")
+        #expect(InteractionActionLocalizer.localizedLabel("Always allow in /tmp/demo", preferChinese: true) == "始终允许在 /tmp/demo 内执行")
+        #expect(InteractionActionLocalizer.localizedLabel("Allow and switch to Auto-accept", preferChinese: true) == "允许并切换到 Auto-accept")
+        #expect(InteractionActionLocalizer.localizedLabel("Approve, auto-accept edits", preferChinese: true) == "批准并自动应用修改")
+        #expect(InteractionActionLocalizer.localizedLabel("自定义按钮", preferChinese: true) == "自定义按钮")
+        #expect(InteractionActionLocalizer.localizedLabel("Allow", preferChinese: false) == "Allow")
+
+        #expect(
+            InteractionActionLocalizer.localizedPlaceholder(
+                "Tell Claude what to do instead",
+                fallbackLabel: "Deny with feedback",
+                preferChinese: true
+            ) == "告诉 Claude 怎么调整…"
+        )
+        #expect(
+            InteractionActionLocalizer.localizedPlaceholder(
+                nil,
+                fallbackLabel: "Deny with feedback",
+                preferChinese: true
+            ) == "拒绝并说明原因"
+        )
+        #expect(
+            InteractionActionLocalizer.localizedPlaceholder(
+                "Tell Claude what to do instead",
+                fallbackLabel: "Deny with feedback",
+                preferChinese: false
+            ) == "Tell Claude what to do instead"
+        )
+        #expect(InteractionActionLocalizer.localizedSubmitLabel("Send", fallback: "发送反馈", preferChinese: true) == "发送")
+        #expect(InteractionActionLocalizer.localizedSubmitLabel(nil, fallback: "发送反馈", preferChinese: true) == "发送反馈")
+    }
 }

@@ -61,6 +61,7 @@ struct PrivacyPolicyContent: View {
             }
         }
         .listStyle(.insetGrouped)
+        .webAlignedListStyle()
     }
 
     private func paragraph(_ text: String) -> some View {
@@ -143,7 +144,7 @@ enum PrivacyPolicyCopy {
     static var retentionBody: String {
         isEnglish
             ? "Signing out removes the app's saved sign-in credentials from this device and clears the current account's local session cache. It does not delete your account or content already stored on servers, connected devices or model services; contact the relevant operator to request deletion."
-            : "退出登录会移除 App 在本设备保存的登录凭据。你也可以在设置中随时清空本地离线缓存或重置本机加密密钥库。这不会删除你的账号，也不会删除已保存在服务器、连接设备或模型服务中的内容；如需删除服务端数据，请联系相应运营者。"
+            : "退出登录会移除 App 在本设备保存的登录凭据。你也可以在设置中随时清空本地离线缓存或重置本端加密身份。这不会删除你的账号，也不会删除已保存在服务器、连接设备或模型服务中的内容；如需删除服务端数据，请联系相应运营者。"
     }
 
     static var contactTitle: String {

@@ -51,14 +51,53 @@ extension View {
     }
 }
 
+/// Bilingual LAN-only Settings copy aligned with `docs/v3/lan-mode-spec.md`.
+private enum LanSettingsCopy {
+    private static var isEnglish: Bool {
+        if let preferred = Locale.preferredLanguages.first?.lowercased() {
+            if preferred.hasPrefix("en") { return true }
+            if preferred.hasPrefix("zh") { return false }
+        }
+        return Bundle.main.preferredLocalizations.first?.lowercased().hasPrefix("en") == true
+    }
+
+    static var deviceSettings: String {
+        isEnglish ? "Device Settings" : "设备设置"
+    }
+
+    static var disconnect: String {
+        isEnglish ? "Disconnect" : "断开连接"
+    }
+
+    static var cancel: String {
+        isEnglish ? "Cancel" : "取消"
+    }
+
+    static var disconnectFooterHint: String {
+        isEnglish
+            ? "To sign in to an account or connect to another device, disconnect from this device first."
+            : "若要登录账号或连接其他设备使用，请先断开此设备的连接。"
+    }
+
+    static func disconnectConfirmTitle(deviceName: String) -> String {
+        isEnglish ? "Disconnect from \"\(deviceName)\"?" : "断开与「\(deviceName)」的连接？"
+    }
+
+    static var disconnectConfirmMessage: String {
+        isEnglish
+            ? "This disconnects the encrypted local network session and returns to the sign-in screen. Projects and conversations on the computer will not be deleted."
+            : "将断开与这台电脑的局域网加密连接并清除本地连接状态，随后返回登录页。不会删除电脑上的项目和对话。"
+    }
+}
+
 /// Bilingual Help Center labels aligned with `apple-ux-writing` (shared by Settings & Sign-In).
 enum HelpCenterCopy {
     private static var isEnglish: Bool {
-        if let appLang = Bundle.main.preferredLocalizations.first?.lowercased() {
-            if appLang.hasPrefix("zh") { return false }
-            if appLang.hasPrefix("en") { return true }
+        if let preferred = Locale.preferredLanguages.first?.lowercased() {
+            if preferred.hasPrefix("en") { return true }
+            if preferred.hasPrefix("zh") { return false }
         }
-        return Locale.preferredLanguages.first?.lowercased().hasPrefix("en") == true
+        return Bundle.main.preferredLocalizations.first?.lowercased().hasPrefix("en") == true
     }
 
     static var title: String {
@@ -166,6 +205,7 @@ struct AccountSettingsSheet: View {
     @State private var path: [SettingsSubpageRoute] = []
     @State private var driveQuotaSummary: String?
     @State private var didApplyDebugSubpage = false
+    @State private var confirmsLanDisconnect = false
     @State private var webHost: PrewarmedSettingsWebHost
 
     init(model: AppModel, onRequestPushPermission: @escaping () -> Void = {}) {
@@ -175,18 +215,12 @@ struct AccountSettingsSheet: View {
     }
 
     private func providersRoute(tab: String, path: String? = nil) -> BridgeRoute {
-        let encodedDevices: JSONValue? = {
-            guard let data = try? JSONEncoder().encode(model.devices),
-                  let val = try? JSONDecoder().decode(JSONValue.self, from: data)
-            else { return nil }
-            return val
-        }()
-        return BridgeRoute(
+        BridgeRoute(
             kind: "providers",
             tab: tab,
             path: path,
             userID: model.currentUser?.id,
-            devices: encodedDevices
+            devices: model.devicesJsonForBridge()
         )
     }
 
@@ -245,6 +279,79 @@ struct AccountSettingsSheet: View {
                             SettingsRow(title: "同步加密（PIN）", symbol: "lock")
                         }
                     }
+                } else if let primaryHost = model.primaryLanHost {
+                    let hostRecord = model.devices.first(where: { $0.id == primaryHost.deviceID })
+                    let hostName = model.resolveDeviceDisplayName(deviceID: primaryHost.deviceID)
+                    let hostOnline = (model.lanDirectPresence[primaryHost.deviceID] == "online")
+                    let hostSwatch = DevicePalette.resolve(
+                        deviceID: primaryHost.deviceID,
+                        customColorID: hostRecord?.color ?? primaryHost.color
+                    ).color(for: colorScheme)
+
+                    Section {
+                        VStack(alignment: .leading, spacing: 16) {
+                            HStack(spacing: 12) {
+                                ZStack(alignment: .bottomTrailing) {
+                                    Image(systemName: "wifi")
+                                        .font(.system(size: 17, weight: .semibold))
+                                        .foregroundStyle(hostOnline ? .primary : .secondary)
+                                        .frame(width: 36, height: 36)
+                                        .background(AppTheme.secondaryFill(colorScheme), in: Circle())
+                                    Circle()
+                                        .fill(hostOnline ? hostSwatch : Color.secondary.opacity(0.45))
+                                        .frame(width: 10, height: 10)
+                                        .overlay(
+                                            Circle().stroke(AppTheme.cardFill(colorScheme), lineWidth: 1.8)
+                                        )
+                                }
+                                Text(hostName)
+                                    .font(.title3.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                            }
+
+                            HStack(spacing: 10) {
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    let targetID = primaryHost.deviceID
+                                    dismiss()
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                                        model.deviceSettingsTarget = DeviceSettingsRequest(
+                                            deviceID: targetID,
+                                            initialSection: nil
+                                        )
+                                    }
+                                } label: {
+                                    Text(LanSettingsCopy.deviceSettings)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.appBackground(colorScheme))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 11)
+                                        .background(AppTheme.primaryText(colorScheme), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("settings.lan.deviceSettings")
+
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    confirmsLanDisconnect = true
+                                } label: {
+                                    Text(LanSettingsCopy.disconnect)
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(AppTheme.primaryText(colorScheme))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 11)
+                                        .background(AppTheme.secondaryFill(colorScheme), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("settings.lan.disconnect")
+                            }
+                        }
+                        .padding(.vertical, 6)
+                    } footer: {
+                        Text(LanSettingsCopy.disconnectFooterHint)
+                    }
                 }
 
                 // Group 2: 此应用 — client-local settings, always visible offline & online
@@ -253,8 +360,10 @@ struct AccountSettingsSheet: View {
                         SettingsRow(title: "通用", symbol: "sliders.horizontal")
                     }
 
-                    NavigationLink(value: SettingsSubpageRoute.notifications) {
-                        SettingsRow(title: "通知", symbol: "bell", value: pushShortSummary)
+                    if model.isSignedIn {
+                        NavigationLink(value: SettingsSubpageRoute.notifications) {
+                            SettingsRow(title: "通知", symbol: "bell", value: pushShortSummary)
+                        }
                     }
 
                     NavigationLink(value: SettingsSubpageRoute.encryption) {
@@ -406,6 +515,7 @@ struct AccountSettingsSheet: View {
                 }
             }
             .refreshable {
+                guard model.isSignedIn else { return }
                 if let fresh = try? await model.auth.refreshCurrentUser(force: true) {
                     model.currentUser = fresh
                 }
@@ -468,13 +578,31 @@ struct AccountSettingsSheet: View {
                     }
                 }
                 #endif
-                await preloadDriveSummary()
+                if model.isSignedIn {
+                    await preloadDriveSummary()
+                }
             }
         }
         .environment(\.closeSettings, { dismiss() })
         .appSheetPresentation(.expanded)
         .onDisappear {
             webHost.teardown()
+        }
+        .alert(
+            LanSettingsCopy.disconnectConfirmTitle(
+                deviceName: model.primaryLanHost.map { model.resolveDeviceDisplayName(deviceID: $0.deviceID) } ?? ""
+            ),
+            isPresented: $confirmsLanDisconnect
+        ) {
+            Button(LanSettingsCopy.cancel, role: .cancel) {}
+            Button(LanSettingsCopy.disconnect, role: .destructive) {
+                Task {
+                    await model.disconnectLanPrimaryHost()
+                    dismiss()
+                }
+            }
+        } message: {
+            Text(LanSettingsCopy.disconnectConfirmMessage)
         }
     }
 
@@ -971,7 +1099,11 @@ private struct SettingsLanguagePage: View {
     }
 
     static var currentLanguage: String {
-        Bundle.main.preferredLocalizations.first?.lowercased().hasPrefix("en") == true ? "English" : "简体中文"
+        if let preferred = Locale.preferredLanguages.first?.lowercased() {
+            if preferred.hasPrefix("en") { return "English" }
+            if preferred.hasPrefix("zh") { return "简体中文" }
+        }
+        return Bundle.main.preferredLocalizations.first?.lowercased().hasPrefix("en") == true ? "English" : "简体中文"
     }
 }
 
@@ -2062,7 +2194,7 @@ private struct AuthorizedAppsSettingsPage: View {
                     }
                 }
             } footer: {
-                Text("通过 OAuth 授权的工具仅能在所选权限范围内操作未开启端到端加密的设备。")
+                Text("已授权的外部工具仅能在所选权限范围内操作采用标准保护的设备。")
             }
         }
         .settingsPage("授权应用")
@@ -2232,7 +2364,7 @@ private struct EncryptionAndTrustSettingsPage: View {
                 }
             }
 
-            Section("缓存与密钥库") {
+            Section("缓存与设备信任") {
                 Button {
                     Task {
                         await model.clearCache()
@@ -2251,7 +2383,7 @@ private struct EncryptionAndTrustSettingsPage: View {
                 Button(role: .destructive) {
                     confirmsResetVault = true
                 } label: {
-                    SettingsRow(title: "重置本机加密密钥库…", symbol: "bolt.horizontal.circle", iconTint: .red)
+                    SettingsRow(title: "重置本端加密身份…", symbol: "bolt.horizontal.circle", iconTint: .red)
                 }
             }
         }
@@ -2277,7 +2409,7 @@ private struct EncryptionAndTrustSettingsPage: View {
         } message: {
             Text("这台手机会立即断开与该电脑的加密连接。电脑上的本地代码与历史对话不受影响；以后重新核对 8 位安全码即可恢复连接。")
         }
-        .alert("重置本机加密密钥库？", isPresented: $confirmsResetVault) {
+        .alert("重置本端加密身份？", isPresented: $confirmsResetVault) {
             Button("取消", role: .cancel) {}
             Button("清空并重置", role: .destructive) {
                 Task {
@@ -2287,7 +2419,7 @@ private struct EncryptionAndTrustSettingsPage: View {
                 }
             }
         } message: {
-            Text("这将重新生成本机加密密钥并移除所有已配对设备的信任记录。你的账号与各台电脑上的本地数据不受影响，但所有端到端加密电脑均需重新核对 8 位安全码。")
+            Text("这将重新生成本端加密身份并移除所有已配对设备的信任记录。你的账号与各台电脑上的本地数据不受影响，但所有端到端加密电脑均需重新核对 8 位安全码。")
         }
     }
 

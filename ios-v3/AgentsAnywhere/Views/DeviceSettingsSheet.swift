@@ -16,6 +16,8 @@ import UIKit
 
 enum DeviceSettingsSection: String, CaseIterable, Identifiable, Hashable {
     case general
+    case lan
+    case lanRelay
     case encryption
     case permissions
     case sharing
@@ -26,6 +28,8 @@ enum DeviceSettingsSection: String, CaseIterable, Identifiable, Hashable {
     var title: String {
         switch self {
         case .general: return "通用"
+        case .lan: return "本地直连"
+        case .lanRelay: return "中转链路"
         case .encryption: return "远程与加密"
         case .permissions: return "外部控制"
         case .sharing: return "分享"
@@ -36,11 +40,20 @@ enum DeviceSettingsSection: String, CaseIterable, Identifiable, Hashable {
     var symbol: String {
         switch self {
         case .general: return "sliders.horizontal"
+        case .lan: return "wifi"
+        case .lanRelay: return "wifi"
         case .encryption: return "checkmark.shield"
         case .permissions: return "bolt"
         case .sharing: return "person.2"
         case .hidden: return "eye.slash"
         }
+    }
+
+    static func fromBridgeSection(_ raw: String?) -> DeviceSettingsSection? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        return DeviceSettingsSection(rawValue: raw)
     }
 }
 
@@ -86,19 +99,49 @@ struct DeviceSettingsSheet: View {
         device?.isShared == true
     }
 
+    private var connectionKind: DeviceConnectionKind {
+        model.deviceConnectionKind(request.deviceID)
+    }
+
+    private var isLan: Bool {
+        connectionKind.isLan
+    }
+
+    private var relayedPeer: LanRelayedDeviceMeta? {
+        model.lanRelayedPeers[request.deviceID]
+    }
+
     private var sharedOwnerName: String {
         device?.trimmedOwnerDisplayName ?? "共享设备"
     }
 
-    private var visibleSections: [DeviceSettingsSection] {
-        // Collaborators on shared devices only see General (read-only name + local color + leave share),
-        // Remote & Encryption (only if encrypted), and Hidden. Owners see Sharing as well.
-        if isShared {
-            return isEncrypted ? [.general, .encryption, .hidden] : [.general, .hidden]
+    private var headerSubtitleText: String {
+        switch connectionKind {
+        case .lanDirect:
+            return "\(deviceName) · 本地直连"
+        case .lanRelayed(let meta, _):
+            return "\(deviceName) · 经由 \(meta.relayHostName) 中转"
+        case .cloud:
+            return isShared ? "\(deviceName) · 由 \(sharedOwnerName) 共享" : deviceName
         }
-        return isEncrypted
-            ? [.general, .encryption, .sharing, .hidden]
-            : [.general, .encryption, .permissions, .sharing, .hidden]
+    }
+
+    private var visibleSections: [DeviceSettingsSection] {
+        switch connectionKind {
+        case .lanDirect:
+            return [.general, .hidden]
+        case .lanRelayed:
+            return [.general, .lanRelay, .hidden]
+        case .cloud:
+            // Collaborators on shared devices only see General (read-only name + local color + leave share),
+            // Remote & Encryption (only if encrypted), and Hidden. Owners see Local Direct & Sharing as well.
+            if isShared {
+                return isEncrypted ? [.general, .encryption, .hidden] : [.general, .hidden]
+            }
+            return isEncrypted
+                ? [.general, .lan, .encryption, .sharing, .hidden]
+                : [.general, .lan, .encryption, .permissions, .sharing, .hidden]
+        }
     }
 
     private var hiddenCount: Int {
@@ -108,12 +151,19 @@ struct DeviceSettingsSheet: View {
 
     private func isNativeSection(_ section: DeviceSettingsSection) -> Bool {
         switch section {
-        case .hidden, .sharing:
+        case .hidden, .sharing, .lanRelay:
             return true
         case .general:
-            return isShared
-        case .encryption, .permissions:
+            return isShared || isLan
+        case .lan, .encryption, .permissions:
             return false
+        }
+    }
+
+    private func openHostLanSettings(_ hostDeviceID: String) {
+        dismiss()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+            model.deviceSettingsTarget = DeviceSettingsRequest(deviceID: hostDeviceID, initialSection: .lan)
         }
     }
 
@@ -132,20 +182,14 @@ struct DeviceSettingsSheet: View {
     }
 
     private func route(for section: DeviceSettingsSection) -> BridgeRoute {
-        let devicesJSON: JSONValue? = {
-            guard let data = try? JSONEncoder().encode(model.devices),
-                  let val = try? JSONValue(json: data)
-            else { return nil }
-            return val
-        }()
-        return BridgeRoute(
+        BridgeRoute(
             kind: "device_settings",
             deviceID: request.deviceID,
             tab: section.rawValue,
             encrypted: isEncrypted,
             paired: isEncrypted ? model.isDevicePaired(request.deviceID) : nil,
             userID: model.currentUser?.id,
-            devices: devicesJSON
+            devices: model.devicesJsonForBridge()
         )
     }
 
@@ -195,6 +239,12 @@ struct DeviceSettingsSheet: View {
                                     if section == .sharing {
                                         Image(systemName: "person.2")
                                             .font(.system(size: 15, weight: .medium))
+                                    } else if section == .lan {
+                                        Image(systemName: "wifi")
+                                            .font(.system(size: 15, weight: .medium))
+                                    } else if section == .lanRelay {
+                                        Image(systemName: connectionKind.isCloudRelayed ? "point.3.connected.trianglepath.dotted" : "wifi")
+                                            .font(.system(size: 15, weight: .medium))
                                     } else {
                                         AppSymbol(symbol(for: section), size: 18)
                                     }
@@ -222,10 +272,12 @@ struct DeviceSettingsSheet: View {
                                 device: device,
                                 isPaired: model.isDevicePaired(device.id),
                                 isDowngradeProblem: model.isDeviceDowngraded(device),
+                                isLan: isLan,
+                                isCloudRelayed: connectionKind.isCloudRelayed,
                                 compactLeading: true
                             )
                         }
-                        Text(isShared ? "\(deviceName) · 由 \(sharedOwnerName) 共享" : deviceName)
+                        Text(headerSubtitleText)
                             .textCase(nil)
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(.secondary)
@@ -234,7 +286,7 @@ struct DeviceSettingsSheet: View {
                     .listRowInsets(EdgeInsets(top: 0, leading: 2, bottom: 10, trailing: 0))
                 }
 
-                if isEncrypted && model.isDevicePaired(request.deviceID) {
+                if !isLan && isEncrypted && model.isDevicePaired(request.deviceID) {
                     Section {
                         Button(role: .destructive) {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -289,6 +341,43 @@ struct DeviceSettingsSheet: View {
                         model: model,
                         deviceID: request.deviceID,
                         isEncrypted: isEncrypted
+                    )
+                    .navigationTitle(section.title)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            SheetCloseButton { dismiss() }
+                        }
+                    }
+                } else if section == .lanRelay {
+                    LanRelayedConnectionSettingsView(
+                        model: model,
+                        deviceID: request.deviceID,
+                        onOpenJumpHost: { hostID in
+                            dismiss()
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                model.destination = .device(deviceID: hostID)
+                            }
+                        },
+                        onOpenHostLanSettings: { hostID in
+                            openHostLanSettings(hostID)
+                        }
+                    )
+                    .navigationTitle(section.title)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            SheetCloseButton { dismiss() }
+                        }
+                    }
+                } else if section == .general && isLan {
+                    LanDeviceGeneralView(
+                        model: model,
+                        deviceID: request.deviceID,
+                        onRemoved: { dismiss() },
+                        onOpenHostLanSettings: { hostID in
+                            openHostLanSettings(hostID)
+                        }
                     )
                     .navigationTitle(section.title)
                     .navigationBarTitleDisplayMode(.inline)
@@ -1536,7 +1625,7 @@ private struct SharedDeviceGeneralView: View {
                     LabeledContent("平台", value: Self.formatPlatform(device.platform))
                     LabeledContent("保护级别", value: device.modeHint == "encrypted" ? "端到端加密" : "标准保护")
                     if !device.connectorVersion.isEmpty {
-                        LabeledContent("Connector", value: device.connectorVersion)
+                        LabeledContent("服务版本", value: device.connectorVersion)
                     }
                 }
             }

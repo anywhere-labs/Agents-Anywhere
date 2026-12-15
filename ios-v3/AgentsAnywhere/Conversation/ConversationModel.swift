@@ -689,15 +689,14 @@ final class ConversationModel {
         while !Task.isCancelled && watchGeneration == generation {
             var activeTunnel: DeviceTunnelPool.PooledTunnel?
             do {
-                let pooled = try await appModel.tunnels.tunnel(for: deviceID)
-                activeTunnel = pooled
-                let sessions = AAPSessionsClient(pooled.mesh.withCallOptions(CallOptions(instance: deviceID)))
-                let stream = try await sessions.watchRaw(
+                let (pooled, stream) = try await appModel.tunnels.openConversationWatchStream(
+                    for: deviceID,
                     sessionID: sessionID,
                     maxTurns: 16,
                     includeCommands: false,
                     slotKinds: ["timeline", "checklist"]
                 )
+                activeTunnel = pooled
                 if Task.isCancelled || watchGeneration != generation { break }
                 isStreamLive = true
                 if errorBanner != nil { errorBanner = nil }

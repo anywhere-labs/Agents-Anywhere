@@ -169,7 +169,7 @@ final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
         alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in
             host.send(.uiResult(reqID: reqID, result: .object(["cancelled": .bool(true)])))
         })
-        alert.addAction(UIAlertAction(title: confirmLabel ?? "确定", style: .default) { _ in
+        alert.addAction(UIAlertAction(title: confirmLabel ?? "继续", style: .default) { _ in
             let value = alert.textFields?.first?.text ?? ""
             host.send(.uiResult(reqID: reqID, result: .object(["cancelled": .bool(false), "value": .string(value)])))
         })
@@ -324,8 +324,18 @@ final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
 
     // MARK: - Device Binary File Loader (for `aa-app://device-file/...` WKURLSchemeHandler bypass)
 
-    static func makeDeviceFileLoader(tunnels: DeviceTunnelPool) -> StaticBundleSchemeHandler.DeviceFileLoader {
-        { deviceID, path, maxBytes in
+    static func makeDeviceFileLoader(
+        tunnels: DeviceTunnelPool,
+        cwdProvider: (@MainActor () -> String?)? = nil
+    ) -> StaticBundleSchemeHandler.DeviceFileLoader {
+        { deviceID, rawPath, maxBytes in
+            let effectivePath: String
+            if let cwdProvider, !SidebarTree.isAbsoluteDevicePath(rawPath) {
+                let cwd = await cwdProvider()
+                effectivePath = SidebarTree.resolveDevicePath(rawPath, cwd: cwd)
+            } else {
+                effectivePath = SidebarTree.stripWindowsUriLeadingSlash(rawPath.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
             let device = try await tunnels.deviceClient(for: deviceID)
             var assembled = Data()
             var offset = 0
@@ -335,7 +345,7 @@ final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
                 let remaining = maxBytes - assembled.count
                 if remaining <= 0 { break }
                 let chunk = try await device.fsRead(
-                    filePath: path,
+                    filePath: effectivePath,
                     maxBytes: min(chunkCap, remaining),
                     offsetBytes: offset
                 )

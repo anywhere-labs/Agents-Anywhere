@@ -25,6 +25,120 @@ public enum InteractionPermissionInference {
     }
 }
 
+// MARK: - Text Input Wire Payload (AAP v0.1 `spec/v0.1/protocol.md`)
+
+public enum InteractionTextInputPayload {
+    /// Encodes a `text_input` answer per AAP v0.1 (`spec/v0.1/protocol.md`):
+    /// a bare JSON string rather than `{ "text": "..." }`, ensuring compatibility with
+    /// legacy adapters (`aap-adapter-claude`, `aap-adapter-pi`) as well as newer adapters.
+    public static func encode(_ raw: String) -> JSONValue? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return .string(trimmed)
+    }
+}
+
+// MARK: - Adapter Action Label Localization
+
+public enum InteractionActionLocalizer {
+    private static let exactChineseLabels: [String: String] = [
+        "allow": "允许",
+        "allow once": "允许本次",
+        "allow this turn": "本轮允许",
+        "allow for this session": "本次会话始终允许",
+        "always allow": "始终允许",
+        "deny": "拒绝",
+        "decline": "拒绝",
+        "reject": "拒绝",
+        "reject once": "拒绝",
+        "always reject": "始终拒绝",
+        "always deny": "始终拒绝",
+        "cancel": "取消",
+        "skip": "跳过",
+        "continue": "继续",
+        "approve": "批准",
+        "approve, auto-accept edits": "批准并自动应用修改",
+        "approve, ask before edits": "批准（修改前仍询问）",
+        "deny with feedback": "拒绝并说明原因",
+        "keep planning": "继续完善计划",
+        "send": "发送",
+        "submit": "提交",
+    ]
+
+    private static let exactChinesePlaceholders: [String: String] = [
+        "what should change?": "希望怎么调整计划？",
+        "optional focus instructions...": "补充说明（选填）…",
+        "optional focus instructions…": "补充说明（选填）…",
+    ]
+
+    public static func localizedLabel(_ raw: String, preferChinese: Bool = true) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard preferChinese, !trimmed.isEmpty else { return raw }
+        let lower = trimmed.lowercased()
+        if let mapped = exactChineseLabels[lower] {
+            return mapped
+        }
+        if lower.hasPrefix("always allow in "), trimmed.count > "Always allow in ".count {
+            let scope = trimmed.dropFirst("Always allow in ".count).trimmingCharacters(in: .whitespaces)
+            if !scope.isEmpty {
+                return "始终允许在 \(scope) 内执行"
+            }
+        }
+        if lower.hasPrefix("always allow "), trimmed.count > "Always allow ".count {
+            let rule = trimmed.dropFirst("Always allow ".count).trimmingCharacters(in: .whitespaces)
+            if !rule.isEmpty {
+                return "始终允许 \(rule)"
+            }
+        }
+        if lower.hasPrefix("allow and switch to "), trimmed.count > "Allow and switch to ".count {
+            let mode = trimmed.dropFirst("Allow and switch to ".count).trimmingCharacters(in: .whitespaces)
+            if !mode.isEmpty {
+                return "允许并切换到 \(mode)"
+            }
+        }
+        return raw
+    }
+
+    public static func localizedPlaceholder(
+        _ placeholder: String?,
+        fallbackLabel: String,
+        preferChinese: Bool = true
+    ) -> String {
+        let raw = (placeholder?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? placeholder!
+            : fallbackLabel
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard preferChinese, !trimmed.isEmpty else { return raw }
+        let lower = trimmed.lowercased()
+        if let mapped = exactChinesePlaceholders[lower] {
+            return mapped
+        }
+        if lower.hasPrefix("tell "), lower.hasSuffix(" what to do instead") {
+            let start = trimmed.index(trimmed.startIndex, offsetBy: "Tell ".count)
+            let end = trimmed.index(trimmed.endIndex, offsetBy: -" what to do instead".count)
+            if start < end {
+                let agent = trimmed[start..<end].trimmingCharacters(in: .whitespaces)
+                if !agent.isEmpty {
+                    return "告诉 \(agent) 怎么调整…"
+                }
+            }
+            return "告诉 Agent 怎么调整…"
+        }
+        return localizedLabel(raw, preferChinese: preferChinese)
+    }
+
+    public static func localizedSubmitLabel(
+        _ submitLabel: String?,
+        fallback: String,
+        preferChinese: Bool = true
+    ) -> String {
+        guard let raw = submitLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return fallback
+        }
+        return localizedLabel(raw, preferChinese: preferChinese)
+    }
+}
+
 // MARK: - Plan A Mobile Thumb-Arc Partition
 
 public struct InteractionPlanAPartition: Sendable, Equatable {

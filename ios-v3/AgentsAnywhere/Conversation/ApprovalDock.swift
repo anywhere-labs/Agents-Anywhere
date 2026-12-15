@@ -12,6 +12,16 @@ import MeshCall
 import SwiftUI
 import UIKit
 
+private enum ApprovalActionLocale {
+    static var preferChinese: Bool {
+        if let preferred = Locale.preferredLanguages.first?.lowercased() {
+            if preferred.hasPrefix("en") { return false }
+            if preferred.hasPrefix("zh") { return true }
+        }
+        return Bundle.main.preferredLocalizations.first?.lowercased().hasPrefix("en") != true
+    }
+}
+
 struct ApprovalDock: View {
     let interaction: AAPInteraction
     let toolContext: InteractionToolContext
@@ -757,14 +767,19 @@ private struct ApprovalDockCard: View {
         }
     }
 
+    private func localizedActionLabel(_ action: AAPInteractionAction) -> String {
+        InteractionActionLocalizer.localizedLabel(action.label, preferChinese: ApprovalActionLocale.preferChinese)
+    }
+
     private func secondaryRowButton(_ action: AAPInteractionAction) -> some View {
         let isConfirming = confirmingButtonID == action.id
         let isDanger = InteractionPermissionInference.isDecline(id: action.id, tone: action.tone)
+        let displayLabel = localizedActionLabel(action)
         return Button {
             triggerButton(action)
         } label: {
             HStack(spacing: 8) {
-                Text(isConfirming ? "再次轻点确认：\(action.label)" : action.label)
+                Text(isConfirming ? "再次轻点确认：\(displayLabel)" : displayLabel)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(
                         isDanger
@@ -772,6 +787,7 @@ private struct ApprovalDockCard: View {
                             : (isConfirming ? Color.orange : AppTheme.primaryText(colorScheme))
                     )
                     .lineLimit(1)
+                    .truncationMode(.tail)
                 Spacer(minLength: 6)
                 if answeringActionID == action.id {
                     WebSpinner(size: 14)
@@ -794,12 +810,22 @@ private struct ApprovalDockCard: View {
             get: { textInputs[action.id] ?? "" },
             set: { textInputs[action.id] = $0 }
         )
-        let trimmed = binding.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasText = !trimmed.isEmpty
+        let encodedInput = InteractionTextInputPayload.encode(binding.wrappedValue)
+        let hasText = encodedInput != nil
+        let placeholder = InteractionActionLocalizer.localizedPlaceholder(
+            action.placeholder,
+            fallbackLabel: action.label,
+            preferChinese: ApprovalActionLocale.preferChinese
+        )
+        let submitAccessibilityLabel = InteractionActionLocalizer.localizedSubmitLabel(
+            action.submitLabel,
+            fallback: "发送反馈",
+            preferChinese: ApprovalActionLocale.preferChinese
+        )
 
         return HStack(spacing: 8) {
             TextField(
-                action.placeholder?.isEmpty == false ? action.placeholder! : action.label,
+                placeholder,
                 text: binding,
                 axis: action.multiline == true ? .vertical : .horizontal
             )
@@ -808,22 +834,22 @@ private struct ApprovalDockCard: View {
             .focused($focusedTextInputID, equals: action.id)
             .submitLabel(.send)
             .onSubmit {
-                if hasText {
+                if let payload = InteractionTextInputPayload.encode(binding.wrappedValue) {
                     focusedTextInputID = nil
-                    submitAction(action.id, input: .object(["text": .string(trimmed)]))
+                    submitAction(action.id, input: payload)
                 }
             }
             .padding(.leading, 13)
             .padding(.vertical, 9)
 
             Button {
-                guard hasText else {
+                guard let payload = InteractionTextInputPayload.encode(binding.wrappedValue) else {
                     focusedTextInputID = action.id
                     return
                 }
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 focusedTextInputID = nil
-                submitAction(action.id, input: .object(["text": .string(trimmed)]))
+                submitAction(action.id, input: payload)
             } label: {
                 Group {
                     if answeringActionID == action.id {
@@ -846,10 +872,10 @@ private struct ApprovalDockCard: View {
             .buttonStyle(.plain)
             .disabled(!hasText && focusedTextInputID == action.id)
             .padding(.trailing, 5)
-            .accessibilityLabel(action.submitLabel ?? "发送反馈")
+            .accessibilityLabel(submitAccessibilityLabel)
         }
         .frame(minHeight: 38)
-        .background(softSurfaceFill, in: Capsule())
+        .background(softSurfaceFill, in: RoundedRectangle(cornerRadius: 19, style: .continuous))
     }
 
     @ViewBuilder
@@ -907,11 +933,13 @@ private struct ApprovalDockCard: View {
                 if answeringActionID == action.id {
                     WebSpinner(size: 14, color: fg)
                 }
-                Text(isConfirming ? "再次轻点确认" : action.label)
+                Text(isConfirming ? "再次轻点确认" : localizedActionLabel(action))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(fg)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
+            .padding(.horizontal, 12)
             .frame(maxWidth: .infinity)
             .frame(height: height)
             .background(bg, in: Capsule())
@@ -1038,7 +1066,7 @@ private struct ApprovalDockCard: View {
                     Button {
                         triggerButton(act)
                     } label: {
-                        Text(act.label)
+                        Text(localizedActionLabel(act))
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(isDanger ? Color.red : AppTheme.secondaryText(colorScheme))
                             .padding(.horizontal, 14)
@@ -1076,7 +1104,7 @@ private struct ApprovalDockCard: View {
                         if answeringActionID == formAction.id {
                             WebSpinner(size: 14, color: AppTheme.primaryControlForeground(colorScheme))
                         }
-                        Text(formAction.submitLabel?.isEmpty == false ? formAction.submitLabel! : "提交回答")
+                        Text(InteractionActionLocalizer.localizedSubmitLabel(formAction.submitLabel, fallback: "提交回答", preferChinese: ApprovalActionLocale.preferChinese))
                             .font(.subheadline.weight(.semibold))
                     }
                     .foregroundStyle(AppTheme.primaryControlForeground(colorScheme))
@@ -1571,7 +1599,7 @@ private struct InteractionFullFormSheet: View {
                     } else {
                         ForEach(secondaryButtons) { act in
                             let isDanger = InteractionPermissionInference.isDecline(id: act.id, tone: act.tone)
-                            Button(act.label) {
+                            Button(InteractionActionLocalizer.localizedLabel(act.label, preferChinese: ApprovalActionLocale.preferChinese)) {
                                 dismiss()
                                 onTriggerSecondary(act)
                             }
@@ -1604,7 +1632,7 @@ private struct InteractionFullFormSheet: View {
                         Button {
                             onSubmitForm()
                         } label: {
-                            Text(formAction.submitLabel?.isEmpty == false ? formAction.submitLabel! : "提交回答")
+                            Text(InteractionActionLocalizer.localizedSubmitLabel(formAction.submitLabel, fallback: "提交回答", preferChinese: ApprovalActionLocale.preferChinese))
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(AppTheme.primaryControlForeground(colorScheme))
                                 .padding(.horizontal, 22)

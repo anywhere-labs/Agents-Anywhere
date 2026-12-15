@@ -336,10 +336,8 @@ final class NewSessionController {
         var orderedIDs: [String] = []
         var activeTunnel: DeviceTunnelPool.PooledTunnel?
         do {
-            let pooled = try await appModel.tunnels.tunnel(for: deviceID)
+            let (pooled, stream) = try await appModel.tunnels.openAgentsWatchStream(for: deviceID)
             activeTunnel = pooled
-            let client = AgentsClient(pooled.mesh, instance: deviceID)
-            let stream = try await client.watch()
             for try await event in stream {
                 if Task.isCancelled || selectedDeviceID != deviceID { return }
                 if event.type == "snapshot" {
@@ -786,7 +784,7 @@ struct NewSessionView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                 Button("取消", role: .cancel) {}
-                Button("确定") {
+                Button("使用此目录") {
                     let trimmed = customPathText.trimmingCharacters(in: .whitespacesAndNewlines)
                     Task {
                         await controller.selectDirectory(.fromPresetCwd(trimmed))
@@ -1163,7 +1161,9 @@ struct NewSessionView: View {
                     DeviceStatusIconView(
                         device: device,
                         isPaired: controller.appModel.isDevicePaired(device.id),
-                        isDowngradeProblem: controller.appModel.isDeviceDowngraded(device)
+                        isDowngradeProblem: controller.appModel.isDeviceDowngraded(device),
+                        isLan: controller.appModel.isLanDevice(device.id),
+                        isCloudRelayed: controller.appModel.isCloudRelayedLanDevice(device.id)
                     )
                 } else {
                     AppSymbol("laptopcomputer", size: 15)

@@ -176,4 +176,43 @@ struct SidebarAndTerminalTests {
         #expect(parent?.id == "p_hidden")
         #expect(SidebarTree.tildePath("/Users/alice/code/secret") == "~/code/secret")
     }
+
+    @Test("resolveDevicePath joins relative paths against Windows, UNC, and POSIX session cwd")
+    func resolveDevicePathCrossPlatform() {
+        // Windows cwd with backslash separator + forward-slash relative path
+        #expect(
+            SidebarTree.resolveDevicePath("docs/回归测试文档.md", cwd: #"D:\mc-server\lobby"#)
+                == #"D:\mc-server\lobby\docs\回归测试文档.md"#
+        )
+        #expect(
+            SidebarTree.resolveDevicePath("./docs/回归测试文档.md", cwd: #"D:\mc-server\lobby\"#)
+                == #"D:\mc-server\lobby\docs\回归测试文档.md"#
+        )
+        // POSIX cwd
+        #expect(
+            SidebarTree.resolveDevicePath("./src/app.swift", cwd: "/Users/alice/code/repo")
+                == "/Users/alice/code/repo/src/app.swift"
+        )
+        #expect(
+            SidebarTree.resolveDevicePath("README.md", cwd: "/Users/alice/code/repo/")
+                == "/Users/alice/code/repo/README.md"
+        )
+        // UNC share cwd
+        #expect(
+            SidebarTree.resolveDevicePath("docs/plan.md", cwd: #"\\fileserver\projects\mc"#)
+                == #"\\fileserver\projects\mc\docs\plan.md"#
+        )
+        // URI-prefixed Windows drive path repaired cleanly without duplicating cwd
+        #expect(
+            SidebarTree.resolveDevicePath("/D:/mc-server/docs/回归测试文档.md", cwd: #"C:\Users\Huany"#)
+                == "D:/mc-server/docs/回归测试文档.md"
+        )
+        // Already-absolute POSIX / Windows / home paths stay untouched
+        #expect(SidebarTree.resolveDevicePath("/etc/hosts", cwd: "/Users/alice") == "/etc/hosts")
+        #expect(SidebarTree.resolveDevicePath("~/notes.md", cwd: "/Users/alice/repo") == "~/notes.md")
+        #expect(SidebarTree.resolveDevicePath(#"C:\Temp\a.txt"#, cwd: #"D:\work"#) == #"C:\Temp\a.txt"#)
+        // Empty / nil cwd returns trimmed relative path untouched
+        #expect(SidebarTree.resolveDevicePath("docs/a.md", cwd: nil) == "docs/a.md")
+        #expect(SidebarTree.resolveDevicePath("docs/a.md", cwd: "") == "docs/a.md")
+    }
 }
