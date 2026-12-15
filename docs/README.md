@@ -9,7 +9,7 @@
 | 首次使用与快速上手 | [安装与首次使用](getting-started.md) |
 | 查看每个版本改了什么 | [更新日志](../CHANGELOG.md) |
 | 查看 v3 发布说明与升级须知 | [3.0.0-beta.8](releases/3.0.0-beta.8.md) · [beta.7](releases/3.0.0-beta.7.md) · [beta.6](releases/3.0.0-beta.6.md) · [beta.5](releases/3.0.0-beta.5.md) · [beta.4](releases/3.0.0-beta.4.md) · [alpha.1](releases/3.0.0-alpha.1.md) |
-| 自托管部署与升级（Docker Compose） | [Docker 部署指南](../docker/README.md) · [升级与迁移指南](upgrading.md) · [docker/v3/compose.yml](../docker/v3/compose.yml) · [泛域名预览 TLS](../docker/v3/PREVIEW_WILDCARD_TLS.md) |
+| 自托管部署与升级（Docker Compose） | [Docker 部署指南](../docker/README.md) · [进阶功能（对象存储 / FRP / 通知）](../docker/ADVANCED_FEATURES.md) · [升级与迁移指南](upgrading.md) · [泛域名预览 TLS](../docker/v3/PREVIEW_WILDCARD_TLS.md) |
 | 工作设备端、`anywhere-cli` 与模型网关 CLI | [Connector v3](../connector-v3/README.md) |
 | 控制面服务端与数据库迁移 | [Server v3](../server-v3/README.md) |
 | Web 与桌面客户端 | [Web v3](../web-v3/README.md) · [Desktop v3](../desktop-v3/README.md) · [桌面安装发现契约](v3/desktop-install.md) |

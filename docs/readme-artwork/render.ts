@@ -129,6 +129,40 @@ h1 span { color:#9c9ca4; }
 .agent { display:flex; align-items:center; gap:14px; font-size:23px; font-weight:500; line-height:32px; color:#ebebef; white-space:nowrap; }
 .agent img { width:28px; height:28px; object-fit:contain; flex:none; }
 .agents-more { margin:20px 0 0; color:#7e7e86; font-size:19px; line-height:1.4; }
+.hero-cta-wrap {
+  position:absolute;
+  left:1276px;
+  right:96px;
+  top:446px;
+  height:190px;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  gap:16px;
+}
+.hero-cta-btn {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:12px;
+  height:68px;
+  padding:0 36px;
+  border-radius:999px;
+  background:#f5f5f7;
+  color:#0a0a0c;
+  font-size:24px;
+  font-weight:600;
+  letter-spacing:-0.3px;
+  white-space:nowrap;
+}
+.hero-cta-sub {
+  margin:0;
+  color:#7e7e88;
+  font-size:17px;
+  font-weight:400;
+  letter-spacing:0.3px;
+}
 .eyebrow { position:absolute; left:80px; top:44px; color:#b4b4bc; font-size:20px; font-weight:500; letter-spacing:2.2px; text-transform:uppercase; }
 .kicker { position:absolute; right:80px; top:45px; color:#7c7c85; font-size:19px; font-weight:400; letter-spacing:0.2px; }
 .device-label {
@@ -309,6 +343,8 @@ try {
       locale === "zh"
         ? "内置 19 款主流 Agent · 支持任意 ACP / AAP"
         : "19 built-in agents · Any ACP / AAP agent";
+    const cta = locale === "zh" ? "立即下载" : "Download Now";
+    const ctaSub = "agents-anywhere.com";
 
     await render(
       `readme-hero-${locale}`,
@@ -327,6 +363,13 @@ try {
           <div class="agent"><img src="${markWorkbuddy}" alt="WorkBuddy">WorkBuddy</div>
         </div>
         <p class="agents-more">${more}</p>
+      </div>
+      <div class="hero-cta-wrap">
+        <div class="hero-cta-btn">
+          <span>${cta}</span>
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+        </div>
+        <p class="hero-cta-sub">${ctaSub}</p>
       </div>
       <img src="${macbook}" alt="Desktop workbench on MacBook Pro"
            style="position:absolute;left:28px;top:424px;width:1320px;">

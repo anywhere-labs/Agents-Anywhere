@@ -19,7 +19,7 @@
   <a href="docs/releases/3.0.0-beta.8.md"><img src="https://img.shields.io/badge/release-v3.0.0--beta.8-222222?style=flat" alt="Release v3.0.0-beta.8"></a>
   <a href="https://www.npmjs.com/package/anywhere-cli"><img src="https://img.shields.io/badge/npm-anywhere--cli-222222?style=flat" alt="npm anywhere-cli"></a>
   <a href="#开源许可"><img src="https://img.shields.io/badge/license-Apache--2.0-222222?style=flat" alt="Apache-2.0"></a>
-  <a href="#使用-docker-自托管-v3"><img src="https://img.shields.io/badge/self--hosted-Docker-222222?style=flat" alt="Self-host with Docker"></a>
+  <a href="docker/README.md"><img src="https://img.shields.io/badge/self--hosted-Docker-222222?style=flat" alt="Self-host with Docker"></a>
 </p>
 
 **Agents Anywhere** 是跨设备的开源 Agent 工作台。在工作电脑上安装桌面端或运行 `anywhere-cli`，即可在 macOS、Windows、Linux、iOS、iPadOS、Android 与 Web 统一驱动你的所有编码 Agent，随时查看对话、审阅计划、审批操作、浏览文件与终端。所有任务均在你自己的工作设备上执行。
@@ -111,13 +111,13 @@ Agents Anywhere 原生基于并兼容我们开源的 **AAP（Anywhere Agent Prot
 
 </details>
 
-## 安全模型与自托管
+## 安全与隐私
 
 Agent 始终运行在你自己的工作设备上，使用本机工作区与权限。每台电脑都可以独立选择保护级别，并可随时在 **设备设置 › 远程与加密** 中切换：
 
 ```mermaid
 flowchart LR
-    Clients["macOS · Windows · Linux<br/>iOS · iPadOS · Android · Web"] <-->|"加密连接<br/>（标准保护 / 端到端加密）"| Server["控制面与转发服务<br/>（官方云服务或 Docker 自托管）"]
+    Clients["macOS · Windows · Linux<br/>iOS · iPadOS · Android · Web"] <-->|"加密连接<br/>（标准保护 / 端到端加密）"| Server["控制面与转发服务<br/>（官方云服务或私有部署）"]
     Clients <-.->|"本地直连（同 Wi-Fi / Tailscale）<br/>默认端到端加密"| Connector
     Server <-->|"设备连接通道"| Connector["工作设备 · anywhere-cli / Desktop"]
     Connector <--> Agents["19 款内置 Agent + 任意 ACP / AAP"]
@@ -129,26 +129,7 @@ flowchart LR
 - **本地直连（局域网 / 虚拟内网）**：在同一 Wi-Fi 或 Tailscale 等虚拟内网下，手机、平板与另一台电脑可直接点对点连接工作设备（离线亦可），全程强制端到端加密，并支持严格单跳的安全中转。
 - **同步加密（PIN）**：可选为跨设备同步的模型网关配置与密钥叠加仅由你持有口令的端到端密文保护。
 
-<a id="使用-docker-自托管-v3"></a>
-<a id="自托管快速开始"></a>
-
-### 使用 Docker 自托管 v3
-
-v3 生产与自托管模板位于 [docker/v3/](docker/v3/)，包含 Caddy（自动 HTTPS）、`web-v3`、`server-v3`、`meshcall-router`、PostgreSQL 17 与 Redis 8，并内置可选 `--profile drive`（S3/RustFS 云盘）与 `--profile previews`（`frps` 端口预览）：
-
-```bash
-cd docker/v3
-cp .env.example .env
-# 编辑 .env，填写你的域名 AA_DOMAIN 以及随机密码/密钥
-
-docker compose up -d
-# 如需一并启用内置对象存储云盘或端口预览：
-# docker compose --profile drive --profile previews up -d
-```
-
-也可直接拉取 GHCR 多架构镜像（`linux/amd64` + `linux/arm64`）：`ghcr.io/anywhere-labs/aa-control`、`ghcr.io/anywhere-labs/aa-web`、`ghcr.io/anywhere-labs/aa-router`。
-
-[Docker 部署说明](docker/README.md) · [Server v3 文档](server-v3/README.md) · [MCP 与 Orches 指南](docs/v3/mcp-guide.md)
+如需私有化部署到自己的服务器，请查阅完整的 [**Docker 自托管部署指南**](docker/README.md)——你也可以直接把该文档交给自己的 AI 编程助手（如 Claude Code、Codex、Antigravity 等），由它协助完成环境检查、密钥生成与一键部署。
 
 <a id="架构与源码"></a>
 

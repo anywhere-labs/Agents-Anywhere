@@ -19,7 +19,7 @@
   <a href="docs/releases/3.0.0-beta.8.md"><img src="https://img.shields.io/badge/release-v3.0.0--beta.8-222222?style=flat" alt="Release v3.0.0-beta.8"></a>
   <a href="https://www.npmjs.com/package/anywhere-cli"><img src="https://img.shields.io/badge/npm-anywhere--cli-222222?style=flat" alt="npm anywhere-cli"></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-Apache--2.0-222222?style=flat" alt="Apache-2.0"></a>
-  <a href="#self-hosting-v3-with-docker"><img src="https://img.shields.io/badge/self--hosted-Docker-222222?style=flat" alt="Self-host with Docker"></a>
+  <a href="docker/README.md"><img src="https://img.shields.io/badge/self--hosted-Docker-222222?style=flat" alt="Self-host with Docker"></a>
 </p>
 
 **Agents Anywhere** is an open-source agent workbench across all your devices. Install the desktop app or run `anywhere-cli` on your work machines to drive your coding agents from macOS, Windows, Linux, iOS, iPadOS, Android, and Web—reviewing plans, approving actions, and inspecting files and terminals from anywhere. Every task executes directly on your own work machines.
@@ -111,13 +111,13 @@ Sign in to our official cloud service (or your self-hosted server) for the compl
 
 </details>
 
-## Security model and self-hosting
+## Security and privacy
 
 Agents execute exclusively on your own work machine with your local workspace and permissions. Each machine chooses its own protection level anytime under **Device Settings › Remote & Encryption**:
 
 ```mermaid
 flowchart LR
-    Clients["macOS · Windows · Linux<br/>iOS · iPadOS · Android · Web"] <-->|"Encrypted Connection<br/>(Standard / E2EE)"| Server["Control Plane & Relay<br/>(Official Cloud or Docker Self-Hosted)"]
+    Clients["macOS · Windows · Linux<br/>iOS · iPadOS · Android · Web"] <-->|"Encrypted Connection<br/>(Standard / E2EE)"| Server["Control Plane & Relay<br/>(Official Cloud or Self-Hosted)"]
     Clients <-.->|"Local Direct (Same Wi-Fi / Tailscale)<br/>Always End-to-End Encrypted"| Connector
     Server <-->|"Device Connection"| Connector["Work Machine · anywhere-cli / Desktop"]
     Connector <--> Agents["19 Built-in Agents + Any ACP / AAP"]
@@ -129,26 +129,7 @@ flowchart LR
 - **Local Direct (LAN / Virtual LAN)**: On the same Wi-Fi or Tailscale network, your phone, tablet, or another laptop can connect directly peer-to-peer (even offline) with mandatory end-to-end encryption and optional single-hop relay controls.
 - **Sync Encryption (PIN)**: Optional passphrase-based encryption for cloud-synced Model Gateway configs and keys so only your devices can decrypt them.
 
-<a id="self-hosting-v3-with-docker"></a>
-<a id="self-hosting-quickstart"></a>
-
-### Self-hosting v3 with Docker
-
-Production Docker Compose templates live in [docker/v3/](docker/v3/) — bundling Caddy (automatic HTTPS), `web-v3`, `server-v3`, `meshcall-router`, PostgreSQL 17, and Redis 8, with optional `--profile drive` (S3/RustFS Cloud Drive) and `--profile previews` (`frps` port previews):
-
-```bash
-cd docker/v3
-cp .env.example .env
-# Edit .env to configure AA_DOMAIN and strong random secrets
-
-docker compose up -d
-# Optionally enable bundled Cloud Drive and Port Previews:
-# docker compose --profile drive --profile previews up -d
-```
-
-Multi-architecture container images (`linux/amd64` + `linux/arm64`) are also published to GHCR: `ghcr.io/anywhere-labs/aa-control`, `ghcr.io/anywhere-labs/aa-web`, and `ghcr.io/anywhere-labs/aa-router`.
-
-[Docker deployment guide](docker/README.md) · [Server v3 docs](server-v3/README.md) · [MCP & Orches guide](docs/v3/mcp-guide.md)
+Want to host on your own server? Follow the complete [**Docker self-hosting guide**](docker/README.md) — you can also hand that guide directly to your AI coding assistant (such as Claude Code, Codex, or Antigravity) to verify prerequisites, generate secrets, and complete the deployment for you.
 
 <a id="architecture-and-source"></a>
 
