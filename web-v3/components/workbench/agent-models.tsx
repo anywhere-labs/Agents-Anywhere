@@ -140,6 +140,7 @@ export function fallbackProviderCapabilities(agentId: string): ProviderCapabilit
       }
     case "kilo":
     case "kimi":
+    case "omp":
       return {
         supported_formats: [...ALL_FORMATS],
         default_format: "openai-completions",

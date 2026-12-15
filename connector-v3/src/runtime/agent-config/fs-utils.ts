@@ -6,6 +6,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 const IS_POSIX = process.platform !== "win32";
 
@@ -299,4 +300,572 @@ export function renderTomlDocument(doc: TomlDocument): string {
     blocks.push(body.length > 0 ? `${sec.headerLine}\n${body.join("\n")}` : sec.headerLine);
   }
   return blocks.length > 0 ? `${blocks.join("\n\n")}\n` : "";
+}
+
+// ── Oh My Pi (`omp`) directory, SQLite credential inspection, & lossless YAML helpers ───────────────────────────
+
+export interface OmpModelEntry {
+  id: string;
+  name?: string;
+  api?: string;
+  baseUrl?: string;
+  reasoning?: boolean;
+}
+
+export interface OmpProviderEntry {
+  baseUrl?: string;
+  apiKey?: string;
+  api?: string;
+  headers?: Record<string, string>;
+  models: OmpModelEntry[];
+}
+
+export interface OmpConfigSummary {
+  defaultModelRole?: string;
+  defaultThinkingLevel?: string;
+}
+
+/**
+ * Resolves the Oh My Pi (`omp`) agent directory matching `omp config path` precedence:
+ * 1. Explicit test/runtime override (`overrideDir`)
+ * 2. `$PI_CODING_AGENT_DIR`
+ * 3. `$HOME/$PI_CONFIG_DIR/agent`
+ * 4. `$HOME/.omp/agent`
+ */
+export function resolveOmpAgentDir(
+  homeDir: string,
+  env: NodeJS.ProcessEnv,
+  overrideDir?: string,
+): string {
+  const explicit = overrideDir?.trim();
+  if (explicit) return explicit;
+  const codingDir = env.PI_CODING_AGENT_DIR?.trim();
+  if (codingDir) return codingDir;
+  const configDir = env.PI_CONFIG_DIR?.trim();
+  if (configDir) {
+    return path.isAbsolute(configDir)
+      ? path.join(configDir, "agent")
+      : path.join(homeDir, configDir, "agent");
+  }
+  return path.join(homeDir, ".omp", "agent");
+}
+
+/**
+ * Strictly read-only inspection of Oh My Pi's SQLite credential table (`agent.db` -> `auth_credentials`).
+ * Never reads or returns decrypted tokens/secrets — only provider IDs and credential types where active.
+ */
+export function readOmpSqliteAuthProviders(
+  dbPath: string,
+): Array<{ provider: string; credentialType: string }> {
+  if (!existsSync(dbPath)) return [];
+  let db: DatabaseSync | null = null;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    const rows = db
+      .prepare(
+        "SELECT DISTINCT provider, credential_type FROM auth_credentials WHERE disabled_cause IS NULL AND provider != ''",
+      )
+      .all() as Array<{ provider?: unknown; credential_type?: unknown }>;
+    const out: Array<{ provider: string; credentialType: string }> = [];
+    for (const row of rows) {
+      if (typeof row.provider === "string" && row.provider.trim()) {
+        out.push({
+          provider: row.provider.trim(),
+          credentialType:
+            typeof row.credential_type === "string" && row.credential_type.trim()
+              ? row.credential_type.trim()
+              : "oauth",
+        });
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // ignore close errors on read-only handles
+    }
+  }
+}
+
+function yamlScalarValue(value: string): string {
+  if (
+    value === "" ||
+    /^[\s]|[\s]$/u.test(value) ||
+    /^(?:true|false|null|~|yes|no|on|off|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)$/iu.test(value) ||
+    /[:#{}[\],&*?|<>=!%@`"'\\\n\r]/u.test(value)
+  ) {
+    return JSON.stringify(value);
+  }
+  return value;
+}
+
+function yamlMapKey(key: string): string {
+  return /^[A-Za-z0-9_.-]+$/u.test(key) ? key : JSON.stringify(key);
+}
+
+function unquoteYamlValue(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith('"')) {
+    // Parse double-quoted string respecting escapes, ignoring any trailing `# comment`.
+    let end = -1;
+    let escaped = false;
+    for (let i = 1; i < trimmed.length; i++) {
+      const ch = trimmed[i]!;
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (ch === "\\") {
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') {
+        end = i;
+        break;
+      }
+    }
+    if (end > 0) {
+      const quoted = trimmed.slice(0, end + 1);
+      try {
+        return String(JSON.parse(quoted));
+      } catch {
+        return quoted.slice(1, -1);
+      }
+    }
+  }
+  if (trimmed.startsWith("'")) {
+    let end = -1;
+    for (let i = 1; i < trimmed.length; i++) {
+      if (trimmed[i] === "'") {
+        if (trimmed[i + 1] === "'") {
+          i++;
+          continue;
+        }
+        end = i;
+        break;
+      }
+    }
+    if (end > 0) {
+      return trimmed.slice(1, end).replace(/''/gu, "'");
+    }
+  }
+  // Unquoted scalar: strip trailing inline comment (` # ...`).
+  const commentIdx = trimmed.search(/\s+#/u);
+  return (commentIdx >= 0 ? trimmed.slice(0, commentIdx) : trimmed).trim();
+}
+
+function unquoteYamlKey(raw: string): string {
+  return unquoteYamlValue(raw);
+}
+
+interface YamlTopSection {
+  key: string | null;
+  lines: string[];
+}
+
+function splitYamlTopSections(text: string): YamlTopSection[] {
+  if (!text) return [];
+  const rawLines = text.split(/\r?\n/u);
+  if (rawLines.length > 0 && rawLines[rawLines.length - 1] === "") rawLines.pop();
+  const blocks: YamlTopSection[] = [];
+  let current: YamlTopSection | null = null;
+  for (const line of rawLines) {
+    const topMatch = /^([A-Za-z0-9_.-]+|"[^"]+"|'[^']+'):(?:\s*(.*))?$/u.exec(line);
+    if (topMatch) {
+      current = { key: unquoteYamlKey(topMatch[1]!), lines: [line] };
+      blocks.push(current);
+      continue;
+    }
+    if (current && (line === "" || /^\s+/u.test(line))) {
+      current.lines.push(line);
+    } else {
+      current = { key: null, lines: [line] };
+      blocks.push(current);
+    }
+  }
+  return blocks;
+}
+
+function renderYamlTopSections(blocks: readonly YamlTopSection[]): string {
+  const lines: string[] = [];
+  for (const block of blocks) {
+    lines.push(...block.lines);
+  }
+  while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  return lines.length > 0 ? `${lines.join("\n")}\n` : "";
+}
+
+function indentOf(line: string): number {
+  let n = 0;
+  while (n < line.length && line[n] === " ") n++;
+  return n;
+}
+
+/** Parses `providers:` entries from Oh My Pi's `models.yml` (pure TypeScript, zero external YAML deps). */
+export function parseOmpModelsYaml(text: string): Record<string, OmpProviderEntry> {
+  const out: Record<string, OmpProviderEntry> = {};
+  if (!text.trim()) return out;
+  const sections = splitYamlTopSections(text);
+  const providersSection = sections.find((s) => s.key === "providers");
+  if (!providersSection) return out;
+
+  const body = providersSection.lines.slice(1);
+  let providerIndent: number | null = null;
+  let currentProvider: OmpProviderEntry | null = null;
+  let currentSubSection: "headers" | "models" | null = null;
+  let subSectionIndent = -1;
+  let currentModel: OmpModelEntry | null = null;
+
+  for (const rawLine of body) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const indent = indentOf(rawLine);
+
+    if (providerIndent === null) {
+      if (indent > 0 && /^([^:\s][^:]*|"[^"]+"|'[^']+'):(?:\s*(.*))?$/u.test(trimmed)) {
+        providerIndent = indent;
+      } else {
+        continue;
+      }
+    }
+
+    if (indent === providerIndent) {
+      const pMatch = /^([^:\s][^:]*|"[^"]+"|'[^']+'):(?:\s*(.*))?$/u.exec(trimmed);
+      if (!pMatch) continue;
+      const key = unquoteYamlKey(pMatch[1]!);
+      currentProvider = { models: [] };
+      out[key] = currentProvider;
+      currentSubSection = null;
+      subSectionIndent = -1;
+      currentModel = null;
+      continue;
+    }
+
+    if (!currentProvider || indent < providerIndent) continue;
+
+    if (currentSubSection && indent <= subSectionIndent) {
+      currentSubSection = null;
+      subSectionIndent = -1;
+      currentModel = null;
+    }
+
+    if (currentSubSection === "headers") {
+      const hMatch = /^([^:\s][^:]*|"[^"]+"|'[^']+'):\s*(.*)$/u.exec(trimmed);
+      if (hMatch) {
+        const hKey = unquoteYamlKey(hMatch[1]!);
+        const hVal = unquoteYamlValue(hMatch[2]!);
+        currentProvider.headers ??= {};
+        currentProvider.headers[hKey] = hVal;
+      }
+      continue;
+    }
+
+    if (currentSubSection === "models") {
+      if (trimmed.startsWith("-")) {
+        const afterDash = trimmed.slice(1).trim();
+        currentModel = { id: "" };
+        currentProvider.models.push(currentModel);
+        if (afterDash) {
+          const kv = /^([A-Za-z0-9_.-]+):\s*(.*)$/u.exec(afterDash);
+          if (kv) {
+            applyOmpModelField(currentModel, kv[1]!, kv[2]!);
+          }
+        }
+        continue;
+      }
+      if (currentModel) {
+        const kv = /^([A-Za-z0-9_.-]+):\s*(.*)$/u.exec(trimmed);
+        if (kv) {
+          applyOmpModelField(currentModel, kv[1]!, kv[2]!);
+        }
+      }
+      continue;
+    }
+
+    const fieldMatch = /^([A-Za-z0-9_.-]+):(?:\s*(.*))?$/u.exec(trimmed);
+    if (!fieldMatch) continue;
+    const field = fieldMatch[1]!;
+    const rawVal = (fieldMatch[2] ?? "").trim();
+    if (field === "headers") {
+      currentSubSection = "headers";
+      subSectionIndent = indent;
+      continue;
+    }
+    if (field === "models") {
+      currentSubSection = "models";
+      subSectionIndent = indent;
+      currentModel = null;
+      continue;
+    }
+    const val = unquoteYamlValue(rawVal);
+    if (field === "baseUrl") currentProvider.baseUrl = val;
+    else if (field === "apiKey") currentProvider.apiKey = val;
+    else if (field === "api") currentProvider.api = val;
+  }
+
+  for (const prov of Object.values(out)) {
+    prov.models = prov.models.filter((m) => m.id.trim().length > 0);
+  }
+  return out;
+}
+
+function applyOmpModelField(model: OmpModelEntry, field: string, rawVal: string): void {
+  const val = unquoteYamlValue(rawVal);
+  if (field === "id") model.id = val;
+  else if (field === "name" && val) model.name = val;
+  else if (field === "api" && val) model.api = val;
+  else if (field === "baseUrl" && val) model.baseUrl = val;
+  else if (field === "reasoning") {
+    if (val === "true") model.reasoning = true;
+    else if (val === "false") model.reasoning = false;
+  }
+}
+
+function renderOmpProviderYamlBlock(providerKey: string, entry: OmpProviderEntry): string[] {
+  const lines: string[] = [`  ${yamlMapKey(providerKey)}:`];
+  if (entry.baseUrl) lines.push(`    baseUrl: ${yamlScalarValue(entry.baseUrl)}`);
+  if (entry.apiKey) lines.push(`    apiKey: ${yamlScalarValue(entry.apiKey)}`);
+  if (entry.api) lines.push(`    api: ${yamlScalarValue(entry.api)}`);
+  if (entry.models.length > 0) {
+    lines.push("    models:");
+    for (const m of entry.models) {
+      if (!m.id.trim()) continue;
+      lines.push(`      - id: ${yamlScalarValue(m.id.trim())}`);
+      if (m.name && m.name.trim()) {
+        lines.push(`        name: ${yamlScalarValue(m.name.trim())}`);
+      }
+      if (m.api && m.api.trim()) {
+        lines.push(`        api: ${yamlScalarValue(m.api.trim())}`);
+      }
+      if (m.baseUrl && m.baseUrl.trim()) {
+        lines.push(`        baseUrl: ${yamlScalarValue(m.baseUrl.trim())}`);
+      }
+      if (typeof m.reasoning === "boolean") {
+        lines.push(`        reasoning: ${m.reasoning ? "true" : "false"}`);
+      }
+    }
+  }
+  return lines;
+}
+
+/**
+ * Losslessly patches `providers:` in Oh My Pi's `models.yml`, preserving all unrelated top-level keys,
+ * comments, and non-managed user providers while replacing/removing managed provider keys.
+ */
+export function patchOmpModelsYaml(
+  existingText: string,
+  options: {
+    removeKeys: ReadonlySet<string>;
+    setProviders?: Readonly<Record<string, OmpProviderEntry>>;
+  },
+): string {
+  const blocks = splitYamlTopSections(existingText);
+  const keysToDrop = new Set<string>(options.removeKeys);
+  if (options.setProviders) {
+    for (const k of Object.keys(options.setProviders)) keysToDrop.add(k);
+  }
+
+  const nextProviderLines: string[] = [];
+  if (options.setProviders) {
+    for (const [key, entry] of Object.entries(options.setProviders)) {
+      nextProviderLines.push(...renderOmpProviderYamlBlock(key, entry));
+    }
+  }
+
+  const idx = blocks.findIndex((b) => b.key === "providers");
+  if (idx >= 0) {
+    const existing = blocks[idx]!;
+    const header = existing.lines[0] ?? "providers:";
+    const body = existing.lines.slice(1);
+
+    let childIndent: number | null = null;
+    for (const line of body) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const ind = indentOf(line);
+      if (ind > 0 && /^([^:\s][^:]*|"[^"]+"|'[^']+'):/u.test(trimmed)) {
+        childIndent = ind;
+        break;
+      }
+    }
+
+    const kept: string[] = [];
+    let skipping = false;
+    for (const line of body) {
+      const trimmed = line.trim();
+      if (childIndent !== null && trimmed && !trimmed.startsWith("#") && indentOf(line) === childIndent) {
+        const m = /^([^:\s][^:]*|"[^"]+"|'[^']+'):/u.exec(trimmed);
+        if (m) {
+          const childKey = unquoteYamlKey(m[1]!);
+          skipping = keysToDrop.has(childKey);
+          if (skipping) continue;
+        }
+      } else if (skipping) {
+        if (!trimmed || indentOf(line) > (childIndent ?? 0)) {
+          continue;
+        }
+        skipping = false;
+      }
+      kept.push(line);
+    }
+
+    while (kept.length > 0 && kept[kept.length - 1]!.trim() === "") kept.pop();
+    if (nextProviderLines.length > 0) {
+      kept.push(...nextProviderLines);
+    }
+    const hasChild = kept.some((l) => {
+      const t = l.trim();
+      return t.length > 0 && !t.startsWith("#");
+    });
+    if (hasChild) {
+      blocks[idx] = { key: "providers", lines: [header, ...kept] };
+    } else {
+      blocks.splice(idx, 1);
+    }
+  } else if (nextProviderLines.length > 0) {
+    blocks.push({ key: "providers", lines: ["providers:", ...nextProviderLines] });
+  }
+
+  return renderYamlTopSections(blocks);
+}
+
+function parseInlineYamlMap(raw: string): Record<string, string> | null {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null;
+  const inner = trimmed.slice(1, -1).trim();
+  if (!inner) return {};
+  const out: Record<string, string> = {};
+  for (const part of inner.split(",")) {
+    const colonIdx = part.indexOf(":");
+    if (colonIdx <= 0) continue;
+    const key = unquoteYamlKey(part.slice(0, colonIdx).trim());
+    const val = unquoteYamlValue(part.slice(colonIdx + 1).trim());
+    if (key) out[key] = val;
+  }
+  return out;
+}
+
+/** Reads `modelRoles.default` and `defaultThinkingLevel` from Oh My Pi's `config.yml`. */
+export function parseOmpConfigYaml(text: string): OmpConfigSummary {
+  const out: OmpConfigSummary = {};
+  if (!text.trim()) return out;
+  const blocks = splitYamlTopSections(text);
+  for (const block of blocks) {
+    if (block.key === "defaultThinkingLevel") {
+      const m = /^[^:]+:\s*(.*)$/u.exec(block.lines[0] ?? "");
+      const val = m ? unquoteYamlValue(m[1]!) : "";
+      if (val) out.defaultThinkingLevel = val;
+    } else if (block.key === "modelRoles") {
+      const m = /^[^:]+:\s*(.*)$/u.exec(block.lines[0] ?? "");
+      const inline = m ? parseInlineYamlMap(m[1]!) : null;
+      if (inline && inline.default) {
+        out.defaultModelRole = inline.default;
+      } else {
+        for (const line of block.lines.slice(1)) {
+          const trimmed = line.trim();
+          if (!trimmed || trimmed.startsWith("#")) continue;
+          const sub = /^(?:default|"default"|'default'):\s*(.*)$/u.exec(trimmed);
+          if (sub) {
+            const val = unquoteYamlValue(sub[1]!);
+            if (val) out.defaultModelRole = val;
+            break;
+          }
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Losslessly patches `modelRoles.default` and `defaultThinkingLevel` in Oh My Pi's `config.yml`.
+ * Pass `undefined` to leave a field untouched, `null` to delete it, or a string to set it.
+ */
+export function patchOmpConfigYaml(
+  existingText: string,
+  updates: {
+    defaultModelRole?: string | null;
+    defaultThinkingLevel?: string | null;
+  },
+): string {
+  const blocks = splitYamlTopSections(existingText);
+
+  if (updates.defaultModelRole !== undefined) {
+    const idx = blocks.findIndex((b) => b.key === "modelRoles");
+    if (idx >= 0) {
+      const existing = blocks[idx]!;
+      const m = /^[^:]+:\s*(.*)$/u.exec(existing.lines[0] ?? "");
+      const inline = m ? parseInlineYamlMap(m[1]!) : null;
+      if (inline) {
+        if (updates.defaultModelRole === null) delete inline.default;
+        else inline.default = updates.defaultModelRole;
+        const entries = Object.entries(inline);
+        if (entries.length === 0) {
+          blocks.splice(idx, 1);
+        } else {
+          blocks[idx] = {
+            key: "modelRoles",
+            lines: [
+              "modelRoles:",
+              ...entries.map(([k, v]) => `  ${yamlMapKey(k)}: ${yamlScalarValue(v)}`),
+            ],
+          };
+        }
+      } else {
+        const body = existing.lines.slice(1);
+        const kept: string[] = [];
+        let replaced = false;
+        for (const line of body) {
+          const trimmed = line.trim();
+          if (trimmed && !trimmed.startsWith("#") && /^(?:default|"default"|'default'):/u.test(trimmed)) {
+            if (updates.defaultModelRole !== null && !replaced) {
+              const pad = " ".repeat(Math.max(2, indentOf(line)));
+              kept.push(`${pad}default: ${yamlScalarValue(updates.defaultModelRole)}`);
+              replaced = true;
+            }
+            continue;
+          }
+          kept.push(line);
+        }
+        while (kept.length > 0 && kept[kept.length - 1]!.trim() === "") kept.pop();
+        if (updates.defaultModelRole !== null && !replaced) {
+          kept.push(`  default: ${yamlScalarValue(updates.defaultModelRole)}`);
+        }
+        const hasChild = kept.some((l) => {
+          const t = l.trim();
+          return t.length > 0 && !t.startsWith("#");
+        });
+        if (hasChild) {
+          blocks[idx] = { key: "modelRoles", lines: [existing.lines[0] ?? "modelRoles:", ...kept] };
+        } else {
+          blocks.splice(idx, 1);
+        }
+      }
+    } else if (updates.defaultModelRole !== null) {
+      blocks.push({
+        key: "modelRoles",
+        lines: ["modelRoles:", `  default: ${yamlScalarValue(updates.defaultModelRole)}`],
+      });
+    }
+  }
+
+  if (updates.defaultThinkingLevel !== undefined) {
+    const idx = blocks.findIndex((b) => b.key === "defaultThinkingLevel");
+    if (updates.defaultThinkingLevel === null) {
+      if (idx >= 0) blocks.splice(idx, 1);
+    } else {
+      const nextLine = `defaultThinkingLevel: ${yamlScalarValue(updates.defaultThinkingLevel)}`;
+      if (idx >= 0) {
+        blocks[idx] = { key: "defaultThinkingLevel", lines: [nextLine] };
+      } else {
+        blocks.push({ key: "defaultThinkingLevel", lines: [nextLine] });
+      }
+    }
+  }
+
+  return renderYamlTopSections(blocks);
 }

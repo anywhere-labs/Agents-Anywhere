@@ -971,13 +971,13 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
     title: "Agents & Updates",
     description:
       "This chapter explains how Agents Anywhere discovers, checks, and updates coding agents on your computers, compares the three ways to configure models, and covers subscription usage and process restarts.",
-    keywords: ["agents", "claude", "codex", "workbuddy", "deepseek harness", "antigravity", "opencode", "kilo code", "goose", "qoder", "codebuddy", "updates", "version check", "models", "credentials", "usage"],
+    keywords: ["agents", "claude", "codex", "workbuddy", "deepseek harness", "antigravity", "opencode", "oh my pi", "omp", "kilo code", "goose", "qoder", "codebuddy", "updates", "version check", "models", "credentials", "usage"],
     actions: [{ href: "/help/credentials", label: "Model Gateway guide", variant: "outline" }],
     sections: [
       {
         id: "supported-agents",
         title: "Supported Agents & Auto-Discovery",
-        keywords: ["workbuddy", "claude code", "codex", "dsh", "antigravity", "opencode", "cursor", "pi", "custom"],
+        keywords: ["workbuddy", "claude code", "codex", "dsh", "antigravity", "opencode", "cursor", "pi", "oh my pi", "omp", "custom"],
         blocks: [
           {
             type: "prose",
@@ -1027,7 +1027,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               {
                 href: "/help/agents/more",
                 title: "More agents (ACP & AAP)",
-                body: "Other built-in catalog agents (OpenCode, Cursor, Kilo Code, Goose, Qoder, CodeBuddy, Pi, Qwen, Kimi, Copilot) plus custom ACP and native AAP setup.",
+                body: "Other built-in catalog agents (OpenCode, Cursor, Oh My Pi, Kilo Code, Goose, Qoder, CodeBuddy, Pi, Qwen, Kimi, Copilot) plus custom ACP and native AAP setup.",
               },
             ],
           },
@@ -1049,6 +1049,12 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
                 name: "Pi",
                 summary:
                   "First-party native Pi integration with permission & Plan modes, Project Trust prompts, native fork/rewind, live compaction progress, and multi-provider support.",
+              },
+              {
+                id: "omp",
+                name: "Oh My Pi",
+                summary:
+                  "Native ACP (`omp acp`) integration with one-click prebuilt binary install, `omp login` sign-in, `omp update`, and direct `models.yml` / `config.yml` multi-protocol Model Gateway support.",
               },
               {
                 id: "qwen",
@@ -1100,7 +1106,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               [
                 "**2. Model Gateway (Cloud-Synced + Native Direct Config)**",
                 "Settings (⌘,) › **Account & Cloud › Model Gateway** (or `anywhere-cli config`)",
-                "Managing Tokens Anywhere or custom multi-protocol providers in one place and writing clean native configurations to 12 supported built-in agents—with zero local proxy daemon.",
+                "Managing Tokens Anywhere or custom multi-protocol providers in one place and writing clean native configurations to 13 supported built-in agents—with zero local proxy daemon.",
               ],
             ],
           },
@@ -1153,7 +1159,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
     id: "credentials",
     title: "Model Gateway",
     description:
-      "This chapter walks through Settings (⌘,) › Account & Cloud › Model Gateway and `anywhere-cli`: connecting Tokens Anywhere (with live balance & top-up), setting up custom multi-protocol providers, filtering vendors and flagship models, writing native configs directly to 12 built-in agents, and restoring original setups anytime.",
+      "This chapter walks through Settings (⌘,) › Account & Cloud › Model Gateway and `anywhere-cli`: connecting Tokens Anywhere (with live balance & top-up), setting up custom multi-protocol providers, filtering vendors and flagship models, writing native configs directly to 13 built-in agents, and restoring original setups anytime.",
     keywords: [
       "model gateway",
       "model credentials",
@@ -1240,7 +1246,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
             items: [
               {
                 title: "Protects existing official sign-ins",
-                body: "Lists installed configurable agents on each online computer (12 built-in agents: Claude Code, Codex, Gemini CLI, Antigravity, Pi, OpenCode, Kilo Code, Kimi Code, Qwen Code, Goose, MiniMax Code, and GitHub Copilot). Agents already using official sign-in remain unchecked by default so your subscriptions are never accidentally overwritten.",
+                body: "Lists installed configurable agents on each online computer (13 built-in agents: Claude Code, Codex, Gemini CLI, Antigravity, Pi, Oh My Pi, OpenCode, Kilo Code, Kimi Code, Qwen Code, Goose, MiniMax Code, and GitHub Copilot). Agents already using official sign-in remain unchecked by default so your subscriptions are never accidentally overwritten.",
               },
               {
                 title: "Flagship recommendations & vendor/model filtering",

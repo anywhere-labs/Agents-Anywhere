@@ -971,13 +971,13 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
     title: "Agent 与更新管理",
     description:
       "这一章说明 Agents Anywhere 如何发现、检查和一键更新电脑上的编码 Agent，对比官方账号登录、统一模型凭据和单机供应商三种模型配置来源，并介绍订阅用量查看与进程重启。",
-    keywords: ["Agent", "Claude", "Codex", "WorkBuddy", "DeepSeek Harness", "Antigravity", "OpenCode", "Kilo Code", "Goose", "Qoder", "CodeBuddy", "版本检测", "一键更新", "模型", "模型凭据", "订阅", "用量"],
+    keywords: ["Agent", "Claude", "Codex", "WorkBuddy", "DeepSeek Harness", "Antigravity", "OpenCode", "Oh My Pi", "omp", "Kilo Code", "Goose", "Qoder", "CodeBuddy", "版本检测", "一键更新", "模型", "模型凭据", "订阅", "用量"],
     actions: [{ href: "/help/credentials", label: "查看模型网关指南", variant: "outline" }],
     sections: [
       {
         id: "supported-agents",
         title: "支持的编码 Agent 与自动发现",
-        keywords: ["WorkBuddy", "Claude Code", "Codex", "DSH", "Antigravity", "OpenCode", "Cursor", "Pi", "自定义"],
+        keywords: ["WorkBuddy", "Claude Code", "Codex", "DSH", "Antigravity", "OpenCode", "Cursor", "Pi", "Oh My Pi", "omp", "自定义"],
         blocks: [
           {
             type: "prose",
@@ -1027,7 +1027,7 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
               {
                 href: "/help/agents/more",
                 title: "更多 Agent（ACP 与原生 AAP）",
-                body: "了解 OpenCode、Cursor、Kilo Code、Goose、Qoder、CodeBuddy、Pi 等其他内置 Agent，以及接入自定义 ACP / 原生 AAP Agent 的方法。",
+                body: "了解 OpenCode、Cursor、Oh My Pi、Kilo Code、Goose、Qoder、CodeBuddy、Pi 等其他内置 Agent，以及接入自定义 ACP / 原生 AAP Agent 的方法。",
               },
             ],
           },
@@ -1049,6 +1049,12 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
                 name: "Pi",
                 summary:
                   "原生深度直连 Pi（无需 `npx` 桥接），支持权限与计划模式、项目信任确认、无损分叉回溯、实时压缩进度与多模型供应商。",
+              },
+              {
+                id: "omp",
+                name: "Oh My Pi",
+                summary:
+                  "通过原生 ACP（`omp acp`）接入，支持免 Bun 预编译脚本一键安装、`omp login` 登录、`omp update` 更新与直写 `models.yml` / `config.yml` 的多协议模型网关配置。",
               },
               {
                 id: "qwen",
@@ -1100,7 +1106,7 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
               [
                 "**2. 模型网关（跨设备同步 + 原生直连写入）**",
                 "设置（⌘,）› **账号与云端 › 模型网关**（或 `anywhere-cli config`）",
-                "在一处维护 Tokens Anywhere 或自定义多协议供应商，按原生协议直写进 12 款支持自定义网关的 Agent 配置文件，无需本地后台代理。",
+                "在一处维护 Tokens Anywhere 或自定义多协议供应商，按原生协议直写进 13 款支持自定义网关的 Agent 配置文件，无需本地后台代理。",
               ],
             ],
           },
@@ -1153,7 +1159,7 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
     id: "credentials",
     title: "模型网关",
     description:
-      "这一章详细介绍「设置（⌘,）› 账号与云端 › 模型网关」与 `anywhere-cli` 的用法：连接 Tokens Anywhere（查看可用余额与充值）、维护自定义多协议供应商、按厂商与旗舰模型筛选并原生直写到 12 款内置 Agent，以及随时无损恢复原始配置。",
+      "这一章详细介绍「设置（⌘,）› 账号与云端 › 模型网关」与 `anywhere-cli` 的用法：连接 Tokens Anywhere（查看可用余额与充值）、维护自定义多协议供应商、按厂商与旗舰模型筛选并原生直写到 13 款内置 Agent，以及随时无损恢复原始配置。",
     keywords: [
       "模型网关",
       "模型凭据",
@@ -1241,7 +1247,7 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
             items: [
               {
                 title: "保护已有官方登录",
-                body: "弹窗会列出在线电脑上已安装且支持自定义接口的 Agent（覆盖 Claude Code、Codex、Gemini CLI、Antigravity、Pi、OpenCode、Kilo Code、Kimi Code、Qwen Code、Goose、MiniMax Code、GitHub Copilot 共 12 款）。已经使用官方账号登录的 Agent 默认保持不勾选，避免误覆盖你的官方订阅。",
+                body: "弹窗会列出在线电脑上已安装且支持自定义接口的 Agent（覆盖 Claude Code、Codex、Gemini CLI、Antigravity、Pi、Oh My Pi、OpenCode、Kilo Code、Kimi Code、Qwen Code、Goose、MiniMax Code、GitHub Copilot 共 13 款）。已经使用官方账号登录的 Agent 默认保持不勾选，避免误覆盖你的官方订阅。",
               },
               {
                 title: "自动匹配旗舰模型与厂商过滤",

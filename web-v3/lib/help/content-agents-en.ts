@@ -545,6 +545,8 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
       "opencode",
       "cursor",
       "pi",
+      "omp",
+      "oh my pi",
       "qwen code",
       "kimi code",
       "minimax code",
@@ -560,7 +562,7 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
       {
         id: "builtin-catalog",
         title: "Other Built-In Catalog Agents",
-        keywords: ["opencode", "cursor", "pi", "qwen", "kimi", "minimax", "kilo code", "goose", "qoder", "codebuddy", "copilot", "amp", "auggie"],
+        keywords: ["opencode", "cursor", "pi", "omp", "oh my pi", "qwen", "kimi", "minimax", "kilo code", "goose", "qoder", "codebuddy", "copilot", "amp", "auggie"],
         blocks: [
           {
             type: "prose",
@@ -586,6 +588,12 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
                 name: "Pi",
                 summary:
                   "First-party native integration over `pi --mode rpc` (no `npx` bridge needed), supporting permission & Plan modes, Project Trust approval, native fork & non-destructive tree rewind, live compaction progress, `!` shell shortcuts, `xhigh` / `max` thinking levels, and multi-provider models.",
+              },
+              {
+                id: "omp",
+                name: "Oh My Pi",
+                summary:
+                  "Connects over native ACP (`omp acp`) with prebuilt binary script, Homebrew, or npm installation, `omp login` sign-in, `omp update` self-updates, Plan mode, thinking levels, and direct `~/.omp/agent/models.yml` + `config.yml` multi-protocol Model Gateway support.",
               },
               {
                 id: "qwen",
@@ -665,8 +673,8 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
               ],
               [
                 "Built-in examples",
-                "OpenCode, Cursor CLI, Qwen Code, Kimi Code, MiniMax Code, Kilo Code, Goose, Qoder, CodeBuddy, GitHub Copilot, Pi, Amp, Auggie",
-                "Claude Code, Codex, DeepSeek Harness, WorkBuddy",
+                "OpenCode, Cursor CLI, Oh My Pi, Qwen Code, Kimi Code, MiniMax Code, Kilo Code, Goose, Qoder, CodeBuddy, GitHub Copilot, Amp, Auggie",
+                "Claude Code, Codex, DeepSeek Harness, WorkBuddy, Pi",
               ],
               [
                 "Capabilities",

@@ -545,6 +545,8 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
       "OpenCode",
       "Cursor",
       "Pi",
+      "Oh My Pi",
+      "omp",
       "Qwen Code",
       "Kimi Code",
       "MiniMax Code",
@@ -560,7 +562,7 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
       {
         id: "builtin-catalog",
         title: "内置目录里的其他 Agent",
-        keywords: ["OpenCode", "Cursor", "Pi", "Qwen", "Kimi", "MiniMax", "Kilo Code", "Goose", "Qoder", "CodeBuddy", "Copilot", "Amp", "Auggie"],
+        keywords: ["OpenCode", "Cursor", "Pi", "Oh My Pi", "omp", "Qwen", "Kimi", "MiniMax", "Kilo Code", "Goose", "Qoder", "CodeBuddy", "Copilot", "Amp", "Auggie"],
         blocks: [
           {
             type: "prose",
@@ -586,6 +588,12 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
                 name: "Pi",
                 summary:
                   "原生深度直连本机 `pi`（无需额外桥接包或 `npx`），支持权限审批与计划模式、项目信任确认、原生会话分叉与无损分支回溯、实时上下文压缩进度、`!` 快捷终端、完整思考强度（含 `xhigh` / `max`）与多模型供应商。",
+              },
+              {
+                id: "omp",
+                name: "Oh My Pi",
+                summary:
+                  "通过原生 ACP 协议接入（`omp acp`），支持免 Bun 预编译脚本、Homebrew 或 npm 一键安装、`omp login` 登录、`omp update` 自更新、Plan 计划模式、思考强度调节，以及直写 `~/.omp/agent/models.yml` 与 `config.yml` 的多协议模型网关配置。",
               },
               {
                 id: "qwen",
@@ -665,8 +673,8 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
               ],
               [
                 "内置代表",
-                "OpenCode、Cursor CLI、Qwen Code、Kimi Code、MiniMax Code、Kilo Code、Goose、Qoder、CodeBuddy、GitHub Copilot、Pi、Amp、Auggie 等",
-                "Claude Code、Codex、DeepSeek Harness、WorkBuddy",
+                "OpenCode、Cursor CLI、Oh My Pi、Qwen Code、Kimi Code、MiniMax Code、Kilo Code、Goose、Qoder、CodeBuddy、GitHub Copilot、Amp、Auggie 等",
+                "Claude Code、Codex、DeepSeek Harness、WorkBuddy、Pi",
               ],
               [
                 "交互能力",
