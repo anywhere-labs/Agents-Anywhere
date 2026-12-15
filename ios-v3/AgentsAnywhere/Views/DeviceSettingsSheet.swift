@@ -17,7 +17,6 @@ import UIKit
 enum DeviceSettingsSection: String, CaseIterable, Identifiable, Hashable {
     case general
     case lan
-    case lanConnection
     case lanRelay
     case encryption
     case permissions
@@ -30,7 +29,6 @@ enum DeviceSettingsSection: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .general: return "通用"
         case .lan: return "本地直连"
-        case .lanConnection: return "本地直连"
         case .lanRelay: return "中转链路"
         case .encryption: return "远程与加密"
         case .permissions: return "外部控制"
@@ -43,7 +41,6 @@ enum DeviceSettingsSection: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .general: return "sliders.horizontal"
         case .lan: return "wifi"
-        case .lanConnection: return "wifi"
         case .lanRelay: return "wifi"
         case .encryption: return "checkmark.shield"
         case .permissions: return "bolt"
@@ -132,7 +129,7 @@ struct DeviceSettingsSheet: View {
     private var visibleSections: [DeviceSettingsSection] {
         switch connectionKind {
         case .lanDirect:
-            return [.general, .lanConnection, .hidden]
+            return [.general, .hidden]
         case .lanRelayed:
             return [.general, .lanRelay, .hidden]
         case .cloud:
@@ -154,7 +151,7 @@ struct DeviceSettingsSheet: View {
 
     private func isNativeSection(_ section: DeviceSettingsSection) -> Bool {
         switch section {
-        case .hidden, .sharing, .lanConnection, .lanRelay:
+        case .hidden, .sharing, .lanRelay:
             return true
         case .general:
             return isShared || isLan
@@ -242,7 +239,7 @@ struct DeviceSettingsSheet: View {
                                     if section == .sharing {
                                         Image(systemName: "person.2")
                                             .font(.system(size: 15, weight: .medium))
-                                    } else if section == .lan || section == .lanConnection {
+                                    } else if section == .lan {
                                         Image(systemName: "wifi")
                                             .font(.system(size: 15, weight: .medium))
                                     } else if section == .lanRelay {
@@ -344,19 +341,6 @@ struct DeviceSettingsSheet: View {
                         model: model,
                         deviceID: request.deviceID,
                         isEncrypted: isEncrypted
-                    )
-                    .navigationTitle(section.title)
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            SheetCloseButton { dismiss() }
-                        }
-                    }
-                } else if section == .lanConnection {
-                    LanDirectConnectionSettingsView(
-                        model: model,
-                        deviceID: request.deviceID,
-                        onRemoved: { dismiss() }
                     )
                     .navigationTitle(section.title)
                     .navigationBarTitleDisplayMode(.inline)

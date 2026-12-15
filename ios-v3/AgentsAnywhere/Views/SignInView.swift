@@ -265,7 +265,7 @@ struct SignInView: View {
                     activeSheet = .manual(.chooser)
                 } else if raw == "privacy" {
                     activeSheet = .privacy
-                } else if raw == "lan" || raw == "lan_manual" || raw == "lan_scan" {
+                } else if raw == "lan" || raw == "lan_manual" || raw == "lan_scan" || raw == "lan_confirm" {
                     model.showingLanConnectSheet = true
                 }
             }

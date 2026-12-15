@@ -135,8 +135,8 @@ enum DevicePalette {
 }
 
 /// Mirrors `web-v3`'s `<DeviceStatusIcon>`:
-/// - `lan` (`isCloudRelayed == false`, direct LAN or LAN jump): `wifi` SF Symbol tinted with semantic device color
-/// - `cloudRelayed` (`isCloudRelayed == true`, 1-hop via owned cloud host): `point.3.connected.trianglepath.dotted` SF Symbol tinted with semantic device color
+/// - `lan` (`isCloudRelayed == false`, direct LAN or LAN jump): monochrome `wifi` SF Symbol + `6pt` semantic colored badge dot
+/// - `cloudRelayed` (`isCloudRelayed == true`, 1-hop via owned cloud host): monochrome `point.3.connected.trianglepath.dotted` + `6pt` semantic colored badge dot
 /// - `online` (normal): `8pt` semantic colored circle
 /// - `locked` (`online` + `encrypted` + unpaired): `lock` icon
 /// - `unlocked` (`online` + `encrypted` + paired): `lock.open` icon + `6pt` semantic colored badge dot
@@ -166,14 +166,20 @@ struct DeviceStatusIconView: View {
 
     var body: some View {
         ZStack {
-            if isCloudRelayed {
-                Image(systemName: "point.3.connected.trianglepath.dotted")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(isOnline ? swatchColor : Color.secondary.opacity(0.45))
-            } else if isLan {
-                Image(systemName: "wifi")
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(isOnline ? swatchColor : Color.secondary.opacity(0.45))
+            if isCloudRelayed || isLan {
+                let symbol = isCloudRelayed ? "point.3.connected.trianglepath.dotted" : "wifi"
+                ZStack(alignment: .bottomTrailing) {
+                    Image(systemName: symbol)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(isOnline ? .primary : .secondary)
+                    Circle()
+                        .fill(isOnline ? swatchColor : Color.secondary.opacity(0.42))
+                        .frame(width: 6, height: 6)
+                        .overlay(
+                            Circle().stroke(AppTheme.appBackground(colorScheme), lineWidth: 1.2)
+                        )
+                        .offset(x: 2, y: 1.5)
+                }
             } else if device.isShared {
                 let dotColor: Color = {
                     if !isOnline { return Color.secondary.opacity(0.42) }

@@ -1316,8 +1316,7 @@ struct SidebarView: View {
                         model.showingSettings = true
                     } label: {
                         if model.isLanOnlyMode {
-                            Image(systemName: "wifi")
-                                .font(.system(size: 16, weight: .semibold))
+                            AppSymbol("gearshape", size: 19)
                                 .foregroundStyle(AppTheme.primaryText(colorScheme))
                                 .frame(width: 38, height: 38)
                         } else {
@@ -1330,7 +1329,7 @@ struct SidebarView: View {
                     }
                     .buttonStyle(.glass)
                     .buttonBorderShape(.circle)
-                    .accessibilityLabel(model.isLanOnlyMode ? "内网模式与设置" : "账号与设置")
+                    .accessibilityLabel(model.isLanOnlyMode ? "设置" : "账号与设置")
 
                     if model.updateState.hasUnignoredUpdate {
                         Button {

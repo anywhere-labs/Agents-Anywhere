@@ -2367,26 +2367,25 @@ private struct DeviceRecoveryBannerOverlay: View {
         ZStack {
             switch connectionKind {
             case .lanDirect(let record, let status, let isOnline):
-                HStack(spacing: 8) {
-                    Image(systemName: "wifi")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(isOnline ? deviceColor : Color.secondary)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(isOnline ? "本地直连 · 端到端加密" : "本地直连 · 当前离线")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        if let ep = status.activeEndpoint ?? record.lastGoodEndpoint {
-                            let badge = LanEndpointKind.from(status.activeEndpointKind).shortBadge
-                            Text(isOnline ? "\(badge) · \(ep)" : "上次地址 \(ep)")
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.secondary)
+                if !isOnline {
+                    HStack(spacing: 8) {
+                        Image(systemName: "wifi.slash")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(Color.secondary)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("本地直连 · 当前离线")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.primary)
                                 .lineLimit(1)
-                                .truncationMode(.middle)
+                            if let ep = status.activeEndpoint ?? record.lastGoodEndpoint {
+                                Text("上次连接 \(ep)")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
                         }
-                    }
-                    Spacer(minLength: 4)
-                    if !isOnline {
+                        Spacer(minLength: 4)
                         Button("重试") {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             Task { await appModel.refreshLanDirectDevice(deviceID: deviceID) }
@@ -2394,78 +2393,74 @@ private struct DeviceRecoveryBannerOverlay: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.primary)
                         .buttonStyle(.plain)
-                    }
-                    Button("地址管理") {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        appModel.deviceSettingsTarget = DeviceSettingsRequest(
-                            deviceID: deviceID,
-                            initialSection: .lanConnection
-                        )
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .glassEffect(.regular, in: .capsule)
-                .chromeRegion("device_recovery_banner")
-                .padding(.top, 8)
-                .padding(.horizontal, 16)
-
-            case .lanRelayed(let meta, let isHostOnline):
-                let peerOnline = isHostOnline && (meta.status == "online")
-                HStack(spacing: 8) {
-                    Image(systemName: meta.viaCloud ? "point.3.connected.trianglepath.dotted" : "wifi")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(peerOnline ? deviceColor : (isHostOnline ? Color.secondary : Color.orange))
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("经由「\(meta.relayHostName)」中转连接")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        Text(
-                            !isHostOnline
-                                ? "中转主机当前离线"
-                                : (meta.viaCloud
-                                    ? "通过云端账号单跳中转"
-                                    : "通过局域网单跳中转")
-                        )
-                        .font(.caption2)
-                        .foregroundStyle(isHostOnline ? Color.secondary : Color.orange)
-                        .lineLimit(1)
-                    }
-                    Spacer(minLength: 4)
-                    if meta.viaCloud {
-                        Button("本地直连设置") {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            appModel.deviceSettingsTarget = DeviceSettingsRequest(
-                                deviceID: meta.relayHostDeviceID,
-                                initialSection: .lan
-                            )
-                        }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .buttonStyle(.plain)
-                    } else {
-                        Button("链路详情") {
+                        Button("断开") {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             appModel.deviceSettingsTarget = DeviceSettingsRequest(
                                 deviceID: deviceID,
-                                initialSection: .lanRelay
+                                initialSection: .general
                             )
                         }
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .buttonStyle(.plain)
                     }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .glassEffect(.regular, in: .capsule)
+                    .chromeRegion("device_recovery_banner")
+                    .padding(.top, 8)
+                    .padding(.horizontal, 16)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .glassEffect(.regular, in: .capsule)
-                .chromeRegion("device_recovery_banner")
-                .padding(.top, 8)
-                .padding(.horizontal, 16)
+
+            case .lanRelayed(let meta, let isHostOnline):
+                let peerOnline = isHostOnline && (meta.status == "online")
+                if !peerOnline {
+                    HStack(spacing: 8) {
+                        Image(systemName: meta.viaCloud ? "point.3.connected.trianglepath.dotted" : "wifi.slash")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(isHostOnline ? Color.secondary : Color.orange)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("经由「\(meta.relayHostName)」中转连接")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text(!isHostOnline ? "中转主机当前离线" : "目标设备当前离线")
+                                .font(.caption2)
+                                .foregroundStyle(isHostOnline ? Color.secondary : Color.orange)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        if meta.viaCloud {
+                            Button("本地直连设置") {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                appModel.deviceSettingsTarget = DeviceSettingsRequest(
+                                    deviceID: meta.relayHostDeviceID,
+                                    initialSection: .lan
+                                )
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .buttonStyle(.plain)
+                        } else {
+                            Button("链路详情") {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                appModel.deviceSettingsTarget = DeviceSettingsRequest(
+                                    deviceID: deviceID,
+                                    initialSection: .lanRelay
+                                )
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .glassEffect(.regular, in: .capsule)
+                    .chromeRegion("device_recovery_banner")
+                    .padding(.top, 8)
+                    .padding(.horizontal, 16)
+                }
 
             case .cloud:
                 if isDowngraded {
@@ -2542,8 +2537,7 @@ private struct HomeAccountAvatarView: View {
 
     var body: some View {
         if model.isLanOnlyMode {
-            Image(systemName: "wifi")
-                .font(.system(size: 15, weight: .semibold))
+            AppSymbol("gearshape", size: 17)
                 .foregroundStyle(AppTheme.primaryText(colorScheme))
                 .frame(width: 32, height: 32)
         } else {

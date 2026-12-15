@@ -26,6 +26,7 @@ enum LanEntryCopy {
 private enum LanConnectRoute: Hashable {
     case scanQR
     case manual
+    case confirmURI(rawURI: String, payload: LanPairingURIPayload)
     case pairing
 }
 
@@ -37,6 +38,7 @@ struct LanConnectSheet: View {
         case root
         case scanQR
         case manual
+        case confirmPreview
     }
 
     @Environment(\.dismiss) private var dismiss
@@ -59,6 +61,8 @@ struct LanConnectSheet: View {
     @State private var scanInlineError: String?
     @State private var scannerResetToken = 0
     @State private var scannerResumeTask: Task<Void, Never>?
+    @State private var openedFromDeepLink = false
+    @State private var isEnteringWorkspace = false
     @State private var browser = LanBonjourBrowser()
     @State private var pairingTask: Task<Void, Never>?
 
@@ -80,15 +84,19 @@ struct LanConnectSheet: View {
                         scanQRPage
                     case .manual:
                         manualEntryPage
+                    case .confirmURI(let rawURI, let payload):
+                        confirmURIPage(rawURI: rawURI, payload: payload)
                     case .pairing:
                         pairingFlowContent
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .background(AppTheme.appBackground(colorScheme).ignoresSafeArea())
-                            .navigationTitle("配对设备")
+                            .navigationTitle(isConnectedPhase ? "" : "配对设备")
                             .navigationBarTitleDisplayMode(.inline)
                             .navigationBarBackButtonHidden(isConnectedPhase)
                             .toolbar {
-                                SheetCloseToolbar { closeSheet() }
+                                if !isConnectedPhase {
+                                    SheetCloseToolbar { closeSheet() }
+                                }
                             }
                             .onDisappear {
                                 if !path.contains(.pairing) {
@@ -101,6 +109,7 @@ struct LanConnectSheet: View {
                     }
                 }
         }
+        .interactiveDismissDisabled(isConnectedPhase)
         .appSheetPresentation(.expanded)
         .onAppear {
             browser.start()
@@ -112,12 +121,32 @@ struct LanConnectSheet: View {
                     path = [.scanQR]
                 case .manual:
                     path = [.manual]
+                case .confirmPreview:
+                    let previewPayload = LanPairingURIPayload(
+                        deviceID: "preview-lan-mac",
+                        e2ePublicKey: "preview-pub",
+                        port: 17420,
+                        endpoints: [
+                            LanEndpointSpec(host: "192.168.8.198", port: 17420, kind: LanEndpointKind.lan.rawValue),
+                            LanEndpointSpec(host: "100.64.0.8", port: 17420, kind: LanEndpointKind.vpn.rawValue),
+                        ],
+                        deviceName: "mac",
+                        deviceColor: "rose",
+                        pairToken: "preview-token"
+                    )
+                    openedFromDeepLink = true
+                    path = [.confirmURI(rawURI: "aa-lan://v1?id=preview", payload: previewPayload)]
                 }
             }
             if let pendingURI = model.pendingLanPairingURI, !pendingURI.isEmpty {
                 model.pendingLanPairingURI = nil
-                startPairingFromURIString(pendingURI)
+                presentURIConfirmation(pendingURI, fromDeepLink: true)
             }
+        }
+        .onChange(of: model.pendingLanPairingURI) { _, nextURI in
+            guard let nextURI, !nextURI.isEmpty, !isConnectedPhase else { return }
+            model.pendingLanPairingURI = nil
+            presentURIConfirmation(nextURI, fromDeepLink: true)
         }
         .onDisappear {
             pairingTask?.cancel()
@@ -270,10 +299,19 @@ struct LanConnectSheet: View {
             startPairing(uri: nil, manualEndpoints: endpoints, label: host.displayName)
         } label: {
             HStack(spacing: 12) {
-                Image(systemName: "wifi")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(alreadyAdded ? Color.secondary.opacity(0.45) : swatchColor)
-                    .frame(width: 28, height: 28)
+                ZStack(alignment: .bottomTrailing) {
+                    Image(systemName: "wifi")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(alreadyAdded ? Color.secondary.opacity(0.45) : .primary)
+                    Circle()
+                        .fill(alreadyAdded ? Color.secondary.opacity(0.35) : swatchColor)
+                        .frame(width: 6.5, height: 6.5)
+                        .overlay(
+                            Circle().stroke(AppTheme.cardFill(colorScheme), lineWidth: 1.2)
+                        )
+                        .offset(x: 2, y: 1.5)
+                }
+                .frame(width: 28, height: 28)
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(host.displayName)
@@ -519,6 +557,121 @@ struct LanConnectSheet: View {
         }
     }
 
+    // MARK: - Page 3: Explicit Consent Before Pairing via QR / Deep Link (`aa-lan://v1`)
+
+    private func confirmURIPage(rawURI: String, payload: LanPairingURIPayload) -> some View {
+        let primaryAddress = payload.endpoints.first.map {
+            LanCrypto.formatEndpointHostPort(host: $0.host, port: $0.port)
+        }
+        let displayName: String = {
+            if let name = payload.deviceName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+                return name
+            }
+            return primaryAddress ?? "局域网电脑"
+        }()
+        let swatchColor = DevicePalette.resolve(
+            deviceID: payload.deviceID,
+            customColorID: payload.deviceColor
+        ).color(for: colorScheme)
+        let extraAddressCount = max(0, payload.endpoints.count - 1)
+
+        return AuthScreen(
+            title: "确认连接",
+            subtitle: "要与「\(displayName)」建立局域网连接吗？",
+            onCancel: closeSheet
+        ) {
+            VStack(alignment: .leading, spacing: 22) {
+                VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("目标电脑")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 10) {
+                            ZStack(alignment: .bottomTrailing) {
+                                Image(systemName: "wifi")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(.primary)
+                                Circle()
+                                    .fill(swatchColor)
+                                    .frame(width: 6.5, height: 6.5)
+                                    .overlay(
+                                        Circle().stroke(AppTheme.cardFill(colorScheme), lineWidth: 1.2)
+                                    )
+                                    .offset(x: 2, y: 1.5)
+                            }
+                            .frame(width: 22, height: 22)
+                            Text(displayName)
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(AppTheme.primaryText(colorScheme))
+                                .lineLimit(1)
+                        }
+                    }
+
+                    if let primaryAddress {
+                        Divider()
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("连接地址")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            HStack(spacing: 6) {
+                                Text(primaryAddress)
+                                    .font(.system(.subheadline, design: .monospaced))
+                                    .foregroundStyle(AppTheme.primaryText(colorScheme))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                if extraAddressCount > 0 {
+                                    Text("等 \(payload.endpoints.count) 个地址")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+
+                    Divider()
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("保护方式")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Text("局域网直连 · 端到端加密")
+                            .font(.subheadline)
+                            .foregroundStyle(AppTheme.primaryText(colorScheme))
+                    }
+                }
+                .padding(20)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(AppTheme.groupedFill(colorScheme), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+
+                VStack(spacing: 10) {
+                    AppGlassButton(
+                        "连接这台电脑",
+                        systemImage: "wifi",
+                        style: .prominent
+                    ) {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        startPairing(uri: rawURI, manualEndpoints: [], label: displayName)
+                    }
+
+                    AppGlassButton("取消") {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        if openedFromDeepLink {
+                            closeSheet()
+                        } else if !path.isEmpty {
+                            path.removeLast()
+                        }
+                    }
+                }
+
+                Text("仅在当前局域网或虚拟内网内直连这台电脑，无需登录云端账号；之后随时可在设置中断开连接。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .navigationBarBackButtonHidden(openedFromDeepLink)
+    }
+
     // MARK: - Pairing Phase Views
 
     @ViewBuilder
@@ -643,31 +796,22 @@ struct LanConnectSheet: View {
     }
 
     private func connectedSuccessView(_ record: LanDirectDeviceRecord) -> some View {
-        VStack(spacing: 22) {
-            Spacer()
-            AppSymbol("checkmark.circle", size: 52)
-                .foregroundStyle(.green)
-            VStack(spacing: 8) {
-                Text("已连接「\(record.name)」")
-                    .font(.title2.weight(.bold))
-                    .multilineTextAlignment(.center)
-                Text("已建立局域网端到端加密连接，可直接在手机上浏览项目、发起对话和查看终端。")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
+        AuthResultView(
+            title: "已连接「\(record.name)」",
+            message: "已建立局域网端到端加密连接，进入工作台即可浏览项目、发起对话和查看终端。",
+            buttonTitle: "进入工作台",
+            buttonSystemImage: "arrow.right",
+            symbolName: "checkmark.circle.fill",
+            symbolColor: .green,
+            isLoading: isEnteringWorkspace
+        ) {
+            guard !isEnteringWorkspace else { return }
+            isEnteringWorkspace = true
+            Task {
+                dismiss()
+                await model.enterLanWorkbench()
             }
-            AppGlassButton("进入设备", systemImage: "arrow.right", style: .prominent) {
-                Task {
-                    await model.enterLanWorkbench()
-                    model.destination = .device(deviceID: record.deviceID)
-                    dismiss()
-                }
-            }
-            .frame(maxWidth: 320)
-            Spacer()
         }
-        .padding(24)
     }
 
     private func failedStateView(message: String) -> some View {
@@ -731,7 +875,7 @@ struct LanConnectSheet: View {
         }
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         scanInlineError = nil
-        startPairingFromURIString(trimmed)
+        presentURIConfirmation(trimmed, fromDeepLink: false)
     }
 
     private func pasteAndConnectURI(errorTarget: PasteErrorTarget) {
@@ -758,10 +902,10 @@ struct LanConnectSheet: View {
         }
         scanInlineError = nil
         manualInlineError = nil
-        startPairingFromURIString(raw)
+        presentURIConfirmation(raw, fromDeepLink: false)
     }
 
-    private func startPairingFromURIString(_ raw: String) {
+    private func presentURIConfirmation(_ raw: String, fromDeepLink: Bool) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         guard let parsed = LanCrypto.parsePairingURI(trimmed) else {
@@ -769,10 +913,12 @@ struct LanConnectSheet: View {
             if path.last != .pairing { path.append(.pairing) }
             return
         }
-        let label = parsed.deviceName
-            ?? parsed.endpoints.first.map { LanCrypto.formatEndpointHostPort(host: $0.host, port: $0.port) }
-            ?? "局域网设备"
-        startPairing(uri: trimmed, manualEndpoints: [], label: label)
+        openedFromDeepLink = fromDeepLink
+        if fromDeepLink {
+            path = [.confirmURI(rawURI: trimmed, payload: parsed)]
+        } else {
+            path.append(.confirmURI(rawURI: trimmed, payload: parsed))
+        }
     }
 
     private func submitManualHostAndPort() {
@@ -781,10 +927,10 @@ struct LanConnectSheet: View {
             manualInlineError = "请输入电脑的局域网或虚拟内网地址。"
             return
         }
-        // If user pasted a full `aa-lan://v1?...` URI into the address field, handle it seamlessly!
+        // If user pasted a full `aa-lan://v1?...` URI into the address field, show confirmation first.
         if LanCrypto.parsePairingURI(hostTrimmed) != nil {
             manualInlineError = nil
-            startPairingFromURIString(hostTrimmed)
+            presentURIConfirmation(hostTrimmed, fromDeepLink: false)
             return
         }
         let portTrimmed = manualPortInput.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -856,7 +1002,11 @@ struct LanConnectSheet: View {
     }
 
     private func finalizePairedRecord(_ record: LanDirectDeviceRecord, winningEndpoint: LanEndpointSpec?) async {
-        await model.addOrUpdatePairedLanDevice(record, winningEndpoint: winningEndpoint)
+        await model.addOrUpdatePairedLanDevice(
+            record,
+            winningEndpoint: winningEndpoint,
+            activateImmediately: false
+        )
         if model.lanDirectPresence[record.deviceID] == "online" {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             phase = .connected(record)

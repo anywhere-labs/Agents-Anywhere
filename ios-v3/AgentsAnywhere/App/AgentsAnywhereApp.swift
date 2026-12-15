@@ -84,6 +84,7 @@ private struct RootContainerView: View {
                         let initialRoute: LanConnectSheet.LanConnectInitialRoute = switch debugSheet {
                         case "lan_manual": .manual
                         case "lan_scan": .scanQR
+                        case "lan_confirm": .confirmPreview
                         default: .root
                         }
                         LanConnectSheet(
@@ -198,7 +199,7 @@ private struct RootContainerView: View {
                 try? await Task.sleep(for: .milliseconds(500))
                 model.deviceSettingsTarget = DeviceSettingsRequest(
                     deviceID: "lan-debug-mac-studio",
-                    initialSection: .lanConnection
+                    initialSection: .general
                 )
             } else if lanPreview == "settings_relay" {
                 try? await Task.sleep(for: .milliseconds(500))

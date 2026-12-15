@@ -289,11 +289,19 @@ struct AccountSettingsSheet: View {
                     Section {
                         VStack(alignment: .leading, spacing: 16) {
                             HStack(spacing: 12) {
-                                Image(systemName: "wifi")
-                                    .font(.system(size: 18, weight: .semibold))
-                                    .foregroundStyle(hostOnline ? hostSwatch : Color.secondary)
-                                    .frame(width: 36, height: 36)
-                                    .background(AppTheme.secondaryFill(colorScheme), in: Circle())
+                                ZStack(alignment: .bottomTrailing) {
+                                    Image(systemName: "wifi")
+                                        .font(.system(size: 17, weight: .semibold))
+                                        .foregroundStyle(hostOnline ? .primary : .secondary)
+                                        .frame(width: 36, height: 36)
+                                        .background(AppTheme.secondaryFill(colorScheme), in: Circle())
+                                    Circle()
+                                        .fill(hostOnline ? hostSwatch : Color.secondary.opacity(0.45))
+                                        .frame(width: 10, height: 10)
+                                        .overlay(
+                                            Circle().stroke(AppTheme.cardFill(colorScheme), lineWidth: 1.8)
+                                        )
+                                }
                                 Text(hostName)
                                     .font(.title3.weight(.semibold))
                                     .foregroundStyle(.primary)

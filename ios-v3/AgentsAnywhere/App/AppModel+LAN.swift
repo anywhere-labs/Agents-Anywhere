@@ -388,7 +388,8 @@ extension AppModel {
 
     func addOrUpdatePairedLanDevice(
         _ record: LanDirectDeviceRecord,
-        winningEndpoint: LanEndpointSpec?
+        winningEndpoint: LanEndpointSpec?,
+        activateImmediately: Bool = false
     ) async {
         guard !isSignedIn else { return }
 
@@ -411,7 +412,6 @@ extension AppModel {
         }
         try? lanStore.upsert(record)
 
-        isLanWorkbenchActive = true
         await tunnels.registerLanDirectDevice(record)
         replaceLanDirectRecordInMemory(record)
         notifyTrustStateChanged()
@@ -424,14 +424,34 @@ extension AppModel {
                 lastError: nil
             )
         }
-        lanDirectPresence[record.deviceID] = "online"
-        reconcileRelayedPeersAgainstFirstLevel()
-        rebuildUnifiedDevicesList()
 
-        if cache == nil {
-            await startLanOnlySession()
+        if activateImmediately {
+            isLanWorkbenchActive = true
+            lanDirectPresence[record.deviceID] = "online"
+            reconcileRelayedPeersAgainstFirstLevel()
+            rebuildUnifiedDevicesList()
+
+            if cache == nil {
+                await startLanOnlySession()
+            } else {
+                await refreshLanDirectDevice(deviceID: record.deviceID)
+            }
         } else {
-            await refreshLanDirectDevice(deviceID: record.deviceID)
+            // Keep SignInView + LanConnectSheet mounted so the user sees the connection result screen
+            // and explicitly taps 「进入工作台」 (matching cloud sign-in's `activateImmediately: false`).
+            do {
+                _ = try await tunnels.tunnel(for: record.deviceID)
+                lanDirectPresence[record.deviceID] = "online"
+                if var status = lanDirectStatus[record.deviceID] {
+                    status.lastError = nil
+                    lanDirectStatus[record.deviceID] = status
+                }
+            } catch {
+                lanDirectPresence[record.deviceID] = "offline"
+                var status = lanDirectStatus[record.deviceID] ?? LanDirectConnectionStatus()
+                status.lastError = error.localizedDescription
+                lanDirectStatus[record.deviceID] = status
+            }
         }
     }
 
