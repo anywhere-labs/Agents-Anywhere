@@ -43,6 +43,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
+import type { ThreadEnv } from "@/components/conversation/env"
 import { driveUploadRejection } from "@/components/drive/drive-labels"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
@@ -118,12 +119,14 @@ import { formatSize } from "@/lib/workbench/time"
 import {
   devicePathBaseName,
   devicePathDirName,
+  isAbsoluteDevicePath,
   isWindowsDriveEntry,
   isWindowsDrivesRoot,
   isWindowsPath,
   isWorktreePath,
   projectCwdOf,
   projectName,
+  resolveDevicePath,
   tildePath,
 } from "@/lib/workbench/tree"
 
@@ -400,21 +403,26 @@ export function FilePreview({
   device,
   path,
   cwd,
+  cwdPending = false,
   mtime,
   active = true,
   targetLine,
   lineNonce = 0,
   changeVersion = 0,
   onSaved,
+  onOpenPath,
   onOpenInNewTab,
+  threadEnv,
   flush = false,
   className,
 }: {
   tunnelManager: DeviceTunnelManager | null
   device: TunnelDevice | null
   path: string
-  /** Optional project/session root for compact relative parent breadcrumbs. */
+  /** Optional project/session root for compact relative parent breadcrumbs & relative-path resolution. */
   cwd?: string
+  /** True while session `cwd` is still hydrating; defers RPC for relative `path` tabs until `cwd` settles. */
+  cwdPending?: boolean
   mtime?: string | null
   /** False while hidden in an inactive side-panel tab; re-becoming true checks disk freshness via `fs_stat`. */
   active?: boolean
@@ -425,7 +433,9 @@ export function FilePreview({
   /** Incremented by SidePanel when the Agent finishes editing this file so the preview auto-refreshes. */
   changeVersion?: number
   onSaved?: () => void
+  onOpenPath?: (path: string, line?: number) => void
   onOpenInNewTab?: () => void
+  threadEnv?: ThreadEnv
   /** Edge-to-edge layout inside SidePanel with zero dead outer gutter. */
   flush?: boolean
   className?: string
@@ -439,14 +449,16 @@ export function FilePreview({
   })
   const driveTransfers = useOptionalDriveTransfers()
   const driveEnabled = Boolean(driveTransfers?.driveEnabled && device && device.presence === "online")
-  const fileKind = useMemo(() => classifyPreviewFile(path), [path])
+  const effectivePath = useMemo(() => resolveDevicePath(path, cwd), [cwd, path])
+  const waitingForCwd = Boolean(cwdPending && effectivePath && !isAbsoluteDevicePath(effectivePath))
+  const fileKind = useMemo(() => classifyPreviewFile(effectivePath), [effectivePath])
 
   const [state, setState] = useState<{
     path: string
     payload?: PreviewPayload
     error?: string
   } | null>(null)
-  const viewKey = `${path}:${targetLine && targetLine >= 1 ? lineNonce : 0}`
+  const viewKey = `${effectivePath}:${targetLine && targetLine >= 1 ? lineNonce : 0}`
   const defaultViewMode: ViewMode =
     targetLine && targetLine >= 1 ? "source" : defaultViewModeFor(fileKind)
   const [viewModeState, setViewModeState] = useState<{ key: string; mode: ViewMode }>(() => ({
@@ -461,25 +473,25 @@ export function FilePreview({
   const [diskChanged, setDiskChanged] = useState(false)
   const [nonce, setNonce] = useState(0)
 
-  const editing = editState?.path === path
+  const editing = editState?.path === effectivePath
   const draft = editing ? editState.draft : ""
   const viewMode = viewModeState.key === viewKey ? viewModeState.mode : defaultViewMode
   const setViewMode = useCallback((mode: ViewMode) => setViewModeState({ key: viewKey, mode }), [viewKey])
 
   // Primary load pipeline: fs_stat pre-check -> LRU cache -> chunked binary / text read.
   useEffect(() => {
-    if (!tunnelManager || !device) return
+    if (!tunnelManager || !device || !effectivePath || waitingForCwd) return
     let alive = true
     const forceReload = nonce > 0
-    const cachedEntry = !forceReload ? sharedFilePreviewCache.get(device.id, path) : undefined
+    const cachedEntry = !forceReload ? sharedFilePreviewCache.get(device.id, effectivePath) : undefined
 
     queueMicrotask(() => {
       if (!alive) return
       setDiskChanged(false)
       if (cachedEntry) {
-        setState({ path, payload: { kind: "ready", result: cachedEntry.result } })
+        setState({ path: effectivePath, payload: { kind: "ready", result: cachedEntry.result } })
       } else {
-        setState({ path })
+        setState({ path: effectivePath })
       }
     })
 
@@ -487,14 +499,16 @@ export function FilePreview({
       // 1. Lightweight stat pre-check (falls back gracefully if an older connector lacks fs_stat)
       let stat: Awaited<ReturnType<DeviceTunnelManager["statFile"]>> | null = null
       try {
-        stat = await tunnelManager.statFile(device, path)
+        stat = await tunnelManager.statFile(device, effectivePath)
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
         // If stat says method unsupported, fall through to direct readFile; otherwise report real fs errors.
         if (!/unknown method|not_found.*method|unimplemented/i.test(msg)) {
           if (alive && !cachedEntry) {
             const isDir = /is_a_directory|is a directory|EISDIR/i.test(msg)
-            setState(isDir ? { path, payload: { kind: "directory" } } : { path, error: msg })
+            setState(
+              isDir ? { path: effectivePath, payload: { kind: "directory" } } : { path: effectivePath, error: msg }
+            )
           }
           return
         }
@@ -503,14 +517,14 @@ export function FilePreview({
       if (!alive) return
 
       if (stat?.is_dir) {
-        setState({ path, payload: { kind: "directory" } })
+        setState({ path: effectivePath, payload: { kind: "directory" } })
         return
       }
 
       // Skip blind 1 MiB read for known non-previewable binaries (zip, dmg, docx, sqlite, etc.)
       if (stat && fileKind === "binary") {
         setState({
-          path,
+          path: effectivePath,
           payload: { kind: "binary_meta", size: stat.size, mtime: stat.mtime, reason: "binary" },
         })
         return
@@ -521,7 +535,7 @@ export function FilePreview({
         const limit = mediaLimitForKind(fileKind)
         if (stat.size > limit) {
           setState({
-            path,
+            path: effectivePath,
             payload: { kind: "binary_meta", size: stat.size, mtime: stat.mtime, reason: "too_large", limit },
           })
           return
@@ -536,11 +550,11 @@ export function FilePreview({
       try {
         if (isMediaKind(fileKind)) {
           const limit = mediaLimitForKind(fileKind)
-          const assembled = await readChunkedBinary(tunnelManager, device, path, limit)
+          const assembled = await readChunkedBinary(tunnelManager, device, effectivePath, limit)
           if (!alive) return
           if (!assembled.ok) {
             setState({
-              path,
+              path: effectivePath,
               payload: {
                 kind: "binary_meta",
                 size: stat?.size ?? assembled.size,
@@ -553,26 +567,26 @@ export function FilePreview({
           }
           // Only cache single-chunk responses directly; multi-chunk assembled bytes stay in component state.
           if (assembled.result.bytes_read <= RPC_READ_CHUNK_BYTES) {
-            sharedFilePreviewCache.set(device.id, path, assembled.result)
+            sharedFilePreviewCache.set(device.id, effectivePath, assembled.result)
           }
           setState({
-            path,
+            path: effectivePath,
             payload: { kind: "ready", result: assembled.result, blobBytes: assembled.bytes },
           })
           return
         }
 
-        const result = await tunnelManager.readFile(device, path, { maxBytes: TEXT_PREVIEW_CHUNK_BYTES })
+        const result = await tunnelManager.readFile(device, effectivePath, { maxBytes: TEXT_PREVIEW_CHUNK_BYTES })
         if (!alive) return
-        sharedFilePreviewCache.set(device.id, path, result)
-        setState({ path, payload: { kind: "ready", result } })
+        sharedFilePreviewCache.set(device.id, effectivePath, result)
+        setState({ path: effectivePath, payload: { kind: "ready", result } })
       } catch (err) {
         if (!alive) return
         const message = err instanceof Error ? err.message : String(err)
         if (/is_a_directory|is a directory|EISDIR/i.test(message)) {
-          setState({ path, payload: { kind: "directory" } })
+          setState({ path: effectivePath, payload: { kind: "directory" } })
         } else if (!cachedEntry) {
-          setState({ path, error: message })
+          setState({ path: effectivePath, error: message })
         }
       }
     }
@@ -581,12 +595,12 @@ export function FilePreview({
     return () => {
       alive = false
     }
-  }, [device, fileKind, mtime, nonce, path, tunnelManager])
+  }, [device, effectivePath, fileKind, mtime, nonce, tunnelManager, waitingForCwd])
 
   // Live freshness check when tab becomes active again or when the Agent finishes editing this file.
-  const payload = state?.path === path ? state.payload : undefined
+  const payload = state?.path === effectivePath ? state.payload : undefined
   const result = payload?.kind === "ready" ? payload.result : undefined
-  const error = state?.path === path ? state.error : undefined
+  const error = state?.path === effectivePath ? state.error : undefined
   const lastActiveRef = useRef(active)
   const lastChangeVerRef = useRef(changeVersion)
 
@@ -596,18 +610,18 @@ export function FilePreview({
     lastActiveRef.current = active
     lastChangeVerRef.current = changeVersion
     if (!active || (!becameActive && !agentEdited)) return
-    if (!tunnelManager || !device || device.presence !== "online" || !result) return
+    if (!tunnelManager || !device || device.presence !== "online" || !result || !effectivePath || waitingForCwd) return
 
     let alive = true
     void tunnelManager
-      .statFile(device, path)
+      .statFile(device, effectivePath)
       .then((stat) => {
         if (!alive) return
         if (stat.mtime !== result.mtime || stat.size !== result.size) {
           if (editing) {
             setDiskChanged(true)
           } else {
-            sharedFilePreviewCache.delete(device.id, path)
+            sharedFilePreviewCache.delete(device.id, effectivePath)
             setNonce((n) => n + 1)
           }
         }
@@ -616,7 +630,7 @@ export function FilePreview({
     return () => {
       alive = false
     }
-  }, [active, changeVersion, device, editing, path, result, tunnelManager])
+  }, [active, changeVersion, device, editing, effectivePath, result, tunnelManager, waitingForCwd])
 
   // Build Blob URL for raster images, PDFs, audio, video, AND UTF-8 SVG files!
   const blobBytes = payload?.kind === "ready" ? payload.blobBytes : undefined
@@ -629,12 +643,12 @@ export function FilePreview({
         ? new Blob([result.content], { type: "image/svg+xml;charset=utf-8" })
         : new Blob([bytesOfReadResult(result) as BlobPart], { type: "image/svg+xml" })
     }
-    if (blobBytes) return new Blob([blobBytes as BlobPart], { type: mimeOfPath(path) })
+    if (blobBytes) return new Blob([blobBytes as BlobPart], { type: mimeOfPath(effectivePath) })
     if (result.encoding === "base64") {
-      return new Blob([bytesOfReadResult(result) as BlobPart], { type: mimeOfPath(path) })
+      return new Blob([bytesOfReadResult(result) as BlobPart], { type: mimeOfPath(effectivePath) })
     }
     return null
-  }, [blobBytes, fileKind, path, result])
+  }, [blobBytes, effectivePath, fileKind, result])
 
   const [blobUrlState, setBlobUrlState] = useState<{ blob: Blob; url: string } | null>(null)
   useEffect(() => {
@@ -653,11 +667,11 @@ export function FilePreview({
 
   // Load next 1 MiB text chunk when file was truncated
   const loadMoreText = useCallback(async () => {
-    if (!tunnelManager || !device || !result || result.eof || loadingMore) return
+    if (!tunnelManager || !device || !result || result.eof || loadingMore || !effectivePath) return
     setLoadingMore(true)
     try {
       const nextOffset = result.offset + result.bytes_read
-      const chunk = await tunnelManager.readFile(device, path, {
+      const chunk = await tunnelManager.readFile(device, effectivePath, {
         offsetBytes: nextOffset,
         maxBytes: TEXT_PREVIEW_CHUNK_BYTES,
       })
@@ -670,19 +684,19 @@ export function FilePreview({
         size: chunk.size,
         mtime: chunk.mtime,
       }
-      sharedFilePreviewCache.set(device.id, path, merged)
-      setState({ path, payload: { kind: "ready", result: merged } })
+      sharedFilePreviewCache.set(device.id, effectivePath, merged)
+      setState({ path: effectivePath, payload: { kind: "ready", result: merged } })
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
     } finally {
       setLoadingMore(false)
     }
-  }, [device, loadingMore, path, result, tunnelManager])
+  }, [device, effectivePath, loadingMore, result, tunnelManager])
 
   // Chunked download for partial text, media, or non-previewable binaries
   const [downloading, setDownloading] = useState(false)
   const download = useCallback(async () => {
-    if (!tunnelManager || !device) return
+    if (!tunnelManager || !device || !effectivePath) return
     const knownSize =
       payload?.kind === "ready"
         ? payload.result.size
@@ -710,7 +724,7 @@ export function FilePreview({
       setDownloading(true)
       try {
         while (true) {
-          const chunk = await tunnelManager.readFile(device, path, {
+          const chunk = await tunnelManager.readFile(device, effectivePath, {
             offsetBytes: offset,
             maxBytes: RPC_READ_CHUNK_BYTES,
           })
@@ -733,16 +747,16 @@ export function FilePreview({
       }
     }
 
-    const url = URL.createObjectURL(new Blob(parts as BlobPart[], { type: mimeOfPath(path) }))
+    const url = URL.createObjectURL(new Blob(parts as BlobPart[], { type: mimeOfPath(effectivePath) }))
     const a = document.createElement("a")
     a.href = url
-    a.download = devicePathBaseName(path) || "file"
+    a.download = devicePathBaseName(effectivePath) || "file"
     a.click()
     setTimeout(() => URL.revokeObjectURL(url), 5000)
-  }, [device, path, payload, t, tunnelManager])
+  }, [device, effectivePath, payload, t, tunnelManager])
 
-  const name = devicePathBaseName(path) || path
-  const parentLabel = useMemo(() => relativeParentLabel(path, cwd), [cwd, path])
+  const name = devicePathBaseName(effectivePath) || effectivePath
+  const parentLabel = useMemo(() => relativeParentLabel(effectivePath, cwd), [cwd, effectivePath])
   const isTextReady = Boolean(result && result.encoding === "utf8" && !isMediaKind(fileKind))
   const parsedJson = useMemo(
     () => (fileKind === "json" && isTextReady && result?.eof ? tryParseJsonPreview(result.content) : null),
@@ -769,11 +783,11 @@ export function FilePreview({
   )
 
   const saveEdit = async () => {
-    if (!tunnelManager || !device) return
+    if (!tunnelManager || !device || !effectivePath) return
     setSaving(true)
     try {
-      await tunnelManager.writeFile(device, path, draft, "utf8")
-      sharedFilePreviewCache.delete(device.id, path)
+      await tunnelManager.writeFile(device, effectivePath, draft, "utf8")
+      sharedFilePreviewCache.delete(device.id, effectivePath)
       setEditState(null)
       setDiskChanged(false)
       setNonce((n) => n + 1)
@@ -791,7 +805,7 @@ export function FilePreview({
     if (!active || !error) return []
     return [
       {
-        id: `file-preview-error:${path}`,
+        id: `file-preview-error:${effectivePath}`,
         tone: "danger",
         icon: "danger",
         label: t("preview.fileLoadFailed"),
@@ -802,8 +816,8 @@ export function FilePreview({
         },
       },
     ]
-  }, [active, error, path, t])
-  const hasStatusScope = useStatusCapsuleNotice(`file-preview:${path}`, previewErrorItems, 55)
+  }, [active, effectivePath, error, t])
+  const hasStatusScope = useStatusCapsuleNotice(`file-preview:${effectivePath}`, previewErrorItems, 55)
 
   const displaySize =
     payload?.kind === "ready"
@@ -818,19 +832,19 @@ export function FilePreview({
         (task) =>
           task.sourceKind === "device" &&
           task.sourceDeviceId === device.id &&
-          task.sourcePath === path &&
+          task.sourcePath === effectivePath &&
           isActiveTransferStatus(task.status)
       )
   )
   const saveCurrentFileToDrive = useCallback(() => {
-    if (!driveTransfers || !device) return
+    if (!driveTransfers || !device || !effectivePath) return
     driveTransfers.enqueueDeviceFile({
       device,
-      path,
+      path: effectivePath,
       name,
       ...(displaySize !== null ? { size: displaySize } : {}),
     })
-  }, [device, displaySize, driveTransfers, name, path])
+  }, [device, displaySize, driveTransfers, effectivePath, name])
   const driveQuota = driveTransfers?.quota ?? null
   const drivePendingBytes = driveTransfers?.pendingBytes ?? 0
   const driveLimitHint = useMemo(() => {
@@ -844,7 +858,9 @@ export function FilePreview({
       <FileBrowser
         tunnelManager={tunnelManager}
         device={device}
-        initialPath={path}
+        initialPath={effectivePath}
+        active={active}
+        onOpenFile={onOpenPath}
         onOpenInNewTab={onOpenInNewTab}
         layout="stack"
         flush={flush}
@@ -857,10 +873,10 @@ export function FilePreview({
     <div className={cn("flex min-h-0 flex-col", flush ? "gap-0" : "gap-2.5", className)}>
       {/* Header row: file icon, name + relative parent path, size, and compact actions */}
       <div className={cn("flex min-w-0 items-center gap-1.5", flush && "border-b border-border/60 px-3 py-1.5")}>
-        <FileTypeIcon path={path} className="size-4 shrink-0 text-muted-foreground" />
+        <FileTypeIcon path={effectivePath} className="size-4 shrink-0 text-muted-foreground" />
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="flex min-w-0 items-baseline gap-1.5">
-            <span className="truncate font-mono text-xs font-medium text-foreground" title={path}>
+            <span className="truncate font-mono text-xs font-medium text-foreground" title={effectivePath}>
               {name}
             </span>
             {displaySize !== null && (
@@ -870,7 +886,7 @@ export function FilePreview({
             )}
           </div>
           {parentLabel && (
-            <span className="truncate font-mono text-[10px] leading-tight text-muted-foreground/75" title={path}>
+            <span className="truncate font-mono text-[10px] leading-tight text-muted-foreground/75" title={effectivePath}>
               {parentLabel}
             </span>
           )}
@@ -975,13 +991,13 @@ export function FilePreview({
                 size="icon-xs"
                 aria-label={t("panel.editFile")}
                 title={t("panel.editFile")}
-                onClick={() => setEditState({ path, draft: result?.content ?? "" })}
+                onClick={() => setEditState({ path: effectivePath, draft: result?.content ?? "" })}
               >
                 <PencilIcon className="size-3.5" />
               </Button>
             )}
 
-            {isLocalDesktop && <LocalFileOpenButton path={path} variant="icon" />}
+            {isLocalDesktop && <LocalFileOpenButton path={effectivePath} variant="icon" />}
 
             {onOpenInNewTab && (
               <Button
@@ -1018,7 +1034,7 @@ export function FilePreview({
               aria-label={t("common.refresh")}
               title={t("common.refresh")}
               onClick={() => {
-                if (device) sharedFilePreviewCache.delete(device.id, path)
+                if (device && effectivePath) sharedFilePreviewCache.delete(device.id, effectivePath)
                 setNonce((n) => n + 1)
               }}
             >
@@ -1089,7 +1105,7 @@ export function FilePreview({
             variant="outline"
             size="xs"
             onClick={() => {
-              if (device) sharedFilePreviewCache.delete(device.id, path)
+              if (device && effectivePath) sharedFilePreviewCache.delete(device.id, effectivePath)
               setEditState(null)
               setDiskChanged(false)
               setNonce((n) => n + 1)
@@ -1108,7 +1124,7 @@ export function FilePreview({
             aria-label={name}
             value={draft}
             disabled={saving}
-            onChange={(e) => setEditState({ path, draft: e.target.value })}
+            onChange={(e) => setEditState({ path: effectivePath, draft: e.target.value })}
             onKeyDown={(e) => {
               if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
                 e.preventDefault()
@@ -1125,7 +1141,7 @@ export function FilePreview({
           />
         ) : error && !payload ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 rounded-2xl bg-background p-8 text-center">
-            <FileTypeIcon path={path} className="size-7 stroke-[1.5] text-muted-foreground" />
+            <FileTypeIcon path={effectivePath} className="size-7 stroke-[1.5] text-muted-foreground" />
             <p className="text-xs font-medium text-foreground">{t("preview.fileLoadFailed")}</p>
             {!hasStatusScope && <p className="max-w-sm break-words text-xs text-muted-foreground">{error}</p>}
             <Button type="button" variant="outline" size="sm" onClick={() => setNonce((n) => n + 1)}>
@@ -1140,7 +1156,7 @@ export function FilePreview({
           </div>
         ) : payload.kind === "binary_meta" ? (
           <FileFallbackActionCard
-            path={path}
+            path={effectivePath}
             name={name}
             size={payload.size}
             reason={payload.reason}
@@ -1154,7 +1170,7 @@ export function FilePreview({
             onSaveToDrive={driveEnabled ? saveCurrentFileToDrive : undefined}
           />
         ) : (fileKind === "image" || (fileKind === "svg" && viewMode === "rendered")) && blobUrl ? (
-          <ImageFileViewer blobUrl={blobUrl} name={name} path={path} />
+          <ImageFileViewer blobUrl={blobUrl} name={name} path={effectivePath} />
         ) : fileKind === "audio" && blobUrl ? (
           <AudioFileViewer blobUrl={blobUrl} name={name} size={payload.result.size} />
         ) : fileKind === "video" && blobUrl ? (
@@ -1164,14 +1180,14 @@ export function FilePreview({
             blobUrl={blobUrl}
             blob={previewBlob}
             name={name}
-            localPath={path}
+            localPath={effectivePath}
             isLocalDesktop={isLocalDesktop}
             downloading={downloading}
             onDownload={() => void download()}
           />
         ) : payload.result.encoding === "base64" ? (
           <FileFallbackActionCard
-            path={path}
+            path={effectivePath}
             name={name}
             size={payload.result.size}
             reason={isMediaKind(fileKind) ? "truncated" : "binary"}
@@ -1187,15 +1203,18 @@ export function FilePreview({
         ) : fileKind === "markdown" && viewMode === "rendered" ? (
           <DeviceMarkdownPreview
             content={payload.result.content}
-            path={path}
+            path={effectivePath}
+            cwd={cwd}
             tunnelManager={tunnelManager}
             device={device}
+            onOpenPath={onOpenPath}
+            threadEnv={threadEnv}
           />
         ) : fileKind === "html" && viewMode === "rendered" ? (
           <HtmlFileViewer
             content={payload.result.content}
             name={name}
-            localPath={path}
+            localPath={effectivePath}
             isLocalDesktop={isLocalDesktop}
             eof={payload.result.eof}
             loadedBytes={payload.result.bytes_read}
@@ -1204,13 +1223,13 @@ export function FilePreview({
             onLoadMore={() => void loadMoreText()}
           />
         ) : fileKind === "csv" && viewMode === "table" ? (
-          <CsvTableViewer text={payload.result.content} path={path} />
+          <CsvTableViewer text={payload.result.content} path={effectivePath} />
         ) : fileKind === "json" && viewMode === "tree" && parsedJson ? (
           <JsonTreeViewer value={parsedJson.value} />
         ) : fileKind === "json" && viewMode === "formatted" && parsedJson ? (
           <CodeFileViewer
             text={parsedJson.formatted}
-            path={path}
+            path={effectivePath}
             languageOverride="json"
             wrap={wrap}
             searchOpen={searchOpen}
@@ -1224,7 +1243,7 @@ export function FilePreview({
         ) : (
           <CodeFileViewer
             text={payload.result.content}
-            path={path}
+            path={effectivePath}
             targetLine={targetLine}
             lineNonce={lineNonce}
             wrap={wrap}
@@ -1247,6 +1266,7 @@ export function FileBrowser({
   tunnelManager,
   device,
   initialPath,
+  active = true,
   openFile,
   onOpenFile,
   onOpenInNewTab,
@@ -1258,6 +1278,8 @@ export function FileBrowser({
   tunnelManager: DeviceTunnelManager | null
   device: TunnelDevice | null
   initialPath?: string
+  /** False while hidden in an inactive side-panel tab so its error capsule stays scoped to the active tab. */
+  active?: boolean
   /** Open this file (a path the conversation pointed at); `nonce` reopens it after the user went back. */
   openFile?: { path: string; nonce: number } | null
   /**
@@ -1477,7 +1499,7 @@ export function FileBrowser({
   )
 
   const fileBrowserErrorItems = useMemo<StatusCapsuleItem[]>(() => {
-    if (!device || device.presence !== "online" || !error) return []
+    if (!active || !device || device.presence !== "online" || !error) return []
     return [
       {
         id: "file-browser-error",
@@ -1492,7 +1514,7 @@ export function FileBrowser({
         },
       },
     ]
-  }, [device, error, initialPath, listing?.path, load, loading, missingPath, t])
+  }, [active, device, error, initialPath, listing?.path, load, loading, missingPath, t])
 
   const hasStatusScope = useStatusCapsuleNotice("file-browser", fileBrowserErrorItems, 60)
 
@@ -1990,9 +2012,12 @@ export function FileBrowser({
               tunnelManager={tunnelManager}
               device={device}
               path={file}
+              cwd={listing?.path ?? initialPath}
               mtime={activeMtime}
+              active={active}
               flush={flush}
               onSaved={() => void load(listing?.path ?? initialPath)}
+              onOpenPath={(nextPath) => setFile(nextPath)}
               onOpenInNewTab={onOpenInNewTab ? () => onOpenInNewTab(file, listing?.path ?? initialPath) : undefined}
               className="flex-1"
             />
@@ -2027,8 +2052,11 @@ export function FileBrowser({
               tunnelManager={tunnelManager}
               device={device}
               path={file}
+              cwd={listing?.path ?? initialPath}
               mtime={activeMtime}
+              active={active}
               onSaved={() => void load(listing?.path ?? initialPath)}
+              onOpenPath={(nextPath) => (onOpenFile ? onOpenFile(nextPath) : setFile(nextPath))}
               onOpenInNewTab={onOpenInNewTab ? () => onOpenInNewTab(file, listing?.path ?? initialPath) : undefined}
               className="flex-1"
             />

@@ -83,7 +83,7 @@ import { SessionExpiredError } from "@/lib/auth/session"
 import { loadDeviceImage, sentPreview } from "@/lib/attachments/previews"
 import { driveRefHref } from "@/lib/drive/refs"
 import { inspectRpcError, isMissingCwdRpcError } from "@/lib/errors/rpc-error"
-import { fileRefOfUrl } from "@/lib/file-refs"
+import { resolveOpenTarget } from "@/lib/file-refs"
 import { PairingError } from "@/lib/mesh/pairing"
 import { isDesktopLocalTarget } from "@/lib/platform/local-file-actions"
 import { jitteredBackoffMs, sleepAbortableWithWake } from "@/lib/platform/network-wake"
@@ -124,7 +124,7 @@ import {
   toSessionLayoutTab,
   writeCachedSessionPanel,
 } from "@/lib/workbench/panel-tabs"
-import { canonicalFileTabPathKey, isUncPath, isWindowsPath, resolveDevicePath } from "@/lib/workbench/tree"
+import { canonicalFileTabPathKey, resolveDevicePath } from "@/lib/workbench/tree"
 import { randomUuid } from "@/lib/crypto/webcrypto"
 import { cn } from "@/lib/utils"
 import { signInNeeded, signInText } from "@/lib/workbench/sign-in"
@@ -2122,38 +2122,18 @@ export default function SessionWorkspacePage() {
         )
       },
       open: (target) => {
-        if (target.kind === "drive") {
-          router.push(driveRefHref(target.ref))
+        const resolved = resolveOpenTarget(target, cwd)
+        if (resolved.kind === "drive") {
+          router.push(driveRefHref(resolved.ref))
           return
         }
-        let path: string
-        let line: number | undefined
-        if (target.kind === "url") {
-          const url = target.url
-          const fileRef = fileRefOfUrl(url)
-          if (fileRef) {
-            path = resolveDevicePath(fileRef.path, cwd)
-            line = fileRef.line
-          } else {
-            let decodedUrl = url
-            try {
-              decodedUrl = decodeURIComponent(url)
-            } catch {
-              // Keep literal "%" in path as written.
-            }
-            const beforeHash = decodedUrl.split("#")[0] ?? ""
-            const isWinLocal = isWindowsPath(beforeHash) || (beforeHash.startsWith("\\\\") && isUncPath(beforeHash))
-            if (!isWinLocal && /^[a-z][a-z0-9+.-]*:/i.test(url)) {
-              openExternalUrl(url)
-              return
-            }
-            path = resolveDevicePath(beforeHash, cwd)
-          }
-        } else {
-          path = resolveDevicePath(target.path, cwd)
-          line = target.line
+        if (resolved.kind === "url") {
+          openExternalUrl(resolved.url)
+          return
         }
-        panelOpenRef.current.openPath(path, line)
+        if (resolved.path) {
+          panelOpenRef.current.openPath(resolved.path, resolved.line)
+        }
       },
       openSubagent: (subagentId, title) => {
         panelOpenRef.current.openSubagent(subagentId, title)
@@ -2419,6 +2399,7 @@ export default function SessionWorkspacePage() {
         deviceName={device?.name ?? deviceId}
         sessionId={sessionId}
         cwd={cwd}
+        cwdPending={Boolean(!cwd && connecting)}
         control={control}
         threadEnv={threadEnv}
         detail={prefs.subagentDetail ?? DEFAULT_SUBAGENT_DETAIL}

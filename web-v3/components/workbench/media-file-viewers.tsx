@@ -28,12 +28,14 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { ThreadEnvContext, useThreadEnv, type OpenTarget, type ThreadEnv } from "@/components/conversation/env"
 import { Markdown } from "@/components/conversation/markdown"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { resolveMarkdownLinkTarget } from "@/lib/file-refs"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
-import { getDesktopBridge, isDesktopApp, openDesktopTempPreview } from "@/lib/platform/desktop"
+import { getDesktopBridge, isDesktopApp, openDesktopTempPreview, openExternalUrl } from "@/lib/platform/desktop"
 import { isUsableLocalPath, runOpenLocalPath } from "@/lib/platform/local-file-actions"
 import {
   blobUrlToBase64,
@@ -1205,14 +1207,71 @@ function DeviceRelativeImage({
 export const DeviceMarkdownPreview = memo(function DeviceMarkdownPreview({
   content,
   path,
+  cwd,
   tunnelManager,
   device,
+  onOpenPath,
+  threadEnv,
 }: {
   content: string
   path: string
+  cwd?: string
   tunnelManager: DeviceTunnelManager | null
   device: TunnelDevice | null
+  onOpenPath?: (path: string, line?: number) => void
+  threadEnv?: ThreadEnv
 }) {
+  const parentEnv = useThreadEnv()
+  const baseEnv = threadEnv ?? parentEnv
+
+  const markdownEnv = useMemo<ThreadEnv>(
+    () => ({
+      ...baseEnv,
+      sessionMeta: baseEnv.sessionMeta ?? (cwd ? { id: "", agent: "", cwd, title: "" } : undefined),
+      open: (target: OpenTarget) => {
+        const resolved = resolveMarkdownLinkTarget(target, path, cwd, resolveRelativeDevicePath)
+        if (resolved.kind === "url") {
+          if (resolved.url.startsWith("#")) return
+          if (threadEnv) {
+            threadEnv.open(resolved)
+          } else if (isNativeMobileBridgeActive()) {
+            nativeOpenLink(resolved.url)
+          } else {
+            openExternalUrl(resolved.url)
+          }
+          return
+        }
+        if (resolved.kind === "drive") {
+          baseEnv.open(resolved)
+          return
+        }
+        const openResolvedFile = (filePath: string, line?: number) => {
+          if (!filePath) return
+          if (onOpenPath) {
+            onOpenPath(filePath, line)
+          } else if (threadEnv) {
+            threadEnv.open({ kind: "file", path: filePath, ...(line !== undefined ? { line } : {}) })
+          }
+        }
+        if (
+          resolved.docRelativePath &&
+          tunnelManager &&
+          device &&
+          device.presence === "online"
+        ) {
+          const docPath = resolved.docRelativePath
+          void tunnelManager
+            .statFile(device, docPath)
+            .then(() => openResolvedFile(docPath, resolved.line))
+            .catch(() => openResolvedFile(resolved.path, resolved.line))
+          return
+        }
+        openResolvedFile(resolved.path, resolved.line)
+      },
+    }),
+    [baseEnv, cwd, device, onOpenPath, path, threadEnv, tunnelManager]
+  )
+
   const ImageRenderer = useMemo(() => {
     function BoundDeviceImage({ src, alt, className }: React.ComponentProps<"img">) {
       return (
@@ -1231,7 +1290,9 @@ export const DeviceMarkdownPreview = memo(function DeviceMarkdownPreview({
 
   return (
     <div className="min-h-0 flex-1 overflow-auto overscroll-contain [scrollbar-gutter:stable] rounded-2xl bg-background px-5 py-4 text-sm">
-      <Markdown imageComponent={ImageRenderer}>{content}</Markdown>
+      <ThreadEnvContext.Provider value={markdownEnv}>
+        <Markdown imageComponent={ImageRenderer}>{content}</Markdown>
+      </ThreadEnvContext.Provider>
     </div>
   )
 })
