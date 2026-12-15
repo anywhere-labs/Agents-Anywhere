@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 import type { CallOptions, MeshCallRpc, RpcStream } from "meshcall/web"
 
@@ -176,5 +179,34 @@ describe("LAN Mode UI helpers & invariants", () => {
     expect(first.value).toEqual({ type: "snapshot" })
     expect(seenStreamOpts?.instance).toBe("local-dev")
     expect(seenStreamOpts?.itemSchema).toBeUndefined()
+  })
+
+  it("keeps DeviceLanSettings structured in 3 tiers with on-demand QR dialog and collapsed advanced network settings", () => {
+    const src = readFileSync(
+      path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../components/workbench/device-lan-settings.tsx"),
+      "utf8"
+    )
+    const deviceSettingsStart = src.indexOf("export function DeviceLanSettings")
+    expect(deviceSettingsStart).toBeGreaterThan(-1)
+    const deviceSettingsBody = src.slice(deviceSettingsStart, src.indexOf("export function RemoteHostLanSettings"))
+
+    // Opening Local Direct settings must NOT eagerly mint a 5-minute pairing QR token.
+    expect(deviceSettingsBody).not.toContain("createPairingQr")
+    expect(src).toContain("function LanPairingQrDialog")
+
+    // Ordering: Enable + Show QR -> Paired Devices -> Remote Access (Relay) -> Collapsed Advanced Network Settings.
+    const idxEnable = deviceSettingsBody.indexOf('t("lan.enableLabel")')
+    const idxShowQr = deviceSettingsBody.indexOf('t("lan.showQrButton")')
+    const idxPaired = deviceSettingsBody.indexOf('t("lan.pairedClientsTitle")')
+    const idxRelay = deviceSettingsBody.indexOf('t("lan.remoteAccessTitle")')
+    const idxAdvanced = deviceSettingsBody.indexOf('t("lan.advancedTitle")')
+    expect(idxEnable).toBeGreaterThan(-1)
+    expect(idxShowQr).toBeGreaterThan(idxEnable)
+    expect(idxPaired).toBeGreaterThan(idxShowQr)
+    expect(idxRelay).toBeGreaterThan(idxPaired)
+    expect(idxAdvanced).toBeGreaterThan(idxRelay)
+
+    // Advanced network settings live inside a default-collapsed native <details> disclosure.
+    expect(deviceSettingsBody).toContain('<details className="group rounded-2xl bg-card px-4">')
   })
 })
