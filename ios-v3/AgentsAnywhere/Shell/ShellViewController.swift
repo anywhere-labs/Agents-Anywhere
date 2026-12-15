@@ -384,7 +384,8 @@ private struct NativePrimarySidebarView: View {
             onSelectDestination: onSelectDestination
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .scrollEdgeEffectHidden(true, for: [.top, .bottom])
+        .scrollEdgeEffectStyle(.soft, for: .top)
+        .scrollEdgeEffectHidden(true, for: .bottom)
         .safeAreaBar(edge: .top, spacing: 0) {
             ChatSidebarHeaderView(
                 extraLeadingInset: metrics.extraLeadingInset,

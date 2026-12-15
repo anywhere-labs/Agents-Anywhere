@@ -41,7 +41,6 @@ struct SidebarView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.sidebarDrawerPresentation) private var drawerPresentation
 
     @AppStorage(SidebarPreferences.devicesExpandedKey) private var devicesExpanded = true
     @AppStorage(SidebarPreferences.pinnedExpandedKey) private var pinnedExpanded = true
@@ -130,14 +129,8 @@ struct SidebarView: View {
                 encryptedDevicePane(deviceID: deviceID)
             }
         )
-        .modifier(
-            SidebarEdgeFadeModifier(
-                presentation: drawerPresentation,
-                fallbackTopInset: safeAreaInsets.top + 44,
-                fallbackBottomInset: max(safeAreaInsets.bottom, 12) + 54
-            )
-        )
-        .scrollEdgeEffectHidden(true, for: [.top, .bottom])
+        .scrollEdgeEffectStyle(.soft, for: .top)
+        .scrollEdgeEffectHidden(true, for: .bottom)
         .safeAreaBar(edge: .bottom, spacing: 0) {
             bottomFloatingBar
         }
@@ -523,7 +516,8 @@ struct SidebarView: View {
             .padding(.bottom, 16)
         }
         .scrollIndicators(.hidden)
-        .scrollEdgeEffectHidden(true, for: [.top, .bottom])
+        .scrollEdgeEffectStyle(.soft, for: .top)
+        .scrollEdgeEffectHidden(true, for: .bottom)
         #if DEBUG
         .scrollPosition($debugScrollPosition)
         .task(id: model.mergedSessions.count) {
@@ -812,7 +806,8 @@ struct SidebarView: View {
             .padding(.bottom, 16)
         }
         .scrollIndicators(.hidden)
-        .scrollEdgeEffectHidden(true, for: [.top, .bottom])
+        .scrollEdgeEffectStyle(.soft, for: .top)
+        .scrollEdgeEffectHidden(true, for: .bottom)
     }
 
     // MARK: - Shared Project & Session Subtrees
@@ -1474,155 +1469,10 @@ private struct SidebarDrillDetailHost<Detail: View>: View {
     }
 }
 
-/// Symmetric top & bottom sidebar edge fade without `.soft` blur:
-/// - Both top and bottom edges share the exact same `fadeSpan` (56pt), overhang (10pt), and
-///   smooth cosine-eased alpha ramp so scrolling rows enter the top wordmark area and bottom
-///   floating Liquid Glass bar with identical visual softness and full-bleed screen-edge extent.
-/// - On the compact slide-over drawer (`.drawer`), the sidebar rests on an opaque solid
-///   `systemBackground` canvas; using two lightweight `.overlay` gradient strips instead of
-///   `.mask` produces mathematically identical pixels (`S·α + B·(1-α)`) with ZERO CoreAnimation
-///   offscreen render passes or FBO re-rasterization during 120Hz `scaleEffect` open/close motion.
-/// - On translucent native Liquid Glass split sidebars (`.nativeSidebar`), uses a `GeometryReader`-free
-///   `VStack` `.mask` with the exact same symmetric fade spec.
-private enum SidebarEdgeFadeSpec {
-    static let fadeSpan: CGFloat = 56
-    static let overhang: CGFloat = 10
-    /// Monotonic cosine-eased veil opacity (`1` at screen edge -> `0` at inner fade boundary).
-    static let ramp: [(fraction: Double, veilOpacity: Double)] = [
-        (0.00, 1.00),
-        (0.20, 0.94),
-        (0.40, 0.76),
-        (0.60, 0.44),
-        (0.80, 0.14),
-        (1.00, 0.00),
-    ]
-
-    static func topOverlayStops(height: CGFloat, background: Color) -> [Gradient.Stop] {
-        let total = max(1, height)
-        let span = min(fadeSpan, total)
-        let solidEnd = Double(max(0, total - span) / total)
-        let spanFrac = 1.0 - solidEnd
-        var stops: [Gradient.Stop] = [.init(color: background, location: 0)]
-        for step in ramp {
-            let loc = min(1, max(0, solidEnd + spanFrac * step.fraction))
-            stops.append(.init(color: background.opacity(step.veilOpacity), location: loc))
-        }
-        return stops
-    }
-
-    static func bottomOverlayStops(height: CGFloat, background: Color) -> [Gradient.Stop] {
-        let total = max(1, height)
-        let span = min(fadeSpan, total)
-        let fadeEnd = Double(span / total)
-        var stops: [Gradient.Stop] = []
-        for step in ramp.reversed() {
-            let loc = min(1, max(0, fadeEnd * (1.0 - step.fraction)))
-            stops.append(.init(color: background.opacity(step.veilOpacity), location: loc))
-        }
-        if fadeEnd < 0.999 {
-            stops.append(.init(color: background, location: 1))
-        }
-        return stops
-    }
-
-    static func topMaskStops(height: CGFloat) -> [Gradient.Stop] {
-        let total = max(1, height)
-        let span = min(fadeSpan, total)
-        let clearEnd = Double(max(0, total - span) / total)
-        let spanFrac = 1.0 - clearEnd
-        var stops: [Gradient.Stop] = [.init(color: .clear, location: 0)]
-        for step in ramp {
-            let loc = min(1, max(0, clearEnd + spanFrac * step.fraction))
-            stops.append(.init(color: .black.opacity(1.0 - step.veilOpacity), location: loc))
-        }
-        return stops
-    }
-
-    static func bottomMaskStops(height: CGFloat) -> [Gradient.Stop] {
-        let total = max(1, height)
-        let span = min(fadeSpan, total)
-        let fadeEnd = Double(span / total)
-        var stops: [Gradient.Stop] = []
-        for step in ramp.reversed() {
-            let loc = min(1, max(0, fadeEnd * (1.0 - step.fraction)))
-            stops.append(.init(color: .black.opacity(1.0 - step.veilOpacity), location: loc))
-        }
-        if fadeEnd < 0.999 {
-            stops.append(.init(color: .clear, location: 1))
-        }
-        return stops
-    }
-}
-
-private struct SidebarEdgeFadeModifier: ViewModifier {
-    let presentation: SidebarDrawerPresentation
-    let fallbackTopInset: CGFloat
-    let fallbackBottomInset: CGFloat
-
-    @State private var measuredSafeAreaInsets = EdgeInsets()
-
-    func body(content: Content) -> some View {
-        if presentation == .nativeSidebar {
-            let topHeight = max(measuredSafeAreaInsets.top, fallbackTopInset) + SidebarEdgeFadeSpec.overhang
-            let bottomHeight = max(measuredSafeAreaInsets.bottom, fallbackBottomInset) + SidebarEdgeFadeSpec.overhang
-            content
-                .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { newInsets in
-                    if abs(measuredSafeAreaInsets.top - newInsets.top) > 0.5
-                        || abs(measuredSafeAreaInsets.bottom - newInsets.bottom) > 0.5 {
-                        measuredSafeAreaInsets = newInsets
-                    }
-                }
-                .mask {
-                    VStack(spacing: 0) {
-                        LinearGradient(
-                            stops: SidebarEdgeFadeSpec.topMaskStops(height: topHeight),
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                        .frame(height: topHeight)
-
-                        Color.black
-                            .frame(maxHeight: .infinity)
-
-                        LinearGradient(
-                            stops: SidebarEdgeFadeSpec.bottomMaskStops(height: bottomHeight),
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                        .frame(height: bottomHeight)
-                    }
-                    .ignoresSafeArea()
-                }
-        } else {
-            let topHeight = fallbackTopInset + SidebarEdgeFadeSpec.overhang
-            let bottomHeight = fallbackBottomInset + SidebarEdgeFadeSpec.overhang
-            let bg = Color(uiColor: .systemBackground)
-            content
-                .overlay {
-                    VStack(spacing: 0) {
-                        LinearGradient(
-                            stops: SidebarEdgeFadeSpec.topOverlayStops(height: topHeight, background: bg),
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                        .frame(height: topHeight)
-
-                        Spacer(minLength: 0)
-
-                        LinearGradient(
-                            stops: SidebarEdgeFadeSpec.bottomOverlayStops(height: bottomHeight, background: bg),
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                        .frame(height: bottomHeight)
-                    }
-                    .ignoresSafeArea()
-                    .allowsHitTesting(false)
-                }
-        }
-    }
-}
-
+/// 2-pane horizontal slide track modeled on `web-v3`'s `workbench-sidebar.tsx`.
+/// Observing `SidebarDrillState` exclusively here keeps `SidebarView.body`, `homePane`,
+/// and `encryptedDevicePane` completely idle during Enter/Exit, while driving pure
+/// CoreAnimation GPU `offset` + `opacity`.
 private struct SidebarDrillTrack<Home: View, Detail: View>: View {
     let drill: SidebarDrillState
     let reduceMotion: Bool
