@@ -20,6 +20,7 @@ import { toast } from "sonner"
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { PendingPairingsList } from "@/components/desktop/pending-pairings-list"
 import { DropdownSelect } from "@/components/dropdown-select"
+import { HelpLearnMoreLink } from "@/components/help/help-learn-more-link"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -374,7 +375,13 @@ function LanPairingQrDialog({
   )
 }
 
-export function DeviceLanSettings({ active }: { active: boolean }) {
+export function DeviceLanSettings({
+  active,
+  onNavigateHelp,
+}: {
+  active: boolean
+  onNavigateHelp?: () => void
+}) {
   const { t } = useI18n()
   const { refreshDesktopState, refreshLanPeers } = useWorkbench()
   const { openAddLanDevice } = useWorkbenchUi()
@@ -583,7 +590,15 @@ export function DeviceLanSettings({ active }: { active: boolean }) {
     <div className="space-y-6">
       {/* Tier 1: Inbound Local Network Access + On-Demand QR Pairing + Paired Devices */}
       <Card>
-        <Row label={t("lan.enableLabel")} hint={t("lan.enableHint")}>
+        <Row
+          label={t("lan.enableLabel")}
+          hint={
+            <>
+              {t("lan.enableHint")}
+              <HelpLearnMoreLink href="/help/local-direct" onNavigate={onNavigateHelp} />
+            </>
+          }
+        >
           {status.last_error && <Badge variant="destructive">{t("lan.statusError")}</Badge>}
           <Switch
             checked={status.enabled}

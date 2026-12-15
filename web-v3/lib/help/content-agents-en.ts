@@ -39,8 +39,8 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
                 body: "If `claude` is already installed on your computer, Agents Anywhere detects it automatically. Otherwise open the device page, click **Claude Code**, and install via official script, Homebrew, WinGet, or npm.",
               },
               {
-                title: "Sign in or connect via Model Gateway",
-                body: "For an official subscription, sign in under **Claude Code Settings › General**. To use Tokens Anywhere or a custom provider, sync it in **Settings (⌘,) › Account & Cloud › Model Gateway** and pick a model under **Models & Usage**.",
+                title: "Sign in or configure via Model Gateway",
+                body: "For an official subscription, sign in under **Claude Code Settings › General**. To use Tokens Anywhere or a custom provider, apply a profile directly from **Settings (⌘,) › Model Gateway** (also works offline on Desktop) or switch anytime under **Models & plans**.",
               },
               {
                 title: "Start or resume conversations",
@@ -69,7 +69,7 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
               ],
               [
                 "Subscription quota windows",
-                "When signed in with an official account, view your 5-hour and weekly quota windows under **Claude Code Settings › Models & Usage**.",
+                "When signed in with an official account, view your 5-hour and weekly quota windows under **Claude Code Settings › Models & plans**.",
               ],
               [
                 "Queue & steer while running",
@@ -100,7 +100,7 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
             type: "figure",
             srcDark: "/help/img/settings-agent-dark.png",
             srcLight: "/help/img/settings-agent-light.png",
-            alt: "Agent Settings dialog showing General, Models & Usage, Launch tabs and per-agent proxy",
+            alt: "Agent Settings dialog showing General, Models & plans, Launch tabs and per-agent proxy",
             caption:
               "Device page › Agent Settings: manage sign-in, subscription quotas, model providers, and an isolated proxy for each agent.",
             aspect: "dialog",
@@ -146,7 +146,7 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
               },
               {
                 title: "Use ChatGPT sign-in or Model Gateway",
-                body: "Sign in under **Codex Settings › General** to use your ChatGPT subscription, or pick a synced provider model under **Models & Usage › Model Gateway**.",
+                body: "Sign in under **Codex Settings › General** to use your ChatGPT subscription, or apply a saved provider directly from **Model Gateway** (no background proxy needed).",
               },
               {
                 title: "Keep terminal sessions in sync",
@@ -187,7 +187,7 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
               ],
               [
                 "Subscription quota windows",
-                "When signed in with ChatGPT, inspect your remaining quota windows under **Codex Settings › Models & Usage**.",
+                "When signed in with ChatGPT, inspect your remaining quota windows under **Codex Settings › Models & plans**.",
               ],
             ],
           },
@@ -242,7 +242,7 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
               },
               {
                 title: "Sign in to your account",
-                body: "Open **Antigravity Settings › General** and click sign in (`agy acp --login`), then complete authorization in your browser.",
+                body: "Open **Antigravity Settings › General** and click sign in (`agy login`), then complete authorization in your browser.",
               },
             ],
           },
@@ -288,7 +288,7 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
           {
             type: "bullets",
             items: [
-              "**Multi-model & provider support**: Use official sign-in or configure Gemini / OpenAI-compatible providers under **Models & Usage**.",
+              "**Multi-model & provider support**: Use official sign-in or configure Gemini / OpenAI-compatible providers via **Model Gateway** or **Model providers**; live context compaction progress and summaries appear automatically during long turns.",
               "**Image attachments & approvals**: Paste screenshots directly into chat and approve tool actions from desktop or mobile.",
               "**Isolated network proxy**: Configure an Antigravity-only proxy under **Antigravity Settings › General › Network Proxy** and click **Restart**.",
             ],
@@ -319,6 +319,7 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
     agentIds: ["dsh"],
     actions: [
       { href: "https://dshdesktop.cn", label: "Download latest DSH Next", variant: "default" },
+      { href: "https://github.com/anywhere-labs/dsh-agent-bridge", label: "Plugin Repository", variant: "outline" },
     ],
     sections: [
       {
@@ -352,7 +353,7 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
         blocks: [
           {
             type: "prose",
-            text: "If you use the official **DSH Desktop** app, install the bridge plugin manually from its Plugins page via **npm package**:",
+            text: "If you use the official **DSH Desktop** app, install the standalone bridge plugin manually from its Plugins page via **npm package** (source and full instructions at [anywhere-labs/dsh-agent-bridge](https://github.com/anywhere-labs/dsh-agent-bridge)):",
           },
           {
             type: "steps",
@@ -442,7 +443,7 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
               "**Reuses your WorkBuddy account and models**: Once WorkBuddy Desktop is signed in, Agents Anywhere detects your account and loads your available models automatically—no extra login or API key needed.",
               "**Syncs existing history**: Conversations created in WorkBuddy Desktop appear in your sidebar so you can pick them up from phone, web, or another laptop.",
               "**Full tool timelines**: File reads, edits, and shell commands with their outputs are enriched locally and shown inline alongside replies.",
-              "**Local-first bridge**: Communication with WorkBuddy stays on your computer first, then travels over your computer's Standard Protection or End-to-End Encrypted tunnel.",
+              "**Direct local connection**: Communication with WorkBuddy stays on your computer, then travels over your computer's Standard Protection or End-to-End Encrypted connection.",
             ],
           },
         ],
@@ -522,7 +523,7 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
             type: "bullets",
             items: [
               "**Keep WorkBuddy Desktop running**: Supported on macOS and Windows desktops. If you quit WorkBuddy Desktop, reopen it to reconnect (headless Linux servers aren't supported).",
-              "**Official sign-in or Model Gateway**: Uses your WorkBuddy Desktop account by default, or turn on **Connect to Model Gateway** under **WorkBuddy Settings › Model Providers** to expose all synced models directly inside WorkBuddy.",
+              "**Uses your WorkBuddy account and models**: WorkBuddy uses the account and models configured inside WorkBuddy Desktop (shown as read-only in Model Gateway). Manage WorkBuddy models directly in WorkBuddy Desktop.",
               "**Tool permissions**: Tool execution follows the safety rules configured inside WorkBuddy Desktop.",
             ],
           },
@@ -585,37 +586,43 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
                 id: "pi",
                 name: "Pi",
                 summary:
-                  "First-party native integration over `pi --mode rpc` (no `npx` bridge needed), supporting permission & Plan modes, Project Trust approval, native fork & non-destructive tree rewind, live compaction progress, `!` shell shortcuts, `xhigh` / `max` thinking levels, and multi-provider models.",
+                  "First-party native integration with local `pi` (no `npx` bridge needed), supporting permission & Plan modes, Project Trust approval, native fork & non-destructive tree rewind, live compaction progress, `!` shell shortcuts, `xhigh` / `max` thinking levels, and native Model Gateway configuration.",
+              },
+              {
+                id: "omp",
+                name: "Oh My Pi",
+                summary:
+                  "Connects natively over ACP (`omp acp`) with one-click install, `omp login`, `omp update`, Plan mode, thinking levels, and multi-protocol Model Gateway configuration with lossless restore.",
               },
               {
                 id: "qwen",
                 name: "Qwen Code",
                 summary:
-                  "Connects via `qwen --acp` with official script, npm, or Homebrew installation and custom model providers.",
+                  "Connects via `qwen --acp` with official script, npm, or Homebrew installation and Model Gateway configuration.",
               },
               {
                 id: "kimi",
                 name: "Kimi Code",
                 summary:
-                  "Connects via `kimi acp` with one-click install, sign-in, and multi-provider switching.",
+                  "Connects via `kimi acp` with one-click install, sign-in, and Model Gateway switching.",
               },
               {
                 id: "minimax",
                 name: "MiniMax Code",
                 summary:
-                  "Auto-detects `mcode` (`mcode acp`) with account sign-in/out and custom provider endpoints.",
+                  "Auto-detects `mcode` (`mcode acp`) with account sign-in/out and Model Gateway custom endpoints.",
               },
               {
                 id: "kilo",
                 name: "Kilo Code",
                 summary:
-                  "Connects via `kilo acp` with one-click npm (`@kilocode/cli`) install and native account sign-in (not routed through the local Model Gateway).",
+                  "Connects via `kilo acp` with one-click npm (`@kilocode/cli`) install, native sign-in, and native Model Gateway direct configuration.",
               },
               {
                 id: "goose",
                 name: "Goose",
                 summary:
-                  "Connects via `goose acp` with official script or Homebrew (`block-goose-cli`) install, `goose configure` setup, and OpenAI / Anthropic custom providers.",
+                  "Connects via `goose acp` with official script or Homebrew (`block-goose-cli`) install, `goose configure` setup, and multi-protocol Model Gateway support.",
               },
               {
                 id: "qoder",
@@ -665,8 +672,8 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
               ],
               [
                 "Built-in examples",
-                "OpenCode, Cursor CLI, Qwen Code, Kimi Code, MiniMax Code, Kilo Code, Goose, Qoder, CodeBuddy, GitHub Copilot, Pi, Amp, Auggie",
-                "Claude Code, Codex, DeepSeek Harness, WorkBuddy",
+                "Antigravity (native-enhanced ACP), Oh My Pi, OpenCode, Cursor CLI, Qwen Code, Kimi Code, MiniMax Code, Kilo Code, Goose, Qoder, CodeBuddy, GitHub Copilot, Amp, Auggie",
+                "Claude Code, Codex, DeepSeek Harness, WorkBuddy, Pi",
               ],
               [
                 "Capabilities",

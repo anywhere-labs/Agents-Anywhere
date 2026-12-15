@@ -945,7 +945,10 @@ export function DeviceSettingsDialog({
 
           {shown === "lan" &&
             (isLocal && localBridge?.lan ? (
-              <DeviceLanSettings active={open && shown === "lan"} />
+              <DeviceLanSettings
+                active={open && shown === "lan"}
+                onNavigateHelp={() => onOpenChange(false)}
+              />
             ) : device ? (
               <RemoteHostLanSettings
                 active={open && shown === "lan"}

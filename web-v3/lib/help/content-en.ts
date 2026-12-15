@@ -58,6 +58,11 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
                 body: "How the isolated Service, Terminal, and per-Agent network proxies work and how to configure each one.",
               },
               {
+                href: "/help/local-direct",
+                title: "Local Direct (LAN mode)",
+                body: "Connect directly over the same Wi-Fi or Tailscale network without signing in—always end-to-end encrypted with optional 1-hop relay.",
+              },
+              {
                 href: "/help/security",
                 title: "Security & encryption",
                 body: "Standard Protection vs. End-to-End Encryption, 8-character security code pairing, and Sync Encryption (PIN).",
@@ -70,7 +75,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               {
                 href: "/help/agents",
                 title: "Agents & updates",
-                body: "Automatic agent discovery, version checks and one-click updates, three model sources, and subscription usage.",
+                body: "Automatic discovery of 19 built-in agents, version checks and one-click updates, two ways to configure models, and subscription usage.",
               },
               {
                 href: "/help/credentials",
@@ -110,7 +115,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               {
                 href: "/help/agents/more",
                 title: "More agents (ACP & AAP)",
-                body: "OpenCode, Cursor, Kilo Code, Goose, Pi, other built-in CLI agents, and how to add custom ACP or native AAP agents.",
+                body: "OpenCode, Cursor, Oh My Pi, Pi, Kilo Code, Goose, Qoder, CodeBuddy, and how to add custom ACP or native AAP agents.",
               },
               {
                 href: "/help/workspace",
@@ -148,7 +153,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               {
                 question: "Can I use Agents Anywhere without signing in?",
                 answer:
-                  "Yes. The Desktop app (macOS, Windows, Linux) works completely offline for local agents, conversations, files, and terminals. You only need a cloud account when you want remote access from another device, cross-device sync, or device sharing.",
+                  "Yes. The Desktop app (macOS, Windows, Linux) works offline for local agents, conversations, files, and terminals, and you can also turn on **Local Direct** to pair a phone, tablet, or another laptop on the same Wi-Fi or Tailscale network (see [Local Direct](/help/local-direct)). Signing in to your account is recommended for the full cross-device experience—reaching your computers from anywhere on mobile or web, receiving push alerts and Live Activities, syncing Model Gateway profiles across devices, and using Cloud Drive, Port Previews, and Device Sharing.",
               },
               {
                 question: "Why didn't changing my proxy affect my agent—or why did it break sign-in?",
@@ -204,7 +209,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
         blocks: [
           {
             type: "prose",
-            text: "Desktop works right away with zero account required. Sign in whenever you want to reach your computers from other devices:",
+            text: "Signing in to a cloud account is recommended for the complete cross-device experience (access from anywhere, push alerts & Live Activities, synced settings, and Cloud Drive). Desktop also lets you start locally offline and sign in anytime from the bottom-left menu:",
           },
           {
             type: "table",
@@ -212,7 +217,8 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
             rows: [
               ["Local agents, conversations, files, and terminals", "Full access", "Full access"],
               ["Orches @ mentions across chats on this computer", "Available", "Available, plus cross-computer orchestration"],
-              ["Remote access from phone, web, or another laptop", "Not available", "Available (Standard Protection or End-to-End Encryption)"],
+              ["Same Wi-Fi or Tailscale Local Direct (phone / another laptop)", "Available (turn on Local Direct, no sign-in)", "Available (plus 1-hop relay via online computer)"],
+              ["Internet & web browser remote access", "Not available", "Available (Standard Protection or End-to-End Encryption)"],
               ["Synced Model Gateway and preferences", "Saved on this computer only", "Automatically synced across your clients"],
               ["Cloud Drive transfers, Port Previews, and Device Sharing", "Not available", "Available"],
             ],
@@ -343,14 +349,34 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
         ],
       },
       {
+        id: "offline-lan",
+        title: "Use on Local Network Without Signing In",
+        keywords: ["lan", "local direct", "offline", "no sign-in", "wifi", "tailscale", "relay"],
+        blocks: [
+          {
+            type: "prose",
+            text: "To control a work computer on the same Wi-Fi or Tailscale network from your phone or tablet without signing in to a cloud account, tap **Use on Local Network** at the bottom of the mobile sign-in screen:",
+          },
+          {
+            type: "bullets",
+            items: [
+              "**Direct connection on the same network**: Both devices must share the same Wi-Fi or virtual private network (such as Tailscale). Scan the QR code from your computer's **Local Direct** settings for one-step end-to-end encrypted pairing, or pick a nearby device / enter an address and verify the 8-character security code.",
+              "**Single-host connection with automatic relayed devices**: Offline mobile mode connects to one host computer at a time. Any Local Direct devices that host allows relaying appear automatically with no extra pairing needed.",
+              "**Switch hosts or sign in anytime**: Once connected, mobile **Settings** shows the connected computer name with **Device Settings** and **Disconnect** buttons. Disconnect to return to the sign-in screen, pick another host, or sign in to a cloud account. See [Local Direct (LAN Mode)](/help/local-direct) for details.",
+            ],
+          },
+        ],
+      },
+      {
         id: "notifications-and-live",
         title: "Notifications, Live Activities & Background Limits",
-        keywords: ["notifications", "push permission", "dynamic island", "live activities", "ongoing notification", "background", "battery"],
+        keywords: ["notifications", "push permission", "dynamic island", "live activities", "ongoing notification", "background", "battery", "shared notifications"],
         blocks: [
           {
             type: "bullets",
             items: [
-              "**Enable push notifications**: Allow notifications after sign-in so you hear right away when an agent finishes a long task, hits an error, or waits for command approval.",
+              "**Enable push notifications**: Allow notifications after sign-in so you hear right away when an agent finishes a long task, hits an error, or waits for command approval. Manually stopping a turn stays silent instead of firing an extra completion alert.",
+              "**Opt-in shared device alerts**: Notifications for shared devices start off to prevent noise; turn on **Receive shared & collaborator notifications** under **Settings › Notifications** if you want alerts for shared computers.",
               "**iOS Dynamic Island & Lock Screen Live Activities**: On iPhone, pin an active conversation to a **Live Activity** so you can glance at task progress or pending approvals on your Lock Screen and Dynamic Island without unlocking.",
               "**Android live ongoing notifications**: On Android, pin an active conversation to a live notification to track progress from the shade and jump straight back into the chat.",
               "**Privacy on End-to-End Encrypted computers**: Push alerts from encrypted computers notify you that attention is needed without including conversation snippets.",
@@ -365,18 +391,19 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
       },
       {
         id: "tablet-and-layout",
-        title: "iPad, Android Tablet & Foldable Split View",
-        keywords: ["ipad", "tablet", "foldable", "split view", "pinch zoom", "terminal"],
+        title: "Split View, Touch Files & In-App Updates",
+        keywords: ["ipad", "tablet", "foldable", "split view", "pinch zoom", "terminal", "new folder", "hdr", "updates", "help center"],
         blocks: [
           {
             type: "prose",
-            text: "On larger screens, the native mobile apps automatically adapt into a desktop-class multi-column layout:",
+            text: "On larger screens, the native mobile apps automatically adapt into a desktop-class multi-column layout alongside touch-first file and update features:",
           },
           {
             type: "bullets",
             items: [
               "**Adaptive split view**: On iPad, Android tablets, and unfolded foldables, the sidebar device/project list and active conversation stay visible side by side for effortless multitasking.",
-              "**Touch-friendly files & terminals**: Image previews support smooth **two-finger pinch zoom**, paired with touch-ready interactive terminals and Cloud Drive uploads/downloads.",
+              "**Touch-friendly files, New Folder & photo compatibility**: Image previews support smooth **two-finger pinch zoom**; you can create a **New Folder** directly inside the directory picker when starting a chat; and iOS automatically converts HDR or incompatible photo formats to standard SDR on upload so every agent reads them reliably.",
+              "**In-app updates & Help Center**: Mobile apps automatically check for new releases (with direct in-app APK download and install on Android direct builds) and open this Help Center directly from Settings.",
             ],
           },
         ],
@@ -454,8 +481,8 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
           {
             type: "bullets",
             items: [
-              "**General**: Dark/Light/System theme, display language, Desktop launch at login and background tray behavior, sidebar translucency, Service Network Proxy, default step detail levels for the main conversation and side panel subagents (Minimal / Compact / Standard / Detailed; side panel subagents default to Detailed), and what `Enter` does while an agent is running (**Queue** or **Steer**).",
-              "**Notifications**: Completion and approval alerts, notification sounds, and web/system push settings.",
+              "**General**: Dark/Light/System theme, display language, Desktop launch at login and background tray behavior, sidebar and window translucency, moving newly active chats to the top on send, **Show feature tips** on the New Conversation screen (plus **Restore hidden tips**), Service Network Proxy, default step detail levels for the main conversation and side panel subagents (Minimal / Compact / Standard / Detailed; side panel subagents default to Detailed), and what `Enter` does while an agent is running (**Queue** or **Steer**).",
+              "**Notifications**: Completion and approval alerts, notification sounds, web/system push settings, and opt-in **Receive shared & collaborator notifications** (off by default; manual stops stay silent).",
               "**Advanced**: Header blur, sidebar drag-to-reorder, replay welcome tour, trusted device fingerprints stored in this client, cache cleanup, and Desktop factory reset.",
               "**Developer**: Local connection service status, data directory path, experimental toggles including the built-in **Orches Assistant** (with optional homepage switch), and connection diagnostics.",
               "**About**: App version, Desktop update check, release notes, and open-source notices.",
@@ -476,9 +503,9 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
             type: "bullets",
             items: [
               "**Account**: Profile details, role, plan allowances (devices, Cloud Drive space, retention days, max file size), mobile QR sign-in, and sign-out.",
-              "**Model Gateway**: Manage Tokens Anywhere (with live balance & top-up) and custom multi-protocol providers (OpenAI / Responses / Anthropic / Gemini), sync them to online computers' local routing engines in one step, and switch models per agent; see [Model Gateway](/help/credentials).",
+              "**Model Gateway**: Manage Tokens Anywhere (with live balance & top-up) and custom multi-protocol providers (OpenAI / Responses / Anthropic / Gemini), and write clean native configurations directly to your online computers; see [Model Gateway](/help/credentials).",
               "**Cloud Services**: Cloud Drive storage summary and Port Previews status (when enabled by your server).",
-              "**Orches**: Toggle the Orches sidebar entry, install or update the local `orches` CLI and Agent Skills on Desktop, and mount external MCP tool servers. (The experimental built-in Orches Assistant toggle lives under **Settings › This App › Developer**.)",
+              "**Orches**: Toggle the Orches sidebar entry, install or update the local `anywhere-cli` / `orches` commands and Agent Skills on Desktop, and mount external MCP tool servers. (The experimental built-in Orches Assistant toggle lives under **Settings › This App › Developer**.)",
               "**Authorized Apps**: Review and revoke external apps or tools authorized to access your devices.",
               "**Sync Encryption (PIN)**: Optional passphrase that locks your cloud-synced Model Gateway providers and Orches history.",
             ],
@@ -488,7 +515,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
       {
         id: "device-settings",
         title: "Device Settings (Per Computer)",
-        keywords: ["device name", "color", "idle sleep", "sort", "remote", "encryption", "external control", "sharing", "hidden"],
+        keywords: ["device name", "color", "idle sleep", "sort", "local direct", "lan", "remote", "encryption", "external control", "sharing", "hidden"],
         blocks: [
           {
             type: "prose",
@@ -498,9 +525,10 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
             type: "bullets",
             items: [
               "**General**: Computer name, sidebar color swatch, idle sleep timeout, sidebar project sort order (Recent or Manual), default folder for temporary chats, Terminal Proxy, **Remote App Updates**, hardware summary, and sign-out / unbind.",
+              "**Local Direct**: Allow incoming connections over the same Wi-Fi or Tailscale network, show one-time pairing QR codes, manage paired local devices, choose which added Local Direct devices can be accessed remotely via this host, and adjust advanced port or network interface options; see [Local Direct (LAN Mode)](/help/local-direct).",
               "**Remote & Encryption**: Turn remote access on or off, switch between **Standard Protection** and **End-to-End Encryption**, approve pending pairings, remove Approved Devices, and view the security fingerprint.",
               "**External Control**: Separate toggles for **Local External Tools** and **Cloud External Tools** (Orches & MCP).",
-              "**Sharing**: Master sharing toggle, time-limited invite links, and collaborator management.",
+              "**Sharing**: Master sharing toggle, time-limited invite links, live collaborator presence, and collaborator management.",
               "**Hidden**: View and restore any projects or conversations you hid on this computer.",
             ],
           },
@@ -508,9 +536,9 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
             type: "figure",
             srcDark: "/help/img/settings-device-dark.png",
             srcLight: "/help/img/settings-device-light.png",
-            alt: "Device Settings dialog showing General, Remote & Encryption, External Control, Hidden tabs, and Terminal Proxy",
+            alt: "Device Settings dialog showing General, Local Direct, Remote & Encryption, External Control, Sharing, and Hidden tabs",
             caption:
-              "Device Settings: configure name, color, sleep, Terminal Proxy, Remote App Updates, protection level, external control, sharing, and hidden items per computer.",
+              "Device Settings: configure general preferences, Local Direct, protection level, external control, sharing, and hidden items per computer.",
             aspect: "dialog",
           },
           {
@@ -533,7 +561,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
             type: "bullets",
             items: [
               "**General**: Enable or disable the agent, inspect live process status and restart it, check its version and run **Check for updates / Update now**, sign in or out of the agent's own account, configure an Agent-only Network Proxy, manage scratch folders, and adjust agent-specific options like automatic titles (Codex) or conversation storage (Antigravity).",
-              "**Models & Usage (or Model Providers)**: View official subscription quotas and switch cleanly between **Official Sign-In** and **Model Gateway** (with native models first and an expandable full cross-protocol list).",
+              "**Models & plans (or Model providers)**: View official subscription quotas and switch cleanly between **Official Sign-In** and **Model Gateway** (direct native config with vendor/model filtering and one-click restore).",
               "**Launch**: Override the executable path, customize startup arguments, and set write-only environment variables.",
             ],
           },
@@ -655,6 +683,177 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
     ],
   },
 
+  "local-direct": {
+    id: "local-direct",
+    title: "Local Direct (LAN Mode)",
+    description:
+      "Connect your phone, tablet, or another laptop straight to a work computer on the same Wi-Fi, office network, or Tailscale virtual network—even without signing in to a cloud account. This chapter covers enabling it, QR vs. security-code pairing, 1-hop relay, and boundaries.",
+    keywords: [
+      "local direct",
+      "lan",
+      "offline",
+      "no sign-in",
+      "wifi",
+      "tailscale",
+      "virtual lan",
+      "qr pairing",
+      "nearby discovery",
+      "security code",
+      "relay",
+      "use on local network",
+    ],
+    actions: [{ href: "/help/security", label: "Security & pairing guide", variant: "outline" }],
+    sections: [
+      {
+        id: "what-is-local-direct",
+        title: "When to Use Local Direct",
+        keywords: ["offline", "lan", "wifi", "tailscale", "e2ee"],
+        blocks: [
+          {
+            type: "prose",
+            text: "When your devices share a home Wi-Fi, office network, or virtual private network (such as Tailscale or ZeroTier), turn on **Local Direct** to connect your phone, tablet, or second computer directly—**even completely offline without a cloud account**.",
+          },
+          {
+            type: "bullets",
+            items: [
+              "**Works completely offline**: As long as both devices are on the same network (such as the same Wi-Fi or Tailscale network), traffic flows directly peer-to-peer without passing through any cloud server.",
+              "**End-to-end encrypted by default**: Every Local Direct connection enforces end-to-end encryption. First-time access requires QR pairing or an 8-character security code check; unapproved clients cannot connect.",
+              "**Works alongside a cloud account too**: Desktop can stay signed in to your cloud account while hosting Local Direct connections—or act as a relay host so your other devices can safely reach local-only workstations on the same LAN.",
+            ],
+          },
+        ],
+      },
+      {
+        id: "enable-on-computer",
+        title: "Turn On Local Direct on Your Computer",
+        keywords: ["enable", "qr code", "offline", "bottom-left", "port", "interfaces", "custom endpoint"],
+        blocks: [
+          {
+            type: "steps",
+            items: [
+              {
+                title: "Open “Device Settings › Local Direct”",
+                body: "Open **Device Settings › Local Direct** for this computer. When Desktop is offline, you can also click the **QR code button** in the bottom-left sidebar footer to jump straight there.",
+              },
+              {
+                title: "Turn on “Allow local network connections”",
+                body: "This switch starts off by default. Turning it on starts listening on your local network and automatically detects usable LAN and virtual-LAN addresses.",
+              },
+              {
+                title: "Show a pairing QR code or adjust advanced network options",
+                body: "When ready to pair a phone or laptop, click **Scan to Pair** to mint a one-time QR code valid for 5 minutes (with a copyable pairing link). Need a custom port (default `17420`), same-Wi-Fi nearby discovery, specific network interfaces, or a custom Tailscale / port-mapped address? Expand **Advanced Network Settings** at the bottom.",
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "two-pairing-ways",
+        title: "Two Ways to Pair: QR Scan vs. Nearby Discovery / Address",
+        keywords: ["qr code", "nearby discovery", "manual address", "8-character security code", "pairing"],
+        blocks: [
+          {
+            type: "table",
+            head: ["Method", "How It Works", "8-Character Code Check Needed?"],
+            rows: [
+              [
+                "**Scan QR Code (Recommended)**",
+                "Click **Scan to Pair** on the host computer and scan the code on your phone (or paste the one-time pairing link into **Add Local Direct Device** on another computer)",
+                "No (the one-time QR code establishes trust directly in one step)",
+              ],
+              [
+                "**Nearby Discovery / Manual Address**",
+                "Pick the computer from the same-Wi-Fi nearby list, or type its `IP:port` / Tailscale address",
+                "Yes—verify the 8-character security code on both screens and click **Codes Match, Allow** on the host computer",
+              ],
+            ],
+          },
+          {
+            type: "callout",
+            title: "Managing paired local devices & instant revocation",
+            text: "Paired clients appear under **Device Settings › Local Direct › Paired Local Devices** and reconnect automatically without re-verifying. Click **Remove Device** anytime to revoke a lost or unused client immediately.",
+          },
+        ],
+      },
+      {
+        id: "one-hop-relay",
+        title: "Adding Local Direct Devices & Relay Access",
+        keywords: ["add local direct device", "relay", "allow remote access", "anti-detour", "wifi icon"],
+        blocks: [
+          {
+            type: "prose",
+            text: "Click **`+` › Add Local Direct Device** in the Desktop sidebar to add other computers on your LAN or virtual network (such as an internal GPU workstation without internet access). They appear in your sidebar with a colored **Wi-Fi icon**.",
+          },
+          {
+            type: "bullets",
+            items: [
+              "**Per-device remote access switches**: Under the host's **Device Settings › Local Direct › Allow remote access to Local Direct devices**, each added machine has its own switch (on by default). When on, your phone, browser, or other computers can control that LAN workstation via this host—whether connected through your cloud account or Local Direct.",
+              "**Strictly limited to one hop**: Relaying never chains across multiple hops. If a relayed computer has its own Local Direct peers, those are not re-exposed downstream.",
+              "**Automatic detour prevention**: If a computer is already online under your cloud account, Agents Anywhere prevents adding a duplicate LAN route to avoid unnecessary detours.",
+              "**Quick link back to the relay host**: Opening **Device Settings** on any relayed device clearly shows which host is relaying it and provides a one-click jump to that host's **Local Direct** settings.",
+            ],
+          },
+        ],
+      },
+      {
+        id: "mobile-offline-lan",
+        title: "“Use on Local Network” on iOS & Android",
+        keywords: ["phone", "ios", "android", "use on local network", "single host", "disconnect"],
+        blocks: [
+          {
+            type: "prose",
+            text: "The iOS and Android apps can work in offline single-host LAN mode without signing in to any cloud account:",
+          },
+          {
+            type: "steps",
+            items: [
+              {
+                title: "Tap “Use on Local Network” on the sign-in screen",
+                body: "Make sure your phone and work computer share the same Wi-Fi or Tailscale network, then scan the computer's Local Direct QR code or pair via nearby discovery / address.",
+              },
+              {
+                title: "Automatically inherit relayed LAN devices",
+                body: "Offline mobile mode connects to one host computer at a time. Any Local Direct devices that host allows relaying show up automatically—no need to pair each one separately on your phone.",
+              },
+              {
+                title: "Manage settings or disconnect anytime",
+                body: "Once connected, mobile **Settings** shows the connected computer name with **Device Settings** and **Disconnect** buttons. To sign in to a cloud account or switch to a different host computer, tap **Disconnect** to return to the sign-in screen.",
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "faq",
+        title: "Frequently Asked Questions",
+        keywords: ["faq", "tailscale", "port previews", "cloud drive", "collaborators"],
+        blocks: [
+          {
+            type: "faq",
+            items: [
+              {
+                question: "Do both devices have to be on the exact same Wi-Fi?",
+                answer:
+                  "Any mutually reachable private network works—whether the same home or office Wi-Fi / wired LAN, or the same virtual private network such as Tailscale or ZeroTier. When connecting across the public internet without a virtual LAN, sign in to a cloud account instead.",
+                defaultOpen: true,
+              },
+              {
+                question: "What features are unavailable in Local Direct compared to a cloud account?",
+                answer:
+                  "Local Direct focuses on conversations, agent management, workspace files, and interactive terminals without a cloud server—so cloud account sync, Cloud Drive storage, public Port Previews, and Device Sharing are not included. For privacy isolation, your Local Direct devices are **never** visible to shared collaborators.",
+              },
+              {
+                question: "How do I revoke a phone or laptop that was previously paired over LAN?",
+                answer:
+                  "Open **Device Settings › Local Direct › Paired Local Devices** on the work computer and click **Remove Device** beside that client to cut off access immediately.",
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  },
+
   security: {
     id: "security",
     title: "Security, Encryption & Pairing",
@@ -693,7 +892,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               ],
               [
                 "Trade-offs",
-                "Connections relay through the server, which sees basic metadata like device and session names in transit",
+                "Connections relay through the server, which temporarily keeps basic details like device names, session titles, and to-do progress; requires trusting the server",
                 "Each new phone, browser, or laptop must complete one-time pairing; notifications omit previews and cloud external tools stay off",
               ],
             ],
@@ -802,7 +1001,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
             type: "disclosure",
             summary: "Technical security details (for security reviewers & engineers)",
             paragraphs: [
-              "Device End-to-End Encryption tunnels are established using a Noise_IK handshake over X25519 with ChaCha20-Poly1305 authenticated encryption. The relay server only forwards opaque ciphertext and never holds session keys or indexes session titles and directory metadata.",
+              "Device End-to-End Encryption tunnels are established using a Noise_IK_25519_AESGCM_SHA256 handshake over X25519 with AES-256-GCM authenticated encryption and SHA-256. The relay server only forwards opaque ciphertext and never holds session keys or indexes session titles and directory metadata.",
               "New client pairing uses a commit-reveal 8-character Crockford Base32 security code bound to both peers' static identity keys to defend against man-in-the-middle substitution. Once approved, clients pin the device's public key; if a pinned encrypted device later advertises Standard Protection, the client halts connection and displays a downgrade warning.",
               "Sync Encryption (PIN) derives keys locally from your passphrase and encrypts cloud sync payloads with authenticated encryption (AEAD) before upload, so the server stores only ciphertext and salt parameters.",
             ],
@@ -847,7 +1046,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
             type: "bullets",
             items: [
               "**Conversations and code stay local**: Under both Standard Protection and End-to-End Encryption, your conversation contents, repositories, and local files remain on your own work computers and are never stored in the cloud.",
-              "**Transport and end-to-end encryption**: Standard Protection encrypts every connection in transit; turning on **End-to-End Encryption** restricts access to devices you approve with an 8-character security code, so the server never obtains session titles, folder names, contents, or files.",
+              "**Transport and end-to-end encryption**: Standard Protection encrypts every connection in transit; turning on **End-to-End Encryption** restricts access to devices you approve with an 8-character security code, so the server never obtains session titles, folder names, contents, or files; and **Local Direct** peer-to-peer connections on your local network also enforce end-to-end encryption without passing through any cloud server.",
               "**Optional Sync Encryption (PIN)**: If you sync Model Gateway profiles or Orches history across devices, you can set a passphrase under **Settings › Account & Cloud › Sync Encryption (PIN)** so not even the server can read the encrypted cloud copy.",
               "**Scoped access and instant revocation**: Encrypted computers let you remove any approved device immediately, and device sharing prevents collaborators from changing device settings, viewing logs, or editing your model configs.",
             ],
@@ -896,6 +1095,11 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
                 "**Collaborators & external tools you authorize** (device sharing, Orches CLI, and MCP tools)",
                 "Collaborators invited through device sharing can access projects, conversations, workspace files, and terminals on that machine; authorized external tools can read or act within their granted scopes.",
                 "Remove collaborators or turn off sharing anytime under **Device Settings › Sharing**, manage local vs. cloud automation under **Device Settings › External Control** (cloud control stays off on encrypted machines), and revoke grants under **Settings › Authorized Apps**.",
+              ],
+              [
+                "**Local Direct relay computer** (only when you enable “Allow remote access to Local Direct devices”)",
+                "That relay host—owned and controlled by you—forwards conversations, files, and terminal traffic for the specific local-network peers you enable (strictly one hop, and never exposed to collaborators).",
+                "Toggle remote access off per device or remove paired clients anytime under the host's **Device Settings › Local Direct**.",
               ],
               [
                 "**Your work computer & operating system**",
@@ -957,7 +1161,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
             type: "disclosure",
             summary: "Technical security details (for security reviewers & engineers)",
             paragraphs: [
-              "These boundaries are enforced by device End-to-End Encryption tunnels (Noise_IK / X25519 / ChaCha20-Poly1305), 8-character commit-reveal pairing with public key pinning, and client-derived AEAD envelopes for Sync Encryption (PIN).",
+              "These boundaries are enforced by device End-to-End Encryption tunnels (Noise_IK_25519_AESGCM_SHA256: X25519 / AES-256-GCM / SHA-256), 8-character commit-reveal pairing with public key pinning, and client-derived AEAD envelopes for Sync Encryption (PIN).",
               "For the full protocol breakdown, man-in-the-middle defenses, and downgrade protection details, see [Security, Encryption & Pairing › Technical Security Details](/help/security#external-control).",
             ],
           },
@@ -970,18 +1174,18 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
     id: "agents",
     title: "Agents & Updates",
     description:
-      "This chapter explains how Agents Anywhere discovers, checks, and updates coding agents on your computers, compares the three ways to configure models, and covers subscription usage and process restarts.",
-    keywords: ["agents", "claude", "codex", "workbuddy", "deepseek harness", "antigravity", "opencode", "kilo code", "goose", "qoder", "codebuddy", "updates", "version check", "models", "credentials", "usage"],
+      "This chapter explains how Agents Anywhere discovers, checks, and updates 19 built-in coding agents on your computers, compares the two ways to configure models (Official Sign-In and Model Gateway), and covers subscription usage and process restarts.",
+    keywords: ["agents", "claude", "codex", "workbuddy", "deepseek harness", "antigravity", "opencode", "pi", "oh my pi", "omp", "kilo code", "goose", "qoder", "codebuddy", "updates", "version check", "models", "model gateway", "credentials", "usage"],
     actions: [{ href: "/help/credentials", label: "Model Gateway guide", variant: "outline" }],
     sections: [
       {
         id: "supported-agents",
         title: "Supported Agents & Auto-Discovery",
-        keywords: ["workbuddy", "claude code", "codex", "dsh", "antigravity", "opencode", "cursor", "pi", "custom"],
+        keywords: ["workbuddy", "claude code", "codex", "dsh", "antigravity", "opencode", "cursor", "pi", "oh my pi", "custom"],
         blocks: [
           {
             type: "prose",
-            text: "Agents Anywhere automatically detects coding agents installed on each work computer—no manual config files required. Five flagship agents ship with first-party native integrations, alongside a wide catalog of one-click CLI agents:",
+            text: "Agents Anywhere automatically detects coding agents installed on each work computer—no manual config files required. **19 built-in agents** are supported out of the box, including **6 first-party native integrations** (Claude Code, Codex, Antigravity, DeepSeek Harness, WorkBuddy, and Pi) alongside a wide catalog of one-click CLI agents:",
           },
           {
             type: "figure",
@@ -1027,7 +1231,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               {
                 href: "/help/agents/more",
                 title: "More agents (ACP & AAP)",
-                body: "Other built-in catalog agents (OpenCode, Cursor, Kilo Code, Goose, Qoder, CodeBuddy, Pi, Qwen, Kimi, Copilot) plus custom ACP and native AAP setup.",
+                body: "Other built-in catalog agents (OpenCode, Cursor, Oh My Pi, Pi, Kilo Code, Goose, Qoder, CodeBuddy, Qwen, Kimi, Copilot) plus custom ACP and native AAP setup.",
               },
             ],
           },
@@ -1051,6 +1255,11 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
                   "First-party native Pi integration with permission & Plan modes, Project Trust prompts, native fork/rewind, live compaction progress, and multi-provider support.",
               },
               {
+                id: "omp",
+                name: "Oh My Pi",
+                summary: "Auto-detects `omp` with official installer scripts, built-in self-updates, and native Model Gateway support.",
+              },
+              {
                 id: "qwen",
                 name: "Qwen Code / Kimi Code / MiniMax Code",
                 summary: "Built into the device catalog with one-click script or npm installation and provider switching.",
@@ -1058,7 +1267,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               {
                 id: "kilo",
                 name: "Kilo Code / Goose",
-                summary: "Included in the built-in catalog with one-click install; Goose supports the local Model Gateway while Kilo Code uses its own sign-in and config.",
+                summary: "Included in the built-in catalog with one-click install, action approvals, and native Model Gateway direct configuration.",
               },
               {
                 id: "qoder",
@@ -1094,13 +1303,13 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
             rows: [
               [
                 "**1. Official Sign-In**",
-                "Device page › Agent Settings › **General** or **Models & Usage**",
+                "Device page › Agent Settings › **General** or **Models & plans**",
                 "Using your existing Claude, ChatGPT / Codex, WorkBuddy, or DeepSeek Harness subscription along with live usage windows.",
               ],
               [
                 "**2. Model Gateway (Cloud-Synced + Native Direct Config)**",
                 "Settings (⌘,) › **Account & Cloud › Model Gateway** (or `anywhere-cli config`)",
-                "Managing Tokens Anywhere or custom multi-protocol providers in one place and writing clean native configurations to 12 supported built-in agents—with zero local proxy daemon.",
+                "Managing Tokens Anywhere or custom multi-protocol providers in one place and writing clean native configurations to 13 supported agents—with zero background local proxy.",
               ],
             ],
           },
@@ -1138,7 +1347,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
         blocks: [
           {
             type: "prose",
-            text: "For agents that expose subscription quota windows (such as Claude Code and Codex), open **Models & Usage** (or expand usage in the composer model menu) to view remaining allowance and reset time. Devices cache the latest result to avoid long waits and show how many minutes ago it was fetched beside the refresh button.",
+            text: "For agents that expose subscription quota windows (such as Claude Code and Codex), open **Models & plans** (or expand usage in the composer model menu) to view remaining allowance and reset time. Devices cache the latest result to avoid long waits and show how many minutes ago it was fetched beside the refresh button.",
           },
           {
             type: "prose",
@@ -1153,7 +1362,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
     id: "credentials",
     title: "Model Gateway",
     description:
-      "This chapter walks through Settings (⌘,) › Account & Cloud › Model Gateway and `anywhere-cli`: connecting Tokens Anywhere (with live balance & top-up), setting up custom multi-protocol providers, filtering vendors and flagship models, writing native configs directly to 12 built-in agents, and restoring original setups anytime.",
+      "This chapter walks through Settings (⌘,) › Account & Cloud › Model Gateway and `anywhere-cli`: connecting Tokens Anywhere (with live balance & top-up), setting up custom multi-protocol providers, filtering vendors and flagship models, writing native configs directly to 13 supported agents, and restoring original setups anytime.",
     keywords: [
       "model gateway",
       "model credentials",
@@ -1240,7 +1449,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
             items: [
               {
                 title: "Protects existing official sign-ins",
-                body: "Lists installed configurable agents on each online computer (12 built-in agents: Claude Code, Codex, Gemini CLI, Antigravity, Pi, OpenCode, Kilo Code, Kimi Code, Qwen Code, Goose, MiniMax Code, and GitHub Copilot). Agents already using official sign-in remain unchecked by default so your subscriptions are never accidentally overwritten.",
+                body: "Lists installed configurable agents on each online computer (13 supported agents: Claude Code, Codex, Antigravity, Pi, Oh My Pi, OpenCode, Kilo Code, Kimi Code, Qwen Code, Goose, MiniMax Code, GitHub Copilot, plus standalone Gemini CLI). Agents already using official sign-in remain unchecked by default so your subscriptions are never accidentally overwritten.",
               },
               {
                 title: "Flagship recommendations & vendor/model filtering",
@@ -1262,15 +1471,15 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
       {
         id: "per-agent-tier",
         title: "Per-Agent Switching & `anywhere-cli` Command Line",
-        keywords: ["models & usage", "official sign-in", "model gateway", "restore original", "anywhere-cli", "config", "profile"],
+        keywords: ["models & plans", "official sign-in", "model gateway", "restore original", "anywhere-cli", "config", "profile"],
         blocks: [
           {
             type: "prose",
-            text: "You can also open any computer's **Device page › Agent Settings › Models & Usage (or Model Providers)** to inspect that agent's active config, filter models by vendor, apply a saved profile, or click **Restore Original** anytime.",
+            text: "You can also open any computer's **Device page › Agent Settings › Models & plans (or Model providers)** to inspect that agent's active config, filter models by vendor, apply a saved profile, or click **Restore Original** anytime.",
           },
           {
             type: "prose",
-            text: "Prefer working from a terminal or headless Linux server? Install **`anywhere-cli`** (which also ships `orches` and works both online via the running Connector and offline directly against disk):",
+            text: "Prefer working from a terminal or headless Linux server? Install **`anywhere-cli`** (which also ships `orches` and works both online via the local connection service and offline directly against disk):",
           },
           {
             type: "bullets",
@@ -1295,12 +1504,12 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
     sections: [
       {
         id: "projects-and-hide",
-        title: "Projects, Pinning & Recovering Hidden Items",
-        keywords: ["sidebar", "projects", "pin", "reorder", "hidden", "restore"],
+        title: "Projects, New Folders & Recovering Hidden Items",
+        keywords: ["sidebar", "projects", "pin", "reorder", "new folder", "feature tips", "hidden", "restore"],
         blocks: [
           {
             type: "prose",
-            text: "Conversations are grouped automatically by project folder on each computer. Pin important chats or projects to the top, or switch to Manual sort order in **Device Settings › General** to drag them into any order you like.",
+            text: "Conversations are grouped automatically by project folder on each computer. Pin important chats or projects to the top, switch to Manual sort order in **Device Settings › General** to drag them into order, or click **New Folder** right inside the directory picker when starting a conversation. The New Conversation page also rotates helpful tips at the bottom—click **Got it** to silently dismiss one tip, or click close to choose hiding just that tip or turning off tips on this device (reversible anytime under **Settings › This App › General**).",
           },
           {
             type: "callout",
@@ -1340,7 +1549,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               "**Right-hand Files & Git panel**: Browse project files, inspect Git diffs, and preview code, Markdown, PDFs, or images. Image previews support **trackpad pinch zoom** on laptops and **two-finger pinch zoom** on phones.",
               "**Persistent terminals**: Open interactive shells on any online computer that keep running even when you switch views or check in from mobile.",
               "**Port Previews**: When an agent starts a local web server (such as `localhost:3000`), open **Port Previews** to create a temporary preview link you can test from your phone or another computer.",
-              "**Cloud Drive**: Large attachments and artifacts saved by Orches are stored in **Cloud Drive** (including the Transfers folder) for easy cross-device download. Check space and retention limits in **Settings › Account & Cloud › Account**.",
+              "**Cloud Drive & revocable download links**: Large attachments and artifacts saved by Orches live in **Cloud Drive**, with a dedicated **Transfers** tab for upload/download progress. For standard files, click **Copy Download Link** to create a time-limited short link (`/d/<code>`, 1 hour / 24 hours / 7 days, up to 10 active links per account, with live download counts and one-click revoke; End-to-End Encrypted files cannot generate public download links). Check space and retention limits in **Settings › Account & Cloud › Account**.",
             ],
           },
           {
@@ -1471,6 +1680,26 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
           },
         ],
       },
+      {
+        id: "cli-tips",
+        title: "CLI Tips for Power Users & Automation",
+        keywords: ["orches", "short handle", "s1", "stdin", "prompt-file", "idempotency", "client-msg-id"],
+        blocks: [
+          {
+            type: "prose",
+            text: "For everyday work, just type `@` in the message box—no commands to memorize. If you invoke `orches` directly from terminal scripts or custom agent workflows, expand these handy shortcuts:",
+          },
+          {
+            type: "disclosure",
+            summary: "View `orches` productivity shortcuts (short handles, file input & safe retries)",
+            paragraphs: [
+              "Skip copying long IDs: `orches sessions list` assigns stable short handles (`s1`, `s2`) and row numbers so you can run `orches sessions read s1`, `orches sessions read 2`, or target a session by unique title. After reading or sending, `orches sessions send` without a session ID targets your last active session and echoes the full resolved target.",
+              "Send long prompts cleanly: pipe multiline text with `orches sessions send --stdin` (or `-`), or start a session from a file with `orches sessions create --prompt-file <file>`.",
+              "Safe retries on flaky networks: `orches sessions send` and `sessions create -p` generate an idempotency key automatically by default (or accept `--client-msg-id` / `--idempotency-key`), so retrying the same request deduplicates cleanly without running twice.",
+            ],
+          },
+        ],
+      },
     ],
   },
 
@@ -1510,7 +1739,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
           {
             type: "callout",
             title: "What collaborators can and can't do, and instant revocation",
-            text: "Collaborators can view and participate in conversations, browse and edit workspace files, use interactive terminals, and open private port previews—but they **cannot** view runtime logs, install or manage agents, change Model Gateway settings, trigger remote app updates, change device settings, encryption, external control, or sharing rules, or remove the computer. You can remove individual collaborators, revoke links, or turn off the master toggle anytime to disconnect everyone immediately.",
+            text: "Collaborators can view and participate in conversations, browse and edit workspace files, use interactive terminals, and open private port previews—but they **cannot** view runtime logs, install or manage agents, change Model Gateway settings, trigger remote app updates, change device settings, encryption, external control, or sharing rules, remove the computer, or see your **Local Direct devices**. Under **Device Settings › Sharing**, you can see which collaborators are currently online (green dot and active count), remove individual collaborators, revoke links, or turn off the master toggle anytime to disconnect everyone immediately. Notifications for shared devices stay off by default and can be enabled under **Settings › Notifications › Receive shared & collaborator notifications**.",
           },
         ],
       },

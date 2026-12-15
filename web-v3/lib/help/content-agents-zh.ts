@@ -40,7 +40,7 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
               },
               {
                 title: "登录官方账号或接入模型网关",
-                body: "如果使用官方订阅，打开 **Claude Code 设置 › 通用** 点击登录，按终端提示完成认证；如果使用 Tokens Anywhere 或自定义供应商，可在 **设置（⌘,）› 账号与云端 › 模型网关** 同步到电脑后，在 **模型与订阅** 页直接选用模型。",
+                body: "如果使用官方订阅，打开 **Claude Code 设置 › 通用** 点击登录，按终端提示完成认证；如果使用 Tokens Anywhere 或自定义供应商，可在 **设置（⌘,）› 模型网关**（离线桌面端同样可用）直接一键应用到本机 Claude Code，或在 **模型与订阅** 页按需切换。",
               },
               {
                 title: "新建对话或继续已有会话",
@@ -146,7 +146,7 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
               },
               {
                 title: "登录 ChatGPT 订阅或接入模型网关",
-                body: "打开 **Codex 设置 › 通用** 登录 ChatGPT 账号直接使用订阅额度，或在 **模型与订阅** 里切换为 **模型网关** 中已同步的供应商模型。",
+                body: "打开 **Codex 设置 › 通用** 登录 ChatGPT 账号直接使用订阅额度，或在 **模型网关** 中直接一键应用已保存的供应商配置（无需手动同步本地代理）。",
               },
               {
                 title: "同步终端历史会话",
@@ -242,7 +242,7 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
               },
               {
                 title: "完成账号登录",
-                body: "打开 **Antigravity 设置 › 通用** 点击登录（对应 `agy acp --login`），在浏览器中完成授权后即可开始对话。",
+                body: "打开 **Antigravity 设置 › 通用** 点击登录（对应 `agy login`），在浏览器中完成授权后即可开始对话。",
               },
             ],
           },
@@ -288,7 +288,7 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
           {
             type: "bullets",
             items: [
-              "**多模型与供应商切换**：支持官方登录，也支持在 **模型与订阅** 里配置 Gemini 或 OpenAI 兼容供应商并切换模型。",
+              "**多模型与供应商切换**：支持官方登录，也支持通过 **模型网关** 或 **模型供应商** 页配置 Gemini / OpenAI 兼容供应商并切换模型；对话过程中会自动展示上下文压缩进度与摘要。",
               "**图片附件与工具审批**：可直接粘贴或拖入截图提问，执行工具和命令时按策略弹出审批卡片。",
               "**独立网络代理**：可在 **Antigravity 设置 › 通用 › 网络代理** 为 Antigravity 单独指定代理，修改后点击 **重启** 生效。",
             ],
@@ -319,6 +319,7 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
     agentIds: ["dsh"],
     actions: [
       { href: "https://dshdesktop.cn", label: "下载最新版 DSH Next", variant: "default" },
+      { href: "https://github.com/anywhere-labs/dsh-agent-bridge", label: "查看桥接插件仓库", variant: "outline" },
     ],
     sections: [
       {
@@ -352,7 +353,7 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
         blocks: [
           {
             type: "prose",
-            text: "如果你使用的是官方的 **DSH 桌面版**，需要在插件页面通过 **npm 包** 手动安装桥接插件：",
+            text: "如果你使用的是官方的 **DSH 桌面版**，需要在插件页面通过 **npm 包** 手动安装独立维护的桥接插件（源码与详细说明见 [anywhere-labs/dsh-agent-bridge](https://github.com/anywhere-labs/dsh-agent-bridge)）：",
           },
           {
             type: "steps",
@@ -522,7 +523,7 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
             type: "bullets",
             items: [
               "**保持 WorkBuddy 桌面端运行**：支持 macOS 与 Windows 桌面端；如果 WorkBuddy 桌面应用退出了，重新打开即可恢复连接（无界面 Linux 服务器暂不支持）。",
-              "**官方账号与模型网关均可切换**：默认使用你在 WorkBuddy 桌面端里的账号与额度，也可以在 **WorkBuddy 设置 › 模型供应商** 中一键开启「接入本地模型网关」，让 WorkBuddy 读取已同步的全部模型。",
+              "**使用 WorkBuddy 自身账号与模型**：WorkBuddy 直接沿用你在 WorkBuddy 桌面端里的账号与模型额度（在模型网关中为只读状态），如需切换模型请在 WorkBuddy 桌面端内调整。",
               "**权限规则**：工具执行遵循你在 WorkBuddy 桌面端里的安全设置，建议在熟悉的工作目录中使用。",
             ],
           },
@@ -585,37 +586,43 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
                 id: "pi",
                 name: "Pi",
                 summary:
-                  "原生深度直连本机 `pi`（无需额外桥接包或 `npx`），支持权限审批与计划模式、项目信任确认、原生会话分叉与无损分支回溯、实时上下文压缩进度、`!` 快捷终端、完整思考强度（含 `xhigh` / `max`）与多模型供应商。",
+                  "第一方原生直连本机 `pi`（无需额外桥接包或 `npx`），支持权限审批与计划模式、项目信任确认、原生会话分叉与无损分支回溯、实时上下文压缩进度、`!` 快捷终端、完整思考强度（含 `xhigh` / `max`）与模型网关直写配置。",
+              },
+              {
+                id: "omp",
+                name: "Oh My Pi",
+                summary:
+                  "通过原生 ACP 接入（`omp acp`），支持一键安装、`omp login` 登录、`omp update` 自更新、计划模式、思考强度调节，并支持多协议模型网关一键直写与无损恢复。",
               },
               {
                 id: "qwen",
                 name: "Qwen Code",
                 summary:
-                  "通过 `qwen --acp` 接入，支持官方安装脚本、npm 或 Homebrew 安装与多模型配置。",
+                  "通过 `qwen --acp` 接入，支持官方安装脚本、npm 或 Homebrew 安装与模型网关配置。",
               },
               {
                 id: "kimi",
                 name: "Kimi Code",
                 summary:
-                  "通过 `kimi acp` 接入，支持一键安装、登录和多模型供应商切换。",
+                  "通过 `kimi acp` 接入，支持一键安装、登录和模型网关多供应商切换。",
               },
               {
                 id: "minimax",
                 name: "MiniMax Code",
                 summary:
-                  "自动识别 `mcode`（`mcode acp`），支持登录登出与自定义模型端点。",
+                  "自动识别 `mcode`（`mcode acp`），支持登录登出与模型网关自定义端点。",
               },
               {
                 id: "kilo",
                 name: "Kilo Code",
                 summary:
-                  "通过 `kilo acp` 接入，支持 npm（`@kilocode/cli`）一键安装与原生账号登录（暂未接入本地模型网关）。",
+                  "通过 `kilo acp` 接入，支持 npm（`@kilocode/cli`）一键安装、原生账号登录，并已支持模型网关原生配置直写。",
               },
               {
                 id: "goose",
                 name: "Goose",
                 summary:
-                  "通过 `goose acp` 接入，支持官方脚本或 Homebrew（`block-goose-cli`）一键安装、账号配置与 OpenAI / Anthropic 自定义模型供应商。",
+                  "通过 `goose acp` 接入，支持官方脚本或 Homebrew（`block-goose-cli`）一键安装、账号配置与模型网关多协议直写。",
               },
               {
                 id: "qoder",
@@ -665,8 +672,8 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
               ],
               [
                 "内置代表",
-                "OpenCode、Cursor CLI、Qwen Code、Kimi Code、MiniMax Code、Kilo Code、Goose、Qoder、CodeBuddy、GitHub Copilot、Pi、Amp、Auggie 等",
-                "Claude Code、Codex、DeepSeek Harness、WorkBuddy",
+                "Antigravity（原生增强 ACP）、Oh My Pi、OpenCode、Cursor CLI、Qwen Code、Kimi Code、MiniMax Code、Kilo Code、Goose、Qoder、CodeBuddy、GitHub Copilot、Amp、Auggie 等",
+                "Claude Code、Codex、DeepSeek Harness、WorkBuddy、Pi",
               ],
               [
                 "交互能力",
