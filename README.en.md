@@ -86,7 +86,7 @@ Model accounts and usage charges follow the rules of the agent or provider you u
 ## Mobile: iOS, iPadOS, and Android
 
 <p align="center">
-  <img src="docs/images/readme-mobile.webp" alt="Real native iPhone, iPad, Android phone, iPhone Duo foldable, and Android tablet clients showing conversations, high-risk command approvals, and multi-agent device management." width="100%">
+  <img src="docs/images/readme-mobile.webp" alt="Real native iPhone, Android phone, iPad, iPhone Duo foldable, and Android tablet clients showing conversations, high-risk command approvals, and multi-agent device management." width="100%">
 </p>
 
 Follow long-running tasks, approve risky commands, or review implementation plans from your phone; open a split workspace on iPad, **iPhone Duo**, or **Android tablets** to read logs and manage device agents; then pick right back up at your desk. **Your phone controls the work; your connected machine runs it.**

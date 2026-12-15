@@ -86,7 +86,7 @@
 ## 移动端：iOS、iPadOS 与 Android
 
 <p align="center">
-  <img src="docs/images/readme-mobile.webp" alt="iPhone、iPad、Android 手机、iPhone Duo 折叠屏与 Android 平板原生客户端真实截图：覆盖对话、高风险命令审批卡片与跨设备 Agent 管理。" width="100%">
+  <img src="docs/images/readme-mobile.webp" alt="iPhone、Android 手机、iPad、iPhone Duo 折叠屏与 Android 平板原生客户端真实截图：覆盖对话、高风险命令审批卡片与跨设备 Agent 管理。" width="100%">
 </p>
 
 离开工位后用手机跟进进度、批准命令或审阅实现计划，在 iPad、**iPhone Duo** 折叠屏或 **Android 平板**分栏工作区对照日志与管理设备 Agent，回到电脑继续接着做。**手机负责控制，工作电脑负责执行。**

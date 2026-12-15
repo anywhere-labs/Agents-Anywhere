@@ -229,30 +229,30 @@ try {
   );
 
   // 3. Mobile, Tablet & Foldable Clients:
-  //    Row 1: Official Apple iPhone + iPad Pro + clean unframed Android phone
+  //    Row 1: Official Apple iPhone + clean unframed Android phone (side by side) + Official Apple iPad Pro
   //    Row 2: Official Apple iPhone Duo (Star White) + clean unframed Android Tablet
   await render(
     "readme-mobile",
-    1634,
+    1618,
     `
     <div class="eyebrow">IOS · IPADOS · IPHONE DUO · ANDROID</div>
     <div class="kicker">Phone · Tablet · Foldable</div>
-    <img src="${ipadApproval}" alt="iPad Pro workspace with native high-risk command approval card"
-         style="position:absolute;left:382px;top:120px;width:1036px;">
     <img src="${iphoneChat}" alt="iPhone native Liquid Glass conversation"
-         style="position:absolute;left:64px;top:185px;width:294px;filter:drop-shadow(0 18px 28px rgba(0,0,0,0.65));">
+         style="position:absolute;left:69px;top:175px;width:294px;filter:drop-shadow(0 18px 28px rgba(0,0,0,0.65));">
     <img src="${androidChat}" alt="Android phone native Liquid Glass conversation"
-         style="position:absolute;right:70px;top:186px;width:274px;border-radius:24px;box-shadow:0 0 0 1px rgba(255,255,255,0.22), 0 18px 28px rgba(0,0,0,0.65);">
-    <div class="device-label" style="left:64px;top:882px;width:294px;">iPhone</div>
-    <div class="device-label" style="left:382px;top:882px;width:1036px;">iPad</div>
-    <div class="device-label" style="right:70px;top:882px;width:274px;">Android</div>
+         style="position:absolute;left:395px;top:176px;width:274px;border-radius:24px;box-shadow:0 0 0 1px rgba(255,255,255,0.22), 0 18px 28px rgba(0,0,0,0.65);">
+    <img src="${ipadApproval}" alt="iPad Pro workspace with native high-risk command approval card"
+         style="position:absolute;left:725px;top:120px;width:1006px;">
+    <div class="device-label" style="left:69px;top:866px;width:294px;">iPhone</div>
+    <div class="device-label" style="left:395px;top:866px;width:274px;">Android</div>
+    <div class="device-label" style="left:725px;top:866px;width:1006px;">iPad</div>
 
     <img src="${iphoneDuo}" alt="iPhone Duo unfolded split workspace inside official Apple Star White bezel"
-         style="position:absolute;left:69px;top:970px;width:768px;filter:drop-shadow(0 20px 32px rgba(0,0,0,0.7));">
+         style="position:absolute;left:69px;top:954px;width:768px;filter:drop-shadow(0 20px 32px rgba(0,0,0,0.7));">
     <img src="${androidTablet}" alt="Android tablet split workspace showing multi-agent device management"
-         style="position:absolute;right:69px;top:990px;width:830px;border-radius:22px;box-shadow:0 0 0 1px rgba(255,255,255,0.22), 0 20px 32px rgba(0,0,0,0.7);">
-    <div class="device-label" style="left:69px;top:1554px;width:768px;">iPhone Duo</div>
-    <div class="device-label" style="right:69px;top:1554px;width:830px;">Android Tablet</div>
+         style="position:absolute;right:69px;top:974px;width:830px;border-radius:22px;box-shadow:0 0 0 1px rgba(255,255,255,0.22), 0 20px 32px rgba(0,0,0,0.7);">
+    <div class="device-label" style="left:69px;top:1538px;width:768px;">iPhone Duo</div>
+    <div class="device-label" style="right:69px;top:1538px;width:830px;">Android Tablet</div>
     `,
   );
 
