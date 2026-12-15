@@ -2457,9 +2457,9 @@ def _compact_read_session_result(
             if not isinstance(it, dict):
                 continue
             nxt = dict(it)
-            for field in ("text", "input", "input_summary", "output", "output_preview"):
-                if isinstance(nxt.get(field), str):
-                    nxt[field] = _truncate_text(nxt[field], per_item_cap)
+            for field_name in ("text", "input", "input_summary", "output", "output_preview"):
+                if isinstance(nxt.get(field_name), str):
+                    nxt[field_name] = _truncate_text(nxt[field_name], per_item_cap)
             trimmed_items.append(nxt)
         single["items"] = trimmed_items
         kept = [single]
