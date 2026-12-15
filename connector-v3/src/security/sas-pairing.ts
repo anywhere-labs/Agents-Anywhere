@@ -14,6 +14,7 @@ import {
   formatSasCode,
   normalizeSasCode,
 } from "../common/crockford.js";
+import { LAN_PAIRING_PROFILE_ID } from "../runtime/lan/types.js";
 import type { PairedClientRecord, PairedClientRole, StateDb } from "../storage/state-db.js";
 
 export const DEFAULT_SAS_PAIRING_TTL_MS = 120_000;
@@ -900,17 +901,40 @@ export class SasPairingManager {
       }
 
       this.clearTimer(record);
-      const pairedClient = this.stateDb.upsertPairedClient({
-        profileId: record.profileId,
-        clientPubKey: record.clientPubBase64Url,
-        clientLabel: record.clientLabel,
-        platform: record.platform,
-        pairedAt: new Date(nowMs).toISOString(),
-        role: record.role,
-        shareId: record.shareId,
-        userId: record.requesterUserId,
-        userDisplayName: record.requesterDisplayName,
-      });
+      const pairedAtIso = new Date(nowMs).toISOString();
+      let pairedClient: PairedClientRecord;
+      if (record.profileId === LAN_PAIRING_PROFILE_ID) {
+        const lanClient = this.stateDb.upsertLanPairedClient({
+          clientPubKey: record.clientPubBase64Url,
+          clientLabel: record.clientLabel,
+          platform: record.platform,
+          pairedAt: pairedAtIso,
+        });
+        pairedClient = {
+          profileId: LAN_PAIRING_PROFILE_ID,
+          clientPubKey: lanClient.clientPubKey,
+          clientLabel: lanClient.clientLabel,
+          platform: lanClient.platform,
+          pairedAt: lanClient.pairedAt,
+          lastSeenAt: lanClient.lastSeenAt,
+          role: "owner",
+          shareId: null,
+          userId: null,
+          userDisplayName: null,
+        };
+      } else {
+        pairedClient = this.stateDb.upsertPairedClient({
+          profileId: record.profileId,
+          clientPubKey: record.clientPubBase64Url,
+          clientLabel: record.clientLabel,
+          platform: record.platform,
+          pairedAt: pairedAtIso,
+          role: record.role,
+          shareId: record.shareId,
+          userId: record.requesterUserId,
+          userDisplayName: record.requesterDisplayName,
+        });
+      }
       record.status = "approved";
       record.updatedAtMs = nowMs;
       this.emitPairingUpdate(record);

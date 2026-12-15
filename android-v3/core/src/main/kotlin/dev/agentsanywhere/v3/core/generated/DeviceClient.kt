@@ -6,8 +6,12 @@ package dev.agentsanywhere.v3.core.generated
 
 import io.github.t4wefan.meshcall.CallHandle
 import io.github.t4wefan.meshcall.CallOptions
+import io.github.t4wefan.meshcall.DuplexCall
+import io.github.t4wefan.meshcall.JavaDuplexCall
 import io.github.t4wefan.meshcall.MeshCallRpc
 import io.github.t4wefan.meshcall.StreamObserver
+import io.github.t4wefan.meshcall.duplex
+import io.github.t4wefan.meshcall.duplexAsync
 import io.github.t4wefan.meshcall.future
 import io.github.t4wefan.meshcall.observe
 import io.github.t4wefan.meshcall.serverStream
@@ -40,6 +44,15 @@ public data class TerminalProxySettings(
 )
 
 @Serializable
+public data class LanEndpointSpec(
+    val host: String,
+    val port: Long,
+    val kind: String,
+    val label: String? = null,
+    @SerialName("interface_name") val interfaceName: String? = null,
+)
+
+@Serializable
 public data class DeviceInfo(
     @SerialName("device_id") val deviceId: String,
     @SerialName("device_name") val deviceName: String,
@@ -58,6 +71,8 @@ public data class DeviceInfo(
     @SerialName("allow_cloud_mcp") val allowCloudMcp: Boolean? = null,
     @SerialName("scratch_root") val scratchRoot: String,
     val settings: DeviceInfoDeviceSettings,
+    @SerialName("lan_endpoints") val lanEndpoints: List<LanEndpointSpec>? = null,
+    @SerialName("lan_relay_enabled") val lanRelayEnabled: Boolean? = null,
 )
 
 @Serializable
@@ -546,6 +561,81 @@ public data class DeviceInstallUpdateResponse(
 )
 
 @Serializable
+public class DeviceServiceLanListPeersRequest()
+
+@Serializable
+public data class LanRelayedPeerInfo(
+    @SerialName("peer_device_id") val peerDeviceId: String,
+    @SerialName("cloud_device_id") val cloudDeviceId: String? = null,
+    val name: String,
+    @SerialName("device_color") val deviceColor: String? = null,
+    val platform: String?,
+    @SerialName("e2e_public_key") val e2ePublicKey: String? = null,
+    val status: String,
+    @SerialName("last_error") val lastError: String? = null,
+    @SerialName("relay_host_device_id") val relayHostDeviceId: String,
+    @SerialName("relay_host_name") val relayHostName: String,
+    @SerialName("allow_relay") val allowRelay: Boolean? = null,
+    @SerialName("active_endpoint") val activeEndpoint: String? = null,
+    @SerialName("active_endpoint_kind") val activeEndpointKind: String? = null,
+)
+
+@Serializable
+public data class LanListPeersResponse(
+    val peers: List<LanRelayedPeerInfo>,
+)
+
+@Serializable
+public data class DeviceServiceLanRelayUnaryRequest(
+    @SerialName("peer_device_id") val peerDeviceId: String,
+    val service: String,
+    val method: String,
+    val payload: Map<String, JsonElement>? = null,
+    @SerialName("timeout_ms") val timeoutMs: Long? = null,
+)
+
+@Serializable
+public data class LanRelayPayload(
+    val payload: Map<String, JsonElement>,
+)
+
+@Serializable
+public data class DeviceServiceLanRelayStreamRequest(
+    @SerialName("peer_device_id") val peerDeviceId: String,
+    val service: String,
+    val method: String,
+    val payload: Map<String, JsonElement>? = null,
+)
+
+@Serializable
+public data class DeviceServiceLanRelayTerminalAttachRequest(
+    @SerialName("peer_device_id") val peerDeviceId: String,
+    @SerialName("terminal_id") val terminalId: String,
+    val mode: String? = null,
+    val cols: Long? = null,
+    val rows: Long? = null,
+    @SerialName("resume_seq") val resumeSeq: Long? = null,
+    val label: String? = null,
+)
+
+public typealias TerminalInputFrame = JsonElement
+
+@Serializable
+public data class TerminalCursor(
+    val x: Long,
+    val y: Long,
+)
+
+@Serializable
+public data class TerminalModes(
+    @SerialName("mouse_tracking") val mouseTracking: String,
+    @SerialName("bracketed_paste") val bracketedPaste: Boolean,
+    @SerialName("application_cursor_keys") val applicationCursorKeys: Boolean,
+)
+
+public typealias TerminalOutputFrame = JsonElement
+
+@Serializable
 public class DeviceServiceWatchRequest()
 
 @Serializable
@@ -567,6 +657,8 @@ public data class DeviceWatchEventDeviceInfo(
     @SerialName("allow_cloud_mcp") val allowCloudMcp: Boolean? = null,
     @SerialName("scratch_root") val scratchRoot: String,
     val settings: DeviceInfoDeviceSettings,
+    @SerialName("lan_endpoints") val lanEndpoints: List<LanEndpointSpec>? = null,
+    @SerialName("lan_relay_enabled") val lanRelayEnabled: Boolean? = null,
 )
 
 @Serializable
@@ -888,6 +980,42 @@ public class DeviceClient(private val rpc: MeshCallRpc, private val boundInstanc
     @JvmOverloads
     public fun installUpdateAsync(options: CallOptions = CallOptions.DEFAULT): CompletableFuture<DeviceInstallUpdateResponse> =
         rpc.future { installUpdate(options) }
+
+    /** List LAN peers directly added on this machine (local Desktop UI sees all; direct hop=0 LAN clients see only relay-enabled peers; chained hop>=1 callers are always rejected). */
+    public suspend fun lanListPeers(options: CallOptions = CallOptions.DEFAULT): LanListPeersResponse =
+        rpc.unary(SERVICE_NAME, "lan_list_peers", DeviceServiceLanListPeersRequest(), serializer<DeviceServiceLanListPeersRequest>(), serializer<LanListPeersResponse>(), options.withInstance(boundInstance).withIdempotent(true))
+
+    /** [lanListPeers] for Java. */
+    @JvmOverloads
+    public fun lanListPeersAsync(options: CallOptions = CallOptions.DEFAULT): CompletableFuture<LanListPeersResponse> =
+        rpc.future { lanListPeers(options) }
+
+    /** Forward a unary business RPC to a directly paired LAN peer (strictly 1 hop; never chains relay/admin/cloud methods). */
+    public suspend fun lanRelayUnary(peerDeviceId: String, service: String, method: String, payload: Map<String, JsonElement>? = null, timeoutMs: Long? = null, options: CallOptions = CallOptions.DEFAULT): LanRelayPayload =
+        rpc.unary(SERVICE_NAME, "lan_relay_unary", DeviceServiceLanRelayUnaryRequest(peerDeviceId = peerDeviceId, service = service, method = method, payload = payload, timeoutMs = timeoutMs), serializer<DeviceServiceLanRelayUnaryRequest>(), serializer<LanRelayPayload>(), options.withInstance(boundInstance))
+
+    /** [lanRelayUnary] for Java. */
+    @JvmOverloads
+    public fun lanRelayUnaryAsync(peerDeviceId: String, service: String, method: String, payload: Map<String, JsonElement>? = null, timeoutMs: Long? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<LanRelayPayload> =
+        rpc.future { lanRelayUnary(peerDeviceId, service, method, payload, timeoutMs, options) }
+
+    /** Forward a server-streaming business RPC to a directly paired LAN peer (strictly 1 hop; never chains relay/admin/cloud methods). */
+    public fun lanRelayStream(peerDeviceId: String, service: String, method: String, payload: Map<String, JsonElement>? = null, options: CallOptions = CallOptions.DEFAULT): Flow<LanRelayPayload> =
+        rpc.serverStream(SERVICE_NAME, "lan_relay_stream", DeviceServiceLanRelayStreamRequest(peerDeviceId = peerDeviceId, service = service, method = method, payload = payload), serializer<DeviceServiceLanRelayStreamRequest>(), serializer<LanRelayPayload>(), options.withInstance(boundInstance))
+
+    /** [lanRelayStream] for Java: items go to [observer]. */
+    @JvmOverloads
+    public fun lanRelayStreamAsync(peerDeviceId: String, service: String, method: String, payload: Map<String, JsonElement>? = null, observer: StreamObserver<LanRelayPayload>, options: CallOptions = CallOptions.DEFAULT): CallHandle =
+        rpc.observe(lanRelayStream(peerDeviceId, service, method, payload, options), observer)
+
+    /** Attach interactively to a terminal on a directly paired LAN peer over a 1-hop relayed duplex stream. */
+    public suspend fun lanRelayTerminalAttach(peerDeviceId: String, terminalId: String, mode: String? = null, cols: Long? = null, rows: Long? = null, resumeSeq: Long? = null, label: String? = null, options: CallOptions = CallOptions.DEFAULT): DuplexCall<TerminalInputFrame, TerminalOutputFrame> =
+        rpc.duplex(SERVICE_NAME, "lan_relay_terminal_attach", DeviceServiceLanRelayTerminalAttachRequest(peerDeviceId = peerDeviceId, terminalId = terminalId, mode = mode, cols = cols, rows = rows, resumeSeq = resumeSeq, label = label), serializer<DeviceServiceLanRelayTerminalAttachRequest>(), serializer<TerminalInputFrame>(), serializer<TerminalOutputFrame>(), options.withInstance(boundInstance))
+
+    /** [lanRelayTerminalAttach] for Java: output goes to [observer]. */
+    @JvmOverloads
+    public fun lanRelayTerminalAttachAsync(peerDeviceId: String, terminalId: String, mode: String? = null, cols: Long? = null, rows: Long? = null, resumeSeq: Long? = null, label: String? = null, observer: StreamObserver<TerminalOutputFrame>, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<JavaDuplexCall<TerminalInputFrame, TerminalOutputFrame>> =
+        rpc.duplexAsync({ lanRelayTerminalAttach(peerDeviceId, terminalId, mode, cols, rows, resumeSeq, label, options) }, observer)
 
     /** Stream live device state updates: an initial snapshot of device info, persistent projects, and (for owners) remote update state, followed by coalesced settings_updated, projects_updated, paired_clients_updated, and update_updated events. */
     public fun watch(options: CallOptions = CallOptions.DEFAULT): Flow<DeviceWatchEvent> =

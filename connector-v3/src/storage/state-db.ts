@@ -4,6 +4,17 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
 import { midpoint } from "../common/fractional-index.js";
 import { DEFAULT_PROXY_CONFIG, normalizeProxyConfig, type ProxyConfig } from "../common/network-proxy.js";
+import { generateX25519KeypairSync } from "../runtime/lan/crypto.js";
+import {
+  DEFAULT_LAN_SETTINGS,
+  normalizeLanSettings,
+  type LanClientIdentity,
+  type LanEndpointSpec,
+  type LanIdentity,
+  type LanPairedClientRecord,
+  type LanPeerRecord,
+  type LanSettings,
+} from "../runtime/lan/types.js";
 import {
   ensureSecureDirSync,
   normalizeProjectCwd,
@@ -465,6 +476,30 @@ export class StateDb {
       );
       CREATE INDEX IF NOT EXISTS idx_provider_bindings_source
         ON provider_bindings (source_provider_id);
+
+      CREATE TABLE IF NOT EXISTS lan_paired_clients (
+        client_pub_key TEXT PRIMARY KEY,
+        client_label TEXT NOT NULL,
+        platform TEXT,
+        allow_relay_through INTEGER NOT NULL DEFAULT 1,
+        paired_at TEXT NOT NULL,
+        last_seen_at TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS lan_peers (
+        peer_device_id TEXT PRIMARY KEY,
+        cloud_device_id TEXT,
+        name TEXT NOT NULL,
+        device_color TEXT,
+        platform TEXT,
+        e2e_public_key TEXT NOT NULL,
+        endpoints_json TEXT NOT NULL DEFAULT '[]',
+        last_good_endpoint TEXT,
+        pinned_endpoint TEXT,
+        allow_relay INTEGER NOT NULL DEFAULT 0,
+        added_at TEXT NOT NULL,
+        last_connected_at TEXT
+      );
     `);
     if (!this.getKv<boolean>(WINDOWS_PROJECT_PATHS_MIGRATION)) {
       this.transaction(() => {
@@ -1963,6 +1998,250 @@ export class StateDb {
     const res = this.db
       .prepare("DELETE FROM provider_bindings WHERE agent_id = ? AND local_provider_id = ?")
       .run(agentId, localProviderId);
+    return Number(res.changes) > 0;
+  }
+
+  // --- LAN service identity, settings, paired clients, and outbound peers (decoupled from cloud profiles) ---
+
+  getOrCreateLanIdentity(): LanIdentity {
+    const existing = this.getKv<LanIdentity>("lan_identity");
+    if (
+      existing &&
+      typeof existing.deviceId === "string" &&
+      existing.deviceId.length > 0 &&
+      typeof existing.e2ePublicKey === "string" &&
+      existing.e2ePublicKey.length > 0 &&
+      typeof existing.e2ePrivateKey === "string" &&
+      existing.e2ePrivateKey.length > 0
+    ) {
+      return existing;
+    }
+    const keys = generateX25519KeypairSync();
+    const created: LanIdentity = {
+      deviceId: this.getMachineId(),
+      e2ePublicKey: keys.publicKey,
+      e2ePrivateKey: keys.privateKey,
+      createdAt: nowIso(),
+    };
+    this.setKv("lan_identity", created);
+    return created;
+  }
+
+  getOrCreateLanClientIdentity(): LanClientIdentity {
+    const existing = this.getKv<LanClientIdentity>("lan_client_identity");
+    if (
+      existing &&
+      typeof existing.clientPublicKey === "string" &&
+      existing.clientPublicKey.length > 0 &&
+      typeof existing.clientPrivateKey === "string" &&
+      existing.clientPrivateKey.length > 0
+    ) {
+      return existing;
+    }
+    const keys = generateX25519KeypairSync();
+    const created: LanClientIdentity = {
+      clientPublicKey: keys.publicKey,
+      clientPrivateKey: keys.privateKey,
+      createdAt: nowIso(),
+    };
+    this.setKv("lan_client_identity", created);
+    return created;
+  }
+
+  getLanSettings(): LanSettings {
+    const saved = this.getKv<Partial<LanSettings>>("lan_settings");
+    return normalizeLanSettings(saved ?? DEFAULT_LAN_SETTINGS);
+  }
+
+  updateLanSettings(patch: Partial<LanSettings>): LanSettings {
+    const current = this.getLanSettings();
+    const next = normalizeLanSettings({ ...current, ...patch });
+    this.setKv("lan_settings", next);
+    return next;
+  }
+
+  private mapLanPairedClient(row: SqlRow): LanPairedClientRecord {
+    return {
+      clientPubKey: String(row.client_pub_key),
+      clientLabel: String(row.client_label),
+      platform: row.platform === null || row.platform === undefined ? null : String(row.platform),
+      allowRelayThrough: Number(row.allow_relay_through) !== 0,
+      pairedAt: String(row.paired_at),
+      lastSeenAt: row.last_seen_at === null || row.last_seen_at === undefined ? null : String(row.last_seen_at),
+    };
+  }
+
+  listLanPairedClients(): LanPairedClientRecord[] {
+    const rows = this.db
+      .prepare("SELECT * FROM lan_paired_clients ORDER BY paired_at DESC, client_pub_key ASC")
+      .all() as SqlRow[];
+    return rows.map((r) => this.mapLanPairedClient(r));
+  }
+
+  getLanPairedClient(clientPubKey: string): LanPairedClientRecord | null {
+    const row = this.db
+      .prepare("SELECT * FROM lan_paired_clients WHERE client_pub_key = ?")
+      .get(clientPubKey) as SqlRow | undefined;
+    return row ? this.mapLanPairedClient(row) : null;
+  }
+
+  upsertLanPairedClient(input: {
+    clientPubKey: string;
+    clientLabel: string;
+    platform?: string | null;
+    allowRelayThrough?: boolean;
+    pairedAt?: string;
+  }): LanPairedClientRecord {
+    const now = input.pairedAt ?? nowIso();
+    const existing = this.getLanPairedClient(input.clientPubKey);
+    const allowRelay = input.allowRelayThrough ?? existing?.allowRelayThrough ?? true;
+    this.db
+      .prepare(
+        `INSERT INTO lan_paired_clients (
+           client_pub_key, client_label, platform, allow_relay_through, paired_at, last_seen_at
+         ) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(client_pub_key) DO UPDATE SET
+           client_label = excluded.client_label,
+           platform = COALESCE(excluded.platform, lan_paired_clients.platform),
+           allow_relay_through = excluded.allow_relay_through,
+           last_seen_at = excluded.last_seen_at`,
+      )
+      .run(
+        input.clientPubKey,
+        input.clientLabel,
+        input.platform ?? null,
+        allowRelay ? 1 : 0,
+        existing?.pairedAt ?? now,
+        now,
+      );
+    return this.getLanPairedClient(input.clientPubKey)!;
+  }
+
+  updateLanPairedClient(
+    clientPubKey: string,
+    patch: { allowRelayThrough?: boolean; clientLabel?: string },
+  ): LanPairedClientRecord | null {
+    const existing = this.getLanPairedClient(clientPubKey);
+    if (!existing) return null;
+    const nextAllow = patch.allowRelayThrough ?? existing.allowRelayThrough;
+    const nextLabel = patch.clientLabel?.trim() || existing.clientLabel;
+    this.db
+      .prepare("UPDATE lan_paired_clients SET allow_relay_through = ?, client_label = ? WHERE client_pub_key = ?")
+      .run(nextAllow ? 1 : 0, nextLabel, clientPubKey);
+    return this.getLanPairedClient(clientPubKey);
+  }
+
+  touchLanPairedClient(clientPubKey: string): void {
+    this.db
+      .prepare("UPDATE lan_paired_clients SET last_seen_at = ? WHERE client_pub_key = ?")
+      .run(nowIso(), clientPubKey);
+  }
+
+  deleteLanPairedClient(clientPubKey: string): boolean {
+    const res = this.db
+      .prepare("DELETE FROM lan_paired_clients WHERE client_pub_key = ?")
+      .run(clientPubKey);
+    return Number(res.changes) > 0;
+  }
+
+  private mapLanPeer(row: SqlRow): LanPeerRecord {
+    return {
+      peerDeviceId: String(row.peer_device_id),
+      cloudDeviceId: row.cloud_device_id === null || row.cloud_device_id === undefined ? null : String(row.cloud_device_id),
+      name: String(row.name),
+      deviceColor: row.device_color === null || row.device_color === undefined ? null : String(row.device_color),
+      platform: row.platform === null || row.platform === undefined ? null : String(row.platform),
+      e2ePublicKey: String(row.e2e_public_key),
+      endpoints: parseJson<LanEndpointSpec[]>(row.endpoints_json, []),
+      lastGoodEndpoint:
+        row.last_good_endpoint === null || row.last_good_endpoint === undefined ? null : String(row.last_good_endpoint),
+      pinnedEndpoint:
+        row.pinned_endpoint === null || row.pinned_endpoint === undefined ? null : String(row.pinned_endpoint),
+      allowRelay: Number(row.allow_relay) !== 0,
+      addedAt: String(row.added_at),
+      lastConnectedAt:
+        row.last_connected_at === null || row.last_connected_at === undefined ? null : String(row.last_connected_at),
+    };
+  }
+
+  listLanPeers(): LanPeerRecord[] {
+    const rows = this.db
+      .prepare("SELECT * FROM lan_peers ORDER BY added_at ASC, peer_device_id ASC")
+      .all() as SqlRow[];
+    return rows.map((r) => this.mapLanPeer(r));
+  }
+
+  getLanPeer(peerDeviceId: string): LanPeerRecord | null {
+    const row = this.db
+      .prepare("SELECT * FROM lan_peers WHERE peer_device_id = ?")
+      .get(peerDeviceId) as SqlRow | undefined;
+    return row ? this.mapLanPeer(row) : null;
+  }
+
+  upsertLanPeer(input: {
+    peerDeviceId: string;
+    cloudDeviceId?: string | null;
+    name: string;
+    deviceColor?: string | null;
+    platform?: string | null;
+    e2ePublicKey: string;
+    endpoints: LanEndpointSpec[];
+    lastGoodEndpoint?: string | null;
+    pinnedEndpoint?: string | null;
+    allowRelay?: boolean;
+    addedAt?: string;
+    lastConnectedAt?: string | null;
+  }): LanPeerRecord {
+    const existing = this.getLanPeer(input.peerDeviceId);
+    const addedAt = input.addedAt ?? existing?.addedAt ?? nowIso();
+    const allowRelay = input.allowRelay ?? existing?.allowRelay ?? false;
+    const pinnedEndpoint = input.pinnedEndpoint !== undefined ? input.pinnedEndpoint : (existing?.pinnedEndpoint ?? null);
+    const lastGoodEndpoint =
+      input.lastGoodEndpoint !== undefined ? input.lastGoodEndpoint : (existing?.lastGoodEndpoint ?? null);
+    const lastConnectedAt =
+      input.lastConnectedAt !== undefined ? input.lastConnectedAt : (existing?.lastConnectedAt ?? null);
+    const cloudDeviceId = input.cloudDeviceId !== undefined ? input.cloudDeviceId : (existing?.cloudDeviceId ?? null);
+    const deviceColor = input.deviceColor !== undefined ? input.deviceColor : (existing?.deviceColor ?? null);
+    const platform = input.platform !== undefined ? input.platform : (existing?.platform ?? null);
+
+    this.db
+      .prepare(
+        `INSERT INTO lan_peers (
+           peer_device_id, cloud_device_id, name, device_color, platform,
+           e2e_public_key, endpoints_json, last_good_endpoint, pinned_endpoint,
+           allow_relay, added_at, last_connected_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(peer_device_id) DO UPDATE SET
+           cloud_device_id = excluded.cloud_device_id,
+           name = excluded.name,
+           device_color = excluded.device_color,
+           platform = excluded.platform,
+           e2e_public_key = excluded.e2e_public_key,
+           endpoints_json = excluded.endpoints_json,
+           last_good_endpoint = excluded.last_good_endpoint,
+           pinned_endpoint = excluded.pinned_endpoint,
+           allow_relay = excluded.allow_relay,
+           last_connected_at = excluded.last_connected_at`,
+      )
+      .run(
+        input.peerDeviceId,
+        cloudDeviceId,
+        input.name,
+        deviceColor,
+        platform,
+        input.e2ePublicKey,
+        JSON.stringify(input.endpoints),
+        lastGoodEndpoint,
+        pinnedEndpoint,
+        allowRelay ? 1 : 0,
+        addedAt,
+        lastConnectedAt,
+      );
+    return this.getLanPeer(input.peerDeviceId)!;
+  }
+
+  deleteLanPeer(peerDeviceId: string): boolean {
+    const res = this.db.prepare("DELETE FROM lan_peers WHERE peer_device_id = ?").run(peerDeviceId);
     return Number(res.changes) > 0;
   }
 }

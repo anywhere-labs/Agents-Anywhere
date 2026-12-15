@@ -67,6 +67,30 @@ public struct TerminalProxySettings: Codable, Sendable, Hashable {
     }
 }
 
+public struct LanEndpointSpec: Codable, Sendable, Hashable {
+    public var host: String
+    public var port: Int
+    public var kind: String
+    public var label: String?
+    public var interfaceName: String?
+
+    public init(host: String, port: Int, kind: String, label: String? = nil, interfaceName: String? = nil) {
+        self.host = host
+        self.port = port
+        self.kind = kind
+        self.label = label
+        self.interfaceName = interfaceName
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case host
+        case port
+        case kind
+        case label
+        case interfaceName = "interface_name"
+    }
+}
+
 public struct DeviceInfo: Codable, Sendable, Hashable {
     public var deviceID: String
     public var deviceName: String
@@ -85,8 +109,10 @@ public struct DeviceInfo: Codable, Sendable, Hashable {
     public var allowCloudMcp: Bool?
     public var scratchRoot: String
     public var settings: DeviceInfoDeviceSettings
+    public var lanEndpoints: [LanEndpointSpec]?
+    public var lanRelayEnabled: Bool?
 
-    public init(deviceID: String, deviceName: String, deviceColor: String? = nil, platform: String, arch: String, hostname: String, osRelease: String, nodeVersion: String, uptimeSeconds: Int, maxRpcFileBytes: Int, connectorVersion: String, mode: String? = nil, allowMcp: Bool, allowLocalMcp: Bool? = nil, allowCloudMcp: Bool? = nil, scratchRoot: String, settings: DeviceInfoDeviceSettings) {
+    public init(deviceID: String, deviceName: String, deviceColor: String? = nil, platform: String, arch: String, hostname: String, osRelease: String, nodeVersion: String, uptimeSeconds: Int, maxRpcFileBytes: Int, connectorVersion: String, mode: String? = nil, allowMcp: Bool, allowLocalMcp: Bool? = nil, allowCloudMcp: Bool? = nil, scratchRoot: String, settings: DeviceInfoDeviceSettings, lanEndpoints: [LanEndpointSpec]? = nil, lanRelayEnabled: Bool? = nil) {
         self.deviceID = deviceID
         self.deviceName = deviceName
         self.deviceColor = deviceColor
@@ -104,6 +130,8 @@ public struct DeviceInfo: Codable, Sendable, Hashable {
         self.allowCloudMcp = allowCloudMcp
         self.scratchRoot = scratchRoot
         self.settings = settings
+        self.lanEndpoints = lanEndpoints
+        self.lanRelayEnabled = lanRelayEnabled
     }
 
     enum CodingKeys: String, CodingKey {
@@ -124,6 +152,8 @@ public struct DeviceInfo: Codable, Sendable, Hashable {
         case allowCloudMcp = "allow_cloud_mcp"
         case scratchRoot = "scratch_root"
         case settings
+        case lanEndpoints = "lan_endpoints"
+        case lanRelayEnabled = "lan_relay_enabled"
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -145,6 +175,8 @@ public struct DeviceInfo: Codable, Sendable, Hashable {
         try container.encodeIfPresent(allowCloudMcp, forKey: .allowCloudMcp)
         try container.encode(scratchRoot, forKey: .scratchRoot)
         try container.encode(settings, forKey: .settings)
+        try container.encodeIfPresent(lanEndpoints, forKey: .lanEndpoints)
+        try container.encodeIfPresent(lanRelayEnabled, forKey: .lanRelayEnabled)
     }
 }
 
@@ -1502,6 +1534,198 @@ public struct DeviceInstallUpdateResponse: Codable, Sendable, Hashable {
     }
 }
 
+public struct DeviceServiceLanListPeersRequest: Codable, Sendable, Hashable {
+    public init() {}
+}
+
+public struct LanRelayedPeerInfo: Codable, Sendable, Hashable {
+    public var peerDeviceID: String
+    public var cloudDeviceID: String?
+    public var name: String
+    public var deviceColor: String?
+    public var platform: String?
+    public var e2ePublicKey: String?
+    public var status: String
+    public var lastError: String?
+    public var relayHostDeviceID: String
+    public var relayHostName: String
+    public var allowRelay: Bool?
+    public var activeEndpoint: String?
+    public var activeEndpointKind: String?
+
+    public init(peerDeviceID: String, cloudDeviceID: String? = nil, name: String, deviceColor: String? = nil, platform: String? = nil, e2ePublicKey: String? = nil, status: String, lastError: String? = nil, relayHostDeviceID: String, relayHostName: String, allowRelay: Bool? = nil, activeEndpoint: String? = nil, activeEndpointKind: String? = nil) {
+        self.peerDeviceID = peerDeviceID
+        self.cloudDeviceID = cloudDeviceID
+        self.name = name
+        self.deviceColor = deviceColor
+        self.platform = platform
+        self.e2ePublicKey = e2ePublicKey
+        self.status = status
+        self.lastError = lastError
+        self.relayHostDeviceID = relayHostDeviceID
+        self.relayHostName = relayHostName
+        self.allowRelay = allowRelay
+        self.activeEndpoint = activeEndpoint
+        self.activeEndpointKind = activeEndpointKind
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case peerDeviceID = "peer_device_id"
+        case cloudDeviceID = "cloud_device_id"
+        case name
+        case deviceColor = "device_color"
+        case platform
+        case e2ePublicKey = "e2e_public_key"
+        case status
+        case lastError = "last_error"
+        case relayHostDeviceID = "relay_host_device_id"
+        case relayHostName = "relay_host_name"
+        case allowRelay = "allow_relay"
+        case activeEndpoint = "active_endpoint"
+        case activeEndpointKind = "active_endpoint_kind"
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(peerDeviceID, forKey: .peerDeviceID)
+        try container.encodeIfPresent(cloudDeviceID, forKey: .cloudDeviceID)
+        try container.encode(name, forKey: .name)
+        try container.encodeIfPresent(deviceColor, forKey: .deviceColor)
+        try container.encode(platform, forKey: .platform)
+        try container.encodeIfPresent(e2ePublicKey, forKey: .e2ePublicKey)
+        try container.encode(status, forKey: .status)
+        try container.encodeIfPresent(lastError, forKey: .lastError)
+        try container.encode(relayHostDeviceID, forKey: .relayHostDeviceID)
+        try container.encode(relayHostName, forKey: .relayHostName)
+        try container.encodeIfPresent(allowRelay, forKey: .allowRelay)
+        try container.encodeIfPresent(activeEndpoint, forKey: .activeEndpoint)
+        try container.encodeIfPresent(activeEndpointKind, forKey: .activeEndpointKind)
+    }
+}
+
+public struct LanListPeersResponse: Codable, Sendable, Hashable {
+    public var peers: [LanRelayedPeerInfo]
+
+    public init(peers: [LanRelayedPeerInfo]) {
+        self.peers = peers
+    }
+}
+
+public struct DeviceServiceLanRelayUnaryRequest: Codable, Sendable, Hashable {
+    public var peerDeviceID: String
+    public var service: String
+    public var method: String
+    public var payload: [String: JSONValue]?
+    public var timeoutMs: Int?
+
+    public init(peerDeviceID: String, service: String, method: String, payload: [String: JSONValue]? = nil, timeoutMs: Int? = nil) {
+        self.peerDeviceID = peerDeviceID
+        self.service = service
+        self.method = method
+        self.payload = payload
+        self.timeoutMs = timeoutMs
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case peerDeviceID = "peer_device_id"
+        case service
+        case method
+        case payload
+        case timeoutMs = "timeout_ms"
+    }
+}
+
+public struct LanRelayPayload: Codable, Sendable, Hashable {
+    public var payload: [String: JSONValue]
+
+    public init(payload: [String: JSONValue]) {
+        self.payload = payload
+    }
+}
+
+public struct DeviceServiceLanRelayStreamRequest: Codable, Sendable, Hashable {
+    public var peerDeviceID: String
+    public var service: String
+    public var method: String
+    public var payload: [String: JSONValue]?
+
+    public init(peerDeviceID: String, service: String, method: String, payload: [String: JSONValue]? = nil) {
+        self.peerDeviceID = peerDeviceID
+        self.service = service
+        self.method = method
+        self.payload = payload
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case peerDeviceID = "peer_device_id"
+        case service
+        case method
+        case payload
+    }
+}
+
+public struct DeviceServiceLanRelayTerminalAttachRequest: Codable, Sendable, Hashable {
+    public var peerDeviceID: String
+    public var terminalID: String
+    public var mode: String?
+    public var cols: Int?
+    public var rows: Int?
+    public var resumeSeq: Int?
+    public var label: String?
+
+    public init(peerDeviceID: String, terminalID: String, mode: String? = nil, cols: Int? = nil, rows: Int? = nil, resumeSeq: Int? = nil, label: String? = nil) {
+        self.peerDeviceID = peerDeviceID
+        self.terminalID = terminalID
+        self.mode = mode
+        self.cols = cols
+        self.rows = rows
+        self.resumeSeq = resumeSeq
+        self.label = label
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case peerDeviceID = "peer_device_id"
+        case terminalID = "terminal_id"
+        case mode
+        case cols
+        case rows
+        case resumeSeq = "resume_seq"
+        case label
+    }
+}
+
+public typealias TerminalInputFrame = JSONValue
+
+public struct TerminalCursor: Codable, Sendable, Hashable {
+    public var x: Int
+    public var y: Int
+
+    public init(x: Int, y: Int) {
+        self.x = x
+        self.y = y
+    }
+}
+
+public struct TerminalModes: Codable, Sendable, Hashable {
+    public var mouseTracking: String
+    public var bracketedPaste: Bool
+    public var applicationCursorKeys: Bool
+
+    public init(mouseTracking: String, bracketedPaste: Bool, applicationCursorKeys: Bool) {
+        self.mouseTracking = mouseTracking
+        self.bracketedPaste = bracketedPaste
+        self.applicationCursorKeys = applicationCursorKeys
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case mouseTracking = "mouse_tracking"
+        case bracketedPaste = "bracketed_paste"
+        case applicationCursorKeys = "application_cursor_keys"
+    }
+}
+
+public typealias TerminalOutputFrame = JSONValue
+
 public struct DeviceServiceWatchRequest: Codable, Sendable, Hashable {
     public init() {}
 }
@@ -1524,8 +1748,10 @@ public struct DeviceWatchEventDeviceInfo: Codable, Sendable, Hashable {
     public var allowCloudMcp: Bool?
     public var scratchRoot: String
     public var settings: DeviceInfoDeviceSettings
+    public var lanEndpoints: [LanEndpointSpec]?
+    public var lanRelayEnabled: Bool?
 
-    public init(deviceID: String, deviceName: String, deviceColor: String? = nil, platform: String, arch: String, hostname: String, osRelease: String, nodeVersion: String, uptimeSeconds: Int, maxRpcFileBytes: Int, connectorVersion: String, mode: String? = nil, allowMcp: Bool, allowLocalMcp: Bool? = nil, allowCloudMcp: Bool? = nil, scratchRoot: String, settings: DeviceInfoDeviceSettings) {
+    public init(deviceID: String, deviceName: String, deviceColor: String? = nil, platform: String, arch: String, hostname: String, osRelease: String, nodeVersion: String, uptimeSeconds: Int, maxRpcFileBytes: Int, connectorVersion: String, mode: String? = nil, allowMcp: Bool, allowLocalMcp: Bool? = nil, allowCloudMcp: Bool? = nil, scratchRoot: String, settings: DeviceInfoDeviceSettings, lanEndpoints: [LanEndpointSpec]? = nil, lanRelayEnabled: Bool? = nil) {
         self.deviceID = deviceID
         self.deviceName = deviceName
         self.deviceColor = deviceColor
@@ -1543,6 +1769,8 @@ public struct DeviceWatchEventDeviceInfo: Codable, Sendable, Hashable {
         self.allowCloudMcp = allowCloudMcp
         self.scratchRoot = scratchRoot
         self.settings = settings
+        self.lanEndpoints = lanEndpoints
+        self.lanRelayEnabled = lanRelayEnabled
     }
 
     enum CodingKeys: String, CodingKey {
@@ -1563,6 +1791,8 @@ public struct DeviceWatchEventDeviceInfo: Codable, Sendable, Hashable {
         case allowCloudMcp = "allow_cloud_mcp"
         case scratchRoot = "scratch_root"
         case settings
+        case lanEndpoints = "lan_endpoints"
+        case lanRelayEnabled = "lan_relay_enabled"
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -1584,6 +1814,8 @@ public struct DeviceWatchEventDeviceInfo: Codable, Sendable, Hashable {
         try container.encodeIfPresent(allowCloudMcp, forKey: .allowCloudMcp)
         try container.encode(scratchRoot, forKey: .scratchRoot)
         try container.encode(settings, forKey: .settings)
+        try container.encodeIfPresent(lanEndpoints, forKey: .lanEndpoints)
+        try container.encodeIfPresent(lanRelayEnabled, forKey: .lanRelayEnabled)
     }
 }
 
@@ -1866,6 +2098,34 @@ public struct DeviceClient: Sendable {
         var options = options
         options.instance = boundInstance
         return try await rpc.unary(Self.serviceName, "install_update", DeviceServiceInstallUpdateRequest(), as: DeviceInstallUpdateResponse.self, options: options)
+    }
+
+    /// List LAN peers directly added on this machine (local Desktop UI sees all; direct hop=0 LAN clients see only relay-enabled peers; chained hop>=1 callers are always rejected).
+    public func lanListPeers(options: CallOptions = CallOptions()) async throws -> LanListPeersResponse {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "lan_list_peers", DeviceServiceLanListPeersRequest(), as: LanListPeersResponse.self, options: options)
+    }
+
+    /// Forward a unary business RPC to a directly paired LAN peer (strictly 1 hop; never chains relay/admin/cloud methods).
+    public func lanRelayUnary(peerDeviceID: String, service: String, method: String, payload: [String: JSONValue]? = nil, timeoutMs: Int? = nil, options: CallOptions = CallOptions()) async throws -> LanRelayPayload {
+        var options = options
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "lan_relay_unary", DeviceServiceLanRelayUnaryRequest(peerDeviceID: peerDeviceID, service: service, method: method, payload: payload, timeoutMs: timeoutMs), as: LanRelayPayload.self, options: options)
+    }
+
+    /// Forward a server-streaming business RPC to a directly paired LAN peer (strictly 1 hop; never chains relay/admin/cloud methods).
+    public func lanRelayStream(peerDeviceID: String, service: String, method: String, payload: [String: JSONValue]? = nil, options: CallOptions = CallOptions()) async throws -> ServerStream<LanRelayPayload> {
+        var options = options
+        options.instance = boundInstance
+        return try await rpc.serverStream(Self.serviceName, "lan_relay_stream", DeviceServiceLanRelayStreamRequest(peerDeviceID: peerDeviceID, service: service, method: method, payload: payload), of: LanRelayPayload.self, options: options)
+    }
+
+    /// Attach interactively to a terminal on a directly paired LAN peer over a 1-hop relayed duplex stream.
+    public func lanRelayTerminalAttach(peerDeviceID: String, terminalID: String, mode: String? = nil, cols: Int? = nil, rows: Int? = nil, resumeSeq: Int? = nil, label: String? = nil, options: DuplexCallOptions = DuplexCallOptions()) async throws -> DuplexCall<TerminalInputFrame, TerminalOutputFrame> {
+        var options = options
+        options.instance = boundInstance
+        return try await rpc.duplex(Self.serviceName, "lan_relay_terminal_attach", DeviceServiceLanRelayTerminalAttachRequest(peerDeviceID: peerDeviceID, terminalID: terminalID, mode: mode, cols: cols, rows: rows, resumeSeq: resumeSeq, label: label), input: TerminalInputFrame.self, output: TerminalOutputFrame.self, options: options)
     }
 
     /// Stream live device state updates: an initial snapshot of device info, persistent projects, and (for owners) remote update state, followed by coalesced settings_updated, projects_updated, paired_clients_updated, and update_updated events.

@@ -192,6 +192,11 @@ const VALUE_FLAGS = new Set([
   "key",
   "format",
   "id",
+  "bind-mode",
+  "iface",
+  "endpoint",
+  "pin",
+  "uri",
 ]);
 
 const BOOLEAN_FLAGS = new Set([
@@ -218,6 +223,11 @@ const BOOLEAN_FLAGS = new Set([
   "clear-provider",
   "best",
   "skip-official",
+  "allow-jump-relay",
+  "allow-being-relayed",
+  "no-mdns",
+  "mdns",
+  "relay",
 ]);
 
 const SHORT_FLAGS: Record<string, { name: string; takesValue: boolean }> = {
@@ -406,6 +416,7 @@ function usageText(): string {
     "  pair [list [--all] | watch | allow [id] [--wait] | approve [id] --code XXXX-XXXX | reject [id]]",
     "  clients [list | add <pub_key> --label <label> [--platform P] | revoke <pub_key>]",
     "  previews [list | open <port> [--host H] [--visibility private|public] [--ttl-minutes M] [--title T] | update <id> ... | close <id>]",
+    "  lan [status | enable [--port P] [--allow-jump-relay] [--allow-being-relayed] [--no-mdns] | disable | qr [--ttl N] | clients | revoke <pub_key> | discover | peers | peer-add <uri|host:port> [--relay] | peer-remove <id> | peer-relay <id> <on|off>]",
     "  cache clear",
     "  local-token [--scopes s1,s2] [--ttl N] [--principal P] [--tunnel]",
     "  orches <subcommand> [args...]  (alias: 'orches' — cross-device orchestration CLI)",
@@ -2154,6 +2165,184 @@ export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promis
 
         throw new CliUsageError(
           `Unknown profile subcommand: ${sub} (expected list|add|show|remove)`,
+        );
+      }
+
+      case "lan": {
+        if (!live) throw new CliNotRunningError(dataDir, "lan");
+        const emitLan = (data: unknown, formatText: () => string) => {
+          if (isJson) stdout.write(`${JSON.stringify({ ok: true, data })}\n`);
+          else stdout.write(`${formatText()}\n`);
+        };
+        const sub = (parsed.positionals[1] ?? "status").toLowerCase();
+
+        if (sub === "status") {
+          const st = await live.localAdmin.lan_status();
+          emitLan(st, () => {
+            const lines = [
+              `LAN service: ${st.running ? `running (port ${st.actual_port ?? st.port})` : st.enabled ? "enabled (stopped)" : "disabled"}`,
+              `Device ID:   ${st.device_id}`,
+              `Public key:  ${st.e2e_public_key}`,
+              `mDNS:        ${st.mdns_enabled ? "on" : "off"}`,
+              `Jump relay:  outbound=${st.allow_jump_relay ? "on" : "off"}, inbound=${st.allow_being_relayed ? "on" : "off"}`,
+              `Paired:      ${st.paired_clients_count} inbound client(s), ${st.peers_count} outbound peer(s)`,
+            ];
+            if (st.endpoints.length > 0) {
+              lines.push("Endpoints:");
+              for (const ep of st.endpoints) {
+                lines.push(`  - [${ep.kind}] ${ep.host}:${ep.port}${ep.label ? ` (${ep.label})` : ""}`);
+              }
+            }
+            if (st.last_error) lines.push(`Last error:  ${st.last_error}`);
+            return lines.join("\n");
+          });
+          return EXIT_OK;
+        }
+
+        if (sub === "enable" || sub === "disable") {
+          const portRaw = lastVal(parsed, "port");
+          const port = portRaw !== undefined ? parsePositiveInt(portRaw, "--port", 0, 65535) : undefined;
+          const bindRaw = lastVal(parsed, "bind-mode");
+          const bindMode = bindRaw === "all" || bindRaw === "selected" ? bindRaw : undefined;
+          if (bindRaw !== undefined && !bindMode) {
+            throw new CliUsageError(`Invalid --bind-mode "${bindRaw}" (expected all|selected)`);
+          }
+          const selectedIfaces = parseCsvFlag(parsed, "iface");
+          const customEndpoints = parseCsvFlag(parsed, "endpoint");
+          const mdnsEnabled = parsed.booleans.has("no-mdns")
+            ? false
+            : parsed.booleans.has("mdns")
+              ? true
+              : undefined;
+          const allowJumpRelay = parsed.booleans.has("allow-jump-relay") ? true : undefined;
+          const allowBeingRelayed = parsed.booleans.has("allow-being-relayed") ? true : undefined;
+          const st = await live.localAdmin.lan_update_settings(
+            sub === "enable",
+            port,
+            bindMode,
+            selectedIfaces.length > 0 ? selectedIfaces : undefined,
+            customEndpoints.length > 0 ? customEndpoints : undefined,
+            mdnsEnabled,
+            allowJumpRelay,
+            allowBeingRelayed,
+          );
+          emitLan(st, () =>
+            st.running
+              ? `LAN service enabled on port ${st.actual_port ?? st.port} (${st.endpoints.length} endpoint(s)).`
+              : "LAN service disabled.",
+          );
+          return EXIT_OK;
+        }
+
+        if (sub === "qr") {
+          const ttlRaw = lastVal(parsed, "ttl");
+          const ttl = ttlRaw !== undefined ? parsePositiveInt(ttlRaw, "--ttl", 30, 1800) : undefined;
+          const qr = await live.localAdmin.lan_create_pairing_qr(ttl);
+          emitLan(qr, () =>
+            [
+              `Pairing URI (expires ${qr.expires_at}, single-use):`,
+              qr.uri,
+            ].join("\n"),
+          );
+          return EXIT_OK;
+        }
+
+        if (sub === "clients") {
+          const res = await live.localAdmin.lan_list_paired_clients();
+          emitLan(res, () =>
+            res.clients.length === 0
+              ? "No paired LAN clients."
+              : res.clients
+                  .map(
+                    (c) =>
+                      `${c.client_label} (${c.platform ?? "unknown"})  pub=${c.client_pub_key}  relay=${c.allow_relay_through ? "on" : "off"}`,
+                  )
+                  .join("\n"),
+          );
+          return EXIT_OK;
+        }
+
+        if (sub === "revoke") {
+          const pubKey = parsed.positionals[2] ?? lastVal(parsed, "pub-key");
+          if (!pubKey) throw new CliUsageError("Usage: anywhere-cli lan revoke <client_pub_key>");
+          const res = await live.localAdmin.lan_revoke_paired_client(pubKey);
+          emitLan(res, () => (res.revoked ? `Revoked LAN client ${pubKey}.` : `LAN client ${pubKey} not found.`));
+          return EXIT_OK;
+        }
+
+        if (sub === "discover") {
+          const res = await live.localAdmin.lan_discover(2000, undefined);
+          emitLan(res, () =>
+            res.devices.length === 0
+              ? "No nearby LAN devices discovered."
+              : res.devices
+                  .map((d) => {
+                    const eps = d.endpoints.map((e) => `${e.host}:${e.port}`).join(", ");
+                    return `${d.name} (${d.device_id})  ${eps}${d.already_in_list ? "  [already in list]" : ""}`;
+                  })
+                  .join("\n"),
+          );
+          return EXIT_OK;
+        }
+
+        if (sub === "peers") {
+          const res = await live.localAdmin.lan_peer_list();
+          emitLan(res, () =>
+            res.peers.length === 0
+              ? "No outbound LAN peers configured."
+              : res.peers
+                  .map(
+                    (p) =>
+                      `${p.name} (${p.peer_device_id})  status=${p.status}  endpoint=${p.active_endpoint ?? p.last_good_endpoint ?? "-"}  jump_relay=${p.allow_relay ? "on" : "off"}`,
+                  )
+                  .join("\n"),
+          );
+          return EXIT_OK;
+        }
+
+        if (sub === "peer-add") {
+          const target = parsed.positionals[2] ?? lastVal(parsed, "uri") ?? lastVal(parsed, "endpoint");
+          if (!target) throw new CliUsageError("Usage: anywhere-cli lan peer-add <aa-lan://...|host:port> [--relay]");
+          const isUri = target.trim().toLowerCase().startsWith("aa-lan://");
+          const allowRelay = parsed.booleans.has("relay") ? true : undefined;
+          const label = lastVal(parsed, "label");
+          const res = await live.localAdmin.lan_peer_pair_start(
+            isUri ? target : undefined,
+            isUri ? undefined : [target],
+            label,
+            allowRelay,
+            undefined,
+          );
+          emitLan(res, () =>
+            res.status === "approved"
+              ? `Paired and added LAN peer "${res.device_name}" (${res.peer_device_id}) via ${res.endpoint}.`
+              : `Pairing started with "${res.device_name}" (id=${res.pairing_id}, status=${res.status}). Approve on target device.`,
+          );
+          return EXIT_OK;
+        }
+
+        if (sub === "peer-remove") {
+          const peerId = parsed.positionals[2];
+          if (!peerId) throw new CliUsageError("Usage: anywhere-cli lan peer-remove <peer_device_id>");
+          const res = await live.localAdmin.lan_peer_remove(peerId);
+          emitLan(res, () => (res.removed ? `Removed LAN peer ${peerId}.` : `LAN peer ${peerId} not found.`));
+          return EXIT_OK;
+        }
+
+        if (sub === "peer-relay") {
+          const peerId = parsed.positionals[2];
+          const toggle = parsed.positionals[3];
+          if (!peerId || !toggle) {
+            throw new CliUsageError("Usage: anywhere-cli lan peer-relay <peer_device_id> <on|off>");
+          }
+          const allow = parseBoolArg(toggle);
+          const updated = await live.localAdmin.lan_peer_update(peerId, allow, undefined, undefined, undefined);
+          emitLan(updated, () => `LAN peer "${updated.name}" jump relay set to ${updated.allow_relay ? "on" : "off"}.`);
+          return EXIT_OK;
+        }
+
+        throw new CliUsageError(
+          `Unknown lan subcommand: ${sub} (expected status|enable|disable|qr|clients|revoke|discover|peers|peer-add|peer-remove|peer-relay)`,
         );
       }
 

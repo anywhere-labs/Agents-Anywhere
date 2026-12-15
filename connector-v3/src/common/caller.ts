@@ -9,13 +9,14 @@ export const EXIT_NOT_RUNNING = 3;
 export const EXIT_ALREADY_RUNNING = 4;
 export const EXIT_LOCK_UNRESPONSIVE = 5;
 
-export type MeshSurface = "local" | "remote";
+export type MeshSurface = "local" | "remote" | "lan";
 
 export type CallerKind =
   | "local_admin"
   | "local_client"
   | "remote_e2e_client"
   | "remote_plain_client"
+  | "lan_e2e_client"
   | "mcp"
   | "control_plane";
 
@@ -94,6 +95,8 @@ export interface CallerIdentity {
   tunnelId?: string;
   tunnelSealed?: boolean;
   tokenPrincipal?: string;
+  /** Jump hop depth on `surface === "lan"` (`0` direct client, `>= 1` relayed via a 1-hop jump host). */
+  lanHop?: number;
 }
 
 export function isCollaboratorCaller(caller: CallerIdentity | undefined): boolean {
@@ -240,4 +243,36 @@ export function collaboratorForbiddenError(serviceName: string, methodName: stri
       details: { reason: "collaborator_forbidden", service: serviceName, method: methodName },
     },
   );
+}
+
+export function lanScopeForbiddenError(serviceName: string, methodName: string): MeshCallError {
+  return new MeshCallError(
+    "permission_denied",
+    `LAN service access does not permit ${serviceName}/${methodName}`,
+    {
+      retryable: false,
+      details: { reason: "lan_scope_forbidden", service: serviceName, method: methodName },
+    },
+  );
+}
+
+export function lanRelayHopLimitError(): MeshCallError {
+  return new MeshCallError(
+    "permission_denied",
+    "LAN jump relay is strictly limited to 1 hop; chained relays are not permitted",
+    {
+      retryable: false,
+      details: { reason: "lan_relay_hop_limit" },
+    },
+  );
+}
+
+export function lanRelayNotPermittedError(
+  reason: "lan_relay_disabled" | "lan_relay_not_permitted_by_target" = "lan_relay_disabled",
+  message = "LAN jump relay is not enabled for this device",
+): MeshCallError {
+  return new MeshCallError("permission_denied", message, {
+    retryable: false,
+    details: { reason },
+  });
 }

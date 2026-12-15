@@ -1,0 +1,715 @@
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test, { type TestContext } from "node:test";
+
+import { Mesh, MeshCallError, PermissionDeniedError, Router, UnauthenticatedError } from "meshcall";
+
+import { ConnectorHost } from "../src/host/connector-host.js";
+import { computeSasCode, computeSasCommit, formatSasCode, normalizeSasCode } from "../src/common/crockford.js";
+import {
+  buildAdvertisedEndpoints,
+  computeLanTunnelProof,
+  DEFAULT_LAN_SETTINGS,
+  encodeLanPairingUri,
+  generateX25519KeypairSync,
+  inspectNetworkInterfaces,
+  LAN_HOP_METADATA_KEY,
+  lanHttpJsonRequest,
+  parseEndpointString,
+  parseLanPairingUri,
+  probeLanEndpoints,
+  verifyLanTunnelProof,
+} from "../src/runtime/lan/index.js";
+
+function makeTempDir(t: TestContext): string {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "aa-v3-lan-"));
+  t.after(() => {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // best effort
+    }
+  });
+  return dir;
+}
+
+async function startTestHost(t: TestContext, name: string): Promise<ConnectorHost> {
+  const dir = makeTempDir(t);
+  const host = new ConnectorHost({
+    dataDir: dir,
+    deviceName: name,
+    skipLock: true,
+    port: 0,
+    mcpPort: 0,
+    enablePresence: false,
+    lanOptions: { disableMdns: true, allowPortFallback: true },
+  });
+  await host.start();
+  t.after(async () => {
+    await host.stop();
+  });
+  return host;
+}
+
+async function openNoiseIkLanMesh(options: {
+  port: number;
+  hostDeviceId: string;
+  hostPubKey: string;
+  clientKeys: { publicKey: string; privateKey: string };
+}): Promise<{ mesh: Mesh; tunnelId: string }> {
+  const timestampMs = Date.now();
+  const nonce = randomBytes(16).toString("base64url");
+  const proof = computeLanTunnelProof({
+    privateKeyBase64Url: options.clientKeys.privateKey,
+    peerPublicKeyBase64Url: options.hostPubKey,
+    deviceId: options.hostDeviceId,
+    clientPubKeyBase64Url: options.clientKeys.publicKey,
+    timestampMs,
+    nonce,
+  });
+  const openRes = await lanHttpJsonRequest<{
+    tunnel_id: string;
+    credential: string;
+    ws_path?: string;
+    error?: string;
+  }>({
+    host: "127.0.0.1",
+    port: options.port,
+    method: "POST",
+    path: "/lan/tunnel/open",
+    body: {
+      client_pub: options.clientKeys.publicKey,
+      timestamp_ms: timestampMs,
+      nonce,
+      proof,
+    },
+  });
+  assert.equal(openRes.status, 200, `expected 200 opening LAN tunnel, got ${openRes.status}: ${JSON.stringify(openRes.body)}`);
+  assert.ok(openRes.body.credential.startsWith("mtun_"));
+  const mesh = await Mesh.connect(new Router(`ws://127.0.0.1:${options.port}${openRes.body.ws_path ?? "/mesh"}`), {
+    tunnel: openRes.body.credential,
+    e2eKey: options.hostPubKey,
+    e2eIdentity: {
+      privateKey: options.clientKeys.privateKey,
+      instanceId: options.hostDeviceId,
+    },
+    retry: false,
+  });
+  return { mesh, tunnelId: openRes.body.tunnel_id };
+}
+
+test("LAN tunnel proof matches cross-platform golden vectors", () => {
+  const vectorsPath = path.resolve(process.cwd(), "..", "contracts", "aa-v3", "lan-tunnel-proof-vectors.json");
+  const raw = JSON.parse(readFileSync(vectorsPath, "utf8")) as {
+    vectors: Array<{
+      name: string;
+      host_private_key: string;
+      host_public_key: string;
+      client_private_key: string;
+      client_public_key: string;
+      device_id: string;
+      timestamp_ms: number;
+      nonce: string;
+      expected_proof: string;
+    }>;
+  };
+  assert.ok(raw.vectors.length >= 1);
+  for (const v of raw.vectors) {
+    const proofFromClient = computeLanTunnelProof({
+      privateKeyBase64Url: v.client_private_key,
+      peerPublicKeyBase64Url: v.host_public_key,
+      deviceId: v.device_id,
+      clientPubKeyBase64Url: v.client_public_key,
+      timestampMs: v.timestamp_ms,
+      nonce: v.nonce,
+    });
+    assert.equal(proofFromClient, v.expected_proof, `vector ${v.name} client proof`);
+    assert.equal(
+      verifyLanTunnelProof({
+        privateKeyBase64Url: v.host_private_key,
+        peerPublicKeyBase64Url: v.client_public_key,
+        deviceId: v.device_id,
+        clientPubKeyBase64Url: v.client_public_key,
+        timestampMs: v.timestamp_ms,
+        nonce: v.nonce,
+        proof: v.expected_proof,
+      }),
+      true,
+      `vector ${v.name} host verify`,
+    );
+    assert.equal(
+      verifyLanTunnelProof({
+        privateKeyBase64Url: v.host_private_key,
+        peerPublicKeyBase64Url: v.client_public_key,
+        deviceId: v.device_id,
+        clientPubKeyBase64Url: v.client_public_key,
+        timestampMs: v.timestamp_ms + 1,
+        nonce: v.nonce,
+        proof: v.expected_proof,
+      }),
+      false,
+    );
+  }
+});
+
+test("LAN pairing URI encode/parse preserves multi-endpoints, custom ports, IPv6, and token", () => {
+  const keys = generateX25519KeypairSync();
+  const uri = encodeLanPairingUri({
+    version: 1,
+    deviceId: "550e8400-e29b-41d4-a716-446655440000",
+    e2ePublicKey: keys.publicKey,
+    port: 17420,
+    endpoints: [
+      { host: "192.168.1.42", port: 17420, kind: "lan" },
+      { host: "100.88.1.9", port: 17420, kind: "vpn" },
+      { host: "gpu.tailnet.ts.net", port: 27420, kind: "custom" },
+      { host: "fd7a:115c:a1e0::1", port: 17420, kind: "vpn" },
+    ],
+    deviceName: "Studio Mac",
+    deviceColor: "emerald",
+    pairToken: "tok_secret_123456",
+  });
+  const parsed = parseLanPairingUri(uri);
+  assert.ok(parsed);
+  assert.equal(parsed.deviceId, "550e8400-e29b-41d4-a716-446655440000");
+  assert.equal(parsed.e2ePublicKey, keys.publicKey);
+  assert.equal(parsed.port, 17420);
+  assert.equal(parsed.deviceName, "Studio Mac");
+  assert.equal(parsed.deviceColor, "emerald");
+  assert.equal(parsed.pairToken, "tok_secret_123456");
+  assert.equal(parsed.endpoints.length, 4);
+  assert.deepEqual(
+    parsed.endpoints.map((e) => `${e.host}:${e.port}`),
+    ["192.168.1.42:17420", "100.88.1.9:17420", "gpu.tailnet.ts.net:27420", "fd7a:115c:a1e0::1:17420"],
+  );
+  assert.deepEqual(parseEndpointString("http://100.88.1.9:19000/lan/hello"), {
+    host: "100.88.1.9",
+    port: 19000,
+    kind: "custom",
+  });
+});
+
+test("Network interface classifier preserves VPN/Tailscale overlays and excludes Docker/loopback/link-local", () => {
+  const ifaces = inspectNetworkInterfaces({
+    lo0: [{ address: "127.0.0.1", netmask: "255.0.0.0", family: "IPv4", mac: "00:00:00:00:00:00", internal: true, cidr: "127.0.0.1/8" }],
+    en0: [
+      { address: "192.168.1.42", netmask: "255.255.255.0", family: "IPv4", mac: "aa:bb:cc:dd:ee:ff", internal: false, cidr: "192.168.1.42/24" },
+      { address: "fe80::1", netmask: "ffff:ffff:ffff:ffff::", family: "IPv6", mac: "aa:bb:cc:dd:ee:ff", internal: false, cidr: "fe80::1/64", scopeid: 4 },
+    ],
+    utun4: [{ address: "100.88.1.9", netmask: "255.255.255.255", family: "IPv4", mac: "00:00:00:00:00:00", internal: false, cidr: "100.88.1.9/32" }],
+    zt0: [{ address: "10.147.20.5", netmask: "255.255.255.0", family: "IPv4", mac: "00:00:00:00:00:00", internal: false, cidr: "10.147.20.5/24" }],
+    docker0: [{ address: "172.17.0.1", netmask: "255.255.0.0", family: "IPv4", mac: "02:42:ac:11:00:01", internal: false, cidr: "172.17.0.1/16" }],
+    bridge100: [{ address: "192.168.64.1", netmask: "255.255.255.0", family: "IPv4", mac: "00:00:00:00:00:00", internal: false, cidr: "192.168.64.1/24" }],
+    en5: [{ address: "169.254.10.2", netmask: "255.255.0.0", family: "IPv4", mac: "00:00:00:00:00:00", internal: false, cidr: "169.254.10.2/16" }],
+  });
+
+  const byAddr = new Map(ifaces.map((i) => [i.address, i]));
+  assert.equal(byAddr.has("127.0.0.1"), false);
+  assert.equal(byAddr.has("fe80::1"), false);
+  assert.equal(byAddr.has("169.254.10.2"), false);
+  assert.equal(byAddr.get("192.168.1.42")?.kind, "lan");
+  assert.equal(byAddr.get("192.168.1.42")?.default_included, true);
+  assert.equal(byAddr.get("100.88.1.9")?.kind, "vpn");
+  assert.equal(byAddr.get("100.88.1.9")?.default_included, true);
+  assert.equal(byAddr.get("10.147.20.5")?.kind, "vpn");
+  assert.equal(byAddr.get("10.147.20.5")?.default_included, true);
+  assert.equal(byAddr.get("172.17.0.1")?.kind, "virtual_bridge");
+  assert.equal(byAddr.get("172.17.0.1")?.default_included, false);
+  assert.equal(byAddr.get("192.168.64.1")?.default_included, false);
+
+  const advertised = buildAdvertisedEndpoints(
+    { ...DEFAULT_LAN_SETTINGS, enabled: true, customEndpoints: ["mac.tail.ts.net:17420"], mdnsEnabled: true },
+    17420,
+    ifaces,
+    "studio-mac",
+  );
+  assert.deepEqual(
+    advertised.map((e) => `${e.kind}:${e.host}`),
+    ["custom:mac.tail.ts.net", "lan:192.168.1.42", "vpn:100.88.1.9", "vpn:10.147.20.5", "mdns:studio-mac.local"],
+  );
+});
+
+test("LAN Gateway QR + SAS pairing, tunnel proof checks, and LanMesh permission isolation", async (t) => {
+  const host = await startTestHost(t, "Offline Mac");
+  // Enable LAN service while NOT logged into any cloud account!
+  const status = await host.updateLanSettings({ enabled: true, port: 0, mdnsEnabled: false });
+  assert.equal(status.running, true);
+  assert.ok(status.actual_port && status.actual_port > 0);
+  const port = status.actual_port;
+
+  // 1. /lan/hello returns minimal public info (zero account info)
+  const helloRes = await lanHttpJsonRequest<{
+    protocol_version: number;
+    device_id: string;
+    device_name: string;
+    e2e_public_key: string;
+  }>({ host: "127.0.0.1", port, method: "GET", path: "/lan/hello" });
+  assert.equal(helloRes.status, 200);
+  assert.equal(helloRes.body.protocol_version, 1);
+  assert.equal(helloRes.body.device_id, status.device_id);
+  assert.equal(helloRes.body.e2e_public_key, status.e2e_public_key);
+
+  // 2. Unpaired client cannot open a tunnel
+  const phoneKeys = generateX25519KeypairSync();
+  const badOpen = await lanHttpJsonRequest<{ error: string }>({
+    host: "127.0.0.1",
+    port,
+    method: "POST",
+    path: "/lan/tunnel/open",
+    body: {
+      client_pub: phoneKeys.publicKey,
+      timestamp_ms: Date.now(),
+      nonce: randomBytes(16).toString("base64url"),
+      proof: computeLanTunnelProof({
+        privateKeyBase64Url: phoneKeys.privateKey,
+        peerPublicKeyBase64Url: status.e2e_public_key,
+        deviceId: status.device_id,
+        clientPubKeyBase64Url: phoneKeys.publicKey,
+        timestampMs: Date.now(),
+        nonce: "0123456789abcdef",
+      }),
+    },
+  });
+  assert.equal(badOpen.status, 403);
+  assert.equal(badOpen.body.error, "client_not_paired");
+
+  // 3. Pair via single-use QR token — succeeds once, second reuse rejected!
+  const qr = host.createLanPairingQr(120);
+  const parsedQr = parseLanPairingUri(qr.uri);
+  assert.ok(parsedQr?.pairToken);
+  const pairOk = await lanHttpJsonRequest<{ status: string }>({
+    host: "127.0.0.1",
+    port,
+    method: "POST",
+    path: "/lan/pair/start",
+    body: {
+      pairing_id: `qr_${randomUUID()}`,
+      client_pub: phoneKeys.publicKey,
+      client_label: "iPhone 17 Pro",
+      platform: "ios",
+      pair_token: parsedQr.pairToken,
+    },
+  });
+  assert.equal(pairOk.status, 200);
+  assert.equal(pairOk.body.status, "approved");
+
+  const pairReuse = await lanHttpJsonRequest<{ error: string }>({
+    host: "127.0.0.1",
+    port,
+    method: "POST",
+    path: "/lan/pair/start",
+    body: {
+      pairing_id: `qr_${randomUUID()}`,
+      client_pub: generateX25519KeypairSync().publicKey,
+      client_label: "Attacker",
+      pair_token: parsedQr.pairToken,
+    },
+  });
+  assert.equal(pairReuse.status, 403);
+  assert.equal(pairReuse.body.error, "invalid_pair_token");
+
+  // 4. Skewed timestamp & replayed nonce rejected cleanly
+  const skewRes = await lanHttpJsonRequest<{ error: string; server_time_ms?: number }>({
+    host: "127.0.0.1",
+    port,
+    method: "POST",
+    path: "/lan/tunnel/open",
+    body: {
+      client_pub: phoneKeys.publicKey,
+      timestamp_ms: Date.now() - 10 * 60_000,
+      nonce: randomBytes(16).toString("base64url"),
+      proof: randomBytes(32).toString("base64url"),
+    },
+  });
+  assert.equal(skewRes.status, 401);
+  assert.equal(skewRes.body.error, "timestamp_skew");
+  assert.equal(typeof skewRes.body.server_time_ms, "number");
+
+  // 5. Open sealed Noise_IK tunnel over WS /mesh and verify LanMesh permission surface
+  const { mesh: phoneMesh } = await openNoiseIkLanMesh({
+    port,
+    hostDeviceId: status.device_id,
+    hostPubKey: status.e2e_public_key,
+    clientKeys: phoneKeys,
+  });
+  t.after(async () => {
+    await phoneMesh.close().catch(() => undefined);
+  });
+
+  // Allowed: Device/info (returns LAN device_id, mode="encrypted", allow_cloud_mcp=false)
+  const info = await phoneMesh.unary<Record<string, never>, { device_id: string; mode: string; allow_cloud_mcp: boolean }>(
+    "aa.v3.Device",
+    "info",
+    {},
+    { instance: status.device_id },
+  );
+  assert.equal(info.device_id, status.device_id);
+  assert.equal(info.mode, "encrypted");
+  assert.equal(info.allow_cloud_mcp, false);
+
+  // Allowed: Agents/list & Terminals/list
+  const terms = await phoneMesh.unary<Record<string, never>, { terminals: unknown[] }>(
+    "aa.v3.Terminals",
+    "list",
+    {},
+    { instance: status.device_id },
+  );
+  assert.ok(Array.isArray(terms.terminals));
+
+  // FORBIDDEN: LocalAdmin (not mounted on LanRouter)
+  await assert.rejects(
+    () => phoneMesh.unary("aa.v3.LocalAdmin", "status", {}, { instance: status.device_id }),
+    (err: unknown) => err instanceof MeshCallError,
+  );
+
+  // FORBIDDEN: Previews (cloud FRP not mounted on LanRouter)
+  await assert.rejects(
+    () => phoneMesh.unary("aa.v3.Previews", "list", {}, { instance: status.device_id }),
+    (err: unknown) => err instanceof MeshCallError,
+  );
+
+  // FORBIDDEN: Cloud Drive push/fetch & cloud paired client ops on LanMesh
+  const forbiddenDeviceCalls: Array<[string, Record<string, unknown>]> = [
+    ["fetch_drive_file", { download_url: "https://example.com/file.bin", filename: "file.bin" }],
+    ["push_drive_file", { file_path: "/tmp/file.bin", upload_url: "https://example.com/upload" }],
+    ["list_paired_clients", {}],
+    ["revoke_paired_client", { client_pub_key: phoneKeys.publicKey }],
+  ];
+  for (const [method, payload] of forbiddenDeviceCalls) {
+    await assert.rejects(
+      () => phoneMesh.unary("aa.v3.Device", method, payload, { instance: status.device_id }),
+      (err: unknown) =>
+        err instanceof PermissionDeniedError &&
+        (err.details as { reason?: string } | null)?.reason === "lan_scope_forbidden",
+      `LanMesh must forbid aa.v3.Device/${method}`,
+    );
+  }
+
+  // 6. Manual Commit-Reveal SAS pairing works while completely logged out of cloud!
+  const manualKeys = generateX25519KeypairSync();
+  const sasPairingId = `sas_${randomUUID()}`;
+  const nonceC = randomBytes(32);
+  const commit = Buffer.from(
+    computeSasCommit({
+      deviceId: status.device_id,
+      pairingId: sasPairingId,
+      clientPub: Buffer.from(manualKeys.publicKey, "base64url"),
+      nonceC,
+    }),
+  ).toString("base64url");
+
+  const sasStart = await lanHttpJsonRequest<{ status: string }>({
+    host: "127.0.0.1",
+    port,
+    method: "POST",
+    path: "/lan/pair/start",
+    body: {
+      pairing_id: sasPairingId,
+      client_pub: manualKeys.publicKey,
+      client_label: "Android Tablet",
+      platform: "android",
+      commit,
+    },
+  });
+  assert.equal(sasStart.status, 200);
+  assert.equal(sasStart.body.status, "awaiting_allow");
+  assert.ok(host.listPairings(false).some((p) => p.pairing_id === sasPairingId));
+
+  // Host clicks Allow
+  host.resolvePairing({ pairingId: sasPairingId, decision: "allow" });
+  const statusAfterAllow = await lanHttpJsonRequest<{ status: string; d_pub: string; nonce_d: string }>({
+    host: "127.0.0.1",
+    port,
+    method: "POST",
+    path: "/lan/pair/status",
+    body: { pairing_id: sasPairingId },
+  });
+  assert.equal(statusAfterAllow.body.status, "pending_reveal");
+  const expectedSas = formatSasCode(
+    normalizeSasCode(
+      computeSasCode({
+        deviceId: status.device_id,
+        pairingId: sasPairingId,
+        clientPub: Buffer.from(manualKeys.publicKey, "base64url"),
+        devicePub: Buffer.from(statusAfterAllow.body.d_pub, "base64url"),
+        nonceC,
+        nonceD: Buffer.from(statusAfterAllow.body.nonce_d, "base64url"),
+      }),
+    ),
+  );
+
+  // Client reveals nonce_c
+  const revealRes = await lanHttpJsonRequest<{ status: string }>({
+    host: "127.0.0.1",
+    port,
+    method: "POST",
+    path: "/lan/pair/reveal",
+    body: { pairing_id: sasPairingId, nonce_c: nonceC.toString("base64url") },
+  });
+  assert.equal(revealRes.body.status, "awaiting_approval");
+
+  // Host approves with matching SAS code
+  const approved = host.resolvePairing({
+    pairingId: sasPairingId,
+    decision: "approve",
+    expectedSasCode: expectedSas,
+  });
+  assert.equal(approved.status, "approved");
+  assert.equal(host.listLanPairedClients().length, 2);
+
+  // 7. Revoking phone immediately blocks further calls on existing tunnel
+  assert.equal(host.revokeLanPairedClient(phoneKeys.publicKey), true);
+  await assert.rejects(
+    () => phoneMesh.unary("aa.v3.Device", "info", {}, { instance: status.device_id }),
+    (err: unknown) => err instanceof UnauthenticatedError || err instanceof MeshCallError,
+  );
+});
+
+test("Strict 1-hop Jump Relay (Phone -> A -> B; blocks B -> C), bidirectional consent, and anti-detour", async (t) => {
+  const hostA = await startTestHost(t, "Jump Mac A");
+  const hostB = await startTestHost(t, "GPU Linux B");
+  const hostC = await startTestHost(t, "Deep Server C");
+
+  const stA = await hostA.updateLanSettings({ enabled: true, port: 0, mdnsEnabled: false, allowJumpRelay: false });
+  const stB = await hostB.updateLanSettings({ enabled: true, port: 0, mdnsEnabled: false, allowJumpRelay: true, allowBeingRelayed: false });
+  const stC = await hostC.updateLanSettings({ enabled: true, port: 0, mdnsEnabled: false, allowBeingRelayed: true });
+
+  const portA = stA.actual_port!;
+  const portB = stB.actual_port!;
+  const portC = stC.actual_port!;
+
+  // Anti-detour 1: Host A cannot add itself
+  const qrA = hostA.createLanPairingQr(120);
+  await assert.rejects(
+    () => hostA.startLanPeerPairing({ uri: qrA.uri }),
+    (err: unknown) => err instanceof MeshCallError && (err.details as { reason?: string } | null)?.reason === "cannot_add_self",
+  );
+
+  // Anti-detour 2: Host A cannot add a device already in caller's known_device_ids (e.g. cloud device list)
+  const qrBBlocked = hostB.createLanPairingQr(120);
+  await assert.rejects(
+    () => hostA.startLanPeerPairing({ uri: qrBBlocked.uri, knownDeviceIds: [stB.device_id] }),
+    (err: unknown) => err instanceof MeshCallError && (err.details as { reason?: string } | null)?.reason === "device_already_in_list",
+  );
+
+  // Pair A -> B (via QR token) and B -> C (via QR token, with B enabling relay for C!)
+  const qrB = hostB.createLanPairingQr(120);
+  const pairAB = await hostA.startLanPeerPairing({ uri: qrB.uri, allowRelay: false });
+  assert.equal(pairAB.status, "approved");
+
+  // Anti-detour 3: Host A cannot add B a second time
+  const qrB2 = hostB.createLanPairingQr(120);
+  await assert.rejects(
+    () => hostA.startLanPeerPairing({ uri: qrB2.uri }),
+    (err: unknown) => err instanceof MeshCallError && (err.details as { reason?: string } | null)?.reason === "device_already_in_list",
+  );
+
+  const qrC = hostC.createLanPairingQr(120);
+  const pairBC = await hostB.startLanPeerPairing({ uri: qrC.uri, allowRelay: true });
+  assert.equal(pairBC.status, "approved");
+
+  // Pair Phone -> Host A
+  const phoneKeys = generateX25519KeypairSync();
+  const qrForPhone = hostA.createLanPairingQr(120);
+  const phonePair = await lanHttpJsonRequest<{ status: string }>({
+    host: "127.0.0.1",
+    port: portA,
+    method: "POST",
+    path: "/lan/pair/start",
+    body: {
+      pairing_id: `ph_${randomUUID()}`,
+      client_pub: phoneKeys.publicKey,
+      client_label: "iPhone",
+      platform: "ios",
+      pair_token: qrForPhone.pair_token,
+    },
+  });
+  assert.equal(phonePair.body.status, "approved");
+
+  const { mesh: phoneMesh } = await openNoiseIkLanMesh({
+    port: portA,
+    hostDeviceId: stA.device_id,
+    hostPubKey: stA.e2e_public_key,
+    clientKeys: phoneKeys,
+  });
+  t.after(async () => {
+    await phoneMesh.close().catch(() => undefined);
+  });
+
+  // 1. Jump relay disabled on A -> Phone sees empty peers & relay rejected
+  const peersOff = await phoneMesh.unary<Record<string, never>, { peers: unknown[] }>(
+    "aa.v3.Device",
+    "lan_list_peers",
+    {},
+    { instance: stA.device_id },
+  );
+  assert.equal(peersOff.peers.length, 0);
+
+  await assert.rejects(
+    () =>
+      phoneMesh.unary(
+        "aa.v3.Device",
+        "lan_relay_unary",
+        { peer_device_id: stB.device_id, service: "aa.v3.Device", method: "info", payload: {} },
+        { instance: stA.device_id },
+      ),
+    (err: unknown) => err instanceof PermissionDeniedError && (err.details as { reason?: string } | null)?.reason === "lan_relay_disabled",
+  );
+
+  // 2. Enable Jump Relay on A and on peer B, while B still has allowBeingRelayed = false -> B rejects!
+  await hostA.updateLanSettings({ allowJumpRelay: true });
+  hostA.updateLanPeer({ peerDeviceId: stB.device_id, allowRelay: true });
+
+  const peersOn = await phoneMesh.unary<Record<string, never>, { peers: Array<{ peer_device_id: string; name: string; relay_host_name: string }> }>(
+    "aa.v3.Device",
+    "lan_list_peers",
+    {},
+    { instance: stA.device_id },
+  );
+  assert.equal(peersOn.peers.length, 1);
+  assert.equal(peersOn.peers[0]!.peer_device_id, stB.device_id);
+  assert.equal(peersOn.peers[0]!.relay_host_name, "Jump Mac A");
+
+  await assert.rejects(
+    () =>
+      phoneMesh.unary(
+        "aa.v3.Device",
+        "lan_relay_unary",
+        { peer_device_id: stB.device_id, service: "aa.v3.Device", method: "info", payload: {} },
+        { instance: stA.device_id },
+      ),
+    (err: unknown) =>
+      err instanceof PermissionDeniedError &&
+      (err.details as { reason?: string } | null)?.reason === "lan_relay_not_permitted_by_target",
+  );
+
+  // 3. Enable allowBeingRelayed on B -> Phone -> A -> B succeeds (unary + stream)!
+  await hostB.updateLanSettings({ allowBeingRelayed: true });
+
+  const relayedInfo = await phoneMesh.unary<
+    Record<string, unknown>,
+    { payload: { device_id: string; device_name: string; mode: string } }
+  >(
+    "aa.v3.Device",
+    "lan_relay_unary",
+    { peer_device_id: stB.device_id, service: "aa.v3.Device", method: "info", payload: {} },
+    { instance: stA.device_id },
+  );
+  assert.equal(relayedInfo.payload.device_id, stB.device_id);
+  assert.equal(relayedInfo.payload.device_name, "GPU Linux B");
+  assert.equal(relayedInfo.payload.mode, "encrypted");
+
+  // Streaming relay: Device/watch on B via A
+  const watchStream = phoneMesh.serverStream<
+    Record<string, unknown>,
+    { payload: { type: string; info?: { device_id: string } } }
+  >(
+    "aa.v3.Device",
+    "lan_relay_stream",
+    { peer_device_id: stB.device_id, service: "aa.v3.Device", method: "watch", payload: {} },
+    { instance: stA.device_id },
+  );
+  const firstEvent = await watchStream.next();
+  assert.equal(firstEvent.done, false);
+  assert.equal(firstEvent.value.payload.type, "snapshot");
+  assert.equal(firstEvent.value.payload.info?.device_id, stB.device_id);
+  await watchStream.cancel();
+
+  // 4. STRICT 1-HOP INVARIANT: Even though B has peer C (with allowRelay=true) and allowJumpRelay=true,
+  // Phone CANNOT list or relay through B to reach C!
+  await assert.rejects(
+    () =>
+      phoneMesh.unary(
+        "aa.v3.Device",
+        "lan_relay_unary",
+        { peer_device_id: stB.device_id, service: "aa.v3.Device", method: "lan_list_peers", payload: {} },
+        { instance: stA.device_id },
+      ),
+    (err: unknown) => err instanceof PermissionDeniedError && (err.details as { reason?: string } | null)?.reason === "lan_scope_forbidden",
+  );
+  await assert.rejects(
+    () =>
+      phoneMesh.unary(
+        "aa.v3.Device",
+        "lan_relay_unary",
+        {
+          peer_device_id: stB.device_id,
+          service: "aa.v3.Device",
+          method: "lan_relay_unary",
+          payload: { peer_device_id: stC.device_id, service: "aa.v3.Device", method: "info", payload: {} },
+        },
+        { instance: stA.device_id },
+      ),
+    (err: unknown) => err instanceof PermissionDeniedError && (err.details as { reason?: string } | null)?.reason === "lan_scope_forbidden",
+  );
+
+  // 5. Direct B-side hop guard: calling B directly with `aa-lan-hop: 1` MUST also reject `lan_list_peers`!
+  const directToBKeys = generateX25519KeypairSync();
+  const qrBDirect = hostB.createLanPairingQr(120);
+  await lanHttpJsonRequest({
+    host: "127.0.0.1",
+    port: portB,
+    method: "POST",
+    path: "/lan/pair/start",
+    body: {
+      pairing_id: `db_${randomUUID()}`,
+      client_pub: directToBKeys.publicKey,
+      client_label: "Direct Client",
+      pair_token: qrBDirect.pair_token,
+    },
+  });
+  const { mesh: meshB } = await openNoiseIkLanMesh({
+    port: portB,
+    hostDeviceId: stB.device_id,
+    hostPubKey: stB.e2e_public_key,
+    clientKeys: directToBKeys,
+  });
+  t.after(async () => {
+    await meshB.close().catch(() => undefined);
+  });
+
+  // Direct hop=0 client on B CAN see B's peer C
+  const bDirectPeers = await meshB.unary<Record<string, never>, { peers: Array<{ peer_device_id: string }> }>(
+    "aa.v3.Device",
+    "lan_list_peers",
+    {},
+    { instance: stB.device_id },
+  );
+  assert.equal(bDirectPeers.peers.length, 1);
+  assert.equal(bDirectPeers.peers[0]!.peer_device_id, stC.device_id);
+
+  // Same call tagged hop=1 MUST be rejected by B's DeviceGate with lan_relay_hop_limit!
+  await assert.rejects(
+    () =>
+      meshB.unary(
+        "aa.v3.Device",
+        "lan_list_peers",
+        {},
+        { instance: stB.device_id, metadata: { [LAN_HOP_METADATA_KEY]: "1" } },
+      ),
+    (err: unknown) => err instanceof PermissionDeniedError && (err.details as { reason?: string } | null)?.reason === "lan_relay_hop_limit",
+  );
+
+  // 6. Happy Eyeballs prober: unreachable primary + mismatching decoy + genuine secondary -> wins cleanly!
+  const probe = await probeLanEndpoints(
+    [
+      { host: "127.0.0.1", port: 1, kind: "lan" }, // unreachable
+      { host: "127.0.0.1", port: portA, kind: "lan" }, // wrong device_id (host A instead of host C!)
+      { host: "127.0.0.1", port: portC, kind: "vpn" }, // genuine host C
+    ],
+    {
+      expectedDeviceId: stC.device_id,
+      expectedE2EPublicKey: stC.e2e_public_key,
+      staggerMs: 50,
+      timeoutMs: 1500,
+    },
+  );
+  assert.equal(probe.ok, true);
+  if (probe.ok) {
+    assert.equal(probe.endpoint.port, portC);
+    assert.equal(probe.hello.device_id, stC.device_id);
+  }
+});

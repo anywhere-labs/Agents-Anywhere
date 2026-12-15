@@ -134,6 +134,29 @@ import {
   type PresenceSnapshot,
 } from "./cloud-client.js";
 import { LocalRouterHost } from "./local-router-host.js";
+import {
+  buildAdvertisedEndpoints,
+  discoverLanDevicesViaMdns,
+  inspectNetworkInterfaces,
+  LAN_PAIRING_PROFILE_ID,
+  LanGateway,
+  LanMdnsAdvertiser,
+  LanPeerPool,
+  LanRouterHost,
+  parseEndpointString,
+  dedupeEndpoints,
+  DEFAULT_LAN_PORT,
+  type LanBindMode,
+  type LanDiscoveredDevice,
+  type LanEndpointSpec,
+  type LanHelloPayload,
+  type LanPairedClientInfo,
+  type LanPairingQrResult,
+  type LanPeerInfo,
+  type LanStatus,
+  type PollLanPeerPairingResult,
+  type StartLanPeerPairingResult,
+} from "../runtime/lan/index.js";
 
 import { CONNECTOR_VERSION } from "../common/version.js";
 export { CONNECTOR_VERSION };
@@ -186,6 +209,11 @@ export interface ConnectorHostOptions {
   notifyPushCooldownMs?: number;
   /** Force-install global HTTP/HTTPS proxy routing agents even when test hooks are injected. */
   enableGlobalProxyAgents?: boolean;
+  /** Optional LAN runtime test/runtime flags (e.g. disable UDP multicast mDNS in isolated unit tests). */
+  lanOptions?: {
+    disableMdns?: boolean;
+    allowPortFallback?: boolean;
+  };
 }
 
 export interface ConnectorReadyPayload {
@@ -325,11 +353,19 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   #hub!: MultiAgentAapHub;
   #router!: LocalRouterHost;
   #localMcp: LocalMcpHttpServer | null = null;
+  #lanRouter: LanRouterHost | null = null;
+  #lanBusinessMesh: Mesh | null = null;
+  #lanBusinessServing: RunningServer | null = null;
+  #lanGateway: LanGateway | null = null;
+  #lanMdns: LanMdnsAdvertiser | null = null;
+  #lanPeers!: LanPeerPool;
+  #lanLastError: string | null = null;
 
   #localAdminService!: LocalAdminService;
   #deviceAdminService!: DeviceAdminService;
   #deviceService!: DeviceService;
   #businessServices: object[] = [];
+  #lanBusinessServices: object[] = [];
   #unsubscribeHubRuntime: (() => void) | null = null;
   #releaseGlobalProxyAgents: (() => void) | null = null;
   #serviceFetch: typeof fetch | undefined;
@@ -530,6 +566,28 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           ...(this.options.hubOptions ?? {}),
         });
 
+        this.#lanPeers = new LanPeerPool({
+          stateDb: this.#stateDb,
+          getClientIdentity: () => this.#stateDb.getOrCreateLanClientIdentity(),
+          getSelfDeviceIds: () => {
+            const ids = new Set<string>([
+              this.#stateDb.getMachineId(),
+              this.#stateDb.getOrCreateLanIdentity().deviceId,
+            ]);
+            const activeCloudId = this.#activeProfile()?.binding?.deviceId;
+            if (activeCloudId) ids.add(activeCloudId);
+            return ids;
+          },
+          getSelfE2EPublicKey: () => this.#stateDb.getOrCreateLanIdentity().e2ePublicKey,
+          getSelfLanDeviceId: () => this.#stateDb.getOrCreateLanIdentity().deviceId,
+          getSelfDeviceName: () => this.#activeDeviceName(),
+          getDefaultClientLabel: () => this.#activeDeviceName(),
+          onPeerChanged: () => {
+            this.#emitStatus();
+          },
+          onLog: (level, message, fields) => this.#log(level, message, fields),
+        });
+
         this.#buildServices();
 
         this.#localMcp = new LocalMcpHttpServer({
@@ -573,6 +631,13 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         });
         await this.#syncLocalMcpServer();
         checkNotStopped();
+        if (this.#stateDb.getLanSettings().enabled) {
+          await this.#startLanRuntime().catch((err) => {
+            this.#lanLastError = err instanceof Error ? err.message : String(err);
+            this.#log("warn", "LAN service failed to start on boot", { error: this.#lanLastError });
+          });
+          checkNotStopped();
+        }
 
         const admin = await this.#router.issueAdminToken(ADMIN_TOKEN_TTL_SECONDS);
         checkNotStopped();
@@ -670,6 +735,8 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     await quiet(() => this.#mutex);
     await quiet(() => this.#appearanceSyncPromise);
     await quiet(() => this.#disconnectRemoteInternal());
+    await quiet(() => this.#stopLanRuntime());
+    await quiet(() => this.#lanPeers?.dispose());
     await quiet(() => this.#localMcp?.stop());
     this.#unsubscribeHubRuntime?.();
     this.#unsubscribeHubRuntime = null;
@@ -740,6 +807,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         this.#localMcp?.refreshDiscovery();
         if (changed?.deviceNameChanged || changed?.deviceColorChanged) {
           void this.#syncAppearanceToCloud();
+          this.#lanMdns?.announce(120);
         }
         this.#presence?.reportNow();
         this.#emitStatus();
@@ -752,6 +820,8 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       onDriveUploadProgress: (ev) => {
         this.#reportDriveUploadProgress(ev);
       },
+      lanPeers: this.#lanPeers,
+      getLanEndpoints: () => this.#advertisedLanEndpoints(),
       ...(this.#serviceFetch ? { fetchImpl: this.#serviceFetch } : {}),
     });
     this.#deviceService = device;
@@ -762,6 +832,8 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       getExcludedPorts: () => this.#internalListeningPorts(),
     });
     this.#businessServices = [aapAgents, aapSessions, agents, terminals, device, logs, previews];
+    // LanMesh never exposes cloud FRP Previews, LocalAdmin, or DeviceAdmin.
+    this.#lanBusinessServices = [aapAgents, aapSessions, agents, terminals, device, logs];
 
     this.#localAdminService = new LocalAdminService({
       controller: this,
@@ -849,6 +921,8 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         // ignore unparseable URLs
       }
     }
+    if (this.#lanGateway?.port) ports.push(this.#lanGateway.port);
+    if (this.#lanRouter?.isRunning) ports.push(this.#lanRouter.internalPort);
     return ports;
   }
 
@@ -1096,6 +1170,10 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       connection: this.#connection,
       last_error: this.#lastError,
       remote_logout_seq: this.#getRemoteLogoutSeq(),
+      lan_enabled: this.#stateDb.getLanSettings().enabled,
+      lan_running: this.#lanGateway?.isRunning ?? false,
+      lan_port: this.#lanGateway?.port ?? null,
+      lan_device_id: this.#stateDb.getOrCreateLanIdentity().deviceId,
     } as LocalAdminStatus;
   }
 
@@ -2370,19 +2448,39 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   // ── pairing & clients (active profile) ─────────────────────────────────────────────────────────────────────────
 
   listPairings(includeTerminal: boolean): SasPairingView[] {
+    const lanPairings = this.#sas.listPairings(LAN_PAIRING_PROFILE_ID, { includeTerminal });
     const profile = this.#activeProfile();
-    if (!profile) return [];
-    return this.#sas.listPairings(profile.profileId, { includeTerminal });
+    const cloudPairings = profile ? this.#sas.listPairings(profile.profileId, { includeTerminal }) : [];
+    return [...lanPairings, ...cloudPairings].sort((a, b) => b.created_at.localeCompare(a.created_at));
   }
 
   watchPairings(listener: SasPairingListener): () => void {
     return this.#sas.watchPairings((event) => {
+      if (event.profile_id === LAN_PAIRING_PROFILE_ID) {
+        listener(event);
+        return;
+      }
       const active = this.#stateDb.getActiveProfileId();
       if (active && event.profile_id === active) listener(event);
     });
   }
 
   resolvePairing(input: { pairingId: string; decision: SasPairingDecision; expectedSasCode?: string }): SasPairingResolveResult {
+    const lanMatch = this.#sas
+      .listPairings(LAN_PAIRING_PROFILE_ID, { includeTerminal: true })
+      .some((p) => p.pairing_id === input.pairingId);
+    if (lanMatch) {
+      const result = this.#sas.resolvePairing({
+        profileId: LAN_PAIRING_PROFILE_ID,
+        pairingId: input.pairingId,
+        decision: input.decision,
+        ...(input.expectedSasCode !== undefined ? { expectedSasCode: input.expectedSasCode } : {}),
+      });
+      if (result.paired_client !== null) {
+        this.#emitStatus();
+      }
+      return result;
+    }
     const profile = this.#requireProfile();
     const result = this.#sas.resolvePairing({
       profileId: profile.profileId,
@@ -2426,6 +2524,412 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   async clearCache(): Promise<void> {
     this.#cacheDb.clearAll();
     this.#log("info", "cache cleared");
+  }
+
+  // ── LAN service & outbound LAN/VPN peers (independent of cloud profiles) ───────────────────────────────────────
+
+  #advertisedLanEndpoints(portOverride?: number): LanEndpointSpec[] {
+    const port = portOverride ?? this.#lanGateway?.port ?? this.#stateDb.getLanSettings().port;
+    if (!port || port <= 0) return [];
+    const settings = this.#stateDb.getLanSettings();
+    return buildAdvertisedEndpoints(settings, port, inspectNetworkInterfaces());
+  }
+
+  #resolveLanBindHosts(): string[] {
+    const settings = this.#stateDb.getLanSettings();
+    if (settings.bindMode !== "selected" || settings.selectedInterfaces.length === 0) {
+      return ["0.0.0.0"];
+    }
+    const selected = new Set(settings.selectedInterfaces);
+    const ifaces = inspectNetworkInterfaces().filter((iface) => selected.has(iface.name));
+    const addrs = [...new Set(ifaces.map((i) => i.address))];
+    if (addrs.length === 0) {
+      throw new MeshCallError(
+        "failed_precondition",
+        "No active IP addresses found for the selected network interfaces",
+        { retryable: false, details: { reason: "no_selected_interface_addresses" } },
+      );
+    }
+    return addrs;
+  }
+
+  async #startLanRuntime(): Promise<void> {
+    if (this.#lanGateway?.isRunning) return;
+    const settings = this.#stateDb.getLanSettings();
+    const identity = this.#stateDb.getOrCreateLanIdentity();
+
+    const lanRouter = new LanRouterHost({
+      dataDir: this.dataDir,
+      ...(this.options.routerBinaryPath ? { binaryPath: this.options.routerBinaryPath } : {}),
+    });
+    let businessMesh: Mesh | null = null;
+    let businessServing: RunningServer | null = null;
+    let gateway: LanGateway | null = null;
+    try {
+      await lanRouter.start();
+      businessMesh = new Mesh(new Router(lanRouter.url), {
+        credentials: lanRouter.serverCredentials(),
+      });
+      businessMesh.mount(...this.#lanBusinessServices, {
+        instanceId: identity.deviceId,
+        accessLog: false,
+        strict: true,
+        acceptTunnels: true,
+        requireE2E: true,
+        requireE2EPeer: true,
+        e2ePrivateKey: identity.e2ePrivateKey,
+        authorizeE2EPeer: (peer) => this.#gate.authorizeLanE2EPeer(peer),
+        onTunnelClosed: (closed) => {
+          this.#gate.closeTunnel(closed.tunnelId, closed.reason);
+        },
+        interceptors: [this.#gate.createLanInterceptor()],
+      });
+      businessServing = await businessMesh.startServing({
+        instanceId: identity.deviceId,
+        accessLog: false,
+        strict: true,
+      });
+
+      gateway = new LanGateway({
+        stateDb: this.#stateDb,
+        sas: this.#sas,
+        lanRouter,
+        getIdentity: () => this.#stateDb.getOrCreateLanIdentity(),
+        getCloudDeviceId: () => this.#activeProfile()?.binding?.deviceId ?? null,
+        getDeviceName: () => this.#activeDeviceName(),
+        getDeviceColor: () => this.#stateDb.getSettings().deviceColor,
+        getPlatform: () => devicePlatform(),
+        getConnectorVersion: () => this.connectorVersion,
+        getEndpoints: (actualPort) => this.#advertisedLanEndpoints(actualPort),
+        onClientPaired: () => {
+          this.#emitStatus();
+        },
+        onLog: (level, message, fields) => this.#log(level, message, fields),
+      });
+
+      const bindHosts = this.#resolveLanBindHosts();
+      const bound = await gateway.start({
+        port: settings.port,
+        bindHosts,
+        allowPortFallback: this.options.lanOptions?.allowPortFallback !== false,
+      });
+
+      this.#lanRouter = lanRouter;
+      this.#lanBusinessMesh = businessMesh;
+      this.#lanBusinessServing = businessServing;
+      this.#lanGateway = gateway;
+      this.#lanLastError = null;
+
+      if (settings.mdnsEnabled && !this.options.lanOptions?.disableMdns) {
+        const mdns = new LanMdnsAdvertiser({
+          getDescriptor: () => {
+            const activePort = this.#lanGateway?.port;
+            if (!activePort) return null;
+            const eps = this.#advertisedLanEndpoints(activePort);
+            const ipv4s = eps
+              .filter((e) => e.kind === "lan" && /^\d+\.\d+\.\d+\.\d+$/.test(e.host))
+              .map((e) => e.host);
+            return {
+              deviceId: this.#stateDb.getOrCreateLanIdentity().deviceId,
+              deviceName: this.#activeDeviceName(),
+              deviceColor: this.#stateDb.getSettings().deviceColor,
+              platform: devicePlatform(),
+              port: activePort,
+              ipv4Addresses: ipv4s,
+            };
+          },
+          onLog: (level, msg, fields) => {
+            if (level !== "debug") this.#log(level, msg, fields);
+          },
+        });
+        await mdns.start();
+        this.#lanMdns = mdns;
+      }
+
+      this.#log("info", "LAN gateway started", { port: bound.port, hosts: bound.hosts });
+      this.#emitStatus();
+    } catch (err) {
+      await gateway?.stop().catch(() => undefined);
+      await businessServing?.close({ drain: false }).catch(() => undefined);
+      await businessMesh?.close().catch(() => undefined);
+      await lanRouter.stop().catch(() => undefined);
+      this.#lanLastError = err instanceof Error ? err.message : String(err);
+      this.#emitStatus();
+      throw err;
+    }
+  }
+
+  async #stopLanRuntime(): Promise<void> {
+    const mdns = this.#lanMdns;
+    const gateway = this.#lanGateway;
+    const serving = this.#lanBusinessServing;
+    const mesh = this.#lanBusinessMesh;
+    const router = this.#lanRouter;
+    this.#lanMdns = null;
+    this.#lanGateway = null;
+    this.#lanBusinessServing = null;
+    this.#lanBusinessMesh = null;
+    this.#lanRouter = null;
+
+    this.#gate?.closeAllLanSessions();
+    await mdns?.stop().catch(() => undefined);
+    await gateway?.stop().catch(() => undefined);
+    await serving?.close({ drain: false }).catch(() => undefined);
+    await mesh?.close().catch(() => undefined);
+    await router?.stop().catch(() => undefined);
+    this.#emitStatus();
+  }
+
+  getLanStatus(): LanStatus {
+    const settings = this.#stateDb.getLanSettings();
+    const identity = this.#stateDb.getOrCreateLanIdentity();
+    const interfaces = inspectNetworkInterfaces();
+    const actualPort = this.#lanGateway?.port ?? null;
+    const effectivePort = actualPort ?? (settings.port > 0 ? settings.port : DEFAULT_LAN_PORT);
+    const endpoints = buildAdvertisedEndpoints(settings, effectivePort, interfaces);
+    return {
+      enabled: settings.enabled,
+      running: this.#lanGateway?.isRunning ?? false,
+      port: settings.port,
+      actual_port: actualPort,
+      bind_mode: settings.bindMode,
+      selected_interfaces: settings.selectedInterfaces,
+      custom_endpoints: settings.customEndpoints,
+      mdns_enabled: settings.mdnsEnabled,
+      allow_jump_relay: settings.allowJumpRelay,
+      allow_being_relayed: settings.allowBeingRelayed,
+      device_id: identity.deviceId,
+      device_name: this.#activeDeviceName(),
+      device_color: this.#stateDb.getSettings().deviceColor,
+      e2e_public_key: identity.e2ePublicKey,
+      endpoints,
+      interfaces,
+      paired_clients_count: this.#stateDb.listLanPairedClients().length,
+      peers_count: this.#stateDb.listLanPeers().length,
+      last_error: this.#lanLastError,
+    };
+  }
+
+  async updateLanSettings(patch: {
+    enabled?: boolean;
+    port?: number;
+    bindMode?: LanBindMode;
+    selectedInterfaces?: string[];
+    customEndpoints?: string[];
+    mdnsEnabled?: boolean;
+    allowJumpRelay?: boolean;
+    allowBeingRelayed?: boolean;
+  }): Promise<LanStatus> {
+    return this.#exclusive(async () => {
+      const prev = this.#stateDb.getLanSettings();
+      const next = this.#stateDb.updateLanSettings(patch);
+      const needsRestart =
+        prev.port !== next.port ||
+        prev.bindMode !== next.bindMode ||
+        JSON.stringify(prev.selectedInterfaces) !== JSON.stringify(next.selectedInterfaces);
+
+      if (!next.enabled) {
+        this.#lanLastError = null;
+        await this.#stopLanRuntime();
+      } else if (!this.#lanGateway?.isRunning || needsRestart) {
+        await this.#stopLanRuntime();
+        await this.#startLanRuntime();
+      } else if (prev.mdnsEnabled !== next.mdnsEnabled) {
+        if (next.mdnsEnabled && !this.options.lanOptions?.disableMdns) {
+          await this.#lanMdns?.stop().catch(() => undefined);
+          const mdns = new LanMdnsAdvertiser({
+            getDescriptor: () => {
+              const activePort = this.#lanGateway?.port;
+              if (!activePort) return null;
+              const eps = this.#advertisedLanEndpoints(activePort);
+              const ipv4s = eps
+                .filter((e) => e.kind === "lan" && /^\d+\.\d+\.\d+\.\d+$/.test(e.host))
+                .map((e) => e.host);
+              return {
+                deviceId: this.#stateDb.getOrCreateLanIdentity().deviceId,
+                deviceName: this.#activeDeviceName(),
+                deviceColor: this.#stateDb.getSettings().deviceColor,
+                platform: devicePlatform(),
+                port: activePort,
+                ipv4Addresses: ipv4s,
+              };
+            },
+          });
+          await mdns.start();
+          this.#lanMdns = mdns;
+        } else {
+          await this.#lanMdns?.stop().catch(() => undefined);
+          this.#lanMdns = null;
+        }
+      }
+      this.#deviceService?.notifySettingsChanged();
+      this.#emitStatus();
+      return this.getLanStatus();
+    });
+  }
+
+  createLanPairingQr(ttlSeconds?: number): LanPairingQrResult {
+    if (!this.#lanGateway?.isRunning) {
+      throw new MeshCallError("failed_precondition", "Enable the LAN service before generating a pairing QR", {
+        retryable: false,
+        details: { reason: "lan_not_running" },
+      });
+    }
+    return this.#lanGateway.createPairingQr(ttlSeconds);
+  }
+
+  listLanPairedClients(): LanPairedClientInfo[] {
+    return this.#stateDb.listLanPairedClients().map((c) => ({
+      client_pub_key: c.clientPubKey,
+      client_label: c.clientLabel,
+      platform: c.platform,
+      allow_relay_through: c.allowRelayThrough,
+      paired_at: c.pairedAt,
+      last_seen_at: c.lastSeenAt,
+    }));
+  }
+
+  updateLanPairedClient(input: {
+    clientPubKey: string;
+    allowRelayThrough?: boolean;
+    clientLabel?: string;
+  }): LanPairedClientInfo {
+    const updated = this.#stateDb.updateLanPairedClient(input.clientPubKey, {
+      ...(input.allowRelayThrough !== undefined ? { allowRelayThrough: input.allowRelayThrough } : {}),
+      ...(input.clientLabel !== undefined ? { clientLabel: input.clientLabel } : {}),
+    });
+    if (!updated) {
+      throw new MeshCallError("not_found", "Unknown LAN paired client", {
+        retryable: false,
+        details: { reason: "lan_client_not_found" },
+      });
+    }
+    return {
+      client_pub_key: updated.clientPubKey,
+      client_label: updated.clientLabel,
+      platform: updated.platform,
+      allow_relay_through: updated.allowRelayThrough,
+      paired_at: updated.pairedAt,
+      last_seen_at: updated.lastSeenAt,
+    };
+  }
+
+  revokeLanPairedClient(clientPubKey: string): boolean {
+    const revoked = this.#gate.revokeLanClient(clientPubKey);
+    if (revoked) this.#emitStatus();
+    return revoked;
+  }
+
+  async discoverLanDevices(input: {
+    timeoutMs?: number;
+    knownDeviceIds?: string[];
+  }): Promise<LanDiscoveredDevice[]> {
+    const selfIds = new Set<string>([
+      this.#stateDb.getMachineId(),
+      this.#stateDb.getOrCreateLanIdentity().deviceId,
+    ]);
+    const activeCloudId = this.#activeProfile()?.binding?.deviceId;
+    if (activeCloudId) selfIds.add(activeCloudId);
+
+    const discovered = this.options.lanOptions?.disableMdns
+      ? []
+      : await discoverLanDevicesViaMdns({
+          timeoutMs: input.timeoutMs,
+          excludeDeviceIds: selfIds,
+        });
+
+    const knownIds = new Set<string>(input.knownDeviceIds ?? []);
+    for (const peer of this.#stateDb.listLanPeers()) {
+      knownIds.add(peer.peerDeviceId);
+      if (peer.cloudDeviceId) knownIds.add(peer.cloudDeviceId);
+    }
+
+    return discovered.map((d) => ({
+      ...d,
+      already_in_list: knownIds.has(d.device_id) || Boolean(d.cloud_device_id && knownIds.has(d.cloud_device_id)),
+    }));
+  }
+
+  async probeLanEndpoints(input: {
+    endpoints: string[];
+    expectedDeviceId?: string;
+    expectedE2EPublicKey?: string;
+  }): Promise<{
+    reachable: boolean;
+    endpoint: string | null;
+    hello: LanHelloPayload | null;
+    latency_ms: number | null;
+    error: string | null;
+  }> {
+    return this.#lanPeers.probeEndpoints(input);
+  }
+
+  async startLanPeerPairing(input: {
+    uri?: string;
+    endpoints?: string[];
+    clientLabel?: string;
+    allowRelay?: boolean;
+    knownDeviceIds?: string[];
+  }): Promise<StartLanPeerPairingResult> {
+    return this.#lanPeers.startPairing(input);
+  }
+
+  async pollLanPeerPairing(pairingId: string): Promise<PollLanPeerPairingResult> {
+    return this.#lanPeers.pollPairing(pairingId);
+  }
+
+  cancelLanPeerPairing(pairingId: string): boolean {
+    return this.#lanPeers.cancelPairing(pairingId);
+  }
+
+  listLanPeers(): LanPeerInfo[] {
+    return this.#lanPeers.listPeers();
+  }
+
+  updateLanPeer(input: {
+    peerDeviceId: string;
+    allowRelay?: boolean;
+    pinnedEndpoint?: string | null;
+    customEndpoints?: string[];
+    name?: string;
+  }): LanPeerInfo {
+    const existing = this.#stateDb.getLanPeer(input.peerDeviceId);
+    if (!existing) {
+      throw new MeshCallError("not_found", `Unknown LAN peer: ${input.peerDeviceId}`, {
+        retryable: false,
+        details: { reason: "lan_peer_not_found" },
+      });
+    }
+    let nextEndpoints = existing.endpoints;
+    if (input.customEndpoints !== undefined) {
+      const nonCustom = existing.endpoints.filter((e) => e.kind !== "custom");
+      const custom: LanEndpointSpec[] = [];
+      for (const raw of input.customEndpoints) {
+        const parsed = parseEndpointString(raw, DEFAULT_LAN_PORT, "custom");
+        if (parsed) custom.push({ ...parsed, kind: "custom", label: "Custom" });
+      }
+      nextEndpoints = dedupeEndpoints([...custom, ...nonCustom]);
+    }
+    const updated = this.#stateDb.upsertLanPeer({
+      ...existing,
+      ...(input.name !== undefined ? { name: input.name.trim() || existing.name } : {}),
+      ...(input.allowRelay !== undefined ? { allowRelay: input.allowRelay } : {}),
+      ...(input.pinnedEndpoint !== undefined ? { pinnedEndpoint: input.pinnedEndpoint } : {}),
+      endpoints: nextEndpoints,
+    });
+    if (input.pinnedEndpoint !== undefined && input.pinnedEndpoint !== existing.pinnedEndpoint) {
+      void this.#lanPeers.disconnectPeer(input.peerDeviceId);
+    }
+    this.#emitStatus();
+    return this.#lanPeers.toPeerInfo(updated);
+  }
+
+  async removeLanPeer(peerDeviceId: string): Promise<boolean> {
+    return this.#lanPeers.removePeer(peerDeviceId);
+  }
+
+  async reconnectLanPeer(peerDeviceId: string): Promise<LanPeerInfo> {
+    return this.#lanPeers.reconnectPeer(peerDeviceId);
   }
 
   // ── Host Desktop remote update bridge ──────────────────────────────────────────────────────────────────────────
