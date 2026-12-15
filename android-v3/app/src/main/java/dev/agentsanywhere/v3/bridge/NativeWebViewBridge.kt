@@ -58,9 +58,35 @@ import kotlinx.coroutines.launch
  *   deceleration never fights Web smooth scrolling.
  * - Strictly isolates external network via `shouldInterceptRequest` (403) + CSP.
  */
+/**
+ * Pure, unit-testable touch-interception policy for [NativeWebViewBridge]:
+ *
+ * - For `SheetWV` (`disallowParentInterceptOnTouch = true`): requests that parent `ViewGroup` /
+ *   Compose `AndroidViewHolder` (`PointerInteropFilter`) NOT intercept touches landing inside the
+ *   embedded WebView (`ACTION_DOWN` and `ACTION_MOVE`), and cleanly releases the disallow flag only
+ *   when the full gesture terminates (`ACTION_UP` / `ACTION_CANCEL` — never on secondary-finger
+ *   `ACTION_POINTER_UP`).
+ * - For `MainWV` (`disallowParentInterceptOnTouch = false`): returns `null` (no-op) so the root
+ *   `SidebarDrawer` edge-swipe gesture continues to work seamlessly over `MainWV`.
+ */
+internal object WebViewTouchInterceptPolicy {
+    fun nextDisallowParentIntercept(
+        disallowParentInterceptOnTouch: Boolean,
+        actionMasked: Int,
+    ): Boolean? {
+        if (!disallowParentInterceptOnTouch) return null
+        return when (actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> true
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> false
+            else -> null
+        }
+    }
+}
+
 class NativeWebViewBridge(
     private val app: Application,
     private val hardwareLayerForBackdrop: Boolean = true,
+    private val disallowParentInterceptOnTouch: Boolean = false,
     private val tag: String = "AAv3Bridge",
     val blobStore: BinaryBlobStore = BinaryBlobStore(),
 ) {
@@ -181,7 +207,13 @@ class NativeWebViewBridge(
         val touchSlop = ViewConfiguration.get(app).scaledTouchSlop.toFloat()
         var downY = Float.NaN
         var dragNotified = false
-        view.setOnTouchListener { _, ev ->
+        view.setOnTouchListener { v, ev ->
+            WebViewTouchInterceptPolicy.nextDisallowParentIntercept(
+                disallowParentInterceptOnTouch = disallowParentInterceptOnTouch,
+                actionMasked = ev.actionMasked,
+            )?.let { disallow ->
+                v.parent?.requestDisallowInterceptTouchEvent(disallow)
+            }
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downY = ev.y

@@ -78,11 +78,18 @@ fun WebViewHost(
                 .let { if (backdrop != null) it.layerBackdrop(backdrop) else it }
                 .background(AA.colors.background),
         ) {
+            // Keep `SheetWV` (`backdrop == null`) free of any extra Compose GraphicsLayer once ready so
+            // Chromium's cc compositor draws directly into the window hierarchy with zero extra RenderNodes.
+            val androidViewModifier = if (backdrop != null || !bridge.isReady) {
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = if (bridge.isReady) 1f else 0f }
+            } else {
+                Modifier.fillMaxSize()
+            }
             AndroidView(
                 factory = { context -> FrameLayout(context).apply { clipChildren = true } },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { alpha = if (bridge.isReady) 1f else 0f },
+                modifier = androidViewModifier,
                 update = { frame ->
                     ViewCompat.setWindowInsetsAnimationCallback(frame, imeAnimationCallback)
                     val view = bridge.webView

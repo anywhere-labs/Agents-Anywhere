@@ -991,6 +991,9 @@ private fun AASheetOverlay(
                     // Full-bleed Web panel sheet (1:1 iOS `ConversationPanelSheet`): grabber floats subtly at the very top
                     // over the opaque Web canvas without eating vertical height above Web's tab strip.
                     CompositionLocalProvider(
+                        LocalBackdropFreeze provides sheetFreeze,
+                        LocalIsSidebarBackdropScope provides false,
+                        LocalNestedGlass provides false,
                         LocalSheetHeaderDrag provides headerDragController,
                         LocalSheetIsTabletCard provides false,
                         LocalSheetNotifyDismissing provides latestNotifyPhoneDismissing,

@@ -66,6 +66,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
+import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.PanelSheetState
@@ -998,7 +999,10 @@ fun ConversationPanelSheet(
         val config = LocalConfiguration.current
         val density = LocalDensity.current
         val haptics = LocalHapticFeedback.current
-        val panelBackdrop = if (LocalGlassMode.current == GlassMode.Blur) rememberLayerBackdrop() else null
+        // Disjoint static monochrome backdrop for `[+ ×]` and `TerminalExtraKeysBar`: preserves the
+        // exact AGSL Liquid Glass shader (bevel, specular rim, frost tint, press grow) without ever
+        // recording `SheetWV` into a live `layerBackdrop` offscreen texture.
+        val staticPanelBackdrop = if (LocalGlassMode.current == GlassMode.Blur) rememberLayerBackdrop() else null
 
         val activeTab = sheetBridge.barSubtitle?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: current.tab
         val showTerminalExtraKeys = activeTab == "terminal"
@@ -1042,13 +1046,21 @@ fun ConversationPanelSheet(
             }
         }
 
-        CompositionLocalProvider(LocalWebBackdrop provides panelBackdrop) {
+        CompositionLocalProvider(LocalWebBackdrop provides staticPanelBackdrop) {
             Box(Modifier.fillMaxSize().background(AA.colors.background)) {
+                if (staticPanelBackdrop != null) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .layerBackdrop(staticPanelBackdrop)
+                            .background(AA.colors.background),
+                    )
+                }
                 WebViewHost(
                     bridge = sheetBridge,
                     owner = "panel:${current.deviceId}:${current.sessionId}",
                     modifier = Modifier.fillMaxSize(),
-                    backdrop = panelBackdrop,
+                    backdrop = null,
                 )
 
                 // Top-right floating Liquid Glass [+ ×] pill aligned pixel-for-pixel with Web's panel tab strip.
