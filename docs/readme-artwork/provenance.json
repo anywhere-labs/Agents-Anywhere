@@ -1,58 +1,168 @@
 {
-  "repository": "https://github.com/Bensonwang-owl/AA-landingpage",
-  "commit": "90e1da55743462af76ec87e418fc8d126ecdcbd7",
+  "version": "v3",
+  "generatedAt": "2026-12-16",
+  "notes": "All product captures are authentic, unmodified Agents Anywhere v3 screens. Apple hardware bezels (MacBook Pro M5 14\" Space Black, iPhone 17 Black Portrait, iPad Pro M5 11\" Space Black Landscape, iPhone Duo Star White Inner Open Landscape) originate from Apple Design Resources (https://developer.apple.com/design/resources/) and are committed only as finished framed product composites, never as standalone raw bezel templates.",
+  "appleDesignResourcesReference": {
+    "source": "https://developer.apple.com/design/resources/",
+    "bezels": [
+      {
+        "name": "macbook-pro-m5-14-space-black.png",
+        "sourceSha256": "1863c54dd9464f198ca5b83ff8c3d7b0168cebf8d7028d92b5e6d7d2298c6d57"
+      },
+      {
+        "name": "iphone-17-black-portrait.png",
+        "sourceSha256": "d764eef3dea74910c02ad1c0cef2da6150964c422e1ccc16bb63f75cb8a03dde"
+      },
+      {
+        "name": "ipad-pro-m5-11-space-black-landscape.png",
+        "sourceSha256": "28b1fd8588ebd69fe746294b462457ba7ba509f58d33f2b23f2ca6f20580a544"
+      },
+      {
+        "name": "PNG/iPhone Duo - Star White - Inner Open Landscape.png",
+        "sourceSha256": "7a5eb3f52238b68d53d887bd77667a21374cf781b7d18baebb3f69436fca65c0"
+      }
+    ]
+  },
   "files": [
     {
-      "file": "macbook.webp",
-      "source": "public/images/placeholder-01-desktop.webp",
-      "sha256": "3e3987b337c79052f1dc747b375808bb3d30e16f8c0e2496ba4cbec6e531ec4b"
+      "file": "macbook-v3.webp",
+      "source": "Finished product composite: full authentic Agents Anywhere Desktop v3 capture on macOS inside Apple Design Resources MacBook Pro (M5) 14\" Space Black bezel",
+      "sha256": "832f3de86a45ef8798a58ad023f66c581a5f6c86372ced6a7d33ee84d69ad099"
     },
     {
-      "file": "iphone.webp",
-      "source": "public/images/placeholder-03-mobile.webp",
-      "sha256": "115326adbc29a3a41d5712eeb1b7cebc917a800dd0035553399b54d1858c6a8b"
+      "file": "iphone-chat-v3.webp",
+      "source": "Finished product composite: authentic Agents Anywhere iOS v3 simulator capture (dark Liquid Glass conversation) inside Apple Design Resources iPhone 17 Black bezel",
+      "sha256": "adb9b8f5a243d49eec03c1f6abbf09b625ba910cca4d82e020414a82af0760b5"
     },
     {
-      "file": "ipad.webp",
-      "source": "public/images/placeholder-04-tablet.webp",
-      "sha256": "1b0f898f2f3c3407e92711e1ebd65f83167d4dc63286e73bc10a5ffe02717969"
+      "file": "iphone-mention-picker-v3.webp",
+      "source": "Finished product composite: authentic Agents Anywhere iOS v3 simulator capture (@ cross-device mention picker) inside Apple Design Resources iPhone 17 Black bezel",
+      "sha256": "fa2e02b9ba9de8cea709c56d38789fbff2125008b8fbbe03cc5798af2a6a9645"
     },
     {
-      "file": "android.webp",
-      "source": "public/images/placeholder-10-download-android.webp",
-      "sha256": "816b11487ab26d0873dcd849e8f0e11da9b2b7cddd4409912f8ed85cc863f5c7"
+      "file": "ipad-approval-v3.webp",
+      "source": "Finished product composite: authentic Agents Anywhere iPadOS v3 simulator capture (iPad Pro 11 split-view high-risk approval) inside Apple Design Resources iPad Pro (M5) 11\" Space Black Landscape bezel",
+      "sha256": "d54d65fcb1a67ba5fa2e6eaf0109a4efdca45581d530e7d459c5299389d00b54"
     },
     {
-      "file": "windows.webp",
-      "source": "public/images/placeholder-09-download-windows.webp",
-      "sha256": "cf442ab095e28feeed50d5f8c9be33af948e652235bbeb105763c5c817b0a0f2"
+      "file": "iphone-duo-v3.webp",
+      "source": "Finished product composite: authentic Agents Anywhere iOS v3 simulator capture (iPhone Duo unfolded split-view chat) inside Apple Design Resources iPhone Duo Star White Inner Open Landscape bezel",
+      "sha256": "5f73cd7f2cfe87a1a698fd04b005e2fedadb429c54faf50d4614b32da6134e33"
+    },
+    {
+      "file": "android-chat.webp",
+      "source": "Authentic Agents Anywhere Android v3 capture (Jetpack Compose 1:1 Liquid Glass conversation, status bar hidden, unframed)",
+      "sha256": "c0dcf7a46a65a376e6919258892f70e8f5fbd92fac7217a7a669809905a023a5"
+    },
+    {
+      "file": "android-tablet-device.webp",
+      "source": "Authentic Agents Anywhere Android v3 tablet capture (Jetpack Compose split-view multi-agent device management, status bar hidden, unframed)",
+      "sha256": "09294a2fabb29e5875953f7d6d23e364a84fae4d93a97713fe4a04c992068962"
     },
     {
       "file": "caveat.woff2",
-      "source": "public/fonts/caveat-latin.woff2",
+      "source": "Google Fonts Caveat latin woff2 (SIL OFL 1.1)",
       "sha256": "7a0049db01fdd8fc7af7ef36675862a72a5c76d0cb45ae63c9f5b6f1b769dac7"
     },
     {
       "file": "OFL-Caveat.txt",
-      "source": "public/fonts/OFL-Caveat.txt",
-      "sha256": "163a2b400e16916ad3196296c946c526d0efce6baf22a2164269ffc62fb9f671",
-      "sourceSha256": "1f9d81d094273d82f3898a1ee8b598a717d050ecbf5ff7bede105b704880157b",
-      "transformation": "Trailing whitespace normalized; license wording unchanged."
-    },
-    {
-      "file": "agents/codex.svg",
-      "source": "public/agents/codex.svg",
-      "sha256": "95991c16f035d1759d1d24385aa87b2772bebc9c7091610712cf19013f3e869b"
+      "source": "SIL Open Font License 1.1 for Caveat",
+      "sha256": "163a2b400e16916ad3196296c946c526d0efce6baf22a2164269ffc62fb9f671"
     },
     {
       "file": "agents/claude.svg",
-      "source": "public/agents/claude.svg",
+      "source": "Monochrome Claude mark (belongs to Anthropic)",
       "sha256": "39d451d3e373d33b81d69e9c62b1ea63bfbe936c702be3fdfc3747ddad05f943"
     },
     {
+      "file": "agents/codex.svg",
+      "source": "Monochrome Codex mark (belongs to OpenAI)",
+      "sha256": "95991c16f035d1759d1d24385aa87b2772bebc9c7091610712cf19013f3e869b"
+    },
+    {
+      "file": "agents/antigravity.svg",
+      "source": "Monochrome Antigravity arch mark from web-v3/components/workbench/agent-marks.ts",
+      "sha256": "5542fdc59a758e71ad9527e4db8c9db2a30b80c79276cc04eb48f42d45ad246f"
+    },
+    {
       "file": "agents/deepseek.svg",
-      "source": "public/agents/deepseek.svg",
+      "source": "Monochrome DeepSeek Harness mark",
       "sha256": "2822fcef001e6b0ad308988aa352bc9633c2bb1d8fad184379c031c1e08e3db6"
+    },
+    {
+      "file": "agents/pi.svg",
+      "source": "Monochrome Pi mark from web-v3/components/workbench/agent-marks.ts",
+      "sha256": "c4b07e4e01b2a090266c86585ef22f33ce98b8ade3e088f5ddf01818160bda99"
+    },
+    {
+      "file": "agents/workbuddy.svg",
+      "source": "Monochrome WorkBuddy mark from web-v3/components/workbench/agent-marks.ts",
+      "sha256": "0ca8e49354d30adc4eb88830dd7d6aef6e088860bffb88a66018729d406c3796"
+    },
+    {
+      "file": "agents/omp.svg",
+      "source": "Monochrome Oh My Pi mark (from can1357/oh-my-pi MIT icon.svg)",
+      "sha256": "a749891ff2dd837e1d1fa65fe55119e3dc34274c65bae7d76521772e0ecdc6ae"
+    },
+    {
+      "file": "agents/opencode.svg",
+      "source": "Monochrome OpenCode mark from web-v3/components/workbench/agent-marks.ts",
+      "sha256": "d8eb667453c55c72cffcfadef52ba11d6da64c32eb565da0a024cdb43477e0aa"
+    },
+    {
+      "file": "agents/cursor.svg",
+      "source": "Monochrome Cursor mark from web-v3/components/workbench/agent-marks.ts",
+      "sha256": "0881e1a3f8c24a60653c4afea2cbc058318d0a7a39e72794574abb986d515314"
+    },
+    {
+      "file": "agents/copilot.svg",
+      "source": "Monochrome GitHub Copilot mark from web-v3/components/workbench/agent-marks.ts",
+      "sha256": "70f6cf8b40b126fc6dadbae54ef0a27de704fd9be3083096d8300b40805ed1e5"
+    },
+    {
+      "file": "agents/qoder.svg",
+      "source": "Monochrome Qoder mark from web-v3/components/workbench/agent-marks.ts",
+      "sha256": "6f459473ff69e2c58daa16ef52793bda64ecb4206ac7ad91d56b844b7872c22a"
+    },
+    {
+      "file": "agents/codebuddy.svg",
+      "source": "Monochrome CodeBuddy mark from web-v3/components/workbench/agent-marks.ts",
+      "sha256": "92b1eb4d681eb8c05c53425f31f772407750fdf547886d78af3dc6501723c47e"
+    },
+    {
+      "file": "agents/qwen.svg",
+      "source": "Monochrome Qwen Code mark from web-v3/components/workbench/agent-marks.ts",
+      "sha256": "01d891dda119c6ff0febc9cf3e2b6f6f924a2b1e8721e8356342f27f70fd60f7"
+    },
+    {
+      "file": "agents/kimi.svg",
+      "source": "Monochrome Kimi Code mark from web-v3/components/workbench/agent-marks.ts",
+      "sha256": "e5448e20130a36f039b45037d5b8fd1149626cd9d21dc3d8497b060434a97ad1"
+    },
+    {
+      "file": "agents/minimax.svg",
+      "source": "Monochrome MiniMax Code mark from web-v3/components/workbench/agent-marks.ts",
+      "sha256": "bd119e52e476d98affc92ce4a19fdafb62c4bef65168802c10966c5d12403e54"
+    },
+    {
+      "file": "agents/kilo.svg",
+      "source": "Monochrome Kilo Code mark from web-v3/components/workbench/agent-marks.ts",
+      "sha256": "b04e9796e6afe06545550d5db08cf63340df7d75a7f88542916a448e6be207ae"
+    },
+    {
+      "file": "agents/goose.svg",
+      "source": "Monochrome Goose mark from web-v3/components/workbench/agent-marks.ts",
+      "sha256": "a22f56aa8896c12ca2eff700ef53008d90095c54681859d8dc362adf516ade0a"
+    },
+    {
+      "file": "agents/amp.svg",
+      "source": "Monochrome Amp mark from web-v3/components/workbench/agent-marks.ts",
+      "sha256": "4abf553b21caf14c3ab1b34c6480b8492364301a7f34ca6741f19ad6d8a51c18"
+    },
+    {
+      "file": "agents/auggie.svg",
+      "source": "Monochrome Auggie mark from web-v3/components/workbench/agent-marks.ts",
+      "sha256": "b00f09b65ddd48cbf73ba75c30e99af7b388ed1707a19fa34a055afe5da2d46c"
     }
   ]
 }

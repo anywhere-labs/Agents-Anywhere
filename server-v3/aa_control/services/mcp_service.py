@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import mimetypes
 import secrets
 import time
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
@@ -78,6 +80,15 @@ DEFAULT_FILES_LIMIT = 100
 MAX_FILES_LIMIT = 500
 DEFAULT_SEARCH_FILES_LIMIT = 50
 MAX_SEARCH_FILES_LIMIT = 200
+MAX_IDEMPOTENCY_KEY_LENGTH = 128
+MCP_IDEMPOTENCY_TTL_SECONDS = 900
+
+
+@dataclass
+class _InFlightIdempotencyEntry:
+    event: asyncio.Event = field(default_factory=asyncio.Event)
+    result: dict[str, Any] | None = None
+    error: BaseException | None = None
 DEFAULT_READ_FILE_BYTES = 32_768
 MIN_READ_FILE_BYTES = 1_024
 MAX_READ_FILE_BYTES = 262_144
@@ -241,13 +252,25 @@ MCP_TOOLS_CATALOG: list[dict[str, Any]] = [
                     "type": "object",
                     "description": "Optional agent selection overrides (e.g. {\"model\": \"...\"}).",
                 },
+                "idempotency_key": {
+                    "type": "string",
+                    "description": "Optional retry-safe idempotency key (max 128 chars). Retrying with the same key returns the original created session instead of creating a duplicate.",
+                },
+                "client_request_id": {
+                    "type": "string",
+                    "description": "Alias for idempotency_key.",
+                },
+                "client_msg_id": {
+                    "type": "string",
+                    "description": "Alias for idempotency_key.",
+                },
             },
             "additionalProperties": False,
         },
     },
     {
         "name": "send_message",
-        "description": "Send a user message to a session on an authorized normal-mode device. Fails if the session is read-only (e.g. locked_by_other_writer).",
+        "description": "Send a user message to a session on an authorized normal-mode device. Fails if the session is read-only (e.g. locked_by_other_writer). Pass client_msg_id (or idempotency_key) so retries after uncertain delivery do not send duplicates.",
         "required_scope": "sessions:write",
         "annotations": {"readOnlyHint": False},
         "inputSchema": {
@@ -258,6 +281,14 @@ MCP_TOOLS_CATALOG: list[dict[str, Any]] = [
                 "session_id": {"type": "string"},
                 "text": {"type": "string"},
                 "delivery": {"type": "string", "enum": ["auto", "steer", "queue"]},
+                "client_msg_id": {
+                    "type": "string",
+                    "description": "Optional retry-safe idempotency key (max 128 chars). Retrying with the same key within TTL deduplicates instead of sending a second turn.",
+                },
+                "idempotency_key": {
+                    "type": "string",
+                    "description": "Alias for client_msg_id.",
+                },
             },
             "additionalProperties": False,
         },
@@ -533,6 +564,7 @@ class McpService:
         self._routers = router_pool
         self._fanout = fanout_service
         self._drive = drive_service
+        self._inflight_idempotency: dict[str, _InFlightIdempotencyEntry] = {}
 
     # ------------------------------------------------------------------
     # OAuth 2.1 Dynamic Client Registration & Authorization
@@ -1713,45 +1745,143 @@ class McpService:
             }
 
         session_id = str(arguments.get("session_id") or "") or None
-        rpc_method, rpc_payload = _map_tool_to_aap_sessions(tool_name, arguments)
+        caller_idem_key: str | None = None
+        effective_idem_key: str | None = None
+        if tool_name == "send_message":
+            caller_idem_key = _resolve_aliased_idempotency_key(
+                arguments,
+                ("client_msg_id", "idempotency_key"),
+            )
+            effective_idem_key = caller_idem_key or f"mcp_{secrets.token_hex(12)}"
+        elif tool_name == "create_session":
+            caller_idem_key = _resolve_aliased_idempotency_key(
+                arguments,
+                ("idempotency_key", "client_request_id", "client_msg_id"),
+            )
+            effective_idem_key = caller_idem_key or f"mcp_{secrets.token_hex(12)}"
+
+        rpc_method, rpc_payload = _map_tool_to_aap_sessions(
+            tool_name,
+            arguments,
+            idempotency_key=effective_idem_key,
+        )
+
+        idem_scope: str | None = None
+        inflight_leader: _InFlightIdempotencyEntry | None = None
+        if caller_idem_key is not None and tool_name in ("send_message", "create_session"):
+            target_scope = session_id or "" if tool_name == "send_message" else "create"
+            idem_scope = _mcp_idempotency_scope(
+                tool_name,
+                grant.user_id,
+                dev.id,
+                target_scope,
+                caller_idem_key,
+            )
+            cached = await self._redis.get_mcp_idempotency_result(idem_scope)
+            if cached is not None:
+                await self._repo.record_audit(
+                    user_id=grant.user_id,
+                    actor=actor,
+                    action=f"mcp.{tool_name}",
+                    device_id=dev.id,
+                    session_id=session_id or _extract_session_id(cached),
+                )
+                return {**cached, "deduplicated": True}
+
+            existing_inflight = self._inflight_idempotency.get(idem_scope)
+            if existing_inflight is not None:
+                await existing_inflight.event.wait()
+                if existing_inflight.error is not None:
+                    raise existing_inflight.error
+                if existing_inflight.result is not None:
+                    await self._repo.record_audit(
+                        user_id=grant.user_id,
+                        actor=actor,
+                        action=f"mcp.{tool_name}",
+                        device_id=dev.id,
+                        session_id=session_id or _extract_session_id(existing_inflight.result),
+                    )
+                    return {**existing_inflight.result, "deduplicated": True}
+
+            inflight_leader = _InFlightIdempotencyEntry()
+            self._inflight_idempotency[idem_scope] = inflight_leader
 
         timeout_sec = 20.0 if tool_name == "send_message" or (tool_name == "create_session" and arguments.get("prompt")) else 10.0
-        result = await self._routers.call_device_rpc(
-            device_id=dev.id,
-            service=AAP_SESSIONS_SERVICE_NAME,
-            method=rpc_method,
-            payload=rpc_payload,
-            on_behalf_of=f"user:{grant.user_id}",
-            via="mcp",
-            mcp_client=grant.client_name,
-            timeout=timeout_sec,
-        )
-        # Metadata-only audit log: NEVER record message/prompt text or tool output!
-        await self._repo.record_audit(
-            user_id=grant.user_id,
-            actor=actor,
-            action=f"mcp.{tool_name}",
-            device_id=dev.id,
-            session_id=session_id or _extract_session_id(result),
-        )
-        if tool_name == "read_session" and isinstance(result, dict):
-            return _compact_read_session_result(
+        try:
+            result = await self._routers.call_device_rpc(
                 device_id=dev.id,
-                session_id=session_id or str(arguments["session_id"]),
-                raw=result,
-                arguments=arguments,
+                service=AAP_SESSIONS_SERVICE_NAME,
+                method=rpc_method,
+                payload=rpc_payload,
+                on_behalf_of=f"user:{grant.user_id}",
+                via="mcp",
+                mcp_client=grant.client_name,
+                timeout=timeout_sec,
             )
-        if tool_name == "create_session" and isinstance(result, dict) and isinstance(result.get("session"), dict):
-            compact_sess = _compact_session_header(result["session"], dev.id)
-            out_create: dict[str, Any] = {
-                "device_id": dev.id,
-                "session_id": compact_sess.get("id") if compact_sess else _extract_session_id(result),
-                "session": compact_sess,
-            }
-            if isinstance(result.get("send_result"), dict):
-                out_create["send_result"] = result["send_result"]
-            return out_create
-        return result
+            # Metadata-only audit log: NEVER record message/prompt text or tool output!
+            await self._repo.record_audit(
+                user_id=grant.user_id,
+                actor=actor,
+                action=f"mcp.{tool_name}",
+                device_id=dev.id,
+                session_id=session_id or _extract_session_id(result),
+            )
+            if tool_name == "read_session" and isinstance(result, dict):
+                return _compact_read_session_result(
+                    device_id=dev.id,
+                    session_id=session_id or str(arguments["session_id"]),
+                    raw=result,
+                    arguments=arguments,
+                )
+            if tool_name == "create_session":
+                if isinstance(result, dict) and isinstance(result.get("session"), dict):
+                    compact_sess = _compact_session_header(result["session"], dev.id)
+                    out_create: dict[str, Any] = {
+                        "device_id": dev.id,
+                        "session_id": compact_sess.get("id") if compact_sess else _extract_session_id(result),
+                        "session": compact_sess,
+                        "idempotency_key": effective_idem_key,
+                    }
+                    if isinstance(result.get("send_result"), dict):
+                        out_create["send_result"] = result["send_result"]
+                    final_out: dict[str, Any] = out_create
+                elif isinstance(result, dict):
+                    final_out = {**result, "idempotency_key": effective_idem_key}
+                else:
+                    final_out = {"result": result, "idempotency_key": effective_idem_key}
+                if idem_scope is not None:
+                    cache_payload = {k: v for k, v in final_out.items() if k != "deduplicated"}
+                    await self._redis.set_mcp_idempotency_result(
+                        idem_scope,
+                        cache_payload,
+                        ttl_seconds=MCP_IDEMPOTENCY_TTL_SECONDS,
+                    )
+                    if inflight_leader is not None:
+                        inflight_leader.result = cache_payload
+                return final_out
+            if tool_name == "send_message":
+                out_send: dict[str, Any] = dict(result) if isinstance(result, dict) else {"result": result}
+                out_send["client_msg_id"] = effective_idem_key
+                if idem_scope is not None:
+                    cache_payload = {k: v for k, v in out_send.items() if k != "deduplicated"}
+                    await self._redis.set_mcp_idempotency_result(
+                        idem_scope,
+                        cache_payload,
+                        ttl_seconds=MCP_IDEMPOTENCY_TTL_SECONDS,
+                    )
+                    if inflight_leader is not None:
+                        inflight_leader.result = cache_payload
+                return out_send
+            return result
+        except BaseException as exc:
+            if inflight_leader is not None:
+                inflight_leader.error = exc
+            raise
+        finally:
+            if idem_scope is not None and inflight_leader is not None:
+                if self._inflight_idempotency.get(idem_scope) is inflight_leader:
+                    self._inflight_idempotency.pop(idem_scope, None)
+                inflight_leader.event.set()
 
     async def _wait_for_session(
         self,
@@ -1862,7 +1992,36 @@ class McpService:
         return client
 
 
-def _map_tool_to_aap_sessions(tool_name: str, arguments: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+def _resolve_aliased_idempotency_key(arguments: dict[str, Any], keys: tuple[str, ...]) -> str | None:
+    chosen: tuple[str, str] | None = None
+    for label in keys:
+        if label not in arguments or arguments[label] is None:
+            continue
+        raw = arguments[label]
+        if not isinstance(raw, str):
+            raise ValidationError(f"{label} must be a non-empty string")
+        cleaned = raw.strip()
+        if not cleaned:
+            raise ValidationError(f"{label} cannot be empty")
+        if len(cleaned) > MAX_IDEMPOTENCY_KEY_LENGTH:
+            raise ValidationError(f"{label} must be at most {MAX_IDEMPOTENCY_KEY_LENGTH} characters")
+        if chosen is not None and chosen[1] != cleaned:
+            raise ValidationError(f"conflicting idempotency keys: {chosen[0]} and {label} must match")
+        chosen = (label, cleaned)
+    return chosen[1] if chosen is not None else None
+
+
+def _mcp_idempotency_scope(kind: str, user_id: str, device_id: str, target_id: str, key: str) -> str:
+    raw = f"{kind}\0{user_id}\0{device_id}\0{target_id}\0{key}".encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _map_tool_to_aap_sessions(
+    tool_name: str,
+    arguments: dict[str, Any],
+    *,
+    idempotency_key: str | None = None,
+) -> tuple[str, dict[str, Any]]:
     if tool_name == "read_session":
         max_turns = _clamp_int(
             arguments.get("max_turns") if arguments.get("max_turns") is not None else arguments.get("limit"),
@@ -1892,9 +2051,10 @@ def _map_tool_to_aap_sessions(tool_name: str, arguments: dict[str, Any]) -> tupl
         agent = str(arguments.get("agent") or "").strip()
         if not agent:
             raise ValidationError("agent is required")
+        effective_req_id = idempotency_key or f"mcp_{secrets.token_hex(12)}"
         payload: dict[str, Any] = {
             "agent": agent,
-            "client_request_id": f"mcp_{secrets.token_hex(12)}",
+            "client_request_id": effective_req_id,
         }
         cwd = str(arguments.get("cwd") or "").strip()
         if cwd:
@@ -1908,7 +2068,7 @@ def _map_tool_to_aap_sessions(tool_name: str, arguments: dict[str, Any]) -> tupl
         prompt = arguments.get("prompt")
         if isinstance(prompt, str) and prompt.strip():
             payload["initial_send"] = {
-                "client_msg_id": f"mcp_{secrets.token_hex(12)}",
+                "client_msg_id": f"{effective_req_id}:init",
                 "parts": [{"type": "text", "text": prompt}],
             }
         return "create", payload
@@ -1922,7 +2082,7 @@ def _map_tool_to_aap_sessions(tool_name: str, arguments: dict[str, Any]) -> tupl
             raise ValidationError("text is required")
         payload = {
             "session_id": session_id,
-            "client_msg_id": f"mcp_{secrets.token_hex(12)}",
+            "client_msg_id": idempotency_key or f"mcp_{secrets.token_hex(12)}",
             "parts": [{"type": "text", "text": text}],
         }
         if arguments.get("delivery"):
@@ -2326,9 +2486,9 @@ def _compact_read_session_result(
             if not isinstance(it, dict):
                 continue
             nxt = dict(it)
-            for field in ("text", "input", "input_summary", "output", "output_preview"):
-                if isinstance(nxt.get(field), str):
-                    nxt[field] = _truncate_text(nxt[field], per_item_cap)
+            for field_name in ("text", "input", "input_summary", "output", "output_preview"):
+                if isinstance(nxt.get(field_name), str):
+                    nxt[field_name] = _truncate_text(nxt[field_name], per_item_cap)
             trimmed_items.append(nxt)
         single["items"] = trimmed_items
         kept = [single]

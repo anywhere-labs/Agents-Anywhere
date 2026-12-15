@@ -1655,8 +1655,15 @@ html[data-mobile-embed="true"] .animate-spin {
     touch-action: pan-x;
   }
 
-  .aa-mobile-embed-sheet * {
+  /* Scope scroll containment strictly to real scroll containers inside the sheet.
+     Never apply `overscroll-behavior` via `*`: since Chrome 144+, `overscroll-behavior` also
+     applies to non-scrollable `overflow: hidden` boxes (such as `.truncate` file-tree labels),
+     trapping touch drags before they can chain up to the enclosing list scroller on Android
+     System WebView 144+. */
+  .aa-mobile-embed-sheet .overflow-y-auto,
+  .aa-mobile-embed-sheet .overflow-auto {
     overscroll-behavior-y: contain;
+    touch-action: pan-x pan-y;
   }
 
   .aa-mobile-embed-root {
