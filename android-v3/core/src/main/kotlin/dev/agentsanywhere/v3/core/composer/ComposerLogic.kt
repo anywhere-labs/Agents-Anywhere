@@ -99,6 +99,32 @@ object ComposerSessionAccess {
         if (sendCap.reason == "turn_running" || (isRunning && (canQueue || canSteer))) return false
         return true
     }
+
+    /**
+     * 1:1 with iOS `ConversationModel.canInteract`:
+     * Answering an interaction uses `sessions.interact`, never `sessions.send` (which is unavailable
+     * while a blocking interaction is pending). AAP v0.1 `SessionCapabilities` does NOT define a
+     * standard `"interact"` key, so a missing key defaults to interactive unless offline, untrusted,
+     * or locked by another writer.
+     */
+    fun canInteract(
+        session: AapSession?,
+        isOffline: Boolean,
+        isDeviceDowngraded: Boolean = false,
+        isUnpairedEncrypted: Boolean = false,
+    ): Boolean {
+        if (isOffline || isDeviceDowngraded || isUnpairedEncrypted) return false
+        val sendCap = session?.capabilities?.get("send")
+        if (sendCap != null && sendCap.supported && !sendCap.available && sendCap.reason == "locked_by_other_writer") {
+            return false
+        }
+        val interactCap = session?.capabilities?.get("interact")
+        if (interactCap != null) {
+            if (!interactCap.supported) return false
+            if (!interactCap.available && interactCap.reason == "locked_by_other_writer") return false
+        }
+        return true
+    }
 }
 
 enum class ComposerModeLevel(val symbolName: String, val isElevatedWarning: Boolean = false) {
