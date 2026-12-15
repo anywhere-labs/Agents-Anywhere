@@ -4,14 +4,16 @@ name: Release v3
 #   1. Desktop v3 installers (macOS arm64 & x64, Windows x64, Linux x64 & arm64)
 #      using desktop-v3/scripts/dist-desktop.mjs and the existing env-var signing scheme.
 #      When signing secrets are omitted, builds proceed unsigned cleanly without failing.
-#   2. Multi-arch Docker images (linux/amd64 + linux/arm64 built natively without QEMU)
+#   2. Android v3 signed Release APK & Play App Bundle (.aab) with bundled web-v3 mobile embed,
+#      signed via ANDROID_KEYSTORE_* secrets (falls back to unsigned dry-run when omitted).
+#   3. Multi-arch Docker images (linux/amd64 + linux/arm64 built natively without QEMU)
 #      published to GHCR: aa-control (server-v3), aa-web (web-v3), aa-router (meshcall-router).
-#   3. npm package @agents-anywhere/connector (aa-connector + orches CLIs), bundled cleanly
+#   4. npm package @agents-anywhere/connector (aa-connector + orches CLIs), bundled cleanly
 #      without monorepo file:../vendor/aap dependencies, smoke-tested via isolated npm install +
 #      live `serve --rpc`, and published idempotently via `environment: npm` (NPM_TOKEN for initial
 #      publish, or npm Trusted Publishing OIDC with `--provenance`; skips gracefully if unconfigured).
-#   4. GitHub Release attaching all installers, electron-updater yml/blockmaps, SHA256SUMS.txt,
-#      and the packed npm tarball.
+#   5. GitHub Release attaching all installers, Android APK/AAB, electron-updater yml/blockmaps,
+#      SHA256SUMS.txt, and the packed npm tarball.
 
 on:
   push:
@@ -22,7 +24,7 @@ on:
       components:
         description: Components to build
         type: choice
-        options: [all, desktop, docker, npm]
+        options: [all, desktop, android, docker, npm]
         default: all
       publish_docker:
         description: Push Docker images to GHCR (manual run; always true on v3.* tag)
@@ -65,6 +67,8 @@ jobs:
       npm_dist_tag: ${{ steps.plan.outputs.npm_dist_tag }}
       docker_channel_tag: ${{ steps.plan.outputs.docker_channel_tag }}
       run_desktop: ${{ steps.plan.outputs.run_desktop }}
+      run_android: ${{ steps.plan.outputs.run_android }}
+      android_version_code: ${{ steps.plan.outputs.android_version_code }}
       run_docker: ${{ steps.plan.outputs.run_docker }}
       run_npm: ${{ steps.plan.outputs.run_npm }}
       do_publish_docker: ${{ steps.plan.outputs.do_publish_docker }}
@@ -73,6 +77,9 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
+      - name: Check cross-component v3 version consistency
+        shell: bash
+        run: node scripts/bump-v3-version.mjs --check
       - name: Resolve and validate release metadata
         id: plan
         shell: bash
@@ -135,11 +142,28 @@ jobs:
 
           const components = isTag ? "all" : (process.env.INPUT_COMPONENTS || "all");
           const runDesktop = components === "all" || components === "desktop";
+          const runAndroid = components === "all" || components === "android";
           const runDocker = components === "all" || components === "docker";
           const runNpm = components === "all" || components === "npm";
           const doPublishDocker = isTag || process.env.INPUT_PUBLISH_DOCKER === "true";
           const doPublishNpm = isTag || process.env.INPUT_PUBLISH_NPM === "true";
           const doRelease = isTag || process.env.INPUT_CREATE_RELEASE === "true";
+
+          // Monotonic positive Android versionCode derived from semver (alpha < beta < rc < stable):
+          //   3.0.0-beta.6 -> 300002006, 3.0.0 -> 300009000
+          const verMatch = /^(\d+)\.(\d+)\.(\d+)(?:-([a-zA-Z]+)(?:\.(\d+))?)?/.exec(connVer);
+          if (!verMatch) {
+            console.error(`Cannot derive Android versionCode from semver: ${connVer}`);
+            process.exit(1);
+          }
+          const major = Number(verMatch[1]);
+          const minor = Number(verMatch[2]);
+          const patch = Number(verMatch[3]);
+          const preTag = (verMatch[4] || "").toLowerCase();
+          const preNum = verMatch[5] ? Number(verMatch[5]) : 0;
+          const channelOffset =
+            !preTag ? 9000 : preTag === "alpha" ? 1000 : preTag === "beta" ? 2000 : preTag === "rc" ? 3000 : 4000;
+          const androidVersionCode = major * 100_000_000 + minor * 1_000_000 + patch * 10_000 + channelOffset + preNum;
 
           const out = {
             version: connVer,
@@ -148,6 +172,8 @@ jobs:
             npm_dist_tag: npmDistTag,
             docker_channel_tag: isPrerelease ? npmDistTag : "latest",
             run_desktop: String(runDesktop),
+            run_android: String(runAndroid),
+            android_version_code: String(androidVersionCode),
             run_docker: String(runDocker),
             run_npm: String(runNpm),
             do_publish_docker: String(doPublishDocker),
@@ -290,6 +316,153 @@ jobs:
             desktop-v3/release/*.deb
             desktop-v3/release/*.yml
             desktop-v3/release/*.blockmap
+          if-no-files-found: error
+          retention-days: 14
+
+  # ── 1b. Android v3 Release (signed APK + Play AAB with web-v3 mobile static embed) ─────────────────────────────
+
+  android:
+    name: Android (APK + AAB)
+    needs: prepare
+    if: needs.prepare.outputs.run_android == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle (dependency & build cache)
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+
+      - name: Install Android SDK components (compileSdk 37, build-tools 36.0.0)
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER=""
+          for candidate in \
+            "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" \
+            "$(command -v sdkmanager 2>/dev/null || true)"; do
+            if [[ -n "$candidate" && -x "$candidate" ]]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+          if [[ -z "$SDKMANAGER" ]]; then
+            echo "ERROR: sdkmanager not found under ${SDK_ROOT}" >&2
+            exit 1
+          fi
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+          yes | "$SDKMANAGER" --sdk_root="${SDK_ROOT}" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="${SDK_ROOT}" "platforms;android-37.0" "build-tools;36.0.0" "platform-tools"
+
+      - name: Clone MeshCall JVM SDK (v0.5.1)
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "${RUNNER_TEMP}/meshcall"
+          git clone --depth 1 --branch v0.5.1 https://github.com/t4wefan/meshcall.git "${RUNNER_TEMP}/meshcall"
+
+      - name: Install web-v3 dependencies
+        uses: ./.github/actions/setup-yarn
+        with:
+          project: web-v3
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Build and sync mobile web-embed bundle
+        shell: bash
+        run: ./android-v3/scripts/sync-web-embed.sh --build
+
+      - name: Run android-v3 :core unit tests
+        working-directory: android-v3
+        shell: bash
+        env:
+          MESHCALL_JVM_DIR: ${{ runner.temp }}/meshcall/meshcall-jvm
+        run: ./gradlew --no-daemon --init-script gradle/ci-maven-mirror.init.gradle.kts :core:test
+
+      - name: Assemble Android Release APK & AAB
+        working-directory: android-v3
+        shell: bash
+        env:
+          MESHCALL_JVM_DIR: ${{ runner.temp }}/meshcall/meshcall-jvm
+          AA_ANDROID_VERSION_NAME: ${{ needs.prepare.outputs.version }}
+          AA_ANDROID_VERSION_CODE: ${{ needs.prepare.outputs.android_version_code }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          AA_JPUSH_APP_KEY: ${{ secrets.AA_JPUSH_APP_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          KEYSTORE_PATH="${RUNNER_TEMP}/release.jks"
+          SIGNED=false
+          if [[ -n "${ANDROID_KEYSTORE_BASE64}" && -n "${ANDROID_KEYSTORE_PASSWORD}" && -n "${ANDROID_KEY_ALIAS}" && -n "${ANDROID_KEY_PASSWORD}" ]]; then
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '\r\n ' | base64 --decode > "${KEYSTORE_PATH}"
+            chmod 600 "${KEYSTORE_PATH}"
+            export ANDROID_KEYSTORE_PATH="${KEYSTORE_PATH}"
+            SIGNED=true
+          else
+            echo "::warning::Android signing secrets not configured; building UNSIGNED release dry-run."
+            export AA_ALLOW_UNSIGNED_RELEASE=1
+          fi
+
+          ./gradlew --no-daemon --init-script gradle/ci-maven-mirror.init.gradle.kts :app:assembleRelease :app:bundleRelease
+
+          if [[ "${SIGNED}" == "true" ]]; then
+            APK_SRC="app/build/outputs/apk/release/app-release.apk"
+            AAB_SRC="app/build/outputs/bundle/release/app-release.aab"
+            APK_DST="release/AgentsAnywhere-${AA_ANDROID_VERSION_NAME}-android.apk"
+            AAB_DST="release/AgentsAnywhere-${AA_ANDROID_VERSION_NAME}-android.aab"
+          else
+            APK_SRC="app/build/outputs/apk/release/app-release-unsigned.apk"
+            AAB_SRC="app/build/outputs/bundle/release/app-release.aab"
+            APK_DST="release/AgentsAnywhere-${AA_ANDROID_VERSION_NAME}-android-unsigned.apk"
+            AAB_DST="release/AgentsAnywhere-${AA_ANDROID_VERSION_NAME}-android-unsigned.aab"
+          fi
+
+          if [[ ! -f "${APK_SRC}" || ! -f "${AAB_SRC}" ]]; then
+            echo "ERROR: Expected release outputs missing (${APK_SRC}, ${AAB_SRC})" >&2
+            ls -la app/build/outputs/apk/release app/build/outputs/bundle/release || true
+            exit 1
+          fi
+
+          if ! unzip -l "${APK_SRC}" | grep -F 'assets/web-embed/_next/static/' >/dev/null; then
+            echo "ERROR: Built APK is missing assets/web-embed/_next/static/!" >&2
+            exit 1
+          fi
+
+          if [[ "${SIGNED}" == "true" ]]; then
+            "${ANDROID_HOME}/build-tools/36.0.0/apksigner" verify --verbose "${APK_SRC}"
+          fi
+
+          cp "${APK_SRC}" "${APK_DST}"
+          cp "${AAB_SRC}" "${AAB_DST}"
+          ls -lh release/
+
+      - name: Clean up temporary signing keystore
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/release.jks"
+
+      - name: Upload Android release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-release
+          path: |
+            android-v3/release/*.apk
+            android-v3/release/*.aab
           if-no-files-found: error
           retention-days: 14
 
@@ -598,12 +771,13 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: [prepare, desktop, docker-native, docker-merge, npm-pack, npm-publish]
+    needs: [prepare, desktop, android, docker-native, docker-merge, npm-pack, npm-publish]
     if: >-
       always()
       && needs.prepare.outputs.do_release == 'true'
       && needs.prepare.result == 'success'
       && (needs.desktop.result == 'success' || needs.desktop.result == 'skipped')
+      && (needs.android.result == 'success' || needs.android.result == 'skipped')
       && (needs.docker-native.result == 'success' || needs.docker-native.result == 'skipped')
       && (needs.docker-merge.result == 'success' || needs.docker-merge.result == 'skipped')
       && (needs.npm-pack.result == 'success' || needs.npm-pack.result == 'skipped')
@@ -623,6 +797,13 @@ jobs:
           pattern: desktop-*
           path: release-assets
           merge-multiple: true
+
+      - name: Download Android artifacts
+        if: needs.android.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: android-release
+          path: release-assets
 
       - name: Download npm tarball
         if: needs.npm-pack.result == 'success'
@@ -645,7 +826,7 @@ jobs:
           (
             cd release-assets
             shopt -s nullglob
-            files=(*.dmg *.zip *.exe *.AppImage *.deb *.tgz)
+            files=(*.dmg *.zip *.exe *.AppImage *.deb *.apk *.aab *.tgz)
             if [[ ${#files[@]} -gt 0 ]]; then
               sha256sum "${files[@]}" > SHA256SUMS.txt
             fi
@@ -674,6 +855,9 @@ jobs:
             "### Desktop Installers",
             "Download the installer for your platform from the assets below (includes `latest*.yml` and `.blockmap` feeds for automatic updates, plus `SHA256SUMS.txt`).",
             "On macOS, pick `mac-arm64.dmg` for Apple Silicon or `mac-x64.dmg` for Intel.",
+            "",
+            "### Android Client",
+            "Download the signed `.apk` (direct install) or `.aab` (Play Store bundle) from the release assets below.",
             "",
             "### Connector & Orches CLI (`aa-connector` / `orches`)",
             "```bash",

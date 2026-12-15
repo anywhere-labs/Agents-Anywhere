@@ -68,7 +68,10 @@ def _normalize_aap_sessions(
         if not agent and ":" in sid:
             agent = sid.split(":", 1)[0]
         cwd = str(item.get("cwd") or item.get("workspace") or "")
-        _add_project(cwd)
+        archived = bool(item.get("archived") if "archived" in item else ext.get("aa/archived", False))
+        hidden = bool(item.get("hidden") if "hidden" in item else ext.get("aa/hidden", False))
+        if not archived and not hidden:
+            _add_project(cwd)
         raw_state = str(item.get("state") or item.get("status") or "idle").strip().lower()
         if raw_state in ("active", "streaming", "busy"):
             state: SessionState = "running"
@@ -92,6 +95,8 @@ def _normalize_aap_sessions(
                 state=state,
                 unread=unread,
                 pinned=pinned,
+                archived=archived,
+                hidden=hidden,
                 updated_at=updated_at,
             )
         )
@@ -130,7 +135,14 @@ class FanoutService:
         mcp_client: str | None = None,
         allowed_device_ids: set[str] | None = None,
     ) -> AsyncIterator[DeviceSessionResult]:
-        all_devices = await self._repo.list_devices_for_user(user_id)
+        all_devices = list(await self._repo.list_devices_for_user(user_id))
+        if via == "client":
+            shared_rows = await self._repo.list_active_shared_devices_for_user(user_id)
+            seen_ids = {d.id for d in all_devices}
+            for s in shared_rows:
+                if s.device.id not in seen_ids:
+                    all_devices.append(s.device)
+                    seen_ids.add(s.device.id)
         requested_ids = set(req.device_ids) if req.device_ids is not None else None
         selected: list[DeviceRow] = []
         for dev in all_devices:

@@ -4,7 +4,7 @@
 // and with a new-conversation button while the sidebar is folded away);
 // the agent icon badged with the device's signature color dot and the read-only title (rename via the top-right menu),
 // its state and lock; then the side-panel toggle and the menu — rename, pin, fork, compact context,
-// details, copy ID, export, open device, delete.
+// details, copy ID, export, open device, hide.
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { memo, useRef, useState } from "react"
@@ -12,6 +12,8 @@ import {
   CopyIcon,
   DownloadIcon,
   EllipsisIcon,
+  EyeIcon,
+  EyeOffIcon,
   FileOutputIcon,
   GitForkIcon,
   InfoIcon,
@@ -23,7 +25,6 @@ import {
   PinIcon,
   RefreshCwIcon,
   ShrinkIcon,
-  Trash2Icon,
 } from "lucide-react"
 
 import { useSidebar } from "@/components/ui/sidebar"
@@ -62,7 +63,7 @@ export interface HeaderActions {
   copyId: () => void
   exportContext?: () => void
   exportJson: () => void
-  remove: () => void
+  toggleHide: () => void
 }
 
 export const ConversationHeader = memo(function ConversationHeader({
@@ -76,11 +77,12 @@ export const ConversationHeader = memo(function ConversationHeader({
   encrypted,
   paired,
   pinned,
+  hidden = false,
   panelOpen,
   onTogglePanel,
   canCompact,
   canRename = true,
-  canDelete = true,
+  canHide = true,
   reloading = false,
   pendingCount,
   readOnly,
@@ -100,11 +102,12 @@ export const ConversationHeader = memo(function ConversationHeader({
   encrypted: boolean
   paired: boolean
   pinned: boolean
+  hidden?: boolean
   panelOpen: boolean
   onTogglePanel: () => void
   canCompact: boolean
   canRename?: boolean
-  canDelete?: boolean
+  canHide?: boolean
   reloading?: boolean
   pendingCount: number
   readOnly: boolean
@@ -289,12 +292,11 @@ export const ConversationHeader = memo(function ConversationHeader({
                   },
                   { type: "separator" },
                   {
-                    id: "delete",
-                    label: t("conv.delete"),
-                    icon: "trash",
-                    destructive: true,
-                    disabled: readOnly || !canDelete,
-                    onSelect: actions.remove,
+                    id: "toggle-hide",
+                    label: hidden ? t("conv.unhide") : t("conv.hide"),
+                    icon: hidden ? "eye" : "eye-off",
+                    disabled: !canHide,
+                    onSelect: actions.toggleHide,
                   },
                 ])
               }
@@ -387,9 +389,9 @@ export const ConversationHeader = memo(function ConversationHeader({
                 {t("conv.openDevice")}
               </DropdownMenuItem>
               <DropdownMenuSeparator />
-              <DropdownMenuItem variant="destructive" disabled={readOnly || !canDelete} onClick={actions.remove}>
-                <Trash2Icon />
-                {t("conv.delete")}
+              <DropdownMenuItem disabled={!canHide} onClick={actions.toggleHide}>
+                {hidden ? <EyeIcon /> : <EyeOffIcon />}
+                {hidden ? t("conv.unhide") : t("conv.hide")}
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>

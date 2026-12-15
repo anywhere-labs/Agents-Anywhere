@@ -42,10 +42,10 @@ from aa_control.core.previews import (
     PreviewPolicyOverride,
     build_preview_url,
     extract_preview_subdomain,
+    extract_verified_preview_cookie_user,
     generate_preview_subdomain,
     resolve_preview_policy,
     sign_preview_cookie,
-    verify_preview_cookie,
 )
 from aa_control.core.utc import unix_ms_to_iso
 from aa_control.infra.db.repositories import ControlRepository, PreviewPolicyRow, PreviewRow
@@ -331,7 +331,7 @@ class PreviewService:
         preview_id: str,
         next_path: str = "/",
     ) -> PreviewAuthCodeResponse:
-        row = await self._require_owned_active_preview(user_id=user_id, preview_id=preview_id)
+        row = await self._require_accessible_active_preview(user_id=user_id, preview_id=preview_id)
         safe_next = next_path if next_path.startswith("/") and not next_path.startswith("//") else "/"
         code = generate_opaque_token("aaprc_", 24)
         ttl = self._settings.previews.auth_code_ttl_seconds
@@ -366,18 +366,20 @@ class PreviewService:
         row = await self._repo.get_preview(record.preview_id)
         if row is None or row.status != "active" or row.expires_at <= int(time.time()):
             raise UnauthenticatedError("preview is closed or expired")
-        if row.user_id != record.user_id or row.subdomain.lower() != record.subdomain.lower():
+        if row.subdomain.lower() != record.subdomain.lower():
+            raise UnauthenticatedError("preview ownership mismatch")
+        if not await self._user_can_access_preview(row=row, user_id=record.user_id):
             raise UnauthenticatedError("preview ownership mismatch")
         cookie_val = sign_preview_cookie(
             secret_key=self._settings.secret_key,
             preview_id=row.id,
-            user_id=row.user_id,
+            user_id=record.user_id,
             subdomain=row.subdomain,
             expires_at_unix=row.expires_at,
         )
         return VerifyPreviewAuthCodeResponse(
             preview_id=row.id,
-            user_id=row.user_id,
+            user_id=record.user_id,
             subdomain=row.subdomain,
             cookie_name=PREVIEW_COOKIE_NAME,
             cookie_value=cookie_val,
@@ -440,14 +442,17 @@ class PreviewService:
             return True, row, "public"
         if not cookie_value:
             return False, row, "auth_required"
-        ok = verify_preview_cookie(
+        cookie_uid = extract_verified_preview_cookie_user(
             secret_key=self._settings.secret_key,
             cookie_value=cookie_value,
             expected_preview_id=row.id,
             expected_subdomain=row.subdomain,
-            expected_user_id=row.user_id,
         )
-        return (True, row, "authenticated") if ok else (False, row, "invalid_cookie")
+        if cookie_uid is None:
+            return False, row, "invalid_cookie"
+        if await self._user_can_access_preview(row=row, user_id=cookie_uid):
+            return True, row, "authenticated"
+        return False, row, "invalid_cookie"
 
     # ------------------------------------------------------------------
     # frps HTTP Plugin Handler (`Login` & `NewProxy`)
@@ -630,6 +635,20 @@ class PreviewService:
         if row is None or row.status != "active" or row.expires_at <= int(time.time()):
             raise NotFoundError(f"preview {preview_id} not found or expired", code="preview_not_found")
         if row.user_id != user_id:
+            raise ForbiddenError("preview belongs to another account")
+        return row
+
+    async def _user_can_access_preview(self, *, row: PreviewRow, user_id: str) -> bool:
+        if row.user_id == user_id:
+            return True
+        share = await self._repo.get_active_share(device_id=row.device_id, guest_user_id=user_id)
+        return share is not None
+
+    async def _require_accessible_active_preview(self, *, user_id: str, preview_id: str) -> PreviewRow:
+        row = await self._repo.get_preview(preview_id)
+        if row is None or row.status != "active" or row.expires_at <= int(time.time()):
+            raise NotFoundError(f"preview {preview_id} not found or expired", code="preview_not_found")
+        if not await self._user_can_access_preview(row=row, user_id=user_id):
             raise ForbiddenError("preview belongs to another account")
         return row
 

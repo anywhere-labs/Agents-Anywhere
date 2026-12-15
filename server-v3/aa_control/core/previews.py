@@ -176,6 +176,30 @@ def sign_preview_cookie(
     )
 
 
+def extract_verified_preview_cookie_user(
+    *,
+    secret_key: str,
+    cookie_value: str,
+    expected_preview_id: str,
+    expected_subdomain: str,
+) -> str | None:
+    """Verify preview cookie signature, expiry, preview_id, and subdomain; return authenticated user_id."""
+    payload = verify_access_token(
+        secret_key=secret_key,
+        token=cookie_value,
+        expected_type="preview_cookie",
+    )
+    if payload is None:
+        return None
+    if (
+        payload.get("pid") != expected_preview_id
+        or str(payload.get("sub_domain") or "").lower() != expected_subdomain.lower()
+    ):
+        return None
+    sub = payload.get("sub")
+    return str(sub) if isinstance(sub, str) and sub else None
+
+
 def verify_preview_cookie(
     *,
     secret_key: str,
@@ -184,15 +208,10 @@ def verify_preview_cookie(
     expected_subdomain: str,
     expected_user_id: str,
 ) -> bool:
-    payload = verify_access_token(
+    user_id = extract_verified_preview_cookie_user(
         secret_key=secret_key,
-        token=cookie_value,
-        expected_type="preview_cookie",
+        cookie_value=cookie_value,
+        expected_preview_id=expected_preview_id,
+        expected_subdomain=expected_subdomain,
     )
-    if payload is None:
-        return False
-    return (
-        payload.get("sub") == expected_user_id
-        and payload.get("pid") == expected_preview_id
-        and str(payload.get("sub_domain") or "").lower() == expected_subdomain.lower()
-    )
+    return user_id == expected_user_id

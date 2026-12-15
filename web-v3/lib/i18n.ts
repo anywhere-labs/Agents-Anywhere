@@ -1,9 +1,11 @@
 import { APP_CONFIG } from "./config"
 import { en } from "./locales/en"
 import { enDrive } from "./locales/en-drive"
+import { enHelp } from "./locales/en-help"
 import { enV3 } from "./locales/en-v3"
 import { zhCN } from "./locales/zh-CN"
 import { zhCNDrive } from "./locales/zh-CN-drive"
+import { zhCNHelp } from "./locales/zh-CN-help"
 import { zhCNV3 } from "./locales/zh-CN-v3"
 
 export const LOCALES = ["en", "zh-CN"] as const
@@ -22,13 +24,13 @@ export type Messages = Record<keyof typeof en, string>
 export type Vars = Record<string, string | number>
 
 // Page modules merged on top of en.ts / zh-CN.ts (each pair keeps identical keys).
-const enMessages = { ...en, ...enDrive, ...enV3 }
+const enMessages = { ...en, ...enDrive, ...enHelp, ...enV3 }
 
 export type MessageKey = keyof typeof enMessages
 
 export const messages: Record<Locale, Record<MessageKey, string>> = {
   en: enMessages,
-  "zh-CN": { ...zhCN, ...zhCNDrive, ...zhCNV3 },
+  "zh-CN": { ...zhCN, ...zhCNDrive, ...zhCNHelp, ...zhCNV3 },
 }
 
 export function isLocale(value: unknown): value is Locale {

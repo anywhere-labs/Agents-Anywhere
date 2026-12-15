@@ -4,10 +4,36 @@ import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 
 import { MCP_SCOPE_LABELS } from "@/components/workbench/settings-dialog"
+import { DEFAULT_CHAT_DETAIL, DEFAULT_SUBAGENT_DETAIL } from "@/lib/workbench/local-prefs"
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
 describe("General & Device settings polish contracts", () => {
+  it("defaults side panel subagent step detail to verbose independently from main chat detail", () => {
+    expect(DEFAULT_CHAT_DETAIL).toBe("normal")
+    expect(DEFAULT_SUBAGENT_DETAIL).toBe("verbose")
+
+    const settingsSrc = fs.readFileSync(path.join(ROOT, "components/workbench/settings-dialog.tsx"), "utf8")
+    expect(settingsSrc).toContain('t("settings.subagentDetail")')
+    expect(settingsSrc).toContain('t("settings.subagentDetailDesc")')
+    expect(settingsSrc).toContain("setLocalPrefs({ subagentDetail: id })")
+
+    const sessionPageSrc = fs.readFileSync(
+      path.join(ROOT, "app/(workbench)/sessions/[deviceId]/[sessionId]/page.tsx"),
+      "utf8"
+    )
+    expect(sessionPageSrc).toContain("detail={prefs.subagentDetail ?? DEFAULT_SUBAGENT_DETAIL}")
+    expect(sessionPageSrc).toContain("detail={prefs.detail ?? DEFAULT_CHAT_DETAIL}")
+
+    const sidePanelSrc = fs.readFileSync(path.join(ROOT, "components/conversation/side-panel.tsx"), "utf8")
+    expect(sidePanelSrc).toContain('detail = "verbose"')
+
+    const subagentViewSrc = fs.readFileSync(path.join(ROOT, "components/conversation/subagent-view.tsx"), "utf8")
+    expect(subagentViewSrc).toContain('detail = "verbose"')
+
+    const embedPanelSrc = fs.readFileSync(path.join(ROOT, "components/mobile-embed/embed-panel-view.tsx"), "utf8")
+    expect(embedPanelSrc).toContain("detail={localPrefs.subagentDetail ?? DEFAULT_SUBAGENT_DETAIL}")
+  })
   it("maps approvals:answer alongside all MCP scopes so raw slugs never appear in Apps tab", () => {
     expect(MCP_SCOPE_LABELS["devices:read"]).toBe("settings.scope.devicesRead")
     expect(MCP_SCOPE_LABELS["sessions:read"]).toBe("settings.scope.sessionsRead")
@@ -42,8 +68,10 @@ describe("General & Device settings polish contracts", () => {
     expect(onboarding).not.toContain("{activeAccount.serverUrl}")
 
     const enroll = fs.readFileSync(path.join(ROOT, "components/desktop/device-enrollment-dialog.tsx"), "utf8")
-    expect(enroll).not.toContain("DeviceColorSwatchGroup")
-    expect(enroll).not.toContain("desktop.enrollIdentityLabel")
+    expect(enroll).toContain("skipIdentityRow = false")
+    expect(enroll).toContain("!skipIdentityRow && localDeviceId")
+    expect(enroll).toContain("DeviceColorSwatchGroup")
+    expect(enroll).toContain("desktop.enrollIdentityLabel")
   })
 
   it("keeps DeviceSettingsDialog offline/loading states explicit and shows formatted key fingerprints", () => {

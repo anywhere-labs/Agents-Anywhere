@@ -10,6 +10,41 @@ import { BridgeError } from './errors.js'
 import { decodeModelSelection, decodePermissionSelection, modelSelectionId, permissionSelectionId, type Selections, type ModelSelection } from './selections.js'
 import { record } from './types.js'
 
+const CONFIG_PROJECTION_KEYS = ['modelSelection', 'permissions', 'agentPreset'] as const
+const MODEL_PROJECTION_KEYS = ['modelSelection'] as const
+
+type ProjectionSnapshotLike = ReturnType<NonNullable<Context['sessionProjections']>['snapshot']>
+
+interface CompatSessionProjections {
+  getProjections?(subject: unknown, keys?: readonly string[]): ProjectionSnapshotLike
+  getProjectionsFromCache?(
+    header: SessionLogSnapshot['session'],
+    keys?: readonly string[],
+  ): ProjectionSnapshotLike | undefined
+  snapshot?(session: unknown, keys?: readonly string[]): ProjectionSnapshotLike
+  restore?(
+    states: Record<string, unknown>,
+    events: SessionLogSnapshot['events'],
+    floor: ReturnType<typeof SessionLogOffset>,
+    header: SessionLogSnapshot['session'],
+    inheritedEventCount: SessionLogSnapshot['inheritedEventCount'],
+  ): { readonly snapshot: ProjectionSnapshotLike }
+}
+
+interface CompatSessionDataService {
+  open(id: SessionId, options: { readonly mode: 'read' }): Promise<unknown>
+}
+
+function readLiveProjections(
+  projections: Context['sessionProjections'],
+  subject: unknown,
+  keys: readonly string[],
+): ProjectionSnapshotLike | undefined {
+  const compat = projections as unknown as CompatSessionProjections
+  if (typeof compat.getProjections === 'function') return compat.getProjections(subject, keys)
+  return compat.snapshot?.(subject, keys)
+}
+
 /** Official configuration writes are immediate; the Agent owns their execution timing. */
 export class RuntimeConfiguration {
   constructor(private ctx: Context) {}
@@ -65,7 +100,7 @@ export class RuntimeConfiguration {
     signal.throwIfAborted()
     if (selections.model) {
       const requested = decodeModelSelection(selections.model)
-      const current = this.ctx.get('sessionProjections')!.snapshot(agent.session, ['modelSelection']).values.modelSelection?.next
+      const current = readLiveProjections(this.ctx.get('sessionProjections')!, agent.session, MODEL_PROJECTION_KEYS)?.values.modelSelection?.next
       if (!current || modelSelectionId(current) !== selections.model) {
         await this.controller().selectModel({ sessionId: agent.id, ...requested })
       }
@@ -88,8 +123,41 @@ export class RuntimeConfiguration {
     const live = this.ctx.sessions.get(id)
     const log = snapshot ?? (live ? undefined : await this.ctx.sessionQuery.readSession(id))
     const projections = this.ctx.get('sessionProjections')
-    const projected = projections && (live ? projections.snapshot(live, ['modelSelection', 'permissions', 'agentPreset'])
-      : projections.restore({}, log!.events, SessionLogOffset(0), log!.session, log!.inheritedEventCount).snapshot)
+    let projected: ProjectionSnapshotLike | undefined
+    if (projections) {
+      if (live) {
+        projected = readLiveProjections(projections, live, CONFIG_PROJECTION_KEYS)
+      } else {
+        const compat = projections as unknown as CompatSessionProjections
+        if (typeof compat.getProjections === 'function') {
+          const lastSeq = Number(log!.events.at(-1)?.seq ?? -1)
+          const cached = typeof compat.getProjectionsFromCache === 'function'
+            ? compat.getProjectionsFromCache(log!.session, CONFIG_PROJECTION_KEYS)
+            : undefined
+          const cachedMeta = (cached as { readonly meta?: Record<string, unknown> } | undefined)?.meta
+          if (
+            cached !== undefined
+            && Number(cached.asOfSeq) === lastSeq
+            && cachedMeta !== undefined
+            && CONFIG_PROJECTION_KEYS.every(key => Object.hasOwn(cachedMeta, key))
+          ) {
+            projected = cached
+          } else {
+            const sessionData = (this.ctx.get as (key: string) => unknown)('sessionData') as CompatSessionDataService | undefined
+            if (typeof sessionData?.open === 'function') {
+              try {
+                const data = await sessionData.open(id, { mode: 'read' })
+                projected = compat.getProjections(data, CONFIG_PROJECTION_KEYS)
+              } catch {
+                // Fall back to raw event scan below when storage is unavailable for a synthetic snapshot.
+              }
+            }
+          }
+        } else if (typeof compat.restore === 'function') {
+          projected = compat.restore({}, log!.events, SessionLogOffset(0), log!.session, log!.inheritedEventCount).snapshot
+        }
+      }
+    }
     const events = live?.snapshotEvents() ?? log!.events
     const header = live?.header ?? log!.session
     const rawModel = projected?.values.modelSelection?.next

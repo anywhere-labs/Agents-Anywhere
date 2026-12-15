@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest"
 import { Markdown } from "@/components/conversation/markdown"
 import { Thread, type ThreadItem } from "@/components/conversation/thread"
 import { TooltipProvider } from "@/components/ui/tooltip"
+import { DEFAULT_LOCALE, translate } from "@/lib/i18n"
 import { EMPTY_TIMELINE, SNAPSHOT_RUNNING_SUPPRESS_MIN_CHARS, applyWatchEvent } from "@/lib/timeline/store"
 import type { AssistantMessage, Control, Session } from "@/lib/types/v3"
 
@@ -53,6 +54,25 @@ const makeStreamingThinking = (id: string, seq: number, text: string, done = fal
   done,
   created_at: "2026-12-10T00:00:00Z",
   parts: [{ type: "thinking", text }],
+})
+
+it("keeps the working indicator between messages while only a non-blocking question is open", () => {
+  const working = translate(DEFAULT_LOCALE, "conv.working")
+  const render = (blocking: boolean) => {
+    const state = applyWatchEvent(EMPTY_TIMELINE, {
+      type: "snapshot",
+      session: makeSession("sess-running"),
+      messages: [makeStreamingAssistant("q", 1, "Which language?", true)],
+      has_more: false,
+      control: {
+        ...runningControl,
+        pending: [{ request_id: "req", message_id: "q", tool_call_id: "q", title: "Language", options: [], blocking }],
+      },
+    })
+    return renderToStaticMarkup(<TooltipProvider><Thread state={state} Item={PlainItem} /></TooltipProvider>)
+  }
+  expect(render(false)).toContain(working)
+  expect(render(true)).not.toContain(working)
 })
 
 describe("Suppress streaming fade-in ONLY when restoring an already-running session with bulk output", () => {

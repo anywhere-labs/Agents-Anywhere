@@ -12,6 +12,7 @@ import type {
   LocalAdminAuthStatus,
   LocalAdminLocalMcpConfig,
   LocalAdminLoginCancelResponse,
+  LocalAdminLoginHandoffStart,
   LocalAdminLoginStart,
   LocalAdminLoginState,
   LocalAdminLogoutResponse,
@@ -30,6 +31,7 @@ export type {
   LocalAdminAuthStatus,
   LocalAdminLocalMcpConfig,
   LocalAdminLoginCancelResponse,
+  LocalAdminLoginHandoffStart,
   LocalAdminLoginStart,
   LocalAdminLoginState,
   LocalAdminLogoutResponse,
@@ -85,6 +87,9 @@ export interface DesktopStateSnapshot {
 export type DesktopThemeMode = "dark" | "light" | "system"
 export type DesktopLocale = "zh-CN" | "en"
 export type DesktopKeychainNoticeState = "idle" | "prompting" | "authorizing"
+export type DesktopSidebarTranslucencyLevel = 10 | 20 | 30
+export type DesktopSidebarTranslucencyMaterial = "mica" | "acrylic"
+export type DesktopProxyMode = "system" | "direct" | "custom"
 
 export interface DesktopWindowBounds {
   x?: number
@@ -105,6 +110,14 @@ export interface DesktopSettings {
   openAtLogin?: boolean
   silentLaunch?: boolean
   keychainNoticeAcknowledged?: boolean
+  allowDevTools?: boolean
+  sidebarTranslucency?: boolean
+  sidebarTranslucencyLevel?: DesktopSidebarTranslucencyLevel
+  sidebarTranslucencyMaterial?: DesktopSidebarTranslucencyMaterial
+  serviceProxyMode?: DesktopProxyMode
+  serviceProxyUrl?: string | null
+  serviceProxyNoProxy?: string | null
+  sidebarTranslucencySupported?: boolean
   loginItemSupported?: boolean
   loginItemRequiresApproval?: boolean
 }
@@ -245,6 +258,8 @@ export type NativeContextMenuIcon =
   | "trash"
   | "archive"
   | "archive-restore"
+  | "eye"
+  | "eye-off"
   | "plus"
   | "square-pen"
   | "folder"
@@ -384,6 +399,7 @@ export interface DesktopNotificationPayload {
   route?: string
   silent?: boolean
   urgent?: boolean
+  iconDataUrl?: string
 }
 
 export interface DesktopBridge {
@@ -414,6 +430,12 @@ export interface DesktopBridge {
       openBrowser?: boolean
       watch?: boolean
     }): Promise<LocalAdminLoginStart>
+    loginHandoffStart?: (input: {
+      serverUrl: string
+      userId: string
+      loginToken: string
+      watch?: boolean
+    }) => Promise<LocalAdminLoginHandoffStart>
     loginPoll(): Promise<LocalAdminLoginState>
     loginCancel?: () => Promise<LocalAdminLoginCancelResponse>
     getAccessToken(minValiditySeconds?: number): Promise<LocalAdminAccessToken>
@@ -423,6 +445,10 @@ export interface DesktopBridge {
     goOffline(): Promise<LocalAdminStatus>
     switchMode(mode: DeviceMode): Promise<LocalAdminStatus>
     setMcp(allow: boolean): Promise<LocalAdminMcpResponse>
+    setMcpPolicy?: (policy: {
+      allowLocalMcp?: boolean
+      allowCloudMcp?: boolean
+    }) => Promise<LocalAdminMcpResponse>
     getLocalMcp?: () => Promise<LocalAdminLocalMcpConfig>
     rotateLocalMcpToken?: () => Promise<LocalAdminLocalMcpConfig>
   }
@@ -447,6 +473,7 @@ export interface DesktopBridge {
     check(): Promise<DesktopUpdateState>
     syncSession(serverUrl: string | null): Promise<DesktopUpdateState>
     download(): Promise<DesktopUpdateState>
+    cancel?(): Promise<DesktopUpdateState>
     install(): Promise<DesktopUpdateState>
     ignore(): Promise<DesktopUpdateState>
     openDialog(): Promise<DesktopUpdateState>

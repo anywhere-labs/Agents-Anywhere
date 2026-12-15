@@ -1,6 +1,6 @@
 {
   "name": "@anywhere-labs/web-v3",
-  "version": "3.0.0-beta.4",
+  "version": "3.0.0-beta.7",
   "description": "Agents Anywhere v3 Web Workbench & Portable Assistant (Pi Lite) built on Next.js App Router + Anywhere UI",
   "type": "module",
   "private": true,
@@ -18,6 +18,7 @@
     "contracts:sync": "node scripts/sync-contracts.mjs",
     "contracts:check": "node scripts/sync-contracts.mjs --check",
     "protocol:check": "node scripts/sync-contracts.mjs --check",
+    "mobile:build": "node scripts/export-mobile-embed.mjs",
     "embed:build": "vite build --config embed/vite.config.ts",
     "embed:dev": "vite --config embed/vite.config.ts",
     "embed:schema": "node embed/scripts/gen-schema.mjs",

@@ -9,9 +9,14 @@ from aa_control.core.config import AuthMode
 from aa_control.core.entitlements import EntitlementValue
 
 DeviceMode = Literal["normal", "encrypted"]
+DeviceOwnership = Literal["owned", "shared"]
+ShareRole = Literal["collaborator"]
+ShareStatus = Literal["active", "revoked"]
 DevicePlatform = Literal["macos", "linux", "windows"]
 ClientPlatform = Literal["ios", "android", "desktop", "web"]
 MobilePushPlatform = Literal["ios", "android"]
+IosPushRoute = Literal["apns", "jpush", "disabled"]
+AndroidPushRoute = Literal["jpush", "disabled"]
 PresenceState = Literal["online", "offline"]
 SessionState = Literal["idle", "running", "error", "disconnected", "waiting"]
 DeviceResultStatus = Literal["ok", "offline", "timeout", "error", "encrypted"]
@@ -86,6 +91,7 @@ class PresenceSessionDigest(BaseModel):
     state: SessionState | None = None
     unread: bool = False
     pinned: bool = False
+    archived: bool = False
     updated_at: str | None = None
 
 
@@ -103,6 +109,12 @@ class DeviceRecord(BaseModel):
     last_seen_at: str
     summary: NormalDeviceSummary | None = None
     e2e_public_key_hint: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{43}$")
+    ownership: DeviceOwnership | None = None
+    share_id: str | None = None
+    share_role: ShareRole | None = None
+    shared_at: str | None = None
+    owner_user_id: str | None = None
+    owner_display_name: str | None = None
 
 
 class PresenceReport(BaseModel):
@@ -114,6 +126,7 @@ class PresenceReport(BaseModel):
     mode_hint: DeviceMode
     sent_at: str
     color: str | None = Field(default=None, pattern=r"^[a-z0-9_-]{1,32}$")
+    clear_color: bool = False
     summary: NormalDeviceSummary | None = None
     projects: list[PresenceProjectDigest] | None = None
     sessions: list[PresenceSessionDigest] | None = None
@@ -184,6 +197,8 @@ class SessionSummary(BaseModel):
     state: SessionState
     unread: bool = False
     pinned: bool = False
+    archived: bool = False
+    hidden: bool = False
     updated_at: str
 
 
@@ -288,6 +303,21 @@ class DeviceAdminForceLogoutResponse(BaseModel):
     ok: Literal[True] = True
 
 
+class DeviceAdminRevokeCollaboratorClientsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    share_id: str | None = Field(default=None, min_length=1, max_length=128)
+    user_id: str | None = Field(default=None, min_length=1, max_length=128)
+    tunnel_ids: list[str] = Field(default_factory=list)
+
+
+class DeviceAdminRevokeCollaboratorClientsResponse(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    revoked_clients: int = Field(default=0, ge=0)
+    closed_sessions: int = Field(default=0, ge=0)
+
+
 class PairingStartRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -296,6 +326,16 @@ class PairingStartRequest(BaseModel):
     client_label: str = Field(min_length=1, max_length=128)
     commit: str = Field(min_length=1, max_length=64)
     platform: str | None = Field(default=None, max_length=32)
+
+
+class DeviceAdminPairingStartRequest(PairingStartRequest):
+    """Server -> Connector `DeviceAdmin/pairing_start` payload with server-authoritative collaborator metadata."""
+
+    role: Literal["owner", "collaborator"] | None = None
+    share_id: str | None = Field(default=None, min_length=1, max_length=128)
+    requester_user_id: str | None = Field(default=None, min_length=1, max_length=128)
+    requester_display_name: str | None = Field(default=None, max_length=256)
+    requester_email: str | None = Field(default=None, max_length=320)
 
 
 class PairingStartResponse(BaseModel):
@@ -333,13 +373,25 @@ class PairingStatusResponse(BaseModel):
 
 
 class PushNotificationRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     device_id: str = Field(min_length=1, max_length=128)
     event_type: PushEventType
     session_id: str | None = Field(default=None, min_length=1, max_length=128)
+    agent_id: str | None = Field(default=None, min_length=1, max_length=64)
     title: str | None = Field(default=None, max_length=160)
     body: str | None = Field(default=None, max_length=512)
+    actor_role: Literal["owner", "collaborator"] | None = None
+
+
+class PushPreferencesResponse(BaseModel):
+    notify_shared_activity: bool = False
+
+
+class PutPushPreferencesRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    notify_shared_activity: bool = False
 
 
 class PushNotificationAck(BaseModel):
@@ -415,6 +467,47 @@ class DeleteMobilePushTokenResponse(BaseModel):
     removed: bool
 
 
+LiveActivityApnsEnvironment = Literal["production", "sandbox"]
+
+
+class PutLiveActivityTokenRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    client_id: str = Field(min_length=1, max_length=128)
+    activity_id: str = Field(min_length=1, max_length=128)
+    push_token: str = Field(min_length=1, max_length=512)
+    device_id: str = Field(min_length=1, max_length=128)
+    session_id: str | None = Field(default=None, max_length=256)
+    encrypted: bool = False
+    device_name: str = Field(default="", max_length=128)
+    device_color: str | None = Field(default=None, max_length=32)
+    title: str | None = Field(default=None, max_length=160)
+    agent_id: str | None = Field(default=None, max_length=64)
+    agent_name: str | None = Field(default=None, max_length=64)
+    started_at_epoch: float = 0.0
+    todo_done: int = Field(default=0, ge=0, le=10000)
+    todo_total: int = Field(default=0, ge=0, le=10000)
+    apns_environment: LiveActivityApnsEnvironment = "production"
+
+
+class PutLiveActivityTokenResponse(BaseModel):
+    ok: Literal[True] = True
+    ttl_seconds: int
+
+
+class DeleteLiveActivityTokenResponse(BaseModel):
+    ok: Literal[True] = True
+    removed: bool
+
+
+class PushConfigResponse(BaseModel):
+    ios_route: IosPushRoute
+    android_route: AndroidPushRoute
+    web_push_enabled: bool
+    vapid_public_key: str | None = None
+    apns_live_activity_enabled: bool = False
+
+
 class EmptyRequest(BaseModel):
     pass
 
@@ -466,6 +559,7 @@ class AuthConfigResponse(BaseModel):
     oauth_enabled: bool
     oauth_provider_label: str | None = None
     oidc: OidcPublicConfig | None = None
+    web_origin: str | None = None
     terms_url: str | None = None
     privacy_url: str | None = None
     server_time: str
@@ -555,6 +649,76 @@ class DeviceAuthPollRequest(BaseModel):
     device_code: str = Field(min_length=16, max_length=256)
 
 
+MobileLoginStatus = Literal[
+    "pending_scan",
+    "pending_web_confirm",
+    "approved",
+    "rejected",
+    "consumed",
+    "expired",
+]
+
+
+class MobileLoginQrCreateResponse(BaseModel):
+    user_id: str
+    user_email: str | None = None
+    display_name: str
+    login_token: str
+    expires_at: str
+    expires_in: int
+    server_time: str
+
+
+class MobileLoginRequestPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: str = Field(min_length=1, max_length=128)
+    login_token: str = Field(min_length=20, max_length=256)
+    device_name: str = Field(min_length=1, max_length=128)
+    client_id: str | None = Field(default=None, min_length=1, max_length=128)
+    client_platform: ClientPlatform = "ios"
+
+
+class MobileLoginRequestResponse(BaseModel):
+    status: MobileLoginStatus
+    request_secret: str
+    expires_at: str
+    server_time: str
+
+
+class MobileLoginStatusRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    login_token: str = Field(min_length=20, max_length=256)
+    request_secret: str | None = Field(default=None, min_length=20, max_length=256)
+
+
+class MobileLoginConfirmRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    login_token: str = Field(min_length=20, max_length=256)
+    approved: bool
+
+
+class MobileLoginStatusResponse(BaseModel):
+    status: MobileLoginStatus
+    user_id: str
+    device_name: str | None = None
+    client_platform: ClientPlatform | None = None
+    expires_at: str
+    requested_at: str | None = None
+    approved_at: str | None = None
+    server_time: str
+
+
+class MobileLoginExchangeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: str = Field(min_length=1, max_length=128)
+    login_token: str = Field(min_length=20, max_length=256)
+    request_secret: str = Field(min_length=20, max_length=256)
+
+
 class ClientRouterTokenRequest(BaseModel):
     client_id: str = Field(min_length=1, max_length=128)
     platform: ClientPlatform = "web"
@@ -623,6 +787,8 @@ class DeviceRouterTokenResponse(BaseModel):
     device_id: str
     principal: str
     tokens: list[RouterTokenEntry]
+    device_name: str | None = None
+    device_color: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -771,6 +937,10 @@ DriveFileStatus = Literal["pending", "ready"]
 DriveConflictPolicy = Literal["rename", "fail", "replace"]
 DriveSystemFolder = Literal["transfers", "orches"]
 DriveEntryKind = Literal["file", "folder"]
+DriveTransferStatus = Literal["hashing", "uploading", "completing", "done", "failed", "cancelled"]
+DriveTransferProgressPhase = Literal["hashing", "uploading", "completing"]
+DriveTransferSourceKind = Literal["browser", "device", "attachment", "mcp", "mobile"]
+DriveTransferEventType = Literal["upsert", "remove", "cleared"]
 
 
 class PresignedHttpTarget(BaseModel):
@@ -849,11 +1019,54 @@ class CreateDriveUploadRequest(BaseModel):
     encryption_nonce: str | None = Field(default=None, max_length=64)
     encryption_key_version: int | None = Field(default=None, ge=1)
     encrypted_meta: str | None = Field(default=None, max_length=8192)
+    source_kind: DriveTransferSourceKind | None = None
+    source_device_id: str | None = Field(default=None, max_length=128)
+    source_device_name: str | None = Field(default=None, max_length=128)
+    source_path: str | None = Field(default=None, max_length=2048)
 
 
 class CreateDriveUploadResponse(BaseModel):
     file: DriveFileView
     upload: PresignedHttpTarget
+
+
+class ReportDriveTransferProgressRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    phase: DriveTransferProgressPhase = "uploading"
+    transferred_bytes: int = Field(ge=0)
+    total_bytes: int | None = Field(default=None, ge=0)
+    bytes_per_second: int | None = Field(default=None, ge=0)
+
+
+class DriveTransferTaskView(BaseModel):
+    id: str
+    file_id: str
+    name: str | None = None
+    encrypted: bool = False
+    folder: str
+    drive_path: str | None = None
+    size_bytes: int
+    transferred_bytes: int = 0
+    bytes_per_second: int | None = None
+    status: DriveTransferStatus
+    source_kind: DriveTransferSourceKind
+    source_device_id: str | None = None
+    source_device_name: str | None = None
+    source_path: str | None = None
+    error: str | None = None
+    created_at_ms: int
+    updated_at_ms: int
+    completed_at_ms: int | None = None
+
+
+class ListDriveTransfersResponse(BaseModel):
+    transfers: list[DriveTransferTaskView]
+
+
+class DriveTransferStreamEvent(BaseModel):
+    event: DriveTransferEventType
+    payload: dict[str, Any]
 
 
 class CompleteDriveUploadRequest(BaseModel):
@@ -866,6 +1079,27 @@ class CompleteDriveUploadRequest(BaseModel):
 class DriveDownloadUrlResponse(BaseModel):
     file: DriveFileView
     download: PresignedHttpTarget
+
+
+class CreateDriveShareLinkRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    expires_in_seconds: int | None = Field(default=None, ge=300, le=30 * 86400)
+
+
+class DriveShareLinkView(BaseModel):
+    id: str
+    file_id: str
+    code: str
+    url: str
+    expires_at: str
+    download_count: int = 0
+    last_downloaded_at: str | None = None
+    created_at: str
+
+
+class ListDriveShareLinksResponse(BaseModel):
+    links: list[DriveShareLinkView]
 
 
 class ListDriveFilesResponse(BaseModel):
@@ -1180,6 +1414,18 @@ class AssistantTokensView(BaseModel):
     client_id: str
     available_sites: list[str] = Field(default_factory=list)
     model_overrides: TokensModelOverrides | None = None
+
+
+class AssistantTokensBalanceView(BaseModel):
+    connected: bool
+    available: str | None = None
+    balance: str | None = None
+    held: str | None = None
+    bonus: str | None = None
+    currency: str = "USD"
+    tokens_url: str | None = None
+    billing_url: str | None = None
+    reason: str | None = None
 
 
 class DeleteAssistantTokensResponse(BaseModel):
@@ -1520,4 +1766,82 @@ class AdminDrivePolicyListItem(BaseModel):
 class AdminDrivePolicyListResponse(BaseModel):
     policies: list[AdminDrivePolicyListItem]
     total: int = 0
+
+
+# ---------------------------------------------------------------------------
+# Device Sharing REST models (`/devices/{id}/shares*`, `/shares/invites/*`)
+# ---------------------------------------------------------------------------
+
+
+class DeviceShareMemberView(BaseModel):
+    share_id: str
+    device_id: str
+    guest_user_id: str
+    guest_email: str | None = None
+    guest_display_name: str = ""
+    guest_avatar: str | None = None
+    role: ShareRole = "collaborator"
+    status: ShareStatus = "active"
+    created_at: str
+    connected: bool = False
+    active_connections: int = 0
+
+
+class DeviceShareInviteView(BaseModel):
+    invite_id: str
+    device_id: str
+    invitee_email: str | None = None
+    role: ShareRole = "collaborator"
+    max_uses: int = 1
+    use_count: int = 0
+    expires_at: str
+    created_at: str
+
+
+class DeviceSharesListResponse(BaseModel):
+    device_id: str
+    shares: list[DeviceShareMemberView] = Field(default_factory=list)
+    invites: list[DeviceShareInviteView] = Field(default_factory=list)
+
+
+class CreateShareInviteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    invitee_email: str | None = Field(default=None, max_length=320)
+    expires_in_hours: int = Field(default=24, ge=1, le=24 * 30)
+    max_uses: int = Field(default=1, ge=1, le=20)
+
+
+class CreateShareInviteResponse(BaseModel):
+    invite: DeviceShareInviteView
+    token: str
+    share_url: str
+
+
+class ShareInvitePreviewResponse(BaseModel):
+    invite_id: str
+    device_id: str
+    device_name: str
+    device_platform: DevicePlatform
+    device_mode_hint: DeviceMode
+    device_presence: PresenceState
+    owner_display_name: str = ""
+    invitee_email: str | None = None
+    role: ShareRole = "collaborator"
+    expires_at: str
+    requires_host_pairing: bool = False
+    already_accepted: bool = False
+
+
+class AcceptShareInviteResponse(BaseModel):
+    share: DeviceShareMemberView
+    device: DeviceRecord
+    requires_host_pairing: bool = False
+
+
+class RevokeShareResponse(BaseModel):
+    ok: bool = True
+    revoked_tunnels: int = 0
+    device_notified: bool = False
+
 

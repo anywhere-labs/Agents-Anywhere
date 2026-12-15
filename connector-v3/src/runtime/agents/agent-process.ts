@@ -18,9 +18,23 @@ import { ClaudeAgentAdapter } from "@anywhere-labs/aap-adapter-claude";
 import { CodexAdapter } from "@anywhere-labs/aap-adapter-codex";
 
 import { inheritedEnv } from "../../common/child-env.js";
+import { findExecutable, type FindExecutableOptions } from "../../common/executable.js";
+import {
+  DEFAULT_PROXY_CONFIG,
+  applyAgentProxyEnv,
+  detectSystemProxy,
+  type DetectedSystemProxy,
+} from "../../common/network-proxy.js";
 import type { LogStore } from "../../storage/log-store.js";
 import type { AgentLaunchSpec } from "./agent-catalog.js";
-import { DshAgentAdapter, defaultDshBridgeHome, resolveDshStartupTimeoutMs } from "./dsh-bridge.js";
+import {
+  DshAgentAdapter,
+  defaultDshBridgeHome,
+  isUnknownAapMethodError,
+  resolveDshStartupTimeoutMs,
+  waitForAbort,
+} from "./dsh-bridge.js";
+import { WorkBuddyAgentAdapter } from "./workbuddy/index.js";
 
 export type AgentProcessStatus = "disabled" | "starting" | "running" | "error";
 
@@ -57,14 +71,6 @@ export interface AgentHandlerFactory {
   (input: AgentHandlerFactoryInput): Promise<AgentHandle>;
   /** Optional per-spec startup timeout override when the caller did not pin an explicit timeout. */
   resolveStartupTimeoutMs?: (spec: AgentLaunchSpec, defaultMs: number) => Promise<number> | number;
-}
-
-function isUnknownAapMethodError(err: unknown): boolean {
-  if (!(err instanceof AapError)) return false;
-  return (
-    err.code === "unsupported_capability" ||
-    (err.code === "invalid_argument" && /unknown (?:unary|stream) method/i.test(err.message))
-  );
 }
 
 /** Wraps an `AapClient` (native AAP child over stdio) as the `AapHandler` the hub expects. */
@@ -121,10 +127,12 @@ export function aapClientToHandler(c: AapClient): AapHandler {
         if (!isUnknownAapMethodError(err)) throw err;
         const snap = await c.getSnapshot({ session_id: p.session_id, max_turns: 1 }, ctx);
         const kindSet = p.kinds ? new Set(p.kinds) : null;
+        if (ctx.signal?.aborted) return;
         yield {
           type: "slots_snapshot",
           slots: kindSet ? snap.slots.filter((s) => kindSet.has(s.kind)) : snap.slots,
         };
+        await waitForAbort(ctx.signal);
       }
     },
     getSlot: (p, ctx) => c.getSlot(p, ctx),
@@ -132,8 +140,16 @@ export function aapClientToHandler(c: AapClient): AapHandler {
   };
 }
 
-function childEnv(spec: AgentLaunchSpec): NodeJS.ProcessEnv {
-  return { ...inheritedEnv(), ...spec.env };
+const NO_SYSTEM_PROXY: DetectedSystemProxy = {
+  httpUrl: null,
+  httpsUrl: null,
+  socksUrl: null,
+  noProxy: null,
+  source: "none",
+};
+
+function childEnv(spec: AgentLaunchSpec, systemProxy: DetectedSystemProxy = NO_SYSTEM_PROXY): NodeJS.ProcessEnv {
+  return applyAgentProxyEnv(inheritedEnv(), spec.proxy ?? DEFAULT_PROXY_CONFIG, systemProxy, spec.env);
 }
 
 function createExitChannel() {
@@ -154,12 +170,69 @@ function createExitChannel() {
   };
 }
 
+const CLAUDE_INSTALL_FOLDERS = ["~/.local/bin"] as const;
+
+function looksLikeExplicitExecutablePath(candidate: string): boolean {
+  return candidate.includes("/") || candidate.includes("\\") || candidate.startsWith("~");
+}
+
+/**
+ * Resolves the user-installed Claude Code CLI executable for `@anywhere-labs/aap-adapter-claude`.
+ * Desktop installers intentionally exclude `@anthropic-ai/claude-agent-sdk`'s ~400 MiB/arch
+ * bundled binaries, so Connector always prefers an explicit path or a discovered `claude` CLI on
+ * `PATH` / `~/.local/bin` rather than falling back to a bundled SDK binary.
+ */
+export function resolveClaudeExecutableForSpec(
+  spec: Pick<AgentLaunchSpec, "command" | "env">,
+  env: NodeJS.ProcessEnv,
+  options: {
+    findExecutable?: (names: readonly string[], opts?: FindExecutableOptions) => string | undefined;
+    platform?: NodeJS.Platform;
+  } = {},
+): string | undefined {
+  const lookup = options.findExecutable ?? findExecutable;
+  const lookupOpts: FindExecutableOptions = {
+    folders: CLAUDE_INSTALL_FOLDERS,
+    env,
+    ...(options.platform ? { platform: options.platform } : {}),
+  };
+
+  const candidates = [spec.env.CLAUDE_CODE_EXECUTABLE?.trim(), spec.command?.trim()].filter(
+    (value): value is string => Boolean(value),
+  );
+  if (candidates.length === 0) {
+    return lookup(["claude"], lookupOpts);
+  }
+  for (const candidate of candidates) {
+    if (looksLikeExplicitExecutablePath(candidate)) {
+      return candidate;
+    }
+    const resolved = lookup([candidate], lookupOpts);
+    if (resolved) return resolved;
+  }
+  return undefined;
+}
+
 /** Production factory: `acp` → spawn + `AcpAgentAdapter`; `aap` → spawn + NDJSON stdio client. */
-export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
+export function createDefaultAgentHandlerFactory(
+  deps: {
+    findExecutable?: (names: readonly string[], opts?: FindExecutableOptions) => string | undefined;
+    detectSystemProxy?: () => Promise<DetectedSystemProxy>;
+    hasInteractionReceipt?: (agentId: string, sessionId: string, interactionId: string) => boolean;
+    shouldAutoTitle?: (agentId: string, sessionId: string) => boolean;
+  } = {},
+): AgentHandlerFactory {
+  const resolveSystemProxy = deps.detectSystemProxy ?? (() => detectSystemProxy({ forceRefresh: true }));
   const factory: AgentHandlerFactory = async ({ spec, title, defaultCwd, initialCatalog, onStderr, signal }) => {
     if (signal?.aborted) {
       throw new AapError("cancelled", `agent ${spec.agentId} startup was cancelled`);
     }
+    const proxyMode = (spec.proxy ?? DEFAULT_PROXY_CONFIG).mode;
+    const systemProxy = proxyMode === "system" ? await resolveSystemProxy().catch(() => NO_SYSTEM_PROXY) : NO_SYSTEM_PROXY;
+    if (signal?.aborted) {
+      throw new AapError("cancelled", `agent ${spec.agentId} startup was cancelled`);
+    }
+    const resolvedEnv = childEnv(spec, systemProxy);
     if (spec.native === "agy") {
       const exit = createExitChannel();
       const adapter = await AgyAgentAdapter.connect({
@@ -169,7 +242,7 @@ export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
         acpArgs: spec.args,
         defaultCwd,
         ...(spec.agyAppDataDir ? { createAppDataDir: spec.agyAppDataDir } : {}),
-        env: childEnv(spec),
+        env: resolvedEnv,
         onStderr,
         onExit: exit.fire,
       });
@@ -187,14 +260,22 @@ export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
     }
     if (spec.native === "claude") {
       // Claude Code runs per session inside the SDK, so there is no long-lived child to watch: onExit never fires.
-      const claudeExecutable =
-        spec.env.CLAUDE_CODE_EXECUTABLE ?? (spec.command && spec.command !== "claude" ? spec.command : undefined);
+      const env = resolvedEnv;
+      const claudeExecutable = resolveClaudeExecutableForSpec(spec, env, {
+        ...(deps.findExecutable ? { findExecutable: deps.findExecutable } : {}),
+      });
+      if (!claudeExecutable) {
+        throw new AapError(
+          "not_found",
+          "Claude Code CLI was not found on this device. Install Claude Code or configure its executable path in Agent settings.",
+        );
+      }
       const adapter = await ClaudeAgentAdapter.connect({
         agentId: spec.agentId,
         agentTitle: title,
-        ...(claudeExecutable ? { claudeExecutable } : {}),
+        claudeExecutable,
         defaultCwd,
-        env: childEnv(spec),
+        env,
         onStderr,
       });
       if (signal?.aborted) {
@@ -215,10 +296,12 @@ export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
       const adapter = await CodexAdapter.connect({
         agentId: spec.agentId,
         agentTitle: title,
+        hasInteractionReceipt: (sessionId, id) => deps.hasInteractionReceipt?.(spec.agentId, sessionId, id) ?? false,
+        shouldAutoTitle: (sessionId) => deps.shouldAutoTitle?.(spec.agentId, sessionId) ?? false,
         ...(codexExecutable ? { codexExecutable } : {}),
         ...(spec.args.length > 0 ? { codexArgs: spec.args } : {}),
         defaultCwd,
-        env: childEnv(spec),
+        env: resolvedEnv,
         onStderr,
         onExit: exit.fire,
       });
@@ -241,7 +324,7 @@ export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
         command: spec.command,
         args: spec.args,
         defaultCwd,
-        env: childEnv(spec),
+        env: resolvedEnv,
         ...(signal ? { signal } : {}),
         onStderr,
         onExit: exit.fire,
@@ -257,10 +340,34 @@ export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
         onExit: exit.onExit,
       };
     }
+    if (spec.native === "workbuddy") {
+      const exit = createExitChannel();
+      const adapter = await WorkBuddyAgentAdapter.connect(
+        {
+          agentId: spec.agentId,
+          agentTitle: title,
+          defaultCwd,
+          env: resolvedEnv,
+          onStderr,
+          onExit: exit.fire,
+        },
+        signal,
+      );
+      if (signal?.aborted) {
+        await adapter.close().catch(() => undefined);
+        throw new AapError("cancelled", `agent ${spec.agentId} startup was cancelled`);
+      }
+      return {
+        handler: adapter,
+        protocolVersion: null,
+        close: () => adapter.close(),
+        onExit: exit.onExit,
+      };
+    }
     if (spec.protocol === "acp") {
       const rpc = AcpJsonRpcConnection.spawn(spec.command, spec.args, {
         cwd: defaultCwd,
-        env: childEnv(spec),
+        env: resolvedEnv,
         onStderr,
       });
       const onStartAbort = () => {
@@ -273,7 +380,7 @@ export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
           agentId: spec.agentId,
           agentTitle: title,
           defaultCwd,
-          preferredVersion: "auto",
+          preferredVersion: spec.acpPreferredVersion ?? "auto",
           strictHardGate: true,
           ...(initialCatalog ? { initialCatalog } : {}),
         });
@@ -295,7 +402,7 @@ export function createDefaultAgentHandlerFactory(): AgentHandlerFactory {
       };
     }
 
-    const env = childEnv(spec);
+    const env = resolvedEnv;
     const resolvedSpawn = resolveWindowsSpawnCommand(spec.command, spec.args, { env });
     const child: ChildProcess = spawn(resolvedSpawn.command, resolvedSpawn.args, {
       cwd: defaultCwd,

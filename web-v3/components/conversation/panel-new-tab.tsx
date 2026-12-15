@@ -22,6 +22,7 @@ import {
   RefreshCwIcon,
   ScrollTextIcon,
   SearchIcon,
+  SquareIcon,
   SquareTerminalIcon,
   XIcon,
 } from "lucide-react"
@@ -36,8 +37,8 @@ import type { StatusCapsuleItem } from "@/components/workbench/status-capsule"
 import { useStatusCapsuleNotice } from "@/components/workbench/status-capsule-context"
 import { useSlotWatch } from "@/lib/aap/use-slot-watch"
 import { applySlotsWatchEvent, type SlotKind, type SlotSummary } from "@/lib/aap/web-client"
-import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
-import type { Control, DeviceRecord, Message, PlanPart } from "@/lib/types/v3"
+import { isUnsupportedSlotsMethodError, type DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
+import type { Control, DeviceRecord, Message } from "@/lib/types/v3"
 import { isDesktopLocalTarget, openLocalPathContextMenu } from "@/lib/platform/local-file-actions"
 import { useOptionalWorkbench } from "@/lib/state/workbench-context"
 import { jitteredBackoffMs, sleepAbortableWithWake } from "@/lib/platform/network-wake"
@@ -292,7 +293,7 @@ export function PanelNewTab({
           placeholder={t("panel.searchPlaceholder")}
           aria-label={t("panel.searchPlaceholder")}
           spellCheck={false}
-          className="h-9 w-full rounded-full bg-secondary/50 pr-3 pl-9 text-[13px] outline-none placeholder:text-muted-foreground focus-visible:bg-secondary/70 focus-visible:ring-2 focus-visible:ring-ring/25"
+          className="h-9 w-full rounded-full bg-secondary/50 pr-3 pl-9 text-sm outline-none placeholder:text-muted-foreground focus-visible:bg-secondary/70 focus-visible:ring-2 focus-visible:ring-ring/25"
         />
       </label>
 
@@ -309,7 +310,7 @@ export function PanelNewTab({
               key={kind}
               type="button"
               onClick={() => onOpen(kind)}
-              className="flex min-w-0 flex-col items-center justify-center gap-2 rounded-2xl bg-card py-4 text-xs text-foreground transition-colors hover:bg-secondary/60 focus-visible:bg-secondary/60 focus-visible:outline-none @max-[23rem]/panel:flex-row @max-[23rem]/panel:justify-start @max-[23rem]/panel:gap-2.5 @max-[23rem]/panel:px-3.5 @max-[23rem]/panel:py-2.5"
+              className="flex min-w-0 flex-col items-center justify-center gap-2 rounded-2xl bg-card py-4 text-sm text-foreground transition-colors hover:bg-secondary/60 focus-visible:bg-secondary/60 focus-visible:outline-none @max-[23rem]/panel:flex-row @max-[23rem]/panel:justify-start @max-[23rem]/panel:gap-2.5 @max-[23rem]/panel:px-3.5 @max-[23rem]/panel:py-2.5"
             >
               <Icon className="size-5 shrink-0 text-muted-foreground" strokeWidth={1.75} />
               <span className="max-w-full truncate">{label}</span>
@@ -318,7 +319,7 @@ export function PanelNewTab({
         </section>
       ) : (
         <section className="shrink-0">
-          <p className="px-3.5 pt-2 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground">
+          <p className="px-3.5 pt-2 pb-1 text-xs font-medium tracking-wide text-muted-foreground">
             {t("panel.openGroup")}
           </p>
           <ul className="divide-y divide-border/60">
@@ -346,7 +347,7 @@ export function PanelNewTab({
 
       {q !== "" && !pathLike && !urlLike && (
         <section className="shrink-0">
-          <p className="flex items-center gap-1.5 px-3.5 pt-2 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground">
+          <p className="flex items-center gap-1.5 px-3.5 pt-2 pb-1 text-xs font-medium tracking-wide text-muted-foreground">
             {t("panel.files")}
             {searching ? (
               <LoaderCircleIcon className="size-3 animate-spin" />
@@ -405,7 +406,7 @@ export function PanelNewTab({
                         type="button"
                         onClick={() => onOpenPath(hit.path)}
                         title={hit.path}
-                        className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-[13px] transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
+                        className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-sm transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
                       >
                         <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
                         <span className="shrink-0 max-w-[55%] truncate font-mono">{hit.name}</span>
@@ -505,7 +506,7 @@ export function PanelNewTab({
                         onMouseDown={(e) => {
                           if (e.button === 1) e.preventDefault()
                         }}
-                        className="flex h-9 min-w-0 flex-1 items-center gap-2 px-1 text-left text-[13px] outline-none focus-visible:bg-surface-hover/60"
+                        className="flex h-9 min-w-0 flex-1 items-center gap-2 px-1 text-left text-sm outline-none focus-visible:bg-surface-hover/60"
                       >
                         <Icon className="size-3.5 shrink-0 text-muted-foreground" />
                         <span className="min-w-0 flex-1 truncate">{tabLabel(tab)}</span>
@@ -572,7 +573,7 @@ export function PanelNewTab({
                     type="button"
                     onClick={() => onOpenPath(f.path)}
                     title={f.path}
-                    className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-[13px] transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
+                    className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-sm transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
                   >
                     <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
                     <span className="shrink-0 max-w-[55%] truncate font-mono">{name}</span>
@@ -608,7 +609,7 @@ export function PanelNewTab({
             })
           }
         >
-          <p className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground/75" title={cwd}>
+          <p className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground/75" title={cwd}>
             {cwd}
           </p>
           {isLocalDesktop && (
@@ -633,7 +634,7 @@ export function PanelNewTab({
             )}
           </p>
           {git.clean ? (
-            <p className="px-2 text-[11px] text-muted-foreground/70">{t("panel.noChanges")}</p>
+            <p className="px-2 text-xs text-muted-foreground/70">{t("panel.noChanges")}</p>
           ) : (
             <ul className="flex flex-col divide-y divide-border/60">
               {[
@@ -684,7 +685,7 @@ export function PanelNewTab({
                         type="button"
                         onClick={() => onOpen("diff")}
                         title={filePath}
-                        className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-[13px] transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
+                        className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-sm transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
                       >
                         <span className="w-3 shrink-0 text-center font-mono text-[10px] text-muted-foreground">
                           {flag}
@@ -747,7 +748,7 @@ export function PanelNewTab({
                     type="button"
                     onClick={() => onOpen("diff")}
                     title={f.path}
-                    className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-[13px] transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
+                    className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-sm transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
                   >
                     <FileDiffIcon className="size-3.5 shrink-0 text-muted-foreground" />
                     <span className="min-w-0 flex-1 truncate font-mono">{f.path}</span>
@@ -760,7 +761,7 @@ export function PanelNewTab({
               )
             })}
             {edits.length > 6 && (
-              <li className="px-1 py-2 text-[11px] text-muted-foreground">
+              <li className="px-1 py-2 text-xs text-muted-foreground">
                 {t("panel.moreChangedFiles", { count: edits.length - 6 })}
               </li>
             )}
@@ -797,7 +798,7 @@ function EntryRow({
     <button
       type="button"
       onClick={onClick}
-      className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-[13px] text-foreground transition-colors hover:bg-secondary/50 focus-visible:bg-secondary/50 focus-visible:outline-none"
+      className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-sm text-foreground transition-colors hover:bg-secondary/50 focus-visible:bg-secondary/50 focus-visible:outline-none"
     >
       <Icon className="size-4 shrink-0 text-muted-foreground" />
       <span className={cn("min-w-0 flex-1 truncate", mono && "font-mono text-xs")}>{label}</span>
@@ -894,6 +895,16 @@ function SessionOverview({
           if (outcome === "woken") attempt = 0
         } catch (err) {
           if (abort.signal.aborted) return
+          if (isUnsupportedSlotsMethodError(err)) {
+            setPanelSlotsState((prev) => ({
+              key: slotsKey,
+              slots: prev.key === slotsKey ? prev.slots : current,
+              error: null,
+              reconnecting: false,
+              attempt: 0,
+            }))
+            return
+          }
           const msg = err instanceof Error ? err.message : String(err)
           if (isTerminalStreamError(err)) {
             setPanelSlotsState((prev) => ({
@@ -933,7 +944,9 @@ function SessionOverview({
   const plan = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i]
-      if (m.role === "assistant" && m.parts[0].type === "plan") return m.parts[0] as PlanPart
+      if (m.role === "assistant" && m.parts[0]?.type === "plan") {
+        return m.parts[0].entries.length ? m.parts[0] : null
+      }
     }
     return null
   }, [messages])
@@ -1032,7 +1045,7 @@ function SessionOverview({
             isItemPinned={(e) => e.status === "in_progress"}
             renderChunk={(chunk, startIdx) =>
               chunk.map((e, offset) => (
-                <li key={startIdx + offset} className="flex items-start gap-2 px-1 py-2 text-[13px]">
+                <li key={startIdx + offset} className="flex items-start gap-2 px-1 py-2 text-sm">
                   {e.status === "completed" ? (
                     <CircleCheckIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                   ) : e.status === "in_progress" ? (
@@ -1076,7 +1089,7 @@ function SessionOverview({
                   <button
                     type="button"
                     onClick={() => onOpenSubagent(slot.id, slot.title || undefined)}
-                    className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-[13px] transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
+                    className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-sm transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
                   >
                     {slot.status === "running" ? (
                       <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
@@ -1115,7 +1128,7 @@ function SessionOverview({
             renderChunk={(chunk) =>
               chunk.map((b) => (
                 <li key={b.id} className="space-y-1.5 px-1 py-2">
-                  <div className="flex items-center gap-2 text-[13px]">
+                  <div className="flex items-center gap-2 text-sm">
                     {b.status === "running" ? (
                       <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
                     ) : (
@@ -1160,7 +1173,30 @@ function SlotCard({
   // collapsed rows render straight from `slot` summary without opening concurrent watchSlot streams.
   const [open, setOpen] = useState(false)
   const [retryNonce, setRetryNonce] = useState(0)
+  const [stopping, setStopping] = useState(false)
   const isChecklist = slot.kind === "checklist"
+
+  useEffect(() => {
+    if (slot.status !== "running") setStopping(false)
+  }, [slot.id, slot.status])
+
+  const canStopLog =
+    slot.kind === "log" &&
+    slot.status === "running" &&
+    Boolean(slot.capabilities?.interrupt?.available) &&
+    Boolean(tunnelManager && device && device.presence === "online")
+
+  const handleStopLog = useCallback(() => {
+    if (!tunnelManager || !device || stopping) return
+    setStopping(true)
+    void tunnelManager
+      .stopSlot(device, sessionId, slot.id)
+      .catch((err: unknown) => {
+        setStopping(false)
+        const msg = err instanceof Error ? err.message : String(err)
+        toast.error(t("panel.stopTaskFailed", { error: msg }))
+      })
+  }, [device, sessionId, slot.id, stopping, t, tunnelManager])
 
   const watchSlotFn = useMemo(
     () =>
@@ -1215,7 +1251,9 @@ function SlotCard({
     return (
       <div className="space-y-1.5">
         <p className="px-1 text-xs font-medium text-muted-foreground tabular-nums">
-          {slot.title} · {t("panel.planProgress", { done: doneCount, total: snap.entries.length })}
+          {slot.title} · {snap.entries.length
+            ? t("panel.planProgress", { done: doneCount, total: snap.entries.length })
+            : t("panel.slotEmpty")}
         </p>
         <ChecklistEntriesList entries={snap.entries} />
       </div>
@@ -1229,7 +1267,7 @@ function SlotCard({
           type="button"
           aria-expanded={open}
           onClick={() => setOpen((v) => !v)}
-          className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-[13px] transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
+          className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-sm transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
         >
           <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
           <span className="min-w-0 flex-1 truncate">{slot.title || t("aap.planDocument")}</span>
@@ -1274,25 +1312,50 @@ function SlotCard({
     const exitCode = snap?.kind === "log" ? snap.exit_code : undefined
     return (
       <li>
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={() => setOpen((v) => !v)}
-          className="flex h-9 w-full min-w-0 items-center gap-2 px-1 text-left text-[13px] transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
-        >
-          {slot.status === "running" ? (
-            <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
-          ) : (
-            <ScrollTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
+        <div className="flex h-9 w-full min-w-0 items-center gap-1">
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={() => setOpen((v) => !v)}
+            className="flex h-full min-w-0 flex-1 items-center gap-2 px-1 text-left text-sm transition-colors hover:bg-surface-hover/60 focus-visible:bg-surface-hover/60 focus-visible:outline-none"
+          >
+            {slot.status === "running" ? (
+              <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
+            ) : slot.status === "failed" ? (
+              <CircleAlertIcon className="size-3.5 shrink-0 text-destructive" />
+            ) : slot.status === "cancelled" ? (
+              <XIcon className="size-3.5 shrink-0 text-muted-foreground" />
+            ) : (
+              <ScrollTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
+            )}
+            <span className="min-w-0 flex-1 truncate font-mono">{slot.title || t("aap.slotLogs")}</span>
+            {exitCode != null ? (
+              <span className="shrink-0 text-xs text-muted-foreground tabular-nums">exit {exitCode}</span>
+            ) : slot.summary ? (
+              <span className="max-w-[35%] shrink-0 truncate text-xs text-muted-foreground tabular-nums">
+                {slot.summary}
+              </span>
+            ) : null}
+            <ChevronRightIcon className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
+          </button>
+          {canStopLog && (
+            <button
+              type="button"
+              disabled={stopping}
+              onClick={handleStopLog}
+              aria-label={stopping ? t("panel.stoppingTask") : `${t("panel.stopTask")} ${slot.title || t("aap.slotLogs")}`}
+              title={stopping ? t("panel.stoppingTask") : t("panel.stopTask")}
+              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-60"
+            >
+              {stopping ? (
+                <LoaderCircleIcon className="size-3 animate-spin" />
+              ) : (
+                <SquareIcon className="size-2.5 fill-current" />
+              )}
+              <span>{stopping ? t("panel.stoppingTask") : t("panel.stopTask")}</span>
+            </button>
           )}
-          <span className="min-w-0 flex-1 truncate font-mono">{slot.title || t("aap.slotLogs")}</span>
-          {exitCode != null ? (
-            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">exit {exitCode}</span>
-          ) : slot.summary ? (
-            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{slot.summary}</span>
-          ) : null}
-          <ChevronRightIcon className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
-        </button>
+        </div>
         {open && (
           <div className="pb-2">
             {snap?.kind === "log" ? (

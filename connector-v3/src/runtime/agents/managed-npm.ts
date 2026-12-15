@@ -1,0 +1,681 @@
+/**
+ * Managed npm installer & updater for built-in CLI agents.
+ *
+ * Installs npm-distributed agents into `~/.agents-anywhere/tools/` using the fastest reachable
+ * registry (`registry.npmmirror.com` vs `registry.npmjs.org`) with automatic fallback to the
+ * other mirror, and bootstraps a self-contained npm CLI under `~/.agents-anywhere/tools/.npm-runtime/`
+ * using the Connector's own Node / Electron (`ELECTRON_RUN_AS_NODE=1`) runtime whenever system
+ * `node` or `npm` is absent.
+ */
+
+import { spawn } from "node:child_process";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { gunzipSync } from "node:zlib";
+
+import { compactEnv } from "../../common/network-proxy.js";
+import { findExecutable } from "../../common/executable.js";
+
+export const NPM_MIRROR_REGISTRY = "https://registry.npmmirror.com";
+export const NPM_OFFICIAL_REGISTRY = "https://registry.npmjs.org";
+export const NPM_CANDIDATE_REGISTRIES = [NPM_MIRROR_REGISTRY, NPM_OFFICIAL_REGISTRY] as const;
+
+const REGISTRY_PROBE_TIMEOUT_MS = 2_500;
+const BOOTSTRAP_FETCH_TIMEOUT_MS = 45_000;
+const KEPT_OUTPUT = 8 * 1024;
+
+export interface ManagedNpmInstallResult {
+  exitCode: number | null;
+  output: string;
+  error?: string;
+  registry?: string;
+}
+
+export interface ParsedNpmInstallCommand {
+  packageSpec: string;
+  extraFlags: string[];
+}
+
+export function resolveManagedToolsRoot(homeDir: string = os.homedir()): string {
+  return path.join(homeDir, ".agents-anywhere", "tools");
+}
+
+/** Directories where managed-npm agent executables are placed (searched by `scanAgents`). */
+export function managedToolsBinDirs(homeDir: string = os.homedir()): string[] {
+  const root = resolveManagedToolsRoot(homeDir);
+  return [path.join(root, "bin"), path.join(root, "node_modules", ".bin")];
+}
+
+/** Relative `~` forms for catalog `folders` arrays so `findExecutable` expands against `env` / `os.homedir()`. */
+export const MANAGED_TOOLS_CATALOG_FOLDERS: readonly string[] = [
+  "~/.agents-anywhere/tools/bin",
+  "~/.agents-anywhere/tools/node_modules/.bin",
+];
+
+export function isManagedToolsPath(filePath: string | null | undefined): boolean {
+  if (!filePath) return false;
+  const normalized = filePath.replace(/\\/gu, "/");
+  return /(?:^|\/)\.agents-anywhere\/tools\//iu.test(normalized);
+}
+
+/**
+ * Parses a catalog npm command like `npm install -g --ignore-scripts @earendil-works/pi-coding-agent`
+ * into its package specifier and safe extra flags (stripping `npm`, `install`, and `-g`/`--global`).
+ */
+export function parseCatalogNpmCommand(command: string, options: { appendLatest?: boolean } = {}): ParsedNpmInstallCommand | null {
+  const rawTokens = command
+    .trim()
+    .split(/\s+/u)
+    .map((tok) => {
+      if ((tok.startsWith("'") && tok.endsWith("'")) || (tok.startsWith('"') && tok.endsWith('"'))) {
+        return tok.slice(1, -1);
+      }
+      return tok;
+    })
+    .filter(Boolean);
+  if (rawTokens.length < 3) return null;
+  const head = rawTokens[0]!.toLowerCase();
+  if (head !== "npm" && head !== "npm.cmd") return null;
+  if (rawTokens[1]!.toLowerCase() !== "install" && rawTokens[1]!.toLowerCase() !== "i") return null;
+
+  const extraFlags: string[] = [];
+  let packageSpec: string | null = null;
+  for (let i = 2; i < rawTokens.length; i += 1) {
+    const tok = rawTokens[i]!;
+    if (tok === "-g" || tok === "--global") continue;
+    if (tok.startsWith("-")) {
+      // `--allow-scripts=...` is a pnpm/bun flag rather than a standard npm CLI flag; skip unknown flags cleanly.
+      if (tok.startsWith("--allow-scripts")) continue;
+      extraFlags.push(tok);
+      continue;
+    }
+    packageSpec = tok;
+  }
+  if (!packageSpec) return null;
+
+  if (options.appendLatest) {
+    const slashIdx = packageSpec.indexOf("/");
+    const tagIdx = packageSpec.indexOf("@", slashIdx >= 0 ? slashIdx + 1 : 1);
+    if (tagIdx === -1) {
+      packageSpec = `${packageSpec}@latest`;
+    }
+  }
+  return { packageSpec, extraFlags };
+}
+
+// ── Mirror racing ──────────────────────────────────────────────────────────────────────────────────────────────
+
+async function probeSingleRegistry(
+  registry: string,
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<string> {
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort();
+  signal?.addEventListener("abort", onParentAbort, { once: true });
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const base = registry.replace(/\/+$/u, "");
+    const res = await fetchImpl(`${base}/-/ping`, {
+      method: "GET",
+      headers: { accept: "application/json" },
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} from ${base}`);
+    }
+    // Drain body lightly so undici connections can be reused cleanly.
+    await res.arrayBuffer().catch(() => undefined);
+    return base;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onParentAbort);
+  }
+}
+
+/**
+ * Races `registry.npmmirror.com` and `registry.npmjs.org` and returns the fastest reachable registry
+ * along with the remaining fallback registry. Falls back to `registry.npmjs.org` when all probes fail.
+ */
+export async function selectFastestNpmRegistry(options: {
+  registries?: readonly string[];
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+} = {}): Promise<{ primary: string; fallbacks: string[] }> {
+  const candidates = (options.registries && options.registries.length > 0 ? options.registries : NPM_CANDIDATE_REGISTRIES).map(
+    (r) => r.replace(/\/+$/u, ""),
+  );
+  if (candidates.length === 1) {
+    return { primary: candidates[0]!, fallbacks: [] };
+  }
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? REGISTRY_PROBE_TIMEOUT_MS;
+  const raceAbort = new AbortController();
+  const onOuterAbort = () => raceAbort.abort();
+  options.signal?.addEventListener("abort", onOuterAbort, { once: true });
+  try {
+    const winner = await Promise.any(
+      candidates.map((reg) => probeSingleRegistry(reg, fetchImpl, timeoutMs, raceAbort.signal)),
+    );
+    raceAbort.abort();
+    return {
+      primary: winner,
+      fallbacks: candidates.filter((r) => r !== winner),
+    };
+  } catch {
+    const official = candidates.find((r) => r === NPM_OFFICIAL_REGISTRY) ?? candidates[0]!;
+    return {
+      primary: official,
+      fallbacks: candidates.filter((r) => r !== official),
+    };
+  } finally {
+    options.signal?.removeEventListener("abort", onOuterAbort);
+  }
+}
+
+// ── Pure-Node USTAR tarball extraction (zero external `tar` / system `npm` dependency) ─────────────────────────
+
+function readTarString(buf: Buffer, offset: number, length: number): string {
+  const slice = buf.subarray(offset, offset + length);
+  const zero = slice.indexOf(0);
+  return (zero >= 0 ? slice.subarray(0, zero) : slice).toString("utf8");
+}
+
+function parseTarOctal(buf: Buffer, offset: number, length: number): number {
+  const raw = readTarString(buf, offset, length).trim();
+  if (!raw) return 0;
+  return Number.parseInt(raw, 8) || 0;
+}
+
+function parsePaxHeaders(content: string): Record<string, string> {
+  const headers: Record<string, string> = {};
+  let idx = 0;
+  while (idx < content.length) {
+    const space = content.indexOf(" ", idx);
+    if (space === -1) break;
+    const len = Number.parseInt(content.slice(idx, space), 10);
+    if (!Number.isFinite(len) || len <= 0) break;
+    const record = content.slice(space + 1, idx + len).replace(/\n$/u, "");
+    const eq = record.indexOf("=");
+    if (eq > 0) {
+      headers[record.slice(0, eq)] = record.slice(eq + 1);
+    }
+    idx += len;
+  }
+  return headers;
+}
+
+/**
+ * Extracts a gzipped npm tarball (`*.tgz`) into `destDir`, stripping the leading `package/` component
+ * and rejecting any path traversal outside `destDir`.
+ */
+export function extractTarGz(tgzBuffer: Buffer, destDir: string): void {
+  const tar = gunzipSync(tgzBuffer);
+  mkdirSync(destDir, { recursive: true });
+  const resolvedDest = path.resolve(destDir);
+
+  let offset = 0;
+  let pendingLongName: string | null = null;
+  let pendingLongLink: string | null = null;
+  let pendingPax: Record<string, string> | null = null;
+
+  while (offset + 512 <= tar.length) {
+    const header = tar.subarray(offset, offset + 512);
+    // Two consecutive zero blocks mark end-of-archive.
+    let allZero = true;
+    for (let i = 0; i < 512; i += 1) {
+      if (header[i] !== 0) {
+        allZero = false;
+        break;
+      }
+    }
+    if (allZero) break;
+
+    const rawName = readTarString(header, 0, 100);
+    const mode = parseTarOctal(header, 100, 8);
+    const size = parseTarOctal(header, 124, 12);
+    const typeFlag = String.fromCharCode(header[156] ?? 0);
+    const rawLink = readTarString(header, 157, 100);
+    const prefix = readTarString(header, 345, 155);
+
+    const dataStart = offset + 512;
+    const dataEnd = dataStart + size;
+    if (dataEnd > tar.length) {
+      throw new Error("Truncated tar archive");
+    }
+    const content = tar.subarray(dataStart, dataEnd);
+    const paddedSize = Math.ceil(size / 512) * 512;
+    offset = dataStart + paddedSize;
+
+    if (typeFlag === "L") {
+      pendingLongName = content.toString("utf8").replace(/\0+$/u, "");
+      continue;
+    }
+    if (typeFlag === "K") {
+      pendingLongLink = content.toString("utf8").replace(/\0+$/u, "");
+      continue;
+    }
+    if (typeFlag === "x") {
+      pendingPax = parsePaxHeaders(content.toString("utf8"));
+      continue;
+    }
+    if (typeFlag === "g") {
+      continue;
+    }
+
+    let entryName = pendingPax?.path ?? pendingLongName ?? (prefix ? `${prefix}/${rawName}` : rawName);
+    const linkTarget = pendingPax?.linkpath ?? pendingLongLink ?? rawLink;
+    pendingLongName = null;
+    pendingLongLink = null;
+    pendingPax = null;
+
+    entryName = entryName.replace(/^\/+/u, "").replace(/\\/gu, "/");
+    if (entryName.startsWith("package/")) {
+      entryName = entryName.slice("package/".length);
+    }
+    if (!entryName || entryName === ".") continue;
+
+    const targetPath = path.resolve(resolvedDest, entryName);
+    if (targetPath !== resolvedDest && !targetPath.startsWith(`${resolvedDest}${path.sep}`)) {
+      throw new Error(`Tar entry escapes destination directory: ${entryName}`);
+    }
+
+    if (typeFlag === "5") {
+      mkdirSync(targetPath, { recursive: true });
+    } else if (typeFlag === "0" || typeFlag === "\0" || typeFlag === "") {
+      mkdirSync(path.dirname(targetPath), { recursive: true });
+      writeFileSync(targetPath, content);
+      if (process.platform !== "win32" && mode > 0) {
+        try {
+          chmodSync(targetPath, mode & 0o777);
+        } catch {
+          // Best-effort permission preserve.
+        }
+      }
+    } else if (typeFlag === "2" && linkTarget) {
+      mkdirSync(path.dirname(targetPath), { recursive: true });
+      try {
+        if (existsSync(targetPath) || lstatSync(targetPath)) {
+          rmSync(targetPath, { force: true });
+        }
+      } catch {
+        // target does not exist yet
+      }
+      try {
+        symlinkSync(linkTarget, targetPath);
+      } catch {
+        // Ignore symlink failure on restricted Windows filesystems.
+      }
+    }
+  }
+}
+
+// ── Managed Node shim & bootstrapped npm CLI ───────────────────────────────────────────────────────────────────
+
+function isElectronRuntime(): boolean {
+  return typeof (process.versions as Record<string, string | undefined>).electron === "string";
+}
+
+function ensureManagedNodeShim(toolsRoot: string, platform: NodeJS.Platform): string {
+  const runtimeBinDir = path.join(toolsRoot, ".runtime-bin");
+  mkdirSync(runtimeBinDir, { recursive: true });
+  const execPath = process.execPath;
+  const electron = isElectronRuntime();
+
+  if (platform === "win32") {
+    const shimPath = path.join(runtimeBinDir, "node.cmd");
+    const lines = [
+      "@ECHO OFF",
+      ...(electron ? ['SET "ELECTRON_RUN_AS_NODE=1"'] : []),
+      `"${execPath}" %*`,
+      "",
+    ];
+    writeFileSync(shimPath, lines.join("\r\n"), "utf8");
+  } else {
+    const shimPath = path.join(runtimeBinDir, "node");
+    const quoted = `'${execPath.replace(/'/gu, "'\\''")}'`;
+    const body = electron
+      ? `#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec ${quoted} "$@"\n`
+      : `#!/bin/sh\nexec ${quoted} "$@"\n`;
+    writeFileSync(shimPath, body, { encoding: "utf8", mode: 0o755 });
+    chmodSync(shimPath, 0o755);
+  }
+  return runtimeBinDir;
+}
+
+function prependPath(env: NodeJS.ProcessEnv, dir: string, platform: NodeJS.Platform): NodeJS.ProcessEnv {
+  const sep = platform === "win32" ? ";" : ":";
+  const pathKey =
+    platform === "win32"
+      ? (Object.keys(env).find((k) => k.toUpperCase() === "PATH") ?? "PATH")
+      : "PATH";
+  const current = env[pathKey] ?? "";
+  const parts = current.split(sep).filter(Boolean);
+  if (parts[0] === dir) return env;
+  return {
+    ...env,
+    [pathKey]: [dir, ...parts.filter((p) => p !== dir)].join(sep),
+  };
+}
+
+/**
+ * Ensures `<toolsRoot>/.npm-runtime/bin/npm-cli.js` exists by fetching the pure-JS `npm` tarball
+ * from `registry` when system `npm` is not installed.
+ */
+async function ensureBootstrappedNpmCli(options: {
+  toolsRoot: string;
+  registry: string;
+  fetchImpl: typeof fetch;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const runtimeDir = path.join(options.toolsRoot, ".npm-runtime");
+  const cliJs = path.join(runtimeDir, "bin", "npm-cli.js");
+  if (existsSync(cliJs)) return cliJs;
+
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort();
+  options.signal?.addEventListener("abort", onParentAbort, { once: true });
+  const timer = setTimeout(() => controller.abort(), BOOTSTRAP_FETCH_TIMEOUT_MS);
+  try {
+    const base = options.registry.replace(/\/+$/u, "");
+    const metaRes = await options.fetchImpl(`${base}/npm/latest`, {
+      headers: { accept: "application/json" },
+      signal: controller.signal,
+    });
+    if (!metaRes.ok) {
+      throw new Error(`Failed to fetch npm metadata from ${base} (HTTP ${metaRes.status})`);
+    }
+    const meta = (await metaRes.json()) as { dist?: { tarball?: unknown } };
+    const tarballUrl = typeof meta?.dist?.tarball === "string" ? meta.dist.tarball : null;
+    if (!tarballUrl) {
+      throw new Error(`Missing npm tarball URL in metadata from ${base}`);
+    }
+    const tgzRes = await options.fetchImpl(tarballUrl, { signal: controller.signal });
+    if (!tgzRes.ok) {
+      throw new Error(`Failed to download npm runtime tarball (HTTP ${tgzRes.status})`);
+    }
+    const tgzBuf = Buffer.from(await tgzRes.arrayBuffer());
+    const staging = `${runtimeDir}.tmp-${Date.now()}`;
+    rmSync(staging, { recursive: true, force: true });
+    try {
+      extractTarGz(tgzBuf, staging);
+      rmSync(runtimeDir, { recursive: true, force: true });
+      mkdirSync(path.dirname(runtimeDir), { recursive: true });
+      // Rename atomically when on same FS.
+      const stagedCli = path.join(staging, "bin", "npm-cli.js");
+      if (!existsSync(stagedCli)) {
+        throw new Error("Extracted npm runtime is missing bin/npm-cli.js");
+      }
+      // Copy/move via fs.renameSync
+      const { renameSync } = await import("node:fs");
+      renameSync(staging, runtimeDir);
+    } finally {
+      rmSync(staging, { recursive: true, force: true });
+    }
+    return cliJs;
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener("abort", onParentAbort);
+  }
+}
+
+/**
+ * Generates self-sufficient wrappers in `<toolsRoot>/bin/` for binaries installed into
+ * `<toolsRoot>/node_modules/.bin/` so agents run cleanly even when system `node` is absent from PATH.
+ */
+export function syncManagedToolWrappers(
+  toolsRoot: string,
+  runtimeBinDir: string,
+  platform: NodeJS.Platform = process.platform,
+): void {
+  const dotBin = path.join(toolsRoot, "node_modules", ".bin");
+  if (!existsSync(dotBin)) return;
+  const binDir = path.join(toolsRoot, "bin");
+  mkdirSync(binDir, { recursive: true });
+
+  const entries = readdirSync(dotBin);
+  if (platform === "win32") {
+    for (const name of entries) {
+      if (!name.toLowerCase().endsWith(".cmd")) continue;
+      const target = path.join(dotBin, name);
+      const wrapper = path.join(binDir, name);
+      const body = [
+        "@ECHO OFF",
+        "SETLOCAL",
+        `SET "PATH=${runtimeBinDir};%PATH%"`,
+        `CALL "${target}" %*`,
+        "EXIT /B %ERRORLEVEL%",
+        "",
+      ].join("\r\n");
+      writeFileSync(wrapper, body, "utf8");
+    }
+    return;
+  }
+
+  for (const name of entries) {
+    if (name.endsWith(".cmd") || name.endsWith(".ps1")) continue;
+    const target = path.join(dotBin, name);
+    const wrapper = path.join(binDir, name);
+    const quotedTarget = `'${target.replace(/'/gu, "'\\''")}'`;
+    const quotedRuntime = `'${runtimeBinDir.replace(/'/gu, "'\\''")}'`;
+    const body = [
+      "#!/bin/sh",
+      `if ! command -v node >/dev/null 2>&1; then PATH=${quotedRuntime}:"$PATH"; export PATH; fi`,
+      `exec ${quotedTarget} "$@"`,
+      "",
+    ].join("\n");
+    writeFileSync(wrapper, body, { encoding: "utf8", mode: 0o755 });
+    chmodSync(wrapper, 0o755);
+  }
+}
+
+function ensureToolsPackageJson(toolsRoot: string): void {
+  mkdirSync(toolsRoot, { recursive: true });
+  const pkgJsonPath = path.join(toolsRoot, "package.json");
+  if (!existsSync(pkgJsonPath)) {
+    writeFileSync(
+      pkgJsonPath,
+      `${JSON.stringify({ name: "agents-anywhere-managed-tools", private: true }, null, 2)}\n`,
+      "utf8",
+    );
+    return;
+  }
+  try {
+    JSON.parse(readFileSync(pkgJsonPath, "utf8"));
+  } catch {
+    writeFileSync(
+      pkgJsonPath,
+      `${JSON.stringify({ name: "agents-anywhere-managed-tools", private: true }, null, 2)}\n`,
+      "utf8",
+    );
+  }
+}
+
+function spawnNpmProcess(
+  command: string,
+  args: readonly string[],
+  options: {
+    cwd: string;
+    env: NodeJS.ProcessEnv;
+    timeoutMs: number;
+    signal?: AbortSignal;
+    platform: NodeJS.Platform;
+  },
+): Promise<ManagedNpmInstallResult> {
+  return new Promise((resolve) => {
+    if (options.signal?.aborted) {
+      resolve({ exitCode: null, output: "", error: "install cancelled" });
+      return;
+    }
+    const useCmd = options.platform === "win32" && /\.(?:cmd|bat)$/iu.test(command);
+    const spawnCmd = useCmd ? "cmd.exe" : command;
+    const spawnArgs = useCmd ? ["/d", "/s", "/c", command, ...args] : [...args];
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(spawnCmd, spawnArgs, {
+        cwd: options.cwd,
+        env: compactEnv(options.env),
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      });
+    } catch (err) {
+      resolve({ exitCode: null, output: "", error: err instanceof Error ? err.message : String(err) });
+      return;
+    }
+
+    let output = "";
+    const append = (chunk: Buffer) => {
+      output = (output + chunk.toString("utf8")).slice(-KEPT_OUTPUT);
+    };
+    child.stdout?.on("data", append);
+    child.stderr?.on("data", append);
+
+    let settled = false;
+    const finish = (result: ManagedNpmInstallResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      options.signal?.removeEventListener("abort", onAbort);
+      resolve(result);
+    };
+
+    const killChild = () => {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // ignore
+      }
+    };
+    const onAbort = () => {
+      killChild();
+      finish({ exitCode: null, output, error: "install cancelled" });
+    };
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+    const timer = setTimeout(() => {
+      killChild();
+      finish({
+        exitCode: null,
+        output,
+        error: `the install did not finish in ${Math.round(options.timeoutMs / 60_000)} minutes`,
+      });
+    }, options.timeoutMs);
+
+    child.on("error", (err) => finish({ exitCode: null, output, error: err.message }));
+    child.on("close", (code) => finish({ exitCode: code, output }));
+  });
+}
+
+export interface RunManagedNpmInstallOptions {
+  packageSpec: string;
+  extraFlags?: readonly string[];
+  homeDir?: string;
+  env?: NodeJS.ProcessEnv;
+  fetchImpl?: typeof fetch;
+  timeoutMs: number;
+  signal?: AbortSignal;
+  platform?: NodeJS.Platform;
+  /** Override candidate registries (defaults to `[npmmirror, npmjs]`). */
+  registries?: readonly string[];
+}
+
+/**
+ * Installs or updates an npm package into `~/.agents-anywhere/tools/` using the fastest reachable
+ * registry, automatically falling back to the secondary registry on failure and bootstrapping
+ * npm on top of the Connector's own Node/Electron runtime when system `node`/`npm` is unavailable.
+ */
+export async function runManagedNpmInstall(options: RunManagedNpmInstallOptions): Promise<ManagedNpmInstallResult> {
+  const platform = options.platform ?? process.platform;
+  const toolsRoot = resolveManagedToolsRoot(options.homeDir);
+  const fetchImpl = options.fetchImpl ?? fetch;
+  ensureToolsPackageJson(toolsRoot);
+
+  const baseEnv: NodeJS.ProcessEnv = { ...(options.env ?? process.env) };
+  const runtimeBinDir = ensureManagedNodeShim(toolsRoot, platform);
+  const hasSystemNode = Boolean(findExecutable(["node"], { env: baseEnv, platform }));
+  const systemNpm = hasSystemNode ? findExecutable(["npm"], { env: baseEnv, platform }) : undefined;
+
+  const childEnv = hasSystemNode ? baseEnv : prependPath(baseEnv, runtimeBinDir, platform);
+
+  const { primary, fallbacks } = await selectFastestNpmRegistry({
+    ...(options.registries ? { registries: options.registries } : {}),
+    fetchImpl,
+    ...(options.signal ? { signal: options.signal } : {}),
+  });
+  const tryRegistries = [primary, ...fallbacks];
+
+  let lastResult: ManagedNpmInstallResult = {
+    exitCode: 1,
+    output: "",
+    error: "No reachable npm registry",
+  };
+
+  for (const registry of tryRegistries) {
+    if (options.signal?.aborted) {
+      return { exitCode: null, output: lastResult.output, error: "install cancelled" };
+    }
+    let spawnCommand: string;
+    let spawnPrefixArgs: string[];
+    let execEnv = childEnv;
+
+    if (systemNpm) {
+      spawnCommand = systemNpm;
+      spawnPrefixArgs = [];
+    } else {
+      let npmCliJs: string;
+      try {
+        npmCliJs = await ensureBootstrappedNpmCli({
+          toolsRoot,
+          registry,
+          fetchImpl,
+          ...(options.signal ? { signal: options.signal } : {}),
+        });
+      } catch (err) {
+        lastResult = {
+          exitCode: 1,
+          output: lastResult.output,
+          error: err instanceof Error ? err.message : String(err),
+          registry,
+        };
+        continue;
+      }
+      spawnCommand = process.execPath;
+      spawnPrefixArgs = [npmCliJs];
+      if (isElectronRuntime()) {
+        execEnv = { ...childEnv, ELECTRON_RUN_AS_NODE: "1" };
+      }
+    }
+
+    const npmArgs = [
+      ...spawnPrefixArgs,
+      "install",
+      "--prefix",
+      toolsRoot,
+      "--registry",
+      registry,
+      "--no-audit",
+      "--no-fund",
+      "--no-update-notifier",
+      ...(options.extraFlags ?? []),
+      options.packageSpec,
+    ];
+
+    const res = await spawnNpmProcess(spawnCommand, npmArgs, {
+      cwd: toolsRoot,
+      env: execEnv,
+      timeoutMs: options.timeoutMs,
+      ...(options.signal ? { signal: options.signal } : {}),
+      platform,
+    });
+    lastResult = { ...res, registry };
+
+    if (res.exitCode === 0 && res.error === undefined) {
+      syncManagedToolWrappers(toolsRoot, runtimeBinDir, platform);
+      return lastResult;
+    }
+  }
+
+  return lastResult;
+}

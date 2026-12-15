@@ -34,6 +34,7 @@ import {
   agentSupportsArgs,
   baseArgsForAgent,
   defaultScratchDirsForAgent,
+  agentAutoTitle,
   findCatalogAgent,
   scanAgents,
   type ProbeBinary,
@@ -82,6 +83,8 @@ export interface OfflineStatusResult {
   device_name: string | null;
   device_color: string | null;
   allow_mcp: boolean;
+  allow_local_mcp: boolean;
+  allow_cloud_mcp: boolean;
   mcp_url: string | null;
   e2e_public_key: string | null;
   connection: "offline";
@@ -98,6 +101,7 @@ export interface OfflineAgentSettingsPatch {
   env_remove?: string[];
   scratch_dirs?: string[] | null;
   agy_app_data_dir?: AgyAppDataDir | null;
+  auto_title?: boolean | null;
 }
 
 function failedPrecondition(reason: string, message: string): MeshCallError {
@@ -178,7 +182,7 @@ function authStatusOf(db: StateDb): LocalAdminAuthStatus {
     expires_at: profile?.auth?.expiresAt ?? null,
     needs_enrollment_choice: Boolean(profile?.auth) && !profile?.binding,
     pending_login:
-      pending && typeof pending.expiresAtMs === "number" && pending.expiresAtMs > Date.now()
+      pending && pending.kind !== "handoff" && typeof pending.expiresAtMs === "number" && pending.expiresAtMs > Date.now()
         ? {
             server_url: pending.serverUrl,
             user_code: pending.userCode,
@@ -234,6 +238,8 @@ export async function offlineStatus(ctx: OfflineContext): Promise<OfflineStatusR
       device_name: db.getSettings().deviceName ?? binding?.deviceName ?? null,
       device_color: db.getSettings().deviceColor,
       allow_mcp: db.getEffectiveAllowMcp(binding),
+      allow_local_mcp: db.getEffectiveAllowLocalMcp(binding),
+      allow_cloud_mcp: db.getEffectiveAllowCloudMcp(binding),
       mcp_url: null,
       e2e_public_key: binding?.e2ePublicKey ?? null,
       connection: "offline",
@@ -341,6 +347,40 @@ export async function offlineLoginPoll(ctx: OfflineContext): Promise<LocalAdminL
       return { status: "expired", interval_seconds: null, auth: null };
     }
     const cloud = createCloud(ctx);
+    if (pending.kind === "handoff") {
+      const handoff = await cloud.pollHandoffLoginStatus(pending.serverUrl, {
+        loginToken: pending.loginToken,
+        requestSecret: pending.requestSecret,
+      });
+      if (handoff.status === "pending_scan" || handoff.status === "pending_web_confirm") {
+        return { status: "pending", interval_seconds: pending.intervalSeconds, auth: null };
+      }
+      if (handoff.status === "rejected") {
+        db.setKv(PENDING_LOGIN_KV_KEY, null);
+        return { status: "denied", interval_seconds: null, auth: null };
+      }
+      if (handoff.status === "expired" || handoff.status === "consumed") {
+        db.setKv(PENDING_LOGIN_KV_KEY, null);
+        return { status: "expired", interval_seconds: null, auth: null };
+      }
+      const tokens = await cloud.exchangeHandoffLogin(pending.serverUrl, {
+        userId: pending.userId,
+        loginToken: pending.loginToken,
+        requestSecret: pending.requestSecret,
+      });
+      const user = tokens.user;
+      const profileId = computeProfileId(pending.serverUrl, user.id);
+      db.upsertProfileAuth(profileId, pending.serverUrl, user.id, {
+        accessToken: tokens.accessToken,
+        ...(tokens.refreshToken ? { refreshToken: tokens.refreshToken } : {}),
+        accessLevel: tokens.accessLevel ?? pending.accessLevel,
+        ...(tokens.expiresAt ? { expiresAt: tokens.expiresAt } : {}),
+        user,
+      });
+      db.setActiveProfileId(profileId);
+      db.setKv(PENDING_LOGIN_KV_KEY, null);
+      return { status: "approved", interval_seconds: null, auth: authStatusOf(db) };
+    }
     const result = await cloud.pollDeviceLogin(pending.serverUrl, pending.deviceCode);
     switch (result.status) {
       case "pending":
@@ -409,35 +449,58 @@ export async function offlineLogout(
 export async function offlineMode(
   ctx: OfflineContext,
   nextMode?: DeviceMode,
-): Promise<{ mode: DeviceMode | null; allow_mcp: boolean; device_id: string | null }> {
+): Promise<{
+  mode: DeviceMode | null;
+  allow_mcp: boolean;
+  allow_local_mcp: boolean;
+  allow_cloud_mcp: boolean;
+  device_id: string | null;
+}> {
   if (nextMode !== undefined) await assertNotWedged(ctx);
   return withStateDbAsync(ctx.dataDir, async (db) => {
     const profile = activeProfileOf(db);
     if (nextMode === undefined) {
+      const binding = profile?.binding ?? null;
       return {
-        mode: profile?.binding?.mode ?? null,
-        allow_mcp: db.getEffectiveAllowMcp(profile?.binding ?? null),
-        device_id: profile?.binding?.deviceId ?? null,
+        mode: binding?.mode ?? null,
+        allow_mcp: db.getEffectiveAllowMcp(binding),
+        allow_local_mcp: db.getEffectiveAllowLocalMcp(binding),
+        allow_cloud_mcp: db.getEffectiveAllowCloudMcp(binding),
+        device_id: binding?.deviceId ?? null,
       };
     }
     if (!profile?.binding) {
       throw failedPrecondition("not_enrolled", "Profile has no enrollment yet; enroll via 'aa-connector online --mode <encrypted|normal>'");
     }
     const binding = profile.binding;
-    const allowMcp =
+    const allowLocalMcp =
       nextMode === "encrypted"
         ? false
         : binding.mode === "encrypted"
           ? true
-          : binding.allowMcp;
-    if (binding.mode !== nextMode || binding.allowMcp !== allowMcp) {
+          : db.getEffectiveAllowLocalMcp(binding);
+    const allowCloudMcp =
+      nextMode === "encrypted"
+        ? false
+        : binding.mode === "encrypted"
+          ? true
+          : db.getEffectiveAllowCloudMcp(binding);
+    const allowMcp = allowLocalMcp || allowCloudMcp;
+    if (
+      binding.mode !== nextMode ||
+      binding.allowMcp !== allowMcp ||
+      binding.allowLocalMcp !== allowLocalMcp ||
+      binding.allowCloudMcp !== allowCloudMcp
+    ) {
       db.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, {
         ...binding,
         mode: nextMode,
         allowMcp,
+        allowLocalMcp,
+        allowCloudMcp,
       });
       if (nextMode === "normal") {
-        db.updateSettings({ allowMcp });
+        db.updateSettings({ allowLocalMcp, allowMcp: allowLocalMcp });
       }
       if (profile.auth) {
         const cloud = createCloud(ctx);
@@ -449,14 +512,27 @@ export async function offlineMode(
           .catch(() => undefined);
       }
     }
-    return { mode: nextMode, allow_mcp: allowMcp, device_id: binding.deviceId };
+    return {
+      mode: nextMode,
+      allow_mcp: allowMcp,
+      allow_local_mcp: allowLocalMcp,
+      allow_cloud_mcp: allowCloudMcp,
+      device_id: binding.deviceId,
+    };
   });
 }
 
 export async function offlineMcp(
   ctx: OfflineContext,
   allow?: boolean,
-): Promise<{ allow_mcp: boolean; mode: DeviceMode | null; mcp_url: string | null }> {
+  scope: "all" | "local" | "cloud" = "all",
+): Promise<{
+  allow_mcp: boolean;
+  allow_local_mcp: boolean;
+  allow_cloud_mcp: boolean;
+  mode: DeviceMode | null;
+  mcp_url: string | null;
+}> {
   if (allow !== undefined) await assertNotWedged(ctx);
   return withStateDb(ctx.dataDir, (db) => {
     const profile = activeProfileOf(db);
@@ -464,18 +540,51 @@ export async function offlineMcp(
     if (allow === undefined) {
       return {
         allow_mcp: db.getEffectiveAllowMcp(binding),
+        allow_local_mcp: db.getEffectiveAllowLocalMcp(binding),
+        allow_cloud_mcp: db.getEffectiveAllowCloudMcp(binding),
         mode: binding?.mode ?? null,
         mcp_url: null,
       };
     }
+    const touchLocal = scope === "all" || scope === "local";
+    const touchCloud = scope === "cloud" || (scope === "all" && binding?.mode === "normal");
+    if (scope === "cloud" && allow) {
+      if (!binding) {
+        throw failedPrecondition("not_enrolled", "Enable remote access before allowing Cloud MCP");
+      }
+      if (binding.mode === "encrypted") {
+        throw failedPrecondition(
+          "cloud_mcp_forbidden_in_encrypted_mode",
+          "Cloud MCP is disabled in end-to-end encrypted mode",
+        );
+      }
+    }
+    const nextLocal = touchLocal ? allow : db.getEffectiveAllowLocalMcp(binding);
+    const nextCloud =
+      binding?.mode === "normal"
+        ? touchCloud
+          ? allow
+          : db.getEffectiveAllowCloudMcp(binding)
+        : false;
+    const nextCombined = nextLocal || nextCloud;
     if (profile && binding) {
       db.upsertProfileBinding(profile.profileId, profile.serverUrl, profile.userId, {
         ...binding,
-        allowMcp: allow,
+        allowMcp: nextCombined,
+        allowLocalMcp: nextLocal,
+        allowCloudMcp: nextCloud,
       });
     }
-    db.updateSettings({ allowMcp: allow });
-    return { allow_mcp: allow, mode: binding?.mode ?? null, mcp_url: null };
+    if (touchLocal) {
+      db.updateSettings({ allowLocalMcp: nextLocal, allowMcp: nextLocal });
+    }
+    return {
+      allow_mcp: nextCombined,
+      allow_local_mcp: nextLocal,
+      allow_cloud_mcp: nextCloud,
+      mode: binding?.mode ?? null,
+      mcp_url: null,
+    };
   });
 }
 
@@ -535,8 +644,13 @@ export async function offlineRevokeClient(ctx: OfflineContext, clientPubKey: str
 
 // ── agents (offline list & settings) ─────────────────────────────────────────────────────────────────────────────
 
+function effectiveCustomAgent(db: StateDb, agentId: string) {
+  if (findCatalogAgent(AGENT_CATALOG, agentId) !== undefined) return null;
+  return db.getCustomAgent(agentId);
+}
+
 function agentSettingsView(db: StateDb, agentId: string) {
-  const custom = db.getCustomAgent(agentId);
+  const custom = effectiveCustomAgent(db, agentId);
   if (custom) {
     return {
       agent_id: agentId,
@@ -579,6 +693,7 @@ function agentSettingsView(db: StateDb, agentId: string) {
     scratch_dirs: config && config.scratchDirs !== null ? [...config.scratchDirs] : defaults,
     default_scratch_dirs: defaults,
     agy_app_data_dir: agentId === "antigravity" ? (config?.agyAppDataDir ?? "antigravity-cli") : null,
+    auto_title: agentAutoTitle(catalogAgent, config),
     updated_at: config?.updatedAt ?? null,
   };
 }
@@ -588,7 +703,8 @@ export async function offlineListAgents(ctx: OfflineContext, forceRefresh = fals
   const cacheDb = new CacheDb(ctx.dataDir);
   const ccSwitch = new CcSwitchStore();
   try {
-    const customAgents = db.listCustomAgents();
+    const catalogIds = new Set(AGENT_CATALOG.map((a) => a.id));
+    const customAgents = db.listCustomAgents().filter((a) => !catalogIds.has(a.agentId));
     const scan = await scanAgents({
       catalog: AGENT_CATALOG,
       customAgents,
@@ -600,7 +716,7 @@ export async function offlineListAgents(ctx: OfflineContext, forceRefresh = fals
     const scanMap = new Map(scan.map((e) => [e.agent_id, e]));
     const ids = [...AGENT_CATALOG.map((a) => a.id), ...customAgents.map((a) => a.agentId)];
     const agents = ids.map((id) => {
-      const custom = db.getCustomAgent(id);
+      const custom = effectiveCustomAgent(db, id);
       const catalog = findCatalogAgent(AGENT_CATALOG, id);
       const cfg = db.getAgentConfig(id);
       const entry = scanMap.get(id);
@@ -643,6 +759,7 @@ export async function offlineListAgents(ctx: OfflineContext, forceRefresh = fals
         customized,
         can_sign_out: installed && agentCanSignOut(AGENT_CATALOG, id),
         agy_app_data_dir: !custom && id === "antigravity" ? (cfg?.agyAppDataDir ?? "antigravity-cli") : null,
+        auto_title: agentAutoTitle(catalog, cfg),
       };
     });
     return { agents };
@@ -694,7 +811,7 @@ export async function offlineAgentSettings(
     if (!patch || Object.keys(patch).length === 0) {
       return agentSettingsView(db, agentId);
     }
-    const custom = db.getCustomAgent(agentId);
+    const custom = effectiveCustomAgent(db, agentId);
     const catalog = findCatalogAgent(AGENT_CATALOG, agentId);
     if (!custom && !catalog) {
       throw new MeshCallError("not_found", `Unknown agent: ${agentId}`, {
@@ -710,6 +827,11 @@ export async function offlineAgentSettings(
     if (patch.agy_app_data_dir !== undefined && patch.agy_app_data_dir !== null && agentId !== "antigravity") {
       throw new InvalidArgumentError(`${agentId} does not support agy_app_data_dir`, {
         details: { reason: "agy_app_data_dir_unsupported" },
+      });
+    }
+    if (patch.auto_title !== undefined && agentAutoTitle(catalog, null) === undefined) {
+      throw new InvalidArgumentError(`${agentId} does not support auto_title`, {
+        details: { reason: "auto_title_unsupported" },
       });
     }
     let normalizedScratchDirs: string[] | null | undefined = undefined;
@@ -764,6 +886,7 @@ export async function offlineAgentSettings(
         ...(touchesEnv ? { env: mergeEnv(existing?.env) } : {}),
         ...(normalizedScratchDirs !== undefined ? { scratchDirs: normalizedScratchDirs } : {}),
         ...(patch.agy_app_data_dir !== undefined ? { agyAppDataDir: patch.agy_app_data_dir } : {}),
+        ...(patch.auto_title !== undefined ? { autoTitle: patch.auto_title } : {}),
       });
     }
     if (normalizedScratchDirs !== undefined) {
@@ -774,7 +897,9 @@ export async function offlineAgentSettings(
         const dirs = cfg && cfg.scratchDirs !== null ? cfg.scratchDirs : defaultScratchDirsForAgent(AGENT_CATALOG, a.id);
         for (const dir of dirs) allScratchDirs.add(dir);
       }
+      const catalogIds = new Set(AGENT_CATALOG.map((a) => a.id));
       for (const c of db.listCustomAgents()) {
+        if (catalogIds.has(c.agentId)) continue;
         for (const dir of c.scratchDirs) allScratchDirs.add(dir);
       }
       const dirs = [...allScratchDirs];

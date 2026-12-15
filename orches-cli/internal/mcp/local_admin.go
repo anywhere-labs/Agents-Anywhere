@@ -31,10 +31,24 @@ type LocalAdminStatus struct {
 	Online           bool            `json:"online"`
 	Mode             string          `json:"mode"`
 	AllowMcp         bool            `json:"allow_mcp"`
+	AllowLocalMcp    *bool           `json:"allow_local_mcp,omitempty"`
+	AllowCloudMcp    *bool           `json:"allow_cloud_mcp,omitempty"`
 	McpURL           string          `json:"mcp_url"`
 	ServerURL        string          `json:"server_url"`
 	AccessLevel      string          `json:"access_level"`
 	User             *LocalAdminUser `json:"user"`
+}
+
+// LocalMcpAllowed returns whether loopback Local MCP is enabled, falling back
+// to legacy `allow_mcp` when talking to older Connectors.
+func (s *LocalAdminStatus) LocalMcpAllowed() bool {
+	if s == nil {
+		return false
+	}
+	if s.AllowLocalMcp != nil {
+		return *s.AllowLocalMcp
+	}
+	return s.AllowMcp
 }
 
 // LocalAdminAuthStatus mirrors `aa.v3.LocalAdmin/auth_status`.

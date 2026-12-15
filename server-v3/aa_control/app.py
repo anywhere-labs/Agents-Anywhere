@@ -24,6 +24,7 @@ from aa_control.api import mcp as mcp_api
 from aa_control.api import previews as previews_api
 from aa_control.api import providers as providers_api
 from aa_control.api import push as push_api
+from aa_control.api import shares as shares_api
 from aa_control.core.config import ControlSettings
 from aa_control.core.errors import ControlError
 from aa_control.core.utc import utc_now_iso
@@ -52,6 +53,7 @@ from aa_control.services.fanout_service import FanoutService
 from aa_control.services.mcp_service import McpService
 from aa_control.services.preview_service import PreviewCleanupWorker, PreviewService
 from aa_control.services.push_service import PushService
+from aa_control.services.share_service import ShareService
 from aa_control.services.tunnel_service import TunnelService
 
 
@@ -148,6 +150,7 @@ def create_app(
         oidc_verifier=verifier,
     )
     device_service = DeviceService(repo=repo, redis_store=redis_store, router_pool=pool)
+    share_service = ShareService(settings=cfg, repo=repo, redis_store=redis_store, router_pool=pool)
     drive_service = DriveService(
         settings=cfg,
         repo=repo,
@@ -166,10 +169,24 @@ def create_app(
     vapid_public_key = (
         provider.web_push_public_key if isinstance(provider, PlatformPushProvider) else None
     )
+    ios_push_route = (
+        provider.ios_route if isinstance(provider, PlatformPushProvider) else "disabled"
+    )
+    android_push_route = (
+        ("jpush" if provider.jpush_enabled else "disabled")
+        if isinstance(provider, PlatformPushProvider)
+        else "disabled"
+    )
+    apns_live_activity_enabled = (
+        bool(provider.apns_enabled) if isinstance(provider, PlatformPushProvider) else False
+    )
     push_service = PushService(
         repo=repo,
         redis_store=redis_store,
         vapid_public_key=vapid_public_key,
+        ios_route=ios_push_route,  # type: ignore[arg-type]
+        android_route=android_push_route,  # type: ignore[arg-type]
+        apns_live_activity_enabled=apns_live_activity_enabled,
         dedup_window_seconds=cfg.push_dedup_window_seconds,
     )
     mcp_service = McpService(
@@ -350,6 +367,7 @@ def create_app(
     app.state.tokens_client = tc
     app.state.auth_service = auth_service
     app.state.device_service = device_service
+    app.state.share_service = share_service
     app.state.drive_service = drive_service
     app.state.assistant_service = assistant_service
     app.state.tunnel_service = tunnel_service
@@ -371,6 +389,7 @@ def create_app(
     app.include_router(health_api.router)
     app.include_router(auth_api.router)
     app.include_router(devices_api.router)
+    app.include_router(shares_api.router)
     app.include_router(previews_api.router)
     app.include_router(drive_api.router)
     app.include_router(assistant_api.router)

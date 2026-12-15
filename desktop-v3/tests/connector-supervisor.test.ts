@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -13,6 +13,7 @@ import { generateE2EKey, LocalRouter, Mesh, Router } from "meshcall";
 import { LocalAdminClient } from "../generated/local-admin.js";
 import {
   ConnectorSupervisor,
+  EXPECTED_CONNECTOR_VERSION,
   resolveEffectiveStatusDeviceName,
 } from "../src/main/connector-supervisor.js";
 import type {
@@ -357,6 +358,20 @@ test("ConnectorSupervisor managed mode: serve --rpc, local tunnel, SSO login, en
   assert.equal(refreshedConn.deviceId, deviceId);
   assert.match(refreshedConn.credential, /^mtun_/);
 
+  // 3b. Split MCP policy in encrypted mode: Local MCP toggles on/off cleanly while Cloud MCP is rejected.
+  await assert.rejects(
+    () => supervisor.setMcpPolicy({ allowCloudMcp: true }),
+    /encrypted|cloud/i,
+  );
+  const encLocalOn = await supervisor.setMcpPolicy({ allowLocalMcp: true });
+  assert.equal(encLocalOn.allow_local_mcp, true);
+  assert.equal(encLocalOn.allow_cloud_mcp, false);
+  assert.ok(encLocalOn.mcp_url?.startsWith("http://127.0.0.1:"));
+  const encLocalOff = await supervisor.setMcpPolicy({ allowLocalMcp: false });
+  assert.equal(encLocalOff.allow_local_mcp, false);
+  assert.equal(encLocalOff.allow_cloud_mcp, false);
+  assert.equal(encLocalOff.mcp_url, null);
+
   // 4. Remote 4-stage SAS pairing via DeviceAdmin on cloudRouter -> watch_pairings triggers onPairingApprovalNeeded!
   const clientKeys = await generateE2EKey();
   const pairingId = `pair-dsk-${randomBytes(4).toString("hex")}`;
@@ -531,7 +546,7 @@ test("ConnectorSupervisor incompatible version conflict -> user-confirmed resolv
   const state2 = await supervisor.resolveConflict("replace");
   assert.equal(state2.ownership, "managed");
   assert.equal(state2.conflict, null);
-  assert.equal(state2.status?.connector_version, "3.0.0-beta.4");
+  assert.equal(state2.status?.connector_version, EXPECTED_CONNECTOR_VERSION);
   assert.notEqual(state2.status?.pid, ext.ready.pid);
 });
 
@@ -546,6 +561,17 @@ test("Bundled build/connector/desktop-entry.mjs strips ELECTRON_RUN_AS_NODE and 
 
   const desktopEntry = path.join(DESKTOP_ROOT, "build", "connector", "desktop-entry.mjs");
   assert.equal(existsSync(desktopEntry), true);
+
+  // Pure-JS `@anthropic-ai/claude-agent-sdk` stays staged, while ~400 MiB/arch platform binary
+  // packages (`@anthropic-ai/claude-agent-sdk-*`) are excluded so Desktop uses the user's own `claude` CLI.
+  const anthropicDir = path.join(DESKTOP_ROOT, "build", "connector", "node_modules", "@anthropic-ai");
+  assert.equal(existsSync(path.join(anthropicDir, "claude-agent-sdk", "package.json")), true);
+  const bundledAnthropicPkgs = readdirSync(anthropicDir).sort();
+  assert.deepEqual(
+    bundledAnthropicPkgs.filter((name) => name.startsWith("claude-agent-sdk-")),
+    [],
+    `unexpected bundled Claude SDK native binaries: ${bundledAnthropicPkgs.join(", ")}`,
+  );
 
   const dataDir = makeTempDir(t, "aa-dsk-bundled-");
   const supervisor = new ConnectorSupervisor({

@@ -595,6 +595,7 @@ test("Qwen Code, Goose, and Copilot: config sync + activeLaunchEnv + resolveAgen
       providerId: null,
       scratchDirs: null,
       agyAppDataDir: null,
+      autoTitle: null,
       updatedAt: "2026-01-01T00:00:00Z",
     },
     custom: null,

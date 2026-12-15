@@ -121,6 +121,7 @@ export interface AuthConfigResponse {
   oauth_enabled: boolean
   oauth_provider_label: string | null
   oidc: OidcPublicConfig | null
+  web_origin?: string | null
   terms_url?: string | null
   privacy_url?: string | null
   server_time: string
@@ -198,6 +199,10 @@ export interface NormalDeviceSummary {
   pending_approvals: number
 }
 
+export type DeviceOwnership = "owned" | "shared"
+export type ShareRole = "collaborator"
+export type ShareStatus = "active" | "revoked"
+
 export interface DeviceRecord {
   id: string
   name: string
@@ -212,6 +217,87 @@ export interface DeviceRecord {
   e2e_public_key_hint?: string | null
   /** True when this device is the local machine running Desktop's Connector (always local tunnel, zero pairing). */
   is_local?: boolean
+  ownership?: DeviceOwnership | null
+  share_id?: string | null
+  share_role?: ShareRole | null
+  shared_at?: string | null
+  owner_user_id?: string | null
+  owner_display_name?: string | null
+}
+
+export function isSharedDevice(device?: Pick<DeviceRecord, "ownership"> | null): boolean {
+  return device?.ownership === "shared"
+}
+
+export interface DeviceShareMemberView {
+  share_id: string
+  device_id: string
+  guest_user_id: string
+  guest_email?: string | null
+  guest_display_name: string
+  guest_avatar?: string | null
+  role: ShareRole
+  status: ShareStatus
+  created_at: string
+  /** Optional for backward compatibility with older `server-v3` instances. */
+  connected?: boolean
+  active_connections?: number
+}
+
+export interface DeviceShareInviteView {
+  invite_id: string
+  device_id: string
+  invitee_email?: string | null
+  role: ShareRole
+  max_uses: number
+  use_count: number
+  expires_at: string
+  created_at: string
+}
+
+export interface DeviceSharesListResponse {
+  device_id: string
+  shares: DeviceShareMemberView[]
+  invites: DeviceShareInviteView[]
+}
+
+export interface CreateShareInviteRequest {
+  invitee_email?: string | null
+  expires_in_hours?: number
+  max_uses?: number
+}
+
+export interface CreateShareInviteResponse {
+  invite: DeviceShareInviteView
+  token: string
+  share_url: string
+}
+
+export interface ShareInvitePreviewResponse {
+  invite_id: string
+  device_id: string
+  device_name: string
+  device_platform: DevicePlatform
+  device_mode_hint: DeviceMode
+  device_presence: PresenceState
+  owner_display_name: string
+  invitee_email?: string | null
+  role: ShareRole
+  expires_at: string
+  requires_host_pairing: boolean
+  already_accepted: boolean
+}
+
+export interface AcceptShareInviteResponse {
+  share: DeviceShareMemberView
+  device: DeviceRecord
+  requires_host_pairing: boolean
+}
+
+export interface RevokeShareResponse {
+  ok: boolean
+  revoked_tunnels: number
+  device_notified: boolean
 }
 
 export type WatchDevicesEvent =
@@ -236,9 +322,19 @@ export interface SessionSummary {
   state: SessionState
   unread: boolean
   pinned: boolean
+  /** True when hidden by the user (unified Hide; recoverable in Device Settings). */
+  archived?: boolean
+  /** True when internally suppressed by the connector (never shown in lists or restore views). */
+  hidden?: boolean
   /** The side panel layout saved with this conversation on the device (null when none was saved). */
   layout?: SessionLayout | null
   sort_key?: string
+  /** Role of the caller who last sent/interacted on this session (additive from Connector `aa/last_actor_role`). */
+  last_actor_role?: "owner" | "collaborator" | null
+  /** Account user id of the caller who last sent/interacted on this session (`aa/last_actor_user_id`). */
+  last_actor_user_id?: string | null
+  /** Set when the session's latest active turn was manually interrupted (`aa/last_interrupted_at`). */
+  last_interrupted_at?: string | null
   updated_at: Instant
 }
 
@@ -337,6 +433,45 @@ export interface DeviceAuthClaimResponse {
   access_level: "device" | "full"
 }
 
+export type MobileLoginStatus =
+  | "pending_scan"
+  | "pending_web_confirm"
+  | "approved"
+  | "rejected"
+  | "consumed"
+  | "expired"
+
+export interface MobileLoginQrCreateResponse {
+  user_id: string
+  user_email?: string | null
+  display_name: string
+  login_token: string
+  expires_at: Instant
+  expires_in: number
+  server_time: Instant
+}
+
+export interface MobileLoginStatusResponse {
+  status: MobileLoginStatus
+  user_id: string
+  device_name?: string | null
+  client_platform?: ClientPlatform | null
+  expires_at: Instant
+  requested_at?: Instant | null
+  approved_at?: Instant | null
+  server_time: Instant
+}
+
+export interface MobileLoginQrPayload {
+  type: "agents-anywhere.mobile-login"
+  version: 3
+  serverUrl: string
+  userId: string
+  userLabel: string
+  loginToken: string
+  expiresAt: string
+}
+
 export interface PairingPayload {
   v: 1
   instance_id: string
@@ -361,13 +496,17 @@ export interface PairedClientEntry {
   platform: "ios" | "android" | "desktop" | "web" | "cli"
   paired_at: Instant
   last_seen_at?: Instant
+  role?: "owner" | "collaborator"
+  share_id?: string | null
+  user_id?: string | null
+  user_display_name?: string | null
 }
 
 // ---------------------------------------------------------------------------
 // Device Timeline & Session RPC (aa.v3.Sessions / Device / Terminals)
 // ---------------------------------------------------------------------------
 
-export type AgentKind = "codex" | "claude" | "dsh" | (string & {})
+export type AgentKind = "codex" | "claude" | "dsh" | "workbuddy" | (string & {})
 export type ToolKind =
   | "read"
   | "edit"
@@ -471,6 +610,8 @@ export interface AgentEntry {
   default_scratch_dirs?: string[]
   /** Antigravity only: app data directory for newly created conversations (`null` for other agents). */
   agy_app_data_dir?: AgyAppDataDir | null
+  /** Absent when the agent has no configurable title generator. */
+  auto_title?: boolean
 }
 
 export type AgyAppDataDir = "antigravity-cli" | "antigravity"
@@ -628,6 +769,8 @@ export interface SubscriptionUsage {
   credits?: number
   error?: string
   queried_at: number
+  /** True when returned from the device's persistent `cache.db` snapshot (possibly revalidating in background). */
+  cached?: boolean
 }
 
 export interface AgentAuthStatus {
@@ -640,6 +783,78 @@ export interface AgentAuthStatus {
   error: string | null
 }
 
+export type ProxyMode = "system" | "direct" | "custom"
+
+export interface ProxySettings {
+  mode: ProxyMode
+  url: string | null
+  no_proxy: string | null
+}
+
+export interface AgentProxyConfig {
+  mode: ProxyMode
+  url?: string | null
+  no_proxy?: string | null
+}
+
+export type AgentUpdateStatus = "unsupported" | "up_to_date" | "update_available" | "error"
+export type AgentUpdateMethodKind = "native" | "script" | "npm" | "brew" | "winget"
+
+export interface AgentUpdateInfo {
+  agent_id: string
+  supported: boolean
+  status: AgentUpdateStatus
+  current_version: string | null
+  latest_version: string | null
+  update_available: boolean
+  can_update: boolean
+  update_method: AgentUpdateMethodKind | null
+  update_command: string | null
+  checked_at: string | null
+  cached: boolean
+  error: string | null
+}
+
+export interface UpdateAgentPackageResult {
+  agent_id: string
+  method: string
+  state: "succeeded" | "failed"
+  exit_code: number | null
+  error: string | null
+  output: string
+  previous_version: string | null
+  version: string | null
+  restarted: boolean
+}
+
+export type DeviceRemoteUpdateStatus =
+  | "unsupported"
+  | "idle"
+  | "checking"
+  | "up_to_date"
+  | "available"
+  | "downloading"
+  | "ready"
+  | "installing"
+  | "error"
+
+export interface DeviceRemoteUpdateState {
+  supported: boolean
+  can_auto_install: boolean
+  status: DeviceRemoteUpdateStatus
+  current_version: string
+  latest_version: string | null
+  release_notes: string | null
+  release_date: string | null
+  progress_percent: number | null
+  downloaded_bytes: number
+  total_bytes: number | null
+  bytes_per_second: number | null
+  last_checked_at: string | null
+  error: string | null
+  error_detail: string | null
+}
+
 /** An agent of the user's own: a command that speaks ACP. */
 export interface NewAgent {
   agent_id?: string
@@ -648,6 +863,7 @@ export interface NewAgent {
   command: string
   args?: string[]
   env?: Record<string, string>
+  proxy?: AgentProxyConfig | null
   enabled?: boolean
 }
 
@@ -694,6 +910,9 @@ export interface AgentUpdate {
   scratch_dirs?: string[] | null
   /** Antigravity only: app data directory for newly created conversations (`null`: reset to CLI default). */
   agy_app_data_dir?: AgyAppDataDir | null
+  auto_title?: boolean | null
+  /** Per-agent outbound proxy configuration (`null`: reset to `system`). */
+  proxy?: AgentProxyConfig | null
 }
 
 /**
@@ -832,6 +1051,8 @@ export interface UserMessage {
   created_at: Instant
   author?: string
   author_platform?: string
+  author_user_id?: string
+  author_name?: string
   client_msg_id?: string
   steered?: true
   rewindable?: boolean
@@ -879,6 +1100,8 @@ export interface AnsweredRequest {
   request_id: ID
   by: string
   by_platform?: string
+  by_user_id?: string
+  by_user_name?: string
   device?: string
   option_id: ID
   at: Instant
@@ -946,6 +1169,8 @@ export interface DeviceStatus {
   uptime_seconds: number
   mode: DeviceMode
   allow_mcp: boolean
+  allow_local_mcp?: boolean
+  allow_cloud_mcp?: boolean
   /** Root directory under AA's user directory for no-project temporary conversations. */
   scratch_root?: string
   /** Per-agent effective temporary conversation subdirectories on this device. */
@@ -956,6 +1181,8 @@ export interface DeviceStatus {
 export interface DeviceSettings {
   mode: DeviceMode
   allow_mcp: boolean
+  allow_local_mcp?: boolean
+  allow_cloud_mcp?: boolean
   require_pairing_confirm: boolean
   max_rpc_file_bytes: number
   device_name: string
@@ -963,6 +1190,7 @@ export interface DeviceSettings {
   idle_sleep_seconds?: number | null
   sort_mode?: "recent" | "manual"
   default_cwd?: string | null
+  terminal_proxy?: ProxySettings | null
 }
 
 export interface DirEntry {
@@ -1167,6 +1395,21 @@ export interface DriveFolderMoveResponse {
   moved_files: number
 }
 
+export interface DriveShareLinkView {
+  id: string
+  file_id: string
+  code: string
+  url: string
+  expires_at: string
+  download_count: number
+  last_downloaded_at?: string | null
+  created_at: string
+}
+
+export interface ListDriveShareLinksResponse {
+  links: DriveShareLinkView[]
+}
+
 export interface DriveFolderDeleteResponse {
   ok: boolean
   deleted_folders: number
@@ -1181,6 +1424,48 @@ export interface DriveResolveResponse {
   folder: DriveFolderView | null
   file: DriveFileView | null
 }
+
+export type DriveTransferApiStatus =
+  | "hashing"
+  | "uploading"
+  | "completing"
+  | "done"
+  | "failed"
+  | "cancelled"
+
+export type DriveTransferProgressPhase = "hashing" | "uploading" | "completing"
+
+export type DriveTransferSourceKind = "browser" | "device" | "attachment" | "mcp" | "mobile"
+
+export interface DriveTransferTaskView {
+  id: string
+  file_id: string
+  name: string | null
+  encrypted: boolean
+  folder: string
+  drive_path: string | null
+  size_bytes: number
+  transferred_bytes: number
+  bytes_per_second: number | null
+  status: DriveTransferApiStatus
+  source_kind: DriveTransferSourceKind
+  source_device_id: string | null
+  source_device_name: string | null
+  source_path: string | null
+  error: string | null
+  created_at_ms: number
+  updated_at_ms: number
+  completed_at_ms: number | null
+}
+
+export interface ListDriveTransfersResponse {
+  transfers: DriveTransferTaskView[]
+}
+
+export type DriveTransferSseEvent =
+  | { event: "upsert"; data: DriveTransferTaskView }
+  | { event: "remove"; data: { file_id: string } }
+  | { event: "cleared"; data: { removed_ids: string[] } }
 
 export interface DriveQuotaView {
   enabled: boolean
@@ -1315,4 +1600,16 @@ export interface AssistantTokensView {
   client_id: string
   available_sites?: string[]
   model_overrides?: TokensModelOverrides | null
+}
+
+export interface AssistantTokensBalanceView {
+  connected: boolean
+  available?: string | null
+  balance?: string | null
+  held?: string | null
+  bonus?: string | null
+  currency?: string
+  tokens_url?: string | null
+  billing_url?: string | null
+  reason?: string | null
 }

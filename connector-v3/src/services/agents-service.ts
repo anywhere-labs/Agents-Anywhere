@@ -3,9 +3,27 @@ import { execFile, spawn } from "node:child_process";
 import { MeshCallError, mutates, query, service, stream, z, type RpcContext } from "meshcall";
 import { AapError } from "@anywhere-labs/aap";
 
-import { defaultResolveCaller, mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
+import {
+  collaboratorForbiddenError,
+  defaultResolveCaller,
+  mcpForbiddenError,
+  type CallerIdentity,
+} from "../common/caller.js";
 import { inheritedEnv } from "../common/child-env.js";
+import { resolveSpawnCommand } from "../common/executable.js";
+import {
+  DEFAULT_PROXY_CONFIG,
+  applyAgentProxyEnv,
+  compactEnv,
+  createProxyFetch,
+  detectSystemProxy,
+  proxyConfigToWire,
+  validateProxyConfigInput,
+  type DetectedSystemProxy,
+  type ProxyConfig,
+} from "../common/network-proxy.js";
 import { resolveScratchDir } from "../common/paths.js";
+import { ProxySettingsInputSchema, ProxySettingsSchema } from "../common/proxy-schemas.js";
 import type { CacheDb } from "../storage/cache-db.js";
 import type { AgyAppDataDir, AppliedBindingSummary, ProviderBindingRecord, StateDb } from "../storage/state-db.js";
 import {
@@ -13,20 +31,44 @@ import {
   agentCanSignOut,
   agentSupportsArgs,
   baseArgsForAgent,
+  clearBadExecutableCache,
   findCatalogAgent,
+  findProgram,
   installMethods,
+  verifyInstalledAgentBinary,
   type AgentInstallMethod,
   type AgentPlatform,
   type AgentScanEntry,
   type CatalogAgent,
 } from "../runtime/agents/agent-catalog.js";
 import {
+  AGENT_UPDATE_CACHE_TTL_MS,
+  buildCodexDaemonStopCommand,
+  buildExternalNodeManagerUpgradeCommand,
+  checkAgentUpdate,
+  detectCodexExternalManagerFromOutput,
+  isWindowsFileLockOutput,
+  prepareInstallCommandForPlatform,
+  resolveAgentUpdatePlan,
+  runAgentUpdatePlan,
+  type AgentUpdateInfo,
+  type CheckAgentUpdateOptions,
+} from "../runtime/agents/agent-updater.js";
+import {
   readAgentAuthStatus,
   runAgentSignOut,
+  type ActiveAgentProviderHint,
   type AgentAuthStatus,
   type ReadAgentAuthStatusOptions,
   type RunAgentSignOutOptions,
 } from "../runtime/agents/agent-auth.js";
+import {
+  MANAGED_TOOLS_CATALOG_FOLDERS,
+  parseCatalogNpmCommand,
+  runManagedNpmInstall,
+  type ManagedNpmInstallResult,
+  type RunManagedNpmInstallOptions,
+} from "../runtime/agents/managed-npm.js";
 import {
   CcSwitchError,
   PROVIDER_API_FORMATS,
@@ -44,6 +86,7 @@ import {
 import { isValidApiFormat, isValidReasoningEffort } from "../runtime/agents/provider-formats.js";
 import type { MultiAgentAapHub } from "../runtime/agents/multi-agent-aap-hub.js";
 import { readSubscriptionUsage, usageAgentOf, type SubscriptionUsage, type UsageAgent } from "../runtime/agents/subscription-usage.js";
+import { MagpieGatewayManager } from "../runtime/magpie/index.js";
 
 // ── Schemas ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -74,6 +117,10 @@ export const AgentSettingsSchema = z
     default_scratch_dirs: z.array(z.string()),
     /** Antigravity only: app data directory for newly created conversations (`null` for other agents). */
     agy_app_data_dir: AgyAppDataDirSchema.nullable(),
+    /** Omitted if this agent has no configurable first-turn title generator. */
+    auto_title: z.boolean().optional(),
+    /** Per-agent outbound proxy configuration (`system` | `direct` | `custom`, isolated from service proxy). */
+    proxy: ProxySettingsSchema.optional(),
     updated_at: z.string().nullable(),
   })
   .meta({ id: "AgentSettings" });
@@ -121,6 +168,7 @@ export const AgentInfoSchema = z
     default_scratch_dirs: z.array(z.string()),
     /** Antigravity only: app data directory for newly created conversations (`null` for other agents). */
     agy_app_data_dir: AgyAppDataDirSchema.nullable(),
+    auto_title: z.boolean().optional(),
     /** Subscription usage can be queried on this device via `subscription_usage`. */
     usage_supported: z.boolean(),
     /** Model providers can be managed and switched via CC Switch. */
@@ -173,6 +221,51 @@ export const InstallAgentResponseSchema = z
     installed: z.boolean(),
   })
   .meta({ id: "InstallAgentResponse" });
+
+export const AgentUpdateStatusSchema = z.enum([
+  "unsupported",
+  "up_to_date",
+  "update_available",
+  "error",
+]);
+
+export const AgentUpdateInfoSchema = z
+  .object({
+    agent_id: z.string(),
+    supported: z.boolean(),
+    status: AgentUpdateStatusSchema,
+    current_version: z.string().nullable(),
+    latest_version: z.string().nullable(),
+    update_available: z.boolean(),
+    can_update: z.boolean(),
+    update_method: z.enum(["native", "script", "npm", "brew", "winget"]).nullable(),
+    update_command: z.string().nullable(),
+    checked_at: z.string().nullable(),
+    cached: z.boolean(),
+    error: z.string().nullable(),
+  })
+  .meta({ id: "AgentUpdateInfo" });
+
+export const CheckAgentUpdatesResponseSchema = z
+  .object({
+    updates: z.array(AgentUpdateInfoSchema),
+  })
+  .meta({ id: "CheckAgentUpdatesResponse" });
+
+export const UpdateAgentResponseSchema = z
+  .object({
+    agent_id: z.string(),
+    method: z.string(),
+    state: z.enum(["succeeded", "failed"]),
+    exit_code: z.number().int().nullable(),
+    error: z.string().nullable(),
+    /** The end of what the updater printed. */
+    output: z.string(),
+    previous_version: z.string().nullable(),
+    version: z.string().nullable(),
+    restarted: z.boolean(),
+  })
+  .meta({ id: "UpdateAgentResponse" });
 
 export const SignInResultSchema = z
   .object({
@@ -359,6 +452,146 @@ export const SubscriptionUsageResponseSchema = z
   })
   .meta({ id: "SubscriptionUsageResponse" });
 
+// ── Magpie Model Gateway Schemas (additive v3 replacement for legacy CC Switch) ────────────────────────────────
+
+export const MagpieProtocolSchema = z.enum(["chat", "responses", "anthropic", "gemini"]);
+export const MagpieBinarySourceSchema = z.enum(["env", "system", "managed"]);
+export const MagpieOwnershipModeSchema = z.enum(["stopped", "attached", "starting", "managed", "error"]);
+
+export const MagpieInstallProgressSchema = z
+  .object({
+    stage: z.enum(["resolving", "downloading", "verifying", "installing"]),
+    source: z.enum(["mirror", "github"]).nullable(),
+    downloaded_bytes: z.number().int().nonnegative(),
+    total_bytes: z.number().int().positive().nullable(),
+    percent: z.number().int().min(0).max(100).nullable(),
+  })
+  .meta({ id: "MagpieInstallProgress" });
+
+export const MagpieStatusSchema = z
+  .object({
+    installed: z.boolean(),
+    binary_path: z.string().nullable(),
+    binary_source: MagpieBinarySourceSchema.nullable(),
+    version: z.string().nullable(),
+    pinned_version: z.string(),
+    update_available: z.boolean(),
+    running: z.boolean(),
+    ownership: MagpieOwnershipModeSchema,
+    role: z.string().nullable(),
+    pid: z.number().int().positive().nullable(),
+    gateway_url: z.string(),
+    last_error: z.string().nullable(),
+    installing: z.boolean(),
+    install_progress: MagpieInstallProgressSchema.nullable(),
+    supported_agents: z.array(z.string()),
+  })
+  .meta({ id: "MagpieStatus" });
+
+export const MagpieInstallResponseSchema = z
+  .object({
+    path: z.string(),
+    version: z.string(),
+    sha256: z.string(),
+    download_source: z.enum(["mirror", "github"]),
+    status: MagpieStatusSchema,
+  })
+  .meta({ id: "MagpieInstallResponse" });
+
+export const MagpieProviderEndpointsSchema = z
+  .object({
+    chat: z.string().nullable(),
+    responses: z.string().nullable(),
+    anthropic: z.string().nullable(),
+    gemini: z.string().nullable(),
+  })
+  .meta({ id: "MagpieProviderEndpoints" });
+
+export const MagpieProviderSummarySchema = z
+  .object({
+    id: z.string(),
+    name: z.string(),
+    preset: z.string().nullable(),
+    managed_by_aa: z.boolean(),
+    has_key: z.boolean(),
+    key_fingerprint: z.string().nullable(),
+    protocols: z.array(MagpieProtocolSchema),
+    endpoints: MagpieProviderEndpointsSchema,
+    models: z.array(z.string()),
+    off: z.boolean(),
+    searches: z.boolean(),
+  })
+  .meta({ id: "MagpieProviderSummary" });
+
+export const MagpieListProvidersResponseSchema = z
+  .object({
+    providers: z.array(MagpieProviderSummarySchema),
+  })
+  .meta({ id: "MagpieListProvidersResponse" });
+
+export const MagpieSyncEndpointInputSchema = z
+  .object({
+    protocol: MagpieProtocolSchema,
+    base_url: z.string().min(1),
+    api_key: z.string().nullable().optional(),
+  })
+  .meta({ id: "MagpieSyncEndpointInput" });
+
+export const MagpieRemoveProviderResponseSchema = z
+  .object({
+    provider_id: z.string(),
+    removed: z.boolean(),
+  })
+  .meta({ id: "MagpieRemoveProviderResponse" });
+
+export const MagpieModelEntrySchema = z
+  .object({
+    id: z.string(),
+    provider_id: z.string(),
+    display_name: z.string(),
+    label: z.string(),
+    native_endpoints: z.array(z.string()),
+    native_match: z.boolean(),
+    context_length: z.number().int().positive().nullable(),
+    reasoning: z.boolean(),
+    reasoning_levels: z.array(z.string()),
+  })
+  .meta({ id: "MagpieModelEntry" });
+
+export const MagpieListModelsResponseSchema = z
+  .object({
+    agent_id: z.string().nullable(),
+    models: z.array(MagpieModelEntrySchema),
+  })
+  .meta({ id: "MagpieListModelsResponse" });
+
+export const MagpieAgentStateSchema = z
+  .object({
+    agent_id: z.string(),
+    supported: z.boolean(),
+    magpie_agent_id: z.string().nullable(),
+    supports_model_selection: z.boolean(),
+    wired: z.boolean(),
+    active_model: z.string().nullable(),
+    active_provider_id: z.string().nullable(),
+  })
+  .meta({ id: "MagpieAgentState" });
+
+export const MagpieListAgentsResponseSchema = z
+  .object({
+    agents: z.array(MagpieAgentStateSchema),
+  })
+  .meta({ id: "MagpieListAgentsResponse" });
+
+export const MagpieSetAgentModelResponseSchema = z
+  .object({
+    agent: MagpieAgentStateSchema,
+    gateway_running: z.boolean(),
+    restart_required: z.boolean(),
+    restarted: z.boolean(),
+  })
+  .meta({ id: "MagpieSetAgentModelResponse" });
+
 // ── Options & helpers ────────────────────────────────────────────────────────────────────────────────────────────
 
 export interface InstallRunResult {
@@ -367,15 +600,16 @@ export interface InstallRunResult {
   error?: string;
 }
 
-/** Runs an install command of the catalog (never a client's) and keeps the end of its output. */
+/** Runs an install or update command of the catalog (never a client's) and keeps the end of its output. */
 export type InstallRunner = (
   command: string,
-  options: { timeoutMs: number; signal?: AbortSignal },
+  options: { timeoutMs: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv },
 ) => Promise<InstallRunResult>;
 
 const INSTALL_TIMEOUT_MS = 30 * 60_000;
 const KEPT_OUTPUT = 8 * 1024;
-const USAGE_TTL_MS = 60_000;
+const USAGE_TTL_MS = 10 * 60_000;
+const USAGE_NON_OK_TTL_MS = 60_000;
 const MAX_AGENTS_WATCH_QUEUE = 512;
 
 function killInstallTree(pid: number | undefined, force: boolean): void {
@@ -409,16 +643,19 @@ function killInstallTree(pid: number | undefined, force: boolean): void {
   }
 }
 
-export const defaultInstallRunner: InstallRunner = (command, { timeoutMs, signal }) =>
+export const defaultInstallRunner: InstallRunner = (command, { timeoutMs, signal, env }) =>
   new Promise((resolve) => {
     if (signal?.aborted) {
       resolve({ exitCode: null, output: "", error: "install cancelled" });
       return;
     }
     const windows = process.platform === "win32";
-    const child = spawn(windows ? "powershell.exe" : "sh", windows ? ["-NoProfile", "-NonInteractive", "-Command", command] : ["-c", command], {
+    const child = spawn(
+      windows ? "powershell.exe" : "sh",
+      windows ? ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command] : ["-c", command],
+      {
       stdio: ["ignore", "pipe", "pipe"],
-      env: inheritedEnv(),
+      env: compactEnv(env ?? inheritedEnv()),
       detached: !windows,
       windowsHide: true,
     });
@@ -460,8 +697,16 @@ export interface AgentsServiceOptions {
   cacheDb: CacheDb;
   catalog: readonly CatalogAgent[];
   ccSwitch: CcSwitchStore;
+  /** Local Magpie model gateway supervisor & adapter (defaults to standard `~/.config/magpie` instance). */
+  magpie?: MagpieGatewayManager;
   resolveCaller?: (ctx: RpcContext) => CallerIdentity;
   installRunner?: InstallRunner;
+  /** Managed npm installer/updater for `~/.agents-anywhere/tools/` (injectable for tests). */
+  managedNpmRunner?: (options: RunManagedNpmInstallOptions) => Promise<ManagedNpmInstallResult>;
+  /** On-demand built-in agent update checker (injectable for tests). */
+  updateChecker?: (options: CheckAgentUpdateOptions) => Promise<AgentUpdateInfo>;
+  /** Custom OS system proxy detector for service-proxy env injection (injectable for tests). */
+  detectSystemProxy?: () => Promise<DetectedSystemProxy>;
   /** Reads Claude / Codex / Antigravity subscription usage (default: the agent's own sign-in on this device). */
   usageReader?: (agent: UsageAgent) => Promise<SubscriptionUsage>;
   /** On-demand read-only auth status probe (injectable for tests). */
@@ -470,6 +715,10 @@ export interface AgentsServiceOptions {
   signOutRunner?: (options: RunAgentSignOutOptions) => Promise<{ message: string | null }>;
   platform?: AgentPlatform;
   now?: () => number;
+  /** Windows handle-release delay after stopping an agent before updating (default 400ms; injectable for tests). */
+  windowsUpdateSettleMs?: number;
+  /** Windows retry delay when an update hits a transient file lock (default 1200ms; injectable for tests). */
+  windowsUpdateRetryDelayMs?: number;
 }
 
 function platformOf(): AgentPlatform {
@@ -513,6 +762,34 @@ function invalid(message: string, reason: string): MeshCallError {
   return new MeshCallError("invalid_argument", message, { retryable: false, details: { reason } });
 }
 
+/**
+ * Waits for `promise` while letting the caller stop waiting when `signal` aborts — without cancelling `promise`.
+ * Used so detached background fetches (such as subscription usage lookups) finish and populate the device cache
+ * even when a client closes its menu or cancels the RPC early.
+ */
+function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    return Promise.reject(new MeshCallError("cancelled", "Request cancelled", { retryable: true }));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new MeshCallError("cancelled", "Request cancelled", { retryable: true }));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
 // ── Service ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
 @service("aa.v3.Agents", {
@@ -526,15 +803,26 @@ export class AgentsService {
   private readonly cacheDb: CacheDb;
   private readonly catalog: readonly CatalogAgent[];
   private readonly ccSwitch: CcSwitchStore;
+  private readonly magpie: MagpieGatewayManager;
   private readonly resolveCaller: (ctx: RpcContext) => CallerIdentity;
   private readonly signingIn = new Map<string, AbortController>();
   private readonly installRunner: InstallRunner;
+  private readonly hasCustomInstallRunner: boolean;
+  private readonly managedNpmRunner?: (options: RunManagedNpmInstallOptions) => Promise<ManagedNpmInstallResult>;
+  private readonly updateChecker: (options: CheckAgentUpdateOptions) => Promise<AgentUpdateInfo>;
+  private readonly detectSystemProxyFn: () => Promise<DetectedSystemProxy>;
   private readonly usageReader: (agent: UsageAgent) => Promise<SubscriptionUsage>;
   private readonly authStatusReader: (options: ReadAgentAuthStatusOptions) => Promise<AgentAuthStatus>;
   private readonly signOutRunner: (options: RunAgentSignOutOptions) => Promise<{ message: string | null }>;
   private readonly platform: AgentPlatform;
   private readonly now: () => number;
+  private readonly windowsUpdateSettleMs: number;
+  private readonly windowsUpdateRetryDelayMs: number;
   private readonly installing = new Set<string>();
+  private readonly inflightUsage = new Map<UsageAgent, { generation: number; promise: Promise<SubscriptionUsage> }>();
+  private readonly usageGeneration = new Map<string, number>();
+  private readonly inflightUpdates = new Map<string, { generation: number; promise: Promise<AgentUpdateInfo> }>();
+  private readonly updateGeneration = new Map<string, number>();
 
   constructor(options: AgentsServiceOptions) {
     this.hub = options.hub;
@@ -542,29 +830,57 @@ export class AgentsService {
     this.cacheDb = options.cacheDb;
     this.catalog = options.catalog;
     this.ccSwitch = options.ccSwitch;
+    this.magpie = options.magpie ?? new MagpieGatewayManager();
     this.resolveCaller = options.resolveCaller ?? defaultResolveCaller;
     this.installRunner = options.installRunner ?? defaultInstallRunner;
+    this.hasCustomInstallRunner = options.installRunner !== undefined;
+    if (options.managedNpmRunner) this.managedNpmRunner = options.managedNpmRunner;
+    this.detectSystemProxyFn = options.detectSystemProxy ?? (() => detectSystemProxy());
+    this.updateChecker =
+      options.updateChecker ??
+      ((opts) =>
+        checkAgentUpdate({
+          ...opts,
+          fetchImpl: opts.fetchImpl ?? createProxyFetch(() => this.stateDb.getSettings().serviceProxy),
+        }));
     this.authStatusReader = options.authStatusReader ?? readAgentAuthStatus;
     this.signOutRunner = options.signOutRunner ?? runAgentSignOut;
     this.usageReader =
       options.usageReader ??
-      ((agent) => {
+      (async (agent) => {
+        const agentId = agent === "antigravity" ? "antigravity" : agent;
+        const agentProxy = this.effectiveProxyOf(agentId);
         if (agent === "antigravity") {
+          const cfg = this.stateDb.getAgentConfig("antigravity");
           const agyCommand =
-            this.stateDb.getAgentConfig("antigravity")?.command ??
+            cfg?.command ??
             this.hub.lastScanEntries().find((entry) => entry.agent_id === "antigravity")?.program ??
             undefined;
-          return readSubscriptionUsage(agent, agyCommand ? { agyCommand } : {});
+          const systemProxy =
+            agentProxy.mode === "system"
+              ? await detectSystemProxy({ forceRefresh: true }).catch(() => ({
+                  httpUrl: null,
+                  httpsUrl: null,
+                  socksUrl: null,
+                  noProxy: null,
+                  source: "none" as const,
+                }))
+              : { httpUrl: null, httpsUrl: null, socksUrl: null, noProxy: null, source: "none" as const };
+          const env = applyAgentProxyEnv(inheritedEnv(), agentProxy, systemProxy, cfg?.env ?? undefined);
+          return readSubscriptionUsage(agent, { ...(agyCommand ? { agyCommand } : {}), env });
         }
+        const proxyFetch = createProxyFetch(() => this.effectiveProxyOf(agentId));
         if (agent === "claude") {
           const claudeDir = this.stateDb.getAgentConfig("claude")?.env?.CLAUDE_CONFIG_DIR?.trim();
-          return readSubscriptionUsage(agent, claudeDir ? { claudeDir } : {});
+          return readSubscriptionUsage(agent, { ...(claudeDir ? { claudeDir } : {}), fetch: proxyFetch });
         }
         const codexHome = this.stateDb.getAgentConfig("codex")?.env?.CODEX_HOME?.trim();
-        return readSubscriptionUsage(agent, codexHome ? { codexHome } : {});
+        return readSubscriptionUsage(agent, { ...(codexHome ? { codexHome } : {}), fetch: proxyFetch });
       });
     this.platform = options.platform ?? platformOf();
     this.now = options.now ?? Date.now;
+    this.windowsUpdateSettleMs = options.windowsUpdateSettleMs ?? 400;
+    this.windowsUpdateRetryDelayMs = options.windowsUpdateRetryDelayMs ?? 1200;
   }
 
   /** Clients only: MCP and the control plane never reach agent operations. Client calls are device activity. */
@@ -575,20 +891,43 @@ export class AgentsService {
     return caller;
   }
 
+  private assertOwner(ctx: RpcContext, methodName: string): CallerIdentity {
+    const caller = this.assertAllowed(ctx);
+    if (caller.role === "collaborator") throw collaboratorForbiddenError("aa.v3.Agents", methodName);
+    return caller;
+  }
+
   private requireKnown(agentId: string): void {
     if (!this.hub.isKnownAgent(agentId)) {
       throw new MeshCallError("not_found", `Unknown agent: ${agentId}`, { retryable: false, details: { reason: "agent_not_found", agent_id: agentId } });
     }
   }
 
+  private customAgent(agentId: string) {
+    if (findCatalogAgent(this.catalog, agentId) !== undefined) return null;
+    return this.stateDb.getCustomAgent(agentId);
+  }
+
+  private effectiveProxyOf(agentId: string): ProxyConfig {
+    const custom = this.customAgent(agentId);
+    const config = this.stateDb.getAgentConfig(agentId);
+    if (custom) {
+      return config?.proxy ?? custom.proxy ?? { ...DEFAULT_PROXY_CONFIG };
+    }
+    return config?.proxy ?? { ...DEFAULT_PROXY_CONFIG };
+  }
+
   private isBuiltInCustomized(agentId: string): boolean {
-    if (this.stateDb.getCustomAgent(agentId)) return false;
+    if (this.customAgent(agentId)) return false;
     const cfg = this.stateDb.getAgentConfig(agentId);
     if (!cfg) return false;
     const hasArgs =
       agentSupportsArgs(this.catalog, agentId, null) && cfg.args !== null && cfg.args.length > 0;
     const hasEnv = cfg.env !== null && Object.keys(cfg.env).length > 0;
-    return cfg.command !== null || hasArgs || hasEnv;
+    const hasProxy =
+      cfg.proxy != null &&
+      (cfg.proxy.mode !== DEFAULT_PROXY_CONFIG.mode || cfg.proxy.url !== null || cfg.proxy.noProxy !== null);
+    return cfg.command !== null || hasArgs || hasEnv || hasProxy;
   }
 
   private infoOf(
@@ -627,13 +966,14 @@ export class AgentsService {
       scratch_dirs: this.hub.effectiveScratchDirs(agentId),
       default_scratch_dirs: this.hub.defaultScratchDirs(agentId),
       agy_app_data_dir: this.hub.effectiveAgyAppDataDir(agentId),
+      auto_title: this.hub.effectiveAutoTitle(agentId),
       usage_supported: usageAgentOf(agentId) !== undefined,
       cc_switch_supported: ccApp !== undefined,
     };
   }
 
   private settingsOf(agentId: string) {
-    const custom = this.stateDb.getCustomAgent(agentId);
+    const custom = this.customAgent(agentId);
     if (custom) {
       return {
         agent_id: agentId,
@@ -649,6 +989,7 @@ export class AgentsService {
         scratch_dirs: this.hub.effectiveScratchDirs(agentId),
         default_scratch_dirs: [],
         agy_app_data_dir: null,
+        proxy: proxyConfigToWire(this.effectiveProxyOf(agentId)),
         updated_at: custom.updatedAt,
       };
     }
@@ -669,6 +1010,8 @@ export class AgentsService {
       scratch_dirs: this.hub.effectiveScratchDirs(agentId),
       default_scratch_dirs: this.hub.defaultScratchDirs(agentId),
       agy_app_data_dir: this.hub.effectiveAgyAppDataDir(agentId),
+      auto_title: this.hub.effectiveAutoTitle(agentId),
+      proxy: proxyConfigToWire(this.effectiveProxyOf(agentId)),
       updated_at: config?.updatedAt ?? null,
     };
   }
@@ -736,7 +1079,11 @@ export class AgentsService {
           });
           continue;
         }
-        if (!this.hub.isKnownAgent(next)) continue;
+        if (!this.hub.isKnownAgent(next)) {
+          const snapshot = await this.list_(false);
+          yield { type: "snapshot" as const, agents: snapshot.agents };
+          continue;
+        }
         yield { type: "upsert" as const, agent: this.infoOf(next, this.hub.lastScanEntries()) };
       }
     } finally {
@@ -778,7 +1125,7 @@ export class AgentsService {
   // ── Settings ───────────────────────────────────────────────────────────────────────────────────────────────────
 
   @query({
-    description: "Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs and Antigravity storage dir.",
+    description: "Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs, Antigravity storage dir and automatic titles where supported.",
     input: { agent_id: z.string().min(1) },
     output: AgentSettingsSchema,
   })
@@ -790,7 +1137,7 @@ export class AgentsService {
 
   @mutates({
     description:
-      "Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir use null to clear to defaults; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.",
+      "Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir / auto_title use null to clear to defaults. env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.",
     idempotent: true,
     input: {
       agent_id: z.string().min(1),
@@ -802,6 +1149,8 @@ export class AgentsService {
       restart_if_running: z.boolean().optional(),
       scratch_dirs: z.array(z.string()).nullable().optional(),
       agy_app_data_dir: AgyAppDataDirSchema.nullable().optional(),
+      auto_title: z.boolean().nullable().optional(),
+      proxy: ProxySettingsInputSchema.nullable().optional(),
     },
     output: AgentSettingsResultSchema,
   })
@@ -815,16 +1164,33 @@ export class AgentsService {
     restart_if_running: boolean | undefined,
     scratch_dirs: string[] | null | undefined,
     agy_app_data_dir: AgyAppDataDir | null | undefined,
+    auto_title: boolean | null | undefined,
+    proxy: z.infer<typeof ProxySettingsInputSchema> | null | undefined,
     ctx: RpcContext,
   ) {
     this.assertAllowed(ctx);
     this.requireKnown(agent_id);
-    const custom = this.stateDb.getCustomAgent(agent_id);
+    const custom = this.customAgent(agent_id);
     if (!agentSupportsArgs(this.catalog, agent_id, custom) && args !== undefined && args !== null && args.length > 0) {
       throw invalid(`${agent_id} does not support custom CLI arguments`, "args_unsupported");
     }
     if (agy_app_data_dir !== undefined && agy_app_data_dir !== null && agent_id !== "antigravity") {
       throw invalid(`${agent_id} does not support agy_app_data_dir`, "agy_app_data_dir_unsupported");
+    }
+    if (auto_title !== undefined && this.hub.effectiveAutoTitle(agent_id) === undefined) {
+      throw invalid(`${agent_id} does not support auto_title`, "auto_title_unsupported");
+    }
+    let normalizedProxy: ProxyConfig | null | undefined = undefined;
+    if (proxy !== undefined) {
+      if (proxy === null) {
+        normalizedProxy = null;
+      } else {
+        try {
+          normalizedProxy = validateProxyConfigInput(proxy);
+        } catch (err) {
+          throw invalid(err instanceof Error ? err.message : "Invalid proxy settings", "invalid_proxy");
+        }
+      }
     }
     let normalizedScratchDirs: string[] | null | undefined = undefined;
     if (scratch_dirs !== undefined) {
@@ -865,8 +1231,12 @@ export class AgentsService {
           args: args === undefined ? custom.args : (args ?? []),
           env: touchesEnv ? mergeEnv(custom.env) : custom.env,
           scratchDirs: normalizedScratchDirs === undefined ? custom.scratchDirs : (normalizedScratchDirs ?? []),
+          ...(normalizedProxy !== undefined ? { proxy: normalizedProxy } : {}),
           enabled: custom.enabled,
         });
+        if (normalizedProxy !== undefined && this.stateDb.getAgentConfig(agent_id)) {
+          this.stateDb.upsertAgentConfig(agent_id, { proxy: normalizedProxy });
+        }
       } else {
         const existing = this.stateDb.getAgentConfig(agent_id);
         this.stateDb.upsertAgentConfig(agent_id, {
@@ -875,6 +1245,8 @@ export class AgentsService {
           ...(touchesEnv ? { env: mergeEnv(existing?.env) } : {}),
           ...(normalizedScratchDirs !== undefined ? { scratchDirs: normalizedScratchDirs } : {}),
           ...(agy_app_data_dir !== undefined ? { agyAppDataDir: agy_app_data_dir } : {}),
+          ...(auto_title !== undefined ? { autoTitle: auto_title } : {}),
+          ...(normalizedProxy !== undefined ? { proxy: normalizedProxy } : {}),
         });
       }
       if (normalizedScratchDirs !== undefined) {
@@ -883,12 +1255,12 @@ export class AgentsService {
       if (agy_app_data_dir !== undefined) {
         this.hub.applyAgyAppDataDir(agent_id);
       }
-      const launchChanged = command !== undefined || args !== undefined || touchesEnv;
-      if (touchesEnv) this.cacheDb.invalidateSubscriptionUsage(agent_id);
+      const launchChanged = command !== undefined || args !== undefined || touchesEnv || normalizedProxy !== undefined;
+      if (touchesEnv || normalizedProxy !== undefined) this.invalidateUsage(agent_id);
       const outcome = launchChanged
         ? await this.hub.onAgentSettingsChanged(agent_id, { restartIfRunning: restart_if_running === true })
         : { restart_required: false, restarted: false };
-      if (launchChanged || normalizedScratchDirs !== undefined || agy_app_data_dir !== undefined) {
+      if (launchChanged || name !== undefined || normalizedScratchDirs !== undefined || agy_app_data_dir !== undefined || auto_title !== undefined) {
         this.hub.notifyAgentChanged(agent_id);
       }
       return { settings: this.settingsOf(agent_id), ...outcome };
@@ -910,6 +1282,7 @@ export class AgentsService {
       args: z.array(z.string()).optional(),
       env: z.record(z.string(), z.string()).optional(),
       enabled: z.boolean().optional(),
+      proxy: ProxySettingsInputSchema.nullable().optional(),
     },
     output: AgentInfoSchema,
   })
@@ -921,12 +1294,21 @@ export class AgentsService {
     args: string[] | undefined,
     env: Record<string, string> | undefined,
     enabled: boolean | undefined,
+    proxy: z.infer<typeof ProxySettingsInputSchema> | null | undefined,
     ctx: RpcContext,
   ) {
     this.assertAllowed(ctx);
     if (!AGENT_ID_PATTERN.test(agent_id)) throw invalid("agent_id must be letters, digits, '_', '.' or '-' (no ':')", "invalid_agent_id");
     if (this.hub.isKnownAgent(agent_id)) {
       throw new MeshCallError("failed_precondition", `An agent with id ${agent_id} already exists`, { retryable: false, details: { reason: "agent_exists", agent_id } });
+    }
+    let normalizedProxy: ProxyConfig | null = null;
+    if (proxy !== undefined && proxy !== null) {
+      try {
+        normalizedProxy = validateProxyConfigInput(proxy);
+      } catch (err) {
+        throw invalid(err instanceof Error ? err.message : "Invalid proxy settings", "invalid_proxy");
+      }
     }
     this.stateDb.upsertCustomAgent({
       agentId: agent_id,
@@ -935,11 +1317,13 @@ export class AgentsService {
       command,
       args: args ?? [],
       env: env ?? {},
+      proxy: normalizedProxy,
       enabled: false,
     });
     this.cacheDb.invalidateAgentsScan();
     if (enabled) await this.hub.enableAgent(agent_id);
     const scan = await this.hub.scan(true);
+    this.hub.notifyAgentChanged(agent_id);
     return this.infoOf(agent_id, scan);
   }
 
@@ -951,7 +1335,7 @@ export class AgentsService {
   })
   async remove_custom(agent_id: string, ctx: RpcContext) {
     this.assertAllowed(ctx);
-    if (!this.stateDb.getCustomAgent(agent_id)) {
+    if (!this.customAgent(agent_id)) {
       if (findCatalogAgent(this.catalog, agent_id)) throw invalid("built-in agents cannot be removed", "builtin_agent");
       return { agent_id, removed: false };
     }
@@ -959,6 +1343,9 @@ export class AgentsService {
     this.hub.purgeAgentSessions(agent_id);
     const removed = this.stateDb.removeCustomAgent(agent_id);
     await this.hub.onAgentSettingsChanged(agent_id);
+    if (removed) {
+      this.hub.notifyAgentChanged(agent_id);
+    }
     return { agent_id, removed };
   }
 
@@ -1011,11 +1398,89 @@ export class AgentsService {
     return this.infoNow(agent_id);
   }
 
-  // ── Install & sign-in ──────────────────────────────────────────────────────────────────────────────────────────
+  private async buildServiceProxyEnv(): Promise<NodeJS.ProcessEnv> {
+    const serviceProxy = this.stateDb.getSettings().serviceProxy;
+    const systemProxy: DetectedSystemProxy =
+      serviceProxy.mode === "system"
+        ? await this.detectSystemProxyFn().catch(() => ({
+            httpUrl: null,
+            httpsUrl: null,
+            socksUrl: null,
+            noProxy: null,
+            source: "none" as const,
+          }))
+        : { httpUrl: null, httpsUrl: null, socksUrl: null, noProxy: null, source: "none" };
+    return applyAgentProxyEnv(inheritedEnv(), serviceProxy, systemProxy);
+  }
+
+  private invalidateAgentUpdate(agentId: string): void {
+    this.updateGeneration.set(agentId, (this.updateGeneration.get(agentId) ?? 0) + 1);
+    this.inflightUpdates.delete(agentId);
+    this.cacheDb.invalidateAgentUpdates(agentId);
+  }
+
+  private checkOneAgentUpdateDetached(
+    agentId: string,
+    scanEntry: AgentScanEntry | undefined,
+    fingerprint: string,
+  ): Promise<AgentUpdateInfo> {
+    const gen = this.updateGeneration.get(agentId) ?? 0;
+    const existing = this.inflightUpdates.get(agentId);
+    if (existing && existing.generation === gen) {
+      return existing.promise;
+    }
+    const catalogAgent = findCatalogAgent(this.catalog, agentId) ?? null;
+    const promise = Promise.resolve()
+      .then(() =>
+        this.updateChecker({
+          agent: catalogAgent,
+          agentId,
+          installedVersion: scanEntry?.version ?? null,
+          program: this.stateDb.getAgentConfig(agentId)?.command ?? scanEntry?.program ?? null,
+          availableMethods: scanEntry?.install_methods ?? [],
+          platform: this.platform,
+          now: this.now,
+        }),
+      )
+      .catch(
+        (err): AgentUpdateInfo => ({
+          agent_id: agentId,
+          supported: Boolean(catalogAgent),
+          status: "error",
+          current_version: scanEntry?.version ?? null,
+          latest_version: null,
+          update_available: false,
+          can_update: false,
+          update_method: null,
+          update_command: null,
+          checked_at: new Date(this.now()).toISOString(),
+          cached: false,
+          error: err instanceof Error ? err.message : String(err),
+        }),
+      )
+      .then((info) => {
+        if (info.status !== "error" && (this.updateGeneration.get(agentId) ?? 0) === gen) {
+          try {
+            this.cacheDb.setAgentUpdate(agentId, info, fingerprint, info.checked_at ?? new Date(this.now()).toISOString());
+          } catch {
+            // Best-effort cache write (e.g. ignore if cacheDb was closed during shutdown).
+          }
+        }
+        return info;
+      })
+      .finally(() => {
+        const cur = this.inflightUpdates.get(agentId);
+        if (cur?.promise === promise) this.inflightUpdates.delete(agentId);
+      });
+    this.inflightUpdates.set(agentId, { generation: gen, promise });
+    return promise;
+  }
+
+  // ── Install, update & sign-in ──────────────────────────────────────────────────────────────────────────────────
 
   @mutates({
     description:
-      "Install a built-in agent with one of the catalog's install commands for this platform (method id, default: the preferred one). Commands come from the catalog, never from the client. Waits for the installer and returns the end of its output.",
+      "Install a built-in agent with one of the catalog's install commands for this platform (method id, default: the preferred one). Commands come from the catalog, never from the client, and honor the device's service proxy. Waits for the installer and returns the end of its output.",
     input: { agent_id: z.string().min(1), method: z.enum(["script", "npm", "brew", "winget", "uv"]).optional() },
     output: InstallAgentResponseSchema,
   })
@@ -1031,22 +1496,300 @@ export class AgentsService {
     }
     this.installing.add(agent_id);
     try {
-      const result = await this.installRunner(chosen.command, {
-        timeoutMs: INSTALL_TIMEOUT_MS,
-        signal: ctx.signal,
-      });
+      const env = await this.buildServiceProxyEnv();
+      const parsedNpm = chosen.id === "npm" ? parseCatalogNpmCommand(chosen.command) : null;
+      const useManagedNpm = Boolean(parsedNpm && (this.managedNpmRunner !== undefined || !this.hasCustomInstallRunner));
+      const result: InstallRunResult = useManagedNpm && parsedNpm
+        ? await (this.managedNpmRunner ?? runManagedNpmInstall)({
+            packageSpec: parsedNpm.packageSpec,
+            extraFlags: parsedNpm.extraFlags,
+            env,
+            fetchImpl: createProxyFetch(() => this.stateDb.getSettings().serviceProxy),
+            timeoutMs: INSTALL_TIMEOUT_MS,
+            signal: ctx.signal,
+            platform: this.platform === "windows" ? "win32" : this.platform === "macos" ? "darwin" : "linux",
+          })
+        : await this.installRunner(prepareInstallCommandForPlatform(chosen.command, chosen.id, this.platform), {
+            timeoutMs: INSTALL_TIMEOUT_MS,
+            signal: ctx.signal,
+            env,
+          });
+      clearBadExecutableCache();
+      this.invalidateAgentUpdate(agent_id);
       const scan = await this.hub.scan(true);
-      const installed = scan.find((e) => e.agent_id === agent_id)?.installed ?? false;
-      const succeeded = result.exitCode === 0 && result.error === undefined;
+      const postEntry = scan.find((e) => e.agent_id === agent_id);
+      const installed = postEntry?.installed ?? false;
+      let succeeded = result.exitCode === 0 && result.error === undefined;
+      let errorMsg = result.error ?? null;
+      if (succeeded && postEntry?.program) {
+        const nodePlat: NodeJS.Platform =
+          this.platform === "windows" ? "win32" : this.platform === "macos" ? "darwin" : "linux";
+        const check = await verifyInstalledAgentBinary(postEntry.program, { env, platform: nodePlat });
+        if (!check.ok) {
+          succeeded = false;
+          errorMsg = `Installed executable appears corrupted or incomplete (${check.reason}). Clear your package manager cache and reinstall.`;
+        }
+      }
       this.cacheDb.invalidateAgentCaps(agent_id);
       return {
         agent_id,
         method: chosen.id,
         state: succeeded ? ("succeeded" as const) : ("failed" as const),
         exit_code: result.exitCode,
-        error: result.error ?? null,
+        error: errorMsg,
         output: result.output.slice(-KEPT_OUTPUT),
         installed,
+      };
+    } finally {
+      this.installing.delete(agent_id);
+    }
+  }
+
+  @query({
+    description:
+      "Check for available updates for installed built-in agents (all installed agents when agent_id is omitted). Results are cached on the device for 6 hours unless force is true; network probes honor the device's service proxy.",
+    input: {
+      agent_id: z.string().min(1).optional(),
+      force: z.boolean().optional(),
+    },
+    output: CheckAgentUpdatesResponseSchema,
+  })
+  async check_updates(agent_id: string | undefined, force: boolean | undefined, ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    if (agent_id) this.requireKnown(agent_id);
+    const scan =
+      force === true
+        ? await this.hub.scan(true)
+        : this.hub.lastScanEntries().length > 0
+          ? this.hub.lastScanEntries()
+          : await this.hub.scan(false);
+
+    const targets = agent_id
+      ? [agent_id]
+      : scan
+          .filter((entry) => entry.kind === "builtin" && entry.installed)
+          .map((entry) => entry.agent_id);
+
+    const scanById = new Map(scan.map((entry) => [entry.agent_id, entry]));
+    const results: AgentUpdateInfo[] = new Array(targets.length);
+    let cursor = 0;
+    const concurrency = Math.min(5, Math.max(1, targets.length));
+
+    const worker = async () => {
+      while (true) {
+        const idx = cursor;
+        cursor += 1;
+        if (idx >= targets.length) break;
+        const id = targets[idx]!;
+        const entry = scanById.get(id);
+        const program = this.stateDb.getAgentConfig(id)?.command ?? entry?.program ?? null;
+        const fp = `${entry?.version ?? ""}|${program ?? ""}|${this.platform}`;
+        if (!force) {
+          const cached = this.cacheDb.getAgentUpdate<AgentUpdateInfo>(id);
+          if (cached && cached.sourceFingerprint === fp && cached.data.status !== "error") {
+            const ageMs = this.now() - Date.parse(cached.updatedAt);
+            if (Number.isFinite(ageMs) && ageMs < AGENT_UPDATE_CACHE_TTL_MS) {
+              results[idx] = { ...cached.data, cached: true };
+              continue;
+            }
+          }
+        }
+        results[idx] = await awaitWithSignal(
+          this.checkOneAgentUpdateDetached(id, entry, fp),
+          ctx.signal,
+        );
+      }
+    };
+
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    return { updates: results };
+  }
+
+  @mutates({
+    description:
+      "One-click update an installed built-in agent using its detected package manager or native updater (honoring the device's service proxy), rescan its version, and restart it if it was running.",
+    input: { agent_id: z.string().min(1) },
+    output: UpdateAgentResponseSchema,
+  })
+  async update(agent_id: string, ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    this.requireKnown(agent_id);
+    const catalogAgent = findCatalogAgent(this.catalog, agent_id);
+    if (!catalogAgent) {
+      throw invalid(`${agent_id} does not support one-click updates`, "update_unsupported");
+    }
+    const preScan =
+      this.hub.lastScanEntries().length > 0 ? this.hub.lastScanEntries() : await this.hub.scan(false);
+    const entry = preScan.find((e) => e.agent_id === agent_id);
+    if (!entry?.installed) {
+      throw new MeshCallError("failed_precondition", `${catalogAgent.name} is not installed on this device`, {
+        retryable: false,
+        details: { reason: "agent_not_installed", agent_id },
+      });
+    }
+    const program = this.stateDb.getAgentConfig(agent_id)?.command ?? entry.program;
+    const plan = resolveAgentUpdatePlan({
+      agent: catalogAgent,
+      program,
+      platform: this.platform,
+      availableMethods: entry.install_methods,
+    });
+    if (!plan) {
+      throw new MeshCallError("failed_precondition", `${catalogAgent.name} does not have an available updater on this device`, {
+        retryable: false,
+        details: { reason: "update_unsupported", agent_id },
+      });
+    }
+    if (this.installing.has(agent_id)) {
+      throw new MeshCallError("failed_precondition", `${catalogAgent.name} is already being installed or updated`, {
+        retryable: false,
+        details: { reason: "install_in_progress", agent_id },
+      });
+    }
+
+    this.installing.add(agent_id);
+    const previousVersion = entry.version;
+    const runtimeBefore = this.hub.runtimeInfo(agent_id);
+    const wasRunning =
+      runtimeBefore.enabled && (runtimeBefore.status === "running" || runtimeBefore.status === "starting");
+    const mustStopBeforeSwap = Boolean(plan.stagedBinary) || this.platform === "windows";
+    const shouldDropBeforeSwap = mustStopBeforeSwap && (wasRunning || (this.platform === "windows" && runtimeBefore.status !== "disabled"));
+    let stoppedBeforeUpdate = false;
+
+    const sleepBrief = async (ms: number): Promise<void> => {
+      if (ms <= 0 || ctx.signal.aborted) return;
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, ms);
+        const onAbort = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        ctx.signal.addEventListener("abort", onAbort, { once: true });
+      });
+    };
+
+    const stopCodexDaemonIfWindows = async (env: NodeJS.ProcessEnv): Promise<void> => {
+      if (this.platform !== "windows" || agent_id !== "codex" || ctx.signal.aborted) return;
+      try {
+        await this.installRunner(buildCodexDaemonStopCommand(program, "windows"), {
+          timeoutMs: 5_000,
+          signal: ctx.signal,
+          env,
+        });
+      } catch {
+        // Older Codex builds lack `app-server daemon stop`; ignore best-effort failures.
+      }
+    };
+
+    try {
+      if (shouldDropBeforeSwap) {
+        await this.hub.dropRuntime(agent_id);
+        stoppedBeforeUpdate = true;
+      }
+      const env = await this.buildServiceProxyEnv();
+      if (this.platform === "windows") {
+        await stopCodexDaemonIfWindows(env);
+        if (stoppedBeforeUpdate || agent_id === "codex") {
+          await sleepBrief(this.windowsUpdateSettleMs);
+        }
+      }
+      let effectiveMethod = plan.method;
+      const executeUpdatePlan = async (): Promise<InstallRunResult> => {
+        if (plan.managedNpm && (this.managedNpmRunner !== undefined || !this.hasCustomInstallRunner)) {
+          return (this.managedNpmRunner ?? runManagedNpmInstall)({
+            packageSpec: plan.managedNpm.packageSpec,
+            extraFlags: plan.managedNpm.extraFlags,
+            env,
+            fetchImpl: createProxyFetch(() => this.stateDb.getSettings().serviceProxy),
+            timeoutMs: INSTALL_TIMEOUT_MS,
+            signal: ctx.signal,
+            platform: this.platform === "windows" ? "win32" : this.platform === "macos" ? "darwin" : "linux",
+          });
+        }
+        return runAgentUpdatePlan(plan, {
+          runner: this.installRunner,
+          timeoutMs: INSTALL_TIMEOUT_MS,
+          signal: ctx.signal,
+          env,
+          platform: this.platform,
+        });
+      };
+      let result = await executeUpdatePlan();
+      if (
+        this.platform === "windows" &&
+        !ctx.signal.aborted &&
+        (result.exitCode !== 0 || result.error !== undefined) &&
+        isWindowsFileLockOutput(result)
+      ) {
+        await stopCodexDaemonIfWindows(env);
+        await sleepBrief(this.windowsUpdateRetryDelayMs);
+        result = await executeUpdatePlan();
+      }
+      if (
+        agent_id === "codex" &&
+        plan.method === "native" &&
+        !ctx.signal.aborted &&
+        (result.exitCode !== 0 || result.error !== undefined)
+      ) {
+        const detectedManager = detectCodexExternalManagerFromOutput(result.output);
+        if (detectedManager) {
+          const fallbackCmd = buildExternalNodeManagerUpgradeCommand(
+            detectedManager,
+            "@openai/codex@latest",
+            this.platform,
+          );
+          effectiveMethod = "npm";
+          result = await this.installRunner(fallbackCmd, {
+            timeoutMs: INSTALL_TIMEOUT_MS,
+            signal: ctx.signal,
+            env,
+          });
+        }
+      }
+      let succeeded = result.exitCode === 0 && result.error === undefined;
+      let errorMsg = result.error ?? null;
+      clearBadExecutableCache();
+      this.cacheDb.invalidateAgentsScan();
+      this.cacheDb.invalidateAgentCaps(agent_id);
+      this.invalidateAgentUpdate(agent_id);
+      const postScan = await this.hub.scan(true);
+      const postEntry = postScan.find((e) => e.agent_id === agent_id);
+      const postVersion = postEntry?.version ?? null;
+      const postProgram = this.stateDb.getAgentConfig(agent_id)?.command ?? postEntry?.program ?? program;
+
+      let binaryCorrupted = false;
+      if (succeeded && postProgram) {
+        const nodePlat: NodeJS.Platform =
+          this.platform === "windows" ? "win32" : this.platform === "macos" ? "darwin" : "linux";
+        const check = await verifyInstalledAgentBinary(postProgram, { env, platform: nodePlat });
+        if (!check.ok) {
+          succeeded = false;
+          binaryCorrupted = true;
+          errorMsg = `Updated executable appears corrupted or incomplete (${check.reason}). Clear your package manager cache and reinstall.`;
+        }
+      }
+
+      let restarted = false;
+      if (wasRunning && !binaryCorrupted && (succeeded || stoppedBeforeUpdate)) {
+        try {
+          await this.hub.restartAgent(agent_id);
+          restarted = true;
+        } catch {
+          restarted = false;
+        }
+      }
+      this.hub.notifyAgentChanged(agent_id);
+
+      return {
+        agent_id,
+        method: effectiveMethod,
+        state: succeeded ? ("succeeded" as const) : ("failed" as const),
+        exit_code: result.exitCode,
+        error: errorMsg,
+        output: result.output.slice(-KEPT_OUTPUT),
+        previous_version: previousVersion,
+        version: postVersion,
+        restarted,
       };
     } finally {
       this.installing.delete(agent_id);
@@ -1075,8 +1818,15 @@ export class AgentsService {
         const program =
           this.stateDb.getAgentConfig(agent_id)?.command ??
           scan.find((e) => e.agent_id === agent_id)?.program ??
+          findProgram(catalogAgent.programs, {
+            folders: [...(catalogAgent.folders ?? []), ...MANAGED_TOOLS_CATALOG_FOLDERS],
+          }) ??
           catalogAgent.programs[0] ??
           agent_id;
+        const resolved = resolveSpawnCommand(program, [...catalogAgent.login]);
+        if (!resolved.windowsVerbatimArguments) {
+          return { status: "terminal" as const, terminal: { command: resolved.file, args: resolved.args } };
+        }
         return { status: "terminal" as const, terminal: { command: program, args: [...catalogAgent.login] } };
       }
       if (!method_id) throw invalid("method_id is required", "method_required");
@@ -1116,7 +1866,7 @@ export class AgentsService {
             },
           );
         });
-        this.cacheDb.invalidateSubscriptionUsage(agent_id);
+        this.invalidateUsage(agent_id);
         return result.status === "authenticated"
           ? { status: "authenticated" as const, ...(result.account_label ? { account_label: result.account_label } : {}) }
           : {
@@ -1175,15 +1925,30 @@ export class AgentsService {
     const scan = await this.hub.scan(false).catch(() => this.hub.lastScanEntries());
     const scanEntry = scan.find((e) => e.agent_id === agent_id);
     const config = this.stateDb.getAgentConfig(agent_id);
-    const custom = this.stateDb.getCustomAgent(agent_id);
+    const custom = this.customAgent(agent_id);
     const program = config?.command ?? custom?.command ?? scanEntry?.program ?? null;
     const env = custom?.env ?? config?.env ?? undefined;
     const installed = Boolean(scanEntry?.installed || config?.command);
     const cachedUsageRow = this.cacheDb.getSubscriptionUsage<SubscriptionUsage>(agent_id);
+    const cachedUsageTtl = cachedUsageRow?.data.status === "ok" ? USAGE_TTL_MS : USAGE_NON_OK_TTL_MS;
     const cachedUsage =
-      cachedUsageRow && this.now() - Date.parse(cachedUsageRow.updatedAt) < USAGE_TTL_MS
+      cachedUsageRow && this.now() - Date.parse(cachedUsageRow.updatedAt) < cachedUsageTtl
         ? cachedUsageRow.data
         : undefined;
+    let activeProvider: ActiveAgentProviderHint | null = null;
+    const ccApp = ccSwitchAppOf(agent_id);
+    if (ccApp) {
+      try {
+        const listed = this.ccSwitch.list(ccApp);
+        const cur = listed.providers.find((p) => p.current);
+        if (cur) {
+          activeProvider = { name: cur.name, hasKey: cur.hasKey, official: cur.official };
+        }
+      } catch {
+        activeProvider = null;
+      }
+    }
+    const magpieAuth = await this.magpie.readAuthHint(agent_id).catch(() => null);
     try {
       return await this.authStatusReader({
         agentId: agent_id,
@@ -1191,8 +1956,13 @@ export class AgentsService {
         installed,
         program,
         env,
+        activeProvider,
+        magpieAuth,
         runtimeDescriptor: this.hub.lastDescriptor(agent_id),
         cachedUsage,
+        ...(agent_id === "antigravity"
+          ? { readUsage: () => this.fetchUsageDetached("antigravity", "antigravity") }
+          : {}),
         signal: ctx.signal,
       });
     } catch (err) {
@@ -1237,7 +2007,8 @@ export class AgentsService {
             : undefined,
         signal: ctx.signal,
       });
-      this.cacheDb.invalidateSubscriptionUsage(agent_id);
+      this.stateDb.deleteLastSessionConfig(agent_id);
+      this.invalidateUsage(agent_id);
       this.cacheDb.invalidateAgentCaps(agent_id);
       let restarted = false;
       if (this.hub.runtimeInfo(agent_id).status === "running") {
@@ -1454,12 +2225,12 @@ export class AgentsService {
     restart_if_running: boolean | undefined,
     ctx: RpcContext,
   ) {
-    this.assertAllowed(ctx);
+    this.assertOwner(ctx, "magpie_set_agent_model");
     const app = this.requireProviderApp(agent_id);
     try {
       const switched = this.ccSwitch.switch(app, provider_id);
       // Clear any legacy AA-only override so managed processes also read the switched live config.
-      const custom = this.stateDb.getCustomAgent(agent_id);
+      const custom = this.customAgent(agent_id);
       if (custom && custom.providerId !== null) {
         this.stateDb.upsertCustomAgent({ ...custom, providerId: null });
       } else {
@@ -1468,7 +2239,8 @@ export class AgentsService {
           this.stateDb.upsertAgentConfig(agent_id, { providerId: null });
         }
       }
-      this.cacheDb.invalidateSubscriptionUsage(agent_id);
+      this.stateDb.deleteLastSessionConfig(agent_id);
+      this.invalidateUsage(agent_id);
       this.cacheDb.invalidateAgentCaps(agent_id);
       const outcome = await this.hub.onAgentSettingsChanged(agent_id, {
         restartIfRunning: restart_if_running === true,
@@ -1554,9 +2326,10 @@ export class AgentsService {
         this.stateDb.deleteProviderBinding(agent_id, saved.id);
       }
       if (provider_id && saved.current) {
-        this.cacheDb.invalidateSubscriptionUsage(agent_id);
+        this.stateDb.deleteLastSessionConfig(agent_id);
+        this.invalidateUsage(agent_id);
         this.cacheDb.invalidateAgentCaps(agent_id);
-        await this.hub.onAgentSettingsChanged(agent_id, { force: true });
+        await this.hub.onAgentSettingsChanged(agent_id, { restartIfRunning: true, force: true });
         this.hub.notifyAgentChanged(agent_id);
       }
       return this.providerInfo(saved, binding, caps.defaultFormat);
@@ -1588,9 +2361,54 @@ export class AgentsService {
 
   // ── Subscription usage ─────────────────────────────────────────────────────────────────────────────────────────
 
+  private invalidateUsage(agentId: string): void {
+    this.usageGeneration.set(agentId, (this.usageGeneration.get(agentId) ?? 0) + 1);
+    const agent = usageAgentOf(agentId);
+    if (agent) this.inflightUsage.delete(agent);
+    this.cacheDb.invalidateSubscriptionUsage(agentId);
+  }
+
+  /**
+   * Starts (or joins) a detached per-agent usage fetch that runs to completion even if the requesting RPC
+   * disconnects or times out. Successful / auth-state results are persisted to `cache.db` so later calls return
+   * immediately from device cache.
+   */
+  private fetchUsageDetached(agentId: string, agent: UsageAgent): Promise<SubscriptionUsage> {
+    const gen = this.usageGeneration.get(agentId) ?? 0;
+    const existing = this.inflightUsage.get(agent);
+    if (existing && existing.generation === gen) {
+      return existing.promise;
+    }
+    const promise = Promise.resolve()
+      .then(() => this.usageReader(agent))
+      .catch((err): SubscriptionUsage => ({
+        agent,
+        status: "error",
+        windows: [],
+        error: err instanceof Error ? err.message : String(err),
+        queriedAt: this.now(),
+      }))
+      .then((usage) => {
+        if (usage.status !== "error" && (this.usageGeneration.get(agentId) ?? 0) === gen) {
+          try {
+            this.cacheDb.setSubscriptionUsage(agentId, usage, null, new Date(this.now()).toISOString());
+          } catch {
+            // Best-effort cache write (e.g. ignore if cacheDb was closed during connector shutdown).
+          }
+        }
+        return usage;
+      })
+      .finally(() => {
+        const cur = this.inflightUsage.get(agent);
+        if (cur?.promise === promise) this.inflightUsage.delete(agent);
+      });
+    this.inflightUsage.set(agent, { generation: gen, promise });
+    return promise;
+  }
+
   @mutates({
     description:
-      "Read how much of the Claude Code / Codex / Antigravity subscription has been used (read-only: never signs in or refreshes tokens). Cached for 60s in cache.db; refresh=true bypasses the cache.",
+      "Read how much of the Claude Code / Codex / Antigravity subscription has been used (read-only: never signs in or refreshes tokens). Cached in cache.db (served immediately with detached background refresh when stale); refresh=true forces a live read.",
     idempotent: true,
     input: { agent_id: z.string().min(1), refresh: z.boolean().optional() },
     output: SubscriptionUsageResponseSchema,
@@ -1618,12 +2436,272 @@ export class AgentsService {
     });
     if (!refresh) {
       const cached = this.cacheDb.getSubscriptionUsage<SubscriptionUsage>(agent_id);
-      if (cached && this.now() - Date.parse(cached.updatedAt) < USAGE_TTL_MS) {
+      if (cached) {
+        const ttlMs = cached.data.status === "ok" ? USAGE_TTL_MS : USAGE_NON_OK_TTL_MS;
+        const ageMs = this.now() - Date.parse(cached.updatedAt);
+        if (!Number.isFinite(ageMs) || ageMs >= ttlMs) {
+          // Stale-while-revalidate: serve the latest device-cached snapshot immediately and refresh in the background.
+          void this.fetchUsageDetached(agent_id, agent);
+        }
         return { agent_id, supported: true, cached: true, usage: shape(cached.data) };
       }
     }
-    const usage = await this.usageReader(agent);
-    if (usage.status !== "error") this.cacheDb.setSubscriptionUsage(agent_id, usage);
+    const usage = await awaitWithSignal(this.fetchUsageDetached(agent_id, agent), ctx.signal);
     return { agent_id, supported: true, cached: false, usage: shape(usage) };
+  }
+
+  // ── Magpie Model Gateway RPCs (owner-only) ────────────────────────────────────────────────────────────────────
+
+  private toMagpieMeshError(err: unknown): MeshCallError {
+    if (err instanceof MeshCallError) return err;
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.startsWith("magpie_not_installed:")) {
+      return new MeshCallError("failed_precondition", msg.replace(/^magpie_not_installed:\s*/, ""), {
+        retryable: false,
+        details: { reason: "magpie_not_installed" },
+      });
+    }
+    if (msg.startsWith("unsupported_agent:")) {
+      return new MeshCallError("invalid_argument", msg.replace(/^unsupported_agent:\s*/, ""), {
+        retryable: false,
+        details: { reason: "unsupported_agent" },
+      });
+    }
+    if (msg.includes("Refusing to remove non-AA Magpie provider") || msg.includes("Refusing to write non-AA")) {
+      return new MeshCallError("invalid_argument", msg, {
+        retryable: false,
+        details: { reason: "magpie_provider_protected" },
+      });
+    }
+    return new MeshCallError("internal", msg, { retryable: false, details: { reason: "magpie_error" } });
+  }
+
+  @query({
+    description:
+      "Read the local Magpie model gateway status: binary installation source/version, running state, ownership (`managed` vs `attached`), gateway URL, and supported agents.",
+    input: {},
+    output: MagpieStatusSchema,
+  })
+  async magpie_status(ctx: RpcContext) {
+    this.assertOwner(ctx, "magpie_status");
+    try {
+      return await this.magpie.status();
+    } catch (err) {
+      throw this.toMagpieMeshError(err);
+    }
+  }
+
+  @mutates({
+    description:
+      "Download, SHA-256 verify, and install (or update) the AA-managed `magpie-cli` binary into `~/.agents-anywhere/bin/magpie` (ModelScope CN mirror first, GitHub Release fallback).",
+    idempotent: true,
+    input: { version: z.string().min(1).optional() },
+    output: MagpieInstallResponseSchema,
+  })
+  async magpie_install(version: string | undefined, ctx: RpcContext) {
+    this.assertOwner(ctx, "magpie_install");
+    try {
+      const installed = await this.magpie.install({
+        ...(version ? { version } : {}),
+        ...(ctx.signal ? { signal: ctx.signal } : {}),
+      });
+      const status = await this.magpie.status();
+      return {
+        path: installed.path,
+        version: installed.version,
+        sha256: installed.sha256,
+        download_source: installed.downloadSource,
+        status,
+      };
+    } catch (err) {
+      throw this.toMagpieMeshError(err);
+    }
+  }
+
+  @mutates({
+    description:
+      "Ensure the local Magpie model gateway is running: attaches to an existing Magpie Desktop / daemon if already serving, or starts a managed headless `magpie serve` process.",
+    idempotent: true,
+    input: {},
+    output: MagpieStatusSchema,
+  })
+  async magpie_start(ctx: RpcContext) {
+    this.assertOwner(ctx, "magpie_start");
+    try {
+      return await this.magpie.ensureRunning();
+    } catch (err) {
+      throw this.toMagpieMeshError(err);
+    }
+  }
+
+  @mutates({
+    description:
+      "Stop the Connector-managed `magpie serve` process if running. Never stops an externally owned (`attached`) Magpie Desktop or daemon.",
+    idempotent: true,
+    input: {},
+    output: MagpieStatusSchema,
+  })
+  async magpie_stop(ctx: RpcContext) {
+    this.assertOwner(ctx, "magpie_stop");
+    try {
+      await this.magpie.stop();
+      return await this.magpie.status();
+    } catch (err) {
+      throw this.toMagpieMeshError(err);
+    }
+  }
+
+  @query({
+    description:
+      "List all model providers configured in Magpie on this device (both AA-synced `aa-*` entries and the user's own Magpie providers). Never returns raw API keys.",
+    input: {},
+    output: MagpieListProvidersResponseSchema,
+  })
+  async magpie_list_providers(ctx: RpcContext) {
+    this.assertOwner(ctx, "magpie_list_providers");
+    try {
+      return { providers: this.magpie.listProviders() };
+    } catch (err) {
+      throw this.toMagpieMeshError(err);
+    }
+  }
+
+  @mutates({
+    description:
+      "Atomically upsert an AA-owned model provider (`aa-*`) into Magpie's `providers.json` (never modifying non-AA providers or exposing keys in process arguments) and trigger local agent catalog sync.",
+    idempotent: true,
+    input: {
+      source_provider_id: z.string().min(1),
+      magpie_provider_id: z.string().min(1).nullable().optional(),
+      name: z.string().min(1),
+      default_api_key: z.string().nullable().optional(),
+      endpoints: z.array(MagpieSyncEndpointInputSchema).min(1),
+      models: z.array(z.string().min(1)).optional(),
+      headers: z.record(z.string(), z.string()).optional(),
+      searches: z.boolean().optional(),
+      catalog: z.string().nullable().optional(),
+      off: z.boolean().optional(),
+    },
+    output: MagpieProviderSummarySchema,
+  })
+  async magpie_sync_provider(
+    source_provider_id: string,
+    magpie_provider_id: string | null | undefined,
+    name: string,
+    default_api_key: string | null | undefined,
+    endpoints: Array<{ protocol: "chat" | "responses" | "anthropic" | "gemini"; base_url: string; api_key?: string | null }>,
+    models: string[] | undefined,
+    headers: Record<string, string> | undefined,
+    searches: boolean | undefined,
+    catalog: string | null | undefined,
+    off: boolean | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertOwner(ctx, "magpie_sync_provider");
+    try {
+      return await this.magpie.syncProvider({
+        source_provider_id,
+        ...(magpie_provider_id !== undefined ? { magpie_provider_id } : {}),
+        name,
+        ...(default_api_key !== undefined ? { default_api_key } : {}),
+        endpoints,
+        ...(models !== undefined ? { models } : {}),
+        ...(headers !== undefined ? { headers } : {}),
+        ...(searches !== undefined ? { searches } : {}),
+        ...(catalog !== undefined ? { catalog } : {}),
+        ...(off !== undefined ? { off } : {}),
+      });
+    } catch (err) {
+      throw this.toMagpieMeshError(err);
+    }
+  }
+
+  @mutates({
+    description:
+      "Remove an AA-owned (`aa-*`) provider from Magpie on this device. Refuses to remove user-owned Magpie providers.",
+    destructive: true,
+    input: { provider_id: z.string().min(1) },
+    output: MagpieRemoveProviderResponseSchema,
+  })
+  async magpie_remove_provider(provider_id: string, ctx: RpcContext) {
+    this.assertOwner(ctx, "magpie_remove_provider");
+    try {
+      return await this.magpie.removeProvider(provider_id);
+    } catch (err) {
+      throw this.toMagpieMeshError(err);
+    }
+  }
+
+  @query({
+    description:
+      "List models available through the local Magpie model gateway, annotated with `native_match` (and sorted native-first) when `agent_id` is supplied.",
+    input: { agent_id: z.string().min(1).nullable().optional() },
+    output: MagpieListModelsResponseSchema,
+  })
+  async magpie_list_models(agent_id: string | null | undefined, ctx: RpcContext) {
+    this.assertOwner(ctx, "magpie_list_models");
+    try {
+      const target = agent_id?.trim() || null;
+      const models = await this.magpie.listModels(target);
+      return { agent_id: target, models };
+    } catch (err) {
+      throw this.toMagpieMeshError(err);
+    }
+  }
+
+  @query({
+    description: "Inspect Magpie model gateway wiring state for all 15 supported built-in agents on this device.",
+    input: {},
+    output: MagpieListAgentsResponseSchema,
+  })
+  async magpie_list_agents(ctx: RpcContext) {
+    this.assertOwner(ctx, "magpie_list_agents");
+    try {
+      const agents = await this.magpie.listAgentStates();
+      return { agents };
+    } catch (err) {
+      throw this.toMagpieMeshError(err);
+    }
+  }
+
+  @mutates({
+    description:
+      "Wire a supported agent to a Magpie model (`<provider>/<model>`) or reset it back to its official / default sign-in (`model_ref = null` or `\"default\"`). Optionally restarts the running agent.",
+    idempotent: true,
+    input: {
+      agent_id: z.string().min(1),
+      model_ref: z.string().nullable(),
+      restart_if_running: z.boolean().optional(),
+    },
+    output: MagpieSetAgentModelResponseSchema,
+  })
+  async magpie_set_agent_model(
+    agent_id: string,
+    model_ref: string | null,
+    restart_if_running: boolean | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertOwner(ctx, "magpie_set_agent_model");
+    this.requireKnown(agent_id);
+    try {
+      const res = await this.magpie.setAgentModel(agent_id, model_ref);
+      // Clear stale cached model/reasoning selections and subscription usage so the agent picks up the new gateway model cleanly.
+      this.stateDb.deleteLastSessionConfig(agent_id);
+      this.invalidateUsage(agent_id);
+      this.cacheDb.invalidateAgentCaps(agent_id);
+      const outcome = await this.hub.onAgentSettingsChanged(agent_id, {
+        restartIfRunning: restart_if_running === true,
+        force: true,
+      });
+      this.hub.notifyAgentChanged(agent_id);
+      return {
+        agent: res.agent,
+        gateway_running: res.gateway_running,
+        restart_required: res.restart_required || outcome.restart_required,
+        restarted: outcome.restarted,
+      };
+    } catch (err) {
+      throw this.toMagpieMeshError(err);
+    }
   }
 }

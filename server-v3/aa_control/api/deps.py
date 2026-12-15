@@ -14,6 +14,7 @@ from aa_control.services.drive_service import DriveCaller, DriveService
 from aa_control.services.mcp_service import McpService
 from aa_control.services.preview_service import PreviewService
 from aa_control.services.push_service import PushService
+from aa_control.services.share_service import ShareService
 
 
 def get_auth_service(request: Request) -> AuthService:
@@ -46,6 +47,10 @@ def get_admin_service(request: Request) -> AdminService:
 
 def get_push_service(request: Request) -> PushService:
     return request.app.state.push_service
+
+
+def get_share_service(request: Request) -> ShareService:
+    return request.app.state.share_service
 
 
 def bearer_token(authorization: str | None) -> str:
@@ -82,6 +87,28 @@ async def require_full_user_session(
     session: Annotated[AuthenticatedUserSession, Depends(current_user_session)],
 ) -> AuthenticatedUserSession:
     """Session dependency requiring a `full`-tier session (forbids `device`-tier tokens per spec §3)."""
+    if session.access_level != "full":
+        raise ForbiddenError(
+            "this operation requires a full user session (device-tier tokens are not permitted)",
+            code="full_access_required",
+        )
+    return session
+
+
+async def optional_full_user_session(
+    auth: Annotated[AuthService, Depends(get_auth_service)],
+    authorization: str | None = Header(default=None),
+) -> AuthenticatedUserSession | None:
+    """Authenticate an optional `full`-tier Bearer session; returns None only when no Authorization header is sent."""
+    if authorization is None or not authorization.strip():
+        return None
+    token = bearer_token(authorization)
+    if token.startswith("aamcp_"):
+        raise ForbiddenError(
+            "MCP tokens are not valid for user control-plane APIs",
+            code="oauth_app_forbidden",
+        )
+    session = await auth.authenticate_access_token_session(token)
     if session.access_level != "full":
         raise ForbiddenError(
             "this operation requires a full user session (device-tier tokens are not permitted)",

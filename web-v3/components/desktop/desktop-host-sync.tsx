@@ -16,6 +16,11 @@ import { KeychainAccessDialog } from "@/components/desktop/keychain-access-dialo
 import { useI18n } from "@/components/i18n-provider"
 import { getDesktopBridge, type DesktopThemeMode } from "@/lib/platform/desktop"
 import {
+  applySidebarTranslucencyToDocument,
+  normalizeSidebarTranslucencyLevel,
+  normalizeSidebarTranslucencyMaterial,
+} from "@/lib/platform/sidebar-translucency"
+import {
   applyPwaWcoToDocument,
   computePwaWcoMetrics,
   getWindowControlsOverlay,
@@ -32,8 +37,34 @@ export function DesktopHostSync() {
     const bridge = getDesktopBridge()
     if (!bridge) return
     document.documentElement.dataset.desktopPlatform = bridge.platform
+    let alive = true
+    void bridge.settings
+      .get()
+      .then((s) => {
+        if (!alive) return
+        const supported =
+          typeof s.sidebarTranslucencySupported === "boolean"
+            ? s.sidebarTranslucencySupported
+            : bridge.platform === "darwin"
+        applySidebarTranslucencyToDocument(
+          document,
+          {
+            enabled: supported && s.sidebarTranslucency !== false,
+            level: normalizeSidebarTranslucencyLevel(s.sidebarTranslucencyLevel),
+            ...(bridge.platform === "win32"
+              ? { material: normalizeSidebarTranslucencyMaterial(s.sidebarTranslucencyMaterial) }
+              : {}),
+          },
+          { notify: false }
+        )
+      })
+      .catch(() => undefined)
     return () => {
+      alive = false
       delete document.documentElement.dataset.desktopPlatform
+      delete document.documentElement.dataset.desktopSidebarTranslucent
+      delete document.documentElement.dataset.desktopSidebarTranslucency
+      delete document.documentElement.dataset.desktopSidebarMaterial
     }
   }, [])
 
@@ -97,17 +128,20 @@ export function DesktopHostSync() {
       .catch(() => undefined)
   }, [theme, locale])
 
-  // Global deep-link listener + cold-start queue drain (`dev.agentsanywhere.desktop.v3://...`).
+  // Global deep-link listener + cold-start queue drain (`dev.agentsanywhere.desktop.v3://...` and notification clicks).
   useEffect(() => {
     const bridge = getDesktopBridge()
     if (!bridge) return
     let alive = true
     const navigate = (route: string) => {
       if (!alive || !route || !route.startsWith("/")) return
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("aa:desktop-deep-link", { detail: { route } }))
+      }
       router.push(route)
     }
-    const unsub = bridge.onDeepLink(navigate)
-    if (bridge.consumePendingDeepLinks) {
+    const drainPending = () => {
+      if (!bridge.consumePendingDeepLinks) return
       void bridge
         .consumePendingDeepLinks()
         .then((queued) => {
@@ -117,9 +151,13 @@ export function DesktopHostSync() {
         })
         .catch(() => undefined)
     }
+    const unsub = bridge.onDeepLink(navigate)
+    drainPending()
+    window.addEventListener("focus", drainPending)
     return () => {
       alive = false
       unsub()
+      window.removeEventListener("focus", drainPending)
     }
   }, [router])
 

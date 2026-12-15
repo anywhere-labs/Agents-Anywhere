@@ -3,11 +3,13 @@
 // ⌘K search (client-experience-proposal §2.6): devices, agents, projects, conversations, assistant conversations and
 // settings, in one list navigated with ↑ ↓ and Enter. Agents and projects come from what the device reported
 // (Device/status runtimes) and from its conversations' directories.
-import { useRouter } from "next/navigation"
+import { usePathname, useRouter } from "next/navigation"
 import { useMemo, useState, useSyncExternalStore, type ReactNode } from "react"
 import {
+  BookOpenIcon,
   BotIcon,
   CloudIcon,
+  EyeOffIcon,
   FolderIcon,
   KeyboardIcon,
   LaptopIcon,
@@ -22,6 +24,7 @@ import {
   ZapIcon,
 } from "lucide-react"
 
+import { rememberHelpReturnPath } from "@/components/help/help-return"
 import { useI18n } from "@/components/i18n-provider"
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { buildDeviceSettingsDeepLink } from "@/components/workbench/device-settings-signpost"
@@ -37,12 +40,14 @@ import { isImeComposing } from "@/lib/ui/ime"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { cn } from "@/lib/utils"
 import { deviceInfoCache, useDriveQuota, useTemporarySessionContext } from "@/lib/workbench/device-info"
+import { useLocalPrefs } from "@/lib/workbench/local-prefs"
 import { shortAgo } from "@/lib/workbench/time"
 import {
   agentLabel,
   deviceHref,
   deviceProjects,
   explicitProjectCwdSet,
+  filterVisibleSessions,
   formatProjectDisplayName,
   matchesQuery,
   resolveProjectCwd,
@@ -76,6 +81,7 @@ export function CommandPalette({
   onShortcuts: () => void
 }) {
   const { t, locale } = useI18n()
+  const pathname = usePathname()
   const router = useRouter()
   const { activeAccount, desktopState, devices, deviceProjectsMap, deviceTrusts, preferences, sessions, tunnelManager } = useWorkbench()
   const orchesEnabled = preferences.orchesEnabled !== false
@@ -84,6 +90,12 @@ export function CommandPalette({
   const driveEnabled = Boolean(activeAccount && driveQuota?.enabled)
   const previewEnabled = Boolean(activeAccount && isPreviewServiceEnabled(activeAccount.user))
   const tempContext = useTemporarySessionContext()
+  const [prefs] = useLocalPrefs(activeAccount?.accountId)
+  const localPins = useMemo(() => new Set(prefs.pins), [prefs.pins])
+  const visibleSessions = useMemo(
+    () => filterVisibleSessions(sessions, deviceProjectsMap, { tempContext, localPins }),
+    [deviceProjectsMap, localPins, sessions, tempContext]
+  )
   const deviceInfoVersion = useSyncExternalStore(
     deviceInfoCache.subscribe,
     deviceInfoCache.version,
@@ -179,6 +191,17 @@ export function CommandPalette({
         run: () => router.push("/previews"),
       },
       {
+        key: "act:help",
+        group: gActions,
+        icon: <BookOpenIcon />,
+        label: t("shell.navHelp"),
+        haystack: `${t("shell.navHelp")} help docs guide documentation settings proxy security workbuddy 帮助 文档 指南 设置 代理 加密`,
+        run: () => {
+          rememberHelpReturnPath(pathname || "/")
+          router.push("/help")
+        },
+      },
+      {
         key: "act:shortcuts",
         group: gActions,
         icon: <KeyboardIcon />,
@@ -213,7 +236,7 @@ export function CommandPalette({
       }
     }
 
-    for (const s of sessions.toSorted((a, b) => b.updated_at.localeCompare(a.updated_at))) {
+    for (const s of visibleSessions.toSorted((a, b) => b.updated_at.localeCompare(a.updated_at))) {
       const projectCwd = resolveProjectCwd(s.cwd, {
         deviceId: s.device_id,
         agent: s.agent,
@@ -272,7 +295,8 @@ export function CommandPalette({
       })
       // Agents: what the device reported, plus any agent it has conversations with.
       const runtimes = tunnelManager ? (deviceInfoCache.get(tunnelManager, d.id).status?.runtimes ?? []) : []
-      const agentIds = new Set([...runtimes.map((r) => r.id), ...sessions.filter((s) => s.device_id === d.id).map((s) => s.agent)])
+      const devVisibleSessions = visibleSessions.filter((s) => s.device_id === d.id)
+      const agentIds = new Set([...runtimes.map((r) => r.id), ...devVisibleSessions.map((s) => s.agent)])
       for (const a of agentIds) {
         const label = agentLabel(a, runtimes)
         out.push({
@@ -287,7 +311,7 @@ export function CommandPalette({
         })
       }
       const devProjects = deviceProjects(
-        sessions.filter((s) => s.device_id === d.id),
+        devVisibleSessions,
         [],
         deviceProjectsMap[d.id] ?? [],
         tempContext,
@@ -374,6 +398,15 @@ export function CommandPalette({
         haystack: `${targetName} 空闲休眠 默认目录 设备名称 色标 排序 idle sleep default folder directory name color sort`,
         run: () => router.push(buildDeviceSettingsDeepLink(targetId, "general")),
       })
+      out.push({
+        key: `set:dev-hidden:${targetId}`,
+        group: gSettings,
+        icon: <EyeOffIcon />,
+        label: `${targetName} › ${t("palette.deviceHidden")}`,
+        hint: t("palette.sourceDeviceSettings"),
+        haystack: `${targetName} 已隐藏 隐藏 找回 恢复 显示 项目 对话 归档 hidden unhide restore archive projects conversations`,
+        run: () => router.push(buildDeviceSettingsDeepLink(targetId, "hidden")),
+      })
     }
     return out
   }, [
@@ -398,7 +431,7 @@ export function CommandPalette({
     onShortcuts,
     router,
     selectConversation,
-    sessions,
+    visibleSessions,
     t,
     tempContext,
     tunnelManager,

@@ -36,6 +36,7 @@ from aa_control.core.models import (
     AssistantEncryptionStatusResponse,
     AssistantKeyEnvelopeView,
     AssistantStreamEvent,
+    AssistantTokensBalanceView,
     AssistantTokensView,
     DeleteAssistantTokensResponse,
     ListAssistantConversationsResponse,
@@ -785,6 +786,8 @@ class AssistantService:
         if not removed:
             return DeleteAssistantTokensResponse(connected=row is not None, removed=False)
 
+        await self._redis.delete_tokens_access_cache(user_id)
+
         if row is not None and row.refresh_enc:
             try:
                 refresh_token = decrypt_tokens_secret(self._tokens_secret(), row.refresh_enc)
@@ -859,6 +862,11 @@ class AssistantService:
                     refresh_enc=new_refresh_enc,
                     refreshed_at=now_ts,
                 )
+                if result.access_token:
+                    await self._redis.set_tokens_access_cache(
+                        row.user_id,
+                        encrypt_tokens_secret(secret, result.access_token),
+                    )
                 updated = await self._repo.get_assistant_tokens(row.user_id)
                 return updated or fresh
             if result.status == "invalid_grant":
@@ -866,11 +874,162 @@ class AssistantService:
                     user_id=row.user_id,
                     refresh_enc=None,
                 )
+                await self._redis.delete_tokens_access_cache(row.user_id)
                 updated = await self._repo.get_assistant_tokens(row.user_id)
                 return updated or fresh
             return fresh
         finally:
             await self._redis.release_lock(lock_name, lock_token)
+
+    async def _read_cached_tokens_access(self, user_id: str) -> str | None:
+        raw_enc = await self._redis.get_tokens_access_cache(user_id)
+        if not raw_enc:
+            return None
+        try:
+            return decrypt_tokens_secret(self._tokens_secret(), raw_enc)
+        except TokensDecryptError:
+            await self._redis.delete_tokens_access_cache(user_id)
+            return None
+
+    async def _obtain_tokens_access_via_refresh(
+        self,
+        *,
+        user_id: str,
+        target: str,
+        force_refresh: bool = False,
+    ) -> tuple[str | None, str | None]:
+        """Return ``(access_token, error_reason)`` serialized under the per-user refresh lock."""
+        lock_name = f"tokens-refresh:{user_id}"
+        lock_token = await self._redis.acquire_lock(
+            lock_name,
+            ttl_seconds=self._cfg.tokens.refresh_lock_ttl_seconds,
+        )
+        if lock_token is None:
+            # Another request is refreshing; check if cache appeared or ask caller to retry gently.
+            cached = await self._read_cached_tokens_access(user_id)
+            if cached and not force_refresh:
+                return cached, None
+            return None, "upstream_unavailable"
+
+        try:
+            if not force_refresh:
+                cached = await self._read_cached_tokens_access(user_id)
+                if cached:
+                    return cached, None
+
+            fresh = await self._repo.get_assistant_tokens(user_id)
+            if fresh is None:
+                return None, "not_connected"
+            if not fresh.refresh_enc:
+                return None, "reconnect_required"
+
+            secret = self._tokens_secret()
+            try:
+                raw_refresh = decrypt_tokens_secret(secret, fresh.refresh_enc)
+            except TokensDecryptError:
+                await self._repo.update_assistant_tokens_refresh(user_id=user_id, refresh_enc=None)
+                await self._redis.delete_tokens_access_cache(user_id)
+                return None, "reconnect_required"
+
+            result = await self._tokens_client.refresh_token(
+                refresh_token=raw_refresh,
+                base_url=target,
+            )
+            if result.status == "refreshed" and result.refresh_token:
+                now_ts = int(time.time())
+                await self._repo.update_assistant_tokens_refresh(
+                    user_id=user_id,
+                    refresh_enc=encrypt_tokens_secret(secret, result.refresh_token),
+                    refreshed_at=now_ts,
+                )
+                if result.access_token:
+                    await self._redis.set_tokens_access_cache(
+                        user_id,
+                        encrypt_tokens_secret(secret, result.access_token),
+                    )
+                    return result.access_token, None
+                return None, "upstream_unavailable"
+            if result.status == "invalid_grant":
+                await self._repo.update_assistant_tokens_refresh(user_id=user_id, refresh_enc=None)
+                await self._redis.delete_tokens_access_cache(user_id)
+                return None, "reconnect_required"
+            return None, "upstream_unavailable"
+        finally:
+            await self._redis.release_lock(lock_name, lock_token)
+
+    async def get_tokens_balance(self, user_id: str) -> AssistantTokensBalanceView:
+        row = await self._repo.get_assistant_tokens(user_id)
+        if row is None:
+            return AssistantTokensBalanceView(connected=False, reason="not_connected")
+
+        target = (row.tokens_url or self._cfg.tokens.base_url).strip().rstrip("/")
+        billing_url = f"{target}/console/settings/billing/"
+
+        access_token = await self._read_cached_tokens_access(user_id)
+        used_cache = access_token is not None
+
+        if access_token is None:
+            access_token, reason = await self._obtain_tokens_access_via_refresh(
+                user_id=user_id,
+                target=target,
+                force_refresh=False,
+            )
+            if access_token is None:
+                return AssistantTokensBalanceView(
+                    connected=reason != "not_connected",
+                    currency="USD",
+                    tokens_url=target,
+                    billing_url=billing_url if reason != "not_connected" else None,
+                    reason=reason or "upstream_unavailable",
+                )
+
+        bal = await self._tokens_client.get_balance(access_token=access_token, base_url=target)
+        if bal.status == "unauthorized" and used_cache:
+            await self._redis.delete_tokens_access_cache(user_id)
+            fresh_access, reason = await self._obtain_tokens_access_via_refresh(
+                user_id=user_id,
+                target=target,
+                force_refresh=True,
+            )
+            if fresh_access is None:
+                return AssistantTokensBalanceView(
+                    connected=reason != "not_connected",
+                    currency="USD",
+                    tokens_url=target,
+                    billing_url=billing_url if reason != "not_connected" else None,
+                    reason=reason or "reconnect_required",
+                )
+            bal = await self._tokens_client.get_balance(access_token=fresh_access, base_url=target)
+
+        if bal.status == "ok":
+            return AssistantTokensBalanceView(
+                connected=True,
+                available=bal.available,
+                balance=bal.balance,
+                held=bal.held,
+                bonus=bal.bonus,
+                currency="USD",
+                tokens_url=target,
+                billing_url=billing_url,
+            )
+
+        if bal.status == "unauthorized":
+            await self._redis.delete_tokens_access_cache(user_id)
+            return AssistantTokensBalanceView(
+                connected=True,
+                currency="USD",
+                tokens_url=target,
+                billing_url=billing_url,
+                reason="reconnect_required",
+            )
+
+        return AssistantTokensBalanceView(
+            connected=True,
+            currency="USD",
+            tokens_url=target,
+            billing_url=billing_url,
+            reason="upstream_unavailable",
+        )
 
     # ------------------------------------------------------------------
     # 4. Account-level synced model providers (local-first + optional shared E2EE)

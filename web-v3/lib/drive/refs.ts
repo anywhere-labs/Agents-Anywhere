@@ -123,7 +123,7 @@ function linkDriveRefs(node: MdNode): void {
   if (!node.children) return
   const children: MdNode[] = []
   for (const child of node.children) {
-    if (child.type === "link" || child.type === "definition") {
+    if (child.type === "link" || child.type === "definition" || child.type === "image") {
       if (child.url && isDriveRef(child.url)) child.url = driveRefHref(child.url)
       // Nothing inside a link becomes another link.
       children.push(child)

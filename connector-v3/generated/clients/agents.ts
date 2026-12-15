@@ -31,6 +31,7 @@ export interface AgentsListResponseAgentInfo {
   scratch_dirs: Array<string>;
   default_scratch_dirs: Array<string>;
   agy_app_data_dir: "antigravity-cli" | "antigravity" | null;
+  auto_title?: boolean;
   usage_supported: boolean;
   cc_switch_supported: boolean;
 }
@@ -210,6 +211,9 @@ export const AgentsListResponseSchema: JsonSchema = {
               "type": "null"
             }
           ]
+        },
+        "auto_title": {
+          "type": "boolean"
         },
         "usage_supported": {
           "type": "boolean"
@@ -468,6 +472,9 @@ export const AgentsEventSchema: JsonSchema = {
             }
           ]
         },
+        "auto_title": {
+          "type": "boolean"
+        },
         "usage_supported": {
           "type": "boolean"
         },
@@ -582,6 +589,12 @@ export interface AgentsServiceGetSettingsRequest {
   agent_id: string;
 }
 
+export interface ProxySettings {
+  mode: "system" | "direct" | "custom";
+  url: string | null;
+  no_proxy: string | null;
+}
+
 export interface AgentSettings {
   agent_id: string;
   kind: "builtin" | "custom";
@@ -596,6 +609,8 @@ export interface AgentSettings {
   scratch_dirs: Array<string>;
   default_scratch_dirs: Array<string>;
   agy_app_data_dir: "antigravity-cli" | "antigravity" | null;
+  auto_title?: boolean;
+  proxy?: ProxySettings;
   updated_at: string | null;
 }
 
@@ -685,6 +700,12 @@ export const AgentSettingsSchema: JsonSchema = {
         }
       ]
     },
+    "auto_title": {
+      "type": "boolean"
+    },
+    "proxy": {
+      "$ref": "#/$defs/ProxySettings"
+    },
     "updated_at": {
       "type": [
         "string",
@@ -707,8 +728,46 @@ export const AgentSettingsSchema: JsonSchema = {
     "default_scratch_dirs",
     "agy_app_data_dir",
     "updated_at"
-  ]
+  ],
+  "$defs": {
+    "ProxySettings": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "system",
+            "direct",
+            "custom"
+          ]
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "no_proxy": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "url",
+        "no_proxy"
+      ]
+    }
+  }
 };
+
+export interface ProxySettingsInput {
+  mode: "system" | "direct" | "custom";
+  url?: string | null;
+  no_proxy?: string | null;
+}
 
 export interface AgentsServiceUpdateSettingsRequest {
   agent_id: string;
@@ -720,6 +779,8 @@ export interface AgentsServiceUpdateSettingsRequest {
   restart_if_running?: boolean;
   scratch_dirs?: Array<string> | null;
   agy_app_data_dir?: "antigravity-cli" | "antigravity" | null;
+  auto_title?: boolean | null;
+  proxy?: ProxySettingsInput | null;
 }
 
 export interface AgentSettingsResultAgentSettings {
@@ -736,6 +797,8 @@ export interface AgentSettingsResultAgentSettings {
   scratch_dirs: Array<string>;
   default_scratch_dirs: Array<string>;
   agy_app_data_dir: "antigravity-cli" | "antigravity" | null;
+  auto_title?: boolean;
+  proxy?: ProxySettings;
   updated_at: string | null;
 }
 
@@ -850,6 +913,12 @@ export const AgentSettingsResultSchema: JsonSchema = {
             }
           ]
         },
+        "auto_title": {
+          "type": "boolean"
+        },
+        "proxy": {
+          "$ref": "#/$defs/ProxySettings"
+        },
         "updated_at": {
           "type": [
             "string",
@@ -873,6 +942,36 @@ export const AgentSettingsResultSchema: JsonSchema = {
         "agy_app_data_dir",
         "updated_at"
       ]
+    },
+    "ProxySettings": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "system",
+            "direct",
+            "custom"
+          ]
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "no_proxy": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "url",
+        "no_proxy"
+      ]
     }
   }
 };
@@ -885,6 +984,7 @@ export interface AgentsServiceAddCustomRequest {
   args?: Array<string>;
   env?: Record<string, string>;
   enabled?: boolean;
+  proxy?: ProxySettingsInput | null;
 }
 
 export interface AgentInfo {
@@ -913,6 +1013,7 @@ export interface AgentInfo {
   scratch_dirs: Array<string>;
   default_scratch_dirs: Array<string>;
   agy_app_data_dir: "antigravity-cli" | "antigravity" | null;
+  auto_title?: boolean;
   usage_supported: boolean;
   cc_switch_supported: boolean;
 }
@@ -1067,6 +1168,9 @@ export const AgentInfoSchema: JsonSchema = {
           "type": "null"
         }
       ]
+    },
+    "auto_title": {
+      "type": "boolean"
     },
     "usage_supported": {
       "type": "boolean"
@@ -1240,6 +1344,217 @@ export const InstallAgentResponseSchema: JsonSchema = {
     "error",
     "output",
     "installed"
+  ]
+};
+
+export interface AgentsServiceCheckUpdatesRequest {
+  agent_id?: string;
+  force?: boolean;
+}
+
+export interface AgentUpdateInfo {
+  agent_id: string;
+  supported: boolean;
+  status: "unsupported" | "up_to_date" | "update_available" | "error";
+  current_version: string | null;
+  latest_version: string | null;
+  update_available: boolean;
+  can_update: boolean;
+  update_method: "native" | "script" | "npm" | "brew" | "winget" | null;
+  update_command: string | null;
+  checked_at: string | null;
+  cached: boolean;
+  error: string | null;
+}
+
+export interface CheckAgentUpdatesResponse {
+  updates: Array<AgentUpdateInfo>;
+}
+
+export const CheckAgentUpdatesResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "updates": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AgentUpdateInfo"
+      }
+    }
+  },
+  "required": [
+    "updates"
+  ],
+  "$defs": {
+    "AgentUpdateInfo": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "string"
+        },
+        "supported": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "unsupported",
+            "up_to_date",
+            "update_available",
+            "error"
+          ]
+        },
+        "current_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "latest_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "update_available": {
+          "type": "boolean"
+        },
+        "can_update": {
+          "type": "boolean"
+        },
+        "update_method": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "native",
+                "script",
+                "npm",
+                "brew",
+                "winget"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "update_command": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "checked_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cached": {
+          "type": "boolean"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "agent_id",
+        "supported",
+        "status",
+        "current_version",
+        "latest_version",
+        "update_available",
+        "can_update",
+        "update_method",
+        "update_command",
+        "checked_at",
+        "cached",
+        "error"
+      ]
+    }
+  }
+};
+
+export interface AgentsServiceUpdateRequest {
+  agent_id: string;
+}
+
+export interface UpdateAgentResponse {
+  agent_id: string;
+  method: string;
+  state: "succeeded" | "failed";
+  exit_code: number | null;
+  error: string | null;
+  output: string;
+  previous_version: string | null;
+  version: string | null;
+  restarted: boolean;
+}
+
+export const UpdateAgentResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "agent_id": {
+      "type": "string"
+    },
+    "method": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "succeeded",
+        "failed"
+      ]
+    },
+    "exit_code": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "error": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "output": {
+      "type": "string"
+    },
+    "previous_version": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "version": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "restarted": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "agent_id",
+    "method",
+    "state",
+    "exit_code",
+    "error",
+    "output",
+    "previous_version",
+    "version",
+    "restarted"
   ]
 };
 
@@ -2519,6 +2834,1041 @@ export const SubscriptionUsageResponseSchema: JsonSchema = {
   ]
 };
 
+export interface AgentsServiceMagpieStatusRequest {
+}
+
+export interface MagpieInstallProgress {
+  stage: "resolving" | "downloading" | "verifying" | "installing";
+  source: "mirror" | "github" | null;
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  percent: number | null;
+}
+
+export interface MagpieStatus {
+  installed: boolean;
+  binary_path: string | null;
+  binary_source: "env" | "system" | "managed" | null;
+  version: string | null;
+  pinned_version: string;
+  update_available: boolean;
+  running: boolean;
+  ownership: "stopped" | "attached" | "starting" | "managed" | "error";
+  role: string | null;
+  pid: number | null;
+  gateway_url: string;
+  last_error: string | null;
+  installing: boolean;
+  install_progress: MagpieInstallProgress | null;
+  supported_agents: Array<string>;
+}
+
+export const MagpieStatusSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "installed": {
+      "type": "boolean"
+    },
+    "binary_path": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "binary_source": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "env",
+            "system",
+            "managed"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "version": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "pinned_version": {
+      "type": "string"
+    },
+    "update_available": {
+      "type": "boolean"
+    },
+    "running": {
+      "type": "boolean"
+    },
+    "ownership": {
+      "type": "string",
+      "enum": [
+        "stopped",
+        "attached",
+        "starting",
+        "managed",
+        "error"
+      ]
+    },
+    "role": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "pid": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "gateway_url": {
+      "type": "string"
+    },
+    "last_error": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "installing": {
+      "type": "boolean"
+    },
+    "install_progress": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MagpieInstallProgress"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "supported_agents": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "installed",
+    "binary_path",
+    "binary_source",
+    "version",
+    "pinned_version",
+    "update_available",
+    "running",
+    "ownership",
+    "role",
+    "pid",
+    "gateway_url",
+    "last_error",
+    "installing",
+    "install_progress",
+    "supported_agents"
+  ],
+  "$defs": {
+    "MagpieInstallProgress": {
+      "type": "object",
+      "properties": {
+        "stage": {
+          "type": "string",
+          "enum": [
+            "resolving",
+            "downloading",
+            "verifying",
+            "installing"
+          ]
+        },
+        "source": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "mirror",
+                "github"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "downloaded_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total_bytes": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "exclusiveMinimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "percent": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "stage",
+        "source",
+        "downloaded_bytes",
+        "total_bytes",
+        "percent"
+      ]
+    }
+  }
+};
+
+export interface AgentsServiceMagpieInstallRequest {
+  version?: string;
+}
+
+export interface MagpieInstallResponseMagpieStatus {
+  installed: boolean;
+  binary_path: string | null;
+  binary_source: "env" | "system" | "managed" | null;
+  version: string | null;
+  pinned_version: string;
+  update_available: boolean;
+  running: boolean;
+  ownership: "stopped" | "attached" | "starting" | "managed" | "error";
+  role: string | null;
+  pid: number | null;
+  gateway_url: string;
+  last_error: string | null;
+  installing: boolean;
+  install_progress: MagpieInstallProgress | null;
+  supported_agents: Array<string>;
+}
+
+export interface MagpieInstallResponse {
+  path: string;
+  version: string;
+  sha256: string;
+  download_source: "mirror" | "github";
+  status: MagpieInstallResponseMagpieStatus;
+}
+
+export const MagpieInstallResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "path": {
+      "type": "string"
+    },
+    "version": {
+      "type": "string"
+    },
+    "sha256": {
+      "type": "string"
+    },
+    "download_source": {
+      "type": "string",
+      "enum": [
+        "mirror",
+        "github"
+      ]
+    },
+    "status": {
+      "$ref": "#/$defs/MagpieStatus"
+    }
+  },
+  "required": [
+    "path",
+    "version",
+    "sha256",
+    "download_source",
+    "status"
+  ],
+  "$defs": {
+    "MagpieStatus": {
+      "type": "object",
+      "properties": {
+        "installed": {
+          "type": "boolean"
+        },
+        "binary_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "binary_source": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "env",
+                "system",
+                "managed"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pinned_version": {
+          "type": "string"
+        },
+        "update_available": {
+          "type": "boolean"
+        },
+        "running": {
+          "type": "boolean"
+        },
+        "ownership": {
+          "type": "string",
+          "enum": [
+            "stopped",
+            "attached",
+            "starting",
+            "managed",
+            "error"
+          ]
+        },
+        "role": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pid": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "exclusiveMinimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "gateway_url": {
+          "type": "string"
+        },
+        "last_error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "installing": {
+          "type": "boolean"
+        },
+        "install_progress": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MagpieInstallProgress"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "supported_agents": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "installed",
+        "binary_path",
+        "binary_source",
+        "version",
+        "pinned_version",
+        "update_available",
+        "running",
+        "ownership",
+        "role",
+        "pid",
+        "gateway_url",
+        "last_error",
+        "installing",
+        "install_progress",
+        "supported_agents"
+      ]
+    },
+    "MagpieInstallProgress": {
+      "type": "object",
+      "properties": {
+        "stage": {
+          "type": "string",
+          "enum": [
+            "resolving",
+            "downloading",
+            "verifying",
+            "installing"
+          ]
+        },
+        "source": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "mirror",
+                "github"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "downloaded_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total_bytes": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "exclusiveMinimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "percent": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "stage",
+        "source",
+        "downloaded_bytes",
+        "total_bytes",
+        "percent"
+      ]
+    }
+  }
+};
+
+export interface AgentsServiceMagpieStartRequest {
+}
+
+export interface AgentsServiceMagpieStopRequest {
+}
+
+export interface AgentsServiceMagpieListProvidersRequest {
+}
+
+export interface MagpieListProvidersResponseMagpieProviderSummary {
+  id: string;
+  name: string;
+  preset: string | null;
+  managed_by_aa: boolean;
+  has_key: boolean;
+  key_fingerprint: string | null;
+  protocols: Array<"chat" | "responses" | "anthropic" | "gemini">;
+  endpoints: MagpieProviderEndpoints;
+  models: Array<string>;
+  off: boolean;
+  searches: boolean;
+}
+
+export interface MagpieProviderEndpoints {
+  chat: string | null;
+  responses: string | null;
+  anthropic: string | null;
+  gemini: string | null;
+}
+
+export interface MagpieListProvidersResponse {
+  providers: Array<MagpieListProvidersResponseMagpieProviderSummary>;
+}
+
+export const MagpieListProvidersResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "providers": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/MagpieProviderSummary"
+      }
+    }
+  },
+  "required": [
+    "providers"
+  ],
+  "$defs": {
+    "MagpieProviderSummary": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "preset": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "managed_by_aa": {
+          "type": "boolean"
+        },
+        "has_key": {
+          "type": "boolean"
+        },
+        "key_fingerprint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "protocols": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "chat",
+              "responses",
+              "anthropic",
+              "gemini"
+            ]
+          }
+        },
+        "endpoints": {
+          "$ref": "#/$defs/MagpieProviderEndpoints"
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "off": {
+          "type": "boolean"
+        },
+        "searches": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "preset",
+        "managed_by_aa",
+        "has_key",
+        "key_fingerprint",
+        "protocols",
+        "endpoints",
+        "models",
+        "off",
+        "searches"
+      ]
+    },
+    "MagpieProviderEndpoints": {
+      "type": "object",
+      "properties": {
+        "chat": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "responses": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "anthropic": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gemini": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "chat",
+        "responses",
+        "anthropic",
+        "gemini"
+      ]
+    }
+  }
+};
+
+export interface MagpieSyncEndpointInput {
+  protocol: "chat" | "responses" | "anthropic" | "gemini";
+  base_url: string;
+  api_key?: string | null;
+}
+
+export interface AgentsServiceMagpieSyncProviderRequest {
+  source_provider_id: string;
+  magpie_provider_id?: string | null;
+  name: string;
+  default_api_key?: string | null;
+  endpoints: Array<MagpieSyncEndpointInput>;
+  models?: Array<string>;
+  headers?: Record<string, string>;
+  searches?: boolean;
+  catalog?: string | null;
+  off?: boolean;
+}
+
+export interface MagpieProviderSummary {
+  id: string;
+  name: string;
+  preset: string | null;
+  managed_by_aa: boolean;
+  has_key: boolean;
+  key_fingerprint: string | null;
+  protocols: Array<"chat" | "responses" | "anthropic" | "gemini">;
+  endpoints: MagpieProviderEndpoints;
+  models: Array<string>;
+  off: boolean;
+  searches: boolean;
+}
+
+export const MagpieProviderSummarySchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "preset": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "managed_by_aa": {
+      "type": "boolean"
+    },
+    "has_key": {
+      "type": "boolean"
+    },
+    "key_fingerprint": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "protocols": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "chat",
+          "responses",
+          "anthropic",
+          "gemini"
+        ]
+      }
+    },
+    "endpoints": {
+      "$ref": "#/$defs/MagpieProviderEndpoints"
+    },
+    "models": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "off": {
+      "type": "boolean"
+    },
+    "searches": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "id",
+    "name",
+    "preset",
+    "managed_by_aa",
+    "has_key",
+    "key_fingerprint",
+    "protocols",
+    "endpoints",
+    "models",
+    "off",
+    "searches"
+  ],
+  "$defs": {
+    "MagpieProviderEndpoints": {
+      "type": "object",
+      "properties": {
+        "chat": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "responses": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "anthropic": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gemini": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "chat",
+        "responses",
+        "anthropic",
+        "gemini"
+      ]
+    }
+  }
+};
+
+export interface AgentsServiceMagpieRemoveProviderRequest {
+  provider_id: string;
+}
+
+export interface MagpieRemoveProviderResponse {
+  provider_id: string;
+  removed: boolean;
+}
+
+export const MagpieRemoveProviderResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "provider_id": {
+      "type": "string"
+    },
+    "removed": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "provider_id",
+    "removed"
+  ]
+};
+
+export interface AgentsServiceMagpieListModelsRequest {
+  agent_id?: string | null;
+}
+
+export interface MagpieModelEntry {
+  id: string;
+  provider_id: string;
+  display_name: string;
+  label: string;
+  native_endpoints: Array<string>;
+  native_match: boolean;
+  context_length: number | null;
+  reasoning: boolean;
+  reasoning_levels: Array<string>;
+}
+
+export interface MagpieListModelsResponse {
+  agent_id: string | null;
+  models: Array<MagpieModelEntry>;
+}
+
+export const MagpieListModelsResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "agent_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "models": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/MagpieModelEntry"
+      }
+    }
+  },
+  "required": [
+    "agent_id",
+    "models"
+  ],
+  "$defs": {
+    "MagpieModelEntry": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "provider_id": {
+          "type": "string"
+        },
+        "display_name": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "native_endpoints": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "native_match": {
+          "type": "boolean"
+        },
+        "context_length": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "exclusiveMinimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reasoning": {
+          "type": "boolean"
+        },
+        "reasoning_levels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "provider_id",
+        "display_name",
+        "label",
+        "native_endpoints",
+        "native_match",
+        "context_length",
+        "reasoning",
+        "reasoning_levels"
+      ]
+    }
+  }
+};
+
+export interface AgentsServiceMagpieListAgentsRequest {
+}
+
+export interface MagpieAgentState {
+  agent_id: string;
+  supported: boolean;
+  magpie_agent_id: string | null;
+  supports_model_selection: boolean;
+  wired: boolean;
+  active_model: string | null;
+  active_provider_id: string | null;
+}
+
+export interface MagpieListAgentsResponse {
+  agents: Array<MagpieAgentState>;
+}
+
+export const MagpieListAgentsResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "agents": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/MagpieAgentState"
+      }
+    }
+  },
+  "required": [
+    "agents"
+  ],
+  "$defs": {
+    "MagpieAgentState": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "string"
+        },
+        "supported": {
+          "type": "boolean"
+        },
+        "magpie_agent_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "supports_model_selection": {
+          "type": "boolean"
+        },
+        "wired": {
+          "type": "boolean"
+        },
+        "active_model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "active_provider_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "agent_id",
+        "supported",
+        "magpie_agent_id",
+        "supports_model_selection",
+        "wired",
+        "active_model",
+        "active_provider_id"
+      ]
+    }
+  }
+};
+
+export interface AgentsServiceMagpieSetAgentModelRequest {
+  agent_id: string;
+  model_ref: string | null;
+  restart_if_running?: boolean;
+}
+
+export interface MagpieSetAgentModelResponse {
+  agent: MagpieAgentState;
+  gateway_running: boolean;
+  restart_required: boolean;
+  restarted: boolean;
+}
+
+export const MagpieSetAgentModelResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "agent": {
+      "$ref": "#/$defs/MagpieAgentState"
+    },
+    "gateway_running": {
+      "type": "boolean"
+    },
+    "restart_required": {
+      "type": "boolean"
+    },
+    "restarted": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "agent",
+    "gateway_running",
+    "restart_required",
+    "restarted"
+  ],
+  "$defs": {
+    "MagpieAgentState": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "string"
+        },
+        "supported": {
+          "type": "boolean"
+        },
+        "magpie_agent_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "supports_model_selection": {
+          "type": "boolean"
+        },
+        "wired": {
+          "type": "boolean"
+        },
+        "active_model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "active_provider_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "agent_id",
+        "supported",
+        "magpie_agent_id",
+        "supports_model_selection",
+        "wired",
+        "active_model",
+        "active_provider_id"
+      ]
+    }
+  }
+};
+
 /**
  * Device-level agent operations: installation scan, local agent settings (`state.db`), enable / disable / restart of agent processes, custom agents (ACP or native AAP), install and sign-in, CC Switch providers and subscription usage. Never exposes environment values or provider keys.
  */
@@ -2593,7 +3943,7 @@ export class AgentsClient {
   }
 
   /**
-   * Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs and Antigravity storage dir.
+   * Read an agent's local settings: command / extra args overrides, base args, environment variable names (never values), scratch dirs, Antigravity storage dir and automatic titles where supported.
    */
   public get_settings(
     agent_id: string,
@@ -2610,7 +3960,7 @@ export class AgentsClient {
   }
 
   /**
-   * Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir use null to clear to defaults; env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.
+   * Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir / auto_title use null to clear to defaults. env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.
    */
   public update_settings(
     agent_id: string,
@@ -2622,6 +3972,8 @@ export class AgentsClient {
     restart_if_running?: boolean,
     scratch_dirs?: Array<string> | null,
     agy_app_data_dir?: "antigravity-cli" | "antigravity" | null,
+    auto_title?: boolean | null,
+    proxy?: ProxySettingsInput | null,
     options?: Omit<CallOptions, "instance">,
   ): Promise<AgentSettingsResult> {
     return this.rpc.unary<AgentsServiceUpdateSettingsRequest, AgentSettingsResult>(
@@ -2637,6 +3989,8 @@ export class AgentsClient {
         restart_if_running: restart_if_running,
         scratch_dirs: scratch_dirs,
         agy_app_data_dir: agy_app_data_dir,
+        auto_title: auto_title,
+        proxy: proxy,
       },
       { idempotent: true, ...options, instance: this.#instance, responseSchema: AgentSettingsResultSchema },
     );
@@ -2653,6 +4007,7 @@ export class AgentsClient {
     args?: Array<string>,
     env?: Record<string, string>,
     enabled?: boolean,
+    proxy?: ProxySettingsInput | null,
     options?: Omit<CallOptions, "instance">,
   ): Promise<AgentInfo> {
     return this.rpc.unary<AgentsServiceAddCustomRequest, AgentInfo>(
@@ -2666,6 +4021,7 @@ export class AgentsClient {
         args: args,
         env: env,
         enabled: enabled,
+        proxy: proxy,
       },
       { ...options, instance: this.#instance, responseSchema: AgentInfoSchema },
     );
@@ -2740,7 +4096,7 @@ export class AgentsClient {
   }
 
   /**
-   * Install a built-in agent with one of the catalog's install commands for this platform (method id, default: the preferred one). Commands come from the catalog, never from the client. Waits for the installer and returns the end of its output.
+   * Install a built-in agent with one of the catalog's install commands for this platform (method id, default: the preferred one). Commands come from the catalog, never from the client, and honor the device's service proxy. Waits for the installer and returns the end of its output.
    */
   public install(
     agent_id: string,
@@ -2755,6 +4111,42 @@ export class AgentsClient {
         method: method,
       },
       { ...options, instance: this.#instance, responseSchema: InstallAgentResponseSchema },
+    );
+  }
+
+  /**
+   * Check for available updates for installed built-in agents (all installed agents when agent_id is omitted). Results are cached on the device for 6 hours unless force is true; network probes honor the device's service proxy.
+   */
+  public check_updates(
+    agent_id?: string,
+    force?: boolean,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<CheckAgentUpdatesResponse> {
+    return this.rpc.unary<AgentsServiceCheckUpdatesRequest, CheckAgentUpdatesResponse>(
+      "aa.v3.Agents",
+      "check_updates",
+      {
+        agent_id: agent_id,
+        force: force,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: CheckAgentUpdatesResponseSchema },
+    );
+  }
+
+  /**
+   * One-click update an installed built-in agent using its detected package manager or native updater (honoring the device's service proxy), rescan its version, and restart it if it was running.
+   */
+  public update(
+    agent_id: string,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<UpdateAgentResponse> {
+    return this.rpc.unary<AgentsServiceUpdateRequest, UpdateAgentResponse>(
+      "aa.v3.Agents",
+      "update",
+      {
+        agent_id: agent_id,
+      },
+      { ...options, instance: this.#instance, responseSchema: UpdateAgentResponseSchema },
     );
   }
 
@@ -2943,7 +4335,7 @@ export class AgentsClient {
   }
 
   /**
-   * Read how much of the Claude Code / Codex / Antigravity subscription has been used (read-only: never signs in or refreshes tokens). Cached for 60s in cache.db; refresh=true bypasses the cache.
+   * Read how much of the Claude Code / Codex / Antigravity subscription has been used (read-only: never signs in or refreshes tokens). Cached in cache.db (served immediately with detached background refresh when stale); refresh=true forces a live read.
    */
   public subscription_usage(
     agent_id: string,
@@ -2958,6 +4350,183 @@ export class AgentsClient {
         refresh: refresh,
       },
       { idempotent: true, ...options, instance: this.#instance, responseSchema: SubscriptionUsageResponseSchema },
+    );
+  }
+
+  /**
+   * Read the local Magpie model gateway status: binary installation source/version, running state, ownership (`managed` vs `attached`), gateway URL, and supported agents.
+   */
+  public magpie_status(
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<MagpieStatus> {
+    return this.rpc.unary<AgentsServiceMagpieStatusRequest, MagpieStatus>(
+      "aa.v3.Agents",
+      "magpie_status",
+      {},
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: MagpieStatusSchema },
+    );
+  }
+
+  /**
+   * Download, SHA-256 verify, and install (or update) the AA-managed `magpie-cli` binary into `~/.agents-anywhere/bin/magpie` (ModelScope CN mirror first, GitHub Release fallback).
+   */
+  public magpie_install(
+    version?: string,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<MagpieInstallResponse> {
+    return this.rpc.unary<AgentsServiceMagpieInstallRequest, MagpieInstallResponse>(
+      "aa.v3.Agents",
+      "magpie_install",
+      {
+        version: version,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: MagpieInstallResponseSchema },
+    );
+  }
+
+  /**
+   * Ensure the local Magpie model gateway is running: attaches to an existing Magpie Desktop / daemon if already serving, or starts a managed headless `magpie serve` process.
+   */
+  public magpie_start(
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<MagpieStatus> {
+    return this.rpc.unary<AgentsServiceMagpieStartRequest, MagpieStatus>(
+      "aa.v3.Agents",
+      "magpie_start",
+      {},
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: MagpieStatusSchema },
+    );
+  }
+
+  /**
+   * Stop the Connector-managed `magpie serve` process if running. Never stops an externally owned (`attached`) Magpie Desktop or daemon.
+   */
+  public magpie_stop(
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<MagpieStatus> {
+    return this.rpc.unary<AgentsServiceMagpieStopRequest, MagpieStatus>(
+      "aa.v3.Agents",
+      "magpie_stop",
+      {},
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: MagpieStatusSchema },
+    );
+  }
+
+  /**
+   * List all model providers configured in Magpie on this device (both AA-synced `aa-*` entries and the user's own Magpie providers). Never returns raw API keys.
+   */
+  public magpie_list_providers(
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<MagpieListProvidersResponse> {
+    return this.rpc.unary<AgentsServiceMagpieListProvidersRequest, MagpieListProvidersResponse>(
+      "aa.v3.Agents",
+      "magpie_list_providers",
+      {},
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: MagpieListProvidersResponseSchema },
+    );
+  }
+
+  /**
+   * Atomically upsert an AA-owned model provider (`aa-*`) into Magpie's `providers.json` (never modifying non-AA providers or exposing keys in process arguments) and trigger local agent catalog sync.
+   */
+  public magpie_sync_provider(
+    source_provider_id: string,
+    magpie_provider_id: string | null | undefined,
+    name: string,
+    default_api_key: string | null | undefined,
+    endpoints: Array<MagpieSyncEndpointInput>,
+    models?: Array<string>,
+    headers?: Record<string, string>,
+    searches?: boolean,
+    catalog?: string | null,
+    off?: boolean,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<MagpieProviderSummary> {
+    return this.rpc.unary<AgentsServiceMagpieSyncProviderRequest, MagpieProviderSummary>(
+      "aa.v3.Agents",
+      "magpie_sync_provider",
+      {
+        source_provider_id: source_provider_id,
+        magpie_provider_id: magpie_provider_id,
+        name: name,
+        default_api_key: default_api_key,
+        endpoints: endpoints,
+        models: models,
+        headers: headers,
+        searches: searches,
+        catalog: catalog,
+        off: off,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: MagpieProviderSummarySchema },
+    );
+  }
+
+  /**
+   * Remove an AA-owned (`aa-*`) provider from Magpie on this device. Refuses to remove user-owned Magpie providers.
+   */
+  public magpie_remove_provider(
+    provider_id: string,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<MagpieRemoveProviderResponse> {
+    return this.rpc.unary<AgentsServiceMagpieRemoveProviderRequest, MagpieRemoveProviderResponse>(
+      "aa.v3.Agents",
+      "magpie_remove_provider",
+      {
+        provider_id: provider_id,
+      },
+      { ...options, instance: this.#instance, responseSchema: MagpieRemoveProviderResponseSchema },
+    );
+  }
+
+  /**
+   * List models available through the local Magpie model gateway, annotated with `native_match` (and sorted native-first) when `agent_id` is supplied.
+   */
+  public magpie_list_models(
+    agent_id?: string | null,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<MagpieListModelsResponse> {
+    return this.rpc.unary<AgentsServiceMagpieListModelsRequest, MagpieListModelsResponse>(
+      "aa.v3.Agents",
+      "magpie_list_models",
+      {
+        agent_id: agent_id,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: MagpieListModelsResponseSchema },
+    );
+  }
+
+  /**
+   * Inspect Magpie model gateway wiring state for all 15 supported built-in agents on this device.
+   */
+  public magpie_list_agents(
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<MagpieListAgentsResponse> {
+    return this.rpc.unary<AgentsServiceMagpieListAgentsRequest, MagpieListAgentsResponse>(
+      "aa.v3.Agents",
+      "magpie_list_agents",
+      {},
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: MagpieListAgentsResponseSchema },
+    );
+  }
+
+  /**
+   * Wire a supported agent to a Magpie model (`<provider>/<model>`) or reset it back to its official / default sign-in (`model_ref = null` or `"default"`). Optionally restarts the running agent.
+   */
+  public magpie_set_agent_model(
+    agent_id: string,
+    model_ref: string | null,
+    restart_if_running?: boolean,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<MagpieSetAgentModelResponse> {
+    return this.rpc.unary<AgentsServiceMagpieSetAgentModelRequest, MagpieSetAgentModelResponse>(
+      "aa.v3.Agents",
+      "magpie_set_agent_model",
+      {
+        agent_id: agent_id,
+        model_ref: model_ref,
+        restart_if_running: restart_if_running,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: MagpieSetAgentModelResponseSchema },
     );
   }
 }

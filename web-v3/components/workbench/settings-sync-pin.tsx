@@ -12,6 +12,7 @@ import { toast } from "sonner"
 import { PasswordInput } from "@/components/auth/password-input"
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { Field } from "@/components/field"
+import { HelpLearnMoreLink } from "@/components/help/help-learn-more-link"
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -64,7 +65,12 @@ export function SettingsSyncPinSection({ onClose }: { onClose: () => void }) {
     <div className="space-y-6">
       <Group
         title={t("syncPin.title")}
-        description={t("syncPin.desc")}
+        description={
+          <>
+            {t("syncPin.desc")}
+            <HelpLearnMoreLink href="/help/security#sync-pin" onNavigate={onClose} />
+          </>
+        }
         action={statusBadge}
       >
         <Card>

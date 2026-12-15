@@ -442,8 +442,19 @@ func SessionTranscript(data any, st Style) string {
 	}
 
 	pending := asSlice(m["pending_interactions"])
+	hasBlocking := false
+	for _, raw := range pending {
+		if asMap(raw)["blocking"] != false {
+			hasBlocking = true
+			break
+		}
+	}
 	if len(pending) > 0 {
-		fmt.Fprintf(&b, "\n%s (%d pending):\n", st.Yellow("Action required"), len(pending))
+		heading := "Can respond later"
+		if hasBlocking {
+			heading = "Action required"
+		}
+		fmt.Fprintf(&b, "\n%s (%d pending):\n", st.Yellow(heading), len(pending))
 		for _, rawP := range pending {
 			p := asMap(rawP)
 			pid := strVal(p, "id")
@@ -461,6 +472,9 @@ func SessionTranscript(data any, st Style) string {
 				}
 			}
 			fmt.Fprintf(&b, "- [%s] %s", pid, ptitle)
+			if hasBlocking && p["blocking"] == false {
+				b.WriteString(" (can respond later)")
+			}
 			if summary != "" {
 				fmt.Fprintf(&b, " — %s", Truncate(summary, 140))
 			}
@@ -487,9 +501,9 @@ func SessionTranscript(data any, st Style) string {
 		} else {
 			hints = append(hints, fmt.Sprintf("`orches sessions wait %s` to keep waiting, or `orches sessions stop %s` to interrupt", sid, sid))
 		}
-	} else if !readOnly && len(pending) == 0 && state == "idle" {
+	} else if !readOnly && !hasBlocking && state == "idle" {
 		hints = append(hints, fmt.Sprintf("`orches sessions send %s \"<message>\" --wait` to follow up", sid))
-	} else if !readOnly && len(pending) == 0 && state == "running" {
+	} else if !readOnly && !hasBlocking && state == "running" {
 		if len(availableDeliveries) > 0 {
 			deliveryOpts := strings.Join(availableDeliveries, "|")
 			hints = append(hints, fmt.Sprintf("`orches sessions wait %s` to wait for completion, or `orches sessions send %s \"<message>\" --delivery %s` while running", sid, sid, deliveryOpts))

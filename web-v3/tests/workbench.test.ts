@@ -7,6 +7,8 @@ import { bytesToBase64Url, isUnimplemented, planTransfer, rpcCap } from "@/lib/a
 import { isMissingCwdRpcError, isMissingPathRpcError } from "@/lib/errors/rpc-error"
 import type { AgentEntry, AgentInstallJob, ConfigOption, DriveQuotaView, SessionSummary } from "@/lib/types/v3"
 import { AGENT_MARKS } from "@/components/workbench/agent-marks"
+import { mapGeneratedAgentToEntry } from "@/lib/mesh/device-tunnel"
+import { resolveAgentMarkForNotification } from "@/lib/notifications/notification-icon"
 import {
   byName,
   installNews,
@@ -746,8 +748,8 @@ describe("agents of a device", () => {
 
   it("have marks that fill a square box", () => {
     expect(Object.keys(AGENT_MARKS).sort()).toEqual([
-      "amp", "antigravity", "auggie", "claude", "codex", "copilot", "cursor", "devin", "dirac", "droid", "dsh", "goose",
-      "grok", "junie", "kilo", "kimi", "minimax", "opencode", "pi", "qoder", "qwen", "vibe", "vtcode",
+      "amp", "antigravity", "auggie", "claude", "codebuddy", "codex", "copilot", "cursor", "devin", "dirac", "droid", "dsh", "goose",
+      "grok", "junie", "kilo", "kimi", "minimax", "opencode", "pi", "qoder", "qwen", "vibe", "vtcode", "workbuddy",
     ])
     for (const [id, mark] of Object.entries(AGENT_MARKS)) {
       const [, , width, height] = mark.viewBox.split(" ").map(Number)
@@ -756,6 +758,54 @@ describe("agents of a device", () => {
     }
     expect(agentLabel("minimax")).toBe("MiniMax Code")
     expect(agentLabel("mcode")).toBe("MiniMax Code")
+    expect(agentLabel("codebuddy")).toBe("CodeBuddy")
+    expect(agentLabel("codebuddy-code")).toBe("CodeBuddy")
+    expect(agentLabel("cbc")).toBe("CodeBuddy")
+    expect(resolveAgentMarkForNotification("codebuddy")).toBe(AGENT_MARKS.codebuddy)
+    expect(resolveAgentMarkForNotification("codebuddy-code")).toBe(AGENT_MARKS.codebuddy)
+    expect(resolveAgentMarkForNotification("cbc")).toBe(AGENT_MARKS.codebuddy)
+    expect(agentLabel("workbuddy")).toBe("WorkBuddy")
+    expect(agentLabel("wb")).toBe("WorkBuddy")
+  })
+
+  it("maps empty login arrays (interactive CLI sign-in like CodeBuddy) to a terminal sign-in method", () => {
+    const base = {
+      agent_id: "codebuddy",
+      name: "CodeBuddy",
+      kind: "builtin" as const,
+      protocol: "acp" as const,
+      enabled: true,
+      status: "running" as const,
+      sleeping: false,
+      restart_required: false,
+      last_error: null,
+      protocol_version: 1,
+      started_at: null,
+      provider_id: null,
+      session_count: 0,
+      installed: true,
+      program: "/usr/local/bin/codebuddy",
+      missing: null,
+      version: "2.191.1",
+      website: "https://www.codebuddy.ai/cli",
+      login: [] as string[],
+      install_methods: [],
+      customized: false,
+      can_sign_out: false,
+      scratch_dirs: ["~/.codebuddy"],
+      default_scratch_dirs: ["~/.codebuddy"],
+      agy_app_data_dir: null,
+      usage_supported: false,
+      cc_switch_supported: false,
+    }
+    const interactive = mapGeneratedAgentToEntry(base)
+    expect(interactive.sign_in).toEqual([{ id: "aa:program", name: "CodeBuddy", kind: "terminal" }])
+
+    const withArgs = mapGeneratedAgentToEntry({ ...base, login: ["login"] })
+    expect(withArgs.sign_in).toEqual([{ id: "aa:program", name: "login", kind: "terminal" }])
+
+    const none = mapGeneratedAgentToEntry({ ...base, login: null })
+    expect(none.sign_in).toBeUndefined()
   })
 
   it("count as installed when a Connector does not say", () => {

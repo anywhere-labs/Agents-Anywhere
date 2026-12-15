@@ -16,6 +16,7 @@ import {
 } from "react"
 import {
   ArrowRightIcon,
+  CircleArrowDownIcon,
   DownloadIcon,
   LoaderCircleIcon,
   RefreshCwIcon,
@@ -23,6 +24,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { AnnouncementMarkdown } from "@/components/announcements/announcement-markdown"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import {
@@ -35,6 +37,7 @@ import {
 } from "@/components/ui/dialog"
 import { Progress } from "@/components/ui/progress"
 import { Switch } from "@/components/ui/switch"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Card, Group, Row } from "@/components/workbench/settings-parts"
 import type { MessageKey } from "@/lib/i18n"
 import {
@@ -45,6 +48,7 @@ import {
   type DesktopUpdateState,
 } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
+import { cn } from "@/lib/utils"
 import { formatSize, shortAgo } from "@/lib/workbench/time"
 
 interface DesktopUpdatesContextValue {
@@ -52,6 +56,7 @@ interface DesktopUpdatesContextValue {
   busy: boolean
   check: () => Promise<void>
   download: () => Promise<void>
+  cancel: () => Promise<void>
   install: () => Promise<void>
   ignore: () => Promise<void>
   openDialog: () => Promise<void>
@@ -64,6 +69,7 @@ const DesktopUpdatesContext = createContext<DesktopUpdatesContextValue>({
   busy: false,
   check: async () => undefined,
   download: async () => undefined,
+  cancel: async () => undefined,
   install: async () => undefined,
   ignore: async () => undefined,
   openDialog: async () => undefined,
@@ -159,6 +165,10 @@ export function DesktopUpdateProvider({ children }: { children: ReactNode }) {
 
   const check = useCallback(() => runAction((u) => u.check()), [runAction])
   const download = useCallback(() => runAction((u) => u.download()), [runAction])
+  const cancel = useCallback(
+    () => runAction((u) => (u.cancel ? u.cancel() : u.getState())),
+    [runAction]
+  )
   const install = useCallback(() => runAction((u) => u.install()), [runAction])
   const ignore = useCallback(() => runAction((u) => u.ignore()), [runAction])
   const openDialog = useCallback(() => runAction((u) => u.openDialog()), [runAction])
@@ -197,13 +207,14 @@ export function DesktopUpdateProvider({ children }: { children: ReactNode }) {
       busy,
       check,
       download,
+      cancel,
       install,
       ignore,
       openDialog,
       closeDialog,
       setPreferences,
     }),
-    [busy, check, closeDialog, download, ignore, install, openDialog, setPreferences, state]
+    [busy, cancel, check, closeDialog, download, ignore, install, openDialog, setPreferences, state]
   )
 
   const showDialog = Boolean(
@@ -222,21 +233,32 @@ export function DesktopUpdateProvider({ children }: { children: ReactNode }) {
       ? Math.min(100, Math.round((state.downloadedBytes / state.totalBytes) * 100))
       : null)
 
+  const isPreparingAfterDownload =
+    state?.status === "downloading" && progressValue !== null && progressValue >= 100
+
   const dialogTitle =
     state?.status === "ready"
       ? t("updates.readyTitle", { version: versionLabel })
-      : state?.status === "downloading"
-        ? t("updates.downloadingTitle", { version: versionLabel })
-        : t("updates.availableTitle", { version: versionLabel })
+      : state?.status === "installing" || isPreparingAfterDownload
+        ? t("updates.installingTitle", { version: versionLabel })
+        : state?.status === "downloading"
+          ? t("updates.downloadingTitle", { version: versionLabel })
+          : t("updates.availableTitle", { version: versionLabel })
 
   const dialogDescription =
     state?.status === "ready"
       ? state.mode === "auto"
         ? t("updates.readyDesc")
         : t("updates.installerReadyDesc")
-      : state?.status === "downloading"
-        ? t("updates.downloadingHint")
-        : t("updates.availableDesc")
+      : state?.status === "installing"
+        ? state.mode === "auto"
+          ? t("updates.installing")
+          : t("updates.openingInstaller")
+        : isPreparingAfterDownload
+          ? t("updates.preparing")
+          : state?.status === "downloading"
+            ? t("updates.downloadingHint")
+            : t("updates.availableDesc")
 
   return (
     <DesktopUpdatesContext.Provider value={value}>
@@ -249,7 +271,7 @@ export function DesktopUpdateProvider({ children }: { children: ReactNode }) {
           }
         }}
       >
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>{dialogTitle}</DialogTitle>
             <DialogDescription>{dialogDescription}</DialogDescription>
@@ -274,8 +296,16 @@ export function DesktopUpdateProvider({ children }: { children: ReactNode }) {
               {state.releaseNotes && (
                 <div className="space-y-1.5">
                   <p className="text-xs font-medium text-muted-foreground">{t("updates.releaseNotes")}</p>
-                  <div className="max-h-40 overflow-y-auto rounded-xl bg-background px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap text-foreground-secondary">
-                    {state.releaseNotes}
+                  <div
+                    data-update-release-notes=""
+                    className="max-h-60 overflow-y-auto rounded-xl border border-border/60 bg-background px-3.5 py-2.5 text-foreground"
+                  >
+                    <AnnouncementMarkdown
+                      text={state.releaseNotes}
+                      size="compact"
+                      animate={false}
+                      className="text-[13px] leading-[1.6]"
+                    />
                   </div>
                 </div>
               )}
@@ -288,20 +318,22 @@ export function DesktopUpdateProvider({ children }: { children: ReactNode }) {
                       ? state.mode === "auto"
                         ? t("updates.installing")
                         : t("updates.openingInstaller")
-                      : progressValue !== null && state.totalBytes
-                        ? state.bytesPerSecond
-                          ? t("updates.progressWithSpeed", {
-                              percent: progressValue,
-                              received: formatSize(state.downloadedBytes),
-                              total: formatSize(state.totalBytes),
-                              speed: formatSize(state.bytesPerSecond),
-                            })
-                          : t("updates.progress", {
-                              percent: progressValue,
-                              received: formatSize(state.downloadedBytes),
-                              total: formatSize(state.totalBytes),
-                            })
-                        : t("updates.downloadedBytes", { size: formatSize(state.downloadedBytes) })}
+                      : isPreparingAfterDownload
+                        ? t("updates.preparing")
+                        : progressValue !== null && state.totalBytes
+                          ? state.bytesPerSecond
+                            ? t("updates.progressWithSpeed", {
+                                percent: progressValue,
+                                received: formatSize(state.downloadedBytes),
+                                total: formatSize(state.totalBytes),
+                                speed: formatSize(state.bytesPerSecond),
+                              })
+                            : t("updates.progress", {
+                                percent: progressValue,
+                                received: formatSize(state.downloadedBytes),
+                                total: formatSize(state.totalBytes),
+                              })
+                          : t("updates.downloadedBytes", { size: formatSize(state.downloadedBytes) })}
                   </p>
                 </div>
               )}
@@ -334,6 +366,15 @@ export function DesktopUpdateProvider({ children }: { children: ReactNode }) {
                 <RotateCcwIcon className="size-3.5" />
                 {state.mode === "auto" ? t("updates.restartToUpdate") : t("updates.openInstaller")}
               </Button>
+            ) : state?.status === "downloading" ? (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={pending}
+                onClick={() => void cancel()}
+              >
+                {t("updates.cancelDownload")}
+              </Button>
             ) : (
               <Button
                 size="sm"
@@ -351,56 +392,162 @@ export function DesktopUpdateProvider({ children }: { children: ReactNode }) {
   )
 }
 
-/** Calm sidebar footer update indicator (renders only when an update is downloading, ready, or unignored). */
-export function DesktopUpdateBanner() {
-  const { t } = useI18n()
-  const { state, openDialog, install } = useDesktopUpdates()
+export type DesktopUpdateIndicatorPhase = "available" | "downloading" | "installing" | "ready"
+
+export interface DesktopUpdateIndicatorModel {
+  phase: DesktopUpdateIndicatorPhase
+  version: string
+  progressPercent: number | null
+}
+
+/**
+ * Resolves the compact sidebar footer update indicator phase:
+ * - `available` -> download arrow icon
+ * - `downloading` (< 100%) -> circular progress ring
+ * - `installing` (or `downloading` at 100% while verifying/staging) -> spinner
+ * - `ready` -> restart icon (click to review or right-click to restart immediately)
+ */
+export function resolveDesktopUpdateIndicatorModel(
+  state: DesktopUpdateState | null
+): DesktopUpdateIndicatorModel | null {
   if (!state || !state.latestVersion) return null
+  const pct =
+    state.progressPercent ??
+    (state.totalBytes && state.totalBytes > 0
+      ? Math.min(100, Math.round((state.downloadedBytes / state.totalBytes) * 100))
+      : null)
 
-  const visible =
-    state.status === "ready" ||
-    state.status === "downloading" ||
-    (state.status === "available" && !state.ignored)
-  if (!visible) return null
+  if (state.status === "ready") {
+    return { phase: "ready", version: state.latestVersion, progressPercent: 100 }
+  }
+  if (state.status === "installing" || (state.status === "downloading" && pct !== null && pct >= 100)) {
+    return { phase: "installing", version: state.latestVersion, progressPercent: 100 }
+  }
+  if (state.status === "downloading") {
+    return { phase: "downloading", version: state.latestVersion, progressPercent: pct }
+  }
+  if (state.status === "available" && !state.ignored) {
+    return { phase: "available", version: state.latestVersion, progressPercent: null }
+  }
+  return null
+}
 
-  const isReady = state.status === "ready"
-  const isDownloading = state.status === "downloading"
-  const pct = state.progressPercent
+export function useDesktopUpdateIndicatorVisible(): boolean {
+  const { state } = useDesktopUpdates()
+  return resolveDesktopUpdateIndicatorModel(state) !== null
+}
 
-  const label = isReady
-    ? t("updates.sidebarReady", { version: state.latestVersion })
-    : isDownloading
-      ? pct !== null
-        ? t("updates.sidebarDownloading", { version: state.latestVersion, percent: pct })
-        : t("updates.sidebarDownloadingUnknown", { version: state.latestVersion })
-      : t("updates.sidebarAvailable", { version: state.latestVersion })
+const PROGRESS_RING_RADIUS = 7
+const PROGRESS_RING_CIRCUMFERENCE = 2 * Math.PI * PROGRESS_RING_RADIUS
+
+function UpdateDownloadRing({ percent }: { percent: number | null }) {
+  const isDeterminate = percent !== null && Number.isFinite(percent)
+  const clamped = isDeterminate ? Math.max(4, Math.min(99, percent)) : 30
+  const dashOffset = PROGRESS_RING_CIRCUMFERENCE * (1 - clamped / 100)
 
   return (
-    <div className="mb-1.5">
-      <Button
-        type="button"
-        variant={isReady ? "secondary" : "ghost"}
-        onClick={() => {
-          void openDialog()
-        }}
-        onContextMenu={(e) => {
-          if (isReady) {
-            e.preventDefault()
-            void install()
-          }
-        }}
-        className="h-9 w-full justify-start gap-2 rounded-[14px] px-3 text-xs font-medium text-sidebar-foreground hover:bg-sidebar-accent"
+    <svg
+      viewBox="0 0 20 20"
+      aria-hidden
+      className={cn("size-[18px] shrink-0", !isDeterminate && "animate-spin")}
+    >
+      <circle
+        cx="10"
+        cy="10"
+        r={PROGRESS_RING_RADIUS}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        className="text-muted-foreground/25"
+      />
+      <circle
+        cx="10"
+        cy="10"
+        r={PROGRESS_RING_RADIUS}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeDasharray={PROGRESS_RING_CIRCUMFERENCE}
+        strokeDashoffset={dashOffset}
+        transform="rotate(-90 10 10)"
+        className="text-foreground transition-[stroke-dashoffset] duration-200 ease-out motion-reduce:transition-none"
+      />
+    </svg>
+  )
+}
+
+/**
+ * Compact update indicator placed inside the sidebar bottom-left account footer row
+ * (immediately to the left of the account switcher chevron).
+ */
+export function DesktopUpdateFooterIndicator({ className }: { className?: string }) {
+  const { t } = useI18n()
+  const { state, openDialog, install } = useDesktopUpdates()
+  const model = resolveDesktopUpdateIndicatorModel(state)
+  if (!model) return null
+
+  const label =
+    model.phase === "ready"
+      ? t("updates.sidebarReady", { version: model.version })
+      : model.phase === "installing"
+        ? t("updates.sidebarInstalling", { version: model.version })
+        : model.phase === "downloading"
+          ? model.progressPercent !== null
+            ? t("updates.sidebarDownloading", { version: model.version, percent: model.progressPercent })
+            : t("updates.sidebarDownloadingUnknown", { version: model.version })
+          : t("updates.sidebarAvailable", { version: model.version })
+
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            data-desktop-update-indicator={model.phase}
+            aria-label={label}
+            onPointerDown={(e) => {
+              e.stopPropagation()
+            }}
+            onClick={(e) => {
+              e.stopPropagation()
+              void openDialog()
+            }}
+            onContextMenu={(e) => {
+              if (model.phase === "ready") {
+                e.preventDefault()
+                e.stopPropagation()
+                void install()
+              }
+            }}
+            className={cn(
+              "relative inline-flex size-7 shrink-0 items-center justify-center rounded-full text-foreground-secondary transition-colors hover:bg-foreground/10 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              model.phase === "ready" && "text-foreground",
+              className
+            )}
+          />
+        }
       >
-        {isDownloading ? (
-          <LoaderCircleIcon className="size-3.5 shrink-0 animate-spin text-muted-foreground" />
-        ) : isReady ? (
-          <span className="size-2 shrink-0 rounded-full bg-success" aria-hidden />
+        {model.phase === "downloading" ? (
+          <UpdateDownloadRing percent={model.progressPercent} />
+        ) : model.phase === "installing" ? (
+          <LoaderCircleIcon className="size-4 animate-spin text-foreground-secondary" strokeWidth={2} aria-hidden />
+        ) : model.phase === "ready" ? (
+          <>
+            <RotateCcwIcon className="size-4" strokeWidth={2} aria-hidden />
+            <span
+              className="pointer-events-none absolute top-0.5 right-0.5 size-1.5 rounded-full bg-success ring-2 ring-sidebar"
+              aria-hidden
+            />
+          </>
         ) : (
-          <DownloadIcon className="size-3.5 shrink-0 text-muted-foreground" />
+          <CircleArrowDownIcon className="size-4" strokeWidth={1.9} aria-hidden />
         )}
-        <span className="min-w-0 flex-1 truncate text-left tabular-nums">{label}</span>
-      </Button>
-    </div>
+      </TooltipTrigger>
+      <TooltipContent side="top" sideOffset={8} className="tabular-nums">
+        {label}
+      </TooltipContent>
+    </Tooltip>
   )
 }
 
@@ -477,6 +624,12 @@ export function DesktopUpdateSettingsGroup() {
         {state.status === "downloading" && (
           <div className="py-3">
             <Progress value={state.progressPercent} />
+          </div>
+        )}
+
+        {state.status === "error" && state.errorDetail && (
+          <div role="alert" className="py-2.5 text-xs leading-relaxed break-words text-destructive">
+            {state.errorDetail}
           </div>
         )}
 

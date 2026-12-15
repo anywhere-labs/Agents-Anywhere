@@ -1,8 +1,8 @@
-// `file:///…` links in replies. Agents (Antigravity, Claude Code) write a file they touched as
-// `[name](file:///Users/…/name.ts#L455)`; Streamdown's sanitizer (`rehype-harden`) treats `file:` as a blocked
-// protocol and shows the text with a `[blocked]` marker, which looks like the agent's own words. The remark plugin
-// turns such a link into one of the app's own (`/file?path=…`); the thread's link handler opens the file in the side
-// panel, the same as a file path inside a tool step.
+// `file:///…` links & images in replies. Agents (Antigravity, Claude Code, DSH) write a file they touched as
+// `[name](file:///Users/…/name.ts#L455)` or `![poster](D:\WorkSpace\posters\1.jpg)`; Streamdown's sanitizer
+// (`rehype-harden`) treats `file:` and local paths as blocked and shows `[blocked]` / `[Image blocked: …]`.
+// This remark plugin turns such links and image targets into the app's own `/file?path=…` URL so the thread's
+// link/image handlers open the file in the side panel or render the image over the device tunnel.
 
 import { isUncPath, isWindowsPath, stripWindowsUriLeadingSlash } from "@/lib/workbench/tree"
 
@@ -127,6 +127,26 @@ export function fileRefOfHref(href: string): FileRef | null {
   return Number.isFinite(line) && line > 0 ? { path, line } : { path }
 }
 
+/** Protocol-relative web URL with an explicit dotted hostname (e.g. `//img1.doubanio.com/a.jpg`), not a UNC path. */
+const PROTOCOL_RELATIVE_WEB_URL = /^\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(?:\/|$)/i
+
+/**
+ * Normalize a Markdown/HTML image `src` before sanitization so local device paths (`file://`, Windows drive paths,
+ * UNC shares, POSIX absolute/relative paths) become `/file?path=…` and protocol-relative CDN URLs (`//cdn.example.com/…`)
+ * become `https://…` instead of being stripped or blocked by `rehype-harden`.
+ * Returns `null` when `rawUrl` should stay untouched (e.g. `https://`, `http://`, `data:`, `blob:`, `/file?…`, `/drive?…`).
+ */
+export function normalizeImageTargetUrl(rawUrl: string): string | null {
+  const url = rawUrl.trim()
+  if (!url || url.startsWith("#")) return null
+  if (url.startsWith("/file?") || url.startsWith("/drive?")) return null
+  if (PROTOCOL_RELATIVE_WEB_URL.test(url)) {
+    return `https:${url}`
+  }
+  const ref = fileRefOfUrl(url) ?? pathRefOfUrl(url)
+  return ref ? fileRefHref(ref.path) : null
+}
+
 /** The few mdast fields the plugin reads and writes. */
 interface MdNode {
   type: string
@@ -134,7 +154,7 @@ interface MdNode {
   children?: MdNode[]
 }
 
-/** remark plugin: `file://` link targets become `/file?path=…`, which the sanitizer lets through. */
+/** remark plugin: `file://` and local path link/image targets become `/file?path=…`, which the sanitizer lets through. */
 export function remarkFileRefs() {
   return (tree: MdNode) => {
     rewrite(tree)
@@ -153,6 +173,11 @@ function rewrite(node: MdNode): void {
         const ref = fileRefOfUrl(node.url) ?? pathRefOfUrl(node.url)
         if (ref) node.url = fileRefHref(ref.path, ref.line)
       }
+    }
+  } else if (node.type === "image") {
+    if (node.url) {
+      const normalized = normalizeImageTargetUrl(node.url)
+      if (normalized) node.url = normalized
     }
   }
   for (const child of node.children ?? []) rewrite(child)

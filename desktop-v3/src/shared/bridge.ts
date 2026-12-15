@@ -11,6 +11,7 @@ import type {
   LocalAdminAuthStatus,
   LocalAdminLocalMcpConfig,
   LocalAdminLoginCancelResponse,
+  LocalAdminLoginHandoffStart,
   LocalAdminLoginStart,
   LocalAdminLoginState,
   LocalAdminLogoutResponse,
@@ -28,6 +29,7 @@ export type {
   LocalAdminAuthStatus,
   LocalAdminLocalMcpConfig,
   LocalAdminLoginCancelResponse,
+  LocalAdminLoginHandoffStart,
   LocalAdminLoginStart,
   LocalAdminLoginState,
   LocalAdminLogoutResponse,
@@ -62,6 +64,7 @@ export const IPC = {
   // SSO account custody & explicit enrollment (delegated to LocalAdmin)
   authStatus: "aa:auth:status",
   authLoginStart: "aa:auth:login-start",
+  authLoginHandoffStart: "aa:auth:login-handoff-start",
   authLoginPoll: "aa:auth:login-poll",
   authLoginCancel: "aa:auth:login-cancel",
   authGetAccessToken: "aa:auth:get-access-token",
@@ -71,6 +74,7 @@ export const IPC = {
   authGoOffline: "aa:auth:go-offline",
   authSwitchMode: "aa:auth:switch-mode",
   authSetMcp: "aa:auth:set-mcp",
+  authSetMcpPolicy: "aa:auth:set-mcp-policy",
   authGetLocalMcp: "aa:auth:get-local-mcp",
   authRotateLocalMcpToken: "aa:auth:rotate-local-mcp-token",
 
@@ -99,6 +103,7 @@ export const IPC = {
   updatesCheck: "aa:updates:check",
   updatesSyncSession: "aa:updates:sync-session",
   updatesDownload: "aa:updates:download",
+  updatesCancel: "aa:updates:cancel",
   updatesInstall: "aa:updates:install",
   updatesIgnore: "aa:updates:ignore",
   updatesOpenDialog: "aa:updates:open-dialog",
@@ -196,6 +201,10 @@ export interface DesktopWindowBounds {
   maximized?: boolean;
 }
 
+export type DesktopSidebarTranslucencyLevel = 10 | 20 | 30;
+export type DesktopSidebarTranslucencyMaterial = "mica" | "acrylic";
+export type DesktopProxyMode = "system" | "direct" | "custom";
+
 export interface DesktopSettings {
   controlUrl: string;
   theme?: DesktopThemeMode;
@@ -210,6 +219,22 @@ export interface DesktopSettings {
   silentLaunch?: boolean;
   /** macOS only: persisted once the user acknowledges the pre-Keychain notice and access succeeds. */
   keychainNoticeAcknowledged?: boolean;
+  /** Developer option: expose launching browser DevTools from the system tray and View menu. */
+  allowDevTools?: boolean;
+  /** Desktop appearance: native translucent sidebar (Windows 11 Mica/Acrylic / macOS under-window vibrancy). Default true. */
+  sidebarTranslucency?: boolean;
+  /** Sidebar transparency percentage (10 = Subtle, 20 = Balanced, 30 = Airy). Default 20. */
+  sidebarTranslucencyLevel?: DesktopSidebarTranslucencyLevel;
+  /** Windows 11 only: native DWM backdrop material (`mica` default; `acrylic` optional). */
+  sidebarTranslucencyMaterial?: DesktopSidebarTranslucencyMaterial;
+  /** Outbound proxy mode for Agents Anywhere services (login, tunnel, drive, updates — never Agents). Default `system`. */
+  serviceProxyMode?: DesktopProxyMode;
+  /** Custom proxy URL when `serviceProxyMode === "custom"` (e.g. `http://127.0.0.1:7890` or `socks5://127.0.0.1:1080`). */
+  serviceProxyUrl?: string | null;
+  /** Comma-separated bypass hosts/suffixes (`NO_PROXY` syntax) for custom service proxy. */
+  serviceProxyNoProxy?: string | null;
+  /** Runtime-computed (not persisted): whether this OS supports native window translucency (macOS / Win 11 22H2+). */
+  sidebarTranslucencySupported?: boolean;
   /** Runtime-computed (not persisted): whether this OS supports login-item auto-start. */
   loginItemSupported?: boolean;
   /** Runtime-computed (not persisted): macOS Login Items awaits user approval in System Settings. */
@@ -445,6 +470,8 @@ export interface DesktopNotificationPayload {
   route?: string;
   silent?: boolean;
   urgent?: boolean;
+  /** Optional PNG data URL (`data:image/png;base64,...`) rendering the sidebar-matching Agent + device color icon. */
+  iconDataUrl?: string;
 }
 
 export interface DesktopBridge {
@@ -475,6 +502,12 @@ export interface DesktopBridge {
       openBrowser?: boolean;
       watch?: boolean;
     }): Promise<LocalAdminLoginStart>;
+    loginHandoffStart(input: {
+      serverUrl: string;
+      userId: string;
+      loginToken: string;
+      watch?: boolean;
+    }): Promise<LocalAdminLoginHandoffStart>;
     loginPoll(): Promise<LocalAdminLoginState>;
     loginCancel(): Promise<LocalAdminLoginCancelResponse>;
     getAccessToken(minValiditySeconds?: number): Promise<LocalAdminAccessToken>;
@@ -484,6 +517,10 @@ export interface DesktopBridge {
     goOffline(): Promise<LocalAdminStatus>;
     switchMode(mode: DeviceMode): Promise<LocalAdminStatus>;
     setMcp(allow: boolean): Promise<LocalAdminMcpResponse>;
+    setMcpPolicy(policy: {
+      allowLocalMcp?: boolean;
+      allowCloudMcp?: boolean;
+    }): Promise<LocalAdminMcpResponse>;
     getLocalMcp(): Promise<LocalAdminLocalMcpConfig>;
     rotateLocalMcpToken(): Promise<LocalAdminLocalMcpConfig>;
   };
@@ -508,6 +545,7 @@ export interface DesktopBridge {
     check(): Promise<DesktopUpdateState>;
     syncSession(serverUrl: string | null): Promise<DesktopUpdateState>;
     download(): Promise<DesktopUpdateState>;
+    cancel(): Promise<DesktopUpdateState>;
     install(): Promise<DesktopUpdateState>;
     ignore(): Promise<DesktopUpdateState>;
     openDialog(): Promise<DesktopUpdateState>;

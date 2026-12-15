@@ -55,6 +55,13 @@ export const DeviceForceLogoutResponseSchema = z
   })
   .meta({ id: "DeviceAdminForceLogoutResponse" });
 
+export const DeviceRevokeCollaboratorClientsResponseSchema = z
+  .object({
+    revoked_clients: z.number().int().nonnegative(),
+    closed_sessions: z.number().int().nonnegative(),
+  })
+  .meta({ id: "DeviceAdminRevokeCollaboratorClientsResponse" });
+
 export const DevicePairingStatusSchema = z.enum([
   "awaiting_allow",
   "pending_reveal",
@@ -103,6 +110,17 @@ export interface CloseTunnelSessionsInput {
   reason?: string;
 }
 
+export interface RevokeCollaboratorClientsInput {
+  shareId?: string;
+  userId?: string;
+  tunnelIds?: string[];
+}
+
+export interface RevokeCollaboratorClientsResult {
+  revokedClients: number;
+  closedSessions: number;
+}
+
 export interface DeviceUpdateInfo {
   current_version: string;
   latest_version: string | null;
@@ -132,6 +150,13 @@ export interface DeviceAdminController {
    * Returns the number of tunnels / sessions closed.
    */
   closeTunnelSessions(input: CloseTunnelSessionsInput): number | Promise<number>;
+  /**
+   * Shrink-only revocation of collaborator E2EE keys and live collaborator tunnels.
+   * Never removes owner paired keys.
+   */
+  revokeCollaboratorClients?(
+    input: RevokeCollaboratorClientsInput,
+  ): RevokeCollaboratorClientsResult | Promise<RevokeCollaboratorClientsResult>;
   /** Check for a newer Connector release. */
   checkUpdate(): DeviceUpdateInfo | Promise<DeviceUpdateInfo>;
 }
@@ -360,6 +385,43 @@ export class DeviceAdminService {
 
   @mutates({
     description:
+      "Shrink-only collaborator revocation: delete collaborator paired E2EE keys matching share_id or user_id and drop their active tunnels. Never removes owner keys.",
+    idempotent: true,
+    destructive: true,
+    input: {
+      share_id: z.string().min(1).max(128).optional(),
+      user_id: z.string().min(1).max(128).optional(),
+      tunnel_ids: z.array(z.string().min(1).max(256)).max(64).optional(),
+    },
+    output: DeviceRevokeCollaboratorClientsResponseSchema,
+  })
+  async revoke_collaborator_clients(
+    share_id: string | undefined,
+    user_id: string | undefined,
+    tunnel_ids: string[] | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertControlPlane(ctx);
+    if (!this.controller.revokeCollaboratorClients) {
+      let closed = 0;
+      for (const tid of tunnel_ids ?? []) {
+        closed += await this.controller.closeTunnelSessions({ tunnelId: tid, reason: "share_revoked" });
+      }
+      return { revoked_clients: 0, closed_sessions: closed };
+    }
+    const res = await this.controller.revokeCollaboratorClients({
+      ...(share_id !== undefined ? { shareId: share_id } : {}),
+      ...(user_id !== undefined ? { userId: user_id } : {}),
+      ...(tunnel_ids !== undefined ? { tunnelIds: tunnel_ids } : {}),
+    });
+    return {
+      revoked_clients: res.revokedClients,
+      closed_sessions: res.closedSessions,
+    };
+  }
+
+  @mutates({
+    description:
       "SAS pairing step 1: register the client's pairing request and commitment; awaits target device user Allow before releasing device public key and nonce_d.",
     input: {
       pairing_id: z.string().min(1).max(256),
@@ -367,6 +429,11 @@ export class DeviceAdminService {
       client_label: z.string().trim().min(1).max(128),
       commit: z.string().min(1).max(64),
       platform: z.string().max(32).optional(),
+      role: z.enum(["owner", "collaborator"]).optional(),
+      share_id: z.string().min(1).max(128).optional(),
+      requester_user_id: z.string().min(1).max(128).optional(),
+      requester_display_name: z.string().max(256).optional(),
+      requester_email: z.string().max(320).optional(),
     },
     output: DevicePairingStartResponseSchema,
   })
@@ -376,6 +443,11 @@ export class DeviceAdminService {
     client_label: string,
     commit: string,
     platform: string | undefined,
+    role: "owner" | "collaborator" | undefined,
+    share_id: string | undefined,
+    requester_user_id: string | undefined,
+    requester_display_name: string | undefined,
+    requester_email: string | undefined,
     ctx: RpcContext,
   ) {
     this.assertControlPlane(ctx);
@@ -389,6 +461,11 @@ export class DeviceAdminService {
       clientLabel: client_label.trim(),
       platform: platform ?? null,
       commitBase64Url: commit,
+      ...(role !== undefined ? { role } : {}),
+      ...(share_id !== undefined ? { shareId: share_id } : {}),
+      ...(requester_user_id !== undefined ? { requesterUserId: requester_user_id } : {}),
+      ...(requester_display_name !== undefined ? { requesterDisplayName: requester_display_name } : {}),
+      ...(requester_email !== undefined ? { requesterEmail: requester_email } : {}),
     });
     return {
       device_id: started.device_id,

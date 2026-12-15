@@ -31,11 +31,14 @@ export interface LocalAdminStatus {
   device_name: string | null;
   device_color: string | null;
   allow_mcp: boolean;
+  allow_local_mcp: boolean;
+  allow_cloud_mcp: boolean;
   mcp_url: string | null;
   e2e_public_key: string | null;
   connection: "offline" | "connecting" | "online" | "error";
   last_error: string | null;
   remote_logout_seq: number;
+  model_gateway_managed?: boolean;
 }
 
 export const LocalAdminStatusSchema: JsonSchema = {
@@ -139,6 +142,12 @@ export const LocalAdminStatusSchema: JsonSchema = {
     "allow_mcp": {
       "type": "boolean"
     },
+    "allow_local_mcp": {
+      "type": "boolean"
+    },
+    "allow_cloud_mcp": {
+      "type": "boolean"
+    },
     "mcp_url": {
       "type": [
         "string",
@@ -169,6 +178,9 @@ export const LocalAdminStatusSchema: JsonSchema = {
     "remote_logout_seq": {
       "type": "integer",
       "minimum": 0
+    },
+    "model_gateway_managed": {
+      "type": "boolean"
     }
   },
   "required": [
@@ -191,6 +203,8 @@ export const LocalAdminStatusSchema: JsonSchema = {
     "device_name",
     "device_color",
     "allow_mcp",
+    "allow_local_mcp",
+    "allow_cloud_mcp",
     "mcp_url",
     "e2e_public_key",
     "connection",
@@ -456,6 +470,55 @@ export const LocalAdminLoginStartSchema: JsonSchema = {
     "verification_uri",
     "verification_uri_complete",
     "access_level",
+    "expires_at",
+    "interval_seconds"
+  ]
+};
+
+export interface LocalAdminServiceLoginHandoffStartRequest {
+  server_url: string;
+  user_id: string;
+  login_token: string;
+}
+
+export interface LocalAdminLoginHandoffStart {
+  server_url: string;
+  user_id: string;
+  status: "pending_web_confirm" | "approved" | "rejected" | "expired";
+  expires_at: string;
+  interval_seconds: number;
+}
+
+export const LocalAdminLoginHandoffStartSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "server_url": {
+      "type": "string"
+    },
+    "user_id": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "pending_web_confirm",
+        "approved",
+        "rejected",
+        "expired"
+      ]
+    },
+    "expires_at": {
+      "type": "string"
+    },
+    "interval_seconds": {
+      "type": "integer",
+      "exclusiveMinimum": 0
+    }
+  },
+  "required": [
+    "server_url",
+    "user_id",
+    "status",
     "expires_at",
     "interval_seconds"
   ]
@@ -765,6 +828,8 @@ export interface LocalAdminServiceSetMcpRequest {
 
 export interface LocalAdminMcpResponse {
   allow_mcp: boolean;
+  allow_local_mcp: boolean;
+  allow_cloud_mcp: boolean;
   mcp_url: string | null;
 }
 
@@ -772,6 +837,12 @@ export const LocalAdminMcpResponseSchema: JsonSchema = {
   "type": "object",
   "properties": {
     "allow_mcp": {
+      "type": "boolean"
+    },
+    "allow_local_mcp": {
+      "type": "boolean"
+    },
+    "allow_cloud_mcp": {
       "type": "boolean"
     },
     "mcp_url": {
@@ -783,9 +854,16 @@ export const LocalAdminMcpResponseSchema: JsonSchema = {
   },
   "required": [
     "allow_mcp",
+    "allow_local_mcp",
+    "allow_cloud_mcp",
     "mcp_url"
   ]
 };
+
+export interface LocalAdminServiceSetMcpPolicyRequest {
+  allow_local_mcp?: boolean;
+  allow_cloud_mcp?: boolean;
+}
 
 export interface LocalAdminServiceGetLocalMcpRequest {
 }
@@ -991,6 +1069,11 @@ export interface LocalAdminPairing {
   created_at: string;
   expires_at: string;
   updated_at: string;
+  role?: "owner" | "collaborator";
+  share_id?: string | null;
+  requester_user_id?: string | null;
+  requester_display_name?: string | null;
+  requester_email?: string | null;
 }
 
 export interface LocalAdminPairingList {
@@ -1061,6 +1144,37 @@ export const LocalAdminPairingListSchema: JsonSchema = {
         },
         "updated_at": {
           "type": "string"
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "owner",
+            "collaborator"
+          ]
+        },
+        "share_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requester_user_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requester_display_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requester_email": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1232,6 +1346,37 @@ export const LocalAdminPairingEventSchema: JsonSchema = {
         },
         "updated_at": {
           "type": "string"
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "owner",
+            "collaborator"
+          ]
+        },
+        "share_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requester_user_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requester_display_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requester_email": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1263,6 +1408,10 @@ export interface LocalAdminResolvePairingResponsePairedClientInfo {
   platform: string | null;
   paired_at: string;
   last_seen_at: string | null;
+  role?: "owner" | "collaborator";
+  share_id?: string | null;
+  user_id?: string | null;
+  user_display_name?: string | null;
 }
 
 export interface LocalAdminResolvePairingResponse {
@@ -1366,6 +1515,37 @@ export const LocalAdminResolvePairingResponseSchema: JsonSchema = {
         },
         "updated_at": {
           "type": "string"
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "owner",
+            "collaborator"
+          ]
+        },
+        "share_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requester_user_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requester_display_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requester_email": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1401,6 +1581,31 @@ export const LocalAdminResolvePairingResponseSchema: JsonSchema = {
           "type": "string"
         },
         "last_seen_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "owner",
+            "collaborator"
+          ]
+        },
+        "share_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "user_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "user_display_name": {
           "type": [
             "string",
             "null"
@@ -1470,6 +1675,31 @@ export const PairedClientsListResponseSchema: JsonSchema = {
             "string",
             "null"
           ]
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "owner",
+            "collaborator"
+          ]
+        },
+        "share_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "user_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "user_display_name": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1495,6 +1725,10 @@ export interface PairedClientInfo {
   platform: string | null;
   paired_at: string;
   last_seen_at: string | null;
+  role?: "owner" | "collaborator";
+  share_id?: string | null;
+  user_id?: string | null;
+  user_display_name?: string | null;
 }
 
 export const PairedClientInfoSchema: JsonSchema = {
@@ -1516,6 +1750,31 @@ export const PairedClientInfoSchema: JsonSchema = {
       "type": "string"
     },
     "last_seen_at": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "role": {
+      "type": "string",
+      "enum": [
+        "owner",
+        "collaborator"
+      ]
+    },
+    "share_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "user_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "user_display_name": {
       "type": [
         "string",
         "null"
@@ -1553,6 +1812,239 @@ export const RevokePairedClientResponseSchema: JsonSchema = {
   "required": [
     "client_pub_key",
     "revoked"
+  ]
+};
+
+export interface LocalAdminServiceGetServiceProxyRequest {
+}
+
+export interface ProxySettings {
+  mode: "system" | "direct" | "custom";
+  url: string | null;
+  no_proxy: string | null;
+}
+
+export const ProxySettingsSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "mode": {
+      "type": "string",
+      "enum": [
+        "system",
+        "direct",
+        "custom"
+      ]
+    },
+    "url": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "no_proxy": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "mode",
+    "url",
+    "no_proxy"
+  ]
+};
+
+export interface LocalAdminServiceSetServiceProxyRequest {
+  mode: "system" | "direct" | "custom";
+  url?: string | null;
+  no_proxy?: string | null;
+}
+
+export interface LocalAdminServiceReportHostUpdateStateRequestDeviceRemoteUpdateState {
+  supported: boolean;
+  can_auto_install: boolean;
+  status: "unsupported" | "idle" | "checking" | "up_to_date" | "available" | "downloading" | "ready" | "installing" | "error";
+  current_version: string;
+  latest_version: string | null;
+  release_notes: string | null;
+  release_date: string | null;
+  progress_percent: number | null;
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  bytes_per_second: number | null;
+  last_checked_at: string | null;
+  error: string | null;
+  error_detail: string | null;
+}
+
+export interface LocalAdminServiceReportHostUpdateStateRequest {
+  state: LocalAdminServiceReportHostUpdateStateRequestDeviceRemoteUpdateState;
+}
+
+export interface DeviceRemoteUpdateState {
+  supported: boolean;
+  can_auto_install: boolean;
+  status: "unsupported" | "idle" | "checking" | "up_to_date" | "available" | "downloading" | "ready" | "installing" | "error";
+  current_version: string;
+  latest_version: string | null;
+  release_notes: string | null;
+  release_date: string | null;
+  progress_percent: number | null;
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  bytes_per_second: number | null;
+  last_checked_at: string | null;
+  error: string | null;
+  error_detail: string | null;
+}
+
+export const DeviceRemoteUpdateStateSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "supported": {
+      "type": "boolean"
+    },
+    "can_auto_install": {
+      "type": "boolean"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "unsupported",
+        "idle",
+        "checking",
+        "up_to_date",
+        "available",
+        "downloading",
+        "ready",
+        "installing",
+        "error"
+      ]
+    },
+    "current_version": {
+      "type": "string"
+    },
+    "latest_version": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "release_notes": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "release_date": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "progress_percent": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "downloaded_bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "total_bytes": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "bytes_per_second": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "last_checked_at": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "error": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "error_detail": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "supported",
+    "can_auto_install",
+    "status",
+    "current_version",
+    "latest_version",
+    "release_notes",
+    "release_date",
+    "progress_percent",
+    "downloaded_bytes",
+    "total_bytes",
+    "bytes_per_second",
+    "last_checked_at",
+    "error",
+    "error_detail"
+  ]
+};
+
+export interface LocalAdminServiceWatchHostUpdateCommandsRequest {
+}
+
+export interface LocalAdminHostUpdateCommand {
+  command_id: string;
+  action: "check" | "start" | "cancel" | "install";
+}
+
+export const LocalAdminHostUpdateCommandSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "command_id": {
+      "type": "string"
+    },
+    "action": {
+      "type": "string",
+      "enum": [
+        "check",
+        "start",
+        "cancel",
+        "install"
+      ]
+    }
+  },
+  "required": [
+    "command_id",
+    "action"
   ]
 };
 
@@ -1661,6 +2153,27 @@ export class LocalAdminClient {
         access_level: access_level,
       },
       { ...options, responseSchema: LocalAdminLoginStartSchema },
+    );
+  }
+
+  /**
+   * Claim a Web-initiated single-use desktop login token so the signed-in browser tab can confirm and complete login via login_poll/login_watch.
+   */
+  public login_handoff_start(
+    server_url: string,
+    user_id: string,
+    login_token: string,
+    options?: CallOptions,
+  ): Promise<LocalAdminLoginHandoffStart> {
+    return this.rpc.unary<LocalAdminServiceLoginHandoffStartRequest, LocalAdminLoginHandoffStart>(
+      "aa.v3.LocalAdmin",
+      "login_handoff_start",
+      {
+        server_url: server_url,
+        user_id: user_id,
+        login_token: login_token,
+      },
+      { ...options, responseSchema: LocalAdminLoginHandoffStartSchema },
     );
   }
 
@@ -1800,6 +2313,25 @@ export class LocalAdminClient {
       "set_mcp",
       {
         allow: allow,
+      },
+      { idempotent: true, ...options, responseSchema: LocalAdminMcpResponseSchema },
+    );
+  }
+
+  /**
+   * Independently update Local (127.0.0.1 loopback) and/or Cloud (/mcp) external tool access policies. Enabling Cloud MCP requires online standard protection and is rejected in end-to-end encrypted mode.
+   */
+  public set_mcp_policy(
+    allow_local_mcp?: boolean,
+    allow_cloud_mcp?: boolean,
+    options?: CallOptions,
+  ): Promise<LocalAdminMcpResponse> {
+    return this.rpc.unary<LocalAdminServiceSetMcpPolicyRequest, LocalAdminMcpResponse>(
+      "aa.v3.LocalAdmin",
+      "set_mcp_policy",
+      {
+        allow_local_mcp: allow_local_mcp,
+        allow_cloud_mcp: allow_cloud_mcp,
       },
       { idempotent: true, ...options, responseSchema: LocalAdminMcpResponseSchema },
     );
@@ -1976,6 +2508,72 @@ export class LocalAdminClient {
         client_pub_key: client_pub_key,
       },
       { idempotent: true, ...options, responseSchema: RevokePairedClientResponseSchema },
+    );
+  }
+
+  /**
+   * Read this device's outbound proxy configuration for connecting to Agents Anywhere services (login, tunnel, cloud drive, previews). Never applies to Agents.
+   */
+  public get_service_proxy(
+    options?: CallOptions,
+  ): Promise<ProxySettings> {
+    return this.rpc.unary<LocalAdminServiceGetServiceProxyRequest, ProxySettings>(
+      "aa.v3.LocalAdmin",
+      "get_service_proxy",
+      {},
+      { idempotent: true, ...options, responseSchema: ProxySettingsSchema },
+    );
+  }
+
+  /**
+   * Configure this device's outbound proxy for Agents Anywhere services (`system` | `direct` | `custom`). Immediately applied to control-plane requests and cloud tunnels without affecting Agent subprocesses.
+   */
+  public set_service_proxy(
+    mode: "system" | "direct" | "custom",
+    url?: string | null,
+    no_proxy?: string | null,
+    options?: CallOptions,
+  ): Promise<ProxySettings> {
+    return this.rpc.unary<LocalAdminServiceSetServiceProxyRequest, ProxySettings>(
+      "aa.v3.LocalAdmin",
+      "set_service_proxy",
+      {
+        mode: mode,
+        url: url,
+        no_proxy: no_proxy,
+      },
+      { idempotent: true, ...options, responseSchema: ProxySettingsSchema },
+    );
+  }
+
+  /**
+   * Report the attached Desktop host's update status and download progress so remote owners can monitor and control updates via aa.v3.Device.
+   */
+  public report_host_update_state(
+    state: LocalAdminServiceReportHostUpdateStateRequestDeviceRemoteUpdateState,
+    options?: CallOptions,
+  ): Promise<DeviceRemoteUpdateState> {
+    return this.rpc.unary<LocalAdminServiceReportHostUpdateStateRequest, DeviceRemoteUpdateState>(
+      "aa.v3.LocalAdmin",
+      "report_host_update_state",
+      {
+        state: state,
+      },
+      { idempotent: true, ...options, responseSchema: DeviceRemoteUpdateStateSchema },
+    );
+  }
+
+  /**
+   * Stream remote-triggered Desktop host update commands (check, start, cancel, install). When this stream disconnects, the Connector reverts remote update support to unsupported.
+   */
+  public watch_host_update_commands(
+    options?: CallOptions,
+  ): RpcStream<LocalAdminHostUpdateCommand> {
+    return this.rpc.serverStream<LocalAdminServiceWatchHostUpdateCommandsRequest, LocalAdminHostUpdateCommand>(
+      "aa.v3.LocalAdmin",
+      "watch_host_update_commands",
+      {},
+      { idempotent: true, ...options, itemSchema: LocalAdminHostUpdateCommandSchema },
     );
   }
 

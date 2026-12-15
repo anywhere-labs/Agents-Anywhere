@@ -14,7 +14,7 @@ import {
   formatSasCode,
   normalizeSasCode,
 } from "../common/crockford.js";
-import type { PairedClientRecord, StateDb } from "../storage/state-db.js";
+import type { PairedClientRecord, PairedClientRole, StateDb } from "../storage/state-db.js";
 
 export const DEFAULT_SAS_PAIRING_TTL_MS = 120_000;
 export const DEFAULT_MAX_CONCURRENT_PAIRINGS = 1;
@@ -48,6 +48,12 @@ export interface SasPairingStartInput {
   clientLabel: string;
   platform?: string | null;
   commitBase64Url: string;
+  /** Role requested by control plane (`"collaborator"` for shared devices; default `"owner"`). */
+  role?: PairedClientRole;
+  shareId?: string | null;
+  requesterUserId?: string | null;
+  requesterDisplayName?: string | null;
+  requesterEmail?: string | null;
 }
 
 export interface SasPairingStartResult {
@@ -96,6 +102,11 @@ export interface SasPairingView {
   created_at: string;
   expires_at: string;
   updated_at: string;
+  role: PairedClientRole;
+  share_id: string | null;
+  requester_user_id: string | null;
+  requester_display_name: string | null;
+  requester_email: string | null;
 }
 
 export interface SasPairingResolveResult {
@@ -166,6 +177,13 @@ interface InternalPairingRecord {
   clientPubBytes: Uint8Array;
   clientLabel: string;
   platform: string | null;
+  role: PairedClientRole;
+  shareId: string | null;
+  requesterUserId: string | null;
+  requesterDisplayName: string | null;
+  requesterEmail: string | null;
+  /** Anti-DoS failure-bucket key (`"owner"` vs `"collab:<shareId|userId>"`). */
+  rateBucketKey: string;
   commitBytes: Uint8Array;
   nonceDBytes: Uint8Array | null;
   nonceDBase64Url: string | null;
@@ -177,10 +195,17 @@ interface InternalPairingRecord {
   expiryTimer?: ReturnType<typeof setTimeout>;
 }
 
+interface FailureWindowState {
+  failureTimestamps: number[];
+  lockedUntilMs: number | null;
+}
+
 interface ProfilePairingBucket {
   pairings: Map<string, InternalPairingRecord>;
   failureTimestamps: number[];
   lockedUntilMs: number | null;
+  /** Isolated failure/lockout windows per collaborator bucket so collaborator abuse never locks out the owner. */
+  subBuckets: Map<string, FailureWindowState>;
 }
 
 function isActiveStatus(status: SasPairingStatus): boolean {
@@ -245,6 +270,11 @@ function toView(record: InternalPairingRecord): SasPairingView {
     created_at: new Date(record.createdAtMs).toISOString(),
     expires_at: new Date(record.expiresAtMs).toISOString(),
     updated_at: new Date(record.updatedAtMs).toISOString(),
+    role: record.role,
+    share_id: record.shareId,
+    requester_user_id: record.requesterUserId,
+    requester_display_name: record.requesterDisplayName,
+    requester_email: record.requesterEmail,
   };
 }
 
@@ -315,10 +345,23 @@ export class SasPairingManager {
         pairings: new Map(),
         failureTimestamps: [],
         lockedUntilMs: null,
+        subBuckets: new Map(),
       };
       this.buckets.set(profileId, bucket);
     }
     return bucket;
+  }
+
+  private getFailureState(bucket: ProfilePairingBucket, rateBucketKey: string): FailureWindowState {
+    if (rateBucketKey === "owner") {
+      return bucket;
+    }
+    let state = bucket.subBuckets.get(rateBucketKey);
+    if (!state) {
+      state = { failureTimestamps: [], lockedUntilMs: null };
+      bucket.subBuckets.set(rateBucketKey, state);
+    }
+    return state;
   }
 
   private clearTimer(record: InternalPairingRecord): void {
@@ -354,22 +397,28 @@ export class SasPairingManager {
     });
   }
 
-  private recordFailure(profileId: string, reason: SasPairingFailureReason, atMs: number): void {
+  private recordFailure(
+    profileId: string,
+    reason: SasPairingFailureReason,
+    atMs: number,
+    rateBucketKey = "owner",
+  ): void {
     const bucket = this.getOrCreateBucket(profileId);
+    const state = this.getFailureState(bucket, rateBucketKey);
     const cutoff = atMs - this.failureWindowMs;
-    bucket.failureTimestamps = bucket.failureTimestamps.filter((ts) => ts > cutoff);
-    bucket.failureTimestamps.push(atMs);
+    state.failureTimestamps = state.failureTimestamps.filter((ts) => ts > cutoff);
+    state.failureTimestamps.push(atMs);
 
-    const failureCount = bucket.failureTimestamps.length;
+    const failureCount = state.failureTimestamps.length;
     if (failureCount >= this.maxFailuresInWindow) {
-      const wasLocked = bucket.lockedUntilMs !== null && atMs < bucket.lockedUntilMs;
-      bucket.lockedUntilMs = atMs + this.lockoutDurationMs;
-      bucket.failureTimestamps = [];
+      const wasLocked = state.lockedUntilMs !== null && atMs < state.lockedUntilMs;
+      state.lockedUntilMs = atMs + this.lockoutDurationMs;
+      state.failureTimestamps = [];
       if (!wasLocked) {
         this.emit({
           type: "lockout",
           profile_id: profileId,
-          locked_until: new Date(bucket.lockedUntilMs).toISOString(),
+          locked_until: new Date(state.lockedUntilMs).toISOString(),
           retry_after_seconds: Math.max(1, Math.ceil(this.lockoutDurationMs / 1000)),
           failure_count: failureCount,
           reason,
@@ -404,7 +453,7 @@ export class SasPairingManager {
     record.status = "expired";
     record.updatedAtMs = atMs;
     this.emitPairingUpdate(record);
-    this.recordFailure(record.profileId, "pairing_expired", atMs);
+    this.recordFailure(record.profileId, "pairing_expired", atMs, record.rateBucketKey);
   }
 
   private expireDuePairings(profileId?: string): void {
@@ -420,6 +469,11 @@ export class SasPairingManager {
     for (const bucket of targetBuckets) {
       if (bucket.lockedUntilMs !== null && currentMs >= bucket.lockedUntilMs) {
         bucket.lockedUntilMs = null;
+      }
+      for (const sub of bucket.subBuckets.values()) {
+        if (sub.lockedUntilMs !== null && currentMs >= sub.lockedUntilMs) {
+          sub.lockedUntilMs = null;
+        }
       }
       for (const record of bucket.pairings.values()) {
         if (isActiveStatus(record.status) && currentMs >= record.expiresAtMs) {
@@ -448,13 +502,41 @@ export class SasPairingManager {
 
     const nowMs = this.now();
     const bucket = this.getOrCreateBucket(profileId);
+    const role: PairedClientRole = input.role === "collaborator" ? "collaborator" : "owner";
+    const shareId =
+      role === "collaborator" && typeof input.shareId === "string" && input.shareId.trim().length > 0
+        ? input.shareId.trim()
+        : null;
+    const requesterUserId =
+      role === "collaborator" &&
+      typeof input.requesterUserId === "string" &&
+      input.requesterUserId.trim().length > 0
+        ? input.requesterUserId.trim()
+        : null;
+    const requesterDisplayName =
+      role === "collaborator" &&
+      typeof input.requesterDisplayName === "string" &&
+      input.requesterDisplayName.trim().length > 0
+        ? input.requesterDisplayName.trim()
+        : null;
+    const requesterEmail =
+      role === "collaborator" &&
+      typeof input.requesterEmail === "string" &&
+      input.requesterEmail.trim().length > 0
+        ? input.requesterEmail.trim()
+        : null;
+    const rateBucketKey =
+      role === "collaborator"
+        ? `collab:${shareId ?? requesterUserId ?? "unknown"}`
+        : "owner";
+    const failureState = this.getFailureState(bucket, rateBucketKey);
 
-    if (bucket.lockedUntilMs !== null) {
-      if (nowMs < bucket.lockedUntilMs) {
-        const retryAfterSeconds = Math.max(1, Math.ceil((bucket.lockedUntilMs - nowMs) / 1000));
+    if (failureState.lockedUntilMs !== null) {
+      if (nowMs < failureState.lockedUntilMs) {
+        const retryAfterSeconds = Math.max(1, Math.ceil((failureState.lockedUntilMs - nowMs) / 1000));
         throw pairingRateLimitedError(retryAfterSeconds);
       }
-      bucket.lockedUntilMs = null;
+      failureState.lockedUntilMs = null;
     }
 
     const deviceId = assertNonEmptyString("deviceId", input.deviceId);
@@ -483,7 +565,7 @@ export class SasPairingManager {
 
     let activeCount = 0;
     for (const existing of bucket.pairings.values()) {
-      if (isActiveStatus(existing.status)) {
+      if (isActiveStatus(existing.status) && existing.rateBucketKey === rateBucketKey) {
         activeCount += 1;
       }
     }
@@ -521,6 +603,12 @@ export class SasPairingManager {
       clientPubBytes: clientPub.bytes,
       clientLabel,
       platform,
+      role,
+      shareId,
+      requesterUserId,
+      requesterDisplayName,
+      requesterEmail,
+      rateBucketKey,
       commitBytes: commit.bytes,
       nonceDBytes: null,
       nonceDBase64Url: null,
@@ -602,7 +690,7 @@ export class SasPairingManager {
       record.status = "invalidated";
       record.updatedAtMs = nowMs;
       this.emitPairingUpdate(record);
-      this.recordFailure(profileId, "sas_commit_mismatch", nowMs);
+      this.recordFailure(profileId, "sas_commit_mismatch", nowMs, record.rateBucketKey);
       throw new UnauthenticatedError("SAS commit mismatch", {
         retryable: false,
         details: { reason: "sas_commit_mismatch" },
@@ -818,6 +906,10 @@ export class SasPairingManager {
         clientLabel: record.clientLabel,
         platform: record.platform,
         pairedAt: new Date(nowMs).toISOString(),
+        role: record.role,
+        shareId: record.shareId,
+        userId: record.requesterUserId,
+        userDisplayName: record.requesterDisplayName,
       });
       record.status = "approved";
       record.updatedAtMs = nowMs;
@@ -845,7 +937,7 @@ export class SasPairingManager {
     record.status = "rejected";
     record.updatedAtMs = nowMs;
     this.emitPairingUpdate(record);
-    this.recordFailure(profileId, "pairing_rejected", nowMs);
+    this.recordFailure(profileId, "pairing_rejected", nowMs, record.rateBucketKey);
 
     const view = toView(record);
     return {

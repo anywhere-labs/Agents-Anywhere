@@ -877,7 +877,11 @@ export function OrchesWorkspace({
     async (enabled: boolean) => {
       try {
         if (enabled && desktopBridge && !localMcpDeviceEnabled) {
-          await desktopBridge.auth.setMcp(true)
+          if (desktopBridge.auth.setMcpPolicy) {
+            await desktopBridge.auth.setMcpPolicy({ allowLocalMcp: true })
+          } else {
+            await desktopBridge.auth.setMcp(true)
+          }
           await refreshDesktopState()
         }
         await updatePreferences({ assistantLocalMcpEnabled: enabled })
@@ -1335,6 +1339,7 @@ export function OrchesWorkspace({
                   canAttachFile={false}
                   canQueue={false}
                   autoFocus={hasModel}
+                  mentionContext={{ isOrchesAssistant: true }}
                   onSubmit={(text) => handleSubmit(text)}
                 />
               </div>
@@ -1354,7 +1359,7 @@ export function OrchesWorkspace({
                           : "scroll-pt-[calc(4.5rem+env(safe-area-inset-top,0px))] pt-[calc(4.5rem+env(safe-area-inset-top,0px))]"
                       )}
                     >
-                      <MessageScrollerContent className="mx-auto w-full max-w-3xl pb-[calc(var(--composer-h,0px)+1.5rem)]">
+                      <MessageScrollerContent className="mx-auto w-full max-w-3xl pb-[calc(var(--composer-h,0px)+4.5rem)]">
                         <Thread
                           state={timelineState}
                           Item={WebThreadItem}
@@ -1441,6 +1446,7 @@ export function OrchesWorkspace({
                         canAttachImage={false}
                         canAttachFile={false}
                         canQueue={false}
+                        mentionContext={{ isOrchesAssistant: true }}
                         onSubmit={(text) => handleSubmit(text)}
                         onStop={handleStop}
                       />

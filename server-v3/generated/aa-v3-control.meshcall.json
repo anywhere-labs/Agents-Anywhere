@@ -121,6 +121,83 @@
                       ],
                       "default": null,
                       "title": "E2E Public Key Hint"
+                    },
+                    "ownership": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "owned",
+                            "shared"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Ownership"
+                    },
+                    "share_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Share Id"
+                    },
+                    "share_role": {
+                      "anyOf": [
+                        {
+                          "const": "collaborator",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Share Role"
+                    },
+                    "shared_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Shared At"
+                    },
+                    "owner_user_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Owner User Id"
+                    },
+                    "owner_display_name": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Owner Display Name"
                     }
                   },
                   "required": [
@@ -341,6 +418,83 @@
                   ],
                   "default": null,
                   "title": "E2E Public Key Hint"
+                },
+                "ownership": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "owned",
+                        "shared"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Ownership"
+                },
+                "share_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Share Id"
+                },
+                "share_role": {
+                  "anyOf": [
+                    {
+                      "const": "collaborator",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Share Role"
+                },
+                "shared_at": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Shared At"
+                },
+                "owner_user_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Owner User Id"
+                },
+                "owner_display_name": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Owner Display Name"
                 }
               },
               "required": [
@@ -524,6 +678,83 @@
                   ],
                   "default": null,
                   "title": "E2E Public Key Hint"
+                },
+                "ownership": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "owned",
+                        "shared"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Ownership"
+                },
+                "share_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Share Id"
+                },
+                "share_role": {
+                  "anyOf": [
+                    {
+                      "const": "collaborator",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Share Role"
+                },
+                "shared_at": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Shared At"
+                },
+                "owner_user_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Owner User Id"
+                },
+                "owner_display_name": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Owner Display Name"
                 }
               },
               "required": [
@@ -714,6 +945,83 @@
                   ],
                   "default": null,
                   "title": "E2E Public Key Hint"
+                },
+                "ownership": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "owned",
+                        "shared"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Ownership"
+                },
+                "share_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Share Id"
+                },
+                "share_role": {
+                  "anyOf": [
+                    {
+                      "const": "collaborator",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Share Role"
+                },
+                "shared_at": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Shared At"
+                },
+                "owner_user_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Owner User Id"
+                },
+                "owner_display_name": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Owner Display Name"
                 }
               },
               "required": [
@@ -910,6 +1218,83 @@
                       ],
                       "default": null,
                       "title": "E2E Public Key Hint"
+                    },
+                    "ownership": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "owned",
+                            "shared"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Ownership"
+                    },
+                    "share_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Share Id"
+                    },
+                    "share_role": {
+                      "anyOf": [
+                        {
+                          "const": "collaborator",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Share Role"
+                    },
+                    "shared_at": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Shared At"
+                    },
+                    "owner_user_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Owner User Id"
+                    },
+                    "owner_display_name": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Owner Display Name"
                     }
                   },
                   "required": [
@@ -1688,6 +2073,16 @@
                       "title": "Pinned",
                       "type": "boolean"
                     },
+                    "archived": {
+                      "default": false,
+                      "title": "Archived",
+                      "type": "boolean"
+                    },
+                    "hidden": {
+                      "default": false,
+                      "title": "Hidden",
+                      "type": "boolean"
+                    },
                     "updated_at": {
                       "title": "Updated At",
                       "type": "string"
@@ -1957,6 +2352,16 @@
                     "pinned": {
                       "default": false,
                       "title": "Pinned",
+                      "type": "boolean"
+                    },
+                    "archived": {
+                      "default": false,
+                      "title": "Archived",
+                      "type": "boolean"
+                    },
+                    "hidden": {
+                      "default": false,
+                      "title": "Hidden",
                       "type": "boolean"
                     },
                     "updated_at": {
@@ -2471,6 +2876,11 @@
                       "title": "Pinned",
                       "type": "boolean"
                     },
+                    "archived": {
+                      "default": false,
+                      "title": "Archived",
+                      "type": "boolean"
+                    },
                     "updated_at": {
                       "anyOf": [
                         {
@@ -2537,6 +2947,11 @@
                   ],
                   "default": null,
                   "title": "Color"
+                },
+                "clear_color": {
+                  "default": false,
+                  "title": "Clear Color",
+                  "type": "boolean"
                 },
                 "summary": {
                   "anyOf": [
@@ -2652,6 +3067,18 @@
                   "default": null,
                   "title": "Session Id"
                 },
+                "agent_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Agent Id"
+                },
                 "title": {
                   "anyOf": [
                     {
@@ -2675,6 +3102,22 @@
                   ],
                   "default": null,
                   "title": "Body"
+                },
+                "actor_role": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "owner",
+                        "collaborator"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Actor Role"
                 }
               },
               "required": [
@@ -2689,8 +3132,10 @@
             "device_id",
             "event_type",
             "session_id",
+            "agent_id",
             "title",
-            "body"
+            "body",
+            "actor_role"
           ],
           "response": {
             "module": "aa_control.core.models",

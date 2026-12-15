@@ -21,7 +21,7 @@ from aa_control.core.utc import unix_ms_to_iso, utc_now_iso
 from aa_control.infra.db.engine import create_engine
 from aa_control.infra.db.schema import metadata
 from aa_control.infra.push import PushDeliveryEnvelope
-from aa_control.infra.router_pool import OpenedRouterTunnel
+from aa_control.infra.router_pool import ActiveRouterTunnel, OpenedRouterTunnel
 
 
 @dataclass
@@ -41,6 +41,7 @@ class FakeRouterPool:
         self.calls: list[RecordedCall] = []
         self.opened_tunnels: list[dict[str, Any]] = []
         self.revoked_tunnels: list[str] = []
+        self.active_tunnels: list[ActiveRouterTunnel] = []
         self.rpc_handlers: dict[str, Any] = {}
         self.admin_handlers: dict[str, Any] = {}
         self.offline_devices: set[str] = set()
@@ -97,6 +98,7 @@ class FakeRouterPool:
         ttl_seconds: int,
         e2e_key: str | None = None,
         preferred_router_ids: tuple[str, ...] = (),
+        service_methods: dict[str, tuple[str, ...]] | None = None,
     ) -> OpenedRouterTunnel:
         if device_id in self.offline_devices:
             raise DeviceOfflineError(f"device {device_id} offline on router")
@@ -112,6 +114,7 @@ class FakeRouterPool:
                 "principal": principal,
                 "e2e_key": e2e_key,
                 "tunnel_id": tid,
+                "service_methods": dict(service_methods) if service_methods is not None else None,
             }
         )
         return OpenedRouterTunnel(
@@ -124,7 +127,11 @@ class FakeRouterPool:
 
     async def revoke_tunnel(self, tunnel_id: str) -> bool:
         self.revoked_tunnels.append(tunnel_id)
+        self.active_tunnels = [t for t in self.active_tunnels if t.tunnel_id != tunnel_id]
         return True
+
+    async def list_tunnels(self) -> list[ActiveRouterTunnel]:
+        return list(self.active_tunnels)
 
     async def call_device_admin(
         self,
@@ -145,6 +152,8 @@ class FakeRouterPool:
             return {"ok": True, "device_id": device_id, "server_time": utc_now_iso(), "uptime_seconds": 10}
         if method == "close_tunnel_sessions":
             return {"closed": 1}
+        if method == "revoke_collaborator_clients":
+            return {"revoked_clients": 1, "closed_sessions": 1}
         if method == "rename":
             return {"device_name": payload.get("device_name", "")}
         if method == "check_update":

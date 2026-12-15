@@ -12,6 +12,12 @@
 import type * as React from "react"
 
 import {
+  contextIconToSymbol,
+  isNativeMobileBridgeActive,
+  nativeMenu,
+} from "@/lib/mobile-embed/native-ui"
+import type { NativeMenuOption } from "@/lib/mobile-embed/protocol"
+import {
   getDesktopBridge,
   type NativeContextMenuIcon,
   type NativeContextMenuItem,
@@ -178,6 +184,27 @@ export function captureContextMenuPosition(
   }
 }
 
+function toMobileMenuOptions(entries: readonly ContextMenuEntry[]): NativeMenuOption[] {
+  const options: NativeMenuOption[] = []
+  for (const entry of entries) {
+    if (isSeparator(entry)) continue
+    if (entry.submenu) {
+      const sub = toMobileMenuOptions(normalizeContextMenuEntries(entry.submenu))
+      options.push(...sub)
+      continue
+    }
+    const symbol = contextIconToSymbol(entry.icon)
+    options.push({
+      id: entry.id,
+      label: entry.label,
+      ...(symbol ? { symbol } : {}),
+      ...(entry.destructive ? { destructive: true } : {}),
+      ...(entry.disabled ? { disabled: true } : {}),
+    })
+  }
+  return options
+}
+
 export function dispatchContextMenuAt(
   rawEntries: readonly ContextMenuEntryInput[],
   pos: CapturedContextMenuPosition,
@@ -185,6 +212,23 @@ export function dispatchContextMenuAt(
 ): boolean {
   const entries = normalizeContextMenuEntries(rawEntries)
   if (entries.length === 0) return false
+
+  if (isNativeMobileBridgeActive()) {
+    if (desktopOnly) return false
+    const options = toMobileMenuOptions(entries)
+    if (options.length === 0) return false
+    closeWebContextMenu()
+    void nativeMenu({ options })
+      .then((chosenId) => {
+        if (!chosenId) return
+        const match = findContextMenuEntry(entries, chosenId)
+        if (match && !match.disabled) {
+          void match.onSelect?.()
+        }
+      })
+      .catch(() => undefined)
+    return true
+  }
 
   const bridge = getDesktopBridge()
   const showNative = bridge?.showContextMenu
@@ -224,6 +268,13 @@ function dispatchEntries(
 ): boolean {
   const entries = normalizeContextMenuEntries(rawEntries)
   if (entries.length === 0) return false
+
+  if (isNativeMobileBridgeActive()) {
+    if (desktopOnly) return false
+    event.preventDefault()
+    event.stopPropagation()
+    return dispatchContextMenuAt(entries, captureContextMenuPosition(event), false)
+  }
 
   const bridge = getDesktopBridge()
   const showNative = bridge?.showContextMenu

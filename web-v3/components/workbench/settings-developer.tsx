@@ -6,7 +6,7 @@
 //   2. Experimental features (Orches built-in browser assistant, assistant-first mode, QuickJS sandbox, controlled mode)
 //   3. Connection diagnostics (active server URL, Mesh status, retry)
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import {
   AlertTriangleIcon,
   CloudIcon,
@@ -58,6 +58,44 @@ export function SettingsDeveloperSection() {
   const localConn = desktopState?.localConnection ?? null
 
   const [busy, setBusy] = useState<string | null>(null)
+  const [allowDevTools, setAllowDevTools] = useState(false)
+  const [devToolsLoaded, setDevToolsLoaded] = useState(!bridge)
+  const [devToolsPending, setDevToolsPending] = useState(false)
+
+  useEffect(() => {
+    if (!bridge) return
+    let cancelled = false
+    void bridge.settings
+      .get()
+      .then((s) => {
+        if (cancelled) return
+        setAllowDevTools(Boolean(s.allowDevTools))
+        setDevToolsLoaded(true)
+      })
+      .catch(() => {
+        if (!cancelled) setDevToolsLoaded(true)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [bridge])
+
+  const handleToggleDevTools = async (checked: boolean) => {
+    const updateSettings = bridge?.settings.update
+    if (!updateSettings || devToolsPending) return
+    const prev = allowDevTools
+    setAllowDevTools(checked)
+    setDevToolsPending(true)
+    try {
+      const updated = await updateSettings({ allowDevTools: checked })
+      setAllowDevTools(Boolean(updated.allowDevTools))
+    } catch (err) {
+      setAllowDevTools(prev)
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setDevToolsPending(false)
+    }
+  }
 
   const orchesEnabled = preferences.orchesEnabled !== false
   const orchesAssistantEnabled = orchesEnabled && Boolean(preferences.orchesAssistantEnabled)
@@ -279,6 +317,25 @@ export function SettingsDeveloperSection() {
                 </div>
               </div>
             )}
+          </Card>
+        </Group>
+      )}
+
+      {bridge?.settings.update && (
+        <Group title={t("settings.developer.debuggingTitle")}>
+          <Card>
+            <Row
+              label={t("settings.developer.allowDevTools")}
+              hint={t("settings.developer.allowDevToolsHint")}
+            >
+              <Switch
+                data-developer-allow-devtools=""
+                checked={allowDevTools}
+                disabled={!devToolsLoaded || devToolsPending}
+                aria-label={t("settings.developer.allowDevTools")}
+                onCheckedChange={(checked) => void handleToggleDevTools(Boolean(checked))}
+              />
+            </Row>
           </Card>
         </Group>
       )}

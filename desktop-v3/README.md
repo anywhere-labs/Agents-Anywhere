@@ -54,7 +54,8 @@ corepack yarn dist:linux    # 生成 AppImage / deb + latest-linux.yml
 
 - **macOS 签名与公证（继承 v2 凭据约定）**：
   - 支持 `APPLE_KEYCHAIN_PROFILE`（`notarytool` 钥匙串配置）、`APPLE_API_KEY` + `APPLE_API_KEY_ID` + `APPLE_API_ISSUER`（App Store Connect API Key）或 `APPLE_ID` + `APPLE_APP_SPECIFIC_PASSWORD` + `APPLE_TEAM_ID` 三种公证模式，以及 Keychain `Developer ID Application` 自动发现或 `MAC_CERT_P12_BASE64` + `MACOS_SIGN_IDENTITY` + `CSC_KEY_PASSWORD`。
-  - 构建与打包步骤自动剥离所有签名/公证环境变量，仅在 `electron-builder` 签名阶段注入；签名完成后自动校验内嵌 `connector-v3` 全部原生 Mach-O 二进制（`meshcall-router`、`node-pty` 等）与 `.app` / `.dmg` 的 `codesign` 和 `xcrun stapler`。
+  - 构建与打包步骤自动剥离所有签名/公证环境变量，仅在 `electron-builder` 签名阶段注入；macOS 公证采用单次 `.dmg` 提交流程（Apple 一次性公证 `.dmg` 与内部 `.app` 后，分别装订双票据并从已装订 `.app` 重建自动更新 `.zip` / `.zip.blockmap` 与同步 `*-mac.yml`），最后校验内嵌 `connector-v3` 全部原生 Mach-O 二进制（`meshcall-router`、`node-pty`、`frpc`、`orches`）以及 `.app` / `.dmg` 的 `codesign` 与 `xcrun stapler`。
+  - 为控制安装包体积与公证耗时，桌面打包仅保留纯 JS 的 `@anthropic-ai/claude-agent-sdk`（不打入约 400 MB/架构的 `claude-agent-sdk-*` 原生二进制），运行时统一优先调用用户本机已安装的 `claude` CLI。
   - 未配置凭据时自动退化为未签名包（传入 `CSC_IDENTITY_AUTO_DISCOVERY=false` 可强制未签名）。
 - **双轨软件更新（Generic HTTPS Feed + v2 `/healthz` 兼容回退）**：
   - 默认内置控制面地址为 `https://v3.agents-anywhere.com/api/control`，更新源配置位于 [config.json](config.json)（支持 `AA_DESKTOP_UPDATE_FEED_URL` / `AA_DESKTOP_UPDATE_PRERELEASE_FEED_URL` 覆盖）。

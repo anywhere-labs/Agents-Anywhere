@@ -2,7 +2,9 @@
 /**
  * Stage `connector-v3` into `desktop-v3/build/connector/` for Electron (`ELECTRON_RUN_AS_NODE=1`):
  *   dist/src/cli-bundle.mjs   single-file esbuild ESM bundle of Connector + all pure-JS deps (zod, ajv, aap, meshcall, ws, xterm)
- *   node_modules/**           ONLY external native/binary packages (meshcall-router-*, @lydell/node-pty*, @anthropic-ai/claude-agent-sdk*)
+ *   node_modules/**           ONLY external native/binary packages (meshcall-router-*, @lydell/node-pty*, @corsair-dev/frpc-*)
+ *                             plus pure-JS `@anthropic-ai/claude-agent-sdk` (platform `claude-agent-sdk-*` binaries excluded;
+ *                             Connector launches the user's installed `claude` CLI via `pathToClaudeCodeExecutable`)
  *   desktop-entry.mjs         bootstraps `runCli` after stripping `ELECTRON_RUN_AS_NODE`
  */
 
@@ -12,6 +14,8 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { build as esbuild } from "esbuild";
+
+import { isExcludedConnectorPackage } from "./mac-release-utils.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
@@ -58,9 +62,11 @@ function resolvePackageDir(name, fromDir) {
 
 const EXTERNAL_NATIVE_ROOTS = ["@lydell/node-pty", "@anthropic-ai/claude-agent-sdk"];
 
-// Collect ONLY external native/binary package trees (plus meshcall's platform router binaries).
+// Collect ONLY external native/binary package trees (plus meshcall's platform router binaries),
+// skipping excluded optional platform binaries such as `@anthropic-ai/claude-agent-sdk-*`.
 const externalPackages = new Set();
 function collectPackageTree(fromDir, name, optional) {
+  if (isExcludedConnectorPackage(name)) return;
   const dir = resolvePackageDir(name, fromDir);
   if (!dir) {
     if (optional) return;
@@ -74,6 +80,7 @@ function collectPackageTree(fromDir, name, optional) {
     collectPackageTree(dir, dep, false);
   }
   for (const opt of Object.keys(pkg.optionalDependencies ?? {})) {
+    if (isExcludedConnectorPackage(opt)) continue;
     collectPackageTree(dir, opt, true);
   }
 }
@@ -159,8 +166,8 @@ for (const dir of [...externalPackages].sort()) {
 }
 
 // On macOS Universal builds (arm64 + x64), ensure both Darwin architecture sibling packages
-// (meshcall-router-darwin-*, @lydell/node-pty-darwin-*, @anthropic-ai/claude-agent-sdk-darwin-*)
-// are staged into build/connector/node_modules so Intel Macs run natively without missing binaries.
+// (meshcall-router-darwin-*, @lydell/node-pty-darwin-*) are staged into build/connector/node_modules
+// so Intel Macs run natively without missing binaries.
 const universalMac = process.platform === "darwin" && process.env.AA_DESKTOP_MAC_UNIVERSAL === "1";
 const registry = (
   process.env.npm_config_registry ||
@@ -188,9 +195,11 @@ function fetchRegistryPackage(pkgName, version, destDir) {
 if (universalMac) {
   const stagedPackages = [...externalPackages].map((dir) => readJson(path.join(dir, "package.json")));
   for (const pkg of stagedPackages) {
+    if (isExcludedConnectorPackage(pkg.name ?? "")) continue;
     const match = /^(.*-darwin-)(arm64|x64)$/.exec(pkg.name ?? "");
     if (!match || !pkg.version) continue;
     const siblingName = `${match[1]}${match[2] === "arm64" ? "x64" : "arm64"}`;
+    if (isExcludedConnectorPackage(siblingName)) continue;
     const destDir = path.join(target, "node_modules", ...siblingName.split("/"));
     if (existsSync(path.join(destDir, "package.json"))) continue;
 

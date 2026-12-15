@@ -10,10 +10,13 @@ import { useEffect, useMemo, useRef } from "react"
 import { usePathname, useRouter } from "next/navigation"
 
 import { useI18n } from "@/components/i18n-provider"
-import { fetchWebPushVapidKey } from "@/lib/api/control-http"
+import { fetchPushPreferences, fetchWebPushVapidKey } from "@/lib/api/control-http"
 import {
+  consumeRecentOrchesRunInterrupt,
+  consumeRecentSessionInterrupt,
   deliverClientNotification,
   detectSessionTransition,
+  isSharedActivitySession,
   shouldDeliverClientNotification,
   syncAppBadgeCount,
   type NotificationEventKind,
@@ -28,9 +31,9 @@ import { isDesktopApp } from "@/lib/platform/desktop"
 import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { clientLabel } from "@/lib/terminal/label"
-import type { SessionState } from "@/lib/types/v3"
+import { isSharedDevice, type SessionState } from "@/lib/types/v3"
 import { useLocalPrefs } from "@/lib/workbench/local-prefs"
-import { sessionHref, sessionKey } from "@/lib/workbench/tree"
+import { agentLabel, sessionHref, sessionKey } from "@/lib/workbench/tree"
 
 const CLIENT_DEDUP_WINDOW_MS = 4_000
 
@@ -56,6 +59,7 @@ export function NotificationMonitor() {
     activeAccount,
     clientIdentity,
     devices,
+    preferences,
     sessions,
     getFreshAccessToken,
   } = useWorkbench()
@@ -64,21 +68,53 @@ export function NotificationMonitor() {
   const accountId = activeAccount?.accountId ?? null
   const serverUrl = activeAccount?.serverUrl ?? null
   const clientId = clientIdentity?.clientId ?? null
-  const [localPrefs] = useLocalPrefs(accountId)
+  const currentUserId = activeAccount?.user.id ?? null
+  const [localPrefs, setLocalPrefs] = useLocalPrefs(accountId)
   const prefs = useMemo(() => resolveNotificationPrefs(localPrefs), [localPrefs])
+
+  // Hydrate account-wide shared/collaborator notification preference once per account+server
+  // so changes made on mobile or another desktop sync here automatically.
+  const pushPrefHydratedKeyRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!ready || !accountId || !serverUrl) return
+    const syncKey = `${accountId}:${serverUrl}`
+    if (pushPrefHydratedKeyRef.current === syncKey) return
+    pushPrefHydratedKeyRef.current = syncKey
+    let cancelled = false
+    void (async () => {
+      try {
+        const token = await getFreshAccessToken()
+        const remote = await fetchPushPreferences(serverUrl, token)
+        if (!cancelled && remote) {
+          setLocalPrefs({ notifySharedActivity: remote.notify_shared_activity })
+        }
+      } catch {
+        if (!cancelled && pushPrefHydratedKeyRef.current === syncKey) {
+          pushPrefHydratedKeyRef.current = null
+        }
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [accountId, getFreshAccessToken, ready, serverUrl, setLocalPrefs])
 
   const pathnameRef = useRef(pathname)
   useEffect(() => {
     pathnameRef.current = pathname
   }, [pathname])
 
-  const deviceNamesById = useMemo(() => {
-    const map = new Map<string, string>()
+  const deviceMetaById = useMemo(() => {
+    const map = new Map<string, { name: string; color?: string | null; shared: boolean }>()
     for (const dev of devices) {
-      map.set(dev.id, dev.name)
+      map.set(dev.id, {
+        name: dev.name,
+        color: dev.color ?? preferences.deviceColors?.[dev.id] ?? null,
+        shared: isSharedDevice(dev),
+      })
     }
     return map
-  }, [devices])
+  }, [devices, preferences.deviceColors])
 
   // Track last observed session states per account so initial hydration never floods notifications.
   const prevAccountRef = useRef<string | null | undefined>(undefined)
@@ -120,6 +156,11 @@ export function NotificationMonitor() {
       title: string
       body: string
       route: string
+      agent: string
+      agentName: string
+      deviceId: string
+      deviceColor: string | null
+      isSharedActivity: boolean
     }> = []
 
     for (const session of sessions) {
@@ -135,9 +176,18 @@ export function NotificationMonitor() {
       const kind = detectSessionTransition(prevState, session.state)
       if (!kind) continue
 
-      const sessionTitle = session.title.trim() || session.agent || "Session"
-      const deviceName = deviceNamesById.get(session.device_id) ?? ""
-      const bodyParts = [session.agent, deviceName].filter(Boolean)
+      // Never pop a completion/error notification when the turn ended because the user manually clicked Stop.
+      if (kind === "complete" || kind === "error") {
+        const locallyInterrupted = consumeRecentSessionInterrupt(session.device_id, session.id)
+        const remotelyInterrupted = Boolean(session.last_interrupted_at)
+        if (locallyInterrupted || remotelyInterrupted) continue
+      }
+
+      const resolvedAgentName = agentLabel(session.agent)
+      const sessionTitle = session.title.trim() || resolvedAgentName || session.agent || "Session"
+      const devMeta = deviceMetaById.get(session.device_id)
+      const deviceName = devMeta?.name ?? ""
+      const bodyParts = [resolvedAgentName || session.agent, deviceName].filter(Boolean)
       const titleKey =
         kind === "approval"
           ? "notifications.event.approvalTitle"
@@ -151,6 +201,16 @@ export function NotificationMonitor() {
         title: t(titleKey, { title: sessionTitle }),
         body: bodyParts.join(" · "),
         route: sessionHref(session.device_id, session.id),
+        agent: session.agent,
+        agentName: resolvedAgentName,
+        deviceId: session.device_id,
+        deviceColor: devMeta?.color ?? null,
+        isSharedActivity: isSharedActivitySession({
+          isSharedDevice: Boolean(devMeta?.shared),
+          lastActorRole: session.last_actor_role,
+          lastActorUserId: session.last_actor_user_id,
+          currentUserId,
+        }),
       })
     }
 
@@ -172,6 +232,7 @@ export function NotificationMonitor() {
           kind: ev.kind,
           isWindowFocused: focused,
           isViewingTarget,
+          isSharedActivity: ev.isSharedActivity,
         })
       ) {
         continue
@@ -183,10 +244,14 @@ export function NotificationMonitor() {
         route: ev.route,
         kind: ev.kind,
         playSound: prefs.sound,
+        agent: ev.agent,
+        agentName: ev.agentName,
+        deviceId: ev.deviceId,
+        deviceColor: ev.deviceColor,
         onNavigate: (route) => router.push(route),
       })
     }
-  }, [accountId, deviceNamesById, prefs, ready, router, sessions, t])
+  }, [accountId, currentUserId, deviceMetaById, prefs, ready, router, sessions, t])
 
   // 2) Observe Orches assistant run transitions (pending tool confirm, completion, error).
   const prevOrchesRunsRef = useRef<
@@ -215,6 +280,9 @@ export function NotificationMonitor() {
         kind = "complete"
       }
       if (!kind) continue
+      if ((kind === "complete" || kind === "error") && consumeRecentOrchesRunInterrupt(convId)) {
+        continue
+      }
 
       const route = convId === "__draft__" ? "/orches" : `/orches/${encodeURIComponent(convId)}`
       const isViewingTarget =
@@ -246,6 +314,7 @@ export function NotificationMonitor() {
         route,
         kind,
         playSound: prefs.sound,
+        isOrches: true,
         onNavigate: (dest) => router.push(dest),
       })
     }
@@ -258,13 +327,27 @@ export function NotificationMonitor() {
     if (!prefs.enabled) return 0
     let count = 0
     for (const s of sessions) {
-      if (s.state === "waiting" || s.unread) count += 1
+      if (s.state !== "waiting" && !s.unread) continue
+      if (!prefs.notifySharedActivity) {
+        const devMeta = deviceMetaById.get(s.device_id)
+        if (
+          isSharedActivitySession({
+            isSharedDevice: Boolean(devMeta?.shared),
+            lastActorRole: s.last_actor_role,
+            lastActorUserId: s.last_actor_user_id,
+            currentUserId,
+          })
+        ) {
+          continue
+        }
+      }
+      count += 1
     }
     for (const run of Object.values(runsById)) {
       if (run.pendingConfirm) count += 1
     }
     return count
-  }, [prefs.enabled, runsById, sessions])
+  }, [currentUserId, deviceMetaById, prefs.enabled, prefs.notifySharedActivity, runsById, sessions])
 
   useEffect(() => {
     syncAppBadgeCount(badgeCount)

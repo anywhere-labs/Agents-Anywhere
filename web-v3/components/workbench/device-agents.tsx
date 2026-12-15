@@ -4,8 +4,8 @@
 // stop, settings. The ones the Connector knows that are not installed are apart from them, folded into one line until
 // it is opened (or nothing is installed yet): each opens its install dialog, and one being installed stays in sight.
 // "+" adds an agent of one's own.
-import { useState } from "react"
-import { ChevronRightIcon, LoaderCircleIcon, PlusIcon, RefreshCwIcon, RotateCwIcon, SettingsIcon } from "lucide-react"
+import { useCallback, useEffect, useRef, useState } from "react"
+import { ArrowRightIcon, ArrowUpCircleIcon, ChevronRightIcon, LoaderCircleIcon, PlusIcon, RefreshCwIcon, RotateCwIcon, SettingsIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { useI18n } from "@/components/i18n-provider"
@@ -15,13 +15,16 @@ import { AddAgentDialog } from "@/components/workbench/add-agent-dialog"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { AgentInstallDialog } from "@/components/workbench/agent-install-dialog"
 import { AgentSettingsDialog } from "@/components/workbench/agent-settings-dialog"
+import { AgentSignInDialog, type SignInTarget } from "@/components/workbench/agent-sign-in-dialog"
 import { SectionLabel } from "@/components/workbench/section-label"
 import { Skeleton } from "@/components/ui/skeleton"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { openContextMenu } from "@/lib/platform/context-menu"
-import type { AgentEntry, DeviceRecord } from "@/lib/types/v3"
+import { isMagpieSupportedAgent } from "@/lib/providers/magpie"
+import type { AgentAuthStatus, AgentEntry, AgentUpdateInfo, DeviceRecord } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { isInstalling, splitAgents, type ListedAgent } from "@/lib/workbench/agents"
+import { agentUpdatesStore, useDeviceAgentUpdates } from "@/lib/workbench/agent-updates"
 import { deviceInfoCache } from "@/lib/workbench/device-info"
 import type { DeviceAgentsState } from "@/lib/workbench/use-device-agents"
 
@@ -40,6 +43,7 @@ export function DeviceAgents({
   error,
   showErrorRetry = true,
   refreshing,
+  readOnly = false,
   onRefresh,
   onOpenTerminal,
 }: {
@@ -55,19 +59,114 @@ export function DeviceAgents({
   /** Hide the inline retry button when a page-level banner already exposes one. */
   showErrorRetry?: boolean
   refreshing: boolean
+  /** Collaborator read-only mode: hides install, add, toggle, restart, and settings controls. */
+  readOnly?: boolean
   onRefresh: () => void
   onOpenTerminal: () => void
 }) {
   const { t } = useI18n()
   const [unfolded, setUnfolded] = useState<boolean | null>(null)
   const [settings, setSettings] = useState<{ id: string; name: string } | null>(null)
+  const [signInTarget, setSignInTarget] = useState<SignInTarget | null>(null)
   const [installId, setInstallId] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
   const [restarting, setRestarting] = useState<string | null>(null)
+  const [authByAgentId, setAuthByAgentId] = useState<Record<string, AgentAuthStatus>>({})
+  const [authRefreshNonce, setAuthRefreshNonce] = useState(0)
+  const authProbedKeyRef = useRef<string>("")
 
   const { usable, more } = splitAgents(agents)
   const open = unfolded ?? usable.length === 0
   const shownMore = open ? more : more.filter((a) => isInstalling(a.entry?.install?.job))
+  const updatesSnap = useDeviceAgentUpdates(device?.id)
+  const installedIdsKey = usable
+    .filter((a) => a.installed && !a.entry?.missing)
+    .map((a) => a.id)
+    .join(",")
+
+  // Silent background agent update check (6-hour device-side cache on Connector).
+  useEffect(() => {
+    if (!online || loading || readOnly || !state.managed || !tunnelManager || !device) return
+    if (usable.length === 0) return
+    if (updatesSnap.checkedOnce || updatesSnap.checkingAll) return
+    void agentUpdatesStore.checkDevice(tunnelManager, device)
+  }, [device, loading, online, readOnly, state.managed, tunnelManager, updatesSnap.checkedOnce, updatesSnap.checkingAll, usable.length])
+
+  // On-demand auth status probe for installed agents on the Device Agents page (the sole place unauthenticated status appears).
+  useEffect(() => {
+    if (!online || loading || readOnly || !state.managed || !tunnelManager || !device || !installedIdsKey) return
+    const runKey = `${device.id}|${installedIdsKey}|${authRefreshNonce}`
+    if (authProbedKeyRef.current === runKey) return
+    authProbedKeyRef.current = runKey
+
+    const ids = installedIdsKey.split(",").filter(Boolean)
+    const abort = new AbortController()
+    let cursor = 0
+    const worker = async () => {
+      while (!abort.signal.aborted) {
+        const idx = cursor
+        cursor += 1
+        if (idx >= ids.length) break
+        const id = ids[idx]!
+        try {
+          const res = await tunnelManager.getAgentAuthStatus(device, id)
+          if (!abort.signal.aborted) {
+            setAuthByAgentId((prev) => ({ ...prev, [id]: res }))
+          }
+        } catch {
+          // Older Connector without auth_status stays gracefully silent.
+        }
+      }
+    }
+    const concurrency = Math.min(4, ids.length)
+    void Promise.all(Array.from({ length: concurrency }, () => worker()))
+    return () => {
+      abort.abort()
+    }
+  }, [authRefreshNonce, device, installedIdsKey, loading, online, readOnly, state.managed, tunnelManager])
+
+  const refreshSingleAgentAuth = useCallback(
+    (id: string) => {
+      if (!tunnelManager || !device || !online) return
+      void tunnelManager
+        .getAgentAuthStatus(device, id)
+        .then((res) => setAuthByAgentId((prev) => ({ ...prev, [id]: res })))
+        .catch(() => undefined)
+    },
+    [device, online, tunnelManager]
+  )
+
+  const handleRefresh = () => {
+    onRefresh()
+    setAuthRefreshNonce((n) => n + 1)
+    if (online && !readOnly && state.managed && tunnelManager && device) {
+      void agentUpdatesStore.checkDevice(tunnelManager, device, { force: true })
+    }
+  }
+
+  const runOneClickUpdate = async (id: string, agentName: string) => {
+    if (!tunnelManager || !device) return
+    try {
+      const { result, entry: updated } = await agentUpdatesStore.runUpdate(tunnelManager, device, id)
+      if (updated) state.put(updated)
+      if (result.state === "succeeded") {
+        const nextVer = result.version ?? updatesSnap.updates[id]?.latest_version ?? ""
+        toast.success(
+          result.restarted
+            ? t("agent.updateSuccessRestarted", { agent: agentName, version: nextVer })
+            : t("agent.updateSuccess", { agent: agentName, version: nextVer })
+        )
+      } else {
+        toast.error(
+          result.error
+            ? t("agent.updateFailedBecause", { error: result.error })
+            : t("agent.updateFailed", { code: result.exit_code ?? "?" })
+        )
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    }
+  }
 
   const toggle = async (id: string, enabled: boolean) => {
     if (!tunnelManager || !device) return
@@ -115,13 +214,13 @@ export function DeviceAgents({
               variant="ghost"
               size="sm"
               disabled={refreshing || !online}
-              onClick={onRefresh}
+              onClick={handleRefresh}
               className="text-muted-foreground hover:text-foreground"
             >
               <RefreshCwIcon className={cn("size-3.5", refreshing && "animate-spin")} />
               {t("common.refresh")}
             </Button>
-            {state.managed && (
+            {state.managed && !readOnly && (
               <Button
                 variant="ghost"
                 size="icon-sm"
@@ -157,23 +256,50 @@ export function DeviceAgents({
       ) : usable.length === 0 ? (
         <p className="px-2 py-2 text-sm text-muted-foreground">{more.length > 0 ? t("device.noInstalledAgents") : t("newConv.noAgents")}</p>
       ) : (
-        <ul className="flex flex-col">
+        <ul className="flex flex-col gap-1">
           {usable.map((a) => (
             <UsableAgent
               key={a.id}
               agent={a}
               online={online}
               restarting={restarting === a.id}
-              onOpen={() => (a.entry?.missing ? setInstallId(a.id) : setSettings({ id: a.id, name: a.name }))}
-              onSettings={() => setSettings({ id: a.id, name: a.name })}
-              onRestart={() => void restart(a.id)}
-              onToggle={(enabled) => void toggle(a.id, enabled)}
+              authStatus={authByAgentId[a.id] ?? null}
+              updateInfo={updatesSnap.updates[a.id] ?? null}
+              updating={Boolean(updatesSnap.updatingAgentIds[a.id])}
+              readOnly={readOnly}
+              onOpen={() => {
+                if (readOnly) return
+                if (a.entry?.missing) setInstallId(a.id)
+                else setSettings({ id: a.id, name: a.name })
+              }}
+              onConfigureAuth={() => {
+                if (readOnly) return
+                setSignInTarget({
+                  id: a.id,
+                  name: a.name,
+                  methods: a.entry?.sign_in ?? [],
+                  supportsCredentials: isMagpieSupportedAgent(a.id) || Boolean(a.entry?.cc_switch),
+                  programName: a.entry?.program ?? a.entry?.command ?? null,
+                })
+              }}
+              onSettings={() => {
+                if (!readOnly) setSettings({ id: a.id, name: a.name })
+              }}
+              onRestart={() => {
+                if (!readOnly) void restart(a.id)
+              }}
+              onUpdate={() => {
+                if (!readOnly) void runOneClickUpdate(a.id, a.name)
+              }}
+              onToggle={(enabled) => {
+                if (!readOnly) void toggle(a.id, enabled)
+              }}
             />
           ))}
         </ul>
       )}
 
-      {online && !loading && more.length > 0 && (
+      {online && !loading && !readOnly && more.length > 0 && (
         <div className="mt-1">
           <button
             type="button"
@@ -209,7 +335,11 @@ export function DeviceAgents({
         <AgentSettingsDialog
           open
           onOpenChange={(next) => {
-            if (!next) setSettings(null)
+            if (!next) {
+              const closedId = settings.id
+              setSettings(null)
+              refreshSingleAgentAuth(closedId)
+            }
           }}
           tunnelManager={tunnelManager}
           device={device}
@@ -224,7 +354,18 @@ export function DeviceAgents({
             if (tunnelManager && device) void deviceInfoCache.load(tunnelManager, device, true)
           }}
         />
-      )}      <AgentInstallDialog
+      )}
+      <AgentSignInDialog
+        target={signInTarget}
+        onClose={() => setSignInTarget(null)}
+        tunnelManager={tunnelManager}
+        device={device}
+        onSignedIn={(agentId) => {
+          refreshSingleAgentAuth(agentId)
+          void state.load()
+        }}
+      />
+      <AgentInstallDialog
         open={installId !== null}
         onOpenChange={(next) => {
           if (!next) setInstallId(null)
@@ -280,21 +421,34 @@ function AgentListSkeleton() {
   )
 }
 
-/** An agent that is there: its state, settings, a restart and its switch. */
-function UsableAgent({  agent: a,
+/** An agent that is there: its state, auth badge, update pill, settings, restart and switch. */
+function UsableAgent({
+  agent: a,
   online,
   restarting,
+  authStatus,
+  updateInfo,
+  updating,
+  readOnly = false,
   onOpen,
+  onConfigureAuth,
   onSettings,
   onRestart,
+  onUpdate,
   onToggle,
 }: {
   agent: ListedAgent
   online: boolean
   restarting: boolean
+  authStatus: AgentAuthStatus | null
+  updateInfo: AgentUpdateInfo | null
+  updating: boolean
+  readOnly?: boolean
   onOpen: () => void
+  onConfigureAuth: () => void
   onSettings: () => void
   onRestart: () => void
+  onUpdate: () => void
   onToggle: (enabled: boolean) => void
 }) {
   const { t } = useI18n()
@@ -302,12 +456,27 @@ function UsableAgent({  agent: a,
   const status = entry?.status
   const isError = status === "error"
   const needsRestart = Boolean(entry?.restart_required && a.enabled)
+  const hasUpdate = Boolean(updateInfo?.update_available && updateInfo.latest_version)
+  const canOneClickUpdate = Boolean(hasUpdate && updateInfo?.can_update)
+  const isUnauthenticated = Boolean(!readOnly && a.installed && !entry?.missing && authStatus?.status === "unauthenticated")
+  const isAuthenticated = Boolean(!readOnly && a.installed && !entry?.missing && authStatus?.status === "authenticated")
+  const canOpenAuthConfig = Boolean(
+    isUnauthenticated &&
+      (authStatus?.can_sign_in ||
+        isMagpieSupportedAgent(a.id) ||
+        entry?.cc_switch ||
+        (entry?.sign_in?.length ?? 0) > 0)
+  )
+  const shortAuthLabel =
+    authStatus?.account_label && authStatus.account_label.length <= 24 ? authStatus.account_label : null
+
   const meta = [
     ...(entry?.missing
       ? [t("device.agentMissing", { program: entry.missing })]
       : !a.installed
         ? [t("device.agentNotFound", { command: entry?.command ?? "" })]
         : []),
+    ...(isUnauthenticated ? [t("device.agentNeedsAuthHint")] : []),
     ...(status === "starting" ? [t("device.agentStarting")] : []),
     ...(entry?.sleeping ? [t("device.agentSleeping")] : []),
     ...(isError ? [t("device.agentError", { error: entry?.last_error ?? "" })] : []),
@@ -321,93 +490,203 @@ function UsableAgent({  agent: a,
 
   return (
     <li
-      onContextMenu={(e) =>
-        openContextMenu(e, [
-          {
-            id: "settings",
-            label: t("contextMenu.agentSettings"),
-            icon: "settings",
-            onSelect: onSettings,
-          },
-          entry && a.installed && a.enabled
-            ? {
-                id: "restart",
-                label: t("contextMenu.restartAgent"),
-                icon: "refresh",
-                disabled: !online || restarting,
-                onSelect: onRestart,
-              }
-            : null,
-          entry && a.installed
-            ? {
-                id: "toggle",
-                label: entry.enabled ? t("contextMenu.disableAgent") : t("contextMenu.enableAgent"),
-                icon: "power",
-                disabled: !online,
-                onSelect: () => onToggle(!entry.enabled),
-              }
-            : null,
-        ])
+      onContextMenu={
+        readOnly
+          ? undefined
+          : (e) =>
+              openContextMenu(e, [
+                {
+                  id: "settings",
+                  label: t("contextMenu.agentSettings"),
+                  icon: "settings",
+                  onSelect: onSettings,
+                },
+                canOneClickUpdate && updateInfo?.latest_version
+                  ? {
+                      id: "update",
+                      label: t("contextMenu.updateAgent", { version: `v${updateInfo.latest_version}` }),
+                      icon: "download",
+                      disabled: !online || updating || restarting,
+                      onSelect: onUpdate,
+                    }
+                  : null,
+                entry && a.installed && a.enabled
+                  ? {
+                      id: "restart",
+                      label: t("contextMenu.restartAgent"),
+                      icon: "refresh",
+                      disabled: !online || restarting,
+                      onSelect: onRestart,
+                    }
+                  : null,
+                entry && a.installed
+                  ? {
+                      id: "toggle",
+                      label: entry.enabled ? t("contextMenu.disableAgent") : t("contextMenu.enableAgent"),
+                      icon: "power",
+                      disabled: !online,
+                      onSelect: () => onToggle(!entry.enabled),
+                    }
+                  : null,
+              ])
       }
-      className="group flex min-h-12 items-center gap-1 rounded-lg pr-2 transition-colors hover:bg-surface-hover"
+      className={cn(
+        "group flex min-h-12 items-center gap-1 rounded-xl pr-2",
+        isUnauthenticated && "bg-warning/5 ring-1 ring-warning/30",
+        !readOnly && "transition-colors hover:bg-surface-hover"
+      )}
     >
-      <button
-        type="button"
-        onClick={onOpen}
-        title={isError && entry?.last_error ? entry.last_error : meta || undefined}
-        className={cn(
-          "flex min-w-0 flex-1 items-center gap-3 rounded-lg py-2 pl-2 text-left focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none",
-          (!a.enabled || !a.installed) && "opacity-60"
-        )}
-      >
-        <AgentIcon agent={a.id} name={a.name} className="size-5 text-foreground" />
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-medium text-foreground">{a.name}</span>
-          {meta && (
-            <span
-              className={cn(
-                "block truncate text-xs",
-                isError ? "text-destructive" : needsRestart ? "text-warning" : "text-muted-foreground"
-              )}
-            >
-              {meta}
-            </span>
+      {readOnly ? (
+        <div
+          title={isError && entry?.last_error ? entry.last_error : meta || undefined}
+          className={cn(
+            "flex min-w-0 flex-1 items-center gap-3 rounded-xl py-2 pl-2 text-left",
+            (!a.enabled || !a.installed) && "opacity-60"
           )}
-        </span>
-      </button>
-      <div className="flex shrink-0 items-center gap-0.5">
-        {entry && a.installed && a.enabled && (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            disabled={!online || restarting}
-            onClick={onRestart}
-            aria-label={t("device.agentRestartAction", { agent: a.name })}
-            title={t("device.agentRestartAction", { agent: a.name })}
-            className="text-muted-foreground hover:text-foreground"
-          >
-            {restarting ? <LoaderCircleIcon className="size-4 animate-spin" /> : <RotateCwIcon className="size-3.5" />}
-          </Button>
-        )}
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          onClick={onSettings}
-          aria-label={t("device.agentSettings", { agent: a.name })}
-          title={t("device.agentSettings", { agent: a.name })}
-          className="text-muted-foreground hover:text-foreground"
         >
-          <SettingsIcon className="size-4" />
-        </Button>
-      </div>
-      {entry && (
-        <Switch
-          checked={entry.enabled && a.installed}
-          disabled={!online || !a.installed || restarting}
-          onCheckedChange={(v) => onToggle(Boolean(v))}
-          aria-label={`${t("agent.enabled")} · ${a.name}`}
-          className="ml-1 shrink-0"
-        />
+          <AgentIcon agent={a.id} name={a.name} className="size-5 text-foreground" />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-sm font-medium text-foreground">{a.name}</span>
+            {meta && (
+              <span
+                className={cn(
+                  "block truncate text-xs",
+                  isError ? "text-destructive" : needsRestart ? "text-warning" : "text-muted-foreground"
+                )}
+              >
+                {meta}
+              </span>
+            )}
+          </span>
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={canOpenAuthConfig ? onConfigureAuth : onOpen}
+          title={isError && entry?.last_error ? entry.last_error : meta || undefined}
+          className={cn(
+            "flex min-w-0 flex-1 items-center gap-3 rounded-xl py-2 pl-2 text-left focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none",
+            (!a.enabled || !a.installed) && !isUnauthenticated && "opacity-60"
+          )}
+        >
+          <AgentIcon agent={a.id} name={a.name} className="size-5 text-foreground" />
+          <span className="min-w-0 flex-1">
+            <span className="flex flex-wrap items-center gap-1.5">
+              <span className="truncate text-sm font-medium text-foreground">{a.name}</span>
+              {isAuthenticated && (
+                <span className="inline-flex max-w-44 shrink-0 items-center gap-1 rounded-full bg-success/10 px-2 py-0.5 text-[11px] font-medium text-success">
+                  <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden="true" />
+                  <span className="truncate">
+                    {shortAuthLabel
+                      ? t("device.agentAuthSignedInWith", { label: shortAuthLabel })
+                      : t("device.agentAuthSignedIn")}
+                  </span>
+                </span>
+              )}
+              {isUnauthenticated && (
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-warning/15 px-2 py-0.5 text-[11px] font-medium text-warning">
+                  <span className="size-1.5 shrink-0 rounded-full bg-warning" aria-hidden="true" />
+                  <span>{t("device.agentAuthUnconfigured")}</span>
+                </span>
+              )}
+            </span>
+            {meta && (
+              <span
+                className={cn(
+                  "block truncate text-xs",
+                  isError ? "text-destructive" : needsRestart ? "text-warning" : "text-muted-foreground"
+                )}
+              >
+                {meta}
+              </span>
+            )}
+          </span>
+        </button>
+      )}
+      {!readOnly && (
+        <>
+          <div className="flex shrink-0 items-center gap-1">
+            {canOpenAuthConfig && (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={!online}
+                onClick={onConfigureAuth}
+                className="h-7 gap-1 rounded-lg border-warning/40 bg-warning/10 px-2.5 text-xs font-medium text-warning hover:bg-warning/15 hover:text-warning"
+              >
+                <span>{t("device.agentAuthConfigureAction")}</span>
+                <ArrowRightIcon className="size-3" aria-hidden="true" />
+              </Button>
+            )}
+            {hasUpdate && updateInfo?.latest_version && (
+              canOneClickUpdate ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="xs"
+                  disabled={!online || updating || restarting}
+                  onClick={onUpdate}
+                  className="h-7 rounded-full px-2.5 text-xs font-medium"
+                  title={t("agent.updateToVersion", { version: `v${updateInfo.latest_version}` })}
+                >
+                  {updating ? (
+                    <LoaderCircleIcon className="size-3.5 animate-spin" />
+                  ) : (
+                    <ArrowUpCircleIcon className="size-3.5" />
+                  )}
+                  <span className="max-w-28 truncate">
+                    {updating
+                      ? t("agent.updating")
+                      : t("agent.updateToVersion", { version: `v${updateInfo.latest_version}` })}
+                  </span>
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={onSettings}
+                  className="h-7 rounded-full px-2 text-xs text-muted-foreground hover:text-foreground"
+                >
+                  {t("agent.updateBadgeNew", { version: `v${updateInfo.latest_version}` })}
+                </Button>
+              )
+            )}
+            {entry && a.installed && a.enabled && (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                disabled={!online || restarting}
+                onClick={onRestart}
+                aria-label={t("device.agentRestartAction", { agent: a.name })}
+                title={t("device.agentRestartAction", { agent: a.name })}
+                className="text-muted-foreground hover:text-foreground"
+              >
+                {restarting ? <LoaderCircleIcon className="size-4 animate-spin" /> : <RotateCwIcon className="size-3.5" />}
+              </Button>
+            )}
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              onClick={onSettings}
+              aria-label={t("device.agentSettings", { agent: a.name })}
+              title={t("device.agentSettings", { agent: a.name })}
+              className="text-muted-foreground hover:text-foreground"
+            >
+              <SettingsIcon className="size-4" />
+            </Button>
+          </div>
+          {entry && (
+            <Switch
+              checked={entry.enabled && a.installed}
+              disabled={!online || !a.installed || restarting}
+              onCheckedChange={(v) => onToggle(Boolean(v))}
+              aria-label={`${t("agent.enabled")} · ${a.name}`}
+              className="ml-1 shrink-0"
+            />
+          )}
+        </>
       )}
     </li>
   )

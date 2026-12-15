@@ -10,6 +10,13 @@ import {
 } from "meshcall";
 
 import { assertX25519PublicKey, getCurrentCaller, mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
+import {
+  proxyConfigToWire,
+  validateProxyConfigInput,
+  type ProxyConfig,
+  type ProxyMode,
+  type ProxySettingsWire,
+} from "../common/network-proxy.js";
 import { DeviceModeSchema, type DeviceMode } from "../contracts/timeline-types.js";
 import { localClientPrincipal, resolveLocalClientScopes } from "../host/local-router-host.js";
 import type {
@@ -40,6 +47,24 @@ export const LocalAdminUserSchema = z
 
 export const LocalAdminAccessLevelSchema = z.enum(["device", "full"]);
 export const LocalAdminConnectionSchema = z.enum(["offline", "connecting", "online", "error"]);
+import { ProxyModeSchema, ProxySettingsInputSchema, ProxySettingsSchema } from "../common/proxy-schemas.js";
+import {
+  DeviceRemoteUpdateStateSchema,
+  LocalAdminHostUpdateActionSchema,
+  LocalAdminHostUpdateCommandSchema,
+  type DeviceRemoteUpdateState,
+  type LocalAdminHostUpdateAction,
+  type LocalAdminHostUpdateCommand,
+} from "../common/remote-update-schemas.js";
+export {
+  ProxyModeSchema,
+  ProxySettingsInputSchema,
+  ProxySettingsSchema,
+  DeviceRemoteUpdateStateSchema,
+  LocalAdminHostUpdateActionSchema,
+  LocalAdminHostUpdateCommandSchema,
+};
+export type { DeviceRemoteUpdateState, LocalAdminHostUpdateAction, LocalAdminHostUpdateCommand };
 
 export const LocalAdminStatusSchema = z
   .object({
@@ -64,6 +89,10 @@ export const LocalAdminStatusSchema = z
     device_name: z.string().nullable(),
     device_color: z.string().nullable(),
     allow_mcp: z.boolean(),
+    /** Whether loopback (`127.0.0.1`) Local MCP is enabled on this computer. */
+    allow_local_mcp: z.boolean(),
+    /** Whether Cloud (`/mcp`) access to this computer is enabled (`false` offline or in `encrypted` mode). */
+    allow_cloud_mcp: z.boolean(),
     /** Loopback Streamable HTTP MCP URL (`http://127.0.0.1:<port>/mcp`) while local MCP is active, else `null`. */
     mcp_url: z.string().nullable(),
     e2e_public_key: z.string().nullable(),
@@ -71,6 +100,8 @@ export const LocalAdminStatusSchema = z
     last_error: z.string().nullable(),
     /** Monotonic counter incremented whenever this device is signed out remotely (credentials revoked/deleted). */
     remote_logout_seq: z.number().int().nonnegative(),
+    /** True when this Connector is currently supervising a local `magpie serve` model gateway process. */
+    model_gateway_managed: z.boolean().optional(),
   })
   .meta({ id: "LocalAdminStatus" });
 
@@ -110,6 +141,16 @@ export const LocalAdminLoginStartSchema = z
     interval_seconds: z.number().int().positive(),
   })
   .meta({ id: "LocalAdminLoginStart" });
+
+export const LocalAdminLoginHandoffStartSchema = z
+  .object({
+    server_url: z.string(),
+    user_id: z.string(),
+    status: z.enum(["pending_web_confirm", "approved", "rejected", "expired"]),
+    expires_at: z.string(),
+    interval_seconds: z.number().int().positive(),
+  })
+  .meta({ id: "LocalAdminLoginHandoffStart" });
 
 export const LocalAdminLoginStateSchema = z
   .object({
@@ -153,6 +194,8 @@ export const LocalAdminShutdownResponseSchema = z
 export const LocalAdminMcpResponseSchema = z
   .object({
     allow_mcp: z.boolean(),
+    allow_local_mcp: z.boolean(),
+    allow_cloud_mcp: z.boolean(),
     mcp_url: z.string().nullable(),
   })
   .meta({ id: "LocalAdminMcpResponse" });
@@ -217,6 +260,11 @@ export const LocalAdminPairingSchema = z
     created_at: z.string(),
     expires_at: z.string(),
     updated_at: z.string(),
+    role: z.enum(["owner", "collaborator"]).optional(),
+    share_id: z.string().nullable().optional(),
+    requester_user_id: z.string().nullable().optional(),
+    requester_display_name: z.string().nullable().optional(),
+    requester_email: z.string().nullable().optional(),
   })
   .meta({ id: "LocalAdminPairing" });
 
@@ -266,6 +314,7 @@ export const LocalAdminClearCacheResponseSchema = z
 export type LocalAdminStatus = z.infer<typeof LocalAdminStatusSchema>;
 export type LocalAdminAuthStatus = z.infer<typeof LocalAdminAuthStatusSchema>;
 export type LocalAdminLoginStart = z.infer<typeof LocalAdminLoginStartSchema>;
+export type LocalAdminLoginHandoffStart = z.infer<typeof LocalAdminLoginHandoffStartSchema>;
 export type LocalAdminLoginState = z.infer<typeof LocalAdminLoginStateSchema>;
 export type LocalAdminLoginCancelResponse = z.infer<typeof LocalAdminLoginCancelResponseSchema>;
 export type LocalAdminAccessToken = z.infer<typeof LocalAdminAccessTokenSchema>;
@@ -302,6 +351,12 @@ export interface LocalAdminController {
   // account
   getAuthStatus(): LocalAdminAuthStatus | Promise<LocalAdminAuthStatus>;
   loginStart(input: { serverUrl?: string; accessLevel: LocalAdminAccessLevel }): Promise<LocalAdminLoginStart>;
+  /** Claim a Web-initiated Desktop Deep Link handoff login token (`POST /auth/mobile-login/request`). */
+  loginHandoffStart(input: {
+    serverUrl: string;
+    userId: string;
+    loginToken: string;
+  }): Promise<LocalAdminLoginHandoffStart>;
   /** One poll of the pending login (`status: "none"` when there is none). */
   loginPoll(): Promise<LocalAdminLoginState>;
   /** Cancel any in-progress pending login and stop background polling. */
@@ -319,10 +374,23 @@ export interface LocalAdminController {
   switchMode(mode: DeviceMode): Promise<void>;
   /** Returns the new `allow_mcp`. Works offline, in normal mode, and (for loopback Local MCP only) in encrypted mode. */
   setMcp(allow: boolean): Promise<boolean>;
+  /** Update Local (`127.0.0.1`) and/or Cloud (`/mcp`) MCP policies independently. */
+  setMcpPolicy(input: {
+    allowLocalMcp?: boolean;
+    allowCloudMcp?: boolean;
+  }): Promise<{ allowMcp: boolean; allowLocalMcp: boolean; allowCloudMcp: boolean }>;
   /** Local MCP endpoint + Bearer token + stdio launcher configuration (admin-only). */
   getLocalMcpConfig(): Promise<LocalAdminLocalMcpConfig> | LocalAdminLocalMcpConfig;
   /** Rotate the local MCP Bearer token and return the updated local MCP configuration. */
   rotateLocalMcpToken(): Promise<LocalAdminLocalMcpConfig> | LocalAdminLocalMcpConfig;
+  /** Outbound network proxy for Agents Anywhere services (login, tunnel, drive, previews — never Agents). */
+  getServiceProxy(): ProxyConfig | Promise<ProxyConfig>;
+  /** Persist and immediately apply the service proxy configuration (reconnects cloud tunnel if online). */
+  setServiceProxy(input: ProxyConfig): ProxyConfig | Promise<ProxyConfig>;
+  /** Report the attached Desktop host's current update state so remote owners can observe progress. */
+  reportHostUpdateState(state: DeviceRemoteUpdateState): DeviceRemoteUpdateState | Promise<DeviceRemoteUpdateState>;
+  /** Subscribe to remote-triggered Desktop host update commands (`check` | `start` | `cancel` | `install`). */
+  watchHostUpdateCommands(listener: (command: LocalAdminHostUpdateCommand) => void): () => void;
 
   // local access
   openLocalTunnel(input: LocalAdminLocalClientOptions): Promise<LocalAdminLocalTunnel>;
@@ -448,6 +516,11 @@ function toPairingView(view: SasPairingView): z.infer<typeof LocalAdminPairingSc
     created_at: view.created_at,
     expires_at: view.expires_at,
     updated_at: view.updated_at,
+    role: view.role,
+    share_id: view.share_id,
+    requester_user_id: view.requester_user_id,
+    requester_display_name: view.requester_display_name,
+    requester_email: view.requester_email,
   };
 }
 
@@ -458,6 +531,10 @@ function toClientInfo(record: PairedClientRecord): z.infer<typeof PairedClientIn
     platform: record.platform,
     paired_at: record.pairedAt,
     last_seen_at: record.lastSeenAt,
+    role: record.role,
+    share_id: record.shareId,
+    user_id: record.userId,
+    user_display_name: record.userDisplayName,
   };
 }
 
@@ -603,6 +680,30 @@ export class LocalAdminService {
 
   @mutates({
     description:
+      "Claim a Web-initiated single-use desktop login token so the signed-in browser tab can confirm and complete login via login_poll/login_watch.",
+    input: {
+      server_url: z.string().url(),
+      user_id: z.string().min(1).max(128),
+      login_token: z.string().min(20).max(256),
+    },
+    output: LocalAdminLoginHandoffStartSchema,
+  })
+  async login_handoff_start(server_url: string, user_id: string, login_token: string, ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    if (!/^https?:\/\//iu.test(server_url)) {
+      throw new InvalidArgumentError("server_url must be an http(s) URL", {
+        details: { field: "server_url", reason: "invalid_server_url" },
+      });
+    }
+    return this.controller.loginHandoffStart({
+      serverUrl: server_url,
+      userId: user_id.trim(),
+      loginToken: login_token.trim(),
+    });
+  }
+
+  @mutates({
+    description:
       "Poll the pending login once; on approval the credentials are stored for the profile and the state becomes approved.",
     output: LocalAdminLoginStateSchema,
   })
@@ -737,7 +838,46 @@ export class LocalAdminService {
     this.assertLocalAdmin(ctx);
     const next = await this.controller.setMcp(allow);
     const updated = await this.controller.getStatus();
-    return { allow_mcp: next, mcp_url: updated.mcp_url };
+    return {
+      allow_mcp: next,
+      allow_local_mcp: updated.allow_local_mcp,
+      allow_cloud_mcp: updated.allow_cloud_mcp,
+      mcp_url: updated.mcp_url,
+    };
+  }
+
+  @mutates({
+    description:
+      "Independently update Local (127.0.0.1 loopback) and/or Cloud (/mcp) external tool access policies. Enabling Cloud MCP requires online standard protection and is rejected in end-to-end encrypted mode.",
+    idempotent: true,
+    input: {
+      allow_local_mcp: z.boolean().optional(),
+      allow_cloud_mcp: z.boolean().optional(),
+    },
+    output: LocalAdminMcpResponseSchema,
+  })
+  async set_mcp_policy(
+    allow_local_mcp: boolean | undefined,
+    allow_cloud_mcp: boolean | undefined,
+    ctx: RpcContext,
+  ) {
+    this.assertLocalAdmin(ctx);
+    if (allow_local_mcp === undefined && allow_cloud_mcp === undefined) {
+      throw new InvalidArgumentError("At least one of allow_local_mcp or allow_cloud_mcp is required", {
+        details: { field: "allow_local_mcp", reason: "empty_mcp_policy_patch" },
+      });
+    }
+    const next = await this.controller.setMcpPolicy({
+      ...(allow_local_mcp !== undefined ? { allowLocalMcp: allow_local_mcp } : {}),
+      ...(allow_cloud_mcp !== undefined ? { allowCloudMcp: allow_cloud_mcp } : {}),
+    });
+    const updated = await this.controller.getStatus();
+    return {
+      allow_mcp: next.allowMcp,
+      allow_local_mcp: next.allowLocalMcp,
+      allow_cloud_mcp: next.allowCloudMcp,
+      mcp_url: updated.mcp_url,
+    };
   }
 
   @query({
@@ -927,6 +1067,82 @@ export class LocalAdminService {
   async revoke_client(client_pub_key: string, ctx: RpcContext) {
     this.assertLocalAdmin(ctx);
     return { client_pub_key, revoked: this.controller.revokeClient(client_pub_key) };
+  }
+
+  // ── service network proxy ──────────────────────────────────────────────────────────────────────────────────────
+
+  @query({
+    description:
+      "Read this device's outbound proxy configuration for connecting to Agents Anywhere services (login, tunnel, cloud drive, previews). Never applies to Agents.",
+    output: ProxySettingsSchema,
+  })
+  async get_service_proxy(ctx: RpcContext): Promise<ProxySettingsWire> {
+    this.assertLocalAdmin(ctx);
+    const config = await this.controller.getServiceProxy();
+    return proxyConfigToWire(config);
+  }
+
+  @mutates({
+    description:
+      "Configure this device's outbound proxy for Agents Anywhere services (`system` | `direct` | `custom`). Immediately applied to control-plane requests and cloud tunnels without affecting Agent subprocesses.",
+    idempotent: true,
+    input: {
+      mode: ProxyModeSchema,
+      url: z.string().nullable().optional(),
+      no_proxy: z.string().nullable().optional(),
+    },
+    output: ProxySettingsSchema,
+  })
+  async set_service_proxy(
+    mode: ProxyMode,
+    url: string | null | undefined,
+    no_proxy: string | null | undefined,
+    ctx: RpcContext,
+  ): Promise<ProxySettingsWire> {
+    this.assertLocalAdmin(ctx);
+    let validated: ProxyConfig;
+    try {
+      validated = validateProxyConfigInput({ mode, url, no_proxy });
+    } catch (err) {
+      throw new InvalidArgumentError(err instanceof Error ? err.message : "Invalid proxy settings", {
+        details: { field: "url", reason: "invalid_proxy" },
+      });
+    }
+    const saved = await this.controller.setServiceProxy(validated);
+    return proxyConfigToWire(saved);
+  }
+
+  // ── host Desktop remote update bridge ──────────────────────────────────────────────────────────────────────────
+
+  @mutates({
+    description:
+      "Report the attached Desktop host's update status and download progress so remote owners can monitor and control updates via aa.v3.Device.",
+    idempotent: true,
+    input: {
+      state: DeviceRemoteUpdateStateSchema,
+    },
+    output: DeviceRemoteUpdateStateSchema,
+  })
+  async report_host_update_state(state: DeviceRemoteUpdateState, ctx: RpcContext) {
+    this.assertLocalAdmin(ctx);
+    return this.controller.reportHostUpdateState(state);
+  }
+
+  @stream({
+    description:
+      "Stream remote-triggered Desktop host update commands (check, start, cancel, install). When this stream disconnects, the Connector reverts remote update support to unsupported.",
+    output: LocalAdminHostUpdateCommandSchema,
+  })
+  async *watch_host_update_commands(ctx: RpcContext): AsyncIterable<LocalAdminHostUpdateCommand> {
+    this.assertLocalAdmin(ctx);
+    if (ctx.signal.aborted) return;
+    const queue = new EventQueue<LocalAdminHostUpdateCommand>();
+    const unsubscribe = this.controller.watchHostUpdateCommands((command) => queue.push(command));
+    try {
+      yield* queue.drain(ctx.signal);
+    } finally {
+      unsubscribe();
+    }
   }
 
   // ── cache ──────────────────────────────────────────────────────────────────────────────────────────────────────

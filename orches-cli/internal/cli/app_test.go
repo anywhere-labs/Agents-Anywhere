@@ -181,6 +181,25 @@ func newMockMcpEnv(t *testing.T) *mockMcpEnv {
 							{"name": "report.pdf", "size_bytes": 1024, "ref": "drive:/report.pdf", "updated_at": time.Now().UTC().Format(time.RFC3339)},
 						},
 					}, false)
+				case "save_to_drive":
+					if _, badKey := args["folder"]; badKey {
+						writeTool(map[string]any{"error": "unexpected legacy key folder"}, true)
+						return
+					}
+					folder, _ := args["drive_folder"].(string)
+					if folder == "" {
+						folder = "/"
+					}
+					ref := "drive:" + strings.TrimSuffix(folder, "/") + "/report.pdf"
+					writeTool(map[string]any{
+						"device_id":   args["device_id"],
+						"source_path": args["file_path"],
+						"file": map[string]any{
+							"id":   "drv_saved_1",
+							"name": "report.pdf",
+							"ref":  ref,
+						},
+					}, false)
 				case "run_shell":
 					writeTool(map[string]any{
 						"stdout":    "hello from remote\n",
@@ -346,6 +365,16 @@ func TestHotPathLocalFastPathAndZeroLocalAdmin(t *testing.T) {
 	}
 	if env.cloudCalls.Load() != cloudBefore+1 {
 		t.Fatalf("expected drive ls to route via cloud")
+	}
+
+	// 5. `drive save --folder /Releases` sends `drive_folder` and displays nested `file.ref`!
+	cloudBefore = env.cloudCalls.Load()
+	code, out, _ = env.run("drive", "save", "mac", "/tmp/report.pdf", "--folder", "/Releases")
+	if code != 0 || !strings.Contains(out, "drive:/Releases/report.pdf") {
+		t.Fatalf("drive save failed: code=%d out=%q", code, out)
+	}
+	if env.cloudCalls.Load() != cloudBefore+1 {
+		t.Fatalf("expected drive save to route via cloud")
 	}
 }
 

@@ -73,6 +73,12 @@ class PlatformPushProvider:
         }
 
     async def send(self, envelope: PushDeliveryEnvelope) -> None:
+        if envelope.platform == "ios_live_activity":
+            if self._apns is not None:
+                await self._apns.send(envelope)
+                return
+            await self._fallback.send(envelope)
+            return
         if envelope.platform == "android" and self._jpush is not None:
             await self._jpush.send(envelope)
             return

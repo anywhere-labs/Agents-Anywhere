@@ -4,10 +4,11 @@
 // so pending cross-device pairing requests can always be inspected and approved/rejected graphically even after closing
 // the floating SasApprovalDialog.
 import { useEffect, useState } from "react"
-import { LoaderCircleIcon, ShieldCheckIcon, ShieldXIcon } from "lucide-react"
+import { LoaderCircleIcon, ShieldCheckIcon, ShieldXIcon, UsersIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { useI18n } from "@/components/i18n-provider"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { getDesktopBridge, type LocalAdminPairing } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
@@ -38,7 +39,7 @@ export function isActionablePairingStatus(status: LocalAdminPairing["status"]): 
 }
 
 export function PendingPairingsList({ onResolved }: { onResolved?: () => void }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const { desktopState, refreshDesktopState } = useWorkbench()
   const [resolvingId, setResolvingId] = useState<string | null>(null)
   const [nowMs, setNowMs] = useState(() => Date.now())
@@ -80,11 +81,35 @@ export function PendingPairingsList({ onResolved }: { onResolved?: () => void })
       {pending.map((item) => {
         const remaining = Math.max(0, Math.ceil((Date.parse(item.expires_at) - nowMs) / 1000))
         const busy = resolvingId === item.pairing_id
+        const isCollaborator = item.role === "collaborator"
+        const requesterDetail =
+          item.requester_display_name?.trim() && item.requester_email?.trim()
+            ? `${item.requester_display_name.trim()} (${item.requester_email.trim()})`
+            : item.requester_display_name?.trim() || item.requester_email?.trim() || null
         return (
-          <div key={item.pairing_id} className="space-y-3 rounded-xl bg-background/70 p-3.5 ring-1 ring-border/70">
+          <div
+            key={item.pairing_id}
+            data-pairing-role={isCollaborator ? "collaborator" : "owner"}
+            className="space-y-3 rounded-xl bg-background/70 p-3.5 ring-1 ring-border/70"
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="min-w-0">
-                <p className="truncate text-sm font-medium text-foreground">{item.client_label}</p>
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="truncate text-sm font-medium text-foreground">{item.client_label}</p>
+                  {isCollaborator && (
+                    <Badge variant="warning">
+                      <UsersIcon className="size-3" />
+                      {t("desktop.sasCollaboratorBadge")}
+                    </Badge>
+                  )}
+                </div>
+                {isCollaborator && requesterDetail && (
+                  <p className="truncate text-xs text-foreground/85">
+                    {t("desktop.sasCollaboratorRequester")}
+                    {locale === "zh-CN" ? "：" : ": "}
+                    {requesterDetail}
+                  </p>
+                )}
                 <p className="text-xs text-muted-foreground tabular-nums">
                   {formatPlatformName(item.platform)} · {t("desktop.sasExpiresIn", { seconds: remaining })}
                 </p>
@@ -127,7 +152,7 @@ export function PendingPairingsList({ onResolved }: { onResolved?: () => void })
                   onClick={() => void resolve(item, "allow")}
                 >
                   {busy ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <ShieldCheckIcon className="size-3.5" />}
-                  {t("desktop.sasAllow")}
+                  {isCollaborator ? t("desktop.sasAllowCollaborator") : t("desktop.sasAllow")}
                 </Button>
               )}
               {item.status === "awaiting_approval" && (
@@ -138,7 +163,7 @@ export function PendingPairingsList({ onResolved }: { onResolved?: () => void })
                   onClick={() => void resolve(item, "approve")}
                 >
                   {busy ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <ShieldCheckIcon className="size-3.5" />}
-                  {t("desktop.sasApprove")}
+                  {isCollaborator ? t("desktop.sasApproveCollaborator") : t("desktop.sasApprove")}
                 </Button>
               )}
             </div>

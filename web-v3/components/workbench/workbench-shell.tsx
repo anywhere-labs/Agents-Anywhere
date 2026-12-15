@@ -7,9 +7,10 @@
 //   - Global Desktop SAS pairing approval modal (`<SasApprovalDialog />`) plus command palette, shortcuts, settings,
 //     device registration, and cross-device SAS pairing dialog.
 
+import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react"
-import { SearchIcon } from "lucide-react"
+import { ChevronRightIcon, SearchIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { AnnouncementGate } from "@/components/announcements/announcement-gate"
@@ -30,10 +31,12 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { GlassPillGroup } from "@/components/ui/glass-pill"
-import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
+import { SidebarInset, SidebarProvider, useSidebar } from "@/components/ui/sidebar"
 import { OrchesSheet } from "@/components/orches/orches-sheet"
 import { CommandPalette } from "@/components/workbench/command-palette"
+import { DeviceProblemIcon, DeviceStatusIcon } from "@/components/workbench/device-status"
 import { GlobalStatusCapsule } from "@/components/workbench/global-status-capsule"
+import { MobileLoginQrDialog } from "@/components/workbench/mobile-login-qr-dialog"
 import { StatusCapsuleScope } from "@/components/workbench/status-capsule-context"
 import { MobileSingleHistoryGuard, useMobileViewportLock } from "@/components/workbench/mobile-viewport-guard"
 import { NotificationMonitor } from "@/components/workbench/notification-monitor"
@@ -53,8 +56,12 @@ import { safeNextPath } from "@/lib/oauth/consent"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
+import type { DeviceRecord } from "@/lib/types/v3"
 import { resolveEffectiveHeaderBlur } from "@/lib/ui/header-blur"
+import { cn } from "@/lib/utils"
+import { getDesktopSingleDevice } from "@/lib/workbench/desktop-single-device"
 import { useLocalPrefs } from "@/lib/workbench/local-prefs"
+import { deviceHref } from "@/lib/workbench/tree"
 
 const SIDEBAR_MIN = 240
 const SIDEBAR_WIDTH: PanelWidthSpec = {
@@ -74,6 +81,50 @@ function storedSidebarOpen() {
   }
 }
 
+function SingleDeviceTopLink({ device }: { device: DeviceRecord }) {
+  const { t } = useI18n()
+  const name = device.name || t("desktop.thisComputer")
+  return (
+    <Link
+      href={deviceHref(device.id)}
+      data-slot="new-conv-single-device"
+      aria-label={`${name} · ${t("conv.openDevice")}`}
+      title={t("conv.openDevice")}
+      className={cn(
+        "desktop-no-drag group inline-flex h-[38px] max-w-[260px] items-center gap-2 rounded-full px-3 text-sm font-medium text-foreground transition-colors duration-150",
+        "hover:bg-muted/75 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+        device.presence === "offline" && "text-muted-foreground"
+      )}
+    >
+      <DeviceStatusIcon device={device} />
+      <span className="min-w-0 truncate">{name}</span>
+      <DeviceProblemIcon device={device} />
+      <ChevronRightIcon
+        className="size-3.5 shrink-0 text-muted-foreground/55 transition-all duration-150 group-hover:translate-x-0.5 group-hover:text-muted-foreground motion-reduce:transition-none"
+        aria-hidden="true"
+      />
+    </Link>
+  )
+}
+
+function FloatingTopLeftControls({ singleDevice }: { singleDevice: DeviceRecord | null }) {
+  const { state, isMobile } = useSidebar()
+  if (isMobile) return null
+  const showReopen = state === "collapsed"
+  if (!showReopen && !singleDevice) return null
+  return (
+    <div
+      className={cn(
+        "desktop-no-drag absolute top-[9px] left-3 z-30 hidden items-center gap-1.5 md:inline-flex",
+        showReopen && "desktop-mac-floating-reopen"
+      )}
+    >
+      {showReopen && <SidebarReopen />}
+      {singleDevice && <SingleDeviceTopLink device={singleDevice} />}
+    </div>
+  )
+}
+
 export function WorkbenchShell({ children }: { children: ReactNode }) {
   const { t } = useI18n()
   const router = useRouter()
@@ -81,6 +132,8 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
   const {
     ready,
     activeAccount,
+    devices,
+    devicesLoaded,
     preferences,
     getFreshAccessToken,
     remoteLogoutPromptSeq,
@@ -140,7 +193,9 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
   const [signInOpen, setSignInOpen] = useState(false)
   const [signInAddAccount, setSignInAddAccount] = useState(false)
   const [signInNextPath, setSignInNextPath] = useState<string | null>(null)
+  const [mobileLoginQrOpen, setMobileLoginQrOpen] = useState(false)
   const [onboardingOpen, setOnboardingOpen] = useState(false)
+  const [onboardingConfiguredIdentity, setOnboardingConfiguredIdentity] = useState(false)
   const [orchesSheetOpen, setOrchesSheetOpen] = useState(false)
   const [manualFallbackDeviceId, setManualFallbackDeviceId] = useState<string | null>(null)
   const [dismissedFallbackIds, setDismissedFallbackIds] = useState<Set<string>>(() => new Set())
@@ -177,6 +232,8 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
     (assistantPrimary && pathname === "/")
   const isNewConversationRoute =
     pathname === "/new" || (pathname === "/" && !assistantPrimary)
+  const singleDesktopDevice = getDesktopSingleDevice({ desktopMode, devicesLoaded, devices })
+  const newConvTopDevice = isNewConversationRoute ? singleDesktopDevice : null
   const hideMobileBar =
     pathname.startsWith("/sessions/") ||
     (onOrchesRoute && orchesAssistantEnabled)
@@ -201,6 +258,23 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
       setOrchesSheetOpen(false)
     }
   }
+
+  // Dismiss open workbench modals/sheets when a Desktop notification click or deep link navigates to a conversation/device.
+  useEffect(() => {
+    if (typeof window === "undefined") return
+    const onDeepLinkNav = (event: Event) => {
+      const route = (event as CustomEvent<{ route?: string }>).detail?.route
+      if (!route || route === "/settings" || route.startsWith("/settings#")) return
+      setSettingsOpen(false)
+      setPaletteOpen(false)
+      setOrchesSheetOpen(false)
+      setRegisterOpen(false)
+      setMobileLoginQrOpen(false)
+      setShortcutsOpen(false)
+    }
+    window.addEventListener("aa:desktop-deep-link", onDeepLinkNav)
+    return () => window.removeEventListener("aa:desktop-deep-link", onDeepLinkNav)
+  }, [])
 
   // Leave /orches routes automatically if Orches is turned off (keeping SettingsDialog open if active).
   useEffect(() => {
@@ -376,6 +450,9 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
         setSignInNextPath(null)
         setSignInOpen(true)
       },
+      openMobileLoginQr: () => {
+        setMobileLoginQrOpen(true)
+      },
       openOnboarding: () => {
         setOnboardingOpen(true)
       },
@@ -434,6 +511,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
                   <CollapsedNavBar
                     overlay
                     openLabel={t("shell.openNavigation")}
+                    brand={newConvTopDevice ? <SingleDeviceTopLink device={newConvTopDevice} /> : undefined}
                     actions={
                       <GlassPillGroup aria-label={t("wb.search")}>
                         <Button
@@ -458,7 +536,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
                       </GlassPillGroup>
                     }
                   />
-                  <SidebarReopen floating />
+                  <FloatingTopLeftControls singleDevice={newConvTopDevice} />
                   <GlassPillGroup
                     aria-label={orchesAssistantEnabled ? t("shell.quickAssistant") : t("wb.search")}
                     className="desktop-no-drag desktop-win-floating-end absolute top-[9px] right-4 z-30 hidden md:inline-flex"
@@ -512,6 +590,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
           open={onboardingOpen}
           onOpenChange={setOnboardingOpen}
           signedIn={Boolean(activeAccount)}
+          onIdentityConfigured={() => setOnboardingConfiguredIdentity(true)}
           onRequestSignIn={() => {
             setSignInAddAccount(false)
             setSignInNextPath(null)
@@ -537,7 +616,10 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
 
         {/* Global Desktop Post-Login Remote Access Enrollment & Lock-Conflict Modals */}
         {desktopMode && (
-          <DeviceEnrollmentDialog suppressed={onboardingOpen || signInOpen || settingsOpen} />
+          <DeviceEnrollmentDialog
+            suppressed={onboardingOpen || signInOpen || settingsOpen}
+            skipIdentityRow={onboardingConfiguredIdentity}
+          />
         )}
 
         {/* Global Desktop SAS Pairing Approval Modal */}
@@ -615,6 +697,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
           onOpenChange={setRegisterOpen}
           initialMethod={registerMethod}
         />
+        <MobileLoginQrDialog open={mobileLoginQrOpen} onOpenChange={setMobileLoginQrOpen} />
         <AnnouncementGate
           serverUrl={activeAccount?.serverUrl ?? preferences.defaultServerUrl ?? null}
           getAccessToken={activeAccount ? getFreshAccessToken : undefined}

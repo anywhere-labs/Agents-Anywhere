@@ -17,6 +17,7 @@ import { inspectRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager, InstallAgentResponse } from "@/lib/mesh/device-tunnel"
 import type { AgentEntry, DeviceRecord } from "@/lib/types/v3"
 import { isInstalled, isInstalling, preferredMethod } from "@/lib/workbench/agents"
+import { openExternalUrl, resolveDshDownloadUrl } from "@/lib/workbench/dsh-download"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
 
@@ -92,14 +93,17 @@ export function AgentInstallBody({
   const [pending, setPending] = useState<"install" | "search" | null>(null)
   const [lastResult, setLastResult] = useState<InstallAgentResponse | null>(null)
   const [showLogs, setShowLogs] = useState(true)
-  const [dshCheckedNotFound, setDshCheckedNotFound] = useState(false)
+  const [guidedCheckedNotFound, setGuidedCheckedNotFound] = useState(false)
   const searchInFlightRef = useRef(false)
   const lastAutoRecheckRef = useRef(0)
   const installing = pending === "install" || isInstalling(job)
   const launcher = entry.missing ? (LAUNCHERS[entry.missing] ?? { name: entry.missing, href: undefined }) : null
+  const isExternalLauncher = Boolean(entry.missing && Object.hasOwn(LAUNCHERS, entry.missing))
   const method = methods.find((m) => m.id === methodId) ?? methods[0]
   const installed = isInstalled(entry)
   const isDshPluginSetup = !launcher && !method && entry.id === "dsh"
+  const isWorkBuddySetup = !launcher && !method && entry.id === "workbuddy"
+  const isGuidedAppSetup = isDshPluginSetup || isWorkBuddySetup
 
   useEffect(() => {
     if (installed) onClose()
@@ -111,23 +115,23 @@ export function AgentInstallBody({
       searchInFlightRef.current = true
       if (source === "manual") {
         setPending("search")
-        setDshCheckedNotFound(false)
+        setGuidedCheckedNotFound(false)
       }
       try {
         await onSearch()
-        if (source === "manual" && isDshPluginSetup) {
-          setDshCheckedNotFound(true)
+        if (source === "manual" && isGuidedAppSetup) {
+          setGuidedCheckedNotFound(true)
         }
       } finally {
         searchInFlightRef.current = false
         if (source === "manual") setPending(null)
       }
     },
-    [isDshPluginSetup, onSearch, online]
+    [isGuidedAppSetup, onSearch, online]
   )
 
   useEffect(() => {
-    if (!isDshPluginSetup || !online || installed) return
+    if (!isGuidedAppSetup || !online || installed) return
     const triggerAutoRecheck = () => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return
       const now = Date.now()
@@ -141,7 +145,7 @@ export function AgentInstallBody({
       window.removeEventListener("focus", triggerAutoRecheck)
       document.removeEventListener("visibilitychange", triggerAutoRecheck)
     }
-  }, [installed, isDshPluginSetup, online, search])
+  }, [installed, isGuidedAppSetup, online, search])
 
   const runInstall = async () => {
     if (!tunnelManager || !device || !method) return
@@ -206,7 +210,11 @@ export function AgentInstallBody({
         <div className="min-w-0 space-y-0.5">
           <DialogTitle className="truncate">{t("install.title", { agent: entry.name })}</DialogTitle>
           <DialogDescription className="truncate">
-            {isDshPluginSetup ? t("install.dsh.subtitle") : t("install.subtitle")}
+            {isDshPluginSetup
+              ? t("install.dsh.subtitle")
+              : isWorkBuddySetup
+                ? t("install.workbuddy.subtitle")
+                : t("install.subtitle")}
           </DialogDescription>
         </div>
       </DialogHeader>
@@ -216,7 +224,9 @@ export function AgentInstallBody({
           <div className="space-y-3 rounded-2xl bg-card p-4">
             <div className="space-y-1">
               <p className="text-sm text-foreground">{t("install.missing", { agent: entry.name, program: entry.missing ?? "" })}</p>
-              <p className="text-sm text-muted-foreground">{t("install.missingHint", { name: launcher.name })}</p>
+              {(isExternalLauncher || !method) && (
+                <p className="text-sm text-muted-foreground">{t("install.missingHint", { name: launcher.name })}</p>
+              )}
             </div>
             <div className="flex flex-wrap items-center justify-end gap-2">
               {launcher.href && (
@@ -238,7 +248,7 @@ export function AgentInstallBody({
           </div>
         )}
 
-        {!launcher && method && (
+        {!isExternalLauncher && method && (
           <Group
             title={t("install.command")}
             action={
@@ -322,13 +332,23 @@ export function AgentInstallBody({
             website={entry.website}
             online={online}
             searching={pending === "search"}
-            notDetectedYet={dshCheckedNotFound && !installed}
+            notDetectedYet={guidedCheckedNotFound && !installed}
             onSearch={() => void search("manual")}
             onCopyCliAndOpenTerminal={() => void copyCommandAndOpenTerminal(DSH_PLUGIN_CLI_COMMAND)}
           />
         )}
 
-        {!launcher && !method && !isDshPluginSetup && (
+        {isWorkBuddySetup && (
+          <WorkBuddySetupSection
+            website={entry.website}
+            online={online}
+            searching={pending === "search"}
+            notDetectedYet={guidedCheckedNotFound && !installed}
+            onSearch={() => void search("manual")}
+          />
+        )}
+
+        {!launcher && !method && !isGuidedAppSetup && (
           <Group
             title={t("install.manualTitle")}
             action={
@@ -372,7 +392,7 @@ export function AgentInstallBody({
           </Group>
         )}
 
-        {!isDshPluginSetup && (
+        {!isGuidedAppSetup && (
           <div className="flex justify-end">
             <Button variant="ghost" size="sm" disabled={pending !== null || !online} onClick={() => void search("manual")}>
               {pending === "search" && <LoaderCircleIcon className="size-3.5 animate-spin" aria-hidden="true" />}
@@ -424,6 +444,23 @@ export function DshPluginInstallSection({
       }
     >
       <div className="space-y-4 rounded-2xl bg-card p-4">
+        <div className="flex flex-col gap-3 rounded-xl bg-background/70 p-3.5 ring-1 ring-border/60 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0 space-y-0.5">
+            <p className="text-sm font-medium text-foreground">{t("install.dsh.downloadTitle")}</p>
+            <p className="text-xs leading-relaxed text-muted-foreground">{t("install.dsh.downloadDesc")}</p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="w-fit shrink-0"
+            onClick={() => void openExternalUrl(resolveDshDownloadUrl()).catch(() => undefined)}
+          >
+            {t("install.dsh.downloadAction")}
+            <ExternalLinkIcon className="size-3.5" aria-hidden="true" />
+          </Button>
+        </div>
+
         <p className="text-sm text-muted-foreground">{t("install.dsh.intro")}</p>
 
         <Tabs value={mode} onValueChange={(v) => setMode(v === "cli" ? "cli" : "desktop")}>
@@ -528,9 +565,97 @@ export function DshPluginInstallSection({
           </p>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
-          <p className="min-w-0 flex-1 text-xs text-muted-foreground">{t("install.dsh.autoDetectHint")}</p>
-          <Button size="sm" disabled={searching || !online} onClick={onSearch}>
+        <div className="flex flex-col gap-2.5 border-t border-border pt-3 sm:flex-row sm:items-center sm:justify-between">
+          <p className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">{t("install.dsh.autoDetectHint")}</p>
+          <Button size="sm" className="w-fit shrink-0" disabled={searching || !online} onClick={onSearch}>
+            {searching && <LoaderCircleIcon className="size-3.5 animate-spin" aria-hidden="true" />}
+            {t("install.search")}
+          </Button>
+        </div>
+      </div>
+    </Group>
+  )
+}
+
+export function WorkBuddySetupSection({
+  website,
+  online,
+  searching,
+  notDetectedYet,
+  onSearch,
+}: {
+  website?: string | null
+  online: boolean
+  searching: boolean
+  notDetectedYet: boolean
+  onSearch: () => void
+}) {
+  const { t } = useI18n()
+
+  return (
+    <Group
+      title={t("install.workbuddy.title")}
+      action={
+        website && (
+          <Button
+            variant="ghost"
+            size="xs"
+            className="text-muted-foreground"
+            render={<a href={website} target="_blank" rel="noreferrer" />}
+            nativeButton={false}
+          >
+            {t("install.workbuddy.download")}
+            <ExternalLinkIcon className="size-3.5" aria-hidden="true" />
+          </Button>
+        )
+      }
+    >
+      <div className="space-y-4 rounded-2xl bg-card p-4">
+        <p className="text-sm text-muted-foreground">{t("install.workbuddy.intro")}</p>
+
+        <ol role="list" className="space-y-3 text-sm text-foreground">
+          <li className="flex items-start gap-2.5">
+            <span
+              aria-hidden="true"
+              className="mt-px flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-foreground/80"
+            >
+              1
+            </span>
+            <span className="min-w-0 flex-1 leading-relaxed">{t("install.workbuddy.step1")}</span>
+          </li>
+          <li className="flex items-start gap-2.5">
+            <span
+              aria-hidden="true"
+              className="mt-px flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-foreground/80"
+            >
+              2
+            </span>
+            <span className="min-w-0 flex-1 leading-relaxed">{t("install.workbuddy.step2")}</span>
+          </li>
+          <li className="flex items-start gap-2.5">
+            <span
+              aria-hidden="true"
+              className="mt-px flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-foreground/80"
+            >
+              3
+            </span>
+            <span className="min-w-0 flex-1 leading-relaxed">{t("install.workbuddy.step3")}</span>
+          </li>
+        </ol>
+
+        {notDetectedYet && (
+          <p
+            role="status"
+            aria-live="polite"
+            className="rounded-xl bg-background/70 px-3 py-2 text-xs leading-relaxed text-muted-foreground"
+          >
+            {t("install.workbuddy.notDetectedYet")}
+          </p>
+        )}
+
+        <div className="flex flex-col gap-2.5 border-t border-border pt-3 sm:flex-row sm:items-center sm:justify-between">
+          <p className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">{t("install.workbuddy.autoDetectHint")}</p>
+          <Button size="sm" className="w-fit shrink-0" disabled={searching || !online} onClick={onSearch}>
             {searching && <LoaderCircleIcon className="size-3.5 animate-spin" aria-hidden="true" />}
             {t("install.search")}
           </Button>

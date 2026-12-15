@@ -23,6 +23,7 @@ export interface ExecCommandOptions {
   timeoutMs?: number;
   maxOutputChars?: number;
   shell?: string;
+  baseEnv?: Record<string, string>;
   env?: Record<string, string>;
   signal?: AbortSignal;
 }
@@ -167,7 +168,7 @@ export async function execCommand(options: ExecCommandOptions): Promise<ExecComm
   const maxOutputBytes = maxOutputChars * 4;
 
   const { file, args } = resolveShellInvocation(options.command, options.shell);
-  const baseEnv = inheritedEnv();
+  const baseEnv = options.baseEnv ? { ...options.baseEnv } : inheritedEnv();
   const env: NodeJS.ProcessEnv = {
     ...baseEnv,
     TERM: baseEnv.TERM && baseEnv.TERM !== "" ? baseEnv.TERM : "dumb",

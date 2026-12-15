@@ -18,8 +18,11 @@ Agents Anywhere 是一个跨设备的 Agent 工作台。工作设备上的 **Con
 | `ios/` | iOS / iPadOS 客户端，见 `ios/ARCHITECTURE.md` | Swift、Xcode |
 | `dsh-bridge-next/` | **当前** DSH 插件（npm 包，也随 DSH Desktop 分发） | TypeScript、Yarn |
 | `connector-v3/` | **v3 重写**的 Connector：MeshCall 服务、本机配对（SAS）、`serve --rpc` 与 CLI；契约由代码生成，见 [v3 架构提案](docs/v3/next-architecture-proposal.md)；接手 v3 工作先读[接手指南](docs/v3/agent-handoff.md) | TypeScript、Yarn、Node ≥ 22.5 |
-| `web-v3/` | v3 Web 客户端，同时是 Desktop v3 的界面（静态导出） | Next.js、TypeScript、Yarn |
+| `server-v3/` | v3 控制面服务端：账号/OIDC、设备路由发票、云盘、APNs/JPush 推送与灵动岛更新；契约在 `server-v3/generated/` | Python 3.12、FastAPI、PostgreSQL、Redis、Alembic、uv |
+| `web-v3/` | v3 Web 客户端，同时是 Desktop v3 与移动端 `out-mobile` 的静态导出源 | Next.js、TypeScript、Yarn |
 | `desktop-v3/` | v3 桌面客户端，托管或接入本机 `connector-v3` | Electron、TypeScript、Yarn |
+| `ios-v3/` | v3 原生 iOS / iPadOS / 折叠屏客户端（Liquid Glass 壳层、`AAClientCore`、灵动岛与推送扩展）；见 [ios-v3/README.md](ios-v3/README.md) | Swift 6、SwiftUI / UIKit、Xcode |
+| `android-v3/` | v3 原生 Android 手机 / 平板 / 折叠屏客户端（Jetpack Compose + Liquid Glass 壳层、`:core`、实时通知与按需后台保活）；见 [android-v3/README.md](android-v3/README.md) | Kotlin、Jetpack Compose、Gradle、JDK 17 |
 | `orches-cli/` | 原生 Go 编写的 `orches` CLI（零外部依赖、默认自然语言输出、本机回环直连快路径，并随 Desktop v3 打包分发） | Go ≥ 1.24（纯标准库） |
 | `vendor/aap/` | 打包好的 `@anywhere-labs/aap` 与 `aap-adapter-acp`（只含编译产物；源码在 `anywhere-labs/anywhere-agent-protocol`），来源与校验见 [vendor/aap/README.md](vendor/aap/README.md) | tarball |
 | `contracts/` | 跨端契约与 fixtures，按 `<name>/<version>/` 组织 | JSON Schema / 文档 |
@@ -30,7 +33,7 @@ Agents Anywhere 是一个跨设备的 Agent 工作台。工作设备上的 **Con
 
 - `desktop-next/`、`dsh-bridge/`：已分别被 `desktop-workbench/`、`dsh-bridge-next/` 取代，除非任务明确要求，否则不要修改。
 - `_deprecated/`、`_reference/`，以及各子项目内同名目录：历史代码或参考实现，不参与构建，不要从中导入。
-- 旧 v3 实现（`_deprecated/` 下的 `connector-v3/`、`server-v3/`、`web-v3/`、`desktop-v3/`、`contracts/aa-v3/1.0/`、`docker/v3/` 与 `scripts/v3-*`）：2026-11-26 起停用，v3 按 [docs/v3/next-architecture-proposal.md](docs/v3/next-architecture-proposal.md) 干净重写。新实现已回到根目录的 `connector-v3/`、`web-v3/`、`desktop-v3/`（`server-v3/` 尚未开始）。要复用 `_deprecated/` 里的某个模块时，把它移回新项目并按新架构改写，不要从 `_deprecated/` 导入或在原处修改。
+- 旧 v3 实现（`_deprecated/` 下的 `connector-v3/`、`server-v3/`、`web-v3/`、`desktop-v3/`、`contracts/aa-v3/1.0/`、`docker/v3/` 与 `scripts/v3-*`）：2026-11-26 起停用，v3 按 [docs/v3/next-architecture-proposal.md](docs/v3/next-architecture-proposal.md) 干净重写。新实现已回到根目录的 `connector-v3/`、`server-v3/`、`web-v3/`、`desktop-v3/`、`ios-v3/`、`android-v3/`。要复用 `_deprecated/` 里的某个模块时，把它移回新项目并按新架构改写，不要从 `_deprecated/` 导入或在原处修改。
 - `docs/` 中名字带 proposal、plan、target、gap 的文档，以及 `docs/migrations/`：描述设计或某个时间点的状态，使用前要和源码、契约核对。
 
 ## 开发与验证
@@ -45,15 +48,19 @@ Agents Anywhere 是一个跨设备的 Agent 工作台。工作设备上的 **Con
   - Web：`cd web-next && yarn test && yarn typecheck && yarn protocol:check`
   - Desktop：`cd desktop-workbench && yarn test:main && yarn renderer:typecheck`
   - Connector v3：`cd connector-v3 && corepack yarn check`（类型检查、测试，并核对生成的契约；`yarn contracts:generate` 重新生成）
-  - Web v3：`cd web-v3 && corepack yarn test && corepack yarn typecheck && corepack yarn contracts:check`（`yarn contracts:sync` 从 Connector 的契约同步客户端）
+  - Server v3：`cd server-v3 && uv run ruff check aa_control tests && uv run pytest -q`（需要 `AA_CONTROL_TEST_DB_URL` 与 `AA_CONTROL_TEST_REDIS_URL`）
+  - Web v3：`cd web-v3 && corepack yarn test && corepack yarn typecheck && corepack yarn contracts:check`（`yarn contracts:sync` 从 Connector 的契约同步客户端；打包移动端嵌入包用 `AA_MOBILE_EMBED=1 corepack yarn mobile:build`）
   - Desktop v3：`cd desktop-v3 && corepack yarn check`（测试会启动真实的 Connector，先在 `connector-v3` 里 `yarn install && yarn build`）
+  - iOS v3：`./ios-v3/scripts/preflight-release.sh` 或 `cd ios-v3/Packages/AAClientCore && swift test`（首次运行先执行 `./ios-v3/scripts/bootstrap.sh --clone`；本地签名 Team ID 写在被 `.gitignore` 忽略的 `ios-v3/Config/LocalSigning.xcconfig`，勿提交进 `project.pbxproj`）
+  - Android v3：`./android-v3/scripts/preflight-release.sh` 或 `cd android-v3 && ./gradlew :core:test :app:assembleDebug`（同步移动端嵌入包用 `./android-v3/scripts/sync-web-embed.sh --build`，同步 Kotlin 契约用 `./android-v3/scripts/sync-contracts.sh`；`local.properties`、`keystore.properties`、`*.jks`/`*.keystore` 与 `web-embed/` 均被忽略，勿提交）
   - Orches CLI：`cd orches-cli && go vet ./... && go test -race ./... && CGO_ENABLED=0 go build ./cmd/orches`（同步 Skill 文档用 `cd connector-v3 && node scripts/sync-orches-skill.mjs generate`）
   - DSH 插件：`cd dsh-bridge-next && corepack yarn check`（集成测试会在进程内拉起 Connector 探针和 Server，同样需要 `AGENT_SERVER_TEST_DB_URL`）
 - 本地联调用 `./local-up.sh`（Server + Web，可加 `--with-connector`）或 `./desktop-local-up.sh`。**不要**使用 `--reset-data`，除非用户明确要求，因为它会删除本地数据库。
 - Server 测试需要 PostgreSQL：通过 `AGENT_SERVER_TEST_DB_URL` 指向一个名字含 `test` 的一次性数据库（本地用 `docker/docker-compose.local.yml` 的 postgres，建库和环境变量见[开发指南](docs/development.md)）；测试会清空该库的所有表，绝不能指向开发库或生产库，也不要把生产 URL 带进测试进程。
 - Headless 检查通过，不等于真实安装、OAuth 回调或远程 Runtime 会话已经验证。汇报时要说明哪些验证没有做。
-- v3 的 CI 是三个独立任务：`connector-v3/` 或 `vendor/aap/` 的改动会触发三者，`web-v3/`、`desktop-v3/` 只触发各自；改了 `vendor/aap/` 要先跑 `scripts/verify-vendor-aap.sh <anywhere-agent-protocol 检出路径>`。生成的契约和客户端（`connector-v3/generated/`、`web-v3/lib/generated/`）一起提交，改了服务签名就要重新生成。
-- CI（`.github/workflows/ci.yml`）按改动路径运行 Connector、Server、Web、Desktop 的 headless 检查和 DSH 插件检查：`connector/` 的改动会连带触发 Server 与插件，`server/` 的改动会连带触发插件，`contracts/`、主 CI 与未知工作流触发全部；`setup-yarn` 仅触发 Web、Desktop 和插件，独立工作流按各自范围验证。ACP/Pi 验证脚本仅触发对应验证，Connector 通用代码仍触发三平台 ACP。CI 不跑 ruff（仓库里还有历史 lint 问题），也不覆盖 Android / iOS，这些要靠本地检查。
+- v3 的 CI 包含独立任务：`connector-v3/` 或 `vendor/aap/` 的改动会触发 Connector/Web/Desktop v3（修改 `connector-v3/generated/` 或 `server-v3/generated/` 也会触发 `ios-v3` 契约与 `AAClientCore` 校验）；同步上游 AAP 统一运行 `scripts/sync-vendor-aap.sh <anywhere-agent-protocol 检出路径>`（自动构建、打包 5 个 tarball、更新 `vendor/aap/README.md` SHA-256、执行 `scripts/verify-vendor-aap.sh` 并重装依赖）；升级 v3 版本统一运行 `node scripts/bump-v3-version.mjs <version>`（并用 `--check` 校验全端一致）。生成的契约和客户端（`connector-v3/generated/`、`server-v3/generated/`、`web-v3/lib/generated/`、`ios-v3/Packages/AAClientCore/Sources/AAClientCore/Generated/`、`android-v3/core/src/main/kotlin/dev/agentsanywhere/v3/core/generated/`）以及 `contracts/aa-v3/` 中的共享 SSOT 契约（`collaborator-acl.json`、`device-palette.json`、`sas-vectors.json`、`session-merge-vectors.json`）一起提交，改了服务签名或共享规则就要同步更新并跑全端测试。
+- `web-v3` 移动端 WebView 隔离红线：只针对移动端嵌入页的样式或降级补丁必须严格限定在 `app/globals.css` 的 `html[data-mobile-embed="true"]` 作用域或 `components/mobile-embed/*` 内，**禁止**写进通用基础原语（`web-v3/components/ui/*`）以免误伤桌面端与 Web 端体验（由 `web-v3/tests/design-discipline.test.ts` 强制守护）。
+- CI（`.github/workflows/ci.yml`）按改动路径运行 Connector、Server、Web、Desktop 的 headless 检查和 DSH 插件检查：`connector/` 的改动会连带触发 Server 与插件，`server/` 的改动会连带触发插件，`contracts/aa-v3/*` 仅触发全量 v3 检查（不触发历史 v2 检查），其余 `contracts/`、主 CI 与未知工作流触发全部；`setup-yarn` 仅触发 Web、Desktop 和插件，独立工作流按各自范围验证。ACP/Pi 验证脚本仅触发对应验证，Connector 通用代码仍触发三平台 ACP。CI 不跑 ruff（仓库里还有历史 lint 问题），也不覆盖 Android / iOS，这些要靠本地检查。
 
 ## 跨端修改的规则
 
@@ -62,6 +69,17 @@ Agents Anywhere 是一个跨设备的 Agent 工作台。工作设备上的 **Con
 - **Server 分层**：`core` 不能导入外层；`services` 不能导入 FastAPI、API 模块或具体的 `Store`。这些规则由 `server/tests/test_architecture_boundaries.py` 强制检查。
 - **数据库**：schema 变化需要新增 Alembic 迁移 `server/migrations/versions/v2_N.py`，编号接着现有最大值递增，不要修改已发布的迁移。并行 PR 撞号时，后合入的 PR 改号，步骤见[开发指南](docs/development.md#并行-pr-的数据库迁移)。
 - 多端功能（例如排队消息、计划审阅）通常要同时修改 Web、Desktop、Android、iOS。如果只修改了其中一部分，要在 PR 中写明哪些端还没有跟进。
+
+### v3 向后兼容与演进红线（强约束）
+
+v3 已进入多端生产运行期（Desktop / Web / Connector / Server / iOS / Android 可能长期处于不同次版本混跑状态），所有改动必须保证「稍旧版本不会因升级而崩溃或失灵」：
+
+- **响应与事件只增不改，新增字段一律可选**：向任何 HTTP JSON 响应、SSE/Watch 事件或 MeshCall RPC 返回体新增字段时，Zod/Pydantic 契约必须标记 `.optional()` 或提供安全默认值；强类型客户端（Swift `Codable`、Kotlin `kotlinx.serialization`，且保持 `ignoreUnknownKeys = true`）必须按可选解码并在缺失时自然降级，绝不把新字段设为必填导致连接旧端时报 `keyNotFound`。
+- **请求体向前容错与旧端降级**：控制面与设备端 RPC/HTTP 入参模型避免对新版本扩展字段硬性拒绝（或新版客户端发送扩展字段遇到旧端 `INVALID_ARGUMENT` 时自动剥离新字段重试一次）；新版客户端调用旧端尚不存在的新 RPC 方法时，必须捕获 `UNIMPLEMENTED` / `method_not_found` 并优雅隐藏或降级功能，不得阻断页面。
+- **严禁破坏性字段变更**：禁止直接删除、重命名、更改已有协议字段类型/枚举语义，或把既有可选入参收紧为必填。
+- **数据库迁移严格 Expand-First（先扩后缩）**：`server-v3/migrations/versions/v3_N.py` 仅允许新增表或可空 / 带默认值的列，保证滚动发布与旧实例平滑过渡。
+- **更新链路与本地状态前向兼容**：保持 `beta*.yml` / `latest*.yml` / Atom Feed 及本地配置文件、SQLite/IndexedDB 缓存前向兼容，确保旧版客户端随时可平滑检出并升级到新版。
+- **兼容回归单测**：每次向跨端协议新增可选字段时，补充一条「旧版缺失该字段的 payload 仍能正常解码/工作」的单测。
 
 ## 版本号
 

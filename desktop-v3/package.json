@@ -2,7 +2,7 @@
   "name": "@anywhere-labs/aa-desktop-v3",
   "productName": "Agents Anywhere",
   "private": true,
-  "version": "3.0.0-beta.4",
+  "version": "3.0.0-beta.7",
   "description": "Agents Anywhere v3 Desktop: Electron host shell, managed/attached connector-v3 supervisor, app://aa/ workbench protocol and OS keychain bridge",
   "homepage": "https://agents-anywhere.com",
   "packageManager": "yarn@4.6.0",
@@ -69,6 +69,8 @@
       "resources/icon.png",
       "resources/trayTemplate.png",
       "resources/trayTemplate@2x.png",
+      "resources/tray-dark.png",
+      "resources/tray-light.png",
       "config.json",
       "package.json"
     ],
@@ -95,6 +97,14 @@
       {
         "from": "resources/trayTemplate@2x.png",
         "to": "resources/trayTemplate@2x.png"
+      },
+      {
+        "from": "resources/tray-dark.png",
+        "to": "resources/tray-dark.png"
+      },
+      {
+        "from": "resources/tray-light.png",
+        "to": "resources/tray-light.png"
       }
     ],
     "protocols": [
@@ -107,14 +117,14 @@
     ],
     "mac": {
       "category": "public.app-category.developer-tools",
-      "icon": "resources/icon.icns",
+      "icon": "resources/AppIcon.icon",
       "hardenedRuntime": true,
       "timestamp": "http://timestamp.apple.com/ts01",
       "entitlements": "resources/entitlements.mac.plist",
       "entitlementsInherit": "resources/entitlements.mac.plist",
       "gatekeeperAssess": false,
       "notarize": false,
-      "x64ArchFiles": "Contents/Resources/{connector/bin/orches-darwin-*,connector/node_modules/meshcall-router-darwin-*/**,connector/node_modules/@corsair-dev/frpc-darwin-*/**,connector/node_modules/@lydell/node-pty-darwin-*/**,connector/node_modules/@anthropic-ai/claude-agent-sdk-darwin-*/**,app.asar.unpacked/node_modules/meshcall-router-darwin-*/**}",
+      "x64ArchFiles": "Contents/Resources/{connector/bin/orches-darwin-*,connector/node_modules/meshcall-router-darwin-*/**,connector/node_modules/@corsair-dev/frpc-darwin-*/**,connector/node_modules/@lydell/node-pty-darwin-*/**,app.asar.unpacked/node_modules/meshcall-router-darwin-*/**}",
       "signIgnore": [
         "\\.(?:pak|dat|bin|nib|icns|ico|png|asar|wasm|pyc|pickle|whl)$"
       ],

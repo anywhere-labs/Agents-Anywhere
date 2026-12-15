@@ -1,0 +1,12 @@
+// Local signing & distribution overrides (copy to `Config/LocalSigning.xcconfig`, gitignored).
+// Setting these here keeps `AgentsAnywhere.xcodeproj/project.pbxproj` clean across machines.
+
+// Your 10-character Apple Developer Team ID (required for physical devices & TestFlight archives):
+DEVELOPMENT_TEAM = YOUR_TEAM_ID
+
+// Optional: override the shared Bundle ID prefix across all 3 targets
+// (`$(AA_BUNDLE_ID_PREFIX)`, `.notification-service`, `.live-activity`):
+// AA_BUNDLE_ID_PREFIX = dev.agentsanywhere.v3
+
+// Optional: bump build number at archive time without editing project.pbxproj:
+// CURRENT_PROJECT_VERSION = 5

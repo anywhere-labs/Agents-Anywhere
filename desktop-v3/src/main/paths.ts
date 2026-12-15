@@ -150,8 +150,8 @@ export function resolveIconPath(
 
 /**
  * Resolves the OS tray / menu-bar status icon:
- * - macOS: monochrome `trayTemplate.png` (paired with `trayTemplate@2x.png` for Retina), matching AA v2's `>_` glyph.
- * - Windows / Linux: standard app icon (`icon.ico` / `icon.png`).
+ * - macOS: monochrome `trayTemplate.png` (paired with `trayTemplate@2x.png` for Retina), matching the `>_` glyph.
+ * - Windows / Linux: theme-matched browser favicon `>_` PNG (`tray-dark.png` on dark taskbars, `tray-light.png` on light taskbars).
  */
 export function resolveTrayIconPath(
   appRoot: string,
@@ -159,18 +159,22 @@ export function resolveTrayIconPath(
     isPackaged?: boolean;
     resourcesPath?: string;
     platform?: NodeJS.Platform;
+    dark?: boolean;
   },
 ): string {
   const platform = options?.platform ?? process.platform;
-  if (platform === "darwin") {
-    const filename = "trayTemplate.png";
-    if (options?.isPackaged && options.resourcesPath) {
-      const packaged = path.join(options.resourcesPath, "resources", filename);
-      if (existsSync(packaged)) return packaged;
-    }
-    const local = path.join(appRoot, "resources", filename);
-    if (existsSync(local)) return local;
+  const filename =
+    platform === "darwin"
+      ? "trayTemplate.png"
+      : options?.dark === false
+        ? "tray-light.png"
+        : "tray-dark.png";
+  if (options?.isPackaged && options.resourcesPath) {
+    const packaged = path.join(options.resourcesPath, "resources", filename);
+    if (existsSync(packaged)) return packaged;
   }
+  const local = path.join(appRoot, "resources", filename);
+  if (existsSync(local)) return local;
   return resolveIconPath(appRoot, options);
 }
 
