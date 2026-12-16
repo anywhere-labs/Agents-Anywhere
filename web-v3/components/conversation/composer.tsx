@@ -149,6 +149,23 @@ function commandToken(text: string): string | null {
   return m ? (m[1] ?? "") : null
 }
 
+/**
+ * Decides whether a non-IME `Enter` keydown in the composer should submit the message
+ * rather than insert a newline.
+ * - On desktop pointers: `Enter` (or `Cmd/Ctrl + Enter` for alternate running delivery) submits,
+ *   while `Shift + Enter` inserts a newline.
+ * - On mobile / coarse-pointer touch devices: plain `Enter` inserts a newline (soft keyboards lack
+ *   a Shift key), while an attached hardware keyboard can still submit with `Cmd/Ctrl + Enter`.
+ */
+export function shouldComposerEnterSubmit(
+  event: { key: string; shiftKey: boolean; metaKey: boolean; ctrlKey: boolean; altKey: boolean },
+  opts: { touchLike: boolean }
+): boolean {
+  if (event.key !== "Enter" || event.shiftKey || event.altKey) return false
+  if (opts.touchLike) return event.metaKey || event.ctrlKey
+  return true
+}
+
 export const Composer = memo(function Composer({
   agent,
   config,
@@ -323,6 +340,16 @@ export const Composer = memo(function Composer({
   const canSend = !disabled && !sending && !(running && !canSendWhileRunning) && (hasText || hasFiles) && uploadsReady
   const mod = isMac() ? "⌘" : "Ctrl"
   const phone = useIsMobile()
+  const [coarsePointer, setCoarsePointer] = useState(false)
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return
+    const mql = window.matchMedia("(pointer: coarse)")
+    const sync = () => setCoarsePointer(mql.matches)
+    sync()
+    mql.addEventListener("change", sync)
+    return () => mql.removeEventListener("change", sync)
+  }, [])
+  const touchLike = phone || coarsePointer
   // While the agent works the field says what Enter does (Effi Cloud keeps this in the placeholder too): a hint line
   // under the box pushed it up whenever a turn started or ended. An empty field is as tall as its placeholder, so that
   // stays one line: phones, which have no shortcuts, get the short one.
@@ -721,6 +748,7 @@ export const Composer = memo(function Composer({
             }}
             placeholder={dragging ? t("composer.dropHere") : shownPlaceholder}
             ariaLabel={shownPlaceholder ?? t("composer.send")}
+            enterKeyHint={touchLike ? "enter" : "send"}
             ariaHasPopup={mentionOpen || menuOpen ? "listbox" : undefined}
             ariaExpanded={mentionOpen || menuOpen ? true : undefined}
             ariaActiveDescendant={
@@ -784,7 +812,7 @@ export const Composer = memo(function Composer({
                 onStop()
                 return
               }
-              if (e.key === "Enter" && !e.shiftKey) {
+              if (shouldComposerEnterSubmit(e, { touchLike })) {
                 e.preventDefault()
                 if (running && (e.metaKey || e.ctrlKey) && altRunningDelivery) void submit(altRunningDelivery)
                 else void submit(running ? effectiveRunningDelivery : "auto")

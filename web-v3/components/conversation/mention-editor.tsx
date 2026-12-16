@@ -527,6 +527,7 @@ export interface MentionEditorProps {
   ariaHasPopup?: React.AriaAttributes["aria-haspopup"]
   ariaExpanded?: boolean
   ariaActiveDescendant?: string
+  enterKeyHint?: React.HTMLAttributes<HTMLDivElement>["enterKeyHint"]
   className?: string
 }
 
@@ -545,6 +546,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
     ariaHasPopup,
     ariaExpanded,
     ariaActiveDescendant,
+    enterKeyHint,
     className,
   },
   ref
@@ -893,6 +895,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         data-slot="input-group-control"
         data-composer-editor=""
         contentEditable={!disabled}
+        enterKeyHint={enterKeyHint}
         suppressContentEditableWarning
         spellCheck
         className={cn(
