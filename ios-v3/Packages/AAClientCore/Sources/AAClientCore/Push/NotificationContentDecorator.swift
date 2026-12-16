@@ -25,7 +25,7 @@ public enum NotificationDecorationStyle: String, Sendable, Hashable {
 }
 
 public enum NotificationContentDecorator {
-    public static let appGroupIdentifier = "group.dev.agentsanywhere.v3"
+    public static let appGroupIdentifier = "group.com.agentsanywhere.app"
     public static let communicationActivityType = "INSendMessageIntent"
 
     #if canImport(UserNotifications)

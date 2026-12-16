@@ -45,6 +45,7 @@ public struct KeychainError: Error, CustomStringConvertible, Sendable {
 public struct KeychainStore: SecretStore {
     public let service: String
 
+    // Intentionally distinct from legacy v2 Keychain service so v2 -> v3 in-place upgrades never read legacy items.
     public init(service: String = "dev.agentsanywhere.v3") {
         self.service = service
     }
