@@ -135,6 +135,7 @@
 
 ### Codex 与 Claude
 
+- 修复为 Codex 应用模型网关配置后原有 ChatGPT 登录状态消失的问题：本机已有 Codex 登录态时写入配置不再使其退出登录，请求仍使用所选模型配置的密钥，未登录设备则仍可免登录直接使用。
 - Codex 新对话首轮成功后默认额外调用一次当前模型生成标题，保留手动命名，可在工作设备的「Codex › 通用」中关闭「自动生成对话标题」。（[#1074](https://github.com/anywhere-labs/Agents-Anywhere/pull/1074)）
 - 修复 Codex 压缩完成后仍显示「正在压缩上下文」的问题，即使当前任务还在继续，提示也会及时变为「已压缩上下文」。（[#1073](https://github.com/anywhere-labs/Agents-Anywhere/pull/1073)）
 - Codex 的异步提问现在会显示为可回答的表单，任务继续运行时、结束后或重新打开会话时都能补答，已回答或跳过的问题不会重复弹出。（[#1072](https://github.com/anywhere-labs/Agents-Anywhere/pull/1072)）
