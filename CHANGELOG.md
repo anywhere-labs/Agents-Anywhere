@@ -296,6 +296,7 @@
 
 ### Android
 
+- 在图片预览中点按「分享或保存」不再闪退，现在会正常打开系统分享面板；无法分享时会给出提示。按钮也改为显示分享图标，不再显示问号。（[#1151](https://github.com/anywhere-labs/Agents-Anywhere/pull/1151)）
 - 对话里新建或修改文件的改动块现在按文件语言显示语法高亮。（[#1148](https://github.com/anywhere-labs/Agents-Anywhere/pull/1148)）
 - 修复搭载较新版 Android System WebView（M139+）的真机在对话页或终端面板弹出输入法时，底部键盘高度被重复计入导致整屏对话正文被顶出屏幕上方（显示大片纯黑空白、需下拉才可见）的问题，并加固两段式第三方输入法动画期间的底部高度测算与收尾兜底，同时保留云盘与设备设置表单的键盘自动避让体验。（[#1146](https://github.com/anywhere-labs/Agents-Anywhere/pull/1146)）
 - 修复内嵌对话与侧边面板手动刷新设备图片/附件时可能命中 WebView 本地 HTTP 缓存的问题：携带强制刷新参数（`reload=1` / `v`）的设备图片请求现返回 `Cache-Control: no-store` 确保立即拉取最新内容。（[#1154](https://github.com/anywhere-labs/Agents-Anywhere/pull/1154)）

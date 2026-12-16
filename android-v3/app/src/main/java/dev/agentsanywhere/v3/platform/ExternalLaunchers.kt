@@ -82,6 +82,8 @@ object SystemBrowserLauncher {
  * via [FileProvider], keeping WebView strictly focused on code/markdown/diff/images.
  */
 object FileIntentLauncher {
+    private const val TAG = "AAv3FileIntent"
+
     fun writePreviewFile(context: Context, fileName: String, bytes: ByteArray): File {
         val dir = File(context.cacheDir, "preview").apply { mkdirs() }
         val safeName = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "document.bin" }
@@ -89,14 +91,13 @@ object FileIntentLauncher {
     }
 
     fun openWithSystemViewer(context: Context, file: File, mimeType: String): Boolean {
-        val authority = "${context.packageName}.fileprovider"
-        val uri = FileProvider.getUriForFile(context, authority, file)
-        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, mimeType)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
         return runCatching {
+            val uri = contentUriFor(context, file)
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mimeType)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
             val chooser = Intent.createChooser(viewIntent, file.name).apply {
                 if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
@@ -106,19 +107,25 @@ object FileIntentLauncher {
     }
 
     fun shareFile(context: Context, file: File, mimeType: String): Boolean {
-        val authority = "${context.packageName}.fileprovider"
-        val uri = FileProvider.getUriForFile(context, authority, file)
-        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-            type = mimeType
-            putExtra(Intent.EXTRA_STREAM, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
         return runCatching {
+            val uri = contentUriFor(context, file)
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = mimeType
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
             val chooser = Intent.createChooser(shareIntent, file.name).apply {
                 if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(chooser)
             true
-        }.getOrDefault(false)
+        }.onFailure { Log.w(TAG, "Failed sharing ${file.name}: ${it.message}") }.getOrDefault(false)
     }
+
+    /**
+     * Throws [IllegalArgumentException] when [file] is outside the roots declared in
+     * `res/xml/file_paths.xml`; callers keep this inside `runCatching` so it can never crash the app.
+     */
+    private fun contentUriFor(context: Context, file: File) =
+        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
 }
