@@ -15,6 +15,7 @@ from aa_control.infra.push import (
     ApnsSender,
     PlatformPushProvider,
     PushDeliveryEnvelope,
+    PushPermanentError,
     PushRetryWorker,
     PushTokenInvalidError,
 )
@@ -334,4 +335,141 @@ async def test_push_service_live_activity_register_fanout_e2ee_and_410_cleanup()
     # 6. Explicit unregister works cleanly
     assert await service.unregister_live_activity_token(user_id="u1", activity_id="act-enc-1") is True
     assert await service.unregister_live_activity_token(user_id="u1", activity_id="act-enc-1") is False
+    await fake_redis.aclose()
+
+
+@pytest.mark.asyncio
+async def test_apns_sender_prunes_topic_mismatch_without_wiping_on_server_misconfig() -> None:
+    cfg = ApnsConfig(
+        key_id="KEY1234567",
+        team_id="UM3Z9G5DNH",
+        bundle_id="com.agentsanywhere.app",
+        private_key_pem=_generate_p8_pem(),
+        environment="production",
+    )
+
+    def _env(*, client_id: str, token: str, platform: str = "ios") -> PushDeliveryEnvelope:
+        return PushDeliveryEnvelope(
+            job_id=f"job_{client_id}",
+            client_id=client_id,
+            platform=platform,
+            push_token=token,
+            device_id="dev_1",
+            event_type="approval",
+            encrypted_device=False,
+            title="Approve",
+            body="Run tests",
+            session_id="s1",
+            attempt=1,
+        )
+
+    # 1. Classification check across APNs reason codes
+    responses = [
+        httpx.Response(400, json={"reason": "DeviceTokenNotForTopic"}),
+        httpx.Response(400, json={"reason": "MissingDeviceToken"}),
+        httpx.Response(400, json={"reason": "BadDeviceToken"}),
+        httpx.Response(410, json={"reason": "Unregistered"}),
+        httpx.Response(400, json={"reason": "TopicDisallowed"}),
+    ]
+
+    async def _classify_handler(_request: httpx.Request) -> httpx.Response:
+        return responses.pop(0)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_classify_handler)) as client:
+        sender = ApnsSender(cfg, http_client=client)
+        for expected_reason in ("DeviceTokenNotForTopic", "MissingDeviceToken", "BadDeviceToken", "Unregistered"):
+            with pytest.raises(PushTokenInvalidError, match=expected_reason):
+                await sender.send(_env(client_id="c_old", token="old_token"))
+        # Server-level misconfig must NOT raise PushTokenInvalidError (must stay PushPermanentError).
+        with pytest.raises(PushPermanentError, match="TopicDisallowed"):
+            await sender.send(_env(client_id="c_valid", token="valid_token"))
+
+    # 2. End-to-end PushRetryWorker: stale old-bundle-ID client & Live Activity tokens are pruned on
+    #    DeviceTokenNotForTopic, valid new-bundle-ID client still receives 200, and TopicDisallowed keeps tokens intact.
+    fake_redis = FakeRedis()
+    redis_store = RedisControlStore(fake_redis)
+
+    class _FakeTokenStore:
+        def __init__(self) -> None:
+            self.tokens: dict[str, str] = {
+                "cli_old_bundle": "tok_old_dev_v3",
+                "cli_new_bundle": "tok_new_app",
+                "cli_disallowed": "tok_keep_me",
+            }
+
+        async def clear_client_push_token(self, *, client_id: str, push_token: str) -> bool:
+            if self.tokens.get(client_id) == push_token:
+                del self.tokens[client_id]
+                return True
+            return False
+
+    token_store = _FakeTokenStore()
+    delivered_tokens: list[str] = []
+
+    async def _worker_handler(request: httpx.Request) -> httpx.Response:
+        tok = str(request.url).rsplit("/", 1)[-1]
+        if tok in ("tok_old_dev_v3", "tok_la_old_bundle"):
+            return httpx.Response(400, json={"reason": "DeviceTokenNotForTopic"})
+        if tok == "tok_keep_me":
+            return httpx.Response(400, json={"reason": "TopicDisallowed"})
+        delivered_tokens.append(tok)
+        return httpx.Response(200)
+
+    await redis_store.upsert_live_activity(
+        user_id="u1",
+        activity_id="act_old_bundle",
+        record={
+            "user_id": "u1",
+            "client_id": "cli_old_bundle",
+            "activity_id": "act_old_bundle",
+            "push_token": "tok_la_old_bundle",
+            "device_id": "dev_1",
+            "session_id": "s1",
+            "encrypted": False,
+            "device_name": "Mac",
+            "title": "Task",
+            "apns_environment": "production",
+        },
+    )
+
+    for job_id, cid, plat, tok, la in (
+        ("j1", "cli_old_bundle", "ios", "tok_old_dev_v3", None),
+        ("j2", "cli_new_bundle", "ios", "tok_new_app", None),
+        (
+            "j3",
+            "cli_old_bundle",
+            "ios_live_activity",
+            "tok_la_old_bundle",
+            {"user_id": "u1", "activity_id": "act_old_bundle", "device_name": "Mac", "apns_environment": "production"},
+        ),
+        ("j4", "cli_disallowed", "ios", "tok_keep_me", None),
+    ):
+        await redis_store.enqueue_push_job(
+            {
+                "job_id": job_id,
+                "client_id": cid,
+                "platform": plat,
+                "push_token": tok,
+                "device_id": "dev_1",
+                "event_type": "approval",
+                "encrypted_device": False,
+                "title": "Approve",
+                "body": "Run tests",
+                "session_id": "s1",
+                "live_activity": la,
+                "attempt": 0,
+            }
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_worker_handler)) as client:
+        sender = ApnsSender(cfg, http_client=client)
+        worker = PushRetryWorker(redis_store, sender, token_store=token_store)
+        while await worker.process_once(promote_due=False):
+            pass
+
+    assert delivered_tokens == ["tok_new_app"]
+    assert "cli_old_bundle" not in token_store.tokens
+    assert token_store.tokens["cli_new_bundle"] == "tok_new_app"
+    assert token_store.tokens["cli_disallowed"] == "tok_keep_me"
+    assert await redis_store.list_live_activities(user_id="u1", device_id="dev_1", session_id="s1") == []
     await fake_redis.aclose()
