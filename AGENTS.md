@@ -105,7 +105,7 @@ v3 已进入多端生产运行期（Desktop / Web / Connector / Server / iOS / A
 
 ## 提交与 PR
 
-- 从最新的 `main` 创建分支，分支名为 `<type>/<domain>/<topic>`：type 与提交信息的类型一致（`feat`、`fix`、`docs`、`chore`、`refactor` 等）；domain 用缩写：`fe`（Web）、`be`（Server）、`con`（Connector）、`dsk`（Desktop）、`apk`（Android）、`ios`、`cli`（Orches CLI）、`docs`、`all`，同时涉及多个 domain 时用 `+` 连接。例如 `feat/con+fe/oh-my-pi-support`、`fix/ios/lan-pairing`。
+- 从最新的 `main` 创建分支，分支名为 `<type>/<domain>/<topic>`：type 与提交信息的类型一致（`feat`、`fix`、`docs`、`chore`、`refactor` 等）；domain 用缩写：`fe`（Web）、`be`（Server）、`conn`（Connector）、`dsk`（Desktop）、`apk`（Android）、`ios`、`cli`（Orches CLI）、`docs`、`all`，同时涉及多个 domain 时用 `+` 连接。例如 `feat/conn+fe/oh-my-pi-support`、`fix/ios/lan-pairing`。分支名中 Connector 用 `conn` 而不是 `con`：`con` 是 Windows 的保留设备名，`feat/con/<topic>` 这类分支在 Windows 检出上建不出来（提交信息的 Conventional Commits 作用域如 `fix(con):` 不涉及文件路径，不受影响）。
 - 提交信息使用 Conventional Commits，并带上作用域，例如 `fix(fe): ...`、`feat(android): ...`、`docs(all): ...`。正文可以用中文或英文。
 - 用户能感知到的改动，要在同一个 PR 里更新 [CHANGELOG.md](CHANGELOG.md)，规则见上一节。
 - 一个 PR 只做一件事。不要顺手提交与任务无关的本地改动、部署检查点或调试产物（`.local-dev/`、截图、日志）。

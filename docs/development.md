@@ -3,7 +3,7 @@
 ## 分支、环境与基本约定
 
 - `main` 是 **Agents Anywhere v3** 主线；历史 v2 代码与文档已归档至 [`_deprecated/v2/`](../_deprecated/v2/)，不参与当前构建与测试。
-- 新功能从最新 `main` 建分支，命名格式为 `<type>/<domain>/<topic>`（如 `feat/con+fe/oh-my-pi-support`、`fix/ios/lan-pairing`、`docs/all/v3-readme`）。domain 缩写：`fe`（Web）、`be`（Server）、`con`（Connector）、`dsk`（Desktop）、`apk`（Android）、`ios`、`cli`（Orches CLI）、`docs`、`all`。
+- 新功能从最新 `main` 建分支，命名格式为 `<type>/<domain>/<topic>`（如 `feat/conn+fe/oh-my-pi-support`、`fix/ios/lan-pairing`、`docs/all/v3-readme`）。domain 缩写：`fe`（Web）、`be`（Server）、`conn`（Connector）、`dsk`（Desktop）、`apk`（Android）、`ios`、`cli`（Orches CLI）、`docs`、`all`（分支名中 Connector 用 `conn` 而不是 `con`，因为 `con` 是 Windows 保留设备名，会导致本地建不出分支；提交信息作用域如 `fix(con):` 不受影响）。
 - 工具链要求：**Node.js ≥ 22.5**（Corepack + Yarn 4）、**Python 3.12+**（`uv`）、**Go ≥ 1.24**、**Docker Compose**（本地 Postgres / Redis）、**Xcode 26+**（iOS）、**JDK 17 + Android SDK**（Android）。
 - 仓库根目录没有统一构建命令，每个子项目独立安装依赖、独立验证。**不要提交任何 lockfile**（`yarn.lock`、`uv.lock`、`package-lock.json` 等均已被 `.gitignore` 忽略）。
 - DeepSeek Harness 桥接插件已独立维护于 [`anywhere-labs/dsh-agent-bridge`](https://github.com/anywhere-labs/dsh-agent-bridge)，不再在本仓库开发。
