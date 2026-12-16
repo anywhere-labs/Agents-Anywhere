@@ -8,7 +8,9 @@
  */
 
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import os from "node:os";
+import path from "node:path";
 
 import { inheritedEnv } from "../../../common/child-env.js";
 import {
@@ -22,6 +24,9 @@ import {
 const DEFAULT_LAUNCH_TIMEOUT_MS = 25_000;
 const DEFAULT_POLL_INTERVAL_MS = 500;
 const MAC_OPEN_TIMEOUT_MS = 10_000;
+const DEFAULT_SUPPRESS_WINDOW_MS = 8_000;
+const DEFAULT_WIN_SUPPRESS_WINDOW_MS = 10_000;
+const DEFAULT_MAC_BUNDLE_ID = "com.tencent.workbuddy.mac";
 const MAX_OPEN_STDERR_BYTES = 2_048;
 
 export type WorkBuddyAppLauncher = (
@@ -105,8 +110,152 @@ export interface WorkBuddyLaunchSpec {
   mode: "wait_exit" | "detached";
 }
 
+export interface WorkBuddyWindowSuppressorSpec {
+  file: string;
+  args: string[];
+}
+
 function escapePowerShellSingleQuoted(value: string): string {
   return `'${value.replace(/'/gu, "''")}'`;
+}
+
+/**
+ * Reads the macOS `CFBundleIdentifier` from `<appPath>/Contents/Info.plist`, falling back
+ * to WorkBuddy's official bundle ID if unreadable.
+ */
+export function readMacWorkBuddyBundleId(appPath: string): string {
+  try {
+    const plist = readFileSync(path.join(appPath, "Contents", "Info.plist"), "utf8");
+    const match = /<key>CFBundleIdentifier<\/key>\s*<string>([^<]+)<\/string>/u.exec(plist);
+    const id = match?.[1]?.trim();
+    if (id) return id;
+  } catch {
+    // Fall back to default bundle ID.
+  }
+  return DEFAULT_MAC_BUNDLE_ID;
+}
+
+/**
+ * Builds an OS-native, zero-permission background watcher that keeps WorkBuddy's initial
+ * startup window hidden (macOS AppKit `NSRunningApplication.hide`) or minimized (Windows Win32
+ * `ShowWindowAsync(SW_MINIMIZE)`) for a brief startup window, then exits cleanly so later manual
+ * clicks on WorkBuddy work normally.
+ */
+export function buildWorkBuddyWindowSuppressorSpec(
+  appPath: string,
+  platform: NodeJS.Platform = process.platform,
+  options: { durationMs?: number; bundleId?: string } = {},
+): WorkBuddyWindowSuppressorSpec | null {
+  if (platform === "darwin") {
+    const bundleId = options.bundleId ?? readMacWorkBuddyBundleId(appPath);
+    const durationMs = Math.max(1_000, Math.min(30_000, Math.round(options.durationMs ?? DEFAULT_SUPPRESS_WINDOW_MS)));
+    const script = [
+      "ObjC.import('AppKit');",
+      `const bid = ${JSON.stringify(bundleId)};`,
+      `const durationMs = ${durationMs};`,
+      "const ws = $.NSWorkspace.sharedWorkspace;",
+      "const initialFront = ws.frontmostApplication;",
+      "const prevApp = initialFront && ObjC.unwrap(initialFront.bundleIdentifier) !== bid ? initialFront : null;",
+      "const start = Date.now();",
+      "while (Date.now() - start < durationMs) {",
+      "  const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(bid);",
+      "  for (let i = 0; i < apps.count; i++) {",
+      "    const app = apps.objectAtIndex(i);",
+      "    if (!app.isHidden) {",
+      "      app.hide;",
+      "      if (prevApp && !prevApp.isTerminated) {",
+      "        prevApp.activateWithOptions(0);",
+      "      }",
+      "    }",
+      "  }",
+      "  delay(Date.now() - start < 3000 ? 0.025 : 0.1);",
+      "}",
+    ].join(" ");
+    return {
+      file: "/usr/bin/osascript",
+      args: ["-l", "JavaScript", "-e", script],
+    };
+  }
+
+  if (platform === "win32") {
+    const durationMs = Math.max(
+      1_000,
+      Math.min(30_000, Math.round(options.durationMs ?? DEFAULT_WIN_SUPPRESS_WINDOW_MS)),
+    );
+    const procName = path.win32.basename(appPath, path.win32.extname(appPath)) || "WorkBuddy";
+    const escapedProcName = escapePowerShellSingleQuoted(procName);
+    const psScript = [
+      "try {",
+      "  Add-Type -TypeDefinition @'",
+      "using System;",
+      "using System.Collections.Generic;",
+      "using System.Runtime.InteropServices;",
+      "public static class AAWbWin {",
+      "  public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);",
+      "  [DllImport(\"user32.dll\")] public static extern bool EnumWindows(EnumProc cb, IntPtr lParam);",
+      "  [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);",
+      "  [DllImport(\"user32.dll\")] public static extern bool IsWindowVisible(IntPtr hWnd);",
+      "  [DllImport(\"user32.dll\")] public static extern bool IsIconic(IntPtr hWnd);",
+      "  [DllImport(\"user32.dll\")] public static extern bool ShowWindowAsync(IntPtr hWnd, int cmd);",
+      "  [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow();",
+      "  [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr hWnd);",
+      "  public static int MinimizePids(uint[] pids, IntPtr prevFg) {",
+      "    var set = new HashSet<uint>(pids);",
+      "    int count = 0;",
+      "    EnumWindows((hWnd, lp) => {",
+      "      uint pid = 0;",
+      "      GetWindowThreadProcessId(hWnd, out pid);",
+      "      if (set.Contains(pid) && IsWindowVisible(hWnd) && !IsIconic(hWnd)) {",
+      "        ShowWindowAsync(hWnd, 6);",
+      "        count++;",
+      "      }",
+      "      return true;",
+      "    }, IntPtr.Zero);",
+      "    if (count > 0 && prevFg != IntPtr.Zero && IsWindowVisible(prevFg)) { SetForegroundWindow(prevFg); }",
+      "    return count;",
+      "  }",
+      "}",
+      "'@ -ErrorAction Stop;",
+      "  $prevFg = [AAWbWin]::GetForegroundWindow();",
+      `  $deadline = [DateTime]::UtcNow.AddMilliseconds(${durationMs});`,
+      "  while ([DateTime]::UtcNow -lt $deadline) {",
+      `    $pids = @(Get-Process -Name ${escapedProcName} -ErrorAction SilentlyContinue | ForEach-Object { [uint32]$_.Id });`,
+      "    if ($pids.Count -gt 0) { [void][AAWbWin]::MinimizePids($pids, $prevFg); }",
+      "    Start-Sleep -Milliseconds 100;",
+      "  }",
+      "} catch {}",
+    ].join("\n");
+    return {
+      file: "powershell.exe",
+      args: ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-Command", psScript],
+    };
+  }
+
+  return null;
+}
+
+function spawnStartupWindowSuppressor(
+  appPath: string,
+  options: { platform: NodeJS.Platform; env: NodeJS.ProcessEnv },
+): void {
+  const skip = options.env.WORKBUDDY_NO_HIDE_ON_LAUNCH?.trim().toLowerCase();
+  if (skip === "1" || skip === "true" || skip === "yes") return;
+  const spec = buildWorkBuddyWindowSuppressorSpec(appPath, options.platform);
+  if (!spec) return;
+  try {
+    const child = spawn(spec.file, spec.args, {
+      env: inheritedEnv(options.env),
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    child.once("error", () => {
+      // Best-effort helper; never fail WorkBuddy launch if suppressor cannot spawn.
+    });
+    child.unref();
+  } catch {
+    // Best-effort helper.
+  }
 }
 
 /**
@@ -147,6 +296,10 @@ export const defaultLaunchWorkBuddyApp: WorkBuddyAppLauncher = async (appPath, o
   }
   const childEnv = inheritedEnv(options.env);
   const spec = buildWorkBuddyLaunchSpec(appPath, options.platform);
+
+  // Start the OS-level startup window suppressor BEFORE launching WorkBuddy so it captures
+  // the user's current foreground app/window before WorkBuddy's Electron mainWindow.show() fires.
+  spawnStartupWindowSuppressor(appPath, { platform: options.platform, env: options.env });
 
   if (spec.mode === "wait_exit") {
     await new Promise<void>((resolve, reject) => {

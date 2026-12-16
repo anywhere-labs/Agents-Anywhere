@@ -22,6 +22,7 @@ import {
   WorkBuddyTimelineStore,
   applyStreamChunkToTurn,
   buildWorkBuddyLaunchSpec,
+  buildWorkBuddyWindowSuppressorSpec,
   canAutoLaunchWorkBuddyGui,
   computeWbipcProof,
   computeWbipcTicketId,
@@ -1054,6 +1055,29 @@ test("connectWbipcWithAutoStart launches installed WorkBuddy once, deduplicates 
     args: [],
     mode: "detached",
   });
+
+  // OS-native startup window suppressor specs (macOS AppKit hide + focus restore, Windows Win32 SW_MINIMIZE)
+  const macSuppress = buildWorkBuddyWindowSuppressorSpec("/Applications/WorkBuddy.app", "darwin", {
+    bundleId: "com.tencent.workbuddy.mac",
+    durationMs: 6_000,
+  });
+  assert.ok(macSuppress);
+  assert.equal(macSuppress.file, "/usr/bin/osascript");
+  assert.equal(macSuppress.args[0], "-l");
+  assert.equal(macSuppress.args[1], "JavaScript");
+  assert.match(macSuppress.args[3] ?? "", /NSRunningApplication\.runningApplicationsWithBundleIdentifier/);
+  assert.match(macSuppress.args[3] ?? "", /app\.hide/);
+
+  const winSuppress = buildWorkBuddyWindowSuppressorSpec(
+    "C:\\Users\\dev\\AppData\\Local\\Programs\\WorkBuddy\\WorkBuddy.exe",
+    "win32",
+    { durationMs: 8_000 },
+  );
+  assert.ok(winSuppress);
+  assert.equal(winSuppress.file, "powershell.exe");
+  assert.match(winSuppress.args[winSuppress.args.length - 1] ?? "", /ShowWindowAsync\(hWnd, 6\)/);
+  assert.match(winSuppress.args[winSuppress.args.length - 1] ?? "", /Get-Process -Name 'WorkBuddy'/);
+  assert.equal(buildWorkBuddyWindowSuppressorSpec("/opt/WorkBuddy/workbuddy", "linux"), null);
 
   // 1. Opt-out via autoStart: false or env must NOT launch
   let launchCalls = 0;
