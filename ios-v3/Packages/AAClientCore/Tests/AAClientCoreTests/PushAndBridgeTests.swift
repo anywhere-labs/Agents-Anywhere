@@ -292,6 +292,139 @@ private actor FakePushRegistrar: PushTokenRegistrar {
     #expect(prefsMsg["send_while_running"]?.stringValue == "steer")
 }
 
+@Test("NativeWebBridge decodes chrome.gesture_lock and keeps backward compatibility with legacy/unknown messages")
+func nativeWebBridgeParsesChromeGestureLockAndKeepsLegacyCompatibility() {
+    let lockOn = WebToNativeMessage.parse(.object([
+        "v": .int(3),
+        "type": .string("chrome.gesture_lock"),
+        "horizontal": .bool(true),
+    ]))
+    #expect(lockOn == .chromeGestureLock(horizontal: true))
+
+    let lockOff = WebToNativeMessage.parse(.object([
+        "v": .int(3),
+        "type": .string("chrome.gesture_lock"),
+        "horizontal": .bool(false),
+    ]))
+    #expect(lockOff == .chromeGestureLock(horizontal: false))
+
+    // Missing `horizontal` field safely defaults to false (unlocked).
+    let lockMissingField = WebToNativeMessage.parse(.object([
+        "v": .int(3),
+        "type": .string("chrome.gesture_lock"),
+    ]))
+    #expect(lockMissingField == .chromeGestureLock(horizontal: false))
+
+    // Mismatched protocol version is ignored.
+    let wrongVersion = WebToNativeMessage.parse(.object([
+        "v": .int(2),
+        "type": .string("chrome.gesture_lock"),
+        "horizontal": .bool(true),
+    ]))
+    #expect(wrongVersion == nil)
+
+    // Unknown future message types remain gracefully routed to `.unknown`.
+    let futureMsg = WebToNativeMessage.parse(.object([
+        "v": .int(3),
+        "type": .string("chrome.future_lock_v4"),
+        "active": .bool(true),
+    ]))
+    if case .unknown(let type, _) = futureMsg {
+        #expect(type == "chrome.future_lock_v4")
+    } else {
+        Issue.record("Expected unknown fallback for unrecognized message type")
+    }
+}
+
+@Test("SidebarDrawerGesturePolicy yields closed-state left-edge right-swipe to right-scrolled horizontal regions and resumes at scrollLeft == 0")
+func sidebarDrawerGesturePolicyYieldsToNestedHorizontalScroll() {
+    // `canScrollLeft` overflow & offset boundaries.
+    #expect(SidebarDrawerGesturePolicy.canScrollLeft(contentWidth: 390, boundsWidth: 390, contentOffsetX: 120, leadingInset: 0) == false)
+    #expect(SidebarDrawerGesturePolicy.canScrollLeft(contentWidth: 391, boundsWidth: 390, contentOffsetX: 120, leadingInset: 0) == false)
+    #expect(SidebarDrawerGesturePolicy.canScrollLeft(contentWidth: 720, boundsWidth: 390, contentOffsetX: 0, leadingInset: 0) == false)
+    #expect(SidebarDrawerGesturePolicy.canScrollLeft(contentWidth: 720, boundsWidth: 390, contentOffsetX: 0.5, leadingInset: 0) == false)
+    #expect(SidebarDrawerGesturePolicy.canScrollLeft(contentWidth: 720, boundsWidth: 390, contentOffsetX: 0.6, leadingInset: 0) == true)
+    #expect(SidebarDrawerGesturePolicy.canScrollLeft(contentWidth: 720, boundsWidth: 390, contentOffsetX: -15.0, leadingInset: 16) == true)
+    #expect(SidebarDrawerGesturePolicy.canScrollLeft(contentWidth: 720, boundsWidth: 390, contentOffsetX: -16.0, leadingInset: 16) == false)
+
+    // Closed drawer + left edge + right swipe + scrolled right table (native hitTest probe): yields.
+    #expect(SidebarDrawerGesturePolicy.shouldBeginDrawerPan(
+        progress: 0,
+        initialX: 20,
+        edgeActivationWidth: 44,
+        velocityX: 420,
+        velocityY: 20,
+        hasScrollableLeftAncestor: true,
+        isHorizontalGestureLocked: false
+    ) == false)
+
+    // Closed drawer + left edge + right swipe + bridge chrome.gesture_lock fallback: yields.
+    #expect(SidebarDrawerGesturePolicy.shouldBeginDrawerPan(
+        progress: 0,
+        initialX: 20,
+        edgeActivationWidth: 44,
+        velocityX: 420,
+        velocityY: 20,
+        hasScrollableLeftAncestor: false,
+        isHorizontalGestureLocked: true
+    ) == false)
+
+    // After table scrolls all the way back to column 1 (scrollLeft == 0, lock cleared): opens drawer.
+    #expect(SidebarDrawerGesturePolicy.shouldBeginDrawerPan(
+        progress: 0,
+        initialX: 20,
+        edgeActivationWidth: 44,
+        velocityX: 420,
+        velocityY: 20,
+        hasScrollableLeftAncestor: false,
+        isHorizontalGestureLocked: false
+    ) == true)
+
+    // Left swipe from left edge (scrolling table right into columns 2+) never opens closed drawer.
+    #expect(SidebarDrawerGesturePolicy.shouldBeginDrawerPan(
+        progress: 0,
+        initialX: 20,
+        edgeActivationWidth: 44,
+        velocityX: -420,
+        velocityY: 10,
+        hasScrollableLeftAncestor: false,
+        isHorizontalGestureLocked: false
+    ) == false)
+
+    // Outside left edge band never opens closed drawer.
+    #expect(SidebarDrawerGesturePolicy.shouldBeginDrawerPan(
+        progress: 0,
+        initialX: 80,
+        edgeActivationWidth: 44,
+        velocityX: 420,
+        velocityY: 10,
+        hasScrollableLeftAncestor: false,
+        isHorizontalGestureLocked: false
+    ) == false)
+
+    // Vertical drag never triggers horizontal drawer pan.
+    #expect(SidebarDrawerGesturePolicy.shouldBeginDrawerPan(
+        progress: 0,
+        initialX: 20,
+        edgeActivationWidth: 44,
+        velocityX: 120,
+        velocityY: 400,
+        hasScrollableLeftAncestor: false,
+        isHorizontalGestureLocked: false
+    ) == false)
+
+    // Open drawer closing left swipe is never blocked even if a horizontal lock flag were present.
+    #expect(SidebarDrawerGesturePolicy.shouldBeginDrawerPan(
+        progress: 1.0,
+        initialX: 280,
+        edgeActivationWidth: 44,
+        velocityX: -360,
+        velocityY: 15,
+        hasScrollableLeftAncestor: true,
+        isHorizontalGestureLocked: true
+    ) == true)
+}
+
 @Test("MobileLoginPayload, OIDC AuthConfigResponse, and UserView decode v3 contracts")
 func mobileLoginAndAuthContractDecoding() throws {
     let v3QR = Data("""
