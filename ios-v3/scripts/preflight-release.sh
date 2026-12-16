@@ -11,6 +11,10 @@
 #   7. LocalSigning.xcconfig / DEVELOPMENT_TEAM readiness
 set -euo pipefail
 
+if [[ -z "${DEVELOPER_DIR:-}" && -d "/Applications/Xcode.app/Contents/Developer" ]]; then
+  export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
+fi
+
 here="$(cd "$(dirname "$0")/.." && pwd)"
 repo_root="$(cd "$here/.." && pwd)"
 pbxproj="$here/AgentsAnywhere.xcodeproj/project.pbxproj"

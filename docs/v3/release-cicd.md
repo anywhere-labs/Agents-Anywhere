@@ -132,34 +132,36 @@ cd desktop-v3 && corepack yarn dist
 
 ---
 
-## iOS / iPadOS v3 本地归档与 TestFlight 发布
+## iOS / iPadOS v3 本地一键发布与上架（TestFlight / App Store）
 
-iOS v3 依赖 Xcode 26/27 SDK（原生 Liquid Glass），因此由具备 Apple Developer 签名凭据的本地 Mac 执行 Archive 并上传 TestFlight / App Store Connect：
+iOS v3 依赖最新 Xcode 26/27 SDK（原生 Liquid Glass），因此与 macOS Desktop 一样**统一由本地 Mac 执行构建、自动签名与上传，不通过 GitHub Actions CI 发布**。默认 Bundle ID 前缀在 `ios-v3/Config/Base.xcconfig` 中与已上架 v2 保持一致（`com.agentsanywhere.app`，确保现有 App Store / TestFlight 用户直接覆盖升级；Keychain `service` 与 `UserDefaults` 键名均与 v2 隔离）。
 
-1. **准备依赖与签名配置**（一次性）：
+1. **准备依赖与本地凭据**（一次性）：
    ```bash
    ./ios-v3/scripts/bootstrap.sh --clone
    cp ios-v3/Config/LocalSigning.xcconfig.example ios-v3/Config/LocalSigning.xcconfig
-   # 编辑 ios-v3/Config/LocalSigning.xcconfig，填入 DEVELOPMENT_TEAM（以及可选的正式 AA_BUNDLE_ID_PREFIX）
+   # 在 LocalSigning.xcconfig 中填入 DEVELOPMENT_TEAM（10 位 Team ID）
    ```
-2. **构建最新 `web-v3` 移动端嵌入包并执行发布前自检**：
+   在仓库根目录 `.env.release.local`（已被 `.gitignore` 忽略）中填入 App Store Connect API Key（角色 `App Manager`）：
    ```bash
-   (cd web-v3 && AA_MOBILE_EMBED=1 corepack yarn mobile:build)
-   ./ios-v3/scripts/preflight-release.sh
+   ASC_KEY_ID=<10位KeyID>
+   ASC_ISSUER_ID=<IssuerUUID>
+   ASC_PRIVATE_KEY_PATH=~/.appstoreconnect/private_keys/AuthKey_<10位KeyID>.p8
+   DEVELOPMENT_TEAM=<10位TeamID>
+   AA_IOS_TESTFLIGHT_GROUPS=Public Beta
    ```
-   > Release / Archive 构建已加硬校验：若缺少 `web-v3/out-mobile/index.html` 或 `_next/`，Xcode 构建阶段会直接失败，避免误发占位回退页。
-3. **归档并上传 TestFlight**：
+   验证凭据连通性并查看当前测试组与公开链接：
    ```bash
-   xcodebuild -project ios-v3/AgentsAnywhere.xcodeproj \
-     -scheme AgentsAnywhere \
-     -configuration Release \
-     -destination 'generic/platform=iOS' \
-     -archivePath ios-v3/build/AgentsAnywhere.xcarchive \
-     -allowProvisioningUpdates \
-     archive
+   node ios-v3/scripts/release-ios-local.mjs --check-asc
    ```
-   在 Xcode Organizer（或 `xcodebuild -exportArchive`）中以 **App Store Connect** 方式上传。分发签名时，Xcode 会根据 Distribution 配置文件自动将 `aps-environment` 设为 `production`。
-4. **App Store Connect 合规提示**：
+2. **一键打包上传 TestFlight 并自动分发**（自动执行 `web-v3 mobile:build` → `preflight-release.sh` → `xcodebuild archive` → `xcodebuild -exportArchive` 上传 → 轮询处理为 `VALID` → 自动写入中英测试说明并分发测试组）：
+   ```bash
+   node ios-v3/scripts/release-ios-local.mjs --upload --wait --auto-bump-build --distribute "Public Beta"
+   ```
+   - 如仅需本地生成 `.xcarchive` 验证签名：`node ios-v3/scripts/release-ios-local.mjs --archive-only`
+   - 如需顺手准备 App Store 正式版本（创建/复用待提交版本、挂载 Build 并更新中英 `What's New`，默认不自动提审）：追加 `--prepare-appstore`；确认审核资料就绪后可再追加 `--submit-appstore` 直接提交审核。
+   > Release / Archive 构建已加硬校验：若缺少 `web-v3/out-mobile/index.html` 或 `_next/`，Xcode 构建阶段会直接失败，避免误发占位回退页；上传时 `xcodebuild` 会根据 Distribution 配置文件自动将 `aps-environment` 设为 `production`。
+3. **App Store Connect 合规提示**：
    - `AgentsAnywhere`、`AgentsAnywhereNotificationService`、`AgentsAnywhereLiveActivity` 与 `AAClientCore` 均已自带 `PrivacyInfo.xcprivacy`（`CA92.1` + `C617.1`，无广告追踪）。
    - 出口加密合规：应用实现 `Noise_IK` + `AES-GCM` 端到端加密，首次提交 TestFlight 时请按实际合规要求在 App Store Connect 填写申报。
 
@@ -173,5 +175,5 @@ iOS v3 依赖 Xcode 26/27 SDK（原生 Liquid Glass），因此由具备 Apple D
 | `AA_APNS_KEY` | Apple Developer 签发的 `.p8` 私钥 PEM 原文（在 `.env` 单行里将换行写成 `\n`，服务端会自动还原；若改为容器内挂载 `.p8` 文件，也可改配容器环境变量 `AA_CONTROL_APNS_KEY_PATH` 指向文件路径，二者只配其一） |
 | `AA_APNS_KEY_ID` | 10 位 Key ID（下载 `AuthKey_<KEY_ID>.p8` 文件名里的 10 位字符） |
 | `AA_APNS_TEAM_ID` | 10 位 Apple Developer Team ID（Membership 页面里的 Team ID） |
-| `AA_APNS_BUNDLE_ID` | 主 App Bundle ID（默认 `dev.agentsanywhere.v3`，如改用正式 ID 须一致；服务端会自动向 `<bundle_id>.push-type.liveactivity` 发灵动岛推送） |
+| `AA_APNS_BUNDLE_ID` | 主 App Bundle ID（正式上架与 TestFlight 统一为 `com.agentsanywhere.app`；服务端会自动向 `<bundle_id>.push-type.liveactivity` 发灵动岛推送） |
 | `AA_APNS_ENVIRONMENT` | TestFlight / App Store 正式包填 `production`；Xcode USB 调试包填 `sandbox` |

@@ -1,9 +1,11 @@
 // Shared build defaults for all Agents Anywhere iOS targets.
-// Do NOT commit personal Apple Team IDs or custom distribution Bundle IDs here.
-// Instead, copy `Config/LocalSigning.xcconfig.example` to `Config/LocalSigning.xcconfig`
-// (ignored by git) and override `DEVELOPMENT_TEAM` / `AA_BUNDLE_ID_PREFIX` locally.
+// Do NOT commit personal Apple Team IDs here.
+// Copy `Config/LocalSigning.xcconfig.example` to `Config/LocalSigning.xcconfig` (gitignored)
+// to configure `DEVELOPMENT_TEAM` or override `AA_BUNDLE_ID_PREFIX` (e.g. `dev.agentsanywhere.v3`
+// when installing side-by-side with App Store v2 during local development).
 
 DEVELOPMENT_TEAM =
-AA_BUNDLE_ID_PREFIX = dev.agentsanywhere.v3
+// Matches the live App Store / TestFlight v2 app so v2 users upgrade in-place to v3.
+AA_BUNDLE_ID_PREFIX = com.agentsanywhere.app
 
 #include? "LocalSigning.xcconfig"
