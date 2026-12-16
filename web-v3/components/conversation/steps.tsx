@@ -27,6 +27,7 @@ import {
   TraceTitle,
 } from '@/components/ui/trace'
 import { useHighlightedCode, useTerminalOutput } from '@/hooks/use-highlighted-code'
+import { useHighlightedDiff } from '@/hooks/use-highlighted-diff'
 import { TERMINAL_THEMES } from '@/lib/highlighter'
 import { isDesktopLocalTarget, openLocalPathContextMenu } from '@/lib/platform/local-file-actions'
 import { cn } from '@/lib/utils'
@@ -949,7 +950,9 @@ function DiffBlock({ path, oldText, newText }: { path: string; oldText: string; 
   const rows = useMemo(() => computeToolDiffRows(oldText, newText), [oldText, newText])
   const { additions, deletions } = diffCounts(rows)
   const [limit, setLimit] = useState(PREVIEW)
-  const shownRows = rows.length > limit ? rows.slice(0, limit) : rows
+  const shownRows = useMemo(() => (rows.length > limit ? rows.slice(0, limit) : rows), [rows, limit])
+  // Shown rows are a prefix of the diff, so highlighting just them still gives each line its full grammar context.
+  const highlighted = useHighlightedDiff(shownRows, languageOf(path))
   return (
     <CodeBlock size="sm">
       <CodeBlockHeader>
@@ -998,7 +1001,7 @@ function DiffBlock({ path, oldText, newText }: { path: string; oldText: string; 
       <CodeBlockContent className="max-h-72">
         {shownRows.map((r, i) => (
           <CodeBlockLine key={i} variant={r.kind === 'add' ? 'added' : r.kind === 'del' ? 'removed' : 'default'}>
-            {r.text}
+            {highlighted[i]}
           </CodeBlockLine>
         ))}
       </CodeBlockContent>
