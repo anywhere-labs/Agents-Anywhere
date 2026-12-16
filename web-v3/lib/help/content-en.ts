@@ -10,7 +10,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
       "User documentation for Agents Anywhere. Start here if you're new to the workbench, looking for where a setting lives, deciding between protection levels, or setting up a specific agent.",
     keywords: ["overview", "help", "guide", "documentation", "start", "docs"],
     actions: [
-      { href: "/help/settings", label: "Explore settings", variant: "default" },
+      { href: "/help/settings", label: "Explore Settings", variant: "default" },
       { href: "/help/getting-started", label: "Quickstart", variant: "outline" },
     ],
     sections: [
@@ -39,48 +39,48 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
             items: [
               {
                 href: "/help/getting-started",
-                title: "Quickstart & modes",
+                title: "Quickstart & Modes",
                 body: "Offline local mode vs. cloud account, connecting computers, and signing in on mobile or web.",
               },
               {
                 href: "/help/mobile",
-                title: "iOS & Android apps",
+                title: "iOS & Android Apps",
                 body: "Liquid Glass native apps, QR code sign-in, push alerts, Dynamic Island Live Activities, background limits, and tablet split view.",
               },
               {
                 href: "/help/settings",
                 title: "Settings",
-                body: "See what Global Settings, Device Settings, and Agent Settings each control and where to open them.",
+                body: "See what This App, Account & Cloud, Device Settings, and Agent Settings each control and where to open them.",
               },
               {
                 href: "/help/proxies",
-                title: "Network proxies",
+                title: "Network Proxies",
                 body: "How the isolated Service, Terminal, and per-Agent network proxies work and how to configure each one.",
               },
               {
                 href: "/help/local-direct",
-                title: "Local Direct (LAN mode)",
+                title: "Local Direct (LAN Mode)",
                 body: "Connect directly over the same Wi-Fi or Tailscale network without signing in—always end-to-end encrypted with optional 1-hop relay.",
               },
               {
                 href: "/help/security",
-                title: "Security & encryption",
+                title: "Security & Encryption",
                 body: "Standard Protection vs. End-to-End Encryption, 8-character security code pairing, and Sync Encryption (PIN).",
               },
               {
                 href: "/help/security/boundary",
-                title: "Who can see your data",
+                title: "Who Can See Your Data",
                 body: "What Agents Anywhere protects, which external services or devices see parts of your data, and what stays in your hands.",
               },
               {
                 href: "/help/agents",
-                title: "Agents & updates",
+                title: "Agents & Updates",
                 body: "Automatic discovery of 19 built-in agents, version checks and one-click updates, two ways to configure models, and subscription usage.",
               },
               {
                 href: "/help/credentials",
                 title: "Model Gateway",
-                body: "Tokens Anywhere one-click template, custom multi-protocol profiles, model catalogs, and the unified Apply to Devices matrix.",
+                body: "Save Tokens Anywhere or custom model keys once and apply them to agents across your computers—keeps working even after you quit.",
               },
               {
                 href: "/help/agents/claude",
@@ -114,22 +114,22 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               },
               {
                 href: "/help/agents/more",
-                title: "More agents (ACP & AAP)",
+                title: "More Agents (ACP & AAP)",
                 body: "OpenCode, Cursor, Oh My Pi, Pi, Kilo Code, Goose, Qoder, CodeBuddy, and how to add custom ACP or native AAP agents.",
               },
               {
                 href: "/help/workspace",
-                title: "Workspace & shortcuts",
+                title: "Workspace & Shortcuts",
                 body: "Projects, hiding and restoring items, Queue vs. Steer, image pinch zoom, Port Previews, Cloud Drive, and shortcuts.",
               },
               {
                 href: "/help/orches",
-                title: "Orches & @ mentions",
+                title: "Orches & @ Mentions",
                 body: "Install once and type @ in chat to hand off conversations, run remote tasks, and pull files across computers.",
               },
               {
                 href: "/help/sharing",
-                title: "Sharing & troubleshooting",
+                title: "Sharing & Troubleshooting",
                 body: "Share a computer with time-limited invite links and fix offline devices, yellow warnings, or proxy issues.",
               },
             ],
@@ -402,7 +402,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
             type: "bullets",
             items: [
               "**Adaptive split view**: On iPad, Android tablets, and unfolded foldables, the sidebar device/project list and active conversation stay visible side by side for effortless multitasking.",
-              "**Touch-friendly files, New Folder & photo compatibility**: Image previews support smooth **two-finger pinch zoom**; you can create a **New Folder** directly inside the directory picker when starting a chat; and iOS automatically converts HDR or incompatible photo formats to standard SDR on upload so every agent reads them reliably.",
+              "**Touch-friendly files, New Folder & photo compatibility**: Image previews support smooth **two-finger pinch zoom**; you can create a **New Folder** directly inside the directory picker when starting a chat; and iOS automatically converts photos to a widely compatible format on upload so every agent reads them reliably.",
               "**In-app updates & Help Center**: Mobile apps automatically check for new releases (with direct in-app APK download and install on Android direct builds) and open this Help Center directly from Settings.",
             ],
           },
@@ -415,9 +415,9 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
     id: "settings",
     title: "Settings",
     description:
-      "Agents Anywhere separates settings across Global Settings, Device Settings, and Agent Settings so options don't collide. This chapter maps out each entry point and what lives inside it so you can find any control quickly.",
+      "Agents Anywhere groups settings into four clear scopes—This App, Account & Cloud, Device Settings, and Agent Settings—so options never collide. This chapter maps out each scope and where to open it.",
     keywords: ["settings", "this app", "account", "device settings", "agent settings", "sleep", "hidden"],
-    actions: [{ href: "/help/proxies", label: "Network proxies guide", variant: "outline" }],
+    actions: [{ href: "/help/proxies", label: "Network Proxies Guide", variant: "outline" }],
     sections: [
       {
         id: "overview-map",
@@ -462,7 +462,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
             type: "figure",
             srcDark: "/help/img/settings-global-dark.png",
             srcLight: "/help/img/settings-global-light.png",
-            alt: "Global Settings dialog showing Account & Cloud and This App",
+            alt: "Settings dialog showing Account & Cloud and This App",
             caption:
               "Bottom-left menu › Settings (⌘,): Account & Cloud appears when signed in; This App is always available offline and online.",
             aspect: "dialog",
@@ -503,7 +503,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
             type: "bullets",
             items: [
               "**Account**: Profile details, role, plan allowances (devices, Cloud Drive space, retention days, max file size), mobile QR sign-in, and sign-out.",
-              "**Model Gateway**: Manage Tokens Anywhere (with live balance & top-up) and custom multi-protocol providers (OpenAI / Responses / Anthropic / Gemini), and write clean native configurations directly to your online computers; see [Model Gateway](/help/credentials).",
+              "**Model Gateway**: Save Tokens Anywhere (with live balance & top-up) and custom model providers in one place, and apply them to agents on your online computers in one click; see [Model Gateway](/help/credentials).",
               "**Cloud Services**: Cloud Drive storage summary and Port Previews status (when enabled by your server).",
               "**Orches**: Toggle the Orches sidebar entry, install or update the local `anywhere-cli` / `orches` commands and Agent Skills on Desktop, and mount external MCP tool servers. (The experimental built-in Orches Assistant toggle lives under **Settings › This App › Developer**.)",
               "**Authorized Apps**: Review and revoke external apps or tools authorized to access your devices.",
@@ -561,8 +561,8 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
             type: "bullets",
             items: [
               "**General**: Enable or disable the agent, inspect live process status and restart it, check its version and run **Check for updates / Update now**, sign in or out of the agent's own account, configure an Agent-only Network Proxy, manage scratch folders, and adjust agent-specific options like automatic titles (Codex) or conversation storage (Antigravity).",
-              "**Models & plans (or Model providers)**: View official subscription quotas and switch cleanly between **Official Sign-In** and **Model Gateway** (direct native config with vendor/model filtering and one-click restore).",
-              "**Launch**: Override the executable path, customize startup arguments, and set write-only environment variables.",
+              "**Models & plans (or Model providers)**: View official subscription quotas and switch cleanly between **Official Sign-In** and **Model Gateway**, filter models by vendor, or restore the original setup anytime.",
+              "**Launch**: Override the executable path, customize startup arguments, and add environment variables that stay hidden after saving.",
             ],
           },
           {
@@ -878,7 +878,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               [
                 "Encryption model",
                 "**Transport-layer encryption**—the server relays traffic without storing conversation contents or code files, and temporarily keeps basic info like session titles",
-                "**End-to-end encryption**—a carefully designed protocol built to resist attacks even from a malicious server",
+                "**End-to-end encryption**—even if the server is compromised, it cannot read your session titles, folder names, or contents",
               ],
               [
                 "Best for",
@@ -1185,7 +1185,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
         blocks: [
           {
             type: "prose",
-            text: "Agents Anywhere automatically detects coding agents installed on each work computer—no manual config files required. **19 built-in agents** are supported out of the box, including **6 first-party native integrations** (Claude Code, Codex, Antigravity, DeepSeek Harness, WorkBuddy, and Pi) alongside a wide catalog of one-click CLI agents:",
+            text: "Agents Anywhere automatically detects coding agents installed on each work computer—no manual config files required. **19 built-in agents** are supported out of the box, including **5 native integrations** (Claude Code, Codex, DeepSeek Harness, WorkBuddy, and Pi) alongside **14 built-in catalog agents** (including Antigravity, Oh My Pi, OpenCode, Cursor, and more):",
           },
           {
             type: "figure",
@@ -1252,12 +1252,12 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
                 id: "pi",
                 name: "Pi",
                 summary:
-                  "First-party native Pi integration with permission & Plan modes, Project Trust prompts, native fork/rewind, live compaction progress, and multi-provider support.",
+                  "Native integration for local `pi` with permission approvals, Plan mode, conversation branching, and multi-provider models.",
               },
               {
                 id: "omp",
                 name: "Oh My Pi",
-                summary: "Auto-detects `omp` with official installer scripts, built-in self-updates, and native Model Gateway support.",
+                summary: "Auto-detects `omp` with official installer scripts, built-in updates, and one-click Model Gateway setup.",
               },
               {
                 id: "qwen",
@@ -1267,7 +1267,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               {
                 id: "kilo",
                 name: "Kilo Code / Goose",
-                summary: "Included in the built-in catalog with one-click install, action approvals, and native Model Gateway direct configuration.",
+                summary: "Included in the built-in catalog with one-click install, action approvals, and Model Gateway support.",
               },
               {
                 id: "qoder",
@@ -1295,7 +1295,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
         blocks: [
           {
             type: "prose",
-            text: "Each agent can run on its own official subscription or write native direct endpoint settings from Model Gateway:",
+            text: "Each agent can run on its own official subscription, or use keys you save once in **Model Gateway**:",
           },
           {
             type: "table",
@@ -1307,16 +1307,16 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
                 "Using your existing Claude, ChatGPT / Codex, WorkBuddy, or DeepSeek Harness subscription along with live usage windows.",
               ],
               [
-                "**2. Model Gateway (Cloud-Synced + Native Direct Config)**",
-                "Settings (⌘,) › **Account & Cloud › Model Gateway** (or `anywhere-cli config`)",
-                "Managing Tokens Anywhere or custom multi-protocol providers in one place and writing clean native configurations to 13 supported agents—with zero background local proxy.",
+                "**2. Model Gateway (Synced)**",
+                "Settings (⌘,) › **Account & Cloud › Model Gateway** (or **This App › Model Gateway** offline)",
+                "Saving Tokens Anywhere or your own API keys in one place and applying them to compatible agents across computers—keeps working even after you quit.",
               ],
             ],
           },
           {
             type: "callout",
-            title: "Zero local proxy—keeps working after quitting the app",
-            text: "Applying a profile writes filtered models, endpoints, and keys directly into each agent's own config files, saving an immutable backup before first takeover. External terminals continue working directly even when Agents Anywhere is closed, and you can restore the original setup anytime. See [Model Gateway](/help/credentials) for details.",
+            title: "Keeps working after you quit, with one-click restore",
+            text: "Applying a Model Gateway profile saves settings directly into each agent's own configuration, so your agents keep working in external terminals even when Agents Anywhere is closed. Your original setup is backed up before the first switch and can be restored anytime. See [Model Gateway](/help/credentials) for details.",
           },
         ],
       },
@@ -1362,11 +1362,10 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
     id: "credentials",
     title: "Model Gateway",
     description:
-      "This chapter walks through Settings (⌘,) › Account & Cloud › Model Gateway and `anywhere-cli`: connecting Tokens Anywhere (with live balance & top-up), setting up custom multi-protocol providers, filtering vendors and flagship models, writing native configs directly to 13 supported agents, and restoring original setups anytime.",
+      "Save your model keys and endpoints in one place, then apply them to agents across your computers in a single click. This chapter compares Official Sign-In with Model Gateway, walks through adding Tokens Anywhere or a custom provider, and explains how to apply or restore settings anytime.",
     keywords: [
       "model gateway",
       "model credentials",
-      "native direct",
       "anywhere-cli",
       "tokens anywhere",
       "balance",
@@ -1378,7 +1377,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
       "gemini",
       "api key",
       "model catalog",
-      "vendor filter",
+      "filter models",
       "display name",
       "reasoning effort",
       "apply to devices",
@@ -1386,108 +1385,141 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
     ],
     sections: [
       {
-        id: "workbench-overview",
-        title: "Model Gateway Workbench: Templates & Multi-Protocol Providers",
-        keywords: ["tokens anywhere", "balance", "top up", "custom profile", "native direct", "sync pin", "local proxy"],
+        id: "what-it-does",
+        title: "What Model Gateway Does",
+        keywords: ["official sign-in", "comparison", "cloud sync", "after quit", "terminal"],
         blocks: [
           {
             type: "prose",
-            text: "Open **Settings (⌘,) › Account & Cloud › Model Gateway** (or **Settings › This App › Model Gateway** in offline desktop mode) to manage every API provider in one place and sync across devices when signed in (with an optional top bar linking to **Sync Encryption (PIN)**):",
+            text: "When you use several coding agents across multiple computers, copying API keys and editing settings on each machine quickly gets tedious. With **Model Gateway**, you save your keys once and apply them to agents on your online computers in a single click—and because settings are saved directly to each agent, those agents keep working in your terminal even after you quit Agents Anywhere.",
           },
           {
-            type: "bullets",
-            items: [
-              "**Tokens Anywhere (One-click + Balance & Top up)**: Authorize once to populate all endpoints and models with automatic renewal; the card also displays your **Available** balance and a **Top up** shortcut.",
-              "**Custom Configuration (Multi-protocol provider)**: Click **Add › Custom Configuration** to save your own gateway or third-party endpoint across `Anthropic`, `Responses`, `Chat`, and `Gemini` in a single card.",
-              "**Zero local proxy, native direct config**: No background proxy port is required. Agents Anywhere writes directly to each agent's own native config files, so external terminals keep working even after you quit Desktop.",
-              "**Leftover local proxy cleanup**: If an agent still points to a dead localhost proxy address (such as `127.0.0.1`), a banner surfaces at the top so you can clean and restore in one click or overwrite with a direct profile.",
+            type: "table",
+            head: ["", "Official Sign-In", "Model Gateway"],
+            rows: [
+              [
+                "Best for",
+                "Using your own official plans (Claude, ChatGPT / Codex, WorkBuddy, DeepSeek Harness)",
+                "Using Tokens Anywhere or your own API keys and custom providers",
+              ],
+              [
+                "What you get",
+                "Uses your existing subscription and shows remaining quota windows",
+                "Save once, sync across devices, apply to compatible agents in one click, and filter which models appear",
+              ],
+              [
+                "Good to know",
+                "Requires signing in on each new computer for that agent",
+                "Applies to the 13 agents that support custom endpoints (including Gemini CLI); account-only tools stay untouched",
+              ],
             ],
           },
           {
             type: "figure",
             srcDark: "/help/img/settings-credentials-dark.png",
             srcLight: "/help/img/settings-credentials-light.png",
-            alt: "Model Gateway two-column workbench showing Tokens Anywhere and custom multi-protocol profile cards with Edit and Apply actions",
+            alt: "Model Gateway settings showing Tokens Anywhere and custom provider cards with Edit and Apply buttons",
             caption:
-              "Settings (⌘,) › Account & Cloud › Model Gateway: manage Tokens Anywhere and custom multi-protocol providers in a two-column grid—click Edit to customize or Apply to write to your computers.",
+              "Settings (⌘,) › Account & Cloud › Model Gateway: manage Tokens Anywhere and custom providers in one place—click Edit to adjust settings or Apply to configure your computers.",
             aspect: "dialog",
           },
         ],
       },
       {
-        id: "profile-editor",
-        title: "Editing Protocols, Keys & Model Catalogs",
-        keywords: ["subpage editor", "per-protocol", "shared key", "separate key", "manual", "auto", "display name", "reasoning effort"],
+        id: "add-provider",
+        title: "Add & Edit a Model Provider",
+        keywords: ["tokens anywhere", "balance", "top up", "custom configuration", "api key", "fetch models", "display name", "thinking effort"],
         blocks: [
           {
             type: "prose",
-            text: "Clicking **Edit** on any card (or creating a new custom configuration) navigates smoothly into an in-panel subpage editor with no stacked modal:",
+            text: "Open **Settings (⌘,) › Account & Cloud › Model Gateway** (or **Settings › This App › Model Gateway** when offline on Desktop), click **Add**, and choose either option:",
           },
           {
             type: "bullets",
             items: [
-              "**Per-protocol endpoints**: Enable any mix of `OpenAI` (Chat Completions), `Responses` (OpenAI Responses), `Anthropic` (Messages), and `Gemini` (Google Generative AI) with their own base URLs.",
-              "**Shared or separate API keys**: Enter one default API key shared across all enabled protocols, or switch on a separate key for any individual protocol that needs its own key.",
-              "**Manual or auto-fetched model catalogs**: Add model IDs in **Manual** mode or switch to **Auto** to probe the provider's model list automatically (with optional manual additions).",
-              "**Clean display names, default effort & protocol scoping**: Toggle models on or off, assign clean **display names** without gateway prefixes, pick a **default thinking / reasoning effort**, and scope models to specific protocols.",
-              "**Tokens Anywhere overrides**: Inside the Tokens Anywhere editor, switch sites, disable specific protocols, customize model display names or effort, or disconnect while optionally restoring online agents to their original configuration.",
+              "**Tokens Anywhere (One-click sign-in)**: Sign in once to fill in endpoints and available models automatically and keep them renewed. The card also shows your **Available** balance and a **Top up** shortcut. Click **Edit** anytime to switch sites, disable specific APIs, or customize models.",
+              "**Custom Configuration**: Enter a name, a **Default API Key**, and turn on the API formats your provider supports (`OpenAI`, `Responses`, `Anthropic`, `Gemini`) with their URLs. If one format needs its own key, turn on a separate key for that format.",
+              "**Choose which models appear**: Type model IDs manually, or switch to **Auto** and click **Fetch Models** to load them from your provider (you can still add extra models by hand). Give any model a cleaner **Display Name** and a default **Thinking Effort**.",
             ],
+          },
+          {
+            type: "callout",
+            title: "Automatically syncs when you sign in",
+            text: "While signed out, Model Gateway providers stay only on this computer. Once signed in, they sync automatically across your clients. If you don't want even the server to read your synced keys, add a passphrase under **Settings › Account & Cloud › Sync Encryption (PIN)**.",
           },
         ],
       },
       {
-        id: "apply-matrix",
-        title: "Cross-Device Apply Matrix: Flagship Matching, Vendor Filter & Backups",
-        keywords: ["apply to devices", "vendor filter", "flagship", "official sign-in", "backup", "restore", "offline"],
+        id: "apply-and-restore",
+        title: "Apply to Devices & Restore Anytime",
+        keywords: ["apply to devices", "filter models", "official sign-in", "backup", "restore original", "models & plans"],
         blocks: [
           {
             type: "prose",
-            text: "Click **Apply** on any card (or **Apply to Devices** inside the editor) to write native configurations across your online computers and agents in one step:",
+            text: "Saving a provider never quietly changes any agent on your computers. Changes are only applied when you click **Apply** (or **Apply to Devices** inside the editor) and confirm:",
           },
           {
             type: "steps",
             items: [
               {
-                title: "Protects existing official sign-ins",
-                body: "Lists installed configurable agents on each online computer (13 supported agents: Claude Code, Codex, Antigravity, Pi, Oh My Pi, OpenCode, Kilo Code, Kimi Code, Qwen Code, Goose, MiniMax Code, GitHub Copilot, plus standalone Gemini CLI). Agents already using official sign-in remain unchecked by default so your subscriptions are never accidentally overwritten.",
+                title: "Choose which computers and agents to configure",
+                body: "The list shows installed agents that support Model Gateway across your online computers (Claude Code, Codex, Antigravity, Pi, Oh My Pi, OpenCode, Kilo Code, Kimi Code, Qwen Code, Goose, MiniMax Code, GitHub Copilot, and Gemini CLI). Agents already using Official Sign-In stay unchecked by default so your subscriptions aren't overwritten by mistake.",
               },
               {
-                title: "Flagship recommendations & vendor/model filtering",
-                body: "Automatically picks the latest flagship model in each agent's family. For multi-model agents, expand **Filter Models** to toggle entire vendors (Anthropic, OpenAI, Google, DeepSeek, Kimi, MiniMax, Qwen, GLM) or specific models with clean display names.",
+                title: "Pick default models and filter vendors",
+                body: "Agents Anywhere selects a sensible default model for each agent automatically. For agents that support a model list, click **Filter Models** to choose specific vendors or individual models so your picker stays tidy.",
               },
               {
-                title: "Immutable first-takeover backups",
-                body: "The first time an agent switches from official sign-in or an external setup into Model Gateway, Agents Anywhere captures a snapshot of the affected fields. Subsequent switches between profiles never overwrite that original backup, so restoring always returns cleanly to your starting state.",
+                title: "Restore your original setup anytime",
+                body: "Before an agent switches to Model Gateway for the first time, its original settings are backed up automatically—and switching between profiles later never overwrites that backup. Open **Device page › Agent Settings › Models & plans** and click **Restore Original** anytime to go back.",
               },
             ],
           },
           {
             type: "callout",
-            title: "Account-only agents (DSH, Cursor, WorkBuddy, etc.)",
-            text: "Agents that use their own account system rather than custom model endpoints (DeepSeek Harness, Cursor, WorkBuddy, CodeBuddy, Qoder, Amp, and Auggie) are inspected read-only and never force-written—sign in to them directly from the Device page.",
+            title: "Account-only agents (DeepSeek Harness, Cursor, WorkBuddy, etc.)",
+            text: "Some tools (DeepSeek Harness, Cursor, WorkBuddy, CodeBuddy, Qoder, Amp, and Auggie) use their own accounts and don't accept custom model endpoints. Model Gateway shows their status read-only and never modifies them—sign in directly from the Device page.",
           },
         ],
       },
       {
-        id: "per-agent-tier",
-        title: "Per-Agent Switching & `anywhere-cli` Command Line",
-        keywords: ["models & plans", "official sign-in", "model gateway", "restore original", "anywhere-cli", "config", "profile"],
+        id: "faq",
+        title: "Frequently Asked Questions",
+        keywords: ["faq", "after quit", "official sign-in", "keys", "local proxy", "anywhere-cli"],
         blocks: [
           {
-            type: "prose",
-            text: "You can also open any computer's **Device page › Agent Settings › Models & plans (or Model providers)** to inspect that agent's active config, filter models by vendor, apply a saved profile, or click **Restore Original** anytime.",
-          },
-          {
-            type: "prose",
-            text: "Prefer working from a terminal or headless Linux server? Install **`anywhere-cli`** (which also ships `orches` and works both online via the local connection service and offline directly against disk):",
-          },
-          {
-            type: "bullets",
+            type: "faq",
             items: [
-              "`npm install -g anywhere-cli` — install `anywhere-cli` and `orches` on macOS, Linux, or Windows (Desktop users can also install them to PATH in one click from **Settings › Orches**).",
-              "`anywhere-cli config status` — inspect every agent's live mode (official sign-in, managed profile, local proxy leftover, or unconfigured) and backup status.",
-              "`anywhere-cli profile add <name> --format <fmt> --url <url> --key <key>` and `anywhere-cli config apply <agent|all> --profile <name> [--vendor <vendors>] [--best]` — apply filtered direct configs from the CLI.",
-              "`anywhere-cli config diff <agent> --profile <name>` and `anywhere-cli config restore <agent|all>` — preview exact file changes or restore the pre-takeover backup anytime.",
+              {
+                question: "Do my agents keep working in the terminal after I quit Agents Anywhere?",
+                answer:
+                  "Yes. Applying a profile writes directly to each agent's own settings with no background app required, so your agents continue working normally in any terminal after you quit Desktop.",
+                defaultOpen: true,
+              },
+              {
+                question: "Will applying a profile overwrite my existing official subscription?",
+                answer:
+                  "Not by default. Agents already signed in with an official account start unchecked. Even if you choose to switch one over, its original settings are saved first and can be restored anytime via **Restore Original** under **Agent Settings › Models & plans**.",
+              },
+              {
+                question: "What happens to my agents if I disconnect Tokens Anywhere or delete a provider?",
+                answer:
+                  "Nothing breaks silently. When disconnecting or removing a provider, you can choose either to keep current settings on your computers or to revert online agents back to Official Sign-In.",
+              },
+              {
+                question: "What does the “Leftover local proxy detected” banner mean?",
+                answer:
+                  "It means an agent still points to an older local address (such as `127.0.0.1`), which can cause requests to fail. Click **Clean & Restore** in the banner to revert it, or apply a Model Gateway profile to replace it.",
+              },
+            ],
+          },
+          {
+            type: "disclosure",
+            summary: "Manage providers from a terminal or headless server (`anywhere-cli`)",
+            paragraphs: [
+              "On headless Linux servers—or if you prefer working in a terminal—install the CLI with `npm install -g anywhere-cli` (Desktop users can also install it to PATH from **Settings › Orches**).",
+              "Inspect agent status and backups with `anywhere-cli config status`, or add a provider with `anywhere-cli profile add <name> --format <fmt> --url <url> --key <key>`.",
+              "Preview changes with `anywhere-cli config diff <agent> --profile <name>`, apply with `anywhere-cli config apply <agent|all> --profile <name> [--vendor <vendors>] [--best]`, and revert anytime with `anywhere-cli config restore <agent|all>`.",
             ],
           },
         ],
@@ -1509,7 +1541,11 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
         blocks: [
           {
             type: "prose",
-            text: "Conversations are grouped automatically by project folder on each computer. Pin important chats or projects to the top, switch to Manual sort order in **Device Settings › General** to drag them into order, or click **New Folder** right inside the directory picker when starting a conversation. The New Conversation page also rotates helpful tips at the bottom—click **Got it** to silently dismiss one tip, or click close to choose hiding just that tip or turning off tips on this device (reversible anytime under **Settings › This App › General**).",
+            text: "Conversations are grouped automatically by project folder on each computer. Pin important chats or projects to the top, switch to Manual sort order in **Device Settings › General** to drag them into order, or click **New Folder** right inside the directory picker when starting a conversation.",
+          },
+          {
+            type: "prose",
+            text: "The New Conversation screen also rotates helpful tips at the bottom—click **Got it** to dismiss one, or turn tips off and restore them anytime under **Settings › This App › General**.",
           },
           {
             type: "callout",
@@ -1549,7 +1585,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               "**Right-hand Files & Git panel**: Browse project files, inspect Git diffs, and preview code, Markdown, PDFs, or images. Image previews support **trackpad pinch zoom** on laptops and **two-finger pinch zoom** on phones.",
               "**Persistent terminals**: Open interactive shells on any online computer that keep running even when you switch views or check in from mobile.",
               "**Port Previews**: When an agent starts a local web server (such as `localhost:3000`), open **Port Previews** to create a temporary preview link you can test from your phone or another computer.",
-              "**Cloud Drive & revocable download links**: Large attachments and artifacts saved by Orches live in **Cloud Drive**, with a dedicated **Transfers** tab for upload/download progress. For standard files, click **Copy Download Link** to create a time-limited short link (`/d/<code>`, 1 hour / 24 hours / 7 days, up to 10 active links per account, with live download counts and one-click revoke; End-to-End Encrypted files cannot generate public download links). Check space and retention limits in **Settings › Account & Cloud › Account**.",
+              "**Cloud Drive & revocable download links**: Large attachments and build outputs can live in **Cloud Drive**, with a **Transfers** tab for upload and download progress. For non-encrypted files, click **Copy Download Link** to create a time-limited link (1 hour, 24 hours, or 7 days; up to 10 active links per account; revocable anytime). Check storage and retention limits under **Settings › Account & Cloud › Account**.",
             ],
           },
           {
