@@ -1078,6 +1078,20 @@ function WorkspaceFileEditorTab({
               {saving ? t("common.saving") : t("common.save")}
             </Button>
           )}
+          {!loadError && !loading && !dirty && (
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label={t("common.refresh")}
+              title={t("common.refresh")}
+              onClick={() => {
+                delete draftsRef.current[path]
+                setReloadNonce((n) => n + 1)
+              }}
+            >
+              <RefreshCwIcon className="size-3.5" />
+            </Button>
+          )}
           {!loadError && !loading && mode === "preview" && !dirty && (
             <Button variant="ghost" size="icon-xs" aria-label={t("assistant.fileEdit")} onClick={() => setMode("edit")}>
               <PencilIcon className="size-3.5" />

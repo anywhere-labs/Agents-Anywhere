@@ -130,6 +130,7 @@ fun EmbeddedWebPage(
                 owner = ownerKey,
                 modifier = Modifier.fillMaxSize(),
                 backdrop = backdrop,
+                suppressWebViewImeInsets = hasTerminalBar,
             )
 
             if (!bridge.chromeModalOpen) {

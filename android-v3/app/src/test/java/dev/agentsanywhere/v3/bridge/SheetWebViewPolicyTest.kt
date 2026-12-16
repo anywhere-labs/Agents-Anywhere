@@ -95,4 +95,136 @@ class SheetWebViewPolicyTest {
             ),
         )
     }
+
+    @Test
+    fun webViewImeViewportPolicyTogglesOverlaysContentAndPreservesOtherDirectives() {
+        val initial = "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content"
+        val suppressed = WebViewImeViewportPolicy.rewriteViewportContent(initial, suppressWebViewImeInsets = true)
+        assertEquals(
+            "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=overlays-content",
+            suppressed,
+        )
+        // Idempotent on repeated suppression calls.
+        assertEquals(
+            suppressed,
+            WebViewImeViewportPolicy.rewriteViewportContent(suppressed, suppressWebViewImeInsets = true),
+        )
+        // Switching back to HTML form views restores `resizes-content`.
+        val restored = WebViewImeViewportPolicy.rewriteViewportContent(suppressed, suppressWebViewImeInsets = false)
+        assertEquals(initial, restored)
+
+        // Handles viewport strings that originally had no `interactive-widget` token.
+        assertEquals(
+            "width=device-width, initial-scale=1, interactive-widget=overlays-content",
+            WebViewImeViewportPolicy.rewriteViewportContent("width=device-width, initial-scale=1", suppressWebViewImeInsets = true),
+        )
+
+        // Generated JS updates meta viewport cleanly for both modes.
+        val jsSuppress = WebViewImeViewportPolicy.viewportInteractiveWidgetJs(suppressWebViewImeInsets = true)
+        assertTrue(jsSuppress.contains("interactive-widget=overlays-content"))
+        val jsRestore = WebViewImeViewportPolicy.viewportInteractiveWidgetJs(suppressWebViewImeInsets = false)
+        assertTrue(jsRestore.contains("interactive-widget=resizes-content"))
+    }
+
+    @Test
+    fun gestureLockFastPathExtractsLockWithoutParsingUnrelatedOrLargePayloads() {
+        assertEquals(
+            true,
+            WebGestureLockFastPath.extractHorizontalLockOrNull(
+                """{"v":3,"type":"chrome.gesture_lock","horizontal":true}""",
+            ),
+        )
+        assertEquals(
+            false,
+            WebGestureLockFastPath.extractHorizontalLockOrNull(
+                """{"v": 3, "type": "chrome.gesture_lock", "horizontal": false}""",
+            ),
+        )
+        assertEquals(
+            false,
+            WebGestureLockFastPath.extractHorizontalLockOrNull(
+                """{"v":3,"type":"chrome.gesture_lock"}""",
+            ),
+        )
+        assertNull(
+            WebGestureLockFastPath.extractHorizontalLockOrNull(
+                """{"v":2,"type":"chrome.gesture_lock","horizontal":true}""",
+            ),
+        )
+        assertNull(
+            WebGestureLockFastPath.extractHorizontalLockOrNull(
+                """{"v":3,"type":"scroll_state","at_bottom":true,"distance":0}""",
+            ),
+        )
+        val oversizedChat = """{"v":3,"type":"copy","text":"chrome.gesture_lock ${"x".repeat(600)}"}"""
+        assertNull(WebGestureLockFastPath.extractHorizontalLockOrNull(oversizedChat))
+    }
+
+    @Test
+    fun horizontalGestureLockStateTracksTouchLifecycleAndNeverSticksLocked() {
+        val state = HorizontalGestureLockState()
+        assertFalse(state.isLocked)
+
+        // Late or unsolicited lock when no native touch is active MUST be ignored.
+        assertFalse(state.onWebGestureLock(true))
+        assertFalse(state.isLocked)
+
+        // Active touch inside a scrolled table arms the lock and preserves it across secondary pointers.
+        assertFalse(state.onTouchEvent(MotionEvent.ACTION_DOWN))
+        assertTrue(state.onWebGestureLock(true))
+        assertTrue(state.isLocked)
+        assertTrue(state.onTouchEvent(MotionEvent.ACTION_POINTER_DOWN))
+        assertTrue(state.onTouchEvent(MotionEvent.ACTION_POINTER_UP))
+        assertTrue(state.isLocked)
+
+        // Lifting the last finger immediately clears the lock; delayed `horizontal=true` IPC after UP is dropped.
+        assertFalse(state.onTouchEvent(MotionEvent.ACTION_UP))
+        assertFalse(state.isLocked)
+        assertFalse(state.onWebGestureLock(true))
+        assertFalse(state.isLocked)
+
+        // ACTION_CANCEL also clears the lock cleanly.
+        state.onTouchEvent(MotionEvent.ACTION_DOWN)
+        assertTrue(state.onWebGestureLock(true))
+        assertFalse(state.onTouchEvent(MotionEvent.ACTION_CANCEL))
+        assertFalse(state.isLocked)
+
+        // Explicit Web unlock (`horizontal=false`) and lifecycle `reset()` (route change / reload / detach) clear lock.
+        state.onTouchEvent(MotionEvent.ACTION_DOWN)
+        assertTrue(state.onWebGestureLock(true))
+        assertFalse(state.onWebGestureLock(false))
+        assertTrue(state.onWebGestureLock(true))
+        assertFalse(state.reset())
+        assertFalse(state.isLocked)
+        // After reset mid-touch, late lock messages remain ignored until the next ACTION_DOWN.
+        assertFalse(state.onWebGestureLock(true))
+    }
+
+    @Test
+    fun horizontalScrollRegionsProvideZeroLatencyHitTestAndClearOnReset() {
+        val state = HorizontalGestureLockState()
+        assertFalse(state.isPointInScrolledRegion(64f, 900f))
+
+        // Parses multiple valid rects and ignores malformed or empty entries.
+        state.updateScrolledRegions("54,635,1028,1574;bad,entry;100,200,50,300;60,1700,980,1920")
+        assertEquals(2, state.activeRegions.size)
+        // Inside scrolled table rect -> hits synchronously even before `chrome.gesture_lock` IPC arrives.
+        assertTrue(state.isPointInScrolledRegion(64f, 1100f))
+        assertTrue(state.isPointInScrolledRegion(60f, 1750f))
+        // Above, below, or in the left page gutter outside the table -> does NOT block drawer swipe.
+        assertFalse(state.isPointInScrolledRegion(24f, 1100f))
+        assertFalse(state.isPointInScrolledRegion(64f, 400f))
+        assertFalse(state.isPointInScrolledRegion(64f, 1620f))
+
+        // Scrolling back to column 1 clears regions via empty payload.
+        state.updateScrolledRegions("")
+        assertFalse(state.isPointInScrolledRegion(64f, 1100f))
+
+        // Lifecycle `reset()` (route switch / reload / detach) clears both lock and cached regions.
+        state.updateScrolledRegions("54,635,1028,1574")
+        assertTrue(state.isPointInScrolledRegion(64f, 1100f))
+        state.reset()
+        assertFalse(state.isPointInScrolledRegion(64f, 1100f))
+        assertTrue(state.activeRegions.isEmpty())
+    }
 }

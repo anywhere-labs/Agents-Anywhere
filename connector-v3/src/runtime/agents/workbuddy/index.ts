@@ -11,6 +11,20 @@ export {
   type WorkBuddyTargetInfo,
   type WorkBuddyTransport,
 } from "./channel.js";
+export {
+  buildWorkBuddyLaunchSpec,
+  buildWorkBuddyWindowSuppressorSpec,
+  canAutoLaunchWorkBuddyGui,
+  connectWbipcWithAutoStart,
+  defaultLaunchWorkBuddyApp,
+  isWorkBuddyAutoStartDisabled,
+  readMacWorkBuddyBundleId,
+  type ConnectWbipcWithAutoStartOptions,
+  type ConnectWbipcWithAutoStartResult,
+  type WorkBuddyAppLauncher,
+  type WorkBuddyLaunchSpec,
+  type WorkBuddyWindowSuppressorSpec,
+} from "./launcher.js";
 export { LocalWorkBuddyJsonlStore, parseWorkBuddyJsonlTools, type LocalToolDetail } from "./local-jsonl.js";
 export {
   WorkBuddyTimelineStore,
@@ -26,7 +40,9 @@ export {
   WbipcError,
   computeWbipcProof,
   computeWbipcTicketId,
+  defaultWorkBuddyAppCandidates,
   encodeWbipcTranscript,
+  findInstalledWorkBuddyAppPath,
   normalizeWbipcConnectPath,
   probeWorkBuddyInstallation,
   readWbipcDiscovery,

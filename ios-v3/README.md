@@ -1,8 +1,8 @@
 # Agents Anywhere v3 — iOS / iPadOS Client (`ios-v3/`)
 
-原生 Swift 6 / SwiftUI + UIKit 客户端（iOS 18+，iOS 26 原生 Liquid Glass 优先并向后兼容 `.ultraThinMaterial`），完整接入 Agents Anywhere v3 架构（`server-v3` + `connector-v3` + AAP v0.1 + Commit-Reveal 8 位 SAS + 纯 `Noise_IK` E2EE + APNs/JPush 双通道推送 + 与 Android 共享的 `web-v3` 纯 Next.js 静态嵌入包）。
+原生 Swift 6 / SwiftUI + UIKit 客户端（最低部署目标 **iOS / iPadOS 26.0+**，原生 Liquid Glass 材质），完整接入 Agents Anywhere v3 架构（`server-v3` + `connector-v3` + AAP v0.1 + Commit-Reveal 8 位 SAS + 纯 `Noise_IK` E2EE + 本地直连 LAN 模式 + APNs/JPush 双通道推送 + 与 Android 共享的 `web-v3` 纯 Next.js 静态嵌入包）。
 
-架构设计详见 [docs/v3/ios-v3-architecture.md](../docs/v3/ios-v3-architecture.md)，跨端桥接契约见 `docs/v3/mobile-bridge-v3.md`。
+架构设计详见 [v3 全栈架构参考](../docs/zh-CN/architecture.md)（[English](../docs/en/architecture.md)），跨端桥接契约见 [docs/v3/mobile-bridge-v3.md](../docs/v3/mobile-bridge-v3.md)。
 
 ## 目录结构
 
@@ -74,17 +74,34 @@ xcodebuild -project ios-v3/AgentsAnywhere.xcodeproj \
   build
 ```
 
-7. **打包 TestFlight / App Store Archive（Release）**：
+7. **本地一键发布 TestFlight / App Store（不走 CI）**：
+
+默认包名与已上架 v2 保持一致（`AA_BUNDLE_ID_PREFIX = com.agentsanywhere.app`，三个目标分别为 `com.agentsanywhere.app`、`.notification-service`、`.live-activity`；若本地开发需与 App Store v2 并存，可在被 `.gitignore` 忽略的 `ios-v3/Config/LocalSigning.xcconfig` 中覆盖 `AA_BUNDLE_ID_PREFIX = dev.agentsanywhere.v3`）。
+
+在仓库根目录 `.env.release.local`（已被 `.gitignore` 忽略）配置 App Store Connect API Key（`App Manager` 权限）：
 
 ```bash
-# 确保已完成 web-v3 mobile:build、配置好 Config/LocalSigning.xcconfig 并跑过 preflight-release.sh
-xcodebuild -project ios-v3/AgentsAnywhere.xcodeproj \
-  -scheme AgentsAnywhere \
-  -configuration Release \
-  -destination 'generic/platform=iOS' \
-  -archivePath ios-v3/build/AgentsAnywhere.xcarchive \
-  -allowProvisioningUpdates \
-  archive
+ASC_KEY_ID=<10位KeyID>
+ASC_ISSUER_ID=<IssuerUUID>
+ASC_PRIVATE_KEY_PATH=~/.appstoreconnect/private_keys/AuthKey_<10位KeyID>.p8
+DEVELOPMENT_TEAM=<10位TeamID>
+AA_IOS_TESTFLIGHT_GROUPS=Public Beta
+```
+
+一键执行本地检查、归档、上传与自动分发（零第三方依赖，不依赖 fastlane）：
+
+```bash
+# 1. 验证 ASC API Key 并查看当前 App、历史 Build 与 TestFlight 测试组/公开链接
+node ios-v3/scripts/release-ios-local.mjs --check-asc
+
+# 2. 仅本地校验配置与版本号（不打包不上传）
+node ios-v3/scripts/release-ios-local.mjs --dry-run
+
+# 3. 本地全流程：构建最新 out-mobile -> preflight -> Release Archive -> 自动签名上传 TestFlight -> 等待处理完成 -> 自动写中英测试说明并分发至测试组
+node ios-v3/scripts/release-ios-local.mjs --upload --wait --auto-bump-build --distribute "Public Beta"
+
+# 4. 准备 App Store 正式版本（自动创建/定位待提交版本、挂载 Build 并同步中英更新日志；显式加 --submit-appstore 才会直接提审）
+node ios-v3/scripts/release-ios-local.mjs --upload --wait --auto-bump-build --prepare-appstore
 ```
 
 > 三个目标（`AgentsAnywhere`、`AgentsAnywhereNotificationService`、`AgentsAnywhereLiveActivity`）及 `AAClientCore` 均已内置 `PrivacyInfo.xcprivacy`（声明 `UserDefaults` `CA92.1` 与文件时间戳 `C617.1`、`NSPrivacyTracking = false`）。

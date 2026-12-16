@@ -6,6 +6,7 @@ import test from "node:test";
 
 import type { RpcContext } from "meshcall";
 
+import { inspectWindowsPeSubsystem, isWindowsGuiExecutable } from "../src/common/executable.js";
 import { applyTerminalProxyEnv, type DetectedSystemProxy } from "../src/common/network-proxy.js";
 import {
   AGENT_CATALOG,
@@ -16,6 +17,7 @@ import {
   type AgentScanEntry,
 } from "../src/runtime/agents/agent-catalog.js";
 import {
+  appendPathDirsEnv,
   buildCodexDaemonStopCommand,
   checkAgentUpdate,
   compareAgentVersions,
@@ -27,6 +29,7 @@ import {
   prepareInstallCommandForPlatform,
   resolveAgentUpdatePlan,
   runAgentUpdatePlan,
+  wrapWindowsPowerShellCommand,
 } from "../src/runtime/agents/agent-updater.js";
 import type { CcSwitchStore } from "../src/runtime/agents/cc-switch.js";
 import type { MultiAgentAapHub } from "../src/runtime/agents/multi-agent-aap-hub.js";
@@ -854,9 +857,146 @@ test("Windows agent install/update safely quotes scoped npm packages, uses .cmd 
     assert.match(corruptUpd.error ?? "", /corrupted or incomplete.*truncated PE section \.bun/i);
     assert.equal(corruptUpd.restarted, false);
     assert.equal(claudeRestartCalls, 0);
+
+    // 5. Windows stale-PATH & custom-folder .cmd shim resilience:
+    // - Native `~/.local/bin/claude.exe` stays native even if username contains `node`
+    // - Custom-dir `claude.cmd` / `pi.cmd` shims detect as `npm` (while `.pi/agent/bin/pi.cmd` remains `native`)
+    // - Even when `availableMethods` reports `npm` unavailable (stale Connector PATH), an npm-origin Windows
+    //   install still plans `npm.cmd` upgrade instead of mis-routing to native `claude update`
+    // - `appendPathDirsEnv` appends program dir without duplicates and `wrapWindowsPowerShellCommand` refreshes Registry Path
+    assert.equal(
+      detectInstallOrigin("claude", "C:\\Users\\nodeuser\\.local\\bin\\claude.exe", "windows", (p) => p, () => ""),
+      "native",
+    );
+    assert.equal(
+      detectInstallOrigin("claude", "D:\\tools\\bin\\claude.cmd", "windows", (p) => p, () => ""),
+      "npm",
+    );
+    assert.equal(
+      detectInstallOrigin("pi", "D:\\tools\\bin\\pi.cmd", "windows", (p) => p, () => ""),
+      "npm",
+    );
+
+    const claudeCatalog = findCatalogAgent(AGENT_CATALOG, "claude")!;
+    const stalePathPlan = resolveAgentUpdatePlan({
+      agent: claudeCatalog,
+      program: "D:\\tools\\node\\claude.cmd",
+      platform: "windows",
+      availableMethods: [
+        { id: "script", command: "irm https://claude.ai/install.ps1 | iex", available: true },
+        { id: "npm", command: "npm install -g @anthropic-ai/claude-code@latest", available: false },
+      ],
+      realpathFn: (p) => p,
+      readTextFn: () => "",
+    });
+    assert.equal(stalePathPlan?.method, "npm");
+    assert.equal(stalePathPlan?.command, "npm.cmd install -g '@anthropic-ai/claude-code@latest'");
+
+    const mergedPath = appendPathDirsEnv(
+      { Path: "C:\\Windows\\System32;D:\\Tools\\Node" },
+      ["d:\\tools\\node", "C:\\nvm4w\\nodejs"],
+      "win32",
+    );
+    assert.equal(mergedPath.Path, "C:\\Windows\\System32;D:\\Tools\\Node;C:\\nvm4w\\nodejs");
+
+    const wrappedPs = wrapWindowsPowerShellCommand("npm.cmd install -g '@anthropic-ai/claude-code@latest'");
+    assert.match(wrappedPs, /GetEnvironmentVariable\('Path','Machine'\)/);
+    assert.match(wrappedPs, /GetEnvironmentVariable\('Path','User'\)/);
+    assert.ok(wrappedPs.endsWith("; npm.cmd install -g '@anthropic-ai/claude-code@latest'"));
+
+    // Verify AgentsService.update() injects program's parent dir into PATH on Windows
+    let seenUpdatePath = "";
+    const customDirClaudeEntry: AgentScanEntry = {
+      ...claudeScanEntry,
+      program: "D:\\tools\\node\\claude.cmd",
+      install_methods: [{ id: "npm", command: "npm install -g @anthropic-ai/claude-code@latest", needs: "npm", available: false }],
+    };
+    const pathInjectedService = new AgentsService({
+      hub: {
+        ...fakeHub,
+        isKnownAgent: (id: string) => id === "claude",
+        lastScanEntries: () => [customDirClaudeEntry],
+        scan: async () => [customDirClaudeEntry],
+      } as unknown as MultiAgentAapHub,
+      stateDb,
+      cacheDb,
+      catalog: AGENT_CATALOG,
+      ccSwitch: { currentId: () => null } as unknown as CcSwitchStore,
+      platform: "windows",
+      windowsUpdateSettleMs: 0,
+      windowsUpdateRetryDelayMs: 0,
+      installRunner: async (cmd, opts) => {
+        const pathKey = Object.keys(opts.env ?? {}).find((k) => k.toUpperCase() === "PATH") ?? "PATH";
+        seenUpdatePath = opts.env?.[pathKey] ?? "";
+        assert.equal(cmd, "npm.cmd install -g '@anthropic-ai/claude-code@latest'");
+        return { exitCode: 0, output: "updated" };
+      },
+    });
+    const pathInjectedRes = await pathInjectedService.update("claude", fakeCtx());
+    assert.equal(pathInjectedRes.state, "succeeded");
+    assert.ok(seenUpdatePath.includes("D:\\tools\\node"), `expected D:\\tools\\node in PATH, got: ${seenUpdatePath}`);
   } finally {
     cacheDb.close();
     stateDb.close();
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Windows GUI PE executables (Subsystem=2) are detected and skip --version probing", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "aa-pe-subsys-"));
+  const buildPe = (magic: number, subsystem: number): Buffer => {
+    const buf = Buffer.alloc(0x400, 0);
+    buf[0] = 0x4d;
+    buf[1] = 0x5a;
+    buf.writeUInt32LE(0x80, 0x3c);
+    buf.write("PE\0\0", 0x80, "ascii");
+    buf.writeUInt16LE(1, 0x80 + 6);
+    const optSize = magic === 0x020b ? 0xf0 : 0xe0;
+    buf.writeUInt16LE(optSize, 0x80 + 20);
+    const optOff = 0x80 + 24;
+    buf.writeUInt16LE(magic, optOff);
+    buf.writeUInt16LE(subsystem, optOff + 68);
+    const secOff = optOff + optSize;
+    buf.write(".text", secOff, "ascii");
+    buf.writeUInt32LE(0x100, secOff + 16);
+    buf.writeUInt32LE(0x200, secOff + 20);
+    return buf;
+  };
+  try {
+    const gui64Exe = path.join(tmp, "DSH NEXT.exe");
+    const gui32Exe = path.join(tmp, "gui32.exe");
+    const cui64Exe = path.join(tmp, "cli.exe");
+    const textFile = path.join(tmp, "not-pe.exe");
+    fs.writeFileSync(gui64Exe, buildPe(0x020b, 2));
+    fs.writeFileSync(gui32Exe, buildPe(0x010b, 2));
+    fs.writeFileSync(cui64Exe, buildPe(0x020b, 3));
+    fs.writeFileSync(textFile, "not a pe binary", "utf8");
+
+    assert.equal(inspectWindowsPeSubsystem(gui64Exe), "gui");
+    assert.equal(isWindowsGuiExecutable(gui64Exe), true);
+    assert.equal(inspectWindowsPeSubsystem(gui32Exe), "gui");
+    assert.equal(isWindowsGuiExecutable(gui32Exe), true);
+    assert.equal(inspectWindowsPeSubsystem(cui64Exe), "cui");
+    assert.equal(isWindowsGuiExecutable(cui64Exe), false);
+    assert.equal(inspectWindowsPeSubsystem(textFile), null);
+    assert.equal(isWindowsGuiExecutable(textFile), false);
+
+    const guiHealth = verifyExecutableHealth(gui64Exe, { platform: "win32" });
+    assert.equal(guiHealth.ok, true);
+    if (guiHealth.ok) {
+      assert.equal(guiHealth.isWindowsGui, true);
+    }
+
+    const cuiHealth = verifyExecutableHealth(cui64Exe, { platform: "win32" });
+    assert.equal(cuiHealth.ok, true);
+    if (cuiHealth.ok) {
+      assert.equal(cuiHealth.isWindowsGui, undefined);
+    }
+
+    const verified = await verifyInstalledAgentBinary(gui64Exe, { platform: "win32" });
+    assert.equal(verified.ok, true);
+  } finally {
+    clearBadExecutableCache();
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

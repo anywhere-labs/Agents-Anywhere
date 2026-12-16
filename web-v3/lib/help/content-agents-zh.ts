@@ -91,7 +91,7 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
           {
             type: "bullets",
             items: [
-              "**原生内置驱动**：Agents Anywhere 通过官方 SDK 驱动 Claude Code，因此在 **启动方式** 中不需要额外拼接命令行参数。",
+              "**原生内置驱动**：由工作台直接驱动 Claude Code，在 **启动方式** 中通常不需要额外填写命令行参数。",
               "**临时对话目录**：没有选定项目目录时发起的对话会自动归入临时区（`~/Documents/Claude`、`~/.claude`），不会打乱侧栏里的项目列表。",
               "**独立网络代理**：如需仅让 Claude Code 走代理，可在 **Claude Code 设置 › 通用 › 网络代理** 单独配置并点击 **重启**，不影响软件自身和其他 Agent。",
             ],
@@ -201,8 +201,8 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
           {
             type: "bullets",
             items: [
-              "**长驻应用服务模式**：Codex 通过官方 `app-server` 模式运行，多个项目对话可同时进行且响应迅速。",
-              "**写锁冲突自动只读与一键接管**：如果电脑上的其他 Codex 窗口（如本地终端）正占用同一段对话写入，Agents Anywhere 会自动以只读模式打开并继续同步最新记录；等另一侧关闭后，点底部提示栏的 **重试接管** 即可无缝恢复继续发送。",
+              "**后台常驻运行**：Codex 在后台保持连接，多个项目对话可同时进行且响应迅速。",
+              "**另一个窗口正在使用时自动切换为只读**：如果电脑上的其他 Codex 窗口（如本地终端）正在使用同一条对话，Agents Anywhere 会以只读模式打开并继续同步最新记录；等另一侧关闭后，点底部提示栏的 **重试接管** 即可无缝继续发送。",
               "**自定义启动参数与独立代理**：支持在 **Codex 设置 › 启动方式** 覆盖可执行文件、参数和环境变量，并在 **通用 › 网络代理** 配置仅对 Codex 生效的代理（修改后点 **重启** 生效）。",
               "**临时对话目录**：未指定项目目录时的对话归入临时区（`~/Documents/Codex`、`~/.codex`）。",
             ],
@@ -522,7 +522,7 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
           {
             type: "bullets",
             items: [
-              "**保持 WorkBuddy 桌面端运行**：支持 macOS 与 Windows 桌面端；如果 WorkBuddy 桌面应用退出了，重新打开即可恢复连接（无界面 Linux 服务器暂不支持）。",
+              "**自动拉起 WorkBuddy 桌面端**：支持 macOS 与 Windows 桌面端；如果已安装但尚未启动，在 Agents Anywhere 中启用或连接 WorkBuddy 时会自动在后台为你打开桌面客户端（无界面 Linux 服务器暂不支持）。",
               "**使用 WorkBuddy 自身账号与模型**：WorkBuddy 直接沿用你在 WorkBuddy 桌面端里的账号与模型额度（在模型网关中为只读状态），如需切换模型请在 WorkBuddy 桌面端内调整。",
               "**权限规则**：工具执行遵循你在 WorkBuddy 桌面端里的安全设置，建议在熟悉的工作目录中使用。",
             ],
@@ -588,13 +588,13 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
                 id: "pi",
                 name: "Pi",
                 summary:
-                  "第一方原生直连本机 `pi`（无需额外桥接包或 `npx`），支持权限审批与计划模式、项目信任确认、原生会话分叉与无损分支回溯、实时上下文压缩进度、`!` 快捷终端、完整思考强度（含 `xhigh` / `max`）与模型网关直写配置。",
+                  "原生深度适配本机 `pi`，支持权限审批、计划模式、对话分叉回溯、实时上下文压缩进度与模型网关配置。",
               },
               {
                 id: "omp",
                 name: "Oh My Pi",
                 summary:
-                  "通过原生 ACP 接入（`omp acp`），支持一键安装、`omp login` 登录、`omp update` 自更新、计划模式、思考强度调节，并支持多协议模型网关一键直写与无损恢复。",
+                  "自动识别 `omp`（`omp acp`），支持一键安装、账号登录、自动更新、计划模式、思考强度调节与模型网关配置。",
               },
               {
                 id: "qwen",
@@ -618,13 +618,13 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
                 id: "kilo",
                 name: "Kilo Code",
                 summary:
-                  "通过 `kilo acp` 接入，支持 npm（`@kilocode/cli`）一键安装、原生账号登录，并已支持模型网关原生配置直写。",
+                  "通过 `kilo acp` 接入，支持 npm（`@kilocode/cli`）一键安装、官方登录与模型网关配置。",
               },
               {
                 id: "goose",
                 name: "Goose",
                 summary:
-                  "通过 `goose acp` 接入，支持官方脚本或 Homebrew（`block-goose-cli`）一键安装、账号配置与模型网关多协议直写。",
+                  "通过 `goose acp` 接入，支持官方脚本或 Homebrew（`block-goose-cli`）一键安装、账号配置与模型网关配置。",
               },
               {
                 id: "qoder",
@@ -713,7 +713,7 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
               },
               {
                 title: "填入启动命令、参数与环境变量",
-                body: "输入这台电脑上可执行的命令与参数（例如 `my-agent --acp` 或 `/usr/local/bin/my-aap-agent`）。如需 API 密钥或额外配置，可在下方添加只写不回显的环境变量。",
+                body: "输入这台电脑上可执行的命令与参数（例如 `my-agent --acp` 或 `/usr/local/bin/my-aap-agent`）。如需 API 密钥或额外配置，可在下方添加保存后不再显示原文的环境变量。",
               },
               {
                 title: "保存并启用",

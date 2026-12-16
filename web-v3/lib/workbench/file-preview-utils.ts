@@ -112,6 +112,38 @@ export class FilePreviewCache {
     this.entries.delete(key)
   }
 
+  /** Remove every cached preview entry belonging to a device. */
+  deleteDevice(deviceId: string): number {
+    const prefix = `${deviceId}:`
+    let removed = 0
+    for (const [key, entry] of [...this.entries.entries()]) {
+      if (!key.startsWith(prefix)) continue
+      this.totalBytes -= entry.bytes
+      this.entries.delete(key)
+      removed += 1
+    }
+    if (this.entries.size === 0) this.totalBytes = 0
+    return removed
+  }
+
+  /** Remove cached entries matching `dirPath` itself or nested inside `dirPath` on `deviceId`. */
+  deletePrefix(deviceId: string, dirPath: string): number {
+    const trimmed = dirPath.replace(/[\\/]+$/, "")
+    if (!trimmed) return this.deleteDevice(deviceId)
+    const exact = FilePreviewCache.keyOf(deviceId, trimmed)
+    const posixPrefix = `${exact}/`
+    const winPrefix = `${exact}\\`
+    let removed = 0
+    for (const [key, entry] of [...this.entries.entries()]) {
+      if (key !== exact && !key.startsWith(posixPrefix) && !key.startsWith(winPrefix)) continue
+      this.totalBytes -= entry.bytes
+      this.entries.delete(key)
+      removed += 1
+    }
+    if (this.entries.size === 0) this.totalBytes = 0
+    return removed
+  }
+
   clear(): void {
     this.entries.clear()
     this.totalBytes = 0
@@ -129,6 +161,29 @@ export class FilePreviewCache {
 }
 
 export const sharedFilePreviewCache = new FilePreviewCache()
+
+/**
+ * Appends cache-busting query params (`v=<token>`, and optionally `reload=1`) to an HTTP(S) or
+ * mobile native `aa-app://` URL while preserving existing query parameters and hash fragments.
+ * Returns `blob:` / `data:` URLs unchanged.
+ */
+export function appendCacheBustQuery(
+  url: string,
+  token: string | number,
+  opts?: { reloadFlag?: boolean }
+): string {
+  if (!url || !token) return url
+  if (/^(blob:|data:)/i.test(url)) return url
+  const hashIndex = url.indexOf("#")
+  const base = hashIndex >= 0 ? url.slice(0, hashIndex) : url
+  const hash = hashIndex >= 0 ? url.slice(hashIndex) : ""
+  const qIndex = base.indexOf("?")
+  const pathname = qIndex >= 0 ? base.slice(0, qIndex) : base
+  const params = new URLSearchParams(qIndex >= 0 ? base.slice(qIndex + 1) : "")
+  params.set("v", String(token))
+  if (opts?.reloadFlag) params.set("reload", "1")
+  return `${pathname}?${params.toString()}${hash}`
+}
 
 /** Decode base64 to bytes, preferring native `Uint8Array.fromBase64` when available. */
 export function base64ToBytes(b64: string): Uint8Array {

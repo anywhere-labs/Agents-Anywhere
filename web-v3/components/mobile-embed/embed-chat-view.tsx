@@ -169,39 +169,64 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
       // Streamdown's opacity-only word fade (`sd-fadeIn`) stays active even under reduced motion,
       // while scrolling and sweep/positional animations still honor `theme.reduce_motion`.
       reduceMotion: false,
-      imageSrc: (path, mime) => {
+      imageSrc: (path, mime, _name, opts) => {
         const resolved = resolveDevicePath(path, sessionMetaCwd)
         if (deviceId && resolved) {
           if (bridge.transport === "ios") {
             const query = new URLSearchParams({ path: resolved })
             if (mime) query.set("mime", mime)
+            if (opts?.cacheBust) {
+              query.set("v", String(opts.cacheBust))
+              query.set("reload", "1")
+            }
             return `aa-app://device-file/${encodeURIComponent(deviceId)}?${query.toString()}`
           }
           if (bridge.transport === "android-webmsg" || bridge.transport === "android-jsi") {
             const query = new URLSearchParams({ path: resolved })
             if (mime) query.set("mime", mime)
+            if (opts?.cacheBust) {
+              query.set("v", String(opts.cacheBust))
+              query.set("reload", "1")
+            }
             return `https://appassets.androidplatform.net/__aa/device-file/${encodeURIComponent(deviceId)}?${query.toString()}`
           }
         }
+        if (opts?.cacheBust) return ""
         return resolved ? (imageCacheRef.current.get(resolved) ?? "") : ""
       },
-      loadImage: async (path, mime) => {
+      loadImage: async (path, mime, opts) => {
         const resolved = resolveDevicePath(path, sessionMetaCwd)
         if (!resolved) return null
         if (deviceId) {
           if (bridge.transport === "ios") {
             const query = new URLSearchParams({ path: resolved })
             if (mime) query.set("mime", mime)
+            if (opts?.force) {
+              query.set("v", String(Date.now()))
+              query.set("reload", "1")
+            }
             return `aa-app://device-file/${encodeURIComponent(deviceId)}?${query.toString()}`
           }
           if (bridge.transport === "android-webmsg" || bridge.transport === "android-jsi") {
             const query = new URLSearchParams({ path: resolved })
             if (mime) query.set("mime", mime)
+            if (opts?.force) {
+              query.set("v", String(Date.now()))
+              query.set("reload", "1")
+            }
             return `https://appassets.androidplatform.net/__aa/device-file/${encodeURIComponent(deviceId)}?${query.toString()}`
           }
         }
-        const cached = imageCacheRef.current.get(resolved)
-        if (cached) return cached
+        if (opts?.force) {
+          const prev = imageCacheRef.current.get(resolved)
+          if (prev) {
+            imageCacheRef.current.delete(resolved)
+            URL.revokeObjectURL(prev)
+          }
+        } else {
+          const cached = imageCacheRef.current.get(resolved)
+          if (cached) return cached
+        }
         if (!tunnelManager || !tunnelDevice) return null
         try {
           const res = await tunnelManager.readFile(tunnelDevice, resolved, { maxBytes: 8 * 1024 * 1024 })
@@ -256,7 +281,12 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
               title: sessionMetaTitle ?? "",
             }
           : undefined,
-      markdownControls: false,
+      markdownControls: {
+        table: { copy: true, download: false, fullscreen: false },
+        code: true,
+        mermaid: false,
+        image: false,
+      },
     }),
     [
       bridge,

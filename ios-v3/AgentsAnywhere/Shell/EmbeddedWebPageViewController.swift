@@ -508,7 +508,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     func setCompactDrawerObscuringDetail(_ obscuring: Bool) {
         guard isCompactDrawerObscuringDetail != obscuring else { return }
         isCompactDrawerObscuringDetail = obscuring
-        guard isViewLoaded else { return }
+        guard isViewLoaded, hasVerticalBar else { return }
         updateNavigationBar()
     }
 
@@ -582,6 +582,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             self.dynamicSubtitle = nil
             self.dynamicActions = []
             self.isChromeModalOpen = false
+            self.webHost.resetHorizontalGestureLock()
             self.terminalBridge.detachAll()
             for task in activeStreams.values { task.cancel() }
             activeStreams.removeAll()
@@ -589,6 +590,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
 
         switch destination {
         case .newSession(let deviceID, let agentID, let cwd):
+            webHost.resetHorizontalGestureLock()
             teardownConversationChrome()
             setWebViewCoveredByNativeCanvas(true)
             showNewSessionCanvas(true)
@@ -2144,6 +2146,9 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         case .chromeModal(let open):
             self.isChromeModalOpen = open
             self.updateTopScrollEdgeMode()
+
+        case .chromeGestureLock:
+            break
 
         case .aapLoadOlder(_, _, let beforeSeq, let epoch):
             guard let conv = conversationModel else { return }

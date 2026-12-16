@@ -1,17 +1,56 @@
 # Orches CLI (`orches`)
 
-Zero-dependency native Go CLI for Agents Anywhere orchestration (thin MCP proxy sharing `~/.agents-anywhere/connector-v3` credentials).
+Zero-dependency native Go CLI for Agents Anywhere cross-device agent orchestration (thin MCP client sharing `~/.agents-anywhere/connector-v3` credentials). Shipped alongside `anywhere-cli` in npm and bundled inside Desktop v3.
+
+> Full bilingual guide & 22-tool MCP reference: [Orches & MCP (EN)](../docs/en/orches-and-mcp.md) · [Orches 与 MCP（中文）](../docs/zh-CN/orches-and-mcp.md) · [MCP Guide](../docs/v3/mcp-guide.md)
 
 ## Why Go?
 
-- **~5ms startup** (vs ~170ms launching Electron with `ELECTRON_RUN_AS_NODE=1`) and zero Chromium stderr noise.
-- **Zero-WebSocket hot path**: reads `local-mcp.json` and `orches-mcp-auth.json` directly, routes local-machine calls over `127.0.0.1` loopback automatically, and caches recent device/session lookups (`orches-cache.json`).
-- **Compact Natural Language default output & short handles**: designed for LLM agents and humans alike — low token footprint, stable short session handles (`s1` / `s2`), list-index & unique-title addressing, implicit last-session targeting, `--stdin` / `--prompt-file` input, automatic idempotency keys (`--client-msg-id` / `--idempotency-key`), explicit read-only/approval constraints, and ready-to-run `Next:` CLI hints (`--json` remains available for scripts).
+- **~5 ms startup** (vs ~170 ms launching Electron with `ELECTRON_RUN_AS_NODE=1`) and zero Chromium stderr noise.
+- **Zero-WebSocket loopback hot path**: reads `local-mcp.json` (`127.0.0.1:18940`) and `orches-mcp-auth.json` directly, routes local-machine calls over `127.0.0.1` loopback automatically, and caches recent device/session lookups in `orches-cache.json`.
+- **LLM-first output & ergonomics**: compact natural language default output to save context tokens (`--json` for scripts), stable short session handles (`s1`, `s2`), 1-based list-index & unique-title addressing, implicit last-session targeting, `--stdin` / `--prompt-file` input, automatic 15-minute idempotency keys (`--client-msg-id` / `--idempotency-key`), and ready-to-run `Next:` CLI hints.
 
-## Build & Test
+## Source Layout
+
+| Path | Responsibility |
+| --- | --- |
+| `cmd/orches/main.go` | Binary entrypoint (`--version`, CLI dispatch) |
+| `internal/cli/app.go` | Top-level command routing (`devices`, `agents`, `projects`, `sessions`, `files`, `drive`, `shell`, `terminals`, `approve`, `status`, `auth`) |
+| `internal/cli/commands_sessions.go` | Session list/read/create/send/wait/stop, short-handle persistence, implicit target resolution, auto idempotency keys |
+| `internal/cli/commands_io.go` | File list/search/read/write, Cloud Drive list/save, one-shot `shell`, persistent PTY `terminals` |
+| `internal/cli/resolver.go` | Short handle (`s1`), row index (`2`), prefix, and unique-title session/device resolution |
+| `internal/config/` | Reads `~/.agents-anywhere/connector-v3/{local-mcp.json,orches-mcp-auth.json,orches-cache.json}` (`AA_CONNECTOR_DATA_DIR` override) |
+| `internal/mcp/` | Streamable HTTP MCP transport (local loopback bearer token vs cloud OAuth 2.1 bearer token with automatic refresh) |
+| `internal/format/` | Compact natural-language formatter + `--json` serializer |
+| `internal/skill/` | Embedded Agent Skill text (synced from `skills/agents-anywhere/` via `connector-v3/scripts/sync-orches-skill.mjs`) |
+| `internal/version/` | Synchronized by `scripts/bump-v3-version.mjs` |
+
+## Common Commands
+
+```bash
+orches status                                   # Verify local loopback & cloud MCP reachability
+orches devices list                             # Discover online normal-mode devices
+orches agents list --device <dev>               # List enabled agents & readiness
+orches projects list --device <dev>             # List registered project directories
+orches sessions list [--device <dev>] [--query <q>]  # Assigns short handles (s1, s2, ...)
+orches sessions read s1 [--max-turns 6]         # Bounded read (also supports index `2` or title)
+orches sessions create --device <dev> --agent codex --cwd <dir> --prompt-file prompt.md
+orches sessions send [s1] --stdin [--delivery auto|steer|queue] [--client-msg-id <key>]
+orches sessions wait [s1] [--after-turn-seq N]  # Wait for idle / waiting / error / read_only
+orches approve <session> --action-id <id>       # Answer pending approval or structured prompt
+orches files read --device <dev> <path>         # Bounded text read (list/search/write also supported)
+orches shell --device <dev> --cwd <dir> -- <cmd>
+orches terminals open|read|write|close ...
+```
+
+## Build, Test & Skill Sync
 
 ```bash
 cd orches-cli
-go test ./...
+go vet ./...
+go test -race ./...
 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o ./bin/orches ./cmd/orches
+
+# After changing CLI commands, flags, or help text, keep Agent Skills synced:
+cd ../connector-v3 && node scripts/sync-orches-skill.mjs generate
 ```

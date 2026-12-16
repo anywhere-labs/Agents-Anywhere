@@ -290,6 +290,7 @@ def settings() -> ControlSettings:
             domain="aa-preview.test",
             frp_server_addr="frp.aa-preview.test:7000",
             frp_plugin_secret="frps-test-secret",
+            tls_ask_secret="tls-ask-test-secret",
             default_allow_private=True,
             default_allow_public=False,
             default_max_active=2,

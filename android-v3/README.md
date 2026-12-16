@@ -2,7 +2,7 @@
 
 Agents Anywhere v3 Android 原生客户端，与 `ios-v3` 共享 **Liquid Glass 液态玻璃设计系统**、**MeshCall v0.5.1 + 第一方 AAP v0.1 + Commit-Reveal 8 位 SAS 端到端加密协议**，以及 **纯 Next.js 移动端静态导出嵌入包（`AA_MOBILE_EMBED=1` + `aa.native/3` 双向桥接）**。
 
-> 完整架构设计与三端契约见：[docs/v3/android-v3-architecture.md](../docs/v3/android-v3-architecture.md)
+> 完整架构设计与跨端契约见：[v3 全栈架构参考](../docs/zh-CN/architecture.md)（[English](../docs/en/architecture.md)）与 [移动端桥接协议 `aa.native/3`](../docs/v3/mobile-bridge-v3.md)
 
 <a id="ios-parity"></a>
 
@@ -60,6 +60,26 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home
 ./scripts/preflight-release.sh
 ```
 
+## 多版本 Android System WebView 兼容性测试
+
+Android 真机的 **Android System WebView** 会通过商店独立升级，版本跨度极大；而 Android SDK 模拟器镜像自带的 WebView 往往长期停留在旧版（例如 M133），与线上真机（M139+ / M144+）存在显著的行为分水岭。因此凡涉及 **WebView 宿主、输入法（IME）跟滚与安全区、底部 Sheet 嵌套滚动、或 `web-v3` 移动端嵌入样式/滚动逻辑** 的改动，**切勿只测单一版本模拟器**，请务必覆盖多个 WebView 版本区间并在提测/汇报时注明实测的 WebView 版本号：
+
+| WebView 版本区间 | 关键行为差异 | 必测场景 |
+| --- | --- | --- |
+| **旧版（`≤ M138`，如典型 AVD 自带 M133）** | WebView 不处理 `WindowInsets.Type.ime()`，视口高度保持不变；`overscroll-behavior` 仅对实际可滚容器生效 | 对话页底部与历史位开/合输入法、终端扩展键栏、侧栏面板滚动、网页表单输入 |
+| **M139+（含 M144+ 全非全屏 WebView）** | Chromium `AwDisplayCutoutController` 开始拦截 `Type.ime()` 并自动缩放视口（配合 `interactive-widget=resizes-content` 会同步收缩布局视口），若原生同时将键盘高度计入 `--aa-inset-bottom` 会造成双重扣除 | 对话页底部开/合输入法（正文紧贴输入框上方，无顶部大面积纯黑空白）、终端面板开键盘不压扁、切至云盘/设备设置网页 `<input>` 仍可正常避让键盘 |
+| **M144+** | CSS `overscroll-behavior` 开始对非滚动 `overflow: hidden` 元素生效（如 `.truncate` 文件名），通配声明会锁死触摸滚动链 | 对话侧边面板（文件树、Git 改动、代码预览）直接按住截断文字垂直拖动、横向代码块滚动、Sheet 拖拽关闭不冲突 |
+
+### 查看与多版本测试建议
+
+```bash
+# 查看当前模拟器或真机实际生效的 Android System WebView 版本
+adb shell dumpsys webviewupdate | grep -E "Current WebView package|Preferred WebView package"
+```
+
+- **优先方案**：至少在 **旧版 WebView（`≤ M138`）** 与 **最新正式版 WebView（`≥ M144`）** 两套环境各跑一遍核心链路（可在另一台 AVD 上升级 Android System WebView，或在真机上安装最新正式版 WebView 实测）。
+- **补充方案**：若本地仅有一套旧版模拟器，对纯 Web 嵌入层的 CSS / 触摸滚动链改动可同步使用高版本 Chromium（如 Playwright 真触摸模式）做对照实测，并在交付说明中明确列出已测 WebView 版本与仍待真机新版 WebView 复核的项。
+
 ## CI 正式签名与发布配置
 
 Release 构建（`:app:assembleRelease` / `:app:bundleRelease`）**严禁静默回退到 debug 签名**，同时会强制校验 `app/src/main/assets/web-embed/index.html` 与 `_next/static/` 已就绪。
@@ -73,8 +93,8 @@ Release 构建（`:app:assembleRelease` / `:app:bundleRelease`）**严禁静默�
 | Key Alias | `ANDROID_KEY_ALIAS` | `-Paa.keyAlias` | 签名密钥别名 |
 | Key 密码 | `ANDROID_KEY_PASSWORD` | `-Paa.keyPassword` | 私钥密码 |
 | 允许未签名 Dry-Run | `AA_ALLOW_UNSIGNED_RELEASE=1` | `-Paa.allowUnsignedRelease=true` | 仅限未配置任何正式签名变量时的 CI dry-run；缺签名且未显式允许时构建直接失败 |
-| 版本名 | `AA_ANDROID_VERSION_NAME` | `-Paa.versionName` | 默认 `3.0.0-alpha.1` |
-| 版本号 | `AA_ANDROID_VERSION_CODE` | `-Paa.versionCode` | 正整数（默认 `1`），供 CI 按发版递增或基于 semver/run_number 注入 |
+| 版本名 | `AA_ANDROID_VERSION_NAME` | `-Paa.versionName` | 默认由 `bump-v3-version.mjs` 同步（当前 `3.0.0-beta.9`） |
+| 版本号 | `AA_ANDROID_VERSION_CODE` | `-Paa.versionCode` | 正整数（按 SemVer 自动派生，当前 `300002009`），供 CI 覆写 |
 | JPush AppKey | `AA_JPUSH_APP_KEY` | `-Paa.jpushAppKey` | 可选；未配置时推送自动降级为 NoOp |
 | MeshCall JVM 源码目录 | `MESHCALL_JVM_DIR` | `-Paa.meshcallJvmDir` | Linux CI 检出 `meshcall-jvm` 0.5.1 的路径 |
 

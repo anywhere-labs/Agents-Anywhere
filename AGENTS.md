@@ -10,15 +10,15 @@ Agents Anywhere 是一个跨设备的开源 Agent 工作台（当前主线为 **
 
 | 目录 | 内容 | 技术栈 |
 | --- | --- | --- |
-| `connector-v3/` | 工作设备侧主机与 `anywhere-cli`：MeshCall 服务、本地直连、8 位安全码配对（SAS）、原生直连模型网关、`serve --rpc` 与 CLI；契约由代码生成，见 [v3 架构提案](docs/v3/next-architecture-proposal.md) | TypeScript、Yarn、Node ≥ 22.5 |
-| `server-v3/` | 控制面服务端：账号/OIDC、设备路由发票、云盘与短链、分享、APNs/JPush 推送与灵动岛更新；契约在 `server-v3/generated/` | Python 3.12、FastAPI、PostgreSQL、Redis、Alembic、uv |
+| `connector-v3/` | 工作设备侧主机与 `anywhere-cli`（另有自己的 [connector-v3/AGENTS.md](connector-v3/AGENTS.md)）：三层 MeshCall 服务（Local / Remote / LAN）、本地直连、8 位安全码配对（SAS）、原生直连模型网关、`serve --rpc` 与 CLI；契约由代码生成，见 [v3 全栈架构参考](docs/zh-CN/architecture.md)（[English](docs/en/architecture.md)） | TypeScript、Yarn、Node ≥ 22.5 |
+| `server-v3/` | 控制面服务端（另有自己的 [server-v3/AGENTS.md](server-v3/AGENTS.md)）：账号/OIDC、设备路由发票、云盘与短链、分享、APNs/JPush 推送与灵动岛更新；契约在 `server-v3/generated/` | Python 3.12、FastAPI、PostgreSQL、Redis、Alembic、uv |
 | `web-v3/` | Web 客户端（另有自己的 [web-v3/AGENTS.md](web-v3/AGENTS.md)），同时是 Desktop v3 与移动端 `out-mobile` 的静态导出源 | Next.js 16、React 19、TypeScript、Yarn |
 | `desktop-v3/` | 桌面客户端（Electron），托管或附着本机 `connector-v3` | Electron、TypeScript、Yarn |
 | `ios-v3/` | 原生 iOS / iPadOS / iPhone Duo 折叠屏客户端（Liquid Glass 壳层、`AAClientCore`、灵动岛与推送扩展）；见 [ios-v3/README.md](ios-v3/README.md) | Swift 6、SwiftUI / UIKit、Xcode 26+ |
 | `android-v3/` | 原生 Android 手机 / 平板 / 折叠屏客户端（Jetpack Compose + Liquid Glass 壳层、`:core`、实时通知与按需后台保活）；见 [android-v3/README.md](android-v3/README.md) | Kotlin、Jetpack Compose、Gradle、JDK 17 |
 | `orches-cli/` | 原生 Go 编写的 `orches` CLI（零外部依赖、短句柄与隐式上次会话、幂等发送、本机回环直连快路径，并随 Desktop v3 打包分发） | Go ≥ 1.24（纯标准库） |
 | `vendor/aap/` | 打包好的 `@anywhere-labs/aap` 与 `aap-adapter-acp`（只含编译产物；源码在 [`anywhere-labs/anywhere-agent-protocol`](https://github.com/anywhere-labs/anywhere-agent-protocol)），来源与校验见 [vendor/aap/README.md](vendor/aap/README.md) | tarball |
-| `contracts/aa-v3/` | 跨端共享 SSOT 契约与确定性测试向量（SAS、会话合并、协作者 ACL、16 色板、LAN 隧道证明） | JSON / 文档 |
+| `contracts/aa-v3/` | 跨端共享 SSOT 契约与确定性测试向量（SAS、会话合并、协作者 ACL、16 色板、`@` 引用胶囊、LAN 隧道证明） | JSON / 文档 |
 | `docker/` | v3 自托管 Compose（`docker/v3/`）与本地开发测试 Postgres/Redis（`docker/docker-compose.local.yml`） | Docker Compose |
 | `changelog/` | 应用内「关于 › 更新日志」的双语版本数据源（由 `web-v3` 编译为 `lib/generated/changelog.ts`） | JSON / Markdown |
 | `skills/` | 官方 Agent Skill（`skills/agents-anywhere/`），供 `orches` 与外部 Agent 安装使用 | Markdown |
@@ -49,11 +49,15 @@ Agents Anywhere 是一个跨设备的开源 Agent 工作台（当前主线为 **
 - Server 测试需要 PostgreSQL 与 Redis：通过 `AA_CONTROL_TEST_DB_URL` 指向一个名字含 `test` 的一次性数据库（本地用 `docker/docker-compose.local.yml`），测试会清空该库的所有表，绝不能指向开发库或生产库，也不要把生产 URL 带进测试进程。
 - Headless 检查通过，不等于真实安装、OAuth 回调或远程 Agent 会话已经验证。汇报时要如实区分「已实测项」与「未实测项」。
 - 跨端同步工具：
-  - 同步上游 AAP：`scripts/sync-vendor-aap.sh <anywhere-agent-protocol 检出路径>`（自动构建、打包 5 个 tarball、更新 `vendor/aap/README.md` SHA-256、执行 `scripts/verify-vendor-aap.sh` 并重装依赖）；
+  - 同步上游 AAP：`scripts/sync-vendor-aap.sh <anywhere-agent-protocol 检出路径>`（自动构建、打包 6 个 tarball、更新 `vendor/aap/README.md` SHA-256、执行 `scripts/verify-vendor-aap.sh` 并重装依赖）；
   - 升级 v3 版本：`node scripts/bump-v3-version.mjs <version>`（并用 `--check` 校验全端一致）；
+  - 双语文档按块校对：`node scripts/docs-blocks.mjs check`（校验 `zh-CN` / `en` 块映射与 `docs/blocks.lock.json` 防漂移、断链与版本号一致；逐块审阅用 `review --stale`，校对后执行 `lock`）；
   - 生成的契约和客户端（`connector-v3/generated/`、`server-v3/generated/`、`web-v3/lib/generated/`、`desktop-v3/src/generated/`、`ios-v3/Packages/AAClientCore/Sources/AAClientCore/Generated/`、`android-v3/core/src/main/kotlin/dev/agentsanywhere/v3/core/generated/`）以及 `contracts/aa-v3/` 中的共享 SSOT 契约一起提交，改了服务签名或共享规则就要同步更新并跑全端测试。
 - `web-v3` 移动端 WebView 隔离红线：只针对移动端嵌入页的样式或降级补丁必须严格限定在 `app/globals.css` 的 `html[data-mobile-embed="true"]` 作用域或 `components/mobile-embed/*` 内，**禁止**写进通用基础原语（`web-v3/components/ui/*`）以免误伤桌面端与 Web 端体验（由 `web-v3/tests/design-discipline.test.ts` 强制守护）。
+- **Android 多版本 System WebView 验证要求**：Android 真机上的 System WebView 独立于系统版本持续升级（常见 M139+ / M144+），而本地模拟器镜像自带的 WebView 往往偏旧（如 M133），不同里程碑在 `WindowInsets.Type.ime()` 视口缩放（M139+）与 `overflow: hidden` 上的 `overscroll-behavior` 滚动链行为（M144+）存在破坏性差异。凡改动 Android WebView 宿主、输入法跟滚、安全区、`AASheet` 嵌入面板或 `web-v3` 移动端嵌入 CSS/滚动逻辑时，**务必尽量覆盖多个 WebView 版本区间（旧版 `≤ M138` 与新版 `≥ M139 / ≥ M144`）**，并在验证汇报中写明实测设备/模拟器的具体 WebView 版本与未覆盖版本；详见 [android-v3/README.md](android-v3/README.md#多版本-android-system-webview-兼容性测试)。
 - CI（`.github/workflows/ci.yml`）按改动路径运行 `connector-v3`、`server-v3`、`web-v3`、`desktop-v3`、`orches-cli` 与 `ios-v3`（`AAClientCore` 契约与单元测试）检查；`contracts/aa-v3/`、`vendor/aap/` 或公共 workflow 改动会连带触发关联检查；Android 完整编译与 iOS Xcode 真机归档依靠本地检查与 `release-v3.yml`。
+
+- **跨端修改的规则**与目录规范：各子目录已有自己的 `AGENTS.md`（`connector-v3/`、`server-v3/`、`web-v3/`），动手前先读对应目录的好例子、反例与预置空抽屉；任何 PR 若修改 `>1500` 行文件超过 50 行，遵循「碰了就搬一块」，顺手把涉及职责迁入目标子模块。全仓只保留两条硬墙（① 服务端安全默认值配错即拒绝/启动失败；② 严禁恒真空转的守护测试），其余结构优化通过正面引导推进。
 
 ## 跨端修改的规则
 
@@ -102,7 +106,7 @@ v3 已进入多端生产运行期（Desktop / Web / Connector / Server / iOS / A
 
 ## 提交与 PR
 
-- 从最新的 `main` 创建分支，分支名为 `<type>/<domain>/<topic>`：type 与提交信息的类型一致（`feat`、`fix`、`docs`、`chore`、`refactor` 等）；domain 用缩写：`fe`（Web）、`be`（Server）、`con`（Connector）、`dsk`（Desktop）、`apk`（Android）、`ios`、`cli`（Orches CLI）、`docs`、`all`，同时涉及多个 domain 时用 `+` 连接。例如 `feat/con+fe/oh-my-pi-support`、`fix/ios/lan-pairing`。
+- 从最新的 `main` 创建分支，分支名为 `<type>/<domain>/<topic>`：type 与提交信息的类型一致（`feat`、`fix`、`docs`、`chore`、`refactor` 等）；domain 用缩写：`fe`（Web）、`be`（Server）、`conn`（Connector）、`dsk`（Desktop）、`apk`（Android）、`ios`、`cli`（Orches CLI）、`docs`、`all`，同时涉及多个 domain 时用 `+` 连接。例如 `feat/conn+fe/oh-my-pi-support`、`fix/ios/lan-pairing`。分支名中 Connector 用 `conn` 而不是 `con`：`con` 是 Windows 的保留设备名，`feat/con/<topic>` 这类分支在 Windows 检出上建不出来（提交信息的 Conventional Commits 作用域如 `fix(con):` 不涉及文件路径，不受影响）。
 - 提交信息使用 Conventional Commits，并带上作用域，例如 `fix(fe): ...`、`feat(android): ...`、`docs(all): ...`。正文可以用中文或英文。
 - 用户能感知到的改动，要在同一个 PR 里更新 [CHANGELOG.md](CHANGELOG.md)，规则见上一节。
 - 一个 PR 只做一件事。不要顺手提交与任务无关的本地改动、部署检查点或调试产物（`.local-dev/`、截图、日志）。

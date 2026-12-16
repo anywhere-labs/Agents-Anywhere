@@ -20,7 +20,10 @@ import path from "node:path";
 import { AapError } from "@anywhere-labs/aap";
 
 import {
-  WbipcClient,
+  connectWbipcWithAutoStart,
+  type WorkBuddyAppLauncher,
+} from "./launcher.js";
+import {
   WbipcError,
   readWorkBuddyLocalDeviceId,
   resolveWorkBuddyConfigDir,
@@ -38,6 +41,8 @@ const MAX_WS_LINE_CHARS = 4_000_000;
 const DEFAULT_CONNECT_TIMEOUT_MS = 12_000;
 const DEFAULT_RPC_TIMEOUT_MS = 12_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 20_000;
+const DEFAULT_AUTO_START_ONLINE_WAIT_MS = 12_000;
+const DEFAULT_AUTO_START_ONLINE_POLL_MS = 1_000;
 const CREDENTIAL_REFRESH_SKEW_MS = 60_000;
 
 const MAC_KEY_ORDER = [
@@ -124,6 +129,14 @@ export interface WorkBuddyChannelOptions {
   configDir?: string;
   targetDeviceId?: string;
   deviceName?: string;
+  /** Auto-launch installed WorkBuddy Desktop when wbipc is not running (default: true). */
+  autoStart?: boolean;
+  launchTimeoutMs?: number;
+  launchPollIntervalMs?: number;
+  onlineReadyTimeoutMs?: number;
+  onlinePollIntervalMs?: number;
+  appPaths?: readonly string[];
+  launchApp?: WorkBuddyAppLauncher;
   connectWbipc?: (signal?: AbortSignal) => Promise<WbipcClientLike>;
   createWebSocket?: (url: string) => WebSocket;
   fetchImpl?: typeof fetch;
@@ -318,7 +331,9 @@ export class WorkBuddyChannel implements WorkBuddyTransport {
   private readonly configDir: string;
   private readonly explicitTargetDeviceId: string | undefined;
   private readonly deviceName: string;
-  private readonly connectWbipcFn: (signal?: AbortSignal) => Promise<WbipcClientLike>;
+  private readonly connectWbipcFn: (signal?: AbortSignal) => Promise<{ client: WbipcClientLike; autoLaunched: boolean }>;
+  private readonly onlineReadyTimeoutMs: number;
+  private readonly onlinePollIntervalMs: number;
   private readonly createWebSocketFn: (url: string) => WebSocket;
   private readonly fetchImpl: typeof fetch;
   private readonly now: () => number;
@@ -339,14 +354,25 @@ export class WorkBuddyChannel implements WorkBuddyTransport {
     this.explicitTargetDeviceId =
       options.targetDeviceId?.trim() || this.env.WORKBUDDY_TARGET_DEVICE_ID?.trim() || undefined;
     this.deviceName = options.deviceName?.trim() || `Agents Anywhere (${os.hostname()})`;
+    this.onlineReadyTimeoutMs = options.onlineReadyTimeoutMs ?? DEFAULT_AUTO_START_ONLINE_WAIT_MS;
+    this.onlinePollIntervalMs = options.onlinePollIntervalMs ?? DEFAULT_AUTO_START_ONLINE_POLL_MS;
     this.connectWbipcFn =
-      options.connectWbipc ??
-      ((signal) =>
-        WbipcClient.connect({
-          configDir: this.configDir,
-          env: this.env,
-          ...(signal ? { signal } : {}),
-        }));
+      options.connectWbipc && options.autoStart !== true && !options.launchApp
+        ? async (signal) => ({ client: await options.connectWbipc!(signal), autoLaunched: false })
+        : (signal) =>
+            connectWbipcWithAutoStart({
+              configDir: this.configDir,
+              env: this.env,
+              ...(options.autoStart !== undefined ? { autoStart: options.autoStart } : {}),
+              ...(options.launchTimeoutMs !== undefined ? { launchTimeoutMs: options.launchTimeoutMs } : {}),
+              ...(options.launchPollIntervalMs !== undefined ? { pollIntervalMs: options.launchPollIntervalMs } : {}),
+              ...(options.appPaths ? { appPaths: options.appPaths } : {}),
+              ...(options.connectWbipc ? { connectWbipc: options.connectWbipc } : {}),
+              ...(options.launchApp ? { launchApp: options.launchApp } : {}),
+              ...(options.now ? { now: options.now } : {}),
+              ...(options.onStderr ? { onStderr: options.onStderr } : {}),
+              ...(signal ? { signal } : {}),
+            });
     this.createWebSocketFn = options.createWebSocket ?? ((url) => new WebSocket(url));
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.now = options.now ?? Date.now;
@@ -451,7 +477,7 @@ export class WorkBuddyChannel implements WorkBuddyTransport {
   }
 
   private async establish(signal?: AbortSignal): Promise<void> {
-    const ipc = await this.connectWbipcFn(signal);
+    const { client: ipc, autoLaunched } = await this.connectWbipcFn(signal);
     let uid: string;
     let accountLabel: string;
     let targetDeviceId: string;
@@ -462,61 +488,134 @@ export class WorkBuddyChannel implements WorkBuddyTransport {
     const clientDeviceId = crypto.randomUUID();
 
     try {
-      const accountRes = await ipc.httpFetch<{ accounts?: Array<Record<string, unknown>> }>(
-        "GET",
-        "/console/accounts",
-        undefined,
-        { timeoutMs: 15_000, ...(signal ? { signal } : {}) },
-      );
-      const accounts = Array.isArray(accountRes.accounts) ? accountRes.accounts : [];
-      const account = accounts.find((a) => a.type === "personal") ?? accounts[0];
-      uid = typeof account?.uid === "string" ? account.uid.trim() : "";
-      if (!uid) {
+      const onlineDeadlineAt = autoLaunched ? this.now() + this.onlineReadyTimeoutMs : this.now();
+      const waitRetryTick = async (): Promise<boolean> => {
+        if (!autoLaunched || this.closed || signal?.aborted || this.now() >= onlineDeadlineAt) {
+          return false;
+        }
+        const waitMs = Math.min(this.onlinePollIntervalMs, Math.max(0, onlineDeadlineAt - this.now()));
+        if (waitMs <= 0) return false;
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            signal?.removeEventListener("abort", onAbort);
+            resolve();
+          }, waitMs);
+          const onAbort = () => {
+            clearTimeout(timer);
+            reject(new AapError("cancelled", "WorkBuddy connection cancelled."));
+          };
+          signal?.addEventListener("abort", onAbort, { once: true });
+        });
+        return !this.closed && !signal?.aborted;
+      };
+      const isColdStartTransientWbipcError = (err: unknown): boolean =>
+        err instanceof WbipcError &&
+        (err.code === "E_UPSTREAM" ||
+          err.code === "E_INTERNAL" ||
+          err.code === "E_TIMEOUT" ||
+          err.code === "E_METHOD_UNKNOWN");
+      const httpFetchWithColdStartRetry = async <T = Record<string, unknown>>(
+        method: "GET" | "POST",
+        urlPath: string,
+        body?: Record<string, unknown>,
+      ): Promise<T> => {
+        while (true) {
+          try {
+            return await ipc.httpFetch<T>(method, urlPath, body, {
+              timeoutMs: 15_000,
+              ...(signal ? { signal } : {}),
+            });
+          } catch (err) {
+            if (isColdStartTransientWbipcError(err) && (await waitRetryTick())) {
+              continue;
+            }
+            throw err;
+          }
+        }
+      };
+
+      while (true) {
+        const accountRes = await httpFetchWithColdStartRetry<{ accounts?: Array<Record<string, unknown>> }>(
+          "GET",
+          "/console/accounts",
+        );
+        const accounts = Array.isArray(accountRes.accounts) ? accountRes.accounts : [];
+        const account = accounts.find((a) => a.type === "personal") ?? accounts[0];
+        uid = typeof account?.uid === "string" ? account.uid.trim() : "";
+        if (uid) {
+          accountLabel =
+            typeof account?.nickname === "string" && account.nickname.trim() ? account.nickname.trim() : "WorkBuddy";
+          break;
+        }
+        if (await waitRetryTick()) {
+          continue;
+        }
         throw new AapError("unauthenticated", "WorkBuddy Desktop is not signed in. Sign in to WorkBuddy Desktop and try again.", {
           details: { reason: "agent_auth_required" },
         });
       }
-      accountLabel =
-        typeof account?.nickname === "string" && account.nickname.trim() ? account.nickname.trim() : "WorkBuddy";
 
-      const devicesRes = await ipc.httpFetch<{ devices?: Array<Record<string, unknown>> }>(
-        "GET",
-        "/console/as/conversation-sync/devices/online",
-        undefined,
-        { timeoutMs: 15_000, ...(signal ? { signal } : {}) },
-      );
-      const allDevices = Array.isArray(devicesRes.devices) ? devicesRes.devices : [];
       const localDeviceId = await readWorkBuddyLocalDeviceId(this.configDir);
       const desiredId = this.explicitTargetDeviceId ?? localDeviceId;
 
       let chosen: Record<string, unknown> | undefined;
-      if (desiredId) {
-        chosen = allDevices.find((d) => d.deviceId === desiredId);
-        if (chosen && (Number(chosen.remoteViewFlag) !== 1 || chosen.onlineFlag === false || chosen.onlineFlag === 0)) {
-          throw new AapError(
-            "internal",
-            "WorkBuddy remote access is turned off on this computer. Open WorkBuddy Desktop Settings and enable 'Allow mobile access to this device'.",
-            { details: { reason: "workbuddy_remote_disabled" } },
-          );
-        }
-        if (!chosen && !this.explicitTargetDeviceId) {
-          // Local device id not present in online list — surface an actionable error rather than silently hijacking another machine.
-          throw new AapError(
-            "internal",
-            "This computer's WorkBuddy instance is not online for remote sync. Make sure WorkBuddy Desktop is running and 'Allow mobile access to this device' is enabled.",
-            { details: { reason: "workbuddy_remote_disabled" } },
-          );
-        }
-      } else {
-        chosen = allDevices.find(
-          (d) =>
-            d.deviceType === "local" &&
-            Number(d.remoteViewFlag) === 1 &&
-            d.onlineFlag !== false &&
-            d.onlineFlag !== 0 &&
-            typeof d.deviceId === "string" &&
-            d.deviceId.trim() !== "",
+      while (true) {
+        const devicesRes = await httpFetchWithColdStartRetry<{ devices?: Array<Record<string, unknown>> }>(
+          "GET",
+          "/console/as/conversation-sync/devices/online",
         );
+        const allDevices = Array.isArray(devicesRes.devices) ? devicesRes.devices : [];
+
+        if (desiredId) {
+          chosen = allDevices.find((d) => d.deviceId === desiredId);
+          // If the user explicitly turned off remote access (`remoteViewFlag === 0`), fail immediately without waiting.
+          if (chosen && Number(chosen.remoteViewFlag) !== 1) {
+            throw new AapError(
+              "internal",
+              "WorkBuddy remote access is turned off on this computer. Open WorkBuddy Desktop Settings and enable 'Allow mobile access to this device'.",
+              { details: { reason: "workbuddy_remote_disabled" } },
+            );
+          }
+          const isOnlineNow = Boolean(
+            chosen && chosen.onlineFlag !== false && chosen.onlineFlag !== 0,
+          );
+          if (isOnlineNow) {
+            break;
+          }
+          // Right after auto-launching WorkBuddy Desktop, its own edge-sync registration can lag wbipc by a few seconds.
+          if (await waitRetryTick()) {
+            continue;
+          }
+          if (chosen && (chosen.onlineFlag === false || chosen.onlineFlag === 0)) {
+            throw new AapError(
+              "internal",
+              "WorkBuddy remote access is turned off on this computer. Open WorkBuddy Desktop Settings and enable 'Allow mobile access to this device'.",
+              { details: { reason: "workbuddy_remote_disabled" } },
+            );
+          }
+          if (!chosen && !this.explicitTargetDeviceId) {
+            // Local device id not present in online list — surface an actionable error rather than silently hijacking another machine.
+            throw new AapError(
+              "internal",
+              "This computer's WorkBuddy instance is not online for remote sync. Make sure WorkBuddy Desktop is running and 'Allow mobile access to this device' is enabled.",
+              { details: { reason: "workbuddy_remote_disabled" } },
+            );
+          }
+          break;
+        } else {
+          chosen = allDevices.find(
+            (d) =>
+              d.deviceType === "local" &&
+              Number(d.remoteViewFlag) === 1 &&
+              d.onlineFlag !== false &&
+              d.onlineFlag !== 0 &&
+              typeof d.deviceId === "string" &&
+              d.deviceId.trim() !== "",
+          );
+          if (chosen || !(await waitRetryTick())) {
+            break;
+          }
+        }
       }
 
       if (!chosen || typeof chosen.deviceId !== "string" || !chosen.deviceId) {
@@ -535,7 +634,7 @@ export class WorkBuddyChannel implements WorkBuddyTransport {
       appVersion = typeof chosen.appVersion === "string" && chosen.appVersion.trim() ? chosen.appVersion.trim() : null;
       isLocalMachine = Boolean(localDeviceId && targetDeviceId === localDeviceId);
 
-      creds = await ipc.httpFetch<WorkBuddyChannelCredentials>(
+      creds = await httpFetchWithColdStartRetry<WorkBuddyChannelCredentials>(
         "POST",
         "/edge-cloud/credentials",
         {
@@ -547,7 +646,6 @@ export class WorkBuddyChannel implements WorkBuddyTransport {
           scopes: [`executor:${targetDeviceId}`],
           chSdkVersion: "2.3.1",
         },
-        { timeoutMs: 15_000, ...(signal ? { signal } : {}) },
       );
     } finally {
       ipc.close();

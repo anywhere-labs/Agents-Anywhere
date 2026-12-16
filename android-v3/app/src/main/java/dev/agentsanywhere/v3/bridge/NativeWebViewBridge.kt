@@ -5,6 +5,7 @@ import android.app.Application
 import android.content.Context
 import android.content.MutableContextWrapper
 import android.graphics.Color
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -14,6 +15,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.JsPromptResult
@@ -28,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import dev.agentsanywhere.v3.BuildConfig
@@ -84,6 +87,223 @@ internal object WebViewTouchInterceptPolicy {
     }
 }
 
+/**
+ * Zero-allocation fast-path extractor for `chrome.gesture_lock` envelopes so `WebMessageListener`
+ * and `JavascriptInterface` callbacks can update [HorizontalGestureLockState] immediately on the
+ * callback thread (before Compose `PointerEventPass.Initial` crosses `touchSlop`), without parsing
+ * unrelated large bridge payloads twice.
+ */
+internal object WebGestureLockFastPath {
+    private const val TYPE_MARKER = "chrome.gesture_lock"
+    private const val MAX_ENVELOPE_CHARS = 512
+
+    fun extractHorizontalLockOrNull(rawJson: String): Boolean? {
+        if (rawJson.length > MAX_ENVELOPE_CHARS || !rawJson.contains(TYPE_MARKER)) return null
+        val msg = WebToNativeMessage.parseJson(rawJson) as? WebToNativeMessage.ChromeGestureLock ?: return null
+        return msg.horizontal
+    }
+}
+
+/** Viewport-pixel rectangle of an active horizontally scrolled WebView container (`scrollLeft > 1`). */
+internal data class HorizontalScrollRegion(
+    val leftPx: Float,
+    val topPx: Float,
+    val rightPx: Float,
+    val bottomPx: Float,
+) {
+    fun contains(localX: Float, localY: Float): Boolean =
+        localX >= leftPx && localX <= rightPx && localY >= topPx && localY <= bottomPx
+
+    companion object {
+        /** Parses semicolon-separated `"left,top,right,bottom"` physical-pixel rects reported by WebView. */
+        fun parsePacked(packed: String): List<HorizontalScrollRegion> {
+            if (packed.isBlank()) return emptyList()
+            val out = ArrayList<HorizontalScrollRegion>(4)
+            for (entry in packed.split(';')) {
+                if (entry.isBlank()) continue
+                val parts = entry.split(',')
+                if (parts.size != 4) continue
+                val left = parts[0].toFloatOrNull() ?: continue
+                val top = parts[1].toFloatOrNull() ?: continue
+                val right = parts[2].toFloatOrNull() ?: continue
+                val bottom = parts[3].toFloatOrNull() ?: continue
+                if (right > left && bottom > top) {
+                    out.add(HorizontalScrollRegion(left, top, right, bottom))
+                }
+            }
+            return out
+        }
+    }
+}
+
+/**
+ * Thread-safe horizontal-scroll gesture lock state for [NativeWebViewBridge].
+ *
+ * Combines two complementary layers:
+ * 1. `chrome.gesture_lock` (`aa.native/3` protocol signal sent on `touchstart`/`touchend`), updated
+ *    synchronously on the bridge callback thread.
+ * 2. Pre-touch [scrolledRegions] reported whenever a horizontal container (wide Markdown table or
+ *    code block) actually scrolls right (`scrollLeft > 1`), giving 0ms synchronous hit-testing at
+ *    `ACTION_DOWN` so even cold starts, 120Hz phones (8.3ms first `MOVE` frame), or busy AI
+ *    streaming frames never lose the multi-process Chromium IPC race against `SidebarDrawer`.
+ *
+ * Unconditionally cleared on `ACTION_UP`/`ACTION_CANCEL` (touch lock) and on reload, route change,
+ * destroy, renderer crash, or host detach (both touch lock and cached regions).
+ */
+internal class HorizontalGestureLockState {
+    private val lock = Any()
+    @Volatile private var locked: Boolean = false
+    @Volatile private var scrolledRegions: List<HorizontalScrollRegion> = emptyList()
+    private var touchActive: Boolean = false
+
+    val isLocked: Boolean get() = locked
+    val activeRegions: List<HorizontalScrollRegion> get() = scrolledRegions
+
+    fun onTouchEvent(actionMasked: Int): Boolean = synchronized(lock) {
+        when (actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                touchActive = true
+                // Start every fresh touch unlocked until Web reports whether the touch landed inside
+                // a horizontally scrolled container.
+                locked = false
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                touchActive = false
+                locked = false
+            }
+        }
+        locked
+    }
+
+    fun onWebGestureLock(horizontal: Boolean): Boolean = synchronized(lock) {
+        if (!horizontal) {
+            locked = false
+        } else if (touchActive) {
+            locked = true
+        }
+        // Ignore stale `horizontal=true` arriving after `ACTION_UP`/`ACTION_CANCEL` (e.g. a fast tap)
+        // so delayed IPC can never leave the drawer stuck locked for a later swipe.
+        locked
+    }
+
+    fun updateScrolledRegions(packed: String) {
+        scrolledRegions = HorizontalScrollRegion.parsePacked(packed)
+    }
+
+    fun isPointInScrolledRegion(localX: Float, localY: Float): Boolean {
+        val snapshot = scrolledRegions
+        if (snapshot.isEmpty()) return false
+        for (region in snapshot) {
+            if (region.contains(localX, localY)) return true
+        }
+        return false
+    }
+
+    fun reset(): Boolean = synchronized(lock) {
+        touchActive = false
+        locked = false
+        scrolledRegions = emptyList()
+        false
+    }
+}
+
+/**
+ * Pure, unit-testable policy preventing Android System WebView M139+ from double-counting soft
+ * keyboard (`WindowInsets.Type.ime()`) insets when native Compose chrome ALREADY reserves IME
+ * bottom clearance in `--aa-inset-bottom` (Conversation `Composer`, Terminal `TerminalExtraKeysBar`).
+ *
+ * Starting in Chromium M139 (and expanded in M144), `AwDisplayCutoutController` intercepts
+ * `WindowInsets.Type.ime()` and shrinks the WebView visual viewport — and with
+ * `interactive-widget=resizes-content`, also shrinks the layout viewport (`el.clientHeight` /
+ * `100dvh`) — by `imeHeight`. Combining that shrink with `--aa-inset-bottom = imeHeight + barHeight`
+ * double-counts the keyboard and pushes the entire chat thread above the top of the screen.
+ */
+internal object WebViewImeViewportPolicy {
+    const val OVERLAYS_CONTENT = "overlays-content"
+    const val RESIZES_CONTENT = "resizes-content"
+
+    fun interactiveWidgetDirective(suppressWebViewImeInsets: Boolean): String =
+        if (suppressWebViewImeInsets) OVERLAYS_CONTENT else RESIZES_CONTENT
+
+    fun rewriteViewportContent(currentContent: String, suppressWebViewImeInsets: Boolean): String {
+        val desired = "interactive-widget=${interactiveWidgetDirective(suppressWebViewImeInsets)}"
+        val tokens = currentContent
+            .split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("interactive-widget=", ignoreCase = true) }
+        return (tokens + desired).joinToString(", ")
+    }
+
+    fun viewportInteractiveWidgetJs(suppressWebViewImeInsets: Boolean): String {
+        val directive = interactiveWidgetDirective(suppressWebViewImeInsets)
+        return "(function(){" +
+            "var m=document.querySelector('meta[name=\"viewport\"]');" +
+            "if(!m)return;" +
+            "var c=m.getAttribute('content')||'';" +
+            "var t='interactive-widget=$directive';" +
+            "var parts=c.split(',').map(function(s){return s.trim();}).filter(function(s){return s&&!/^interactive-widget=/i.test(s);});" +
+            "parts.push(t);" +
+            "var next=parts.join(', ');" +
+            "if(c!==next)m.setAttribute('content',next);" +
+            "})();"
+    }
+}
+
+internal fun stripPlatformImeInsets(insets: WindowInsets): WindowInsets {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return insets
+    val ime = insets.getInsets(WindowInsets.Type.ime())
+    val imeVisible = insets.isVisible(WindowInsets.Type.ime())
+    if (ime == android.graphics.Insets.NONE && !imeVisible) return insets
+    // Never call `setInsetsIgnoringVisibility(Type.ime(), ...)` — Android throws IllegalArgumentException for IME.
+    return WindowInsets.Builder(insets)
+        .setInsets(WindowInsets.Type.ime(), android.graphics.Insets.NONE)
+        .setVisible(WindowInsets.Type.ime(), false)
+        .build()
+}
+
+internal fun stripCompatImeInsets(insets: WindowInsetsCompat): WindowInsetsCompat {
+    val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+    val imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
+    if (ime == androidx.core.graphics.Insets.NONE && !imeVisible) return insets
+    val platform = insets.toWindowInsets()
+    if (platform != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        return WindowInsetsCompat.toWindowInsetsCompat(stripPlatformImeInsets(platform))
+    }
+    return WindowInsetsCompat.Builder(insets)
+        .setInsets(WindowInsetsCompat.Type.ime(), androidx.core.graphics.Insets.NONE)
+        .build()
+}
+
+/**
+ * [WebView] subclass that strips `WindowInsets.Type.ime()` BEFORE dispatching insets into Chromium's
+ * internal `AwDisplayCutoutController` listener (and from `getRootWindowInsets()`) whenever native
+ * chrome owns IME spacing (`suppressImeInsets = true`). Preserves `statusBars`, `navigationBars`,
+ * and `displayCutout`, and never overwrites Chromium's `OnApplyWindowInsetsListener`.
+ */
+internal class ImeFilteredWebView(context: Context) : WebView(context) {
+    @Volatile var suppressImeInsets: Boolean = false
+
+    fun setSuppressImeInsetsAndRefresh(suppress: Boolean) {
+        if (suppressImeInsets == suppress) return
+        suppressImeInsets = suppress
+        if (isAttachedToWindow) {
+            requestApplyInsets()
+        }
+    }
+
+    override fun dispatchApplyWindowInsets(insets: WindowInsets): WindowInsets {
+        if (!suppressImeInsets) return super.dispatchApplyWindowInsets(insets)
+        val stripped = stripPlatformImeInsets(insets)
+        val result = super.dispatchApplyWindowInsets(stripped)
+        return if (result.isConsumed) result else insets
+    }
+
+    override fun getRootWindowInsets(): WindowInsets? {
+        val raw = super.getRootWindowInsets() ?: return null
+        return if (suppressImeInsets) stripPlatformImeInsets(raw) else raw
+    }
+}
+
 class NativeWebViewBridge(
     private val app: Application,
     private val hardwareLayerForBackdrop: Boolean = true,
@@ -102,6 +322,14 @@ class NativeWebViewBridge(
     var sendCollapseForecastActive by mutableStateOf(false); private set
     var canGoBack by mutableStateOf(false); private set
     var chromeModalOpen by mutableStateOf(false); private set
+    /**
+     * Low-latency lock set by Web's `chrome.gesture_lock` when an active touch starts inside a
+     * horizontally scrolled container (e.g., wide Markdown table or fenced code block with
+     * `scrollLeft > 1`). Updated directly on the bridge callback thread so `SidebarDrawer` sees it
+     * before Compose crosses `touchSlop`, and unconditionally cleared on `ACTION_UP`/`ACTION_CANCEL`,
+     * route change, reload, destroy, crash, or host detach.
+     */
+    @Volatile var horizontalGestureLocked: Boolean = false; private set
     var barTitle by mutableStateOf<String?>(null); private set
     var barSubtitle by mutableStateOf<String?>(null); private set
     var barActions by mutableStateOf<List<NativeBarAction>>(emptyList()); private set
@@ -119,6 +347,7 @@ class NativeWebViewBridge(
     @Volatile var deviceFileReader: (suspend (deviceId: String, path: String) -> ByteArray?)? = null
 
     private val outbox = BridgeOutboundQueue()
+    private val gestureLockState = HorizontalGestureLockState()
     private val sendFollow = SendFollowBottomController()
     private val contextWrapper = MutableContextWrapper(app)
     private val main = Handler(Looper.getMainLooper())
@@ -128,6 +357,7 @@ class NativeWebViewBridge(
     private val scrollVisibility = ScrollToBottomVisibilityMachine()
     private var pendingScrollShowRunnable: Runnable? = null
     private var lastSuppressIntentSentMs: Long = 0L
+    @Volatile private var suppressWebViewImeInsets: Boolean = false
 
     private fun cancelPendingScrollShow() {
         pendingScrollShowRunnable?.let { main.removeCallbacks(it) }
@@ -174,10 +404,36 @@ class NativeWebViewBridge(
 
     fun attachActivity(activityContext: Context?) {
         contextWrapper.baseContext = activityContext ?: app
+        if (activityContext == null) {
+            resetHorizontalGestureLock()
+        }
+    }
+
+    private fun resetHorizontalGestureLock() {
+        horizontalGestureLocked = gestureLockState.reset()
+    }
+
+    /**
+     * Returns `true` if a left-edge right-swipe starting at root window pixel `(rootX, rootY)`
+     * should yield to WebView horizontal scrolling (either because `chrome.gesture_lock` already
+     * armed [horizontalGestureLocked] for the active touch, or because `(rootX, rootY)` lands inside
+     * a pre-tracked scrolled horizontal table/code-block viewport band with `scrollLeft > 1`).
+     */
+    fun isHorizontalGestureLockedAt(rootX: Float, rootY: Float): Boolean {
+        if (horizontalGestureLocked) return true
+        val (ox, oy) = hostOriginInRootPx
+        return gestureLockState.isPointInScrolledRegion(rootX - ox, rootY - oy)
+    }
+
+    private fun handleIncomingGestureLockFastPath(rawJson: String) {
+        val horizontal = WebGestureLockFastPath.extractHorizontalLockOrNull(rawJson) ?: return
+        horizontalGestureLocked = gestureLockState.onWebGestureLock(horizontal)
     }
 
     fun destroy() {
+        resetHorizontalGestureLock()
         main.post {
+            resetHorizontalGestureLock()
             cancelSendFollowToBottom()
             cancelPendingScrollShow()
             readyTimeoutRunnable?.let { main.removeCallbacks(it) }
@@ -197,7 +453,8 @@ class NativeWebViewBridge(
     @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface", "ClickableViewAccessibility")
     private fun create() {
         if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)
-        val view = WebView(contextWrapper)
+        val view = ImeFilteredWebView(contextWrapper)
+        view.suppressImeInsets = suppressWebViewImeInsets
         view.setBackgroundColor(Color.TRANSPARENT)
         if (hardwareLayerForBackdrop) {
             // Kyant backdrop records the WebView as a single hardware texture (0 flicker, 0 tile errors).
@@ -213,6 +470,7 @@ class NativeWebViewBridge(
         var downY = Float.NaN
         var dragNotified = false
         view.setOnTouchListener { v, ev ->
+            horizontalGestureLocked = gestureLockState.onTouchEvent(ev.actionMasked)
             WebViewTouchInterceptPolicy.nextDisallowParentIntercept(
                 disallowParentInterceptOnTouch = disallowParentInterceptOnTouch,
                 actionMasked = ev.actionMasked,
@@ -276,6 +534,7 @@ class NativeWebViewBridge(
             ) { _, message, _, isMainFrame, _ ->
                 if (!isMainFrame) return@addWebMessageListener
                 val raw = message.data ?: return@addWebMessageListener
+                handleIncomingGestureLockFastPath(raw)
                 main.post { receiveRaw(raw) }
             }
         }
@@ -292,6 +551,7 @@ class NativeWebViewBridge(
 
     fun load() {
         val view = webView ?: return
+        resetHorizontalGestureLock()
         cancelSendFollowToBottom()
         readyTimeoutRunnable?.let { main.removeCallbacks(it) }
         readyTimeoutRunnable = null
@@ -307,6 +567,7 @@ class NativeWebViewBridge(
 
     /** Called by [WebViewHost] once the underlying WebView is attached into a visible window. */
     fun onHostAttached() {
+        resetHorizontalGestureLock()
         val view = webView ?: return
         when (phase) {
             Phase.Ready -> Unit
@@ -314,6 +575,11 @@ class NativeWebViewBridge(
             is Phase.Failed -> load()
         }
         view.onResume()
+    }
+
+    /** Called by [WebViewHost] when the active host leaves composition so no gesture lock lingers. */
+    fun onHostDetached() {
+        resetHorizontalGestureLock()
     }
 
     private fun armReadyTimeout() {
@@ -382,12 +648,29 @@ class NativeWebViewBridge(
         barActions = emptyList()
         canGoBack = false
         chromeModalOpen = false
+        resetHorizontalGestureLock()
         applyScrollDecision(scrollVisibility.resetToBottom())
         send(NativeToWebMessage.ChromeRoute(route))
     }
 
     /** Current live physical vertical scroll offset (`px`) of the underlying Chromium WebView. */
     fun currentScrollYPx(): Int = webView?.scrollY ?: 0
+
+    /**
+     * Controls whether Chromium's internal `AwDisplayCutoutController` and `<meta name="viewport">`
+     * should ignore soft-keyboard (`Type.ime()`) resizing (`true` on Conversation & Terminal views
+     * where native Compose chrome reserves IME height in `--aa-inset-bottom`, `false` on HTML form
+     * views such as Drive / Device Settings).
+     */
+    fun setSuppressWebViewImeInsets(suppress: Boolean) {
+        val changed = suppressWebViewImeInsets != suppress
+        suppressWebViewImeInsets = suppress
+        val view = webView as? ImeFilteredWebView
+        view?.setSuppressImeInsetsAndRefresh(suppress)
+        if (changed && view != null && isReady) {
+            view.evaluateJavascript(WebViewImeViewportPolicy.viewportInteractiveWidgetJs(suppress), null)
+        }
+    }
 
     /**
      * Executes a synchronous 120Hz [ImeGlideAction] produced by [WebViewImeGlideEngine]:
@@ -660,7 +943,13 @@ class NativeWebViewBridge(
     private inner class LegacyJsInterface {
         @JavascriptInterface
         fun postMessage(json: String) {
+            handleIncomingGestureLockFastPath(json)
             main.post { receiveRaw(json) }
+        }
+
+        @JavascriptInterface
+        fun setHorizontalScrollRegions(packed: String) {
+            gestureLockState.updateScrolledRegions(packed)
         }
     }
 
@@ -669,13 +958,18 @@ class NativeWebViewBridge(
         when (msg) {
             is WebToNativeMessage.Ready -> {
                 Log.i(tag, "bridge ready: protocol=${msg.protocolName} bundle=${msg.version} caps=${msg.capabilities.size}")
+                resetHorizontalGestureLock()
                 phase = Phase.Ready
                 outbox.reset(dropPending = true)
                 outbox.enqueue(NativeToWebMessage.ChromeTheme(lastTheme))
                 outbox.enqueue(NativeToWebMessage.ChromeLocale(lastLocale))
                 lastRoute?.let { outbox.enqueue(NativeToWebMessage.ChromeRoute(it)) }
                 val initial = outbox.markReady()
-                webView?.evaluateJavascript("document.documentElement.style.setProperty('--reading-size','1rem');", null)
+                webView?.evaluateJavascript(
+                    "document.documentElement.style.setProperty('--reading-size','1rem');" +
+                        WebViewImeViewportPolicy.viewportInteractiveWidgetJs(suppressWebViewImeInsets),
+                    null,
+                )
                 if (initial != null) {
                     webView?.evaluateJavascript(BridgeOutboundQueue.javaScriptDispatchCall(initial), null)
                 }
@@ -694,6 +988,12 @@ class NativeWebViewBridge(
             }
             is WebToNativeMessage.ChromeModal -> {
                 chromeModalOpen = msg.open
+                onMessage(msg)
+            }
+            is WebToNativeMessage.ChromeGestureLock -> {
+                // `horizontalGestureLocked` was already updated synchronously via
+                // `handleIncomingGestureLockFastPath` before `main.post`; avoid clobbering a newer
+                // `ACTION_UP` / `ACTION_CANCEL` reset with a delayed Looper message.
                 onMessage(msg)
             }
             is WebToNativeMessage.ChromeActions -> {
@@ -728,6 +1028,28 @@ class NativeWebViewBridge(
             append("r.style.setProperty('--aa-inset-bottom','").append(theme.insets.bottom.toInt()).append("px');")
             append("r.style.setProperty('--aa-inset-left','").append(theme.insets.left.toInt()).append("px');")
             append("r.style.setProperty('--aa-inset-right','").append(theme.insets.right.toInt()).append("px');")
+            // Pre-touch scrolled horizontal-region tracker: mirrors viewport pixel rects of any
+            // horizontally scrolled container (`scrollLeft > 1`) onto `AndroidAA.setHorizontalScrollRegions`
+            // so left-edge drawer arbitration has 0ms latency even when Blink IPC lags on cold start
+            // or 120Hz frames. Zero layout/IPC overhead when no container is scrolled right.
+            append("if(!window.__aaHScrollTrackerInstalled){window.__aaHScrollTrackerInstalled=true;")
+            append("var tr=new Set(),raf=0,last='';")
+            append("function isHS(el){if(!el||el.nodeType!==1||el===document.body||el===document.documentElement)return false;")
+            append("if(el.scrollWidth<=el.clientWidth+1)return false;")
+            append("if(el.dataset&&el.dataset.aaHscroll==='true')return true;")
+            append("var ox=getComputedStyle(el).overflowX;return ox==='auto'||ox==='scroll';}")
+            append("function push(){raf=0;var dpr=window.devicePixelRatio||1,vh=window.innerHeight||0,vw=window.innerWidth||0,out=[];")
+            append("tr.forEach(function(el){if(!el.isConnected||el.scrollLeft<=1||el.scrollWidth<=el.clientWidth+1){tr.delete(el);return;}")
+            append("var b=el.getBoundingClientRect();if(b.width<=0||b.height<=0||b.bottom<=0||b.top>=vh||b.right<=0||b.left>=vw)return;")
+            append("out.push(Math.round(b.left*dpr)+','+Math.round(b.top*dpr)+','+Math.round(b.right*dpr)+','+Math.round(b.bottom*dpr));});")
+            append("var p=out.join(';');if(p!==last){last=p;try{window.AndroidAA&&window.AndroidAA.setHorizontalScrollRegions&&window.AndroidAA.setHorizontalScrollRegions(p);}catch(e){}}}")
+            append("function sched(){if(!raf)raf=requestAnimationFrame(push);}")
+            append("document.addEventListener('scroll',function(ev){var t=ev.target;")
+            append("if(t&&t.nodeType===1&&t!==document.body&&t!==document.documentElement){")
+            append("if(t.scrollLeft>1&&isHS(t)){if(!tr.has(t)){tr.add(t);last='';}sched();return;}")
+            append("if(tr.has(t)){if(t.scrollLeft<=1)tr.delete(t);sched();return;}}")
+            append("if(tr.size>0)sched();},{capture:true,passive:true});")
+            append("window.addEventListener('resize',function(){if(tr.size>0)sched();},{passive:true});}")
             append("})();")
         }
     }
@@ -751,6 +1073,7 @@ class NativeWebViewBridge(
                 webView = null
                 phase = Phase.Loading
                 chromeModalOpen = false
+                resetHorizontalGestureLock()
                 outbox.reset(dropPending = true)
                 main.post { create() }
             }

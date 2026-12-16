@@ -89,6 +89,20 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
     @ObservationIgnored var onMessage: ((WebToNativeMessage) -> Void)?
     @ObservationIgnored var onReady: (() -> Void)?
     @ObservationIgnored var onProcessTerminated: (() -> Void)?
+    /// Non-observed lock mirrored from WebView `chrome.gesture_lock` (`touchstart` inside a
+    /// right-scrolled horizontal table/code block) so gesture evaluation incurs zero SwiftUI invalidations.
+    @ObservationIgnored private(set) var isHorizontalGestureLocked = false
+    @ObservationIgnored var onHorizontalGestureLockChanged: ((Bool) -> Void)?
+
+    func setHorizontalGestureLocked(_ locked: Bool) {
+        guard isHorizontalGestureLocked != locked else { return }
+        isHorizontalGestureLocked = locked
+        onHorizontalGestureLockChanged?(locked)
+    }
+
+    func resetHorizontalGestureLock() {
+        setHorizontalGestureLocked(false)
+    }
 
     /// Optional binary device-file loader powering `aa-app://device-file/<deviceID>?path=...` bypass.
     var deviceFileLoader: StaticBundleSchemeHandler.DeviceFileLoader? {
@@ -271,6 +285,7 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
         hasSentTheme = false
         hasSentLocale = false
         lastPrefs = nil
+        resetHorizontalGestureLock()
         outboundQueue.reset()
     }
 
@@ -309,6 +324,7 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
             if !isSameChatRoute {
                 clearPendingOlderDeliveries()
                 cancelSendFollowToBottom()
+                resetHorizontalGestureLock()
             }
             if isSameChatRoute {
                 // Returning to the exact same still-mounted chat (e.g. Chat -> NewSession -> Chat):
@@ -714,6 +730,7 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
             #endif
             if !isReady { isReady = true }
             inFlight = false
+            resetHorizontalGestureLock()
             if dynamicBottomInset > 0 {
                 syncDynamicBottomInsetToJS(dynamicBottomInset, suppressIntentMs: 0)
             }
@@ -726,6 +743,8 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
                 webReportedAtBottom = atBottom
             }
             updateEndButton()
+        case .chromeGestureLock(let horizontal):
+            setHorizontalGestureLocked(horizontal)
         default:
             break
         }
@@ -918,8 +937,13 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
 
     // MARK: - WKNavigationDelegate
 
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        resetHorizontalGestureLock()
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         webView.scrollView.pinchGestureRecognizer?.isEnabled = false
+        resetHorizontalGestureLock()
     }
 
     func webView(
@@ -958,6 +982,7 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
         showsEndButton = false
         hasSentTheme = false
         hasSentLocale = false
+        resetHorizontalGestureLock()
         clearPendingOlderDeliveries()
         let prevPrefs = lastPrefs
         lastPrefs = nil

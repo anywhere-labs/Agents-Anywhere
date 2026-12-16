@@ -2,8 +2,8 @@
 
 // Side-panel tab viewer for a subagent's own timeline: subscribes live to the subagent's AAP timeline slot
 // (`watchSlot` / `getSlot`) and falls back to any inline `subagent_id` messages already in the parent session.
-import { useCallback, useMemo, useRef, useState } from "react"
-import { BotIcon, LoaderCircleIcon } from "lucide-react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { BotIcon, LoaderCircleIcon, RefreshCwIcon } from "lucide-react"
 
 import { ThreadEnvContext, type ThreadEnv } from "@/components/conversation/env"
 import { Markdown } from "@/components/conversation/markdown"
@@ -11,6 +11,7 @@ import type { DetailMode } from "@/components/conversation/steps"
 import { Thread, type ThreadItem } from "@/components/conversation/thread"
 import { ScrollRootContext } from "@/components/conversation/virtual"
 import { useI18n } from "@/components/i18n-provider"
+import { Button } from "@/components/ui/button"
 import {
   MessageScroller,
   MessageScrollerButton,
@@ -23,10 +24,12 @@ import { useStatusCapsuleNotice } from "@/components/workbench/status-capsule-co
 import { mapAapTurnsToMessages } from "@/lib/aap/timeline-adapter"
 import { mapSlotStatus, useSlotWatch } from "@/lib/aap/use-slot-watch"
 import type { AapSession } from "@/lib/aap/web-client"
+import { invalidateDeviceImages } from "@/lib/attachments/previews"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { TimelineState } from "@/lib/timeline/store"
 import type { AssistantMessage, Control, DeviceRecord, Message, SubagentPart } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
+import { sharedFilePreviewCache } from "@/lib/workbench/file-preview-utils"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
 
@@ -56,6 +59,7 @@ export function SubagentPanelView({
   threadEnv,
   detail = "verbose",
   active = true,
+  reloadNonce = 0,
   className,
 }: {
   tunnelManager: DeviceTunnelManager | null
@@ -69,6 +73,8 @@ export function SubagentPanelView({
   detail?: DetailMode
   /** Whether this tab is currently visible; hidden mounted tabs pause watchSlot while keeping their snapshot. */
   active?: boolean
+  /** Incremented by SidePanel tab context menu to force-reload the subagent timeline and bust image/file caches. */
+  reloadNonce?: number
   className?: string
 }) {
   const { t } = useI18n()
@@ -99,6 +105,23 @@ export function SubagentPanelView({
     [device, sessionId, tunnelManager]
   )
   const [retryNonce, setRetryNonce] = useState(0)
+  const triggerRefresh = useCallback(() => {
+    if (device) {
+      sharedFilePreviewCache.deleteDevice(device.id)
+      invalidateDeviceImages(device.id)
+    } else {
+      invalidateDeviceImages()
+    }
+    setRetryNonce((n) => n + 1)
+  }, [device])
+
+  const lastExternalReloadRef = useRef(reloadNonce)
+  useEffect(() => {
+    if (reloadNonce === lastExternalReloadRef.current) return
+    lastExternalReloadRef.current = reloadNonce
+    queueMicrotask(() => triggerRefresh())
+  }, [reloadNonce, triggerRefresh])
+
   const { snapshot, loaded, error, reconnecting, reconnectAttempt } = useSlotWatch({
     slotId: subagentId,
     enabled: active && Boolean(watchSlotFn),
@@ -123,7 +146,7 @@ export function SubagentPanelView({
           technicalDetail: error ?? undefined,
           action: {
             label: t("statusCapsule.retryNow"),
-            onClick: () => setRetryNonce((n) => n + 1),
+            onClick: triggerRefresh,
           },
         },
       ]
@@ -138,13 +161,13 @@ export function SubagentPanelView({
           technicalDetail: error,
           action: {
             label: t("statusCapsule.retryNow"),
-            onClick: () => setRetryNonce((n) => n + 1),
+            onClick: triggerRefresh,
           },
         },
       ]
     }
     return []
-  }, [active, error, reconnectAttempt, reconnecting, subagentId, t])
+  }, [active, error, reconnectAttempt, reconnecting, subagentId, t, triggerRefresh])
 
   const hasStatusScope = useStatusCapsuleNotice(`panel-subagent-${subagentId}`, subagentCapsuleItems, 65)
   const timelineSnap = snapshot?.kind === "timeline" ? snapshot : null
@@ -238,6 +261,7 @@ export function SubagentPanelView({
       reduceMotion: threadEnv?.reduceMotion ?? false,
       imageSrc: threadEnv?.imageSrc ?? (() => ""),
       loadImage: threadEnv?.loadImage,
+      imageRefreshEpoch: (threadEnv?.imageRefreshEpoch ?? 0) + retryNonce,
       answer: threadEnv?.answer ?? (() => {}),
       open: threadEnv?.open ?? (() => {}),
       openSubagent: threadEnv?.openSubagent,
@@ -248,7 +272,7 @@ export function SubagentPanelView({
       isLocalDevice: threadEnv?.isLocalDevice,
       markdownControls: threadEnv?.markdownControls,
     }),
-    [threadEnv]
+    [retryNonce, threadEnv]
   )
 
   const statusText = running
@@ -297,6 +321,17 @@ export function SubagentPanelView({
             </p>
           )}
         </div>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-label={t("common.refresh")}
+          title={t("common.refresh")}
+          onClick={triggerRefresh}
+          className="shrink-0"
+        >
+          <RefreshCwIcon className={cn("size-3.5", !loaded && !error && "animate-spin")} />
+        </Button>
       </div>
 
       <ScrollRootContext.Provider value={getScrollRoot}>

@@ -320,6 +320,8 @@ sealed interface WebToNativeMessage {
 
     data class ChromeModal(val open: Boolean) : WebToNativeMessage
 
+    data class ChromeGestureLock(val horizontal: Boolean) : WebToNativeMessage
+
     data class ChromeNavState(
         val canGoBack: Boolean,
         val title: String? = null,
@@ -471,6 +473,7 @@ sealed interface WebToNativeMessage {
                     )
                 }
                 "chrome.modal" -> ChromeModal(open = raw["open"].bool ?: false)
+                "chrome.gesture_lock" -> ChromeGestureLock(horizontal = raw["horizontal"].bool ?: false)
                 "chrome.nav_state" -> ChromeNavState(
                     canGoBack = raw["can_go_back"].bool ?: false,
                     title = raw["title"].str,

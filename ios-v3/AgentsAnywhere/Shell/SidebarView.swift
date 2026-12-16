@@ -48,7 +48,6 @@ struct SidebarView: View {
     @AppStorage(SidebarPreferences.recentExpandedKey) private var recentExpanded = true
 
     @State private var drill = SidebarDrillState()
-    @State private var scrollSafeAreaInsets = EdgeInsets()
     #if DEBUG
     @State private var debugScrollPosition = ScrollPosition(edge: .top)
     #endif
@@ -111,10 +110,8 @@ struct SidebarView: View {
         model.devices.filter { !isolatedDrillDeviceIDs.contains($0.id) }
     }
 
-    private var availableAgentsForFilter: [String] {
-        let agents = Set(model.visibleSessions(forDeviceIDs: homeNonEncryptedDevices.map(\.id))
-            .map(\.agent)
-            .filter { !$0.isEmpty })
+    private func availableAgentsForFilter(from visibleSessions: [MergedSessionItem]) -> [String] {
+        let agents = Set(visibleSessions.map(\.agent).filter { !$0.isEmpty })
         return agents.sorted {
             SessionAgentIcon.displayName(for: $0)
                 .localizedCaseInsensitiveCompare(SessionAgentIcon.displayName(for: $1)) == .orderedAscending
@@ -132,22 +129,8 @@ struct SidebarView: View {
                 encryptedDevicePane(deviceID: deviceID)
             }
         )
-        .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { newInsets in
-            if abs(scrollSafeAreaInsets.top - newInsets.top) > 0.5
-                || abs(scrollSafeAreaInsets.bottom - newInsets.bottom) > 0.5 {
-                scrollSafeAreaInsets = newInsets
-            }
-        }
-        .mask {
-            SidebarEdgeFadeMask(
-                topInset: scrollSafeAreaInsets.top,
-                bottomInset: scrollSafeAreaInsets.bottom,
-                fallbackTopInset: safeAreaInsets.top + 44,
-                fallbackBottomInset: max(safeAreaInsets.bottom, 12) + 54
-            )
-            .ignoresSafeArea()
-        }
-        .scrollEdgeEffectHidden(true, for: [.top, .bottom])
+        .scrollEdgeEffectStyle(.soft, for: .top)
+        .scrollEdgeEffectHidden(true, for: .bottom)
         .safeAreaBar(edge: .bottom, spacing: 0) {
             bottomFloatingBar
         }
@@ -450,7 +433,7 @@ struct SidebarView: View {
                     isExpanded: $projectsExpanded,
                     reduceMotion: reduceMotion,
                     leadingAccessory: {
-                        projectFilterMenu
+                        projectFilterMenu(visibleSessions: homeVisibleSessions)
                     },
                     trailingActions: {
                         SidebarHeaderIconButton(symbol: "plus", accessibilityLabel: "创建项目") {
@@ -533,7 +516,8 @@ struct SidebarView: View {
             .padding(.bottom, 16)
         }
         .scrollIndicators(.hidden)
-        .scrollEdgeEffectHidden(true, for: [.top, .bottom])
+        .scrollEdgeEffectStyle(.soft, for: .top)
+        .scrollEdgeEffectHidden(true, for: .bottom)
         #if DEBUG
         .scrollPosition($debugScrollPosition)
         .task(id: model.mergedSessions.count) {
@@ -822,7 +806,8 @@ struct SidebarView: View {
             .padding(.bottom, 16)
         }
         .scrollIndicators(.hidden)
-        .scrollEdgeEffectHidden(true, for: [.top, .bottom])
+        .scrollEdgeEffectStyle(.soft, for: .top)
+        .scrollEdgeEffectHidden(true, for: .bottom)
     }
 
     // MARK: - Shared Project & Session Subtrees
@@ -1251,8 +1236,9 @@ struct SidebarView: View {
 
     // MARK: - Project Filter Menu (3-dot `ellipsis` icon right next to `项目` label)
 
-    private var projectFilterMenu: some View {
-        Menu {
+    private func projectFilterMenu(visibleSessions: [MergedSessionItem]) -> some View {
+        let agents = availableAgentsForFilter(from: visibleSessions)
+        return Menu {
             Section("按工作设备筛选") {
                 Picker("工作设备", selection: $filterDeviceID) {
                     Text("全部设备").tag("all")
@@ -1261,11 +1247,11 @@ struct SidebarView: View {
                     }
                 }
             }
-            if !availableAgentsForFilter.isEmpty {
+            if !agents.isEmpty {
                 Section("按 Agent 筛选") {
                     Picker("Agent", selection: $filterAgentID) {
                         Text("全部 Agent").tag("all")
-                        ForEach(availableAgentsForFilter, id: \.self) { agentID in
+                        ForEach(agents, id: \.self) { agentID in
                             Text(SessionAgentIcon.displayName(for: agentID)).tag(agentID)
                         }
                     }
@@ -1487,65 +1473,6 @@ private struct SidebarDrillDetailHost<Detail: View>: View {
 /// Observing `SidebarDrillState` exclusively here keeps `SidebarView.body`, `homePane`,
 /// and `encryptedDevicePane` completely idle during Enter/Exit, while driving pure
 /// CoreAnimation GPU `offset` + `opacity`.
-/// Pure cosine S-curve alpha fade mask on top & bottom sidebar edges:
-/// - Zero Gaussian / frosted blur (replaces iOS 26/27 `.scrollEdgeEffectStyle(.soft)` on both edges).
-/// - Full-bleed top-to-bottom scroll extent with smooth fade transitions instead of hard clipping,
-///   keeping the top `Agents Anywhere` wordmark crisp and readable while rows glide behind the
-///   bottom floating Liquid Glass controls.
-private struct SidebarEdgeFadeMask: View {
-    let topInset: CGFloat
-    let bottomInset: CGFloat
-    let fallbackTopInset: CGFloat
-    let fallbackBottomInset: CGFloat
-
-    var body: some View {
-        GeometryReader { geo in
-            let totalH = max(1, geo.size.height)
-            let effectiveTop = max(topInset, fallbackTopInset)
-            let effectiveBottom = max(bottomInset, fallbackBottomInset)
-
-            // Top: transparent across status bar + `Agents Anywhere` wordmark so scrolled rows
-            // never collide with the title glyphs, then smoothly cosine-fading across the 20pt
-            // corridor right below the wordmark to full opacity right where the first resting
-            // row (`+ 新对话` / `返回工作台`) begins (`effectiveTop + 12`).
-            let topSolidY = min(totalH * 0.35, effectiveTop + 12)
-            let topClearY = min(topSolidY, max(0, effectiveTop - 8))
-            // Bottom: full opacity down to just above the bottom floating bar, then smoothly
-            // cosine-fading across the bar height to transparent before the bottom screen edge
-            // so rows extend full-bleed behind the floating glass controls with zero hard clip.
-            let bottomStartY = max(topSolidY, totalH - effectiveBottom - 12)
-            let bottomClearY = max(bottomStartY, totalH - 4)
-
-            let tClear = Double(topClearY / totalH)
-            let tSolid = Double(topSolidY / totalH)
-            let tSpan = max(0.0001, tSolid - tClear)
-
-            let bStart = Double(bottomStartY / totalH)
-            let bEnd = Double(bottomClearY / totalH)
-            let bSpan = max(0.0001, bEnd - bStart)
-
-            LinearGradient(
-                stops: [
-                    .init(color: .clear, location: 0),
-                    .init(color: .clear, location: tClear),
-                    .init(color: .black.opacity(0.14), location: tClear + tSpan * 0.25),
-                    .init(color: .black.opacity(0.50), location: tClear + tSpan * 0.50),
-                    .init(color: .black.opacity(0.86), location: tClear + tSpan * 0.75),
-                    .init(color: .black, location: tSolid),
-                    .init(color: .black, location: bStart),
-                    .init(color: .black.opacity(0.86), location: bStart + bSpan * 0.25),
-                    .init(color: .black.opacity(0.50), location: bStart + bSpan * 0.50),
-                    .init(color: .black.opacity(0.14), location: bStart + bSpan * 0.75),
-                    .init(color: .clear, location: bEnd),
-                    .init(color: .clear, location: 1),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        }
-    }
-}
-
 private struct SidebarDrillTrack<Home: View, Detail: View>: View {
     let drill: SidebarDrillState
     let reduceMotion: Bool

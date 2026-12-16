@@ -50,7 +50,7 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
               {
                 href: "/help/settings",
                 title: "设置功能",
-                body: "梳理全局设置、设备设置和单个 Agent 设置各自管什么、去哪里打开。",
+                body: "理清「此应用」「账号与云端」「设备设置」和「Agent 设置」各自管什么、去哪里打开。",
               },
               {
                 href: "/help/proxies",
@@ -80,7 +80,7 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
               {
                 href: "/help/credentials",
                 title: "模型网关",
-                body: "Tokens Anywhere 一键模板、自定义多协议配置、模型目录与统一「应用到设备」矩阵。",
+                body: "在一处保存 Tokens Anywhere 或自定义模型密钥，一键应用到各台电脑上的 Agent，退出应用后依然可用。",
               },
               {
                 href: "/help/agents/claude",
@@ -402,7 +402,7 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
             type: "bullets",
             items: [
               "**自适应双栏视图**：在 iPad、Android 平板或展开态折叠屏上，左侧设备/项目导航与右侧对话界面可并排显示，随时快速切换不同电脑和会话。",
-              "**触控优化的文件、新建文件夹与图片处理**：预览图片支持 **双指捏合缩放**；在新建对话选择目录时可直接点 **新建文件夹** 创建新目录；iPhone 上传 HDR 或特殊格式照片时会自动转为兼容的 SDR 格式，确保各款 Agent 正常读取。",
+              "**触控优化的文件、新建文件夹与图片处理**：预览图片支持 **双指捏合缩放**；在新建对话选择目录时可直接点 **新建文件夹** 创建新目录；iPhone 上传照片时会自动转为通用图片格式，确保各款 Agent 都能正常读取。",
               "**应用内更新与内置帮助**：移动端支持自动检测新版本（Android 官方直装包支持在应用内直接下载并一键安装更新），并可在设置页随时打开本帮助中心。",
             ],
           },
@@ -415,7 +415,7 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
     id: "settings",
     title: "设置功能",
     description:
-      "软件里有全局设置、设备设置和单个 Agent 设置等不同入口，初次使用时容易分不清该去哪里改某项配置。这一章按生效范围梳理各个设置入口和里面的主要选项，帮你快速找到需要调整的地方。",
+      "软件按生效范围把设置分成了四层：此应用、账号与云端、设备设置和 Agent 设置。这一章帮你一眼看清每一层管什么、该去哪里打开。",
     keywords: ["设置", "设置功能", "全局设置", "设备设置", "Agent设置", "外观", "休眠", "隐藏"],
     actions: [{ href: "/help/proxies", label: "查看网络代理说明", variant: "outline" }],
     sections: [
@@ -462,7 +462,7 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
             type: "figure",
             srcDark: "/help/img/settings-global-dark.png",
             srcLight: "/help/img/settings-global-light.png",
-            alt: "全局设置弹窗，左侧区分「账号与云端」和「此应用」分组",
+            alt: "设置弹窗，左侧区分「账号与云端」和「此应用」分组",
             caption:
               "左下角菜单 › 设置（⌘,）：登录后顶部显示「账号与云端」，下方「此应用」在离线和登录时都始终可见。",
             aspect: "dialog",
@@ -503,7 +503,7 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
             type: "bullets",
             items: [
               "**账号**：个人资料、角色与账户额度（最多可连接设备数、云盘空间、文件保留天数、单文件上限）、手机扫码登录与退出账号。",
-              "**模型网关**：集中管理 Tokens Anywhere（含可用余额与充值入口）与自定义多协议供应商（OpenAI / Responses / Anthropic / Gemini），按各 Agent 原生格式一键直连写入各台在线电脑的配置文件；详见 [模型网关](/help/credentials)。",
+              "**模型网关**：集中保存 Tokens Anywhere（含可用余额与充值入口）和自定义模型供应商，一键应用到各台在线电脑的 Agent；详见 [模型网关](/help/credentials)。",
               "**云端服务**：查看云盘已用空间与端口预览状态（当服务器开启对应能力时显示）。",
               "**Orches 编排**：控制是否在侧栏显示 Orches 入口、一键安装或管理本机 `anywhere-cli` / `orches` 命令与 Agent Skill，以及挂载外部 MCP 工具服务。（实验性的内置 Orches 助手开关位于 **设置 › 此应用 › 开发者选项**。）",
               "**授权应用**：查看并随时撤销已授权连接你设备的外部应用或工具。",
@@ -561,8 +561,8 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
             type: "bullets",
             items: [
               "**通用**：启用或停用该 Agent、查看实时运行状态并重启进程、查看当前版本并 **检查更新 / 一键更新**、管理官方账号登录/登出、设置仅对该 Agent 生效的网络代理，以及临时对话目录、自动生成标题（Codex）或对话保存位置（Antigravity）。",
-              "**模型与订阅（或模型供应商）**：查看官方订阅用量窗口，并在 **官方账号登录** 与 **模型网关**（原生直连配置，支持按厂商筛选模型与一键恢复初始配置）之间自由切换。",
-              "**启动方式**：覆盖可执行文件路径、自定义启动参数，以及写入只写不回显的环境变量。",
+              "**模型与订阅（或模型供应商）**：查看官方订阅用量窗口，并在 **官方账号登录** 与 **模型网关** 之间自由切换，随时可按厂商挑选模型或一键恢复初始配置。",
+              "**启动方式**：覆盖可执行文件路径、自定义启动参数，以及添加保存后不再显示原文的环境变量。",
             ],
           },
           {
@@ -880,7 +880,7 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
               [
                 "加密机制",
                 "采用**传输层加密**，云端转发但不保存对话正文与代码文件；会临时保留会话标题等基本信息",
-                "采用**端到端加密**，经过专门设计的加密协议可以抵抗恶意服务端的攻击",
+                "采用**端到端加密**，即使服务器本身不可信，也无法获取你的会话标题、目录名与内容",
               ],
               [
                 "适合场景",
@@ -1187,7 +1187,7 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
         blocks: [
           {
             type: "prose",
-            text: "连接服务会自动扫描你电脑上已安装的编码 Agent，无需手动写配置文件即可在设备页看到它们。全端共内置 **19 款**编码 Agent，其中 **6 款**（Claude Code、Codex、Antigravity、DeepSeek Harness、WorkBuddy、Pi）采用第一方原生接入，其余 CLI Agent 通过标准协议一键安装与驱动：",
+            text: "连接服务会自动扫描你电脑上已安装的编码 Agent，无需手动写配置文件即可在设备页看到它们。全端共内置 **19 款**编码 Agent，其中 **5 款**（Claude Code、Codex、DeepSeek Harness、WorkBuddy、Pi）采用原生深度适配，其余 **14 款**（含 Antigravity、Oh My Pi、OpenCode、Cursor 等）通过内置目录一键安装与驱动：",
           },
           {
             type: "figure",
@@ -1254,12 +1254,12 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
                 id: "pi",
                 name: "Pi",
                 summary:
-                  "原生深度直连 Pi（无需 `npx` 桥接），支持权限与计划模式、项目信任确认、无损分叉回溯、实时压缩进度与多模型供应商。",
+                  "原生深度适配本机 `pi`，支持权限审批、计划模式、对话分叉回溯与多模型配置。",
               },
               {
                 id: "omp",
                 name: "Oh My Pi",
-                summary: "自动识别 `omp`，支持官方脚本一键安装、自动更新，以及接入模型网关原生直连配置。",
+                summary: "自动识别 `omp`，支持官方脚本一键安装、自动更新，并可通过模型网关一键配置模型。",
               },
               {
                 id: "qwen",
@@ -1269,7 +1269,7 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
               {
                 id: "kilo",
                 name: "Kilo Code / Goose",
-                summary: "内置目录支持一键安装、对话审阅，以及接入模型网关原生直连配置。",
+                summary: "内置目录支持一键安装、操作审批，并可通过模型网关一键配置模型。",
               },
               {
                 id: "qoder",
@@ -1297,7 +1297,7 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
         blocks: [
           {
             type: "prose",
-            text: "你可以为每个 Agent 灵活选择使用官方账号订阅，或者通过「模型网关」直接写入原生配置文件直连上游接口：",
+            text: "你可以为每个 Agent 自由选择使用官方账号订阅，或者通过 **模型网关** 统一保存密钥并一键应用：",
           },
           {
             type: "table",
@@ -1309,16 +1309,16 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
                 "已经订阅了 Claude、ChatGPT / Codex、WorkBuddy、DeepSeek Harness 等官方套餐，希望直接使用并查看订阅剩余额度。",
               ],
               [
-                "**2. 模型网关（跨设备同步 + 原生直连写入）**",
-                "设置（⌘,）› **账号与云端 › 模型网关**（或 `anywhere-cli config`）",
-                "在一处维护 Tokens Anywhere 或自定义多协议供应商，按原生协议直写进 13 款支持自定义网关的 Agent 配置文件，无需本地后台代理。",
+                "**2. 模型网关（跨设备同步）**",
+                "设置（⌘,）› **账号与云端 › 模型网关**（离线时位于 **此应用 › 模型网关**）",
+                "在一处保存 Tokens Anywhere 或自己的模型密钥，随时一键应用到多台电脑上兼容的 Agent，退出应用后终端依然可用。",
               ],
             ],
           },
           {
             type: "callout",
-            title: "零后台代理，退出应用同样直连可用",
-            text: "应用配置时会直接把你筛选后的厂商模型、接口地址与密钥安全写入各 Agent 的真实配置文件，并在首次接管前自动保存不可覆盖的原始快照。关闭桌面端后在外部终端使用任何 Agent 依然 100% 正常工作，随时可一键恢复初始配置。详见 [模型网关](/help/credentials)。",
+            title: "退出应用后照常可用，随时一键恢复",
+            text: "应用模型网关配置时，设置会直接保存到各 Agent 自己的配置中，不依赖 Agents Anywhere 后台常驻；第一次切换前还会自动保留原有设置，随时可以一键恢复。详见 [模型网关](/help/credentials)。",
           },
         ],
       },
@@ -1364,11 +1364,10 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
     id: "credentials",
     title: "模型网关",
     description:
-      "这一章详细介绍「设置（⌘,）› 账号与云端 › 模型网关」与 `anywhere-cli` 的用法：连接 Tokens Anywhere（查看可用余额与充值）、维护自定义多协议供应商、按厂商与旗舰模型筛选并原生直写到 13 款支持自定义网关的 Agent，以及随时无损恢复原始配置。",
+      "在这里统一保存你的模型密钥与服务地址，一键配置到各台电脑上的 Agent。这一章说明模型网关与官方登录的区别、如何添加 Tokens Anywhere 或自定义供应商、如何应用到设备与随时恢复，以及常见问题。",
     keywords: [
       "模型网关",
       "模型凭据",
-      "原生直连",
       "anywhere-cli",
       "Tokens Anywhere",
       "余额",
@@ -1380,7 +1379,7 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
       "Gemini",
       "API Key",
       "模型目录",
-      "厂商筛选",
+      "筛选模型",
       "显示名称",
       "思考强度",
       "推理强度",
@@ -1389,108 +1388,141 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
     ],
     sections: [
       {
-        id: "workbench-overview",
-        title: "模型网关工作台：一键模板与自定义多协议配置",
-        keywords: ["Tokens Anywhere", "余额", "充值", "自定义配置", "原生直连", "同步加密", "本地代理残留"],
+        id: "what-it-does",
+        title: "模型网关能做什么",
+        keywords: ["官方登录", "对比", "跨设备同步", "退出应用", "终端"],
         blocks: [
           {
             type: "prose",
-            text: "前往 **设置（⌘,）› 账号与云端 › 模型网关**（桌面端离线模式位于 **设置 › 此应用 › 模型网关**），你可以把所有模型密钥与服务地址收进一处管理，并在登录后跨设备自动同步（可选前往 **同步加密（PIN）** 用个人口令为云端配置加锁）：",
+            text: "如果你在多台电脑上使用多款编码 Agent，逐台复制 API 密钥、分别改配置既繁琐又容易漏改。通过 **模型网关**，你只需要保存一次模型密钥，就能在需要时一键配置到各台在线电脑上的 Agent——而且配置直接保存在各 Agent 自己的设置里，退出 Agents Anywhere 后在终端里依然正常可用。",
           },
           {
-            type: "bullets",
-            items: [
-              "**Tokens Anywhere（一键模板 + 余额与充值）**：完成授权后，系统会自动填入全部可用接口地址与模型列表并自动续期；卡片内直接展示 **可用余额** 与 **充值** 快捷入口。",
-              "**自定义配置（多协议供应商）**：点击 **添加 › 自定义配置** 创建自己的网关或第三方服务商配置，同一份配置可同时承载 `Anthropic`、`Responses`、`Chat`、`Gemini` 多个协议，无需重复建表。",
-              "**零本地代理，原生直连写入**：无需安装或常驻任何本地代理端口，Agents Anywhere 会按各 Agent 支持的原生协议直接更新配置文件，退出桌面端后在外部终端照常直连工作。",
-              "**自动识别本地代理残留**：如果某个 Agent 之前指向了已停用的本地代理地址（如 `127.0.0.1`），工作台顶部会主动提示并支持一键清理恢复或直接用新配置覆盖。",
+            type: "table",
+            head: ["维度", "官方账号登录", "模型网关"],
+            rows: [
+              [
+                "适合场景",
+                "已订阅官方套餐（如 Claude、ChatGPT / Codex、WorkBuddy、DeepSeek Harness）",
+                "使用 Tokens Anywhere 或自己的 API 密钥 / 自定义中转服务",
+              ],
+              [
+                "你会得到",
+                "直接沿用官方套餐，可在工作台查看订阅剩余额度",
+                "一次保存、跨设备同步；一键配置到多台电脑上的兼容 Agent，支持按需筛选模型",
+              ],
+              [
+                "需要注意",
+                "每台新电脑需要分别登录对应 Agent 的官方账号",
+                "仅适用于支持自定义模型接口的 Agent（共 13 款，含 Gemini CLI）；自有账号工具不受影响",
+              ],
             ],
           },
           {
             type: "figure",
             srcDark: "/help/img/settings-credentials-dark.png",
             srcLight: "/help/img/settings-credentials-light.png",
-            alt: "设置中的模型网关双列卡片工作台，展示 Tokens Anywhere 与自定义多协议配置卡片及编辑与应用按钮",
+            alt: "模型网关设置界面，展示 Tokens Anywhere 与自定义供应商卡片以及编辑和应用按钮",
             caption:
-              "设置（⌘,）› 账号与云端 › 模型网关：通过双列卡片集中管理 Tokens Anywhere 与自定义多协议配置，点「编辑」修改内容，点「应用」写入在线电脑。",
+              "设置（⌘,）› 账号与云端 › 模型网关：集中管理 Tokens Anywhere 与自定义供应商，点击「编辑」修改内容，点击「应用」配置到在线电脑。",
             aspect: "dialog",
           },
         ],
       },
       {
-        id: "profile-editor",
-        title: "在二级编辑页配置接口、密钥与模型目录",
-        keywords: ["二级编辑页", "分协议", "共享密钥", "独立密钥", "手动", "自动", "显示名", "推理强度"],
+        id: "add-provider",
+        title: "添加与编辑模型来源",
+        keywords: ["Tokens Anywhere", "余额", "充值", "自定义配置", "API 密钥", "拉取模型列表", "显示名称", "思考强度"],
         blocks: [
           {
             type: "prose",
-            text: "点击任意卡片上的 **编辑**（或新建自定义配置）会在当前设置面板内平滑切入二级编辑页，让你按顺序完成所有细节配置：",
+            text: "打开 **设置（⌘,）› 账号与云端 › 模型网关**（离线桌面端位于 **设置 › 此应用 › 模型网关**），点击右上角 **添加**，按需要选择下面任意一种方式：",
           },
           {
             type: "bullets",
             items: [
-              "**分协议接口地址**：可在一份配置里分别开关并填写 `OpenAI`（Chat Completions）、`Responses`（OpenAI Responses）、`Anthropic`（Messages）和 `Gemini`（Google Generative AI）的接口地址。",
-              "**共享密钥或分协议独立密钥**：默认填写一把 **默认 API 密钥** 供所有已开启协议共用；如果某个协议需要单独的密钥，直接为该协议开启「独立密钥」填写即可。",
-              "**手动或自动模型目录**：自定义配置支持 **手动** 录入模型 ID，也支持切换为 **自动** 从服务商拉取最新模型列表（并允许额外手动补充未列出的模型）。",
-              "**干净的自定义显示名称与思考强度**：每个模型都可以单独开关启用、自定义不带多余前缀后缀的 **显示名称**、设置 **默认思考 / 推理强度**，以及勾选该模型归属的接口协议。",
-              "**Tokens Anywhere 专属微调**：打开 Tokens Anywhere 的编辑页可以切换站点、停用不想分发的协议或微调模型；如果选择断开连接，系统会询问是否把在线设备上正在使用它的 Agent 一并恢复至初始配置。",
+              "**Tokens Anywhere（一键登录）**：授权后会自动填入接口地址和可用模型，并自动保持登录有效；卡片上可直接查看 **可用余额** 和点 **充值**。如需切换站点、停用某个接口或调整模型，点卡片上的 **编辑** 即可。",
+              "**自定义配置**：填写服务名称、**默认 API 密钥**，并勾选服务商支持的接口类型（`OpenAI`、`Responses`、`Anthropic`、`Gemini`）与对应地址。如果某个接口需要使用不同的密钥，可单独为它开启「为此接口单独设置密钥」。",
+              "**整理可用模型**：自定义配置支持 **手动填写** 模型 ID，也支持切到 **自动管理** 点击 **拉取模型列表** 自动获取（获取后仍可手动补充）。你可以给模型设置更好认的 **显示名称** 和默认 **思考强度**。",
             ],
+          },
+          {
+            type: "callout",
+            title: "登录账号后会跨设备同步",
+            text: "未登录时，模型网关配置仅保存在当前这台电脑上；登录账号后会自动同步到你的其他客户端。如果希望连服务器也无法读取云端保存的密钥，可前往 **设置 › 账号与云端 › 同步加密（PIN）** 设置个人同步口令。",
           },
         ],
       },
       {
-        id: "apply-matrix",
-        title: "跨设备应用矩阵：旗舰推荐、厂商筛选与无损备份",
-        keywords: ["应用到设备", "厂商筛选", "最佳模型", "官方登录保护", "备份", "恢复", "离线设备"],
+        id: "apply-and-restore",
+        title: "应用到电脑，以及随时恢复",
+        keywords: ["应用到设备", "筛选模型", "官方登录", "备份", "恢复初始配置", "模型与订阅"],
         blocks: [
           {
             type: "prose",
-            text: "点击卡片上的 **应用**（或二级编辑页右上角的 **应用到设备**），即可在跨设备 × 多 Agent 矩阵中一次完成原生配置写入：",
+            text: "保存配置后，它不会悄悄改动任何电脑上的 Agent。只有当你点击 **应用**（或编辑页右上角的 **应用到设备**）并确认后，才会按你的选择写入对应电脑：",
           },
           {
             type: "steps",
             items: [
               {
-                title: "保护已有官方登录",
-                body: "弹窗会列出在线电脑上已安装且支持自定义接口的 Agent（共 13 款：Claude Code、Codex、Antigravity、Pi、Oh My Pi、OpenCode、Kilo Code、Kimi Code、Qwen Code、Goose、MiniMax Code、GitHub Copilot，以及独立的 Gemini CLI）。已经使用官方账号登录的 Agent 默认保持不勾选，避免误覆盖你的官方订阅。",
+                title: "勾选要配置的电脑和 Agent",
+                body: "列表会展示每台在线电脑上已安装且支持模型网关的 Agent（包括 Claude Code、Codex、Antigravity、Pi、Oh My Pi、OpenCode、Kilo Code、Kimi Code、Qwen Code、Goose、MiniMax Code、GitHub Copilot 与 Gemini CLI）。已经用官方账号登录的 Agent 默认保持不勾选，避免误改动你的官方订阅。",
               },
               {
-                title: "自动匹配旗舰模型与厂商过滤",
-                body: "系统会按模型家族自动推荐各 Agent 的最新旗舰模型；对支持多模型列表的 Agent，可展开 **筛选模型** 一键按厂商（Anthropic / OpenAI / Google / DeepSeek / Kimi / MiniMax / Qwen / GLM）或勾选具体模型，写入干净无前缀后缀的模型名。",
+                title: "按需挑选默认模型与厂商",
+                body: "系统会为每个 Agent 自动选好常用模型。对支持多模型列表的 Agent，点击 **筛选模型** 可以按厂商或单个模型勾选，让对话里的模型列表保持简洁。",
               },
               {
-                title: "首次接管前自动保存不可覆盖的原始备份",
-                body: "仅当 Agent 首次从官方登录或外部配置切入模型网关时，系统会保存一份受影响字段的原始快照；之后在不同配置间反复切换不会覆盖这份原始快照，任何时候都可以无损一键恢复。",
+                title: "随时一键恢复初始配置",
+                body: "第一次为某个 Agent 切换到模型网关前，系统会自动备份它原本的设置；之后无论在多少个配置间切换，都不会覆盖这份原始备份。随时可在 **设备页 › 单个 Agent 设置 › 模型与订阅** 点击 **恢复初始配置** 回到最初状态。",
               },
             ],
           },
           {
             type: "callout",
-            title: "只用自有账号的工具（DSH、Cursor、WorkBuddy 等）",
-            text: "对于不开放自定义直连网关的 Agent（如 DeepSeek Harness、Cursor、WorkBuddy、CodeBuddy、Qoder、Amp、Auggie），工作台会如实读取其当前登录与配置状态但不强写配置文件，在设备页直接通过它们的官方登录入口使用即可。",
+            title: "使用自有账号的 Agent（DeepSeek Harness、Cursor、WorkBuddy 等）",
+            text: "部分工具（如 DeepSeek Harness、Cursor、WorkBuddy、CodeBuddy、Qoder、Amp、Auggie）只使用各自的官方账号体系，不支持自定义模型地址。模型网关会如实显示它们的当前状态，不会改动它们的设置；直接在设备页按引导登录即可。",
           },
         ],
       },
       {
-        id: "per-agent-tier",
-        title: "单 Agent 切换与 `anywhere-cli` 命令行管理",
-        keywords: ["模型与订阅", "官方账号登录", "模型网关", "恢复初始配置", "anywhere-cli", "config", "profile"],
+        id: "faq",
+        title: "常见问题",
+        keywords: ["FAQ", "退出应用", "官方登录", "密钥", "本地代理", "anywhere-cli"],
         blocks: [
           {
-            type: "prose",
-            text: "除了在全局模型网关里批量应用，你也可以打开任意电脑的 **设备页 › 单个 Agent 设置 › 模型与订阅（或模型供应商）**，查看该 Agent 当前生效的直连配置、按厂商筛选模型、一键应用配置或 **恢复初始配置**。",
-          },
-          {
-            type: "prose",
-            text: "如果你习惯在终端或无界面 Linux 服务器上管理配置，可以直接安装并使用 **`anywhere-cli`**（同时包含 `orches` 命令，支持在线走本机服务或离线直接读写磁盘）：",
-          },
-          {
-            type: "bullets",
+            type: "faq",
             items: [
-              "`npm install -g anywhere-cli` — 在任意 macOS / Linux / Windows 机器上安装 `anywhere-cli` 与 `orches`（桌面端用户也可在 **设置 › Orches 编排** 一键安装到系统 PATH）。",
-              "`anywhere-cli config status` — 查看本机所有 Agent 的当前配置模式（官方登录、已应用配置、本地代理残留、未配置）与备份状态。",
-              "`anywhere-cli profile add <名称> --format <协议> --url <地址> --key <密钥>` 与 `anywhere-cli config apply <agent|all> --profile <名称> [--vendor <厂商>] [--best]` — 在终端直接应用筛选后的干净配置。",
-              "`anywhere-cli config diff <agent> --profile <名称>` 与 `anywhere-cli config restore <agent|all>` — 预览写入变更，或随时一键无损恢复首次接管前的原始配置。",
+              {
+                question: "退出 Agents Anywhere 桌面端后，在终端里用这些 Agent 还能正常工作吗？",
+                answer:
+                  "可以。应用配置时，地址与密钥会直接保存到各 Agent 自己的配置文件中，不依赖 Agents Anywhere 在后台运行，因此在外部终端里依然可以正常对话。",
+                defaultOpen: true,
+              },
+              {
+                question: "应用模型网关配置会覆盖我原来的官方订阅登录吗？",
+                answer:
+                  "默认不会。弹窗中已经使用官方账号登录的 Agent 默认处于未勾选状态；即使你手动勾选并切换了配置，系统也会保留切换前的原有设置，随时可以在该 Agent 的 **模型与订阅** 页面点击 **恢复初始配置** 切回原样。",
+              },
+              {
+                question: "断开 Tokens Anywhere 或删除某个自定义配置时，电脑上的 Agent 会受影响吗？",
+                answer:
+                  "不会静默破坏。断开 Tokens Anywhere 或移除配置时，你可以自由选择「仅移除，保留各设备当前配置」，或者「移除并将在线 Agent 切回官方登录」。",
+              },
+              {
+                question: "顶部提示「检测到本地代理残留」是什么意思？",
+                answer:
+                  "这表示有 Agent 的配置仍指向旧的本机地址（例如 `127.0.0.1`），可能会导致请求失败。直接点击提示里的 **一键清理恢复** 即可还原最初设置，或直接应用一份新的模型网关配置覆盖。",
+              },
+            ],
+          },
+          {
+            type: "disclosure",
+            summary: "在终端或无界面 Linux 服务器上管理配置（`anywhere-cli`）",
+            paragraphs: [
+              "在没有图形界面的 Linux 服务器上，或习惯在命令行操作时，可通过 `npm install -g anywhere-cli` 安装命令行工具（桌面端也可在 **设置 › Orches 编排** 一键安装到系统 PATH）。",
+              "查看各 Agent 当前状态与备份：运行 `anywhere-cli config status`；添加配置：运行 `anywhere-cli profile add <名称> --format <协议> --url <地址> --key <密钥>`。",
+              "预览变更、应用与恢复：运行 `anywhere-cli config diff <agent> --profile <名称>` 预览将要修改的内容，用 `anywhere-cli config apply <agent|all> --profile <名称> [--vendor <厂商>] [--best]` 应用配置，或随时运行 `anywhere-cli config restore <agent|all>` 恢复初始配置。",
             ],
           },
         ],
@@ -1512,7 +1544,11 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
         blocks: [
           {
             type: "prose",
-            text: "左侧边栏会自动把同一台电脑上的对话按项目目录归组。你可以把常用项目或对话 **置顶**，在 **设备设置 › 通用** 里切换「手动排序」后自由拖拽，也可以在新建对话选择目录时直接点 **新建文件夹** 建好目录再开聊。新对话页底部会轮换展示实用小技巧，点 **我知道了** 可静默收起单条，首次点关闭按钮时可选择仅隐藏这一条或在这台设备上关闭全部提示（随时可在 **设置 › 此应用 › 通用** 恢复）。",
+            text: "左侧边栏会自动把同一台电脑上的对话按项目目录归组。你可以把常用项目或对话 **置顶**，在 **设备设置 › 通用** 里切到「手动排序」后自由拖拽，也可以在新建对话选择目录时直接点 **新建文件夹**。",
+          },
+          {
+            type: "prose",
+            text: "新对话页底部会轮换展示实用小技巧，点 **我知道了** 可收起单条，也可随时在 **设置 › 此应用 › 通用** 中关闭或恢复全部提示。",
           },
           {
             type: "callout",
@@ -1552,7 +1588,7 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
               "**右侧文件与 Git 面板**：在任意对话或设备页都能直接浏览代码目录、查看 Git 变更对比并预览常见文档与媒体。预览图片时，支持 **触控板捏合缩放**、**手机双指缩放** 与缩放重置。",
               "**交互终端**：随时在对应工作电脑上新建并保持持久终端，切换页面或换手机查看时输出不断线。",
               "**端口预览**：Agent 在工作电脑上启动了本地 Web 服务（如 `localhost:3000`）时，可以在 **端口预览** 里一键生成临时预览链接，直接在手机或另一台电脑上打开测试。",
-              "**云盘与可撤销下载链接**：发送大附件或让 Orches 保存构建产物时，文件会暂存在 **云盘**，并在 **传输任务** 页签集中追踪上传与下载进度。对标准文件可点击 **复制下载链接** 生成有时效的短链接（`/d/<code>`，可选 1 小时 / 24 小时 / 7 天，单账号最多同时保留 10 条，支持实时查看下载次数并随时一键撤销；端到端加密文件出于隐私保护不支持生成公开下载链接）。空间与保留天数可在 **设置 › 账号与云端 › 账号** 查看。",
+              "**云盘与可撤销下载链接**：大附件和构建产物可暂存在 **云盘**，并在 **传输任务** 中查看上传与下载进度。对非加密文件可点击 **复制下载链接** 生成有时效的短链（可选 1 小时、24 小时或 7 天，单账号最多同时保留 10 条，随时可一键撤销）。空间与保留天数可在 **设置 › 账号与云端 › 账号** 查看。",
             ],
           },
           {

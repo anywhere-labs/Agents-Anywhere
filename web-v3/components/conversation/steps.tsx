@@ -27,6 +27,7 @@ import {
   TraceTitle,
 } from '@/components/ui/trace'
 import { useHighlightedCode, useTerminalOutput } from '@/hooks/use-highlighted-code'
+import { useHighlightedDiff } from '@/hooks/use-highlighted-diff'
 import { TERMINAL_THEMES } from '@/lib/highlighter'
 import { isDesktopLocalTarget, openLocalPathContextMenu } from '@/lib/platform/local-file-actions'
 import { cn } from '@/lib/utils'
@@ -38,7 +39,7 @@ import { Markdown, useIsInitialSnapshotMessage } from './markdown'
 import { Answered, Confirmation } from './confirmation'
 import { resolveReadImageTarget, type ReadImageTarget } from './read-image'
 import { ReadImagePreview } from './read-image-preview'
-import { argumentsText, basename, duration, commandOf, cwdOf, exitCodeOf, fileOf, languageOf, outputText, queryOf, rangeOf, startLineOf } from './text'
+import { argumentsText, basename, duration, commandOf, cwdOf, exitCodeOf, fileOf, languageOf, outputText, queryOf, rangeOf, startLineOf, stripReadLineNumbers } from './text'
 import { ChecklistEntriesList } from './todo-pill'
 import { classifyToolForStepGroup, formatNaturalToolSummary, parseTodoStepsFromTool, type StepGroupCategory } from './tool-summary'
 import type { Step } from './turns'
@@ -888,7 +889,10 @@ function FileExcerpt({ part, text }: { part: ToolPart; text: string }) {
   const env = useThreadEnv()
   const { t } = useI18n()
   const path = fileOf(part) ?? ''
-  const head = useLines(text, 'head')
+  const read = useMemo(() => stripReadLineNumbers(text), [text])
+  const openLine = read.startLine && read.startLine > 1 ? read.startLine : startLineOf(part)
+  const startLine = read.startLine ?? startLineOf(part) ?? 1
+  const head = useLines(read.text, 'head')
   const lines = useHighlightedCode(head.text, languageOf(path) || 'text')
   return (
     <CodeBlock size="sm">
@@ -897,7 +901,7 @@ function FileExcerpt({ part, text }: { part: ToolPart; text: string }) {
           <button
             type="button"
             className="truncate hover:underline"
-            onClick={() => env.open({ kind: 'file', path, line: startLineOf(part) })}
+            onClick={() => env.open({ kind: 'file', path, line: openLine })}
             onContextMenu={(e) => {
               const resolvedPath = resolveDevicePath(path, env.sessionMeta?.cwd)
               openLocalPathContextMenu(e, {
@@ -911,7 +915,7 @@ function FileExcerpt({ part, text }: { part: ToolPart; text: string }) {
                     id: 'open-file',
                     label: t('contextMenu.openFile'),
                     icon: 'file',
-                    onSelect: () => env.open({ kind: 'file', path, line: startLineOf(part) }),
+                    onSelect: () => env.open({ kind: 'file', path, line: openLine }),
                   },
                   ...(localEntries.length > 0 ? [{ type: 'separator' as const }, ...localEntries] : []),
                   { type: 'separator' },
@@ -929,7 +933,7 @@ function FileExcerpt({ part, text }: { part: ToolPart; text: string }) {
           </button>
         </CodeBlockTitle>
       </CodeBlockHeader>
-      <CodeBlockContent lineNumbers startLine={startLineOf(part) ?? 1} className="max-h-64">
+      <CodeBlockContent lineNumbers startLine={startLine} className="max-h-64">
         {lines.map((l, i) => (
           <CodeBlockLine key={i}>{l}</CodeBlockLine>
         ))}
@@ -946,7 +950,9 @@ function DiffBlock({ path, oldText, newText }: { path: string; oldText: string; 
   const rows = useMemo(() => computeToolDiffRows(oldText, newText), [oldText, newText])
   const { additions, deletions } = diffCounts(rows)
   const [limit, setLimit] = useState(PREVIEW)
-  const shownRows = rows.length > limit ? rows.slice(0, limit) : rows
+  const shownRows = useMemo(() => (rows.length > limit ? rows.slice(0, limit) : rows), [rows, limit])
+  // Shown rows are a prefix of the diff, so highlighting just them still gives each line its full grammar context.
+  const highlighted = useHighlightedDiff(shownRows, languageOf(path))
   return (
     <CodeBlock size="sm">
       <CodeBlockHeader>
@@ -995,7 +1001,7 @@ function DiffBlock({ path, oldText, newText }: { path: string; oldText: string; 
       <CodeBlockContent className="max-h-72">
         {shownRows.map((r, i) => (
           <CodeBlockLine key={i} variant={r.kind === 'add' ? 'added' : r.kind === 'del' ? 'removed' : 'default'}>
-            {r.text}
+            {highlighted[i]}
           </CodeBlockLine>
         ))}
       </CodeBlockContent>

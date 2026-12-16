@@ -20,7 +20,7 @@ struct SidebarDrawerConfiguration: Sendable {
         sidebarClosedScale: CGFloat = 0.95,
         sidebarOverlayOpacity: CGFloat = 0.5,
         contentOverlayOpacity: CGFloat = 0.14,
-        sidebarHeaderEdgeEffectStyle: ScrollEdgeEffectStyle? = nil
+        sidebarHeaderEdgeEffectStyle: ScrollEdgeEffectStyle? = .soft
     ) {
         self.revealFraction = revealFraction
         self.edgeActivationWidth = edgeActivationWidth
@@ -101,6 +101,7 @@ struct SidebarDrawer<SidebarHeader: View, SidebarContent: View, MainContent: Vie
     private let presentation: SidebarDrawerPresentation
     private let configuration: SidebarDrawerConfiguration
     private let overlayMode: Bool
+    private let isHorizontalGestureLocked: () -> Bool
     private let sidebarHeader: (EdgeInsets) -> SidebarHeader
     private let sidebarContent: (EdgeInsets) -> SidebarContent
     private let mainContent: (EdgeInsets) -> MainContent
@@ -110,6 +111,7 @@ struct SidebarDrawer<SidebarHeader: View, SidebarContent: View, MainContent: Vie
         presentation: SidebarDrawerPresentation,
         configuration: SidebarDrawerConfiguration,
         overlayMode: Bool = false,
+        isHorizontalGestureLocked: @escaping () -> Bool = { false },
         @ViewBuilder sidebarHeader: @escaping (EdgeInsets) -> SidebarHeader,
         @ViewBuilder sidebar: @escaping (EdgeInsets) -> SidebarContent,
         @ViewBuilder content: @escaping (EdgeInsets) -> MainContent
@@ -118,6 +120,7 @@ struct SidebarDrawer<SidebarHeader: View, SidebarContent: View, MainContent: Vie
         self.presentation = presentation
         self.configuration = configuration
         self.overlayMode = overlayMode
+        self.isHorizontalGestureLocked = isHorizontalGestureLocked
         self.sidebarHeader = sidebarHeader
         self.sidebarContent = sidebar
         self.mainContent = content
@@ -160,6 +163,7 @@ struct SidebarDrawer<SidebarHeader: View, SidebarContent: View, MainContent: Vie
                     isOpen: $isOpen,
                     configuration: configuration,
                     overlayMode: overlayMode,
+                    isHorizontalGestureLocked: isHorizontalGestureLocked,
                     safeAreaInsets: geometry.safeAreaInsets,
                     sidebarSafeAreaInsets: sidebarSafeArea,
                     sidebarHeader: sidebarHeader,
@@ -177,6 +181,7 @@ private struct SidebarDrawerPages<SidebarHeader: View, SidebarContent: View, Mai
     @Binding var isOpen: Bool
     let configuration: SidebarDrawerConfiguration
     let overlayMode: Bool
+    let isHorizontalGestureLocked: () -> Bool
     let safeAreaInsets: EdgeInsets
     let sidebarSafeAreaInsets: EdgeInsets
     let sidebarHeader: (EdgeInsets) -> SidebarHeader
@@ -188,6 +193,7 @@ private struct SidebarDrawerPages<SidebarHeader: View, SidebarContent: View, Mai
             isOpen: $isOpen,
             configuration: configuration,
             overlayMode: overlayMode,
+            isHorizontalGestureLocked: isHorizontalGestureLocked,
             safeAreaInsets: safeAreaInsets,
             sidebarSafeAreaInsets: sidebarSafeAreaInsets,
             sidebarHeader: sidebarHeader(sidebarSafeAreaInsets),
@@ -206,6 +212,7 @@ private struct SidebarDrawerInteractive<
 
     private let configuration: SidebarDrawerConfiguration
     private let overlayMode: Bool
+    private let isHorizontalGestureLocked: () -> Bool
     private let safeAreaInsets: EdgeInsets
     private let sidebarSafeAreaInsets: EdgeInsets
     private let sidebarHeader: SidebarHeader
@@ -225,6 +232,7 @@ private struct SidebarDrawerInteractive<
         isOpen: Binding<Bool>,
         configuration: SidebarDrawerConfiguration,
         overlayMode: Bool,
+        isHorizontalGestureLocked: @escaping () -> Bool,
         safeAreaInsets: EdgeInsets,
         sidebarSafeAreaInsets: EdgeInsets,
         sidebarHeader: SidebarHeader,
@@ -235,6 +243,7 @@ private struct SidebarDrawerInteractive<
         _motion = State(initialValue: SidebarDrawerMotion(progress: isOpen.wrappedValue ? 1 : 0))
         self.configuration = configuration
         self.overlayMode = overlayMode
+        self.isHorizontalGestureLocked = isHorizontalGestureLocked
         self.safeAreaInsets = safeAreaInsets
         self.sidebarSafeAreaInsets = sidebarSafeAreaInsets
         self.sidebarHeader = sidebarHeader
@@ -280,6 +289,7 @@ private struct SidebarDrawerInteractive<
                         header: sidebarHeader,
                         content: sidebarContent
                     )
+                    .environment(\.aaAnimationsPaused, !interaction.acceptsSidebarTouches)
                     .modifier(SidebarDrawerOverlaySidebarMotion(
                         motion: motion,
                         revealWidth: revealWidth
@@ -296,6 +306,7 @@ private struct SidebarDrawerInteractive<
                         header: sidebarHeader,
                         content: sidebarContent
                     )
+                    .environment(\.aaAnimationsPaused, !interaction.acceptsSidebarTouches)
                     .modifier(SidebarDrawerSidebarMotion(
                         motion: motion,
                         closedScale: configuration.sidebarClosedScale.clamped(to: 0 ... 1),
@@ -347,6 +358,7 @@ private struct SidebarDrawerInteractive<
                 SidebarDrawerPanGesture(
                     progress: motion.restingProgress,
                     edgeActivationWidth: configuration.edgeActivationWidth,
+                    isHorizontalGestureLocked: isHorizontalGestureLocked,
                     onBegan: beginDirectionalPan,
                     onChanged: { translationX in
                         updateDirectionalPan(
@@ -684,6 +696,7 @@ private struct SidebarDrawerNativeSidebar<Header: View, Content: View>: View {
                 content
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .scrollEdgeEffectStyle(edgeEffectStyle, for: .top)
+                    .scrollEdgeEffectHidden(true, for: .bottom)
             } else {
                 content
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -726,6 +739,7 @@ private struct SidebarDrawerSidebar<Header: View, Content: View>: View {
                 content
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .scrollEdgeEffectStyle(edgeEffectStyle, for: .top)
+                    .scrollEdgeEffectHidden(true, for: .bottom)
             } else {
                 content
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -901,13 +915,15 @@ private struct SidebarDrawerOverlaySidebarMotion: ViewModifier {
     }
 }
 
-/// Screen-space strip occupied by the visible card while the drawer is open.
+/// Screen-space strip occupied by the visible card while the drawer is settled open.
+/// Observes `restingProgress` (not per-frame `progress`) so the closing tap region
+/// never allocates animated paths during 120Hz drag/spring frames.
 private struct SidebarDrawerCloseArea: View {
     let motion: SidebarDrawerMotion
     let revealWidth: CGFloat
 
     var body: some View {
-        let region = SidebarDrawerCloseRegion(leadingEdge: revealWidth * motion.progress)
+        let region = SidebarDrawerCloseRegion(leadingEdge: revealWidth * motion.restingProgress)
         region.fill(.clear)
             .contentShape(.interaction, region)
     }

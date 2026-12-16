@@ -114,6 +114,7 @@ const IPC = {
   openSettingsEvent: "aa:ui:open-settings",
   systemResumeEvent: "aa:system:resume",
   showContextMenu: "aa:ui:context-menu",
+  clipboardReadText: "aa:clipboard:read-text",
 
   updatesGetState: "aa:updates:get-state",
   updatesCheck: "aa:updates:check",
@@ -328,6 +329,9 @@ const bridge: DesktopBridge = {
   notifications: Object.freeze({
     show: (payload: DesktopNotificationPayload) => invoke<boolean>(IPC.notificationsShow, payload),
     setBadge: (count: number) => invoke<void>(IPC.notificationsSetBadge, count),
+  }),
+  clipboard: Object.freeze({
+    readText: () => invoke<string>(IPC.clipboardReadText),
   }),
   lan: Object.freeze({
     status: () => invoke<LanStatus>(IPC.lanStatus),

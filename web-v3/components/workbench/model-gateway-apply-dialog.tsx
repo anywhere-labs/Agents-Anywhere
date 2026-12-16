@@ -63,6 +63,7 @@ import {
 } from "@/lib/providers/vendor-models"
 import {
   isSharedDevice,
+  type AgentEntry,
   type DeviceProviderBindings,
   type DeviceRecord,
   type ProviderApiFormat,
@@ -121,14 +122,68 @@ interface LegacyMatrixRow {
 type MatrixRow = NativeMatrixRow | LegacyMatrixRow
 
 type DeviceLoadSnapshot =
-  | { kind: "native"; configs: AgentConfigInspection[] }
-  | { kind: "legacy"; data: DeviceProviderBindings }
+  | { kind: "native"; configs: AgentConfigInspection[]; disabledAgentIds: Set<string> }
+  | { kind: "legacy"; data: DeviceProviderBindings; disabledAgentIds: Set<string> }
   | { kind: "error"; error: string }
+
+export type SecondaryAgentReason = "not_installed" | "disabled" | "read_only" | "incompatible"
 
 interface SecondaryAgentItem {
   agentId: string
-  reason: "not_installed" | "read_only" | "incompatible"
+  reason: SecondaryAgentReason
   mode?: AgentConfigInspection["mode"]
+}
+
+export function buildDisabledAgentIdSet(
+  agents: readonly Pick<AgentEntry, "id" | "enabled">[] | null | undefined
+): Set<string> {
+  const out = new Set<string>()
+  if (!agents) return out
+  for (const agent of agents) {
+    if (agent.enabled === false) {
+      out.add(agent.id)
+    }
+  }
+  return out
+}
+
+export function classifyNativeAgentForMatrix(
+  cfg: Pick<AgentConfigInspection, "agent_id" | "installed" | "supports_model_config" | "supported_formats">,
+  activeFormats: ReadonlySet<ProviderApiFormat>,
+  disabledAgentIds: ReadonlySet<string>
+): { kind: "compatible"; compatFormats: ProviderApiFormat[] } | { kind: "secondary"; reason: SecondaryAgentReason } {
+  if (cfg.installed === false) {
+    return { kind: "secondary", reason: "not_installed" }
+  }
+  if (disabledAgentIds.has(cfg.agent_id)) {
+    return { kind: "secondary", reason: "disabled" }
+  }
+  if (!cfg.supports_model_config) {
+    return { kind: "secondary", reason: "read_only" }
+  }
+  const compatFormats = cfg.supported_formats.filter((f) => activeFormats.has(f))
+  if (compatFormats.length === 0) {
+    return { kind: "secondary", reason: "incompatible" }
+  }
+  return { kind: "compatible", compatFormats }
+}
+
+export function classifyLegacyAgentForMatrix(
+  agent: Pick<ProviderBindingAgentState, "agent_id" | "installed" | "capabilities">,
+  profile: ModelProviderProfile,
+  disabledAgentIds: ReadonlySet<string>
+): { kind: "compatible"; compatFormats: ProviderApiFormat[] } | { kind: "secondary"; reason: SecondaryAgentReason } {
+  if (!agent.installed) {
+    return { kind: "secondary", reason: "not_installed" }
+  }
+  if (disabledAgentIds.has(agent.agent_id)) {
+    return { kind: "secondary", reason: "disabled" }
+  }
+  const compatFormats = compatibleFormatsForAgent(profile, agent.capabilities)
+  if (compatFormats.length === 0) {
+    return { kind: "secondary", reason: "incompatible" }
+  }
+  return { kind: "compatible", compatFormats }
 }
 
 type RowRunState = "idle" | "running" | "ok" | { error: string }
@@ -288,14 +343,26 @@ export function ModelGatewayApplyDialog({
     try {
       const results = await Promise.all(
         onlineSnapshot.map(async (device): Promise<[string, DeviceLoadSnapshot]> => {
+          const agentsPromise =
+            typeof activeTunnel.listAgents === "function"
+              ? activeTunnel.listAgents(device).catch(() => null)
+              : Promise.resolve(null)
           try {
-            const res = await activeTunnel.listAgentConfigs(device)
-            return [device.id, { kind: "native", configs: res.configs }]
+            const [res, agentsRes] = await Promise.all([
+              activeTunnel.listAgentConfigs(device),
+              agentsPromise,
+            ])
+            const disabledAgentIds = buildDisabledAgentIdSet(agentsRes?.agents)
+            return [device.id, { kind: "native", configs: res.configs, disabledAgentIds }]
           } catch (err) {
             if (isAgentConfigUnsupportedError(err)) {
               try {
-                const legacy = await activeTunnel.listProviderBindings(device)
-                return [device.id, { kind: "legacy", data: legacy }]
+                const [legacy, agentsRes] = await Promise.all([
+                  activeTunnel.listProviderBindings(device),
+                  agentsPromise,
+                ])
+                const disabledAgentIds = buildDisabledAgentIdSet(agentsRes?.agents)
+                return [device.id, { kind: "legacy", data: legacy, disabledAgentIds }]
               } catch (legacyErr) {
                 return [
                   device.id,
@@ -330,9 +397,9 @@ export function ModelGatewayApplyDialog({
         if (!snap) continue
         if (snap.kind === "native") {
           for (const cfg of snap.configs) {
-            if (!cfg.supports_model_config || cfg.installed === false) continue
-            const compatFormats = cfg.supported_formats.filter((f) => activeFmtSet.has(f))
-            if (compatFormats.length === 0) continue
+            const verdict = classifyNativeAgentForMatrix(cfg, activeFmtSet, snap.disabledAgentIds)
+            if (verdict.kind !== "compatible") continue
+            const compatFormats = verdict.compatFormats
 
             const rowKey = `${device.id}::${cfg.agent_id}`
             const chosenFmt =
@@ -391,8 +458,9 @@ export function ModelGatewayApplyDialog({
           }
 
           for (const agent of snap.data.agents) {
-            const compat = compatibleFormatsForAgent(activeProfile, agent.capabilities)
-            if (!agent.installed || compat.length === 0) continue
+            const verdict = classifyLegacyAgentForMatrix(agent, activeProfile, snap.disabledAgentIds)
+            if (verdict.kind !== "compatible") continue
+            const compat = verdict.compatFormats
             const rowKey = `${device.id}::${agent.agent_id}`
             const binding = bindingByAgent.get(agent.agent_id) ?? null
             const chosenFmt =
@@ -479,19 +547,12 @@ export function ModelGatewayApplyDialog({
         const secondaryAgents: SecondaryAgentItem[] = []
 
         for (const cfg of snap.configs) {
-          if (cfg.installed === false) {
-            secondaryAgents.push({ agentId: cfg.agent_id, reason: "not_installed", mode: cfg.mode })
+          const verdict = classifyNativeAgentForMatrix(cfg, profileActiveFormatSet, snap.disabledAgentIds)
+          if (verdict.kind !== "compatible") {
+            secondaryAgents.push({ agentId: cfg.agent_id, reason: verdict.reason, mode: cfg.mode })
             continue
           }
-          if (!cfg.supports_model_config) {
-            secondaryAgents.push({ agentId: cfg.agent_id, reason: "read_only", mode: cfg.mode })
-            continue
-          }
-          const compatFormats = cfg.supported_formats.filter((f) => profileActiveFormatSet.has(f))
-          if (compatFormats.length === 0) {
-            secondaryAgents.push({ agentId: cfg.agent_id, reason: "incompatible", mode: cfg.mode })
-            continue
-          }
+          const compatFormats = verdict.compatFormats
           const rowKey = `${device.id}::${cfg.agent_id}`
           const chosenFmt = formatByRowKey[rowKey] ?? compatFormats[0]!
           const formatScope = cfg.supports_multi_model ? compatFormats : [chosenFmt]
@@ -554,15 +615,12 @@ export function ModelGatewayApplyDialog({
       const secondaryAgents: SecondaryAgentItem[] = []
 
       for (const agent of snap.data.agents) {
-        const compat = compatibleFormatsForAgent(profile, agent.capabilities)
-        if (!agent.installed) {
-          secondaryAgents.push({ agentId: agent.agent_id, reason: "not_installed" })
+        const verdict = classifyLegacyAgentForMatrix(agent, profile, snap.disabledAgentIds)
+        if (verdict.kind !== "compatible") {
+          secondaryAgents.push({ agentId: agent.agent_id, reason: verdict.reason })
           continue
         }
-        if (compat.length === 0) {
-          secondaryAgents.push({ agentId: agent.agent_id, reason: "incompatible" })
-          continue
-        }
+        const compat = verdict.compatFormats
         const rowKey = `${device.id}::${agent.agent_id}`
         compatibleRows.push({
           kind: "legacy",
@@ -1277,11 +1335,13 @@ export function ModelGatewayApplyDialog({
                                   ·{" "}
                                   {reason === "not_installed"
                                     ? t("providers.notInstalledTag")
-                                    : reason === "read_only"
-                                      ? mode === "official_auth"
-                                        ? t("gateway.modeOfficialAuth")
-                                        : t("gateway.modeReadOnlyTag")
-                                      : t("providers.matrixIncompatibleReason")}
+                                    : reason === "disabled"
+                                      ? t("providers.disabledTag")
+                                      : reason === "read_only"
+                                        ? mode === "official_auth"
+                                          ? t("gateway.modeOfficialAuth")
+                                          : t("gateway.modeReadOnlyTag")
+                                        : t("providers.matrixIncompatibleReason")}
                                 </span>
                               </span>
                             ))}

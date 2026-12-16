@@ -54,6 +54,7 @@ import { FileBrowser, FilePreview, FileTypeIcon } from "@/components/workbench/f
 import { LocalPathDropdownActions } from "@/components/workbench/local-file-actions"
 import type { StatusCapsuleItem } from "@/components/workbench/status-capsule"
 import { ScopedStatusCapsule, StatusCapsuleScope, useStatusCapsuleNotice } from "@/components/workbench/status-capsule-context"
+import { invalidateDeviceImage, invalidateDeviceImages } from "@/lib/attachments/previews"
 import { useOptionalDriveTransfers } from "@/lib/drive/transfers-context"
 import { inspectRpcError, isMissingCwdRpcError, isMissingPathRpcError } from "@/lib/errors/rpc-error"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
@@ -69,6 +70,7 @@ import { browserTabOrdinal, reorderPanelTabs, terminalTabOrdinal, type PanelTabS
 import { devicePathBaseName, isWorktreePath, projectCwdOf, projectName, resolveDevicePath, tildePath } from "@/lib/workbench/tree"
 import { parseUnifiedDiff, type DiffFile, type DiffLine } from "@/lib/workbench/unified-diff"
 import { languageForPath } from "@/lib/workbench/file-lang"
+import { sharedFilePreviewCache } from "@/lib/workbench/file-preview-utils"
 import { useHighlightedCode } from "@/hooks/use-highlighted-code"
 import { HIGHLIGHT_MAX_LINES, useHighlightedDiff } from "@/hooks/use-highlighted-diff"
 
@@ -228,6 +230,7 @@ export const SidePanel = memo(function SidePanel({
   }
   const activeTab = tabs.find((tab) => tab.id === activeId) ?? null
   const [browserReloadNonces, setBrowserReloadNonces] = useState<Record<string, number>>({})
+  const [tabReloadNonces, setTabReloadNonces] = useState<Record<string, number>>({})
   const [draggingTabId, setDraggingTabId] = useState<string | null>(null)
   const [tabDropTarget, setTabDropTarget] = useState<{
     tabId: string
@@ -511,6 +514,30 @@ export const SidePanel = memo(function SidePanel({
                             { type: "separator" as const },
                           ]
                         : []),
+                      ...(tab.kind === "file" || tab.kind === "files" || tab.kind === "diff" || tab.kind === "subagent"
+                        ? [
+                            {
+                              id: "tab-refresh",
+                              label: t("common.refresh"),
+                              icon: "refresh" as const,
+                              onSelect: () => {
+                                onActivate(tab.id)
+                                if (tab.kind === "file" && tab.path && device) {
+                                  const resolved = resolveDevicePath(tab.path, cwd)
+                                  if (resolved) {
+                                    sharedFilePreviewCache.delete(device.id, resolved)
+                                    invalidateDeviceImage(device.id, resolved)
+                                  }
+                                }
+                                setTabReloadNonces((prev) => ({
+                                  ...prev,
+                                  [tab.id]: (prev[tab.id] ?? 0) + 1,
+                                }))
+                              },
+                            },
+                            { type: "separator" as const },
+                          ]
+                        : []),
                       ...(localEntries.length > 0 ? [...localEntries, { type: "separator" as const }] : []),
                       ...(tab.kind === "file" && tab.path
                         ? [
@@ -708,6 +735,7 @@ export const SidePanel = memo(function SidePanel({
                   device={device}
                   initialPath={cwd}
                   active={active}
+                  reloadNonce={tabReloadNonces[tab.id] ?? 0}
                   onOpenFile={onOpenPath}
                   onMissingInitialPath={onMissingCwd}
                   layout="stack"
@@ -737,6 +765,7 @@ export const SidePanel = memo(function SidePanel({
                   targetLine={tab.line}
                   lineNonce={tab.lineNonce}
                   changeVersion={active ? activeFileEditVersion : 0}
+                  reloadNonce={tabReloadNonces[tab.id] ?? 0}
                   onOpenPath={onOpenPath}
                   threadEnv={threadEnv}
                   flush
@@ -764,6 +793,7 @@ export const SidePanel = memo(function SidePanel({
                   threadEnv={threadEnv}
                   detail={detail}
                   active={active}
+                  reloadNonce={tabReloadNonces[tab.id] ?? 0}
                   className="min-h-0 flex-1"
                 />
               </div>
@@ -785,6 +815,7 @@ export const SidePanel = memo(function SidePanel({
                   messages={messages}
                   sessionStatus={control?.state}
                   active={active}
+                  reloadNonce={tabReloadNonces[tab.id] ?? 0}
                   onOpenPath={onOpenPath}
                   onMissingCwd={onMissingCwd}
                 />
@@ -1100,12 +1131,14 @@ function UntrackedRow({
   device,
   cwd,
   relPath,
+  refreshNonce = 0,
   onOpenPath,
 }: {
   tunnelManager: DeviceTunnelManager | null
   device: TunnelDevice | null
   cwd: string
   relPath: string
+  refreshNonce?: number
   onOpenPath?: (path: string) => void
 }) {
   const { t } = useI18n()
@@ -1130,10 +1163,8 @@ function UntrackedRow({
       .then(() => toast.success(t("common.copied")))
       .catch(() => toast.error(t("common.copyFailed")))
 
-  const toggle = async () => {
-    const next = !open
-    setOpen(next)
-    if (!next || content !== null || !tunnelManager || !device) return
+  const readUntracked = useCallback(async () => {
+    if (!tunnelManager || !device) return
     setLoading(true)
     setError(null)
     try {
@@ -1145,6 +1176,31 @@ function UntrackedRow({
     } finally {
       setLoading(false)
     }
+  }, [device, fullPath, t, tunnelManager])
+
+  const lastRefreshNonceRef = useRef(refreshNonce)
+  useEffect(() => {
+    if (refreshNonce === lastRefreshNonceRef.current) return
+    lastRefreshNonceRef.current = refreshNonce
+    let alive = true
+    queueMicrotask(() => {
+      if (!alive) return
+      setContent(null)
+      setError(null)
+      if (open) {
+        void readUntracked()
+      }
+    })
+    return () => {
+      alive = false
+    }
+  }, [open, readUntracked, refreshNonce])
+
+  const toggle = async () => {
+    const next = !open
+    setOpen(next)
+    if (!next || content !== null || !tunnelManager || !device) return
+    await readUntracked()
   }
 
   return (
@@ -1282,6 +1338,7 @@ function ChangesTab({
   messages,
   sessionStatus,
   active = true,
+  reloadNonce = 0,
   onOpenPath,
   onMissingCwd,
 }: {
@@ -1291,6 +1348,7 @@ function ChangesTab({
   messages: Message[]
   sessionStatus?: Control["state"]
   active?: boolean
+  reloadNonce?: number
   onOpenPath?: (path: string) => void
   onMissingCwd?: (cwd: string) => void
 }) {
@@ -1309,6 +1367,7 @@ function ChangesTab({
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<{ code?: string; detail: string } | null>(null)
   const [missingPath, setMissingPath] = useState<string | null>(null)
+  const [untrackedRefreshNonce, setUntrackedRefreshNonce] = useState(0)
   const loadSeqRef = useRef(0)
 
   const load = useCallback(async () => {
@@ -1360,6 +1419,22 @@ function ChangesTab({
       if (seq === loadSeqRef.current) setLoading(false)
     }
   }, [activeCwd, device, onMissingCwd, tunnelManager, viewingMainRepo])
+
+  const refreshChanges = useCallback(() => {
+    if (device && activeCwd) {
+      sharedFilePreviewCache.deletePrefix(device.id, activeCwd)
+      invalidateDeviceImages(device.id, activeCwd)
+    }
+    setUntrackedRefreshNonce((n) => n + 1)
+    void load()
+  }, [activeCwd, device, load])
+
+  const lastExternalReloadRef = useRef(reloadNonce)
+  useEffect(() => {
+    if (reloadNonce === lastExternalReloadRef.current) return
+    lastExternalReloadRef.current = reloadNonce
+    queueMicrotask(() => refreshChanges())
+  }, [refreshChanges, reloadNonce])
 
   useEffect(() => {
     if (!active) return
@@ -1416,7 +1491,7 @@ function ChangesTab({
           <p className="flex-1 text-xs font-medium text-muted-foreground">
             {totalCount > 0 ? t("panel.filesChanged", { count: totalCount }) : t("panel.workingTree")}
           </p>
-          <Button variant="ghost" size="icon-xs" aria-label={t("panel.loadDiff")} onClick={() => void load()}>
+          <Button variant="ghost" size="icon-xs" aria-label={t("panel.loadDiff")} onClick={refreshChanges}>
             <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
           </Button>
         </div>
@@ -1590,6 +1665,7 @@ function ChangesTab({
                     device={device}
                     cwd={activeCwd}
                     relPath={relPath}
+                    refreshNonce={untrackedRefreshNonce}
                     onOpenPath={onOpenPath}
                   />
                 ))

@@ -13,7 +13,7 @@
  * only the flat layout electron-builder writes and throws on anything else.
  */
 
-import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -116,7 +116,7 @@ function main(dir) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try {
     const dir = process.argv[2];
     if (!dir) throw new Error("Usage: node scripts/merge-mac-update-feeds.mjs <release-assets-dir>");

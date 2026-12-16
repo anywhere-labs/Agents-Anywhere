@@ -763,7 +763,7 @@ private fun NativeImageViewer(
                     modifier = Modifier.weight(1f),
                 )
                 GlassCircleButton(
-                    symbol = "Share",
+                    symbol = "square.and.arrow.up",
                     label = "分享或保存",
                     onClick = {
                         val bytes = rawBytes ?: return@GlassCircleButton
@@ -776,11 +776,14 @@ private fun NativeImageViewer(
                         }
                         val safeName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "image.$ext" }
                         scope.launch {
+                            // Must live under a root declared in `res/xml/file_paths.xml` (`cache/preview/`),
+                            // otherwise FileProvider refuses to build a content URI.
                             val file = withContext(Dispatchers.IO) {
-                                val dir = java.io.File(context.cacheDir, "shared").apply { mkdirs() }
-                                java.io.File(dir, safeName).apply { writeBytes(bytes) }
+                                runCatching { FileIntentLauncher.writePreviewFile(context, safeName, bytes) }.getOrNull()
                             }
-                            FileIntentLauncher.shareFile(context, file, mime)
+                            if (file == null || !FileIntentLauncher.shareFile(context, file, mime)) {
+                                state.showToast("无法分享图片", "warning")
+                            }
                         }
                     },
                 )

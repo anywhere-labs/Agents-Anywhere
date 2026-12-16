@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "locales": {
+    "zh-CN": [
+      "README.md",
+      "docs/zh-CN/README.md",
+      "docs/zh-CN/architecture.md",
+      "docs/zh-CN/protocols-and-contracts.md",
+      "docs/zh-CN/development.md",
+      "docs/zh-CN/env-and-ports.md",
+      "docs/zh-CN/orches-and-mcp.md",
+      "docker/README.md",
+      "docker/ADVANCED_FEATURES.md"
+    ],
+    "en": [
+      "README.en.md",
+      "docs/en/README.md",
+      "docs/en/architecture.md",
+      "docs/en/protocols-and-contracts.md",
+      "docs/en/development.md",
+      "docs/en/env-and-ports.md",
+      "docs/en/orches-and-mcp.md",
+      "docker/README.en.md",
+      "docker/ADVANCED_FEATURES.en.md"
+    ]
+  },
+  "exactMirrors": [
+    {
+      "source": "README.md",
+      "mirror": "README.zh-CN.md"
+    }
+  ],
+  "versionSyncedFiles": [
+    "README.md",
+    "README.en.md",
+    "docs/README.md",
+    "docs/zh-CN/README.md",
+    "docs/en/README.md"
+  ],
+  "hygieneFiles": [
+    "AGENTS.md",
+    "SECURITY.md",
+    "connector-v3/AGENTS.md",
+    "server-v3/AGENTS.md",
+    "docs/README.md",
+    "docs/getting-started.md",
+    "docs/development.md",
+    "docs/upgrading.md",
+    "docs/versioning.md",
+    "docs/v3/lan-mode-spec.md",
+    "docs/v3/mobile-bridge-v3.md",
+    "docs/v3/desktop-install.md",
+    "docs/v3/mcp-guide.md",
+    "docs/v3/release-cicd.md",
+    "docs/v3/session-titles.md",
+    "docker/v3/PREVIEW_WILDCARD_TLS.md",
+    "connector-v3/README.md",
+    "server-v3/README.md",
+    "web-v3/README.md",
+    "web-v3/AGENTS.md",
+    "web-v3/embed/README.md",
+    "desktop-v3/README.md",
+    "ios-v3/README.md",
+    "android-v3/README.md",
+    "orches-cli/README.md",
+    "contracts/aa-v3/README.md",
+    "vendor/aap/README.md",
+    "changelog/README.md"
+  ],
+  "allowDeprecatedLinkFiles": [
+    "README.md",
+    "README.en.md",
+    "AGENTS.md",
+    "docs/README.md",
+    "docs/zh-CN/README.md",
+    "docs/en/README.md",
+    "docs/development.md",
+    "docs/upgrading.md",
+    "docker/README.md",
+    "docker/README.en.md",
+    "web-v3/embed/README.md"
+  ]
+}

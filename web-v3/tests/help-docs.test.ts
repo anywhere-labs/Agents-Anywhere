@@ -162,6 +162,114 @@ describe("Help Center documentation completeness & contracts", () => {
     expect(agentsEnSrc).not.toContain("Models & Usage")
     expect(zhSrc).toContain("设置（⌘,）› 此应用 › 开发者选项")
     expect(enSrc).toContain("Settings (⌘,) › This App › Developer")
+
+    // Enforce apple-ux-writing discipline on user-facing Help copy (excluding collapsible technical disclosures).
+    const bannedUserCopyZh = [
+      "二级编辑页",
+      "首次接管",
+      "不可覆盖的原始快照",
+      "显式下发",
+      "写锁冲突",
+      "只写不回显",
+      "app-server",
+      "Noise_IK",
+      "X25519",
+      "Crockford",
+      "state.db",
+      "IndexedDB",
+      "明文模式",
+      "没有加密",
+    ]
+    const bannedUserCopyEn = [
+      "no stacked modal",
+      "first takeover",
+      "immutable backup",
+      "write lock",
+      "write-only environment",
+      "app-server",
+      "Noise_IK",
+      "X25519",
+      "Crockford",
+      "state.db",
+      "IndexedDB",
+    ]
+
+    const collectPublicText = (article: (typeof zh)[keyof typeof zh]): string => {
+      const parts = [article.title, article.description]
+      for (const sec of article.sections) {
+        parts.push(sec.title)
+        for (const block of sec.blocks) {
+          if (block.type === "disclosure") continue
+          switch (block.type) {
+            case "prose":
+              parts.push(block.text)
+              break
+            case "bullets":
+              parts.push(...block.items)
+              break
+            case "steps":
+              for (const item of block.items) parts.push(item.title, item.body)
+              break
+            case "table":
+              parts.push(...block.head, ...block.rows.flat())
+              break
+            case "callout":
+              if (block.title) parts.push(block.title)
+              parts.push(block.text)
+              break
+            case "cards":
+              for (const item of block.items) parts.push(item.title, item.body)
+              break
+            case "faq":
+              for (const item of block.items) parts.push(item.question, item.answer)
+              break
+            case "agentList":
+              for (const item of block.items) parts.push(item.name, item.summary)
+              break
+            case "figure":
+              parts.push(block.alt, block.caption ?? "")
+              break
+            case "code":
+              parts.push(block.label ?? "", block.code)
+              break
+          }
+        }
+      }
+      return parts.join("\n")
+    }
+
+    for (const page of HELP_PAGES) {
+      const zhText = collectPublicText(zh[page.id])
+      const enText = collectPublicText(en[page.id])
+      for (const term of bannedUserCopyZh) {
+        expect(zhText, `banned zh UX jargon "${term}" in ${page.id}`).not.toContain(term)
+      }
+      for (const term of bannedUserCopyEn) {
+        expect(enText.toLowerCase(), `banned en UX jargon "${term}" in ${page.id}`).not.toContain(
+          term.toLowerCase()
+        )
+      }
+    }
+
+    // Verify all internal /help/... markdown links inside Help articles resolve to valid pages & anchors.
+    const helpLinkRe = /\]\((\/help[^)]*)\)/g
+    for (const locale of ["zh-CN", "en"] as const) {
+      const articles = locale === "zh-CN" ? zh : en
+      for (const page of HELP_PAGES) {
+        const raw = JSON.stringify(articles[page.id])
+        for (const match of raw.matchAll(helpLinkRe)) {
+          const [pathname, hash] = match[1]!.split("#")
+          const targetId = pageByHref.get(pathname!)
+          expect(targetId, `broken internal link ${match[1]} in ${locale}:${page.id}`).toBeDefined()
+          if (hash) {
+            expect(
+              articles[targetId!].sections.some((s) => s.id === hash),
+              `missing anchor #${hash} in ${locale}:${targetId} (linked from ${page.id})`
+            ).toBe(true)
+          }
+        }
+      }
+    }
   })
 
   it("resolves mobile Help Center webOrigin cleanly from auth config", () => {

@@ -1,9 +1,11 @@
 # Agents Anywhere v3 开发指南
 
+> 双语按块校对版开发指南（含全仓库源码地图与已知工程踩坑清单）请见 **[中文新版](zh-CN/development.md)** · **[English Version](en/development.md)**。本页保留作为兼容入口。
+
 ## 分支、环境与基本约定
 
 - `main` 是 **Agents Anywhere v3** 主线；历史 v2 代码与文档已归档至 [`_deprecated/v2/`](../_deprecated/v2/)，不参与当前构建与测试。
-- 新功能从最新 `main` 建分支，命名格式为 `<type>/<domain>/<topic>`（如 `feat/con+fe/oh-my-pi-support`、`fix/ios/lan-pairing`、`docs/all/v3-readme`）。domain 缩写：`fe`（Web）、`be`（Server）、`con`（Connector）、`dsk`（Desktop）、`apk`（Android）、`ios`、`cli`（Orches CLI）、`docs`、`all`。
+- 新功能从最新 `main` 建分支，命名格式为 `<type>/<domain>/<topic>`（如 `feat/conn+fe/oh-my-pi-support`、`fix/ios/lan-pairing`、`docs/all/v3-readme`）。domain 缩写：`fe`（Web）、`be`（Server）、`conn`（Connector）、`dsk`（Desktop）、`apk`（Android）、`ios`、`cli`（Orches CLI）、`docs`、`all`（分支名中 Connector 用 `conn` 而不是 `con`，因为 `con` 是 Windows 保留设备名，会导致本地建不出分支；提交信息作用域如 `fix(con):` 不受影响）。
 - 工具链要求：**Node.js ≥ 22.5**（Corepack + Yarn 4）、**Python 3.12+**（`uv`）、**Go ≥ 1.24**、**Docker Compose**（本地 Postgres / Redis）、**Xcode 26+**（iOS）、**JDK 17 + Android SDK**（Android）。
 - 仓库根目录没有统一构建命令，每个子项目独立安装依赖、独立验证。**不要提交任何 lockfile**（`yarn.lock`、`uv.lock`、`package-lock.json` 等均已被 `.gitignore` 忽略）。
 - DeepSeek Harness 桥接插件已独立维护于 [`anywhere-labs/dsh-agent-bridge`](https://github.com/anywhere-labs/dsh-agent-bridge)，不再在本仓库开发。
@@ -138,7 +140,12 @@ cd android-v3
 
 # 发布前全量自检
 ./scripts/preflight-release.sh
+
+# 查看当前模拟器/真机实际生效的 Android System WebView 版本
+adb shell dumpsys webviewupdate | grep -E "Current WebView package|Preferred WebView package"
 ```
+
+> **多版本 WebView 必测提醒**：本地 AVD 镜像自带的 Android System WebView 通常显著落后于线上真机（如 M133 vs M144+），而 Chromium M139+（`Type.ime()` 视口缩放）与 M144+（`overflow: hidden` 上的 `overscroll-behavior` 行为变更）均会直接影响内嵌页滚动与输入法布局。凡改动 Android WebView、输入法、安全区、底部 Sheet 或 `web-v3` 移动端嵌入层时，务必尽量同时覆盖旧版（`≤ M138`）与新版（`≥ M139 / ≥ M144`）WebView 并在汇报中写明实测版本号；完整测试矩阵见 [android-v3/README.md](../android-v3/README.md#多版本-android-system-webview-兼容性测试)。
 
 ---
 
@@ -149,7 +156,7 @@ cd android-v3
   2. `cd web-v3 && corepack yarn contracts:sync`
   3. `cd desktop-v3 && corepack yarn contracts:generate`
   4. `./ios-v3/scripts/sync-contracts.sh` 与 `./android-v3/scripts/sync-contracts.sh`
-- **共享 SSOT 测试向量**：`contracts/aa-v3/` 保存跨语言统一规则（`sas-vectors.json`、`session-merge-vectors.json`、`collaborator-acl.json`、`device-palette.json`、`lan-tunnel-proof-vectors.json`），改动后须同步跑通所有消费端单测。
+- **共享 SSOT 测试向量**：`contracts/aa-v3/` 保存跨语言统一规则（`sas-vectors.json`、`session-merge-vectors.json`、`collaborator-acl.json`、`device-palette.json`、`composer-mentions-vectors.json`、`lan-tunnel-proof-vectors.json`），改动后须同步跑通所有消费端单测。
 - **同步上游 AAP（`vendor/aap/`）**：上游源码在 [`anywhere-labs/anywhere-agent-protocol`](https://github.com/anywhere-labs/anywhere-agent-protocol)。同步时统一运行：
   ```bash
   ./scripts/sync-vendor-aap.sh /path/to/anywhere-agent-protocol

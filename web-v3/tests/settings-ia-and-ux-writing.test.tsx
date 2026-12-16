@@ -224,6 +224,16 @@ describe("Four-layer Settings IA, cross-layer wayfinding, and Apple UX copy", ()
     expect(zh["e2ee.offDesc"]).not.toContain("没有加密")
     expect(en["e2ee.offDesc"].toLowerCase()).not.toContain("not encrypted")
 
+    // Factory Reset copy must calmly reassure users that installed Agents & project files are untouched
+    // and avoid raw filesystem paths or scary "all AI data" phrasing.
+    expect(zh["desktop.factoryResetHint"]).toContain("不影响已安装的 Agent")
+    expect(zh["desktop.factoryResetHint"]).not.toContain("AI 相关")
+    expect(zh["desktop.factoryResetDesc"]).toContain("Claude Code")
+    expect(zh["desktop.factoryResetKeepClis"]).not.toContain("~/.claude")
+    expect(en["desktop.factoryResetHint"].toLowerCase()).toContain("untouched")
+    expect(en["desktop.factoryResetDesc"]).toContain("Claude Code")
+    expect(en["desktop.factoryResetKeepClis"]).not.toContain("~/.claude")
+
     // Banned engineering jargon must not leak into everyday user-facing settings/device/preview/provider keys
     const auditedPrefixes = [
       "settings.nav.",
@@ -244,7 +254,7 @@ describe("Four-layer Settings IA, cross-layer wayfinding, and Apple UX copy", ()
       "desktop.switch",
       "desktop.revokeClient",
       "desktop.localTrusted",
-      "desktop.factoryResetDeleteLocalData",
+      "desktop.factoryReset",
       "notifications.webPush",
       "panel.browser",
     ]
