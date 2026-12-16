@@ -15,6 +15,7 @@
 import Observation
 import SwiftUI
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 struct ShellView: View {
     @Bindable var model: AppModel
@@ -64,6 +65,8 @@ final class ShellSplitViewController: UISplitViewController, UISplitViewControll
     private let primarySidebarMetrics = PrimarySidebarLayoutMetrics()
     private weak var primaryHostingView: UIView?
     private var lastDestination: MainDestination?
+    private var isSplitTouchProbeLocked = false
+    private var splitTouchProbe: SplitHorizontalScrollTouchProbe?
     #if DEBUG
     private var didApplyDebugSidebar = false
     #endif
@@ -106,6 +109,25 @@ final class ShellSplitViewController: UISplitViewController, UISplitViewControll
         pageVC.onMenuTapped = { [weak self] in
             self?.handleMenuToggle()
         }
+        webHost.onHorizontalGestureLockChanged = { [weak self] _ in
+            self?.syncSplitPresentsWithGesture()
+        }
+
+        let probe = SplitHorizontalScrollTouchProbe(
+            shouldProbe: { [weak self] in
+                guard let self else { return false }
+                return !self.isCollapsed && self.displayMode == .secondaryOnly
+            },
+            onLockChanged: { [weak self] locked in
+                guard let self else { return }
+                if self.isSplitTouchProbeLocked != locked {
+                    self.isSplitTouchProbeLocked = locked
+                    self.syncSplitPresentsWithGesture()
+                }
+            }
+        )
+        view.addGestureRecognizer(probe)
+        self.splitTouchProbe = probe
 
         // 1. `.primary` — Native iPadOS / Foldable / Regular-Landscape Liquid Glass Sidebar
         let primaryHost = UIHostingController(
@@ -134,6 +156,9 @@ final class ShellSplitViewController: UISplitViewController, UISplitViewControll
                 model: model,
                 drawerState: drawerState,
                 compactNav: compactNav,
+                isHorizontalGestureLocked: { [weak webHost] in
+                    webHost?.isHorizontalGestureLocked ?? false
+                },
                 onSelectDestination: { [weak self] dest in
                     self?.handleSidebarDestinationSelected(dest, fromCompactDrawer: true)
                 },
@@ -215,6 +240,9 @@ final class ShellSplitViewController: UISplitViewController, UISplitViewControll
     func apply(destination: MainDestination) {
         guard lastDestination != destination else { return }
         lastDestination = destination
+        isSplitTouchProbeLocked = false
+        webHost.resetHorizontalGestureLock()
+        syncSplitPresentsWithGesture()
         if isViewLoaded {
             pageVC.loadViewIfNeeded()
             pageVC.configure(for: destination)
@@ -334,17 +362,36 @@ final class ShellSplitViewController: UISplitViewController, UISplitViewControll
         let effectiveMode = displayModeOverride ?? displayMode
         let isPrimaryTiled = expanded && (effectiveMode == .oneBesideSecondary)
         pageVC.updateSplitPresentation(isExpandedSplit: expanded, isPrimaryTiled: isPrimaryTiled)
+        syncSplitPresentsWithGesture(displayModeOverride: displayModeOverride)
+    }
+
+    /// Suppresses `UISplitViewController`'s sidebar-reveal swipe gesture ONLY when the primary column
+    /// is hidden (`displayMode == .secondaryOnly`) and the active touch started inside a horizontally
+    /// right-scrolled WebView region (Markdown table / code block), restoring `presentsWithGesture = true`
+    /// immediately on touch end or column change.
+    private func syncSplitPresentsWithGesture(displayModeOverride: UISplitViewController.DisplayMode? = nil) {
+        let effectiveMode = displayModeOverride ?? displayMode
+        let shouldSuppress = !isCollapsed
+            && effectiveMode == .secondaryOnly
+            && (isSplitTouchProbeLocked || webHost.isHorizontalGestureLocked)
+        let desired = !shouldSuppress
+        if presentsWithGesture != desired {
+            presentsWithGesture = desired
+        }
     }
 
     // MARK: - `UISplitViewControllerDelegate`
 
     func splitViewControllerDidCollapse(_ svc: UISplitViewController) {
         drawerState.isOpen = false
+        isSplitTouchProbeLocked = false
+        syncSplitPresentsWithGesture()
         attachPageViewController(collapsed: true)
     }
 
     func splitViewControllerDidExpand(_ svc: UISplitViewController) {
         drawerState.isOpen = false
+        isSplitTouchProbeLocked = false
         pageVC.setCompactDrawerObscuringDetail(false)
         syncPreferredDisplayBehavior()
         attachPageViewController(collapsed: false)
@@ -354,19 +401,96 @@ final class ShellSplitViewController: UISplitViewController, UISplitViewControll
         _ svc: UISplitViewController,
         willChangeTo displayMode: UISplitViewController.DisplayMode
     ) {
+        if displayMode != .secondaryOnly {
+            isSplitTouchProbeLocked = false
+        }
         updatePageSplitPresentation(displayModeOverride: displayMode)
     }
 
     func splitViewController(_ svc: UISplitViewController, didShow column: UISplitViewController.Column) {
         if column == .primary {
+            isSplitTouchProbeLocked = false
             updatePageSplitPresentation(displayModeOverride: nil)
         }
     }
 
     func splitViewController(_ svc: UISplitViewController, didHide column: UISplitViewController.Column) {
         if column == .primary {
+            isSplitTouchProbeLocked = false
             updatePageSplitPresentation(displayModeOverride: nil)
         }
+    }
+}
+
+/// Passive touch-down probe for expanded `UISplitViewController`: synchronously detects whether a touch
+/// landed inside a right-scrolled nested `UIScrollView` (e.g. `WKChildScrollView`) without ever entering
+/// `.began`/`.recognized` or delaying/canceling any other recognizer.
+private final class SplitHorizontalScrollTouchProbe: UIGestureRecognizer, UIGestureRecognizerDelegate {
+    private let shouldProbe: () -> Bool
+    private let onLockChanged: (Bool) -> Void
+    private var isLocked = false
+
+    init(
+        shouldProbe: @escaping () -> Bool,
+        onLockChanged: @escaping (Bool) -> Void
+    ) {
+        self.shouldProbe = shouldProbe
+        self.onLockChanged = onLockChanged
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+        delegate = self
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        guard shouldProbe(), let view, let touch = touches.first else {
+            updateLock(false)
+            state = .failed
+            return
+        }
+        let point = touch.location(in: view)
+        let hitScrollableLeft = NestedHorizontalScrollProbe.hasScrollableLeftScrollView(at: point, in: view)
+        updateLock(hitScrollableLeft)
+        if !hitScrollableLeft {
+            state = .failed
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesEnded(touches, with: event)
+        let remaining = event.allTouches?.contains {
+            !touches.contains($0) && ($0.phase == .began || $0.phase == .moved || $0.phase == .stationary)
+        } ?? false
+        if !remaining {
+            updateLock(false)
+            state = .failed
+        }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesCancelled(touches, with: event)
+        updateLock(false)
+        state = .failed
+    }
+
+    override func reset() {
+        super.reset()
+        updateLock(false)
+    }
+
+    private func updateLock(_ next: Bool) {
+        guard isLocked != next else { return }
+        isLocked = next
+        onLockChanged(next)
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        true
     }
 }
 
@@ -420,6 +544,7 @@ private struct CompactDrawerShellView: View {
     @Bindable var model: AppModel
     @Bindable var drawerState: CompactDrawerState
     let compactNav: UINavigationController
+    let isHorizontalGestureLocked: () -> Bool
     let onSelectDestination: (MainDestination) -> Void
     let onObscuresDetailChanged: (Bool) -> Void
 
@@ -432,7 +557,8 @@ private struct CompactDrawerShellView: View {
             isOpen: $drawerState.isOpen,
             presentation: .drawer,
             configuration: .chat,
-            overlayMode: drawerState.hasVerticalBar
+            overlayMode: drawerState.hasVerticalBar,
+            isHorizontalGestureLocked: isHorizontalGestureLocked
         ) { _ in
             ChatSidebarHeaderView()
         } sidebar: { safeAreaInsets in
