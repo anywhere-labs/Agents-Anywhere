@@ -323,7 +323,7 @@ function MarkdownLink({ href, children, node: _node, ...rest }: React.ComponentP
 const components = { code: MarkdownCode, a: MarkdownLink, img: MarkdownImage, table: MarkdownTable }
 
 const DEFAULT_MARKDOWN_CONTROLS: ControlsConfig = {
-  table: { copy: true, download: true, fullscreen: true },
+  table: { copy: true, download: true, fullscreen: false },
   code: true,
   mermaid: true,
   image: true,
@@ -339,26 +339,25 @@ function resolveMarkdownControls(controls: ControlsConfig | undefined): Controls
         ? {
             copy: controls.table.copy !== false,
             download: controls.table.download !== false,
-            fullscreen: controls.table.fullscreen !== false,
+            fullscreen: false,
           }
-        : { copy: true, download: true, fullscreen: true }
+        : { copy: true, download: true, fullscreen: false }
   return { ...controls, table }
 }
 
 function resolveTableControls(controls: ControlsConfig, streaming: boolean): MarkdownTableControls {
   if (controls === false) {
-    return { showCopy: false, showDownload: false, showFullscreen: false, streaming }
+    return { showCopy: false, showDownload: false, streaming }
   }
   if (controls === true || controls.table === true || controls.table === undefined) {
-    return { showCopy: true, showDownload: true, showFullscreen: true, streaming }
+    return { showCopy: true, showDownload: true, streaming }
   }
   if (controls.table === false) {
-    return { showCopy: false, showDownload: false, showFullscreen: false, streaming }
+    return { showCopy: false, showDownload: false, streaming }
   }
   return {
     showCopy: controls.table.copy !== false,
     showDownload: controls.table.download !== false,
-    showFullscreen: controls.table.fullscreen !== false,
     streaming,
   }
 }

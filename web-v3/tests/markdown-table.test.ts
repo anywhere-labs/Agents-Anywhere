@@ -188,6 +188,8 @@ describe("Android WebView >= M144 table scroll-chain regression guard", () => {
 
     // Inline table scroll container must not carry `overflow-y-auto` (matches `.aa-mobile-embed-sheet .overflow-y-auto`).
     expect(tableSrc).not.toMatch(/data-slot="markdown-table-scroll"[\s\S]{0,400}overflow-y-auto/)
+    // Fullscreen modal must stay disabled across both desktop and mobile.
+    expect(tableSrc).not.toContain("markdown-table-fullscreen")
     expect(css).toMatch(
       /\.aa-mobile-embed-sheet\s+\[data-slot="markdown-table-scroll"\][\s\S]*?overscroll-behavior-y:\s*auto;/
     )

@@ -4,9 +4,9 @@
 // Replaces Streamdown's default double-bordered table wrapper to:
 //   1. Remove redundant `overflow-y-auto` on inline tables (which triggers vertical scroll-chain lock
 //      under `.aa-mobile-embed-sheet` on Android System WebView >= M144).
-//   2. Present a single-surface hairline card with smooth horizontal edge-fade scroll affordances.
+//   2. Present a single-surface hairline card with smooth horizontal edge-fade scroll affordances
+//      and readable CJK/English column sizing (`w-max min-w-full`).
 //   3. Route copy actions through `ThreadEnv.copy` (native clipboard + haptics on iOS/Android).
-//   4. Provide a safe-area fullscreen table viewer with sticky header & optional frozen first column.
 import {
   createContext,
   memo,
@@ -19,25 +19,10 @@ import {
 } from "react"
 import type * as React from "react"
 import type { ExtraProps } from "streamdown"
-import {
-  CheckIcon,
-  CopyIcon,
-  DownloadIcon,
-  Maximize2Icon,
-  MoveHorizontalIcon,
-  PinIcon,
-  XIcon,
-} from "lucide-react"
+import { CheckIcon, CopyIcon, DownloadIcon, MoveHorizontalIcon } from "lucide-react"
 
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-} from "@/components/ui/dialog"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -51,14 +36,12 @@ import { useThreadEnv } from "./env"
 export interface MarkdownTableControls {
   showCopy: boolean
   showDownload: boolean
-  showFullscreen: boolean
   streaming: boolean
 }
 
 const DEFAULT_TABLE_CONTROLS: MarkdownTableControls = {
   showCopy: true,
   showDownload: true,
-  showFullscreen: true,
   streaming: false,
 }
 
@@ -211,20 +194,14 @@ function MarkdownTableImpl({
   void _node
   const env = useThreadEnv()
   const { t } = useI18n()
-  const { showCopy, showDownload, showFullscreen, streaming } = useContext(
-    MarkdownTableControlsContext
-  )
+  const { showCopy, showDownload, streaming } = useContext(MarkdownTableControlsContext)
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const tableRef = useRef<HTMLTableElement>(null)
-  const fsScrollRef = useRef<HTMLDivElement>(null)
   const copyTimerRef = useRef<number>(0)
 
   const [metrics, setMetrics] = useState<TableMetrics>(INITIAL_METRICS)
   const [copiedFormat, setCopiedFormat] = useState<CopyFormat | null>(null)
-  const [expanded, setExpanded] = useState(false)
-  const [freezeFirstCol, setFreezeFirstCol] = useState(true)
-  const [fsScrolledX, setFsScrolledX] = useState(false)
 
   useEffect(() => {
     return () => {
@@ -316,16 +293,8 @@ function MarkdownTableImpl({
     )
   }, [])
 
-  const onFullscreenScroll = useCallback(() => {
-    const el = fsScrollRef.current
-    if (!el) return
-    const scrolled = el.scrollLeft > 2
-    setFsScrolledX((prev) => (prev === scrolled ? prev : scrolled))
-  }, [])
-
-  const hasHeaderBar = showCopy || showDownload || showFullscreen
+  const hasHeaderBar = showCopy || showDownload
   const hasDimensions = metrics.rows > 0 && metrics.cols > 0
-  const canFreezeFirstCol = metrics.cols >= 3
   const showDirectCopy = showCopy && !showDownload
 
   return (
@@ -435,24 +404,6 @@ function MarkdownTableImpl({
                 </DropdownMenuContent>
               </DropdownMenu>
             )}
-
-            {showFullscreen && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                aria-label={t("md.expandTable")}
-                title={t("md.expandTable")}
-                className="size-7 text-muted-foreground hover:text-foreground"
-                onClick={() => {
-                  env.haptic?.("light")
-                  setFsScrolledX(false)
-                  setExpanded(true)
-                }}
-              >
-                <Maximize2Icon className="size-3.5" />
-              </Button>
-            )}
           </div>
         </div>
       )}
@@ -501,144 +452,6 @@ function MarkdownTableImpl({
       <span aria-live="polite" className="sr-only">
         {copiedFormat ? t("md.copied") : ""}
       </span>
-
-      {expanded && (
-        <Dialog open={expanded} onOpenChange={setExpanded}>
-          <DialogContent
-            showCloseButton={false}
-            data-phone-fullscreen="true"
-            data-slot="markdown-table-fullscreen"
-            className="fixed inset-0 top-0 left-0 flex h-[var(--aa-vvh,100dvh)] w-full max-w-none translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden rounded-none bg-background p-0 ring-0 sm:inset-auto sm:top-1/2 sm:left-1/2 sm:h-[min(86dvh,820px)] sm:w-[min(94vw,1160px)] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-card sm:ring-1 sm:ring-border"
-          >
-            <header
-              data-slot="markdown-table-fullscreen-header"
-              className="flex shrink-0 flex-col gap-2 border-b border-border bg-background/95 pb-2.5 pt-[max(0.625rem,var(--aa-safe-top,env(safe-area-inset-top)))] pl-[max(0.75rem,var(--aa-inset-left,env(safe-area-inset-left)))] pr-[max(0.75rem,var(--aa-inset-right,env(safe-area-inset-right)))] sm:flex-row sm:items-center sm:justify-between sm:px-5 sm:py-3"
-            >
-              <div className="flex min-w-0 items-center justify-between gap-2 sm:justify-start">
-                <div className="flex min-w-0 items-baseline gap-2">
-                  <DialogTitle className="truncate text-sm font-semibold">
-                    {t("md.tableTitle")}
-                  </DialogTitle>
-                  <DialogDescription className="shrink-0 text-xs text-muted-foreground tabular-nums">
-                    {hasDimensions
-                      ? t("md.tableDimensions", { rows: metrics.rows, cols: metrics.cols })
-                      : t("md.viewFullscreen")}
-                  </DialogDescription>
-                </div>
-
-                <DialogClose
-                  render={
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={t("md.exitFullscreen")}
-                      title={t("md.exitFullscreen")}
-                      className="shrink-0 sm:hidden"
-                    />
-                  }
-                >
-                  <XIcon className="size-4" />
-                </DialogClose>
-              </div>
-
-              <div className="flex shrink-0 flex-wrap items-center gap-1.5 sm:gap-1">
-                {canFreezeFirstCol && (
-                  <Button
-                    type="button"
-                    variant={freezeFirstCol ? "secondary" : "ghost"}
-                    size="xs"
-                    aria-pressed={freezeFirstCol}
-                    aria-label={
-                      freezeFirstCol ? t("md.unfreezeFirstColumn") : t("md.freezeFirstColumn")
-                    }
-                    title={
-                      freezeFirstCol ? t("md.unfreezeFirstColumn") : t("md.freezeFirstColumn")
-                    }
-                    className="h-8 gap-1.5 px-2.5 text-xs sm:h-7 sm:px-2"
-                    onClick={() => {
-                      env.haptic?.("light")
-                      setFreezeFirstCol((prev) => !prev)
-                    }}
-                  >
-                    <PinIcon className="size-3" />
-                    <span>{t("md.freezeFirstColumn")}</span>
-                  </Button>
-                )}
-
-                {showCopy && (
-                  <>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      disabled={streaming}
-                      className="h-8 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground sm:h-7 sm:px-2"
-                      onClick={() => copyTable("md")}
-                    >
-                      {copiedFormat === "md" ? (
-                        <CheckIcon className="size-3" />
-                      ) : (
-                        <CopyIcon className="size-3" />
-                      )}
-                      <span>{t("md.copyMarkdown")}</span>
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      disabled={streaming}
-                      className="h-8 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground sm:h-7 sm:px-2"
-                      onClick={() => copyTable("csv")}
-                    >
-                      {copiedFormat === "csv" ? (
-                        <CheckIcon className="size-3" />
-                      ) : (
-                        <CopyIcon className="size-3" />
-                      )}
-                      <span>{t("md.copyCsv")}</span>
-                    </Button>
-                  </>
-                )}
-
-                <DialogClose
-                  render={
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={t("md.exitFullscreen")}
-                      title={t("md.exitFullscreen")}
-                      className="hidden sm:inline-flex"
-                    />
-                  }
-                >
-                  <XIcon className="size-4" />
-                </DialogClose>
-              </div>
-            </header>
-
-            <div
-              ref={fsScrollRef}
-              data-slot="markdown-table-fullscreen-scroll"
-              data-aa-hscroll="true"
-              data-scrolled-x={fsScrolledX ? "true" : undefined}
-              onScroll={onFullscreenScroll}
-              className="aa-md min-h-0 flex-1 overflow-auto overscroll-contain pb-[max(1.5rem,var(--aa-inset-bottom,env(safe-area-inset-bottom)))] sm:pb-4"
-            >
-              <table
-                data-streamdown="table"
-                data-fullscreen-table="true"
-                data-freeze-first-col={canFreezeFirstCol && freezeFirstCol ? "true" : undefined}
-                className={cn("w-max min-w-full border-separate border-spacing-0 text-start", className)}
-                {...rest}
-              >
-                {children}
-              </table>
-            </div>
-          </DialogContent>
-        </Dialog>
-      )}
     </div>
   )
 }

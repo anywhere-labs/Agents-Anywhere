@@ -801,7 +801,7 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
           }
         : undefined,
       markdownControls: {
-        table: { copy: true, download: false, fullscreen: true },
+        table: { copy: true, download: false, fullscreen: false },
         code: true,
         mermaid: false,
         image: false,
