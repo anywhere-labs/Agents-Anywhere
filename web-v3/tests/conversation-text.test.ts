@@ -63,7 +63,7 @@ describe("a read's own line numbers", () => {
   })
 
   it("stay when the text is not numbered that way", () => {
-    for (const text of ["plain\ntext", "1\ta\n3\tb", "1\ta\nb", "", "2024 was a year\n2025 too"]) {
+    for (const text of ["plain\ntext", "0\ta\n1\tb", "1\ta\n3\tb", "1\ta\nb", "", "2024 was a year\n2025 too"]) {
       expect(stripReadLineNumbers(text)).toEqual({ text })
     }
   })

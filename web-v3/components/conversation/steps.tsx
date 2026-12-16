@@ -889,6 +889,7 @@ function FileExcerpt({ part, text }: { part: ToolPart; text: string }) {
   const { t } = useI18n()
   const path = fileOf(part) ?? ''
   const read = useMemo(() => stripReadLineNumbers(text), [text])
+  const openLine = read.startLine && read.startLine > 1 ? read.startLine : startLineOf(part)
   const startLine = read.startLine ?? startLineOf(part) ?? 1
   const head = useLines(read.text, 'head')
   const lines = useHighlightedCode(head.text, languageOf(path) || 'text')
@@ -899,7 +900,7 @@ function FileExcerpt({ part, text }: { part: ToolPart; text: string }) {
           <button
             type="button"
             className="truncate hover:underline"
-            onClick={() => env.open({ kind: 'file', path, line: startLine })}
+            onClick={() => env.open({ kind: 'file', path, line: openLine })}
             onContextMenu={(e) => {
               const resolvedPath = resolveDevicePath(path, env.sessionMeta?.cwd)
               openLocalPathContextMenu(e, {
@@ -913,7 +914,7 @@ function FileExcerpt({ part, text }: { part: ToolPart; text: string }) {
                     id: 'open-file',
                     label: t('contextMenu.openFile'),
                     icon: 'file',
-                    onSelect: () => env.open({ kind: 'file', path, line: startLine }),
+                    onSelect: () => env.open({ kind: 'file', path, line: openLine }),
                   },
                   ...(localEntries.length > 0 ? [{ type: 'separator' as const }, ...localEntries] : []),
                   { type: 'separator' },

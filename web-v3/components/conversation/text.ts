@@ -166,8 +166,10 @@ export function stripReadLineNumbers(text: string): { text: string; startLine?: 
       return { text }
     }
     const n = Number(m[1])
-    if (first === undefined) first = n
-    else if (n !== first + i) return { text }
+    if (first === undefined) {
+      if (n <= 0) return { text }
+      first = n
+    } else if (n !== first + i) return { text }
     out.push(line.slice(m[0].length))
   }
   return first === undefined ? { text } : { text: out.join('\n'), startLine: first }
