@@ -454,6 +454,118 @@ func sidebarDrawerGesturePolicyYieldsToNestedHorizontalScroll() {
     ) == true)
 }
 
+@Test("PendingPushDestinationQueue buffers cold-start notification taps until workspace is ready")
+func pendingPushDestinationQueueBuffersColdStartTaps() {
+    var queue = PendingPushDestinationQueue()
+    let tap1 = PushNotificationDestination(
+        deviceID: "dev-1",
+        sessionID: "claude:s1",
+        eventType: "activity",
+        encryptedDevice: false
+    )
+    let tap2 = PushNotificationDestination(
+        deviceID: "dev-2",
+        sessionID: "codex:s2",
+        eventType: "approval",
+        encryptedDevice: false
+    )
+
+    // Cold launch: AppModel not yet attached/authenticated -> buffers tap without dropping it.
+    #expect(queue.enqueue(tap1, isWorkspaceReady: false) == nil)
+    #expect(queue.pending == tap1)
+    #expect(queue.consumeIfReady(isWorkspaceReady: false) == nil)
+
+    // Latest tap overwrites earlier buffered tap while still booting.
+    #expect(queue.enqueue(tap2, isWorkspaceReady: false) == nil)
+    #expect(queue.pending == tap2)
+
+    // Workspace becomes ready -> consumed exactly once.
+    #expect(queue.consumeIfReady(isWorkspaceReady: true) == tap2)
+    #expect(queue.pending == nil)
+    #expect(queue.consumeIfReady(isWorkspaceReady: true) == nil)
+
+    // Warm start: workspace already ready -> returns immediately without buffering.
+    #expect(queue.enqueue(tap1, isWorkspaceReady: true) == tap1)
+    #expect(queue.pending == nil)
+
+    // Clear on sign-out drops stale pending destination.
+    _ = queue.enqueue(tap1, isWorkspaceReady: false)
+    queue.clear()
+    #expect(queue.pending == nil)
+}
+
+@Test("PushPermissionPolicy prompts only when signed in, enabled, server supports push, and status is notDetermined")
+func pushPermissionPolicyGatesPromptByServerCapability() {
+    // Signed out or disabled by user -> never prompt.
+    #expect(PushPermissionPolicy.action(
+        isSignedIn: false,
+        pushEnabledByUser: true,
+        activeRoute: .apns,
+        authorizationStatus: .notDetermined
+    ) == .none)
+    #expect(PushPermissionPolicy.action(
+        isSignedIn: true,
+        pushEnabledByUser: false,
+        activeRoute: .apns,
+        authorizationStatus: .notDetermined
+    ) == .none)
+
+    // Server has push disabled -> never prompt.
+    #expect(PushPermissionPolicy.action(
+        isSignedIn: true,
+        pushEnabledByUser: true,
+        activeRoute: .disabled,
+        authorizationStatus: .notDetermined
+    ) == .none)
+
+    // Server supports APNs / JPush & OS permission not yet asked -> request authorization.
+    #expect(PushPermissionPolicy.action(
+        isSignedIn: true,
+        pushEnabledByUser: true,
+        activeRoute: .apns,
+        authorizationStatus: .notDetermined
+    ) == .requestAuthorizationAndRegister)
+    #expect(PushPermissionPolicy.action(
+        isSignedIn: true,
+        pushEnabledByUser: true,
+        activeRoute: .jpush,
+        authorizationStatus: .notDetermined
+    ) == .requestAuthorizationAndRegister)
+
+    // Already authorized / provisional -> silently register for remote notifications without re-prompting.
+    #expect(PushPermissionPolicy.action(
+        isSignedIn: true,
+        pushEnabledByUser: true,
+        activeRoute: .apns,
+        authorizationStatus: .authorized
+    ) == .registerForRemoteNotificationsSilently)
+    #expect(PushPermissionPolicy.action(
+        isSignedIn: true,
+        pushEnabledByUser: true,
+        activeRoute: .apns,
+        authorizationStatus: .provisional
+    ) == .registerForRemoteNotificationsSilently)
+
+    // Denied -> do not spam prompts.
+    #expect(PushPermissionPolicy.action(
+        isSignedIn: true,
+        pushEnabledByUser: true,
+        activeRoute: .apns,
+        authorizationStatus: .denied
+    ) == .none)
+}
+
+@Test("SessionInterruptTracker non-consuming peek preserves subsequent consumeIfRecent")
+func sessionInterruptTrackerPeekPreservesConsume() {
+    var tracker = SessionInterruptTracker()
+    let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+    tracker.markInterrupted(deviceID: "dev-1", sessionID: "s1", now: t0)
+
+    #expect(tracker.isRecentlyInterrupted(deviceID: "dev-1", sessionID: "s1", now: t0.addingTimeInterval(3)) == true)
+    #expect(tracker.consumeIfRecent(deviceID: "dev-1", sessionID: "s1", now: t0.addingTimeInterval(4)) == true)
+    #expect(tracker.isRecentlyInterrupted(deviceID: "dev-1", sessionID: "s1", now: t0.addingTimeInterval(5)) == false)
+}
+
 @Test("MobileLoginPayload, OIDC AuthConfigResponse, and UserView decode v3 contracts")
 func mobileLoginAndAuthContractDecoding() throws {
     let v3QR = Data("""
