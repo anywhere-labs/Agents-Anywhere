@@ -1,5 +1,7 @@
 package dev.agentsanywhere.v3.ui
 
+import androidx.compose.ui.unit.dp
+import dev.agentsanywhere.v3.design.AAMetrics
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -97,5 +99,65 @@ class SidebarDrawerPhysicsTest {
             totalDtMs = 300L,
         )
         assertTrue("Expected intentional pullback to remain negative, got $vReverse", vReverse < -900f)
+    }
+
+    @Test
+    fun edgeOpenYieldsToHorizontallyScrolledTableAndRestoresWhenUnlocked() {
+        val slop = 24f
+
+        // Compact edge width covers the 44dp system-back exclusion band while staying narrower than legacy 72dp.
+        assertTrue(SidebarDrawerGesturePolicy.compactEdgeWidth >= AAMetrics.sidebarEdgeActivationWidth)
+        assertTrue(SidebarDrawerGesturePolicy.compactEdgeWidth < 72.dp)
+
+        // Edge hit-test enforces gestureEnabled and edge width bounds.
+        assertTrue(SidebarDrawerGesturePolicy.canStartEdgeOpen(gestureEnabled = true, downX = 48f, edgeWidthPx = 144f))
+        assertFalse(SidebarDrawerGesturePolicy.canStartEdgeOpen(gestureEnabled = true, downX = 160f, edgeWidthPx = 144f))
+        assertFalse(SidebarDrawerGesturePolicy.canStartEdgeOpen(gestureEnabled = false, downX = 20f, edgeWidthPx = 144f))
+
+        // Right-swipe while WebView reports `chrome.gesture_lock: horizontal=true` MUST yield to table scroll-back.
+        assertFalse(
+            SidebarDrawerGesturePolicy.shouldClaimEdgeOpenDrag(
+                totalDx = 80f,
+                totalDy = 6f,
+                touchSlop = slop,
+                horizontalScrollLocked = true,
+            ),
+        )
+
+        // Once table is back at column 1 (`horizontalScrollLocked = false`), right-swipe opens the drawer normally.
+        assertTrue(
+            SidebarDrawerGesturePolicy.shouldClaimEdgeOpenDrag(
+                totalDx = 80f,
+                totalDy = 6f,
+                touchSlop = slop,
+                horizontalScrollLocked = false,
+            ),
+        )
+
+        // Left-swipe (scrolling right into wider columns), vertical scroll, or sub-slop moves never claim drawer.
+        assertFalse(
+            SidebarDrawerGesturePolicy.shouldClaimEdgeOpenDrag(
+                totalDx = -80f,
+                totalDy = 4f,
+                touchSlop = slop,
+                horizontalScrollLocked = false,
+            ),
+        )
+        assertFalse(
+            SidebarDrawerGesturePolicy.shouldClaimEdgeOpenDrag(
+                totalDx = 40f,
+                totalDy = 60f,
+                touchSlop = slop,
+                horizontalScrollLocked = false,
+            ),
+        )
+        assertFalse(
+            SidebarDrawerGesturePolicy.shouldClaimEdgeOpenDrag(
+                totalDx = 12f,
+                totalDy = 0f,
+                touchSlop = slop,
+                horizontalScrollLocked = false,
+            ),
+        )
     }
 }

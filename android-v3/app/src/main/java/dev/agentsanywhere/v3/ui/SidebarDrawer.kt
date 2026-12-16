@@ -42,7 +42,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
@@ -131,6 +130,34 @@ internal fun resolveDrawerTarget(
     return projected >= threshold
 }
 
+internal object SidebarDrawerGesturePolicy {
+    /**
+     * Left-edge activation zone for the compact phone slide-over drawer (`48dp`):
+     * - Covers the `44dp` Android system-back exclusion thumb band and still leaves a comfortable
+     *   `24dp` landing strip inside Android's `~24dp` system-back bezel at any screen height.
+     * - Tightened from `72dp` to cut invasion into wide Markdown table Column 1 nearly in half
+     *   (from `52dp` to `28dp`) while `chrome.gesture_lock` protects the remaining edge strip
+     *   whenever a table or code block is scrolled right (`scrollLeft > 1`).
+     */
+    val compactEdgeWidth: Dp = 48.dp
+
+    fun canStartEdgeOpen(
+        gestureEnabled: Boolean,
+        downX: Float,
+        edgeWidthPx: Float,
+    ): Boolean = gestureEnabled && downX <= edgeWidthPx
+
+    fun shouldClaimEdgeOpenDrag(
+        totalDx: Float,
+        totalDy: Float,
+        touchSlop: Float,
+        horizontalScrollLocked: Boolean,
+    ): Boolean {
+        if (horizontalScrollLocked) return false
+        return totalDx > touchSlop && abs(totalDx) > abs(totalDy) * 1.1f
+    }
+}
+
 private enum class DrawerGestureMode {
     NONE,
     OPEN_EDGE,
@@ -155,6 +182,7 @@ fun SidebarDrawer(
     open: Boolean,
     splitSidebarOpen: Boolean = true,
     gestureEnabled: Boolean = true,
+    isHorizontalScrollLocked: (downX: Float, downY: Float) -> Boolean = { _, _ -> false },
     isUnfoldedPosture: Boolean = false,
     onOpenChange: (Boolean) -> Unit,
     onSplitSidebarOpenChange: (Boolean) -> Unit = {},
@@ -163,6 +191,7 @@ fun SidebarDrawer(
 ) {
     val c = AA.colors
     val dark = LocalDark.current
+    val currentIsHorizontalScrollLocked by rememberUpdatedState(isHorizontalScrollLocked)
     BoxWithConstraints(Modifier.fillMaxSize().background(c.background)) {
         val overlayCovering = (LocalOverlayCount.current?.value ?: 0) > 0
         val isExpandedLayout = maxWidth >= 840.dp || (isUnfoldedPosture && maxWidth >= 600.dp)
@@ -202,8 +231,57 @@ fun SidebarDrawer(
                 if (showSplitSidebar) splitBackdropFreeze.openEpoch++
             }
 
+            val currentSplitEdgeGestureEnabled by rememberUpdatedState(
+                gestureEnabled && !splitSidebarOpen && !showSplitSidebar,
+            )
+            val currentOnSplitSidebarOpenChange by rememberUpdatedState(onSplitSidebarOpenChange)
+            val tabletEdgeWidthPx = with(density) { AAMetrics.sidebarEdgeActivationWidth.toPx() }
+            val tabletSlop = LocalViewConfiguration.current.touchSlop
+
             CompositionLocalProvider(LocalBackdropFreeze provides splitBackdropFreeze) {
-            Box(Modifier.fillMaxSize().background(c.background)) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(c.background)
+                    .pointerInput(tabletEdgeWidthPx, tabletSlop) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            if (!SidebarDrawerGesturePolicy.canStartEdgeOpen(
+                                    gestureEnabled = currentSplitEdgeGestureEnabled,
+                                    downX = down.position.x,
+                                    edgeWidthPx = tabletEdgeWidthPx,
+                                )
+                            ) {
+                                return@awaitEachGesture
+                            }
+                            val openSlop = tabletSlop * 1.5f
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                val released = !change.pressed
+                                if (change.isConsumed) return@awaitEachGesture
+                                val totalDx = change.position.x - down.position.x
+                                val totalDy = change.position.y - down.position.y
+                                if (abs(totalDx) > openSlop && abs(totalDx) > abs(totalDy) * 1.1f) {
+                                    if (SidebarDrawerGesturePolicy.shouldClaimEdgeOpenDrag(
+                                            totalDx = totalDx,
+                                            totalDy = totalDy,
+                                            touchSlop = openSlop,
+                                            horizontalScrollLocked = currentIsHorizontalScrollLocked(down.position.x, down.position.y),
+                                        )
+                                    ) {
+                                        change.consume()
+                                        currentOnSplitSidebarOpenChange(true)
+                                    }
+                                    return@awaitEachGesture
+                                } else if (!released && (abs(totalDy) > tabletSlop || (totalDx < -tabletSlop && abs(totalDx) > abs(totalDy) * 1.1f))) {
+                                    return@awaitEachGesture
+                                }
+                                if (released) break
+                            }
+                        }
+                    },
+            ) {
                 Row(Modifier.fillMaxSize()) {
                     if (showSplitSidebar) {
                         CompositionLocalProvider(
@@ -249,38 +327,17 @@ fun SidebarDrawer(
                         }
                     }
                 }
-                // Left-edge swipe right re-opens collapsed tablet sidebar cleanly.
+                // Pure pass-through system-back exclusion band (no `.pointerInput`) so touches in
+                // the 44dp left edge still reach MainWV and trigger `chrome.gesture_lock` on wide
+                // tables before the parent `PointerEventPass.Initial` detector evaluates right-swipes.
                 if (gestureEnabled && !splitSidebarOpen && !showSplitSidebar) {
-                    val slop = LocalViewConfiguration.current.touchSlop
                     Box(
                         Modifier
                             .align(Alignment.CenterStart)
                             .offset(y = 60.dp)
                             .width(AAMetrics.sidebarEdgeActivationWidth)
                             .height(200.dp)
-                            .systemGestureExclusion()
-                            .pointerInput(Unit) {
-                                awaitEachGesture {
-                                    val down = awaitFirstDown(requireUnconsumed = false)
-                                    var dx = 0f
-                                    var dy = 0f
-                                    while (true) {
-                                        val event = awaitPointerEvent()
-                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                        if (!change.pressed) break
-                                        val delta = change.positionChange()
-                                        dx += delta.x
-                                        dy += delta.y
-                                        if (dx > slop * 1.5f && abs(dx) > abs(dy)) {
-                                            change.consume()
-                                            onSplitSidebarOpenChange(true)
-                                            return@awaitEachGesture
-                                        } else if (abs(dy) > slop) {
-                                            return@awaitEachGesture
-                                        }
-                                    }
-                                }
-                            },
+                            .systemGestureExclusion(),
                     )
                 }
             }
@@ -302,9 +359,7 @@ fun SidebarDrawer(
 
         val revealDp = minOf(maxWidth * AAMetrics.sidebarRevealFraction, 340.dp)
         val revealPx = with(density) { revealDp.toPx() }
-        // Generous 72dp open activation zone lets users swipe right just inside Android's 24dp system-back bezel
-        // at ANY height, while the 44dp×200dp systemGestureExclusion protects edge swipes in the thumb band.
-        val edgeWidthPx = with(density) { 72.dp.toPx() }
+        val edgeWidthPx = with(density) { SidebarDrawerGesturePolicy.compactEdgeWidth.toPx() }
         val flingThresholdPxPerSec = with(density) { 360.dp.toPx() }
         val shadowWidthDp = 34.dp
         val shadowWidthPx = with(density) { shadowWidthDp.toPx() }
@@ -402,7 +457,7 @@ fun SidebarDrawer(
 
                 val mode = when {
                     !isOpenNow && startP < 0.5f -> {
-                        if (allowGesture && down.position.x <= edgeWidthPx) {
+                        if (SidebarDrawerGesturePolicy.canStartEdgeOpen(allowGesture, down.position.x, edgeWidthPx)) {
                             DrawerGestureMode.OPEN_EDGE
                         } else {
                             DrawerGestureMode.NONE
@@ -473,7 +528,12 @@ fun SidebarDrawer(
                         }
                         if (abs(totalDx) > slop && abs(totalDx) > abs(totalDy) * 1.1f) {
                             val validDirection = when (mode) {
-                                DrawerGestureMode.OPEN_EDGE -> totalDx > 0f
+                                DrawerGestureMode.OPEN_EDGE -> SidebarDrawerGesturePolicy.shouldClaimEdgeOpenDrag(
+                                    totalDx = totalDx,
+                                    totalDy = totalDy,
+                                    touchSlop = slop,
+                                    horizontalScrollLocked = currentIsHorizontalScrollLocked(down.position.x, down.position.y),
+                                )
                                 DrawerGestureMode.CLOSE_SIDEBAR -> totalDx < 0f
                                 DrawerGestureMode.CLOSE_CARD -> true
                                 DrawerGestureMode.NONE -> false

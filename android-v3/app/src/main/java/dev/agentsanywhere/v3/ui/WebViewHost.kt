@@ -54,7 +54,12 @@ fun WebViewHost(
 ) {
     DisposableEffect(bridge, owner) {
         bridge.host = owner
-        onDispose { if (bridge.host == owner) bridge.host = null }
+        onDispose {
+            if (bridge.host == owner) {
+                bridge.host = null
+                bridge.onHostDetached()
+            }
+        }
     }
 
     // IMPORTANT:
