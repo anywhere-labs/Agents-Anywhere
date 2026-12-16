@@ -522,7 +522,7 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
           {
             type: "bullets",
             items: [
-              "**保持 WorkBuddy 桌面端运行**：支持 macOS 与 Windows 桌面端；如果 WorkBuddy 桌面应用退出了，重新打开即可恢复连接（无界面 Linux 服务器暂不支持）。",
+              "**自动拉起 WorkBuddy 桌面端**：支持 macOS 与 Windows 桌面端；如果已安装但尚未启动，在 Agents Anywhere 中启用或连接 WorkBuddy 时会自动在后台为你打开桌面客户端（无界面 Linux 服务器暂不支持）。",
               "**使用 WorkBuddy 自身账号与模型**：WorkBuddy 直接沿用你在 WorkBuddy 桌面端里的账号与模型额度（在模型网关中为只读状态），如需切换模型请在 WorkBuddy 桌面端内调整。",
               "**权限规则**：工具执行遵循你在 WorkBuddy 桌面端里的安全设置，建议在熟悉的工作目录中使用。",
             ],

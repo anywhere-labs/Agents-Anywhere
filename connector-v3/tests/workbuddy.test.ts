@@ -21,9 +21,13 @@ import {
   WorkBuddyChannel,
   WorkBuddyTimelineStore,
   applyStreamChunkToTurn,
+  buildWorkBuddyLaunchSpec,
+  canAutoLaunchWorkBuddyGui,
   computeWbipcProof,
   computeWbipcTicketId,
+  connectWbipcWithAutoStart,
   convertContentPartsToWorkBuddyBlocks,
+  isWorkBuddyAutoStartDisabled,
   mapPendingToInteraction,
   mapPlanToChecklist,
   mapQueueItemsToQueuedMessages,
@@ -1011,4 +1015,313 @@ test("legacy custom_agents row colliding with built-in catalog ID never crashes 
   assert.equal(offline.agents.filter((a) => a.agent_id === "workbuddy").length, 1);
   assert.equal(offline.agents.find((a) => a.agent_id === "workbuddy")?.kind, "builtin");
   assert.equal(offline.agents.find((a) => a.agent_id === "my-custom")?.kind, "custom");
+});
+
+test("connectWbipcWithAutoStart launches installed WorkBuddy once, deduplicates concurrent starts, and respects headless/opt-out guards", async (t) => {
+  const tmp = await makeTempDir("aa-wb-autostart-");
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+
+  const configDir = path.join(tmp, ".workbuddy");
+  const appPath = path.join(tmp, "WorkBuddy.app");
+  await mkdir(path.join(configDir, "wbipc"), { recursive: true });
+  await mkdir(appPath, { recursive: true });
+  const sockPath = path.join(tmp, "wbipc.sock");
+  const ticket = "autostart-ticket-123456";
+
+  // Helper checks
+  assert.equal(isWorkBuddyAutoStartDisabled({}), false);
+  assert.equal(isWorkBuddyAutoStartDisabled({ WORKBUDDY_NO_AUTO_START: "1" }), true);
+  assert.equal(isWorkBuddyAutoStartDisabled({ WORKBUDDY_NO_AUTO_START: "true" }), true);
+  assert.equal(canAutoLaunchWorkBuddyGui("darwin", {}), true);
+  assert.equal(canAutoLaunchWorkBuddyGui("win32", {}), true);
+  assert.equal(canAutoLaunchWorkBuddyGui("linux", {}), false);
+  assert.equal(canAutoLaunchWorkBuddyGui("linux", { DISPLAY: ":0" }), true);
+  assert.equal(canAutoLaunchWorkBuddyGui("linux", { WAYLAND_DISPLAY: "wayland-0" }), true);
+
+  // OS-native background launch command specs (macOS hidden/background, Windows minimized, Linux detached)
+  assert.deepEqual(buildWorkBuddyLaunchSpec("/Applications/WorkBuddy.app", "darwin"), {
+    file: "/usr/bin/open",
+    args: ["-g", "-j", "-a", "/Applications/WorkBuddy.app"],
+    mode: "wait_exit",
+  });
+  const winSpec = buildWorkBuddyLaunchSpec("C:\\Users\\O'Brien\\AppData\\Local\\Programs\\WorkBuddy\\WorkBuddy.exe", "win32");
+  assert.equal(winSpec.file, "powershell.exe");
+  assert.equal(winSpec.mode, "wait_exit");
+  assert.ok(winSpec.args.includes("-WindowStyle") && winSpec.args.includes("Hidden"));
+  assert.match(winSpec.args[winSpec.args.length - 1] ?? "", /Start-Process -FilePath 'C:\\Users\\O''Brien\\.*WorkBuddy\.exe' -WindowStyle Minimized/);
+  assert.deepEqual(buildWorkBuddyLaunchSpec("/opt/WorkBuddy/workbuddy", "linux"), {
+    file: "/opt/WorkBuddy/workbuddy",
+    args: [],
+    mode: "detached",
+  });
+
+  // 1. Opt-out via autoStart: false or env must NOT launch
+  let launchCalls = 0;
+  await assert.rejects(
+    () =>
+      connectWbipcWithAutoStart({
+        configDir,
+        platform: "darwin",
+        appPaths: [appPath],
+        autoStart: false,
+        launchApp: async () => {
+          launchCalls += 1;
+        },
+      }),
+    (err: unknown) => err instanceof WbipcError && err.code === "E_NOT_WORKBUDDY",
+  );
+  assert.equal(launchCalls, 0);
+
+  await assert.rejects(
+    () =>
+      connectWbipcWithAutoStart({
+        configDir,
+        platform: "darwin",
+        env: { WORKBUDDY_NO_AUTO_START: "1" },
+        appPaths: [appPath],
+        launchApp: async () => {
+          launchCalls += 1;
+        },
+      }),
+    (err: unknown) => err instanceof WbipcError && err.code === "E_NOT_WORKBUDDY",
+  );
+  assert.equal(launchCalls, 0);
+
+  // 2. Headless Linux refuses GUI launch cleanly without spawning
+  await assert.rejects(
+    () =>
+      connectWbipcWithAutoStart({
+        configDir,
+        platform: "linux",
+        env: {},
+        appPaths: [appPath],
+        launchApp: async () => {
+          launchCalls += 1;
+        },
+      }),
+    (err: unknown) => err instanceof WbipcError && /headless environment/i.test(err.message),
+  );
+  assert.equal(launchCalls, 0);
+
+  // 3. Installed & stopped -> two concurrent connects deduplicate launchApp and connect once wbipc comes up
+  let mockServer: { close: () => Promise<void> } | undefined;
+  t.after(async () => {
+    await mockServer?.close();
+  });
+  let launchStartedResolve: (() => void) | undefined;
+  const launchStarted = new Promise<void>((r) => {
+    launchStartedResolve = r;
+  });
+
+  const sharedLaunch = async (launchedPath: string) => {
+    assert.equal(launchedPath, appPath);
+    launchCalls += 1;
+    launchStartedResolve?.();
+    // Simulate Electron startup delay before writing discovery file and listening
+    await new Promise((r) => setTimeout(r, 40));
+    mockServer = await createMockWbipcServer({ socketPath: sockPath, ticket });
+    await writeFile(
+      path.join(configDir, "wbipc", "endpoint.json"),
+      JSON.stringify({ endpoint: sockPath, ticket }),
+      "utf8",
+    );
+  };
+
+  const stderrLines: string[] = [];
+  const p1 = connectWbipcWithAutoStart({
+    configDir,
+    platform: "darwin",
+    appPaths: [appPath],
+    launchTimeoutMs: 5_000,
+    pollIntervalMs: 25,
+    launchApp: sharedLaunch,
+    onStderr: (line) => stderrLines.push(line),
+  });
+  await launchStarted;
+  const p2 = connectWbipcWithAutoStart({
+    configDir,
+    platform: "darwin",
+    appPaths: [appPath],
+    launchTimeoutMs: 5_000,
+    pollIntervalMs: 25,
+    launchApp: sharedLaunch,
+  });
+
+  const [r1, r2] = await Promise.all([p1, p2]);
+  t.after(() => {
+    r1.client.close();
+    r2.client.close();
+  });
+  assert.equal(launchCalls, 1);
+  assert.equal(r1.autoLaunched, true);
+  assert.equal(r2.autoLaunched, true);
+  assert.ok(stderrLines.some((l) => /launching/i.test(l)));
+
+  // 4. Fast path when WorkBuddy is already running -> autoLaunched=false and launchApp not called
+  const fast = await connectWbipcWithAutoStart({
+    configDir,
+    platform: "darwin",
+    appPaths: [appPath],
+    launchApp: async () => {
+      launchCalls += 1;
+    },
+  });
+  t.after(() => fast.client.close());
+  assert.equal(fast.autoLaunched, false);
+  assert.equal(launchCalls, 1);
+
+  // 5. Mid-write E_TICKET_INVALID during startup poll is retried, while E_CONSENT_REQUIRED fails fast
+  let pollCount = 0;
+  await assert.rejects(
+    () =>
+      connectWbipcWithAutoStart({
+        configDir,
+        platform: "darwin",
+        appPaths: [appPath],
+        launchTimeoutMs: 10_000,
+        pollIntervalMs: 15,
+        launchApp: async () => {},
+        connectWbipc: async () => {
+          pollCount += 1;
+          if (pollCount === 1) throw new WbipcError("E_NOT_WORKBUDDY", "not running");
+          if (pollCount === 2) throw new WbipcError("E_TICKET_INVALID", "Malformed WorkBuddy wbipc discovery file: Unexpected end of JSON input");
+          throw new WbipcError("E_CONSENT_REQUIRED", "needs consent");
+        },
+      }),
+    (err: unknown) => err instanceof WbipcError && err.code === "E_CONSENT_REQUIRED",
+  );
+  assert.equal(pollCount, 3);
+
+  // 6. Launch timeout reports clear actionable error
+  await assert.rejects(
+    () =>
+      connectWbipcWithAutoStart({
+        configDir,
+        platform: "darwin",
+        appPaths: [appPath],
+        launchTimeoutMs: 60,
+        pollIntervalMs: 20,
+        launchApp: async () => {},
+        connectWbipc: async () => {
+          throw new WbipcError("E_NOT_WORKBUDDY", "still starting");
+        },
+      }),
+    (err: unknown) => err instanceof WbipcError && /did not become ready/i.test(err.message),
+  );
+});
+
+test("WorkBuddyChannel waits briefly for local device online sync right after auto-launch, but fails fast when remoteViewFlag=0", async (t) => {
+  const tmp = await makeTempDir("aa-wb-channel-autostart-");
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+
+  const configDir = path.join(tmp, ".workbuddy");
+  const appPath = path.join(tmp, "WorkBuddy.app");
+  await mkdir(configDir, { recursive: true });
+  await mkdir(appPath, { recursive: true });
+  await writeFile(path.join(configDir, "device-id"), "dev_local_1\n", "utf8");
+
+  let ipcAttempts = 0;
+  let accountChecks = 0;
+  let onlineChecks = 0;
+  const fakeWbipc = {
+    pipes: ["wb.request"],
+    connectionEpoch: "e_auto",
+    getPipe: async () => ({ channel: "wb.request", methods: ["http.fetch"] }),
+    httpFetch: async <T = Record<string, unknown>>(_m: string, urlPath: string): Promise<T> => {
+      if (urlPath === "/console/accounts") {
+        accountChecks += 1;
+        if (accountChecks === 1) {
+          // Simulate WorkBuddy wbipc listening slightly before its upstream HTTP/auth pipeline finishes booting
+          throw new WbipcError("E_UPSTREAM", "upstream request failed");
+        }
+        return { accounts: [{ type: "personal", uid: "u_auto", nickname: "Carol" }] } as T;
+      }
+      if (urlPath.includes("/devices/online")) {
+        onlineChecks += 1;
+        if (onlineChecks === 1) {
+          // Simulate WorkBuddy still registering its own edge-sync online state right after launch
+          return { devices: [] } as T;
+        }
+        return {
+          devices: [{ deviceId: "dev_local_1", displayName: "Mac", remoteViewFlag: 1, onlineFlag: 1 }],
+        } as T;
+      }
+      if (urlPath === "/edge-cloud/credentials") {
+        return {
+          // Intentionally fail cleanly at host allowlist AFTER online check succeeds to verify polling worked
+          cfWsUrl: "wss://sentinel.example.invalid/ws",
+          apisixPublishUrl: "https://www.workbuddy.cn/publish",
+          connectToken: "tok",
+          publishToken: "pub",
+          keyVersion: 1,
+          encryptionKeys: {},
+          signingKeys: {},
+        } as T;
+      }
+      throw new Error(`unexpected ${urlPath}`);
+    },
+    close: () => {},
+  };
+
+  await assert.rejects(
+    () =>
+      WorkBuddyChannel.connect({
+        configDir,
+        appPaths: [appPath],
+        autoStart: true,
+        launchTimeoutMs: 2_000,
+        launchPollIntervalMs: 10,
+        onlineReadyTimeoutMs: 2_000,
+        onlinePollIntervalMs: 15,
+        launchApp: async () => {},
+        connectWbipc: async () => {
+          ipcAttempts += 1;
+          if (ipcAttempts === 1) throw new WbipcError("E_NOT_WORKBUDDY", "not running yet");
+          return fakeWbipc;
+        },
+      }),
+    (err: unknown) => err instanceof AapError && /Untrusted WorkBuddy channel host/u.test(err.message),
+  );
+  assert.equal(ipcAttempts, 2);
+  assert.equal(accountChecks, 2);
+  assert.equal(onlineChecks, 2);
+
+  // When remoteViewFlag === 0, fail immediately on check #1 without waiting for onlineReadyTimeoutMs.
+  let disabledChecks = 0;
+  const disabledWbipc = {
+    ...fakeWbipc,
+    httpFetch: async <T = Record<string, unknown>>(_m: string, urlPath: string): Promise<T> => {
+      if (urlPath === "/console/accounts") {
+        return { accounts: [{ type: "personal", uid: "u_auto", nickname: "Carol" }] } as T;
+      }
+      if (urlPath.includes("/devices/online")) {
+        disabledChecks += 1;
+        return {
+          devices: [{ deviceId: "dev_local_1", displayName: "Mac", remoteViewFlag: 0, onlineFlag: 1 }],
+        } as T;
+      }
+      throw new Error(`unexpected ${urlPath}`);
+    },
+  };
+  let disabledIpcAttempts = 0;
+  await assert.rejects(
+    () =>
+      WorkBuddyChannel.connect({
+        configDir,
+        appPaths: [appPath],
+        autoStart: true,
+        launchTimeoutMs: 2_000,
+        launchPollIntervalMs: 10,
+        onlineReadyTimeoutMs: 5_000,
+        onlinePollIntervalMs: 50,
+        launchApp: async () => {},
+        connectWbipc: async () => {
+          disabledIpcAttempts += 1;
+          if (disabledIpcAttempts === 1) throw new WbipcError("E_NOT_WORKBUDDY", "not running yet");
+          return disabledWbipc;
+        },
+      }),
+    (err: unknown) => err instanceof AapError && err.details?.reason === "workbuddy_remote_disabled",
+  );
+  assert.equal(disabledChecks, 1);
 });

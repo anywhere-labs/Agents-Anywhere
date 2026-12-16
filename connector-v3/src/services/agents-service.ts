@@ -1,4 +1,5 @@
 import { execFile, spawn } from "node:child_process";
+import path from "node:path";
 
 import { MeshCallError, mutates, query, service, stream, z, type RpcContext } from "meshcall";
 import { AapError } from "@anywhere-labs/aap";
@@ -38,6 +39,7 @@ import {
 } from "../runtime/agents/agent-catalog.js";
 import {
   AGENT_UPDATE_CACHE_TTL_MS,
+  appendPathDirsEnv,
   buildCodexDaemonStopCommand,
   buildExternalNodeManagerUpgradeCommand,
   checkAgentUpdate,
@@ -46,6 +48,7 @@ import {
   prepareInstallCommandForPlatform,
   resolveAgentUpdatePlan,
   runAgentUpdatePlan,
+  wrapWindowsPowerShellCommand,
   type AgentUpdateInfo,
   type CheckAgentUpdateOptions,
 } from "../runtime/agents/agent-updater.js";
@@ -706,7 +709,16 @@ export const defaultInstallRunner: InstallRunner = (command, { timeoutMs, signal
     const child = spawn(
       windows ? "powershell.exe" : "sh",
       windows
-        ? ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-Command", command]
+        ? [
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            wrapWindowsPowerShellCommand(command),
+          ]
         : ["-c", command],
       {
       stdio: ["ignore", "pipe", "pipe"],
@@ -1867,7 +1879,11 @@ export class AgentsService {
         await this.hub.dropRuntime(agent_id);
         stoppedBeforeUpdate = true;
       }
-      const env = await this.buildServiceProxyEnv();
+      const baseEnv = await this.buildServiceProxyEnv();
+      const env =
+        this.platform === "windows" && program && /^(?:[A-Za-z]:[\\/]|\\\\)/u.test(program)
+          ? appendPathDirsEnv(baseEnv, [path.win32.dirname(program)], "win32")
+          : baseEnv;
       if (this.platform === "windows") {
         await stopCodexDaemonIfWindows(env);
         if (stoppedBeforeUpdate || agent_id === "codex") {

@@ -12,7 +12,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSyn
 import path from "node:path";
 
 import { inheritedEnv } from "../../common/child-env.js";
-import { findExecutable } from "../../common/executable.js";
+import { findExecutable, resolveSpawnCommand } from "../../common/executable.js";
 import type { AgentInstallMethod, AgentPlatform, CatalogAgent } from "./agent-catalog.js";
 import { installMethods } from "./agent-catalog.js";
 import {
@@ -225,7 +225,10 @@ export function detectInstallOrigin(
   if (platform === "windows" && /\/(?:Microsoft\/WinGet|WindowsApps)\//iu.test(joined)) {
     return "winget";
   }
-  if (agentId === "claude" && /\/\.local\/share\/claude\//iu.test(joined)) {
+  if (
+    agentId === "claude" &&
+    (/\/\.local\/share\/claude\//iu.test(joined) || /\/\.local\/bin\/claude(?:\.exe)?$/iu.test(joined))
+  ) {
     return "native";
   }
   if (agentId === "pi" && /\/\.pi\/agent\/(?:bin|install)\//iu.test(joined)) {
@@ -263,8 +266,15 @@ export function detectInstallOrigin(
     /(?:^|\/)node_modules\//iu.test(joined) ||
     /(?:^|\/)(?:npm|nvm|nvm4w|fnm|volta|asdf|mise|nodenv|corepack|nodejs|node_global|node-global)\//iu.test(joined) ||
     (isWinShim && /node_modules|node\.exe|\bnpm\b/iu.test(shimText)) ||
-    // Native standalone Codex/Qoder/CodeBuddy/OMP on Windows is always an `.exe`; a `.cmd`/`.ps1` shim is Node/npm-managed.
-    (isWinShim && (agentId === "codex" || agentId === "qoder" || agentId === "codebuddy" || agentId === "omp"))
+    // Native standalone Claude/Pi/Codex/Qoder/CodeBuddy/OMP on Windows (outside `~/.pi/agent/`) is an `.exe`;
+    // a `.cmd`/`.ps1`/`.bat` shim elsewhere is Node/npm-managed.
+    (isWinShim &&
+      (agentId === "claude" ||
+        agentId === "pi" ||
+        agentId === "codex" ||
+        agentId === "qoder" ||
+        agentId === "codebuddy" ||
+        agentId === "omp"))
   ) {
     return "npm";
   }
@@ -294,6 +304,48 @@ function isAlreadyQuoted(token: string): boolean {
  * 2. Unquoted `@scope/pkg@latest` triggers PowerShell's `@` splatting operator and `,` triggers array splitting,
  *    causing scoped npm packages like `@openai/codex@latest` to fail 100% of the time unless single-quoted.
  */
+/**
+ * Appends directories to `PATH` (preserving existing entries first and avoiding case-insensitive
+ * duplicates on Windows) so colocated `npm.cmd`/`node.exe` beside an agent shim are discoverable.
+ */
+export function appendPathDirsEnv(
+  env: NodeJS.ProcessEnv,
+  dirs: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
+  const cleaned = dirs.map((d) => d.trim()).filter(Boolean);
+  if (cleaned.length === 0) return env;
+  const isWin = platform === "win32";
+  const sep = isWin ? ";" : ":";
+  const pathKey = isWin ? (Object.keys(env).find((k) => k.toUpperCase() === "PATH") ?? "PATH") : "PATH";
+  const existing = (env[pathKey] ?? "").split(sep).filter(Boolean);
+  const seen = new Set(existing.map((p) => (isWin ? p.toLowerCase() : p)));
+  const additions: string[] = [];
+  for (const dir of cleaned) {
+    const key = isWin ? dir.toLowerCase() : dir;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    additions.push(dir);
+  }
+  if (additions.length === 0) return env;
+  return {
+    ...env,
+    [pathKey]: [...existing, ...additions].join(sep),
+  };
+}
+
+/**
+ * Wraps a Windows PowerShell install/update command so `$env:Path` appends any newly registered
+ * Machine/User `Path` entries from the Windows Registry (preserving existing `$env:Path` priority
+ * at the front). This avoids failing with "node/npm not recognized" when Node.js was installed
+ * or added to PATH after Agents Anywhere Desktop started, without swallowing the command's exit status.
+ */
+export function wrapWindowsPowerShellCommand(command: string): string {
+  const refreshPrefix =
+    "try { $__cur = @($env:Path -split ';' | Where-Object { $_ }); $__seen = @{}; foreach ($__p in $__cur) { $__seen[$__p.ToLowerInvariant()] = $true }; $__add = @(([Environment]::GetEnvironmentVariable('Path','Machine'), [Environment]::GetEnvironmentVariable('Path','User')) -join ';' -split ';' | Where-Object { $_ -and -not $__seen.ContainsKey($_.ToLowerInvariant()) } | ForEach-Object { $__seen[$_.ToLowerInvariant()] = $true; $_ }); if ($__add.Count -gt 0) { $env:Path = ($__cur + $__add) -join ';' } } catch {}";
+  return `${refreshPrefix}; ${command}`;
+}
+
 export function prepareInstallCommandForPlatform(
   command: string,
   method: AgentInstallMethod["id"] | AgentUpdateMethodKind,
@@ -503,7 +555,9 @@ export function resolveAgentUpdatePlan(options: ResolveAgentUpdatePlanOptions): 
   }
 
   if (origin === "npm") {
-    const npmMethod = effectiveMethod("npm");
+    const npmMethod =
+      effectiveMethod("npm") ??
+      (platform === "windows" ? (catalogForPlatform.find((m) => m.id === "npm") ?? null) : null);
     if (npmMethod) {
       return {
         method: "npm",
@@ -672,31 +726,53 @@ const SEMVER_GLOBAL_RE = /\bv?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/gu;
 function defaultExecCheckCommand(
   program: string,
   args: readonly string[],
-  options: { timeoutMs: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv },
+  options: { timeoutMs: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform },
 ): Promise<{ exitCode: number | null; stdout: string; stderr: string }> {
+  const childEnv = inheritedEnv(options.env);
+  const nodePlatform = options.platform ?? process.platform;
   return new Promise((resolve) => {
-    execFile(
-      program,
-      [...args],
-      {
-        encoding: "utf8",
-        timeout: options.timeoutMs,
-        maxBuffer: 256 * 1024,
-        windowsHide: true,
-        env: inheritedEnv(options.env),
-        ...(options.signal ? { signal: options.signal } : {}),
-      },
-      (err, stdout, stderr) => {
-        if (err) {
-          const code = typeof (err as NodeJS.ErrnoException & { code?: unknown }).code === "number"
-            ? Number((err as NodeJS.ErrnoException & { code?: unknown }).code)
-            : null;
-          resolve({ exitCode: code, stdout: stdout ?? "", stderr: stderr ?? "" });
-          return;
-        }
-        resolve({ exitCode: 0, stdout: stdout ?? "", stderr: stderr ?? "" });
-      },
-    );
+    let resolved: ReturnType<typeof resolveSpawnCommand>;
+    try {
+      resolved = resolveSpawnCommand(program, args, childEnv, nodePlatform);
+    } catch (err) {
+      resolve({
+        exitCode: null,
+        stdout: "",
+        stderr: err instanceof Error ? err.message : String(err),
+      });
+      return;
+    }
+    try {
+      execFile(
+        resolved.file,
+        resolved.args,
+        {
+          encoding: "utf8",
+          timeout: options.timeoutMs,
+          maxBuffer: 256 * 1024,
+          windowsHide: true,
+          env: childEnv,
+          ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+          ...(options.signal ? { signal: options.signal } : {}),
+        },
+        (err, stdout, stderr) => {
+          if (err) {
+            const code = typeof (err as NodeJS.ErrnoException & { code?: unknown }).code === "number"
+              ? Number((err as NodeJS.ErrnoException & { code?: unknown }).code)
+              : null;
+            resolve({ exitCode: code, stdout: stdout ?? "", stderr: stderr ?? "" });
+            return;
+          }
+          resolve({ exitCode: 0, stdout: stdout ?? "", stderr: stderr ?? "" });
+        },
+      );
+    } catch (err) {
+      resolve({
+        exitCode: null,
+        stdout: "",
+        stderr: err instanceof Error ? err.message : String(err),
+      });
+    }
   });
 }
 

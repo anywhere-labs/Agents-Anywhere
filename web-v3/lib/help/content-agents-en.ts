@@ -522,7 +522,7 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
           {
             type: "bullets",
             items: [
-              "**Keep WorkBuddy Desktop running**: Supported on macOS and Windows desktops. If you quit WorkBuddy Desktop, reopen it to reconnect (headless Linux servers aren't supported).",
+              "**Automatic WorkBuddy Desktop launch**: Supported on macOS and Windows desktops. If WorkBuddy Desktop is installed but not running, enabling or connecting WorkBuddy in Agents Anywhere automatically launches it in the background (headless Linux servers aren't supported).",
               "**Uses your WorkBuddy account and models**: WorkBuddy uses the account and models configured inside WorkBuddy Desktop (shown as read-only in Model Gateway). Manage WorkBuddy models directly in WorkBuddy Desktop.",
               "**Tool permissions**: Tool execution follows the safety rules configured inside WorkBuddy Desktop.",
             ],
