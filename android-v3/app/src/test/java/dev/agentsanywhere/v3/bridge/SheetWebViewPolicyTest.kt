@@ -95,4 +95,34 @@ class SheetWebViewPolicyTest {
             ),
         )
     }
+
+    @Test
+    fun webViewImeViewportPolicyTogglesOverlaysContentAndPreservesOtherDirectives() {
+        val initial = "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content"
+        val suppressed = WebViewImeViewportPolicy.rewriteViewportContent(initial, suppressWebViewImeInsets = true)
+        assertEquals(
+            "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=overlays-content",
+            suppressed,
+        )
+        // Idempotent on repeated suppression calls.
+        assertEquals(
+            suppressed,
+            WebViewImeViewportPolicy.rewriteViewportContent(suppressed, suppressWebViewImeInsets = true),
+        )
+        // Switching back to HTML form views restores `resizes-content`.
+        val restored = WebViewImeViewportPolicy.rewriteViewportContent(suppressed, suppressWebViewImeInsets = false)
+        assertEquals(initial, restored)
+
+        // Handles viewport strings that originally had no `interactive-widget` token.
+        assertEquals(
+            "width=device-width, initial-scale=1, interactive-widget=overlays-content",
+            WebViewImeViewportPolicy.rewriteViewportContent("width=device-width, initial-scale=1", suppressWebViewImeInsets = true),
+        )
+
+        // Generated JS updates meta viewport cleanly for both modes.
+        val jsSuppress = WebViewImeViewportPolicy.viewportInteractiveWidgetJs(suppressWebViewImeInsets = true)
+        assertTrue(jsSuppress.contains("interactive-widget=overlays-content"))
+        val jsRestore = WebViewImeViewportPolicy.viewportInteractiveWidgetJs(suppressWebViewImeInsets = false)
+        assertTrue(jsRestore.contains("interactive-widget=resizes-content"))
+    }
 }

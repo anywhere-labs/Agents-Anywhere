@@ -1,5 +1,6 @@
 package dev.agentsanywhere.v3.ui
 
+import android.content.Context
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.compose.foundation.background
@@ -33,6 +34,10 @@ import dev.agentsanywhere.v3.design.GlassButton
 import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.glass
 
+private class WebViewContainerFrameLayout(context: Context) : FrameLayout(context) {
+    var installedImeCallback: WindowInsetsAnimationCompat.Callback? = null
+}
+
 /**
  * Hosts a [NativeWebViewBridge] inside Compose edge-to-edge with zero pointer interception.
  * When [backdrop] is provided, records the WebView's hardware layer for Kyant Liquid Glass
@@ -45,6 +50,7 @@ fun WebViewHost(
     modifier: Modifier = Modifier,
     backdrop: LayerBackdrop? = null,
     imeAnimationCallback: WindowInsetsAnimationCompat.Callback? = null,
+    suppressWebViewImeInsets: Boolean = false,
 ) {
     DisposableEffect(bridge, owner) {
         bridge.host = owner
@@ -88,10 +94,17 @@ fun WebViewHost(
                 Modifier.fillMaxSize()
             }
             AndroidView(
-                factory = { context -> FrameLayout(context).apply { clipChildren = true } },
+                factory = { context -> WebViewContainerFrameLayout(context).apply { clipChildren = true } },
                 modifier = androidViewModifier,
                 update = { frame ->
-                    ViewCompat.setWindowInsetsAnimationCallback(frame, imeAnimationCallback)
+                    bridge.setSuppressWebViewImeInsets(suppressWebViewImeInsets)
+                    // Only reinstall `WindowInsetsAnimationCompat.Callback` when the callback instance
+                    // actually changes; re-calling `setWindowInsetsAnimationCallback` on recomposition
+                    // allocates a fresh `ProxyCallback` and can drop an in-flight IME `onEnd`!
+                    if (frame.installedImeCallback !== imeAnimationCallback) {
+                        frame.installedImeCallback = imeAnimationCallback
+                        ViewCompat.setWindowInsetsAnimationCallback(frame, imeAnimationCallback)
+                    }
                     val view = bridge.webView
                     @Suppress("UNUSED_VARIABLE") val gen = bridge.generation
                     if (bridge.host == owner && view != null && view.parent !== frame) {

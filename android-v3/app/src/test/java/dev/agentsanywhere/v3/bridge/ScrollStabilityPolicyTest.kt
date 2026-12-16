@@ -265,4 +265,49 @@ class ScrollStabilityPolicyTest {
         val finalTick = engine.onLiveBottomPxChanged(485f * d, currentScrollYPx = 27_080, atBottom = true, density = d)!!
         assertEquals(27_106, finalTick.scrollToYPx)
     }
+
+    @Test
+    fun imeGlideEngineTwoStageOemImeResizeAndWatchdogSettleNeverDoubleCountOrStick() {
+        val d = 3.0f // 1080x2400 phone (360x800dp)
+        val engine = WebViewImeGlideEngine(initialBottomDp = 88f)
+        engine.reset(88f, d)
+
+        // Stage 1: IME opens (`310dp` keyboard + `10dp` gap + `112dp` expanded composer = `432dp`).
+        val stage1Start = engine.onImeAnimationStart(
+            opening = true,
+            currentBottomPx = 88f * d,
+            predictedTargetBottomDp = 432f,
+            currentScrollYPx = 12_000,
+            atBottom = true,
+            density = d,
+        )
+        assertEquals(432f, stage1Start.setCssBottomDp!!, 1e-3f)
+        assertTrue(engine.isImeAnimating)
+
+        // Stage 2: OEM Chinese IME expands candidate toolbar by +35dp (`467dp` total) BEFORE Stage 1 onEnd.
+        // Because bar height is measured strictly inside `.imeAwareBottomPadding()` (`112dp`),
+        // predicted target is `467dp` (NEVER `345 + 432 = 777dp`!).
+        val stage2Start = engine.onImeAnimationStart(
+            opening = true,
+            currentBottomPx = 432f * d,
+            predictedTargetBottomDp = 467f,
+            currentScrollYPx = (12_000 + 344f * d).toInt(),
+            atBottom = true,
+            density = d,
+        )
+        assertEquals(467f, stage2Start.setCssBottomDp!!, 1e-3f)
+        assertEquals(467f, engine.committedCssBottomDp, 1e-3f)
+
+        // If an OEM drops `onEnd`, watchdog invokes `onImeAnimationEnd` with real measured height (`467dp`),
+        // clearing `isImeAnimating` and pinning cleanly at the bottom.
+        val settled = engine.onImeAnimationEnd(
+            finalBottomPx = 467f * d,
+            currentScrollYPx = (12_000 + 379f * d).toInt(),
+            atBottom = true,
+            density = d,
+        )
+        assertFalse(engine.isImeAnimating)
+        assertTrue(settled.pinToBottom)
+        assertEquals(467f, engine.committedCssBottomDp, 1e-3f)
+    }
 }
