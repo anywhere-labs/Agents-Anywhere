@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { argumentsText, hasAnsiColor, stripAnsi, terminalText } from "@/components/conversation/text"
+import { argumentsText, hasAnsiColor, stripAnsi, stripReadLineNumbers, terminalText } from "@/components/conversation/text"
 import type { ToolPart } from "@/lib/types/v3"
 
 const call = (input: unknown): ToolPart => ({ type: "tool", id: "call_1", title: "deploy", kind: "other", status: "pending", input })
@@ -49,5 +49,22 @@ describe("a command's output, in its terminal block", () => {
   })
   it("drops a colour code still being streamed", () => {
     expect(terminalText(`ok ${E}[3`)).toBe("ok ")
+  })
+})
+
+describe("a read's own line numbers", () => {
+  it("come off when every line has one, counting up, and give the first line", () => {
+    expect(stripReadLineNumbers("18\tfunc a() {\n19\t\treturn\n20\t}\n")).toEqual({ text: "func a() {\n\treturn\n}", startLine: 18 })
+    expect(stripReadLineNumbers("     1→one\n     2→\n     3→three")).toEqual({ text: "one\n\nthree", startLine: 1 })
+  })
+
+  it("drop a reminder the agent appended after a blank line", () => {
+    expect(stripReadLineNumbers("1\ta\n2\tb\n\n<system-reminder>\nnote\n</system-reminder>\n")).toEqual({ text: "a\nb", startLine: 1 })
+  })
+
+  it("stay when the text is not numbered that way", () => {
+    for (const text of ["plain\ntext", "1\ta\n3\tb", "1\ta\nb", "", "2024 was a year\n2025 too"]) {
+      expect(stripReadLineNumbers(text)).toEqual({ text })
+    }
   })
 })
