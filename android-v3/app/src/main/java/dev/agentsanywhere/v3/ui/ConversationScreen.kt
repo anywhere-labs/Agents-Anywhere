@@ -65,6 +65,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -73,6 +74,7 @@ import dev.agentsanywhere.v3.PanelSheetState
 import dev.agentsanywhere.v3.bridge.ConversationBottomInsetPolicy
 import dev.agentsanywhere.v3.bridge.ImeGlideAction
 import dev.agentsanywhere.v3.bridge.WebViewImeGlideEngine
+import dev.agentsanywhere.v3.bridge.stripCompatImeInsets
 import dev.agentsanywhere.v3.core.bridge.NativeToWebMessage
 import dev.agentsanywhere.v3.core.composer.ComposerPlaceholderPolicy
 import dev.agentsanywhere.v3.core.composer.ComposerSessionAccess
@@ -138,6 +140,7 @@ fun ConversationScreen(
     val density = LocalDensity.current
     val context = LocalContext.current
     val config = LocalConfiguration.current
+    val hostView = LocalView.current
     val bridge = state.webPool.main
     val backdrop = if (LocalGlassMode.current == GlassMode.Blur) rememberLayerBackdrop() else null
 
@@ -151,10 +154,11 @@ fun ConversationScreen(
         screenWidthDp = config.screenWidthDp,
         screenHeightDp = config.screenHeightDp,
     )
-    // Hold persistent docked bottom chrome height & transient Composer popover overhead inside
-    // mutableFloatStates so 120Hz IME glides, Composer morph springs, `[↓ 到底部]` show/hide, and
-    // Todo expansion trigger ZERO recompositions of `ConversationScreen`.
+    // Hold persistent docked bottom chrome height, pure inner bar height (excluding IME/nav padding),
+    // and transient Composer popover overhead inside mutableFloatStates so 120Hz IME glides, Composer
+    // morph springs, `[↓ 到底部]` show/hide, and Todo expansion trigger ZERO recompositions.
     val dockedChromeDpState = remember { mutableFloatStateOf(restingBottomInsetFloorDp) }
+    val dockedBarContentDpState = remember { mutableFloatStateOf(48f) }
     val composerPopoverDpState = remember { mutableFloatStateOf(0f) }
     val imeGlideEngine = remember(deviceId, sessionId) {
         WebViewImeGlideEngine(initialBottomDp = restingBottomInsetFloorDp)
@@ -162,6 +166,8 @@ fun ConversationScreen(
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val pendingDeferredShrinkRef = remember { arrayOfNulls<Runnable>(1) }
     val pendingLayoutSyncRef = remember { arrayOfNulls<Runnable>(1) }
+    val pendingImeWatchdogRef = remember { arrayOfNulls<Runnable>(1) }
+    val pendingImeEndRef = remember { arrayOfNulls<Runnable>(1) }
     var isTodoExpanded by remember(sessionId, state.debugTodoExpanded) { mutableStateOf(state.debugTodoExpanded) }
 
     fun currentPersistentBottomDp(): Float {
@@ -178,6 +184,13 @@ fun ConversationScreen(
         )
     }
 
+    /** Pure docked bar height (QueuedMessageBar + ApprovalDock + Composer) excluding nav/IME padding & popovers. */
+    fun currentBarContentDp(): Float = ConversationBottomInsetPolicy.effectiveBottomInsetDp(
+        dockedColumnHeightDp = dockedBarContentDpState.floatValue,
+        floatingPopoverHeightDp = composerPopoverDpState.floatValue,
+        minFloorDp = 48f,
+    )
+
     fun cancelDeferredShrink() {
         pendingDeferredShrinkRef[0]?.let { mainHandler.removeCallbacks(it) }
         pendingDeferredShrinkRef[0] = null
@@ -186,6 +199,16 @@ fun ConversationScreen(
     fun cancelPendingLayoutSync() {
         pendingLayoutSyncRef[0]?.let { mainHandler.removeCallbacks(it) }
         pendingLayoutSyncRef[0] = null
+    }
+
+    fun cancelImeWatchdog() {
+        pendingImeWatchdogRef[0]?.let { mainHandler.removeCallbacks(it) }
+        pendingImeWatchdogRef[0] = null
+    }
+
+    fun cancelPendingImeEnd() {
+        pendingImeEndRef[0]?.let { mainHandler.removeCallbacks(it) }
+        pendingImeEndRef[0] = null
     }
 
     fun dispatchGlideAction(action: ImeGlideAction?) {
@@ -245,6 +268,8 @@ fun ConversationScreen(
             bridge.onUserTouchDrag = null
             cancelDeferredShrink()
             cancelPendingLayoutSync()
+            cancelImeWatchdog()
+            cancelPendingImeEnd()
         }
     }
     LaunchedEffect(bridge.atBottom, deviceId, sessionId) {
@@ -261,29 +286,44 @@ fun ConversationScreen(
     val latestRestingSafeDp = remember { mutableFloatStateOf(restingBottomSafe.value) }
     val latestDensityScale = remember { mutableFloatStateOf(densityScale) }
     val latestIsCompactPortrait = remember { mutableStateOf(isCompactPortrait) }
+    val latestHostView = remember { mutableStateOf(hostView) }
     latestRestingSafeDp.floatValue = restingBottomSafe.value
     latestDensityScale.floatValue = densityScale
     latestIsCompactPortrait.value = isCompactPortrait
+    latestHostView.value = hostView
+
+    fun armImeWatchdog() {
+        cancelImeWatchdog()
+        val r = Runnable {
+            pendingImeWatchdogRef[0] = null
+            if (!imeGlideEngine.isImeAnimating) return@Runnable
+            val d = latestDensityScale.floatValue
+            val finalDp = currentPersistentBottomDp()
+            dispatchGlideAction(
+                imeGlideEngine.onImeAnimationEnd(
+                    finalBottomPx = finalDp * d,
+                    currentScrollYPx = bridge.currentScrollYPx(),
+                    atBottom = bridge.atBottom,
+                    density = d,
+                ),
+            )
+        }
+        pendingImeWatchdogRef[0] = r
+        mainHandler.postDelayed(r, 900L)
+    }
 
     val imeAnimationCallback = remember(bridge, imeGlideEngine) {
         object : WindowInsetsAnimationCompat.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
             private var startImePx = 0
             private var currentOpening = true
-            private var baseBarWithoutPaddingDp = 48f
 
             override fun onPrepare(animation: WindowInsetsAnimationCompat) {
                 if ((animation.typeMask and WindowInsetsCompat.Type.ime()) == 0) return
-                val d = latestDensityScale.floatValue
-                val liveRootIme = bridge.webView?.let { v ->
-                    ViewCompat.getRootWindowInsets(v)?.getInsets(WindowInsetsCompat.Type.ime())?.bottom
-                }
+                // Read real root IME insets from Compose's `hostView` (NOT `bridge.webView`, which
+                // intentionally strips IME insets for Chromium M139+).
+                val liveRootIme = ViewCompat.getRootWindowInsets(latestHostView.value)
+                    ?.getInsets(WindowInsetsCompat.Type.ime())?.bottom
                 if (liveRootIme != null) startImePx = liveRootIme
-                val curPadDp = BottomSafeAreaPolicy.imeAwareBottomPaddingDp(
-                    navBottomDp = latestRestingSafeDp.floatValue,
-                    imeBottomDp = startImePx / d,
-                    isCompactPortraitPhone = latestIsCompactPortrait.value,
-                )
-                baseBarWithoutPaddingDp = (currentPersistentBottomDp() - curPadDp).coerceAtLeast(48f)
             }
 
             override fun onStart(
@@ -291,14 +331,15 @@ fun ConversationScreen(
                 bounds: WindowInsetsAnimationCompat.BoundsCompat,
             ): WindowInsetsAnimationCompat.BoundsCompat {
                 if ((animation.typeMask and WindowInsetsCompat.Type.ime()) == 0) return bounds
+                cancelPendingImeEnd()
                 val d = latestDensityScale.floatValue
                 val upperImePx = bounds.upperBound.bottom
                 val lowerImePx = bounds.lowerBound.bottom
-                val rootVisible = bridge.webView?.let { v ->
-                    ViewCompat.getRootWindowInsets(v)?.isVisible(WindowInsetsCompat.Type.ime())
-                }
+                val rootVisible = ViewCompat.getRootWindowInsets(latestHostView.value)
+                    ?.isVisible(WindowInsetsCompat.Type.ime())
                 val opening = rootVisible ?: (startImePx < upperImePx)
                 currentOpening = opening
+                val barDp = currentBarContentDp()
                 val targetImePx = if (opening) upperImePx else lowerImePx
                 val targetPadDp = BottomSafeAreaPolicy.imeAwareBottomPaddingDp(
                     navBottomDp = latestRestingSafeDp.floatValue,
@@ -307,9 +348,10 @@ fun ConversationScreen(
                 )
                 // When opening from collapsed resting Composer (~48dp), predict expanded Composer (~112dp)
                 // so Frame-0 pre-expand covers BOTH keyboard + Composer morph in one CSS update.
-                val predictedBarDp = if (opening) maxOf(baseBarWithoutPaddingDp, 112f) else baseBarWithoutPaddingDp
+                val predictedBarDp = if (opening) maxOf(barDp, 112f) else barDp
                 val predictedTotalBottomDp = targetPadDp + predictedBarDp
                 val curBottomPx = currentPersistentBottomDp() * d
+                armImeWatchdog()
                 dispatchGlideAction(
                     imeGlideEngine.onImeAnimationStart(
                         opening = opening,
@@ -337,12 +379,14 @@ fun ConversationScreen(
                     imeBottomDp = liveImePx / d,
                     isCompactPortraitPhone = latestIsCompactPortrait.value,
                 )
+                val barDp = currentBarContentDp()
                 val measuredTotalDp = currentPersistentBottomDp()
                 val liveTotalDp = if (currentOpening) {
-                    maxOf(measuredTotalDp, livePadDp + baseBarWithoutPaddingDp)
+                    maxOf(measuredTotalDp, livePadDp + barDp)
                 } else {
-                    minOf(measuredTotalDp, livePadDp + baseBarWithoutPaddingDp)
+                    minOf(measuredTotalDp, livePadDp + barDp)
                 }
+                armImeWatchdog()
                 dispatchGlideAction(
                     imeGlideEngine.onLiveBottomPxChanged(
                         liveBottomPx = liveTotalDp * d,
@@ -351,25 +395,23 @@ fun ConversationScreen(
                         density = d,
                     ),
                 )
-                return insets
+                // Forward IME-stripped insets to `frame`'s sole child (`WebView`) so Chromium never
+                // double-applies keyboard height during `WindowInsetsAnimation` frames either.
+                return stripCompatImeInsets(insets)
             }
 
             override fun onEnd(animation: WindowInsetsAnimationCompat) {
                 if ((animation.typeMask and WindowInsetsCompat.Type.ime()) == 0) return
+                cancelImeWatchdog()
+                cancelPendingImeEnd()
                 val d = latestDensityScale.floatValue
                 // Wait 1 frame so Compose finishes placing final resting/expanded docked bar height.
-                mainHandler.post {
-                    val liveRootIme = bridge.webView?.let { v ->
-                        ViewCompat.getRootWindowInsets(v)?.getInsets(WindowInsetsCompat.Type.ime())?.bottom
-                    }
+                val endRunnable = Runnable {
+                    pendingImeEndRef[0] = null
+                    val liveRootIme = ViewCompat.getRootWindowInsets(latestHostView.value)
+                        ?.getInsets(WindowInsetsCompat.Type.ime())?.bottom
                     if (liveRootIme != null) startImePx = liveRootIme
                     val finalDp = currentPersistentBottomDp()
-                    val finalPadDp = BottomSafeAreaPolicy.imeAwareBottomPaddingDp(
-                        navBottomDp = latestRestingSafeDp.floatValue,
-                        imeBottomDp = startImePx / d,
-                        isCompactPortraitPhone = latestIsCompactPortrait.value,
-                    )
-                    baseBarWithoutPaddingDp = (finalDp - finalPadDp).coerceAtLeast(48f)
                     dispatchGlideAction(
                         imeGlideEngine.onImeAnimationEnd(
                             finalBottomPx = finalDp * d,
@@ -379,6 +421,8 @@ fun ConversationScreen(
                         ),
                     )
                 }
+                pendingImeEndRef[0] = endRunnable
+                mainHandler.post(endRunnable)
             }
         }
     }
@@ -509,13 +553,16 @@ fun ConversationScreen(
 
     CompositionLocalProvider(LocalWebBackdrop provides backdrop) {
         Box(Modifier.fillMaxSize().background(c.background)) {
-            // Full-bleed conversation thread WebView with 120Hz `WindowInsetsAnimationCompat` glide
+            // Full-bleed conversation thread WebView with 120Hz `WindowInsetsAnimationCompat` glide.
+            // `suppressWebViewImeInsets = true` prevents Chromium M139+ from shrinking visual/layout
+            // viewports for IME on top of native `--aa-inset-bottom` (zero keyboard double-counting).
             WebViewHost(
                 bridge = bridge,
                 owner = "chat:$deviceId:$sessionId",
                 modifier = Modifier.fillMaxSize(),
                 backdrop = backdrop,
                 imeAnimationCallback = imeAnimationCallback,
+                suppressWebViewImeInsets = true,
             )
 
             // Top soft scroll-edge blur + Native Liquid Glass TopBar + Status Banner:
@@ -884,7 +931,15 @@ fun ConversationScreen(
                                 scheduleLayoutSync()
                             }
                         }
-                        .imeAwareBottomPadding(),
+                        .imeAwareBottomPadding()
+                        .onGloballyPositioned { coords ->
+                            // Measured strictly inside `.imeAwareBottomPadding()` so `dockedBarContentDpState`
+                            // tracks pure docked chrome height without IME/nav padding.
+                            val nextBar = with(density) { coords.size.height.toDp().value }
+                            if (abs(dockedBarContentDpState.floatValue - nextBar) >= 0.5f) {
+                                dockedBarContentDpState.floatValue = nextBar
+                            }
+                        },
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -1106,6 +1161,7 @@ fun ConversationPanelSheet(
                     owner = "panel:${current.deviceId}:${current.sessionId}",
                     modifier = Modifier.fillMaxSize(),
                     backdrop = null,
+                    suppressWebViewImeInsets = showTerminalExtraKeys,
                 )
 
                 // Top-right floating Liquid Glass [+ ×] pill aligned pixel-for-pixel with Web's panel tab strip.

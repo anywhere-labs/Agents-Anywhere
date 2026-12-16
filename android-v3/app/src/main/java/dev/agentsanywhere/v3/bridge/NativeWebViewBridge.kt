@@ -5,6 +5,7 @@ import android.app.Application
 import android.content.Context
 import android.content.MutableContextWrapper
 import android.graphics.Color
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -14,6 +15,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.JsPromptResult
@@ -28,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import dev.agentsanywhere.v3.BuildConfig
@@ -84,6 +87,103 @@ internal object WebViewTouchInterceptPolicy {
     }
 }
 
+/**
+ * Pure, unit-testable policy preventing Android System WebView M139+ from double-counting soft
+ * keyboard (`WindowInsets.Type.ime()`) insets when native Compose chrome ALREADY reserves IME
+ * bottom clearance in `--aa-inset-bottom` (Conversation `Composer`, Terminal `TerminalExtraKeysBar`).
+ *
+ * Starting in Chromium M139 (and expanded in M144), `AwDisplayCutoutController` intercepts
+ * `WindowInsets.Type.ime()` and shrinks the WebView visual viewport — and with
+ * `interactive-widget=resizes-content`, also shrinks the layout viewport (`el.clientHeight` /
+ * `100dvh`) — by `imeHeight`. Combining that shrink with `--aa-inset-bottom = imeHeight + barHeight`
+ * double-counts the keyboard and pushes the entire chat thread above the top of the screen.
+ */
+internal object WebViewImeViewportPolicy {
+    const val OVERLAYS_CONTENT = "overlays-content"
+    const val RESIZES_CONTENT = "resizes-content"
+
+    fun interactiveWidgetDirective(suppressWebViewImeInsets: Boolean): String =
+        if (suppressWebViewImeInsets) OVERLAYS_CONTENT else RESIZES_CONTENT
+
+    fun rewriteViewportContent(currentContent: String, suppressWebViewImeInsets: Boolean): String {
+        val desired = "interactive-widget=${interactiveWidgetDirective(suppressWebViewImeInsets)}"
+        val tokens = currentContent
+            .split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("interactive-widget=", ignoreCase = true) }
+        return (tokens + desired).joinToString(", ")
+    }
+
+    fun viewportInteractiveWidgetJs(suppressWebViewImeInsets: Boolean): String {
+        val directive = interactiveWidgetDirective(suppressWebViewImeInsets)
+        return "(function(){" +
+            "var m=document.querySelector('meta[name=\"viewport\"]');" +
+            "if(!m)return;" +
+            "var c=m.getAttribute('content')||'';" +
+            "var t='interactive-widget=$directive';" +
+            "var parts=c.split(',').map(function(s){return s.trim();}).filter(function(s){return s&&!/^interactive-widget=/i.test(s);});" +
+            "parts.push(t);" +
+            "var next=parts.join(', ');" +
+            "if(c!==next)m.setAttribute('content',next);" +
+            "})();"
+    }
+}
+
+internal fun stripPlatformImeInsets(insets: WindowInsets): WindowInsets {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return insets
+    val ime = insets.getInsets(WindowInsets.Type.ime())
+    val imeVisible = insets.isVisible(WindowInsets.Type.ime())
+    if (ime == android.graphics.Insets.NONE && !imeVisible) return insets
+    // Never call `setInsetsIgnoringVisibility(Type.ime(), ...)` — Android throws IllegalArgumentException for IME.
+    return WindowInsets.Builder(insets)
+        .setInsets(WindowInsets.Type.ime(), android.graphics.Insets.NONE)
+        .setVisible(WindowInsets.Type.ime(), false)
+        .build()
+}
+
+internal fun stripCompatImeInsets(insets: WindowInsetsCompat): WindowInsetsCompat {
+    val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+    val imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
+    if (ime == androidx.core.graphics.Insets.NONE && !imeVisible) return insets
+    val platform = insets.toWindowInsets()
+    if (platform != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        return WindowInsetsCompat.toWindowInsetsCompat(stripPlatformImeInsets(platform))
+    }
+    return WindowInsetsCompat.Builder(insets)
+        .setInsets(WindowInsetsCompat.Type.ime(), androidx.core.graphics.Insets.NONE)
+        .build()
+}
+
+/**
+ * [WebView] subclass that strips `WindowInsets.Type.ime()` BEFORE dispatching insets into Chromium's
+ * internal `AwDisplayCutoutController` listener (and from `getRootWindowInsets()`) whenever native
+ * chrome owns IME spacing (`suppressImeInsets = true`). Preserves `statusBars`, `navigationBars`,
+ * and `displayCutout`, and never overwrites Chromium's `OnApplyWindowInsetsListener`.
+ */
+internal class ImeFilteredWebView(context: Context) : WebView(context) {
+    @Volatile var suppressImeInsets: Boolean = false
+
+    fun setSuppressImeInsetsAndRefresh(suppress: Boolean) {
+        if (suppressImeInsets == suppress) return
+        suppressImeInsets = suppress
+        if (isAttachedToWindow) {
+            requestApplyInsets()
+        }
+    }
+
+    override fun dispatchApplyWindowInsets(insets: WindowInsets): WindowInsets {
+        if (!suppressImeInsets) return super.dispatchApplyWindowInsets(insets)
+        val stripped = stripPlatformImeInsets(insets)
+        val result = super.dispatchApplyWindowInsets(stripped)
+        return if (result.isConsumed) result else insets
+    }
+
+    override fun getRootWindowInsets(): WindowInsets? {
+        val raw = super.getRootWindowInsets() ?: return null
+        return if (suppressImeInsets) stripPlatformImeInsets(raw) else raw
+    }
+}
+
 class NativeWebViewBridge(
     private val app: Application,
     private val hardwareLayerForBackdrop: Boolean = true,
@@ -128,6 +228,7 @@ class NativeWebViewBridge(
     private val scrollVisibility = ScrollToBottomVisibilityMachine()
     private var pendingScrollShowRunnable: Runnable? = null
     private var lastSuppressIntentSentMs: Long = 0L
+    @Volatile private var suppressWebViewImeInsets: Boolean = false
 
     private fun cancelPendingScrollShow() {
         pendingScrollShowRunnable?.let { main.removeCallbacks(it) }
@@ -197,7 +298,8 @@ class NativeWebViewBridge(
     @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface", "ClickableViewAccessibility")
     private fun create() {
         if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)
-        val view = WebView(contextWrapper)
+        val view = ImeFilteredWebView(contextWrapper)
+        view.suppressImeInsets = suppressWebViewImeInsets
         view.setBackgroundColor(Color.TRANSPARENT)
         if (hardwareLayerForBackdrop) {
             // Kyant backdrop records the WebView as a single hardware texture (0 flicker, 0 tile errors).
@@ -388,6 +490,22 @@ class NativeWebViewBridge(
 
     /** Current live physical vertical scroll offset (`px`) of the underlying Chromium WebView. */
     fun currentScrollYPx(): Int = webView?.scrollY ?: 0
+
+    /**
+     * Controls whether Chromium's internal `AwDisplayCutoutController` and `<meta name="viewport">`
+     * should ignore soft-keyboard (`Type.ime()`) resizing (`true` on Conversation & Terminal views
+     * where native Compose chrome reserves IME height in `--aa-inset-bottom`, `false` on HTML form
+     * views such as Drive / Device Settings).
+     */
+    fun setSuppressWebViewImeInsets(suppress: Boolean) {
+        val changed = suppressWebViewImeInsets != suppress
+        suppressWebViewImeInsets = suppress
+        val view = webView as? ImeFilteredWebView
+        view?.setSuppressImeInsetsAndRefresh(suppress)
+        if (changed && view != null && isReady) {
+            view.evaluateJavascript(WebViewImeViewportPolicy.viewportInteractiveWidgetJs(suppress), null)
+        }
+    }
 
     /**
      * Executes a synchronous 120Hz [ImeGlideAction] produced by [WebViewImeGlideEngine]:
@@ -675,7 +793,11 @@ class NativeWebViewBridge(
                 outbox.enqueue(NativeToWebMessage.ChromeLocale(lastLocale))
                 lastRoute?.let { outbox.enqueue(NativeToWebMessage.ChromeRoute(it)) }
                 val initial = outbox.markReady()
-                webView?.evaluateJavascript("document.documentElement.style.setProperty('--reading-size','1rem');", null)
+                webView?.evaluateJavascript(
+                    "document.documentElement.style.setProperty('--reading-size','1rem');" +
+                        WebViewImeViewportPolicy.viewportInteractiveWidgetJs(suppressWebViewImeInsets),
+                    null,
+                )
                 if (initial != null) {
                     webView?.evaluateJavascript(BridgeOutboundQueue.javaScriptDispatchCall(initial), null)
                 }
