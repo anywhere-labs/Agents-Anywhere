@@ -156,6 +156,15 @@ export function nativeOpenFile(
   bridge.navOpenFile(deviceId, path, line)
 }
 
+export function nativeDownloadFile(
+  deviceId: string,
+  path: string,
+  filename?: string,
+  bridge: MobileBridge = getMobileBridge()
+): void {
+  bridge.navDownloadFile(deviceId, path, filename)
+}
+
 export function nativeOpenPanel(
   opts: { tab: string; path?: string; slotId?: string; terminalId?: string },
   bridge: MobileBridge = getMobileBridge()

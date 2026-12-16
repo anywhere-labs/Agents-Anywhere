@@ -369,6 +369,14 @@ export interface NavOpenFileMessage {
   line?: number
 }
 
+export interface NavDownloadFileMessage {
+  v: 3
+  type: "nav.download_file"
+  device_id: string
+  path: string
+  filename?: string
+}
+
 export interface NavOpenPanelMessage {
   v: 3
   type: "nav.open_panel"
@@ -536,6 +544,7 @@ export type WebToNativeMessage =
   | AapInteractMessage
   | AapOpenSlotMessage
   | NavOpenFileMessage
+  | NavDownloadFileMessage
   | NavOpenPanelMessage
   | NavOpenPreviewMessage
   | NavOpenLinkMessage

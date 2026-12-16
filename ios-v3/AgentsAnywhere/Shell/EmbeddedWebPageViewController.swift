@@ -2168,11 +2168,9 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 terminalID: nil
             ))
 
-        case .navOpenFile(let deviceID, let path, let line):
+        case .navOpenFile(let deviceID, let path, _):
             let resolvedPath = SidebarTree.resolveDevicePath(path, cwd: activeConversationCwd())
-            if line == -1 {
-                overlays.downloadAndShareFile(deviceID: deviceID, path: resolvedPath)
-            } else if NativeOverlayCoordinator.shouldUseQuickLook(path: resolvedPath) {
+            if NativeOverlayCoordinator.shouldUseQuickLook(path: resolvedPath) {
                 overlays.downloadAndPresentQuickLook(deviceID: deviceID, path: resolvedPath)
             } else {
                 presentPanelSheet(PanelSheetRequest(
@@ -2184,6 +2182,14 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                     terminalID: nil
                 ))
             }
+
+        case .navDownloadFile(let deviceID, let path, let filename):
+            let resolvedPath = SidebarTree.resolveDevicePath(path, cwd: activeConversationCwd())
+            overlays.downloadAndShareFile(
+                deviceID: deviceID,
+                path: resolvedPath,
+                suggestedFilename: filename
+            )
 
         case .navOpenPanel(let tab, let path, let slotID, let terminalID):
             if let deviceID = activeDeviceID() {

@@ -87,6 +87,7 @@ import {
 import {
   isNativeExternalDocumentPath,
   isNativeMobileBridgeActive,
+  nativeDownloadFile,
   nativeOpenFile,
 } from "@/lib/mobile-embed/native-ui"
 import { useOptionalWorkbench } from "@/lib/state/workbench-context"
@@ -755,7 +756,7 @@ export function FilePreview({
       return
     }
     if (isNativeMobileBridgeActive()) {
-      nativeOpenFile(device.id, path, -1)
+      nativeDownloadFile(device.id, effectivePath, devicePathBaseName(effectivePath) || undefined)
       return
     }
 
@@ -1528,7 +1529,7 @@ export function FileBrowser({
         return
       }
       if (isNativeMobileBridgeActive()) {
-        nativeOpenFile(device.id, entry.path, -1)
+        nativeDownloadFile(device.id, entry.path, entry.name || undefined)
         return
       }
       setDownloadingPath(entry.path)

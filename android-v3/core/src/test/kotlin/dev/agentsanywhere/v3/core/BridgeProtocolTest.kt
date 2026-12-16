@@ -152,6 +152,27 @@ class BridgeProtocolTest {
             WebToNativeMessage.parseJson("""{"v":3,"type":"chrome.future_hint","enabled":true}"""),
         )
         assertEquals("chrome.future_hint", unknown.type)
+
+        // Explicit `nav.download_file` message supports optional `filename` and rejects missing required fields.
+        val dlWithName = assertIs<WebToNativeMessage.NavDownloadFile>(
+            WebToNativeMessage.parseJson(
+                """{"v":3,"type":"nav.download_file","device_id":"dev-1","path":"/work/report.pdf","filename":"report.pdf"}""",
+            ),
+        )
+        assertEquals("dev-1", dlWithName.deviceId)
+        assertEquals("/work/report.pdf", dlWithName.path)
+        assertEquals("report.pdf", dlWithName.filename)
+
+        val dlWithoutName = assertIs<WebToNativeMessage.NavDownloadFile>(
+            WebToNativeMessage.parseJson(
+                """{"v":3,"type":"nav.download_file","device_id":"dev-1","path":"/work/notes.txt"}""",
+            ),
+        )
+        assertEquals("dev-1", dlWithoutName.deviceId)
+        assertEquals("/work/notes.txt", dlWithoutName.path)
+        assertNull(dlWithoutName.filename)
+
+        assertNull(WebToNativeMessage.parseJson("""{"v":3,"type":"nav.download_file","device_id":"dev-1"}"""))
     }
 
     @Test

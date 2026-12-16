@@ -336,6 +336,35 @@ func nativeWebBridgeParsesChromeGestureLockAndKeepsLegacyCompatibility() {
     }
 }
 
+@Test("NativeWebBridge parses nav.download_file with and without optional filename")
+func nativeWebBridgeParsesNavDownloadFile() {
+    let withName = WebToNativeMessage.parse(.object([
+        "v": .int(3),
+        "type": .string("nav.download_file"),
+        "device_id": .string("dev_1"),
+        "path": .string("/work/report.pdf"),
+        "filename": .string("report.pdf"),
+    ]))
+    #expect(withName == .navDownloadFile(deviceID: "dev_1", path: "/work/report.pdf", filename: "report.pdf"))
+
+    // Backward-compatible minimal payload omitting optional `filename`.
+    let withoutName = WebToNativeMessage.parse(.object([
+        "v": .int(3),
+        "type": .string("nav.download_file"),
+        "device_id": .string("dev_1"),
+        "path": .string("/work/notes.txt"),
+    ]))
+    #expect(withoutName == .navDownloadFile(deviceID: "dev_1", path: "/work/notes.txt", filename: nil))
+
+    // Missing required `path` is rejected cleanly.
+    let missingPath = WebToNativeMessage.parse(.object([
+        "v": .int(3),
+        "type": .string("nav.download_file"),
+        "device_id": .string("dev_1"),
+    ]))
+    #expect(missingPath == nil)
+}
+
 @Test("SidebarDrawerGesturePolicy yields closed-state left-edge right-swipe to right-scrolled horizontal regions and resumes at scrollLeft == 0")
 func sidebarDrawerGesturePolicyYieldsToNestedHorizontalScroll() {
     // `canScrollLeft` overflow & offset boundaries.

@@ -493,16 +493,22 @@ final class ConversationPanelViewController: UIViewController {
                     }
                 }
 
-            case .navOpenFile(let deviceID, let path, let line):
+            case .navOpenFile(let deviceID, let path, _):
                 let resolvedPath = SidebarTree.resolveDevicePath(path, cwd: self.sessionCwd())
-                if line == -1 {
-                    self.overlays.downloadAndShareFile(deviceID: deviceID, path: resolvedPath)
-                } else if NativeOverlayCoordinator.shouldUseQuickLook(path: resolvedPath) {
+                if NativeOverlayCoordinator.shouldUseQuickLook(path: resolvedPath) {
                     self.overlays.downloadAndPresentQuickLook(deviceID: deviceID, path: resolvedPath)
                 } else {
                     self.activePath = resolvedPath
                     self.switchTab("file")
                 }
+
+            case .navDownloadFile(let deviceID, let path, let filename):
+                let resolvedPath = SidebarTree.resolveDevicePath(path, cwd: self.sessionCwd())
+                self.overlays.downloadAndShareFile(
+                    deviceID: deviceID,
+                    path: resolvedPath,
+                    suggestedFilename: filename
+                )
 
             case .navOpenPanel(let tab, let path, let slotID, let terminalID):
                 if tab == "close" {

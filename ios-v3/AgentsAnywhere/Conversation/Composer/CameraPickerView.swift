@@ -50,6 +50,21 @@ struct CameraPickerView: UIViewControllerRepresentable {
     }
 }
 
+struct PickedDocumentLoadResult: Sendable {
+    let inputs: [RawAttachmentInput]
+    let failedFilenames: [String]
+
+    var errorMessage: String? {
+        guard !failedFilenames.isEmpty else { return nil }
+        if failedFilenames.count == 1, let first = failedFilenames.first {
+            return "无法读取文件「\(first)」，请确认文件可用后重试。"
+        }
+        let preview = failedFilenames.prefix(3).joined(separator: "、")
+        let suffix = failedFilenames.count > 3 ? " 等" : ""
+        return "无法读取 \(failedFilenames.count) 个文件（\(preview)\(suffix)），请确认文件可用后重试。"
+    }
+}
+
 /// 原生 UIDocumentPickerViewController 包装，使用 asCopy: true 替代 SwiftUI .fileImporter，
 /// 避免在 iOS 26/27 及自定义 HostingController 中点「打开」无响应或安全作用域读取失败。
 struct DocumentPickerView: UIViewControllerRepresentable {
@@ -67,6 +82,48 @@ struct DocumentPickerView: UIViewControllerRepresentable {
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
+    }
+
+    /// Reads picked `asCopy: true` URLs off the main actor, cleans up temporary inbox copies once
+    /// read, and reports any unreadable files instead of silently dropping them.
+    static func loadAttachments(from urls: [URL]) async -> PickedDocumentLoadResult {
+        await Task.detached(priority: .userInitiated) {
+            let tempRootPath = FileManager.default.temporaryDirectory.standardizedFileURL.path
+            let tempPrefix = tempRootPath.hasSuffix("/") ? tempRootPath : tempRootPath + "/"
+
+            var rawInputs: [RawAttachmentInput] = []
+            var failedFilenames: [String] = []
+
+            for url in urls {
+                let accessed = url.startAccessingSecurityScopedResource()
+                let standardizedPath = url.standardizedFileURL.path
+                let shouldCleanupTempCopy = standardizedPath.hasPrefix(tempPrefix)
+                defer {
+                    if accessed { url.stopAccessingSecurityScopedResource() }
+                    if shouldCleanupTempCopy {
+                        try? FileManager.default.removeItem(at: url)
+                    }
+                }
+
+                let filename = url.lastPathComponent.isEmpty ? "file" : url.lastPathComponent
+                do {
+                    let data = try Data(contentsOf: url)
+                    let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
+                    rawInputs.append(
+                        RawAttachmentInput(
+                            data: data,
+                            filename: filename,
+                            mimeType: mime,
+                            normalizeExtensionFromContent: false
+                        )
+                    )
+                } catch {
+                    failedFilenames.append(filename)
+                }
+            }
+
+            return PickedDocumentLoadResult(inputs: rawInputs, failedFilenames: failedFilenames)
+        }.value
     }
 
     final class Coordinator: NSObject, UIDocumentPickerDelegate {

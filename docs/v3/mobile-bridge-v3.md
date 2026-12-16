@@ -97,6 +97,7 @@ Web 端（`web-v3/lib/mobile-embed/bridge.ts`）按以下优先级自动探测�
 | `aap.interact` | `device_id: string`, `session_id: string`, `interaction_id: string`, `action_id: string`, `input?: unknown` | 消息流内交互/审批卡片点击（与原生审批 Dock 等价） |
 | `aap.open_slot` | `device_id: string`, `session_id: string`, `slot_id: string` | 点击子 Agent / 计划 / 清单 Slot 入口，通知原生打开辅助 Sheet |
 | `nav.open_file` | `device_id: string`, `path: string`, `line?: number` | 打开设备文件（代码/文本进辅助 Panel Sheet；PDF/Office 由原生下载后调 iOS `QLPreviewController` / Android `Intent.ACTION_VIEW`） |
+| `nav.download_file` | `device_id: string`, `path: string`, `filename?: string` | 通过原生设备隧道分段下载文件（10 MB 上限）并呼起系统分享/保存面板（替代移动端 WebView 中无效的 `<a href="blob:..." download>`） |
 | `nav.open_panel` | `tab: string`, `path?: string`, `slot_id?: string`, `terminal_id?: string` | 请求原生打开对话侧栏 Sheet 并定位到指定标签 |
 | `nav.open_preview` | `url: string` | 打开端口预览 URL（iOS `SFSafariViewController` / Android Chrome Custom Tabs，隔离 `__Host-aa_preview` Cookie） |
 | `nav.open_link` | `url: string` | 打开外部 http(s) 链接（系统浏览器容器） |

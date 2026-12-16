@@ -101,6 +101,7 @@ export const DEFAULT_BRIDGE_CAPABILITIES = [
   "ui.toast",
   "ui.image_viewer",
   "nav.open_file",
+  "nav.download_file",
   "nav.open_panel",
   "nav.open_preview",
   "nav.open_link",
@@ -645,6 +646,16 @@ export class MobileBridge {
       device_id: deviceId,
       path,
       ...(line !== undefined ? { line } : {}),
+    })
+  }
+
+  navDownloadFile(deviceId: string, path: string, filename?: string): void {
+    const trimmedName = filename?.trim()
+    this.post({
+      type: "nav.download_file",
+      device_id: deviceId,
+      path,
+      ...(trimmedName ? { filename: trimmedName } : {}),
     })
   }
 

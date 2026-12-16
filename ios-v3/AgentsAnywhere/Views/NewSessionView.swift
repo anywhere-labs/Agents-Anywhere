@@ -25,6 +25,7 @@ enum NewSessionSheetKind: Identifiable {
     case directoryBrowser
     case model
     case deviceFilePicker
+    case documentPicker
     case mentionFilePicker(device: ListDevicesResponseDeviceRecord, cwd: String)
     case previewAttachment(DraftAttachment)
 
@@ -36,6 +37,7 @@ enum NewSessionSheetKind: Identifiable {
         case .directoryBrowser: "directoryBrowser"
         case .model: "model"
         case .deviceFilePicker: "deviceFilePicker"
+        case .documentPicker: "documentPicker"
         case .mentionFilePicker(let dev, let cwd): "mentionFilePicker:\(dev.id):\(cwd)"
         case .previewAttachment(let att): "preview:\(att.id)"
         }
@@ -652,7 +654,7 @@ struct NewSessionView: View {
     @State private var stableViewportHeight: CGFloat = 0
     @ScaledMetric(relativeTo: .body) private var bodyLineHeight: CGFloat = 22
 
-    private enum PickerKind { case camera, photos, files }
+    private enum PickerKind { case camera, photos }
     private var controls: ChatControlMetrics { ChatControlMetrics(bodyLineHeight: bodyLineHeight) }
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -799,14 +801,6 @@ struct NewSessionView: View {
                 maxSelectionCount: 6,
                 matching: .images
             )
-            .sheet(
-                isPresented: Binding(get: { pickerKind == .files }, set: { if !$0 { pickerKind = nil } })
-            ) {
-                DocumentPickerView { urls in
-                    handleImportedFiles(.success(urls))
-                }
-                .ignoresSafeArea()
-            }
             .onChange(of: pickedPhotos) { _, items in
                 handlePickedPhotos(items)
             }
@@ -989,7 +983,10 @@ struct NewSessionView: View {
                 }
             },
             onPickPhotos: { pickerKind = .photos },
-            onPickFiles: { pickerKind = .files },
+            onPickFiles: {
+                controller.editor.finishEditing()
+                controller.activeSheet = .documentPicker
+            },
             onPickDeviceFile: {
                 controller.editor.finishEditing()
                 controller.activeSheet = .deviceFilePicker
@@ -1053,29 +1050,20 @@ struct NewSessionView: View {
         )
     }
 
-    private func handleImportedFiles(_ result: Result<[URL], any Error>) {
-        if case .success(let urls) = result {
-            var rawInputs: [RawAttachmentInput] = []
-            for url in urls {
-                let accessed = url.startAccessingSecurityScopedResource()
-                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                if let data = try? Data(contentsOf: url) {
-                    let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
-                    rawInputs.append(
-                        RawAttachmentInput(
-                            data: data,
-                            filename: url.lastPathComponent,
-                            mimeType: mime,
-                            normalizeExtensionFromContent: false
-                        )
-                    )
-                }
+    private func handleImportedFiles(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        Task {
+            let loaded = await DocumentPickerView.loadAttachments(from: urls)
+            if let errorMessage = loaded.errorMessage {
+                controller.errorMessage = errorMessage
             }
-            imageIntake.ingest(
-                rawInputs,
-                onAppend: { controller.draft.attachments.append(contentsOf: $0) },
-                onError: { controller.errorMessage = $0 }
-            )
+            if !loaded.inputs.isEmpty {
+                imageIntake.ingest(
+                    loaded.inputs,
+                    onAppend: { controller.draft.attachments.append(contentsOf: $0) },
+                    onError: { controller.errorMessage = $0 }
+                )
+            }
         }
     }
 
@@ -1306,6 +1294,11 @@ struct NewSessionView: View {
                     )
                 }
             }
+        case .documentPicker:
+            DocumentPickerView { urls in
+                handleImportedFiles(urls)
+            }
+            .ignoresSafeArea()
         case .mentionFilePicker(let device, let cwd):
             DeviceFilePickerSheet(
                 model: controller.appModel,

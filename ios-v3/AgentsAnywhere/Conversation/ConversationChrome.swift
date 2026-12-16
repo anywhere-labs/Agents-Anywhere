@@ -475,10 +475,11 @@ struct ConversationChromeOverlay: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
-    private enum PickerKind { case camera, photos, files }
+    private enum PickerKind { case camera, photos }
     private enum ConversationOverlaySheet: Identifiable {
         case model
         case deviceFilePicker
+        case documentPicker
         case mentionFilePicker(device: ListDevicesResponseDeviceRecord, cwd: String)
         case previewAttachment(DraftAttachment)
 
@@ -486,6 +487,7 @@ struct ConversationChromeOverlay: View {
             switch self {
             case .model: "model"
             case .deviceFilePicker: "deviceFilePicker"
+            case .documentPicker: "documentPicker"
             case .mentionFilePicker(let dev, let cwd): "mentionFilePicker:\(dev.id):\(cwd)"
             case .previewAttachment(let att): "preview:\(att.id)"
             }
@@ -616,6 +618,24 @@ struct ConversationChromeOverlay: View {
                         DraftAttachment(workspacePath: path, filename: filename, sizeBytes: sizeBytes)
                     )
                 }
+            case .documentPicker:
+                DocumentPickerView { urls in
+                    guard !urls.isEmpty else { return }
+                    Task {
+                        let loaded = await DocumentPickerView.loadAttachments(from: urls)
+                        if let errorMessage = loaded.errorMessage {
+                            conversation.errorBanner = errorMessage
+                        }
+                        if !loaded.inputs.isEmpty {
+                            imageIntake.ingest(
+                                loaded.inputs,
+                                onAppend: { conversation.draft.attachments.append(contentsOf: $0) },
+                                onError: { conversation.errorBanner = $0 }
+                            )
+                        }
+                    }
+                }
+                .ignoresSafeArea()
             case .mentionFilePicker(let device, let cwd):
                 DeviceFilePickerSheet(
                     model: appModel,
@@ -668,34 +688,6 @@ struct ConversationChromeOverlay: View {
             maxSelectionCount: 6,
             matching: .images
         )
-        .sheet(
-            isPresented: Binding(get: { pickerKind == .files }, set: { if !$0 { pickerKind = nil } })
-        ) {
-            DocumentPickerView { urls in
-                var rawInputs: [RawAttachmentInput] = []
-                for url in urls {
-                    let accessed = url.startAccessingSecurityScopedResource()
-                    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                    if let data = try? Data(contentsOf: url) {
-                        let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
-                        rawInputs.append(
-                            RawAttachmentInput(
-                                data: data,
-                                filename: url.lastPathComponent,
-                                mimeType: mime,
-                                normalizeExtensionFromContent: false
-                            )
-                        )
-                    }
-                }
-                imageIntake.ingest(
-                    rawInputs,
-                    onAppend: { conversation.draft.attachments.append(contentsOf: $0) },
-                    onError: { conversation.errorBanner = $0 }
-                )
-            }
-            .ignoresSafeArea()
-        }
         .onChange(of: pickedPhotos) { _, items in
             guard !items.isEmpty else { return }
             let captured = items
@@ -989,7 +981,10 @@ struct ConversationChromeOverlay: View {
                             }
                         },
                         onPickPhotos: { pickerKind = .photos },
-                        onPickFiles: { pickerKind = .files },
+                        onPickFiles: {
+                            editor.finishEditing()
+                            activeSheet = .documentPicker
+                        },
                         onPickDeviceFile: {
                             editor.finishEditing()
                             activeSheet = .deviceFilePicker
