@@ -119,6 +119,7 @@ Agents Anywhere 基于我们开源的 **AAP（Anywhere Agent Protocol）**——
 npm install -g anywhere-cli@beta
 anywhere-cli login          # 扫码或浏览器登录（自托管实例可加 --server https://<你的域名>）
 anywhere-cli serve          # 将当前主机接入工作台；详见 connector-v3/README.md
+anywhere-cli service install   # Linux：改为后台常驻，开机无需登录即在线（会请求一次 sudo 密码）
 ```
 
 > 如需在自有服务器上私有化部署整套控制面与中继服务，请查阅 [Docker 自托管部署指南](docker/README.md)（支持直接交由 AI 助手协助完成部署）。
