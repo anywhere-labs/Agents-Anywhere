@@ -20,6 +20,7 @@ import {
   parseEnvFile,
   parseXcconfig,
   resolveAscCredentials,
+  resolveBetaGroups,
 } from "./release-ios-local.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -277,4 +278,30 @@ test("parseArgs, parseEnvFile, parseXcconfig and resolveAscCredentials handle ba
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("resolveBetaGroups disambiguates same-named internal/external groups, supports IDs & scope prefixes", () => {
+  const groups = [
+    { id: "grp-int-aa", attributes: { name: "AA", isInternalGroup: true, hasAccessToAllBuilds: true } },
+    { id: "grp-ext-aa", attributes: { name: "AA", isInternalGroup: false, publicLinkEnabled: true } },
+    { id: "grp-ext-vip", attributes: { name: "VIP", isInternalGroup: false } },
+  ];
+
+  // Bare "AA" prefers external group over internal group of the same name
+  const bare = resolveBetaGroups(groups, ["AA"]);
+  assert.deepEqual(
+    bare.matched.map((g) => g.id),
+    ["grp-ext-aa"],
+  );
+  assert.equal(bare.notes.length, 1);
+
+  // Explicit `internal:AA` and exact group ID target specific groups and deduplicate
+  const explicit = resolveBetaGroups(groups, ["internal:AA", "grp-ext-aa", "external:AA"]);
+  assert.deepEqual(
+    explicit.matched.map((g) => g.id),
+    ["grp-int-aa", "grp-ext-aa"],
+  );
+
+  // Unknown group throws with full available list
+  assert.throws(() => resolveBetaGroups(groups, ["MissingGroup"]), /not found/);
 });

@@ -324,6 +324,84 @@ function buildXcodeAuthArgs(asc) {
   ];
 }
 
+/**
+ * Resolve requested TestFlight beta groups by exact group ID, `external:<name>` / `internal:<name>`,
+ * or bare group name. When both an internal and an external group share the same bare name (e.g. "AA"),
+ * prefer the external group so public-link distribution is never silently shadowed by an internal group.
+ */
+export function resolveBetaGroups(allGroups, wantedSpecs) {
+  const matched = [];
+  const seenIds = new Set();
+  const notes = [];
+
+  const formatAvailable = () =>
+    allGroups
+      .map((g) => {
+        const kind = g.attributes?.isInternalGroup ? "internal" : "external";
+        return `"${g.attributes?.name || g.id}" (${kind}, id=${g.id})`;
+      })
+      .join(", ");
+
+  for (const rawSpec of wantedSpecs) {
+    const spec = String(rawSpec ?? "").trim();
+    if (!spec) continue;
+
+    // 1. Exact group ID match
+    const byId = allGroups.find((g) => g.id === spec);
+    if (byId) {
+      if (!seenIds.has(byId.id)) {
+        seenIds.add(byId.id);
+        matched.push(byId);
+      }
+      continue;
+    }
+
+    // 2. Explicit scope prefix: `external:<name>` or `internal:<name>`
+    const prefixMatch = /^(external|internal):(.+)$/i.exec(spec);
+    if (prefixMatch) {
+      const wantInternal = prefixMatch[1].toLowerCase() === "internal";
+      const targetName = prefixMatch[2].trim().toLowerCase();
+      const hit = allGroups.find(
+        (g) => Boolean(g.attributes?.isInternalGroup) === wantInternal && g.attributes?.name?.toLowerCase() === targetName,
+      );
+      if (!hit) {
+        throw new Error(`TestFlight group "${spec}" not found. Available groups: ${formatAvailable() || "(none)"}`);
+      }
+      if (!seenIds.has(hit.id)) {
+        seenIds.add(hit.id);
+        matched.push(hit);
+      }
+      continue;
+    }
+
+    // 3. Bare name match (prefer external group when internal + external share the same name)
+    const lower = spec.toLowerCase();
+    const candidates = allGroups.filter((g) => g.attributes?.name?.toLowerCase() === lower);
+    if (candidates.length === 0) {
+      throw new Error(`TestFlight group "${spec}" not found. Available groups: ${formatAvailable() || "(none)"}`);
+    }
+
+    const externalCandidates = candidates.filter((g) => !g.attributes?.isInternalGroup);
+    const chosen = externalCandidates.length > 0 ? externalCandidates[0] : candidates[0];
+    if (candidates.length > 1 && externalCandidates.length > 0) {
+      const skipped = candidates
+        .filter((g) => g.id !== chosen.id)
+        .map((g) => `${g.attributes?.isInternalGroup ? "internal" : "external"}:${g.id}`)
+        .join(", ");
+      notes.push(
+        `Multiple TestFlight groups named "${spec}" found; selected external group (${chosen.id}) and skipped ${skipped}. Pass an explicit group ID or "internal:${spec}" to target another group.`,
+      );
+    }
+
+    if (!seenIds.has(chosen.id)) {
+      seenIds.add(chosen.id);
+      matched.push(chosen);
+    }
+  }
+
+  return { matched, notes };
+}
+
 async function main() {
   if (process.platform !== "darwin") {
     fail("release-ios-local.mjs must run on macOS with Xcode installed.");
@@ -387,8 +465,9 @@ async function main() {
       log(`TestFlight Beta Groups (${groups.length}):`);
       for (const g of groups) {
         const kind = g.attributes?.isInternalGroup ? "internal" : "external";
+        const autoAll = g.attributes?.hasAccessToAllBuilds ? ", allBuilds=true" : "";
         const link = g.attributes?.publicLinkEnabled && g.attributes?.publicLink ? ` publicLink=${g.attributes.publicLink}` : "";
-        log(`  - "${g.attributes?.name}" (${kind}, id=${g.id})${link}`);
+        log(`  - "${g.attributes?.name}" (${kind}${autoAll}, id=${g.id})${link}`);
       }
       return;
     }
@@ -551,21 +630,26 @@ async function main() {
       await client.setBetaBuildWhatToTest(processedBuild.id, localizedNotes);
 
       const allGroups = await client.listBetaGroups(app.id);
-      const matched = [];
-      for (const wanted of distributeGroups) {
-        const hit = allGroups.find((g) => g.attributes?.name?.toLowerCase() === wanted.toLowerCase());
-        if (!hit) {
-          const available = allGroups.map((g) => g.attributes?.name).filter(Boolean).join(", ");
-          fail(`TestFlight group "${wanted}" not found. Available groups: ${available || "(none)"}`);
-        }
-        matched.push(hit);
+      let resolved;
+      try {
+        resolved = resolveBetaGroups(allGroups, distributeGroups);
+      } catch (err) {
+        fail(err instanceof Error ? err.message : String(err));
       }
+      for (const note of resolved.notes) {
+        log(note);
+      }
+      const matched = resolved.matched;
 
       await client.addBuildToBetaGroups(
         processedBuild.id,
         matched.map((g) => g.id),
       );
-      log(`Added build to TestFlight group(s): ${matched.map((g) => g.attributes?.name).join(", ")}`);
+      log(
+        `Added build to TestFlight group(s): ${matched
+          .map((g) => `"${g.attributes?.name}" (${g.attributes?.isInternalGroup ? "internal" : "external"}, ${g.id})`)
+          .join(", ")}`,
+      );
 
       const hasExternal = matched.some((g) => !g.attributes?.isInternalGroup);
       if (hasExternal && opts.betaReview) {
