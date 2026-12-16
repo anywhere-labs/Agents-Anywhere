@@ -301,7 +301,7 @@ export function DesktopUpdateProvider({ children }: { children: ReactNode }) {
       >
         <DialogContent overlayClassName="z-[60]" className="z-[60] sm:max-w-lg">
           <DialogHeader>
-            <DialogTitle>{dialogTitle}</DialogTitle>
+            <DialogTitle className="pr-8 leading-snug">{dialogTitle}</DialogTitle>
             <DialogDescription>{dialogDescription}</DialogDescription>
           </DialogHeader>
 
@@ -311,24 +311,26 @@ export function DesktopUpdateProvider({ children }: { children: ReactNode }) {
                 <div
                   role="note"
                   data-update-unofficial-source=""
-                  className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs leading-relaxed text-amber-800 dark:text-amber-200"
+                  className="flex items-start gap-2.5 rounded-xl bg-warning/10 px-4 py-3 text-left"
                 >
                   <ShieldAlertIcon
-                    className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400"
+                    className="mt-0.5 size-4 shrink-0 text-warning"
                     aria-hidden
                   />
-                  <div className="min-w-0 space-y-0.5">
-                    <p className="font-medium break-all">
+                  <div className="min-w-0 space-y-1">
+                    <p className="text-sm font-medium break-words text-warning">
                       {t("updates.unofficialSourceNotice", {
                         origin: state.updateSourceOrigin || state.unofficialServerOrigin || "",
                       })}
                     </p>
-                    <p className="opacity-85">{t("updates.unofficialSourceDetail")}</p>
+                    <p className="text-xs leading-relaxed text-pretty text-foreground-secondary">
+                      {t("updates.unofficialSourceDetail")}
+                    </p>
                   </div>
                 </div>
               )}
 
-              <div className="flex items-center justify-between gap-3 rounded-xl bg-background px-3.5 py-2.5 text-xs tabular-nums">
+              <div className="flex items-center justify-between gap-3 rounded-xl bg-card px-4 py-3 text-xs tabular-nums dark:bg-background">
                 <span className="text-muted-foreground">
                   {t("updates.currentVersion", { version: state.currentVersion })}
                 </span>
@@ -347,13 +349,12 @@ export function DesktopUpdateProvider({ children }: { children: ReactNode }) {
                   <p className="text-xs font-medium text-muted-foreground">{t("updates.releaseNotes")}</p>
                   <div
                     data-update-release-notes=""
-                    className="max-h-60 overflow-y-auto rounded-xl border border-border/60 bg-background px-3.5 py-2.5 text-foreground"
+                    className="max-h-60 overflow-y-auto rounded-xl bg-card px-4 py-3 text-foreground dark:bg-background"
                   >
                     <AnnouncementMarkdown
                       text={state.releaseNotes}
                       size="compact"
                       animate={false}
-                      className="text-[13px] leading-[1.6]"
                     />
                   </div>
                 </div>
@@ -450,14 +451,14 @@ export function DesktopUpdateProvider({ children }: { children: ReactNode }) {
           data-unofficial-update-trust-dialog=""
         >
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
+            <DialogTitle className="flex items-start gap-2 pr-8 leading-snug">
               <ShieldAlertIcon
-                className="size-4 shrink-0 text-amber-600 dark:text-amber-400"
+                className="mt-0.5 size-4 shrink-0 text-warning"
                 aria-hidden
               />
               <span>{t("updates.unofficialTrustDialogTitle")}</span>
             </DialogTitle>
-            <DialogDescription className="pt-1 leading-relaxed break-words">
+            <DialogDescription className="leading-relaxed break-words">
               {t("updates.unofficialTrustDialogDesc", { origin: pendingTrustOrigin ?? "" })}
             </DialogDescription>
           </DialogHeader>
