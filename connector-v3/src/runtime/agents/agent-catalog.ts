@@ -19,7 +19,12 @@ import { inspectWindowsPeExecutable, resolveWindowsSpawnCommand } from "@anywher
 import type { AgentConfigRecord, AgyAppDataDir, CustomAgentRecord } from "../../storage/state-db.js";
 import type { CacheDb } from "../../storage/cache-db.js";
 import { inheritedEnv } from "../../common/child-env.js";
-import { findExecutable, findExecutableAsync, type AsyncDirEntriesCache } from "../../common/executable.js";
+import {
+  findExecutable,
+  findExecutableAsync,
+  isWindowsGuiExecutable,
+  type AsyncDirEntriesCache,
+} from "../../common/executable.js";
 import { DEFAULT_PROXY_CONFIG, type ProxyConfig } from "../../common/network-proxy.js";
 import { resolveScratchDir } from "../../common/paths.js";
 import { probeDshBridgeInstallation } from "./dsh-bridge.js";
@@ -571,12 +576,17 @@ function safeFileStamp(filePath: string): { mtimeMs: number; size: number } | nu
 
 /**
  * Checks whether a resolved executable on Windows has a corrupted or truncated PE image before
- * spawning it. Returns `{ ok: true }` on non-Windows platforms, non-`.exe` targets, or missing files.
+ * spawning it, and detects Windows GUI-subsystem `.exe` binaries (`Subsystem === 2`, e.g. Electron
+ * desktop apps such as `DSH NEXT.exe`) whose `--version` probe would trigger single-instance window
+ * activation and steal foreground focus. Returns `{ ok: true }` on non-Windows platforms, non-`.exe`
+ * targets, or missing files.
  */
 export function verifyExecutableHealth(
   program: string,
   options: { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform } = {},
-): { ok: true; resolvedCommand: string } | { ok: false; resolvedCommand: string; reason: string } {
+):
+  | { ok: true; resolvedCommand: string; isWindowsGui?: boolean }
+  | { ok: false; resolvedCommand: string; reason: string } {
   const platform = options.platform ?? process.platform;
   const env = options.env ?? process.env;
   const resolved = resolveWindowsSpawnCommand(program, ["--version"], { env, platform });
@@ -584,6 +594,9 @@ export function verifyExecutableHealth(
     const pe = inspectWindowsPeExecutable(resolved.command);
     if (!pe.valid) {
       return { ok: false, resolvedCommand: resolved.command, reason: pe.reason };
+    }
+    if (isWindowsGuiExecutable(resolved.command)) {
+      return { ok: true, resolvedCommand: resolved.command, isWindowsGui: true };
     }
   }
   return { ok: true, resolvedCommand: resolved.command };
@@ -622,7 +635,7 @@ export async function verifyInstalledAgentBinary(
     recordBadExecutable(health.resolvedCommand, health.reason);
     return { ok: false, reason: health.reason };
   }
-  if (platform !== process.platform || !existsSync(health.resolvedCommand)) {
+  if (health.isWindowsGui || platform !== process.platform || !existsSync(health.resolvedCommand)) {
     return { ok: true };
   }
   const resolved = resolveWindowsSpawnCommand(program, ["--version"], { env: childEnv, platform });
@@ -670,6 +683,12 @@ function probeVersion(program: string, env: NodeJS.ProcessEnv): Promise<string |
     const health = verifyExecutableHealth(program, { env: childEnv });
     if (!health.ok) {
       recordBadExecutable(health.resolvedCommand, health.reason);
+      resolve(null);
+      return;
+    }
+    // Never spawn Windows GUI-subsystem `.exe` binaries (e.g. Electron desktop apps like `DSH NEXT.exe`)
+    // with `--version`: even with `windowsHide: true`, single-instance GUI apps activate and steal focus.
+    if (health.isWindowsGui) {
       resolve(null);
       return;
     }

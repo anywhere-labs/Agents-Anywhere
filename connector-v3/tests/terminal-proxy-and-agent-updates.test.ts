@@ -6,6 +6,7 @@ import test from "node:test";
 
 import type { RpcContext } from "meshcall";
 
+import { inspectWindowsPeSubsystem, isWindowsGuiExecutable } from "../src/common/executable.js";
 import { applyTerminalProxyEnv, type DetectedSystemProxy } from "../src/common/network-proxy.js";
 import {
   AGENT_CATALOG,
@@ -938,5 +939,64 @@ test("Windows agent install/update safely quotes scoped npm packages, uses .cmd 
     cacheDb.close();
     stateDb.close();
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Windows GUI PE executables (Subsystem=2) are detected and skip --version probing", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "aa-pe-subsys-"));
+  const buildPe = (magic: number, subsystem: number): Buffer => {
+    const buf = Buffer.alloc(0x400, 0);
+    buf[0] = 0x4d;
+    buf[1] = 0x5a;
+    buf.writeUInt32LE(0x80, 0x3c);
+    buf.write("PE\0\0", 0x80, "ascii");
+    buf.writeUInt16LE(1, 0x80 + 6);
+    const optSize = magic === 0x020b ? 0xf0 : 0xe0;
+    buf.writeUInt16LE(optSize, 0x80 + 20);
+    const optOff = 0x80 + 24;
+    buf.writeUInt16LE(magic, optOff);
+    buf.writeUInt16LE(subsystem, optOff + 68);
+    const secOff = optOff + optSize;
+    buf.write(".text", secOff, "ascii");
+    buf.writeUInt32LE(0x100, secOff + 16);
+    buf.writeUInt32LE(0x200, secOff + 20);
+    return buf;
+  };
+  try {
+    const gui64Exe = path.join(tmp, "DSH NEXT.exe");
+    const gui32Exe = path.join(tmp, "gui32.exe");
+    const cui64Exe = path.join(tmp, "cli.exe");
+    const textFile = path.join(tmp, "not-pe.exe");
+    fs.writeFileSync(gui64Exe, buildPe(0x020b, 2));
+    fs.writeFileSync(gui32Exe, buildPe(0x010b, 2));
+    fs.writeFileSync(cui64Exe, buildPe(0x020b, 3));
+    fs.writeFileSync(textFile, "not a pe binary", "utf8");
+
+    assert.equal(inspectWindowsPeSubsystem(gui64Exe), "gui");
+    assert.equal(isWindowsGuiExecutable(gui64Exe), true);
+    assert.equal(inspectWindowsPeSubsystem(gui32Exe), "gui");
+    assert.equal(isWindowsGuiExecutable(gui32Exe), true);
+    assert.equal(inspectWindowsPeSubsystem(cui64Exe), "cui");
+    assert.equal(isWindowsGuiExecutable(cui64Exe), false);
+    assert.equal(inspectWindowsPeSubsystem(textFile), null);
+    assert.equal(isWindowsGuiExecutable(textFile), false);
+
+    const guiHealth = verifyExecutableHealth(gui64Exe, { platform: "win32" });
+    assert.equal(guiHealth.ok, true);
+    if (guiHealth.ok) {
+      assert.equal(guiHealth.isWindowsGui, true);
+    }
+
+    const cuiHealth = verifyExecutableHealth(cui64Exe, { platform: "win32" });
+    assert.equal(cuiHealth.ok, true);
+    if (cuiHealth.ok) {
+      assert.equal(cuiHealth.isWindowsGui, undefined);
+    }
+
+    const verified = await verifyInstalledAgentBinary(gui64Exe, { platform: "win32" });
+    assert.equal(verified.ok, true);
+  } finally {
+    clearBadExecutableCache();
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

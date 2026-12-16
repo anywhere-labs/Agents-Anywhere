@@ -19,6 +19,7 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 修复 Windows 上扫描 Agent 版本时对 Electron / 桌面 GUI 类 `.exe`（如 `DSH NEXT.exe`）执行 `--version` 触发单实例激活、把最小化窗口拉回前台抢焦点的问题：探测前解析 PE 子系统头，对 Windows GUI 可执行文件自动跳过 `--version` 启动探测。
 - 优化 WorkBuddy 接入与 Windows Agent 一键更新稳定性：在 macOS / Windows 启用或连接已安装但未启动的 WorkBuddy 时，自动在后台拉起 WorkBuddy 桌面端并等待就绪（无界面环境自动安全跳过，无需先手动打开）；加固 Windows 下 Agent 一键更新与版本检测——PowerShell 更新前自动刷新系统与用户 `PATH` 并补齐目标程序所在目录（新装 Node.js 后无需重启桌面端即可更新），解包 `.cmd` 版本检测命令避免 `spawn EINVAL`，并修正自定义目录下 `claude.cmd`/`pi.cmd` 的 npm 来源识别避免误走原生自更新。
 - 修复拒绝 Claude Code 工具审批后会话底部弹出原始 `[ede_diagnostic]` 红色报错气泡的问题（现正常标记为「已停止」），同时修复审批卡片中输入拒绝反馈文本时可能被丢弃的问题，修复 Windows 上 npm 安装的 Pi（`pi.cmd`）因版本探测未解包触发 `spawn EINVAL` 导致连接失败的问题，并将 Android 审批卡片反馈输入栏统一为与 iOS 一致的单行胶囊输入配圆形发送按钮及中文文案。（[#1133](https://github.com/anywhere-labs/Agents-Anywhere/pull/1133)）
 - 在 Web、Desktop、iOS 与 Android 的「选择目录」弹窗中新增「新建文件夹」入口，支持在设备当前浏览目录下直接创建并进入新子文件夹，并兼容旧版 Connector 优雅提示升级。（[#1132](https://github.com/anywhere-labs/Agents-Anywhere/pull/1132)）
