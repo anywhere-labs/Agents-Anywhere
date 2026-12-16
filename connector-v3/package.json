@@ -21,6 +21,8 @@
     "contracts:generate": "MESHCALL_STRICT=1 yarn build && MESHCALL_STRICT=1 node --no-warnings=ExperimentalWarning scripts/contracts.mjs generate && yarn build",
     "contracts:check": "MESHCALL_STRICT=1 node --no-warnings=ExperimentalWarning scripts/contracts.mjs check",
     "check": "MESHCALL_STRICT=1 yarn typecheck && MESHCALL_STRICT=1 yarn test && yarn contracts:check",
+    "new:service": "node scripts/scaffold.mjs service",
+    "new:agent": "node scripts/scaffold.mjs agent",
     "pack:npm": "node scripts/pack-npm.mjs"
   },
   "dependencies": {

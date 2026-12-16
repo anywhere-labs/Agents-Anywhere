@@ -9,15 +9,16 @@
 - **好例子（照着写）**：
   - HTTP 路由层 → 照 `aa_control/api/shares.py`（112 行）或 `aa_control/api/push.py`（139 行）写：只负责入参校验、鉴权依赖装配和响应映射，业务逻辑全部下沉到 Service。
   - 领域服务层 → 照 `aa_control/services/tunnel_service.py`（173 行）或 `aa_control/services/push_service.py`（347 行）写：单一领域职责、显式依赖注入、可脱离 FastAPI 独立测试。
+  - 数据访问层 → 照 `aa_control/infra/db/repos/<domain>.py`（`users.py`、`devices.py`、`shares.py`、`mcp.py`、`drive.py`、`drive_fs.py`、`assistant.py`、`providers.py`、`previews.py`、`system.py` + `rows.py`）写：`aa_control/infra/db/repositories.py` 仅作薄组合门面（`ControlRepository` 继承各领域 Mixin 并 re-export 行类型），具体 SQL 持久化按领域拆分。
 - **反例（历史大文件，禁止继续膨胀）**：
-  - `aa_control/infra/db/repositories.py`（4140 行，单类聚合全部领域 SQL）
+  - `aa_control/infra/db/admin_repository.py`（1661 行，管理台统计与查询）
   - `aa_control/services/auth_service.py`（1579 行）
   - `aa_control/services/assistant_service.py`（1412 行）
 
-## 预置抽屉与「碰了就搬一块」
+## 领域数据访问抽屉与「碰了就搬一块」
 
-- **预置空抽屉**：`aa_control/infra/db/repos/`
-  - 新增领域表的数据访问逻辑，或修改 `repositories.py` 中某个领域超过 50 行时，**直接落入 `aa_control/infra/db/repos/<domain>.py`**，不要继续往 `ControlRepository` 大类里追加方法。
+- **领域数据访问目录**：`aa_control/infra/db/repos/`
+  - `aa_control/infra/db/repositories.py` 已收敛为薄组合门面；新增领域表或修改数据访问逻辑时，**直接落入对应的 `aa_control/infra/db/repos/<domain>.py`**（行类型与共享低层 SQL 辅助放 `repos/rows.py`），再在 `repositories.py` 的 `ControlRepository` 中组合导出，不要把 SQL 写回门面文件。
 - **碰了就搬一块**：任何 PR 若改动 `>1500` 行文件超过 50 行，顺手把本次涉及的完整职责迁进独立模块。
 - **单向分层**：保持 `core` ← `infra` ← `services` ← `api` 单向依赖，禁止底层反引上层。
 

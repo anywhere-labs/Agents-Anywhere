@@ -9,16 +9,17 @@
 - **好例子（照着写）**：
   - 新建 MeshCall 服务 → 照 `src/services/previews-service.ts`（359 行）或 `src/services/logs-service.ts`（167 行）写：单一领域边界、清晰 Zod 契约、依赖通过构造函数显式注入。
   - 纯配置 / 存储 / 规则模块 → 照 `src/runtime/agent-config/backup-store.ts`、`src/runtime/agent-config/vendor-models.ts` 写：与宿主解耦、易于纯单测覆盖。
+  - 新增或维护 Agent 原生配置驱动 → 照 `src/runtime/agent-config/vendor-drivers/`（如 `claude.ts`、`codex.ts`、`omp.ts`、`opencode.ts`、`readonly.ts`）写：单 Agent 或紧密家族独立成文件，`src/runtime/agent-config/drivers.ts` 仅保留薄注册表门面。
 - **反例（历史大文件，禁止继续膨胀）**：
   - `src/services/agents-service.ts`（3064 行）
   - `src/runtime/agents/multi-agent-aap-hub.ts`（3180 行）
   - `src/host/connector-host.ts`（3208 行）
-  - `src/runtime/agent-config/drivers.ts`（2781 行）
 
 ## 预置抽屉与「碰了就搬一块」
 
-- **预置空抽屉**：`src/runtime/agent-config/vendor-drivers/`
-  - 新增 Agent 原生配置驱动，或改动 `drivers.ts` 中单个 Agent 驱动超过 50 行时，**直接把该 Agent 驱动落入 `src/runtime/agent-config/vendor-drivers/<agent>.ts`**，由 `drivers.ts` 导入注册。
+- **已落位抽屉**：`src/runtime/agent-config/vendor-drivers/`
+  - 全部内置 Agent 的原生配置驱动均已迁入 `src/runtime/agent-config/vendor-drivers/<agent>.ts`，`drivers.ts` 仅作为薄注册表门面。新增或修改单个 Agent 配置驱动时，直接在该目录下新增或编辑对应文件并在 `vendor-drivers/index.ts` 与 `drivers.ts` 注册。
+- **脚手架优先（W3）**：新建 MeshCall 服务或 Agent 驱动直接跑 `corepack yarn new:service <name>` / `corepack yarn new:agent <id>`（支持 `--readonly`、`--dry-run`），自动生成骨架、单测与注册指引。
 - **碰了就搬一块**：任何 PR 若在 `>1500` 行的文件里新增或修改超过 50 行，顺手把这段职责迁入独立子模块（可直接用 `node scripts/extract-module.mjs --from <src> --symbols <a,b> --to <dst>` 自动搬运声明并同步 import），不在原文件继续横向堆叠。
 
 ## 关键工程约束

@@ -1578,7 +1578,7 @@ export function FileBrowser({
         setFile(entryPath)
       }
     },
-    [device, onOpenFile]
+    [device, onOpenFile, setFile]
   )
 
   const fileBrowserErrorItems = useMemo<StatusCapsuleItem[]>(() => {
@@ -1617,26 +1617,6 @@ export function FileBrowser({
     return out
   }, [device, driveTransfers])
 
-  if (!device || device.presence !== "online") {
-    return <p className={cn("p-4 text-sm text-muted-foreground", className)}>{t("panel.offline")}</p>
-  }
-
-  const copyText = (val: string) =>
-    void navigator.clipboard
-      ?.writeText(val)
-      .then(() => toast.success(t("common.copied")))
-      .catch(() => toast.error(t("common.copyFailed")))
-
-  const uploadEntryToDrive = (entry: DirEntry) => {
-    if (!driveTransfers || entry.is_dir) return
-    driveTransfers.enqueueDeviceFile({
-      device,
-      path: entry.path,
-      name: entry.name,
-      size: entry.size,
-    })
-  }
-
   const treeScrollRef = useRef<HTMLDivElement>(null)
   const flatRows = useMemo(
     () => flattenVisibleFileTree(listing?.entries, expanded, children),
@@ -1657,6 +1637,26 @@ export function FileBrowser({
         : flatRows,
     [flatRows, treeWindow.endIndex, treeWindow.startIndex, treeWindow.virtualized]
   )
+
+  if (!device || device.presence !== "online") {
+    return <p className={cn("p-4 text-sm text-muted-foreground", className)}>{t("panel.offline")}</p>
+  }
+
+  const copyText = (val: string) =>
+    void navigator.clipboard
+      ?.writeText(val)
+      .then(() => toast.success(t("common.copied")))
+      .catch(() => toast.error(t("common.copyFailed")))
+
+  const uploadEntryToDrive = (entry: DirEntry) => {
+    if (!driveTransfers || entry.is_dir) return
+    driveTransfers.enqueueDeviceFile({
+      device,
+      path: entry.path,
+      name: entry.name,
+      size: entry.size,
+    })
+  }
 
   const renderFlatRow = (row: FlatFileTreeRow): React.ReactNode => {
     if (row.kind === "empty") {

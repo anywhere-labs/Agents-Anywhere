@@ -13,9 +13,9 @@ Agents Anywhere 是一个跨设备的开源 Agent 工作台（当前主线为 **
 | `connector-v3/` | 工作设备侧主机与 `anywhere-cli`（另有自己的 [connector-v3/AGENTS.md](connector-v3/AGENTS.md)）：三层 MeshCall 服务（Local / Remote / LAN）、本地直连、8 位安全码配对（SAS）、原生直连模型网关、`serve --rpc` 与 CLI；契约由代码生成，见 [v3 全栈架构参考](docs/zh-CN/architecture.md)（[English](docs/en/architecture.md)） | TypeScript、Yarn、Node ≥ 22.5 |
 | `server-v3/` | 控制面服务端（另有自己的 [server-v3/AGENTS.md](server-v3/AGENTS.md)）：账号/OIDC、设备路由发票、云盘与短链、分享、APNs/JPush 推送与灵动岛更新；契约在 `server-v3/generated/` | Python 3.12、FastAPI、PostgreSQL、Redis、Alembic、uv |
 | `web-v3/` | Web 客户端（另有自己的 [web-v3/AGENTS.md](web-v3/AGENTS.md)），同时是 Desktop v3 与移动端 `out-mobile` 的静态导出源 | Next.js 16、React 19、TypeScript、Yarn |
-| `desktop-v3/` | 桌面客户端（Electron），托管或附着本机 `connector-v3` | Electron、TypeScript、Yarn |
-| `ios-v3/` | 原生 iOS / iPadOS / iPhone Duo 折叠屏客户端（Liquid Glass 壳层、`AAClientCore`、灵动岛与推送扩展）；见 [ios-v3/README.md](ios-v3/README.md) | Swift 6、SwiftUI / UIKit、Xcode 26+ |
-| `android-v3/` | 原生 Android 手机 / 平板 / 折叠屏客户端（Jetpack Compose + Liquid Glass 壳层、`:core`、实时通知与按需后台保活）；见 [android-v3/README.md](android-v3/README.md) | Kotlin、Jetpack Compose、Gradle、JDK 17 |
+| `desktop-v3/` | 桌面客户端（Electron，另有自己的 [desktop-v3/AGENTS.md](desktop-v3/AGENTS.md)），托管或附着本机 `connector-v3` | Electron、TypeScript、Yarn |
+| `ios-v3/` | 原生 iOS / iPadOS / iPhone Duo 折叠屏客户端（Liquid Glass 壳层、`AAClientCore`、灵动岛与推送扩展，另有自己的 [ios-v3/AGENTS.md](ios-v3/AGENTS.md)）；见 [ios-v3/README.md](ios-v3/README.md) | Swift 6、SwiftUI / UIKit、Xcode 26+ |
+| `android-v3/` | 原生 Android 手机 / 平板 / 折叠屏客户端（Jetpack Compose + Liquid Glass 壳层、`:core`、实时通知与按需后台保活，另有自己的 [android-v3/AGENTS.md](android-v3/AGENTS.md)）；见 [android-v3/README.md](android-v3/README.md) | Kotlin、Jetpack Compose、Gradle、JDK 17 |
 | `orches-cli/` | 原生 Go 编写的 `orches` CLI（零外部依赖、短句柄与隐式上次会话、幂等发送、本机回环直连快路径，并随 Desktop v3 打包分发） | Go ≥ 1.24（纯标准库） |
 | `vendor/aap/` | 打包好的 `@anywhere-labs/aap` 与 `aap-adapter-acp`（只含编译产物；源码在 [`anywhere-labs/anywhere-agent-protocol`](https://github.com/anywhere-labs/anywhere-agent-protocol)），来源与校验见 [vendor/aap/README.md](vendor/aap/README.md) | tarball |
 | `contracts/aa-v3/` | 跨端共享 SSOT 契约与确定性测试向量（SAS、会话合并、协作者 ACL、16 色板、`@` 引用胶囊、LAN 隧道证明） | JSON / 文档 |
@@ -57,7 +57,7 @@ Agents Anywhere 是一个跨设备的开源 Agent 工作台（当前主线为 **
 - **Android 多版本 System WebView 验证要求**：Android 真机上的 System WebView 独立于系统版本持续升级（常见 M139+ / M144+），而本地模拟器镜像自带的 WebView 往往偏旧（如 M133），不同里程碑在 `WindowInsets.Type.ime()` 视口缩放（M139+）与 `overflow: hidden` 上的 `overscroll-behavior` 滚动链行为（M144+）存在破坏性差异。凡改动 Android WebView 宿主、输入法跟滚、安全区、`AASheet` 嵌入面板或 `web-v3` 移动端嵌入 CSS/滚动逻辑时，**务必尽量覆盖多个 WebView 版本区间（旧版 `≤ M138` 与新版 `≥ M139 / ≥ M144`）**，并在验证汇报中写明实测设备/模拟器的具体 WebView 版本与未覆盖版本；详见 [android-v3/README.md](android-v3/README.md#多版本-android-system-webview-兼容性测试)。
 - CI（`.github/workflows/ci.yml`）按改动路径运行 `connector-v3`、`server-v3`、`web-v3`、`desktop-v3`、`orches-cli` 与 `ios-v3`（`AAClientCore` 契约与单元测试）检查；`contracts/aa-v3/`、`vendor/aap/` 或公共 workflow 改动会连带触发关联检查；Android 完整编译与 iOS Xcode 真机归档依靠本地检查与 `release-v3.yml`。
 
-- **跨端修改的规则**与目录规范：各子目录已有自己的 `AGENTS.md`（`connector-v3/`、`server-v3/`、`web-v3/`），动手前先读对应目录的好例子、反例与预置空抽屉；任何 PR 若修改 `>1500` 行文件超过 50 行，遵循「碰了就搬一块」，顺手把涉及职责迁入目标子模块。全仓只保留两条硬墙（① 服务端安全默认值配错即拒绝/启动失败；② 严禁恒真空转的守护测试），其余结构优化通过正面引导推进。
+- **跨端修改的规则与结构演进工具**：6 个主要子目录均已有自己的 `AGENTS.md`（`connector-v3/`、`server-v3/`、`web-v3/`、`desktop-v3/`、`ios-v3/`、`android-v3/`），动手前先读对应目录的好例子、反例与已落位/预置抽屉；新建 Connector 服务或 Agent 驱动优先用 `corepack yarn new:service <name>` / `corepack yarn new:agent <id>`，拆分 TS 大文件可用 `node scripts/extract-module.mjs`；任何 PR 若修改 `>1500` 行文件超过 50 行，遵循「碰了就搬一块」并由非阻塞的 `pr-structure-advisor` workflow 温和提示。全仓只保留两条硬墙（① 服务端安全默认值配错即拒绝/启动失败；② 严禁恒真空转的守护测试），其余结构优化通过正面引导推进。
 
 ## 跨端修改的规则
 
