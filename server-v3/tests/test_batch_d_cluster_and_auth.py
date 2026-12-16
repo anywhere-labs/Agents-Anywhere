@@ -239,7 +239,7 @@ async def test_auth_and_tls_ask_and_mcp_endpoints_enforce_rate_limits(
     # /internal/previews/tls-ask rate limit (120/min)
     got_tls_429 = False
     for i in range(125):
-        res = await http_client.get(f"/internal/previews/tls-ask?domain=p-{i}.aa-preview.test")
+        res = await http_client.get(f"/internal/previews/tls-ask?domain=p-{i}.aa-preview.test&secret=tls-ask-test-secret")
         if res.status_code == 429:
             got_tls_429 = True
             break

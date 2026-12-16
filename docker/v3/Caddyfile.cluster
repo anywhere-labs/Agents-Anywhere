@@ -2,7 +2,7 @@
 # Companion to compose.cluster.yml: load-balances across control-{1,2,3} and router-{1,2,3}.
 {
 	on_demand_tls {
-		ask http://control-1:8080/internal/previews/tls-ask
+		ask http://control-1:8080/internal/previews/tls-ask?secret={$AA_PREVIEW_TLS_ASK_SECRET}
 	}
 }
 
