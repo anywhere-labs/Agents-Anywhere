@@ -30,7 +30,18 @@ from aa_control.infra.push.payload import (
 # frequent than every 20 minutes; refresh well inside that window.
 APNS_JWT_REFRESH_SECONDS = 50 * 60
 
-TOKEN_INVALID_REASONS = frozenset({"BadDeviceToken", "Unregistered"})
+# Per-token permanent failures that should prune the stale client / Live Activity token from storage
+# (including ``DeviceTokenNotForTopic`` when an older bundle ID token is pushed to a new topic).
+# Server-level misconfigurations such as ``TopicDisallowed`` intentionally remain ``PushPermanentError``
+# so a deployment config mistake never wipes valid user tokens.
+TOKEN_INVALID_REASONS = frozenset(
+    {
+        "BadDeviceToken",
+        "DeviceTokenNotForTopic",
+        "MissingDeviceToken",
+        "Unregistered",
+    }
+)
 PROVIDER_TOKEN_EXPIRED_REASONS = frozenset({"ExpiredProviderToken"})
 PROVIDER_TOKEN_INVALID_REASONS = frozenset({"InvalidProviderToken", "MissingProviderToken"})
 
