@@ -139,6 +139,7 @@ extension AppModel {
         destination = .newSession()
         isLanWorkbenchActive = false
         lanRevision &+= 1
+        pipMonitor.teardownForWorkspaceExit()
         notifyTrustStateChanged()
         rebuildUnifiedDevicesList()
         syncLiveActivity()

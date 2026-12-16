@@ -221,6 +221,7 @@ final class AppModel {
     let pairing: SASPairingCoordinator
     let push: PushCoordinator
     let liveActivity: LiveActivityCoordinator
+    let pipMonitor: PictureInPictureCoordinator
     let updateChecker: AppUpdateChecker
     @ObservationIgnored weak var observedConversation: ConversationModel?
 
@@ -294,6 +295,7 @@ final class AppModel {
     ) ?? .system {
         didSet {
             UserDefaults.standard.set(appearance.rawValue, forKey: AppAppearance.storageKey)
+            syncPictureInPicture()
         }
     }
     var sortMode: SessionSortMode = .recent {
@@ -315,6 +317,9 @@ final class AppModel {
         didSet {
             devicesRevision &+= 1
             syncUnreadBadgeCount()
+            if pipMonitorEnabled {
+                syncPictureInPicture()
+            }
         }
     }
     var devicesLoaded = false
@@ -499,6 +504,25 @@ final class AppModel {
         }
     }
 
+    var pipMonitorEnabled: Bool = UserDefaults.standard.object(forKey: "aa.v3.pipMonitorEnabled") as? Bool ?? false {
+        didSet {
+            UserDefaults.standard.set(pipMonitorEnabled, forKey: "aa.v3.pipMonitorEnabled")
+            syncPictureInPicture()
+        }
+    }
+
+    var pipAutoStartInBackground: Bool = UserDefaults.standard.object(forKey: "aa.v3.pipAutoStartInBackground") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(pipAutoStartInBackground, forKey: "aa.v3.pipAutoStartInBackground")
+            syncPictureInPicture()
+        }
+    }
+
+    /// True while either in foreground or explicitly kept alive by an active Picture-in-Picture monitor window.
+    var isLiveExecutionAllowed: Bool {
+        isAppInForeground || pipMonitor.isKeepAliveOrTransitioningInBackground
+    }
+
     @ObservationIgnored var onChromePrefsChanged: (([String: JSONValue]) -> Void)?
     @ObservationIgnored var onPresentToast: ((_ message: String, _ tone: String, _ actionTitle: String?, _ onAction: (() -> Void)?) -> Void)?
 
@@ -548,6 +572,7 @@ final class AppModel {
             deviceLabel: UIDevice.current.name
         )
         let liveActivity = LiveActivityCoordinator(auth: auth)
+        let pipMonitor = PictureInPictureCoordinator()
         let currentVersion = Self.currentAppVersion
         let updatePrefs = UserDefaultsAppUpdatePreferencesStore()
         let updateChecker = AppUpdateChecker(currentVersion: currentVersion, preferences: updatePrefs)
@@ -573,9 +598,34 @@ final class AppModel {
         self.pairing = pairing
         self.push = push
         self.liveActivity = liveActivity
+        self.pipMonitor = pipMonitor
         self.updateChecker = updateChecker
         self.updateState = initialUpdateState
         let weakBox = WeakAppModelBox(self)
+        pipMonitor.onRestoreTarget = { target in
+            guard let model = weakBox.value else { return }
+            if let target {
+                model.destination = .conversation(deviceID: target.deviceID, sessionID: target.sessionID)
+            }
+        }
+        pipMonitor.onKeepAliveStateChanged = { keepAlive in
+            guard let model = weakBox.value else { return }
+            if keepAlive {
+                if model.hasActiveWorkspace {
+                    model.syncDeviceSessionWatchers()
+                }
+            } else if !model.isAppInForeground {
+                model.stopAllDeviceSessionWatchers()
+            }
+        }
+        pipMonitor.onErrorToast = { message in
+            weakBox.value?.showToast(message, tone: "info")
+        }
+        pipMonitor.configure(
+            enabled: pipMonitorEnabled,
+            autoStartInBackground: pipAutoStartInBackground,
+            colorScheme: resolvedPiPColorScheme
+        )
         Task { [tunnels] in
             await tunnels.setClientRevokedHandler { deviceID in
                 Task { @MainActor in
@@ -1012,6 +1062,7 @@ final class AppModel {
             await push.unregister(clientID: cid)
         }
         liveActivity.endAll()
+        pipMonitor.teardownForWorkspaceExit()
         await tunnels.setClientUserName(nil)
         await tunnels.closeAll()
         await control.close()
@@ -1056,11 +1107,15 @@ final class AppModel {
     func handleDidEnterBackground() {
         isAppInForeground = false
         backgroundedAt = Date()
-        stopAllDeviceSessionWatchers()
+        pipMonitor.handleAppForegroundChanged(false)
+        if !isLiveExecutionAllowed {
+            stopAllDeviceSessionWatchers()
+        }
     }
 
     func handleForegroundWake() async {
         isAppInForeground = true
+        pipMonitor.handleAppForegroundChanged(true)
         let awayDuration = backgroundedAt.map { Date().timeIntervalSince($0) } ?? 0
         backgroundedAt = nil
         Task { [weak self] in
@@ -1071,14 +1126,18 @@ final class AppModel {
         }
         guard hasActiveWorkspace else { return }
         observedConversation?.prepareForForegroundResume(awayDuration: awayDuration)
-        await recoverConnections(forceWatcherRestart: true, awayDuration: awayDuration)
+        await recoverConnections(
+            forceWatcherRestart: !pipMonitor.shouldKeepBackgroundWatchersAlive,
+            awayDuration: awayDuration
+        )
         if isSignedIn {
             await syncPushRegistration()
         }
+        syncPictureInPicture()
     }
 
     private func handleConnectivityRestored() async {
-        guard hasActiveWorkspace, isAppInForeground else { return }
+        guard hasActiveWorkspace, isLiveExecutionAllowed else { return }
         await recoverConnections(forceWatcherRestart: true, awayDuration: 0)
     }
 
@@ -1406,6 +1465,87 @@ final class AppModel {
             notifySharedActivity: notifySharedActivity,
             currentUserID: currentUser?.id
         )
+        syncPictureInPicture()
+    }
+
+    var resolvedPiPColorScheme: PiPCardColorScheme {
+        switch appearance {
+        case .dark:
+            return .dark
+        case .light:
+            return .light
+        case .system:
+            let style = UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .first(where: { $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive })?
+                .traitCollection.userInterfaceStyle
+                ?? UITraitCollection.current.userInterfaceStyle
+            return style == .light ? .light : .dark
+        }
+    }
+
+    func syncPictureInPicture() {
+        let scheme = resolvedPiPColorScheme
+        guard hasActiveWorkspace else {
+            pipMonitor.configure(enabled: false, autoStartInBackground: pipAutoStartInBackground, colorScheme: scheme)
+            return
+        }
+        pipMonitor.configure(
+            enabled: pipMonitorEnabled,
+            autoStartInBackground: pipAutoStartInBackground,
+            colorScheme: scheme
+        )
+        guard pipMonitorEnabled else { return }
+
+        let descriptors = devices.map { dev in
+            PiPDeviceDescriptor(
+                id: dev.id,
+                name: resolveDeviceDisplayName(deviceID: dev.id),
+                colorID: dev.color,
+                isOnline: dev.presence == "online",
+                isEncrypted: dev.modeHint == "encrypted",
+                isShared: dev.isShared
+            )
+        }
+        let observedInput: PiPObservedConversationInput? = observedConversation.map { conv in
+            let agentID = conv.session?.agent.id
+            let agentLabel = agentID.map {
+                SessionAgentIcon.displayName(for: $0, fallback: conv.session?.agent.title)
+            } ?? "Agent"
+            let status: String
+            if conv.isWaitingInteraction {
+                status = "waiting_approval"
+            } else if conv.isStreaming {
+                status = "running"
+            } else {
+                status = "idle"
+            }
+            return PiPObservedConversationInput(
+                deviceID: conv.deviceID,
+                sessionID: conv.sessionID,
+                title: conv.session?.title ?? "",
+                agentID: agentID,
+                agentLabel: agentLabel,
+                status: status,
+                hasPendingApproval: conv.isWaitingInteraction,
+                updatedAtEpoch: Date().timeIntervalSince1970
+            )
+        }
+        let snapshot = PiPMonitorSnapshotBuilder.build(
+            devices: descriptors,
+            sessions: mergedSessions,
+            observedConversation: observedInput,
+            notifySharedActivity: notifySharedActivity,
+            currentUserID: currentUser?.id,
+            isLanOnlyMode: isLanOnlyMode,
+            agentDisplayName: { SessionAgentIcon.displayName(for: $0) }
+        )
+        pipMonitor.updateSnapshot(snapshot, colorScheme: scheme)
+    }
+
+    func togglePictureInPicture() {
+        syncPictureInPicture()
+        pipMonitor.togglePictureInPicture()
     }
 
     func notifyTrustStateChanged() {
@@ -2662,9 +2802,10 @@ final class AppModel {
 
     /// Reconciles live per-device `aap.v1.Sessions/watch_sessions` and `aa.v3.Device/watch` streams
     /// against the current set of online accessible devices. Streams stay active while the workspace
-    /// is active (signed-in cloud or LAN-only mode) and in the foreground.
+    /// is active (signed-in cloud or LAN-only mode) and either in the foreground or kept alive by an
+    /// actively displayed Picture-in-Picture monitor window.
     func syncDeviceSessionWatchers(forceRestart: Bool = false) {
-        guard hasActiveWorkspace, isAppInForeground else {
+        guard hasActiveWorkspace, isLiveExecutionAllowed else {
             stopAllDeviceSessionWatchers()
             return
         }
@@ -2710,7 +2851,7 @@ final class AppModel {
         deviceWatchTasks[deviceID] = Task { [weak self] in
             var backoffSeconds: Double = 1.0
             while !Task.isCancelled {
-                guard let self, self.hasActiveWorkspace, self.isAppInForeground else { return }
+                guard let self, self.hasActiveWorkspace, self.isLiveExecutionAllowed else { return }
                 guard let dev = self.devices.first(where: { $0.id == deviceID }),
                       self.isDeviceAccessible(dev)
                 else {
@@ -2825,7 +2966,7 @@ final class AppModel {
         deviceSessionWatchTasks[deviceID] = Task { [weak self] in
             var backoffSeconds: Double = 1.0
             while !Task.isCancelled {
-                guard let self, self.hasActiveWorkspace, self.isAppInForeground else { return }
+                guard let self, self.hasActiveWorkspace, self.isLiveExecutionAllowed else { return }
                 guard let dev = self.devices.first(where: { $0.id == deviceID }),
                       self.isDeviceAccessible(dev)
                 else {

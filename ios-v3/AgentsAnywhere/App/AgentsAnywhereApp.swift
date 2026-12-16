@@ -100,6 +100,9 @@ private struct RootContainerView: View {
             }
         }
         .tint(.primary)
+        .onChange(of: colorScheme) { _, _ in
+            model.syncPictureInPicture()
+        }
     }
 
     @ViewBuilder

@@ -1416,14 +1416,27 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             )
         }
 
-        let primaryGroup = UIMenu(options: .displayInline, children: [
+        var primaryChildren: [UIMenuElement] = [
             renameAction,
             pinAction,
             liveActivityAction,
+        ]
+        if model.pipMonitorEnabled && PictureInPictureCoordinator.isSupportedByAppConfiguration {
+            let isPiPActive = model.pipMonitor.isActive
+            let pipAction = UIAction(
+                title: isPiPActive ? "关闭画中画" : "开启画中画",
+                image: UIImage(systemName: isPiPActive ? "pip.exit" : "pip.enter")
+            ) { [weak self] _ in
+                self?.model.togglePictureInPicture()
+            }
+            primaryChildren.append(pipAction)
+        }
+        primaryChildren.append(contentsOf: [
             forkAction,
             compactAction,
             reloadAction,
         ])
+        let primaryGroup = UIMenu(options: .displayInline, children: primaryChildren)
 
         let detailsAction = UIAction(
             title: "详情",

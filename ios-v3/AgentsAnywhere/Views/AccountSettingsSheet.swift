@@ -117,14 +117,22 @@ struct SettingsRow: View {
     var value: String? = nil
     var trailingSymbol: String? = nil
     var iconTint: Color? = nil
+    var useSystemSymbol: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         HStack(spacing: 12) {
-            AppSymbol(symbol, size: 18)
-                .foregroundStyle(iconTint ?? AppTheme.mutedForeground(colorScheme))
-                .frame(width: 22, alignment: .center)
+            if useSystemSymbol {
+                Image(systemName: symbol)
+                    .font(.system(size: 16, weight: .regular))
+                    .foregroundStyle(iconTint ?? AppTheme.mutedForeground(colorScheme))
+                    .frame(width: 22, alignment: .center)
+            } else {
+                AppSymbol(symbol, size: 18)
+                    .foregroundStyle(iconTint ?? AppTheme.mutedForeground(colorScheme))
+                    .frame(width: 22, alignment: .center)
+            }
             Text(title)
                 .font(.body)
                 .foregroundStyle(iconTint ?? .primary)
@@ -360,10 +368,8 @@ struct AccountSettingsSheet: View {
                         SettingsRow(title: "通用", symbol: "sliders.horizontal")
                     }
 
-                    if model.isSignedIn {
-                        NavigationLink(value: SettingsSubpageRoute.notifications) {
-                            SettingsRow(title: "通知", symbol: "bell", value: pushShortSummary)
-                        }
+                    NavigationLink(value: SettingsSubpageRoute.notifications) {
+                        SettingsRow(title: "通知", symbol: "bell", value: pushShortSummary)
                     }
 
                     NavigationLink(value: SettingsSubpageRoute.encryption) {
@@ -620,6 +626,11 @@ struct AccountSettingsSheet: View {
     }
 
     private var pushShortSummary: String {
+        if model.isLanOnlyMode {
+            if model.pipMonitor.isActive { return "画中画悬浮中" }
+            if model.pipMonitorEnabled { return "画中画已开启" }
+            return model.pushEnabledByUser ? "本地提醒" : "已关闭"
+        }
         guard model.pushEnabledByUser else { return "已关闭" }
         if model.pushState.lastError != nil { return "需检查" }
         if model.pushState.activeRoute == .disabled { return "仅前台" }
@@ -1645,11 +1656,15 @@ private struct NotificationsSettingsPage: View {
                 .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
                 .disabled(!model.pushEnabledByUser)
 
-                SettingsRow(title: "推送通道", symbol: "cloud", value: pushChannelDescription)
+                if !model.isLanOnlyMode {
+                    SettingsRow(title: "推送通道", symbol: "cloud", value: pushChannelDescription)
+                }
             } header: {
                 Text("提醒方式")
             } footer: {
-                if model.pushEnabledByUser && model.pushState.activeRoute == .disabled {
+                if model.isLanOnlyMode {
+                    Text("局域网模式下仅在应用打开或开启画中画悬浮窗时触发本地提醒。")
+                } else if model.pushEnabledByUser && model.pushState.activeRoute == .disabled {
                     Text("当前服务器未开启推送服务，切到后台后无法接收离线通知。端到端加密设备仅推送不含标题与正文的提醒。")
                 } else {
                     Text("端到端加密设备仅推送不含对话标题与正文的通知提醒。")
@@ -1662,7 +1677,7 @@ private struct NotificationsSettingsPage: View {
                 }
                 .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
 
-                if model.liveActivitiesEnabled && !model.pushState.liveActivityPushEnabled {
+                if !model.isLanOnlyMode && model.liveActivitiesEnabled && !model.pushState.liveActivityPushEnabled {
                     SettingsRow(title: "后台实时更新", symbol: "cloud", value: "暂不可用")
                 }
 
@@ -1678,10 +1693,55 @@ private struct NotificationsSettingsPage: View {
             } header: {
                 Text("灵动岛")
             } footer: {
-                if !model.pushState.liveActivityPushEnabled {
+                if model.isLanOnlyMode {
+                    Text("局域网模式下灵动岛仅在应用打开或开启画中画悬浮窗时实时刷新。端到端加密设备不显示对话标题。")
+                } else if !model.pushState.liveActivityPushEnabled {
                     Text("当前服务器未开启苹果推送，灵动岛仅在应用打开时同步状态，切到后台后不会自动刷新。端到端加密设备不显示对话标题。")
                 } else {
                     Text("在灵动岛和锁屏上实时查看任务状态与待确认提醒。端到端加密设备不显示对话标题。")
+                }
+            }
+
+            if PictureInPictureCoordinator.isSupportedByAppConfiguration {
+                Section {
+                    Toggle(isOn: $model.pipMonitorEnabled) {
+                        SettingsRow(
+                            title: "画中画悬浮窗",
+                            symbol: "pip.enter",
+                            useSystemSymbol: true
+                        )
+                    }
+                    .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
+                    .accessibilityIdentifier("settings.notifications.pipToggle")
+
+                    if model.pipMonitorEnabled {
+                        Toggle(isOn: $model.pipAutoStartInBackground) {
+                            SettingsRow(
+                                title: "切到后台时自动悬浮",
+                                symbol: "rectangle.inset.bottomright.filled",
+                                useSystemSymbol: true
+                            )
+                        }
+                        .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
+                        .accessibilityIdentifier("settings.notifications.pipAutoStartToggle")
+
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            model.togglePictureInPicture()
+                        } label: {
+                            SettingsRow(
+                                title: model.pipMonitor.isActive ? "关闭画中画悬浮窗" : "立即开启画中画",
+                                symbol: model.pipMonitor.isActive ? "pip.exit" : "pip.enter",
+                                value: model.pipMonitor.isActive ? "悬浮中" : nil,
+                                useSystemSymbol: true
+                            )
+                        }
+                        .accessibilityIdentifier("settings.notifications.pipActionButton")
+                    }
+                } header: {
+                    Text("画中画")
+                } footer: {
+                    Text("以小窗浮在其他应用上方，实时汇总待审批、运行中与未读对话，并在切到后台时保持连接与提醒。使用系统画中画，不会打断音乐或播客；关闭悬浮窗或锁屏较久后系统会自动结束后台连接。")
                 }
             }
 
@@ -1705,37 +1765,39 @@ private struct NotificationsSettingsPage: View {
                 .disabled(!model.pushEnabledByUser)
             }
 
-            Section {
-                Toggle(
-                    isOn: Binding(
-                        get: { model.notifySharedActivity },
-                        set: { newValue in
-                            Task { await model.setNotifySharedActivity(newValue) }
+            if !model.isLanOnlyMode {
+                Section {
+                    Toggle(
+                        isOn: Binding(
+                            get: { model.notifySharedActivity },
+                            set: { newValue in
+                                Task { await model.setNotifySharedActivity(newValue) }
+                            }
+                        )
+                    ) {
+                        HStack(spacing: 12) {
+                            Image(systemName: "person.2")
+                                .font(.system(size: 16, weight: .regular))
+                                .foregroundStyle(AppTheme.mutedForeground(colorScheme))
+                                .frame(width: 22, alignment: .center)
+                            Text("接收共享与协作通知")
+                                .font(.body)
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            if model.isSavingNotifySharedActivity {
+                                WebSpinner(size: 13, color: .secondary)
+                            }
                         }
-                    )
-                ) {
-                    HStack(spacing: 12) {
-                        Image(systemName: "person.2")
-                            .font(.system(size: 16, weight: .regular))
-                            .foregroundStyle(AppTheme.mutedForeground(colorScheme))
-                            .frame(width: 22, alignment: .center)
-                        Text("接收共享与协作通知")
-                            .font(.body)
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        if model.isSavingNotifySharedActivity {
-                            WebSpinner(size: 13, color: .secondary)
-                        }
+                        .padding(.vertical, 2)
                     }
-                    .padding(.vertical, 2)
+                    .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
+                    .disabled(model.isSavingNotifySharedActivity)
+                    .accessibilityIdentifier("settings.notifications.sharedActivityToggle")
+                } header: {
+                    Text("共享与协作")
+                } footer: {
+                    Text("协作者使用你的设备，或他人共享给你的设备产生动态时提醒。")
                 }
-                .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
-                .disabled(model.isSavingNotifySharedActivity)
-                .accessibilityIdentifier("settings.notifications.sharedActivityToggle")
-            } header: {
-                Text("共享与协作")
-            } footer: {
-                Text("协作者使用你的设备，或他人共享给你的设备产生动态时提醒。")
             }
 
             Section {
