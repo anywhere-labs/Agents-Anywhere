@@ -1,6 +1,6 @@
 "use client"
 
-import { useRouter } from "next/navigation"
+import { usePathname, useRouter } from "next/navigation"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react"
 
 import { isDesktopApp, type DesktopStateSnapshot } from "@/lib/platform/desktop"
@@ -21,6 +21,7 @@ export type RadarController = {
   update: (key: string, patch: WatchPatch) => void
   configure: (patch: OptionsPatch) => void
   visit: (item: Item) => void
+  acknowledgeRead: (deviceId: string, sessionId: string) => void
   mark: (item: Item, read: boolean) => void
   alerts: Item[]
   dismiss: (key: string) => void
@@ -331,6 +332,18 @@ export function bindRadarActions(
     update(id, patch) { if (current()) store.update(id, patch) },
     configure(patch) { if (current()) store.changePrefs((p) => ({ ...p, ...patch, watches: p.watches })) },
     mark(item, read) { applyMark(item, read, true) },
+    acknowledgeRead(deviceId, sessionId) {
+      const key = radarKey(deviceId, sessionId)
+      const source = current()?.sources.get(key)
+      if (!source) return
+      const { prefs, alerts } = store.getSnapshot()
+      const watch = prefs.watches.find((w) => w.key === key)
+      if (!watch) return
+      // The workbench owns the native write. Only retire this version's local reminder.
+      if (watch.forceUnread || source.unread || alerts.some((a) => a.key === key && a.status === "unread")) {
+        store.mark(key, markPatch(watch, source, true))
+      }
+    },
     visit(item) {
       const live = current()
       if (!live?.knownItems.has(item)) return
@@ -348,6 +361,7 @@ export function bindRadarActions(
 export function useRadarController(): RadarController {
   const wb = useWorkbench()
   const router = useRouter()
+  const pathname = usePathname()
   const key = wb.ready ? radarStorageKey(wb.activeAccount, isDesktopApp(), wb.desktopState) : null
   const store = useMemo(() => new RadarStore(key), [key])
   const { prefs, subscriptions, alerts: pending, generation: alertGeneration } = useSyncExternalStore(store.subscribe, store.getSnapshot, serverSnapshot)
@@ -383,6 +397,16 @@ export function useRadarController(): RadarController {
   // bindRadarActions only builds callbacks; it does not read `current` during render.
   // eslint-disable-next-line react-hooks/refs
   const actions = useMemo(() => bindRadarActions(store, current, (href) => router.push(href)), [store, current, router])
-  const { follow, update, configure, visit, mark, dismiss } = actions
-  return { sources, items, prefs, alerts, follow, update, configure, visit, mark, dismiss }
+  const { acknowledgeRead } = actions
+  const opened = useRef<{ store: RadarStore; path: string } | null>(null)
+  useEffect(() => {
+    if (opened.current?.store === store && opened.current.path === pathname) return
+    opened.current = null
+    if (!pathname?.startsWith("/sessions/")) return
+    const source = sources.find((s) => radarVisitHref(s) === pathname)
+    if (!source || source.status === "offline") return
+    opened.current = { store, path: pathname }
+    acknowledgeRead(source.deviceId, source.sessionId)
+  }, [store, sources, pathname, acknowledgeRead])
+  return { sources, items, prefs, alerts, ...actions }
 }

@@ -722,6 +722,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
     if (!tunnelManager || targets.length === 0) return
     const failedDeviceIds = new Set<string>()
     const calls = targets.map((s) => {
+      radar.acknowledgeRead(s.device_id, s.id)
       patchLocalSessionMeta(s.device_id, s.id, { unread: false })
       const dev = devices.find((d) => d.id === s.device_id)
       if (!dev || dev.presence !== "online") return Promise.resolve()

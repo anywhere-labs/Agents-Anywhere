@@ -34,6 +34,24 @@ function setup(watchSources: Source[] = [basic], swarm = false) {
 }
 
 describe("radar controller storage and actions", () => {
+  it("syncs ordinary workbench reads locally without settling running workers or swallowing later results", () => {
+    const result = source("unread", 101)
+    const other = source("unread", 101, "other")
+    const { store, observe } = setup([result, other], true)
+    observe([basic, source("idle", 100, "other")])
+    expect(observe([result, other])).toHaveLength(2)
+    const project = (s: Source, phase: "running" | "completed") =>
+      projectRadar([s, other], store.getSnapshot().prefs, { [s.key]: team(phase) }).find(i => i.key === s.key)!
+    const { actions, mark, push } = actionHarness(store, project(result, "running"), result)
+    actions.acknowledgeRead(result.deviceId, result.sessionId)
+    expect(store.getSnapshot().alerts.map(a => a.key)).toEqual([other.key])
+    expect(project(result, "running")).toMatchObject({ status: "running", active: 1, unread: false })
+    expect(project(result, "completed")).toMatchObject({ status: "idle", active: 0, unread: false })
+    expect(project(source("unread", 102), "completed").status).toBe("unread")
+    expect(mark).not.toHaveBeenCalled()
+    expect(push).not.toHaveBeenCalled()
+  })
+
   it("persists only current account/profile intent and keeps reconnect/restart metadata out of keys", () => {
     const alice = { accountId: "alice", serverUrl: "https://aa.test" }
     const bob = { ...alice, accountId: "bob" }
