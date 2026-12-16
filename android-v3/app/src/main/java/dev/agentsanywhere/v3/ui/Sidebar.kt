@@ -98,6 +98,7 @@ import dev.agentsanywhere.v3.design.GlassMode
 import dev.agentsanywhere.v3.design.LocalBackdropFreeze
 import dev.agentsanywhere.v3.design.LocalDark
 import dev.agentsanywhere.v3.design.LocalGlassMode
+import dev.agentsanywhere.v3.design.LocalGlassSoftEdge
 import dev.agentsanywhere.v3.design.LocalIsSidebarBackdropScope
 import dev.agentsanywhere.v3.design.LocalSpinnersActive
 import dev.agentsanywhere.v3.design.LocalWebBackdrop
@@ -199,7 +200,7 @@ fun Sidebar(state: AppState) {
     val drillListState = rememberLazyListState()
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = rememberRestingBottomSafeInset()
-    val topHeaderHeight = statusTop + 60.dp
+    val topHeaderHeight = SidebarEdgePolicy.topHeaderHeightDp(statusTop.value).dp
     val bottomBarHeight = navBottom + 72.dp
     val haptics = LocalHapticFeedback.current
 
@@ -345,6 +346,12 @@ fun Sidebar(state: AppState) {
                 it.deviceId in filteredDeviceIds &&
                 (filterAgentId == "all" || it.agent == filterAgentId)
         }
+    }
+    val cappedHomeRecent = remember(homeSections.recentTemporary, showAllRecent) {
+        if (showAllRecent) homeSections.recentTemporary else homeSections.recentTemporary.take(RECENT_SESSION_PREVIEW_LIMIT)
+    }
+    val groupedHomeRecent = remember(cappedHomeRecent) {
+        cappedHomeRecent.groupBy { SidebarTree.timeBucket(it.updatedAt) }
     }
     val signedInUser = (state.authState as? AuthState.SignedIn)?.user
 
@@ -950,14 +957,8 @@ fun Sidebar(state: AppState) {
                         )
                     }
                     if (recentExpanded) {
-                        val cappedRecent = if (showAllRecent) {
-                            homeSections.recentTemporary
-                        } else {
-                            homeSections.recentTemporary.take(RECENT_SESSION_PREVIEW_LIMIT)
-                        }
-                        val grouped = cappedRecent.groupBy { SidebarTree.timeBucket(it.updatedAt) }
                         for (bucket in SessionTimeBucket.entries) {
-                            val list = grouped[bucket].orEmpty()
+                            val list = groupedHomeRecent[bucket].orEmpty()
                             if (list.isEmpty()) continue
                             item(key = "bucket_${bucket.name}") {
                                 AAText(
@@ -981,7 +982,7 @@ fun Sidebar(state: AppState) {
                                 )
                             }
                         }
-                        val recentOverflow = homeSections.recentTemporary.size - cappedRecent.size
+                        val recentOverflow = homeSections.recentTemporary.size - cappedHomeRecent.size
                         if (recentOverflow > 0 || (showAllRecent && homeSections.recentTemporary.size > RECENT_SESSION_PREVIEW_LIMIT)) {
                             item(key = "rec_more") {
                                 SidebarShowMoreRow(
@@ -1012,6 +1013,12 @@ fun Sidebar(state: AppState) {
             }
             val encPinnedSessions = remember(targetId, state.mergeState, state.projectsByDevice) {
                 state.visibleMergedSessions.filter { it.deviceId == targetId && it.pinned }
+            }
+            val cappedEncRecent = remember(encSections.recentTemporary, showAllEncRecent) {
+                if (showAllEncRecent) encSections.recentTemporary else encSections.recentTemporary.take(RECENT_SESSION_PREVIEW_LIMIT)
+            }
+            val groupedEncRecent = remember(cappedEncRecent) {
+                cappedEncRecent.groupBy { SidebarTree.timeBucket(it.updatedAt) }
             }
 
             LazyColumn(
@@ -1390,14 +1397,8 @@ fun Sidebar(state: AppState) {
                             item(key = "enc_sec_recent") {
                                 SidebarCollapsibleHeader(title = "最近", expanded = true, onToggle = {})
                             }
-                            val cappedEncRecent = if (showAllEncRecent) {
-                                encSections.recentTemporary
-                            } else {
-                                encSections.recentTemporary.take(RECENT_SESSION_PREVIEW_LIMIT)
-                            }
-                            val encGrouped = cappedEncRecent.groupBy { SidebarTree.timeBucket(it.updatedAt) }
                             for (bucket in SessionTimeBucket.entries) {
-                                val list = encGrouped[bucket].orEmpty()
+                                val list = groupedEncRecent[bucket].orEmpty()
                                 if (list.isEmpty()) continue
                                 item(key = "enc_bucket_${bucket.name}") {
                                     AAText(
@@ -1442,31 +1443,63 @@ fun Sidebar(state: AppState) {
             LocalBackdropFreeze provides sidebarFreeze,
             LocalIsSidebarBackdropScope provides true,
         ) {
-            // Top pure-color cosine S-curve fade (NO `.soft` GPU blur, NO hard cut) + floating Caveat Wordmark.
-            // Aligned with iOS `SidebarEdgeFadeMask`: 100% solid through status bar & full wordmark height
-            // (`0 .. statusTop + 48dp`, covering `g`/`y` descenders cleanly with zero ghosting), then a smooth
-            // 16dp cosine S-curve reaching alpha 0 right where unscrolled row 1 (`+ 新对话`) begins.
-            val topSolidEnd = statusTop + 48.dp
-            val topFadeHeight = topHeaderHeight + 4.dp
-            val topSafeFrac = remember(topFadeHeight, topSolidEnd) {
-                if (topFadeHeight > 0.dp) (topSolidEnd / topFadeHeight).coerceIn(0f, 0.88f) else 0f
+            // Top `.soft` progressive blur strictly bounded above row 1 (`+ 新对话` / `← 返回工作台`,
+            // aligned 1:1 with iOS `527fa2d42`):
+            // - Ends cleanly at `topHeaderHeight - 2dp` so at `scrollY = 0` row 1 is 100% razor sharp.
+            // - Ramps smoothly `0 -> 1` in the Draw phase across the first `10dp` of scroll (zero
+            //   recompositions and zero GPU blur passes when opening the drawer at `scrollY = 0`).
+            val densityScale = LocalDensity.current.density
+            val topSoftEdgeHeight = SidebarEdgePolicy.topSoftEdgeHeightDp(statusTop.value).dp
+            val topSoftEdgePlateau = SidebarEdgePolicy.topSoftEdgeSafeInsetDp(statusTop.value).dp
+            val topEdgeAlphaProvider: () -> Float = remember(homeListState, drillListState, drillAnim, densityScale) {
+                {
+                    val homeAlpha = SidebarEdgePolicy.scrollActivationAlpha(
+                        firstVisibleItemIndex = homeListState.firstVisibleItemIndex,
+                        firstVisibleItemScrollOffsetPx = homeListState.firstVisibleItemScrollOffset,
+                        density = densityScale,
+                    )
+                    val drillAlpha = SidebarEdgePolicy.scrollActivationAlpha(
+                        firstVisibleItemIndex = drillListState.firstVisibleItemIndex,
+                        firstVisibleItemScrollOffsetPx = drillListState.firstVisibleItemScrollOffset,
+                        density = densityScale,
+                    )
+                    SidebarEdgePolicy.blendedScrollActivationAlpha(
+                        homeAlpha = homeAlpha,
+                        drillAlpha = drillAlpha,
+                        drillProgress = drillAnim.value,
+                    )
+                }
             }
-            val topFadeBrush = remember(surface.background, dark, topSafeFrac) {
-                softEdgeScrimBrush(
-                    color = surface.background,
-                    dark = dark,
-                    safeFraction = topSafeFrac,
-                    fromBottom = false,
-                    maxAlphaOverride = 1.0f,
-                )
-            }
+            val softEdgeEnabled = LocalGlassSoftEdge.current
             Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(topFadeHeight)
-                        .background(topFadeBrush),
-                )
+                if (softEdgeEnabled) {
+                    TopEdge(
+                        start = topSoftEdgeHeight,
+                        safeInset = topSoftEdgePlateau,
+                        tintColor = surface.background,
+                        visibilityAlpha = topEdgeAlphaProvider,
+                    )
+                } else {
+                    val topFallbackFrac = remember(topSoftEdgeHeight, topSoftEdgePlateau) {
+                        if (topSoftEdgeHeight > 0.dp) (topSoftEdgePlateau / topSoftEdgeHeight).coerceIn(0f, 0.85f) else 0f
+                    }
+                    val topFallbackBrush = remember(surface.background, dark, topFallbackFrac) {
+                        softEdgeScrimBrush(
+                            color = surface.background,
+                            dark = dark,
+                            safeFraction = topFallbackFrac,
+                            fromBottom = false,
+                            maxAlphaOverride = 0.92f,
+                        )
+                    }
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(topSoftEdgeHeight)
+                            .graphicsLayer { alpha = topEdgeAlphaProvider() }
+                            .background(topFallbackBrush),
+                    )
+                }
                 Box(
                     Modifier
                         .fillMaxWidth()
@@ -1479,33 +1512,13 @@ fun Sidebar(state: AppState) {
                 }
             }
 
-            // Bottom pure-color cosine S-curve fade (NO `.soft` GPU blur, NO hard cut) + floating
-            // Liquid Glass `[新对话] <--- Spacer ---> [Glass Circle Avatar]`.
-            // Aligned with iOS `SidebarEdgeFadeMask`: full-bleed rows glide underneath the glass footer
-            // and dissolve smoothly from `bottomBarHeight + 12dp` down to opaque in the bottom 4dp.
-            val bottomFadeHeight = bottomBarHeight + 12.dp
-            val bottomSafeFrac = remember(bottomFadeHeight) {
-                if (bottomFadeHeight > 0.dp) (4.dp / bottomFadeHeight).coerceIn(0f, 0.35f) else 0f
-            }
-            val bottomFadeBrush = remember(surface.background, dark, bottomSafeFrac) {
-                softEdgeScrimBrush(
-                    color = surface.background,
-                    dark = dark,
-                    safeFraction = bottomSafeFrac,
-                    fromBottom = true,
-                    maxAlphaOverride = 1.0f,
-                )
-            }
+            // Bottom floating Liquid Glass `[新对话] <--- Spacer ---> [Glass Circle Avatar]`:
+            // Zero bottom blur and zero fade overlay (aligned 1:1 with iOS `527fa2d42`) so list rows
+            // run full-bleed all the way to the screen bottom right underneath the floating glass bar.
             Box(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
                 contentAlignment = Alignment.BottomCenter,
             ) {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(bottomFadeHeight)
-                        .background(bottomFadeBrush),
-                )
                 Row(
                     Modifier
                         .fillMaxWidth()

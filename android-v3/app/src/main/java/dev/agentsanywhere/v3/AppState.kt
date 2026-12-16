@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.util.Base64
 import android.util.Log
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -318,6 +319,7 @@ data class PendingRestoredDraft(
  * single persistent WebView, live per-device `watch_sessions`, unified hide/recovery,
  * Plan A ApprovalDock, 120Hz Composer + QueuedMessageBar, and Live Updates.
  */
+@Stable
 class AppState(
     private val app: Application,
     val webPool: WebViewPool,

@@ -124,4 +124,48 @@ class SoftEdgeOpticsTest {
         composite.clear()
         assertEquals(3, composite.currentRevision)
     }
+
+    @Test
+    fun sidebarTopSoftEdgeEndsStrictlyAboveFirstRowAtAllStatusBarHeights() {
+        for (statusTop in listOf(0f, 24f, 32f, 44f, 60f)) {
+            val firstRowTop = SidebarEdgePolicy.topHeaderHeightDp(statusTop)
+            val edgeHeight = SidebarEdgePolicy.topSoftEdgeHeightDp(statusTop)
+            val safeInset = SidebarEdgePolicy.topSoftEdgeSafeInsetDp(statusTop)
+
+            // Soft blur region must finish strictly above the first row (`+ 新对话` / `← 返回工作台`).
+            assertTrue(
+                "topSoftEdgeHeight ($edgeHeight) must stay strictly above firstRowTop ($firstRowTop) for statusTop=$statusTop",
+                edgeHeight <= firstRowTop - 1f + 1e-4f,
+            )
+            assertTrue("safeInset ($safeInset) must leave a smooth transition span inside edgeHeight ($edgeHeight)", safeInset <= edgeHeight - 12f + 1e-4f)
+            assertTrue("safeInset must cover status bar and wordmark body", safeInset >= statusTop + 36f - 1e-4f)
+
+            // At the bottom edge of the soft region (above row 1), blur & scrim reach exact zero.
+            val uAtEdgeEnd = IOSSoftEdge.normalizedTransitionU(edgeHeight, edgeHeight, safeInset, fromBottom = false)
+            assertEquals(1f, uAtEdgeEnd, 1e-5f)
+            assertEquals(0f, IOSSoftEdge.coreMaskAlpha(uAtEdgeEnd), 1e-5f)
+            assertEquals(0f, IOSSoftEdge.haloMaskAlpha(uAtEdgeEnd, dark = true), 1e-5f)
+            assertEquals(0f, IOSSoftEdge.haloMaskAlpha(uAtEdgeEnd, dark = false), 1e-5f)
+            assertEquals(0f, IOSSoftEdge.scrimAlpha(uAtEdgeEnd, dark = true), 1e-5f)
+            assertEquals(0f, IOSSoftEdge.scrimAlpha(uAtEdgeEnd, dark = false), 1e-5f)
+        }
+    }
+
+    @Test
+    fun sidebarScrollActivationStaysZeroAtRestAndEngagesSmoothlyBeforeWordmark() {
+        val density = 3f
+        // Resting at scrollY = 0: strictly 0 so drawer open & idle incur zero soft-edge blur work or bleed.
+        assertEquals(0f, SidebarEdgePolicy.scrollActivationAlpha(0, 0, density), 1e-5f)
+        // Mid-ramp at 6dp (18px @ 3x): 0.5
+        assertEquals(0.5f, SidebarEdgePolicy.scrollActivationAlpha(0, 18, density), 1e-4f)
+        // Fully active at 12dp (36px @ 3x), right as row 1 reaches the wordmark bottom.
+        assertEquals(1f, SidebarEdgePolicy.scrollActivationAlpha(0, 36, density), 1e-5f)
+        // Past item 0: always 1.0 even if offset resets.
+        assertEquals(1f, SidebarEdgePolicy.scrollActivationAlpha(1, 0, density), 1e-5f)
+
+        // Pane 1 <-> Pane 2 drill interpolation
+        assertEquals(0f, SidebarEdgePolicy.blendedScrollActivationAlpha(0f, 1f, 0f), 1e-5f)
+        assertEquals(0.5f, SidebarEdgePolicy.blendedScrollActivationAlpha(0f, 1f, 0.5f), 1e-5f)
+        assertEquals(1f, SidebarEdgePolicy.blendedScrollActivationAlpha(0f, 1f, 1f), 1e-5f)
+    }
 }

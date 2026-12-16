@@ -200,6 +200,7 @@ fun Root(
                         !app.webPool.main.chromeModalOpen &&
                         !app.webPool.main.canGoBack
 
+                    val stableSidebar = remember(state) { @Composable { Sidebar(state) } }
                     SidebarDrawer(
                         open = state.drawerOpen,
                         splitSidebarOpen = state.splitSidebarOpen,
@@ -207,7 +208,7 @@ fun Root(
                         isUnfoldedPosture = isUnfoldedPosture,
                         onOpenChange = { state.drawerOpen = it },
                         onSplitSidebarOpenChange = { state.splitSidebarOpen = it },
-                        sidebar = { Sidebar(state) },
+                        sidebar = stableSidebar,
                     ) { isSplitLayout ->
                         val toggleSidebar = {
                             if (isSplitLayout) {
