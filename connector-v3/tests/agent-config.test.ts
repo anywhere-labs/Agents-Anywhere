@@ -197,7 +197,7 @@ test("Codex golden flow: writes [model_providers.aa], preserves ChatGPT auth.jso
   assert.match(toml, /\[model_providers\.aa\]/);
   assert.match(toml, /base_url = "https:\/\/tokens-anywhere\.com\/v1"/);
   assert.match(toml, /wire_api = "responses"/);
-  assert.match(toml, /requires_openai_auth = false/);
+  assert.match(toml, /requires_openai_auth = true/);
   assert.match(toml, /experimental_bearer_token = "sk-ta-codex-9999"/);
 
   // ChatGPT OAuth auth.json stayed untouched!
@@ -212,6 +212,143 @@ test("Codex golden flow: writes [model_providers.aa], preserves ChatGPT auth.jso
   assert.doesNotMatch(tomlRestored, /model_provider = "aa"/);
   assert.match(tomlRestored, /\[mcp_servers\.github\]/);
   assert.match(tomlRestored, /sandbox_mode = "workspace-write"/);
+});
+
+test("Codex requires_openai_auth matrix: false without login, true with OAuth/API-key/keyring, and heals legacy false", (t) => {
+  // 1. Fresh machine without auth.json -> requires_openai_auth = false so Codex does not block demanding sign-in
+  {
+    const { dataDir, homeDir } = makeTempRoot(t, "aa-agentcfg-codex-noauth-");
+    const engine = new AgentConfigEngine({ dataDir, homeDir, env: {} });
+    engine.apply("codex", {
+      profile_id: "ta",
+      profile_name: "Tokens Anywhere",
+      base_url: "https://tokens-anywhere.com/v1",
+      api_format: "openai-responses",
+      api_key: "sk-ta-noauth",
+      default_model: "gpt-5.4",
+    });
+    const toml = readFileSync(path.join(homeDir, ".codex", "config.toml"), "utf8");
+    assert.match(toml, /requires_openai_auth = false/);
+    assert.match(toml, /experimental_bearer_token = "sk-ta-noauth"/);
+  }
+
+  // 2. Empty tokens / null API key in auth.json -> requires_openai_auth = false
+  {
+    const { dataDir, homeDir } = makeTempRoot(t, "aa-agentcfg-codex-emptyauth-");
+    const codexHome = path.join(homeDir, ".codex");
+    mkdirSync(codexHome, { recursive: true });
+    writeFileSync(
+      path.join(codexHome, "auth.json"),
+      JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null, tokens: {} }),
+    );
+    const engine = new AgentConfigEngine({ dataDir, homeDir, env: {} });
+    assert.equal(engine.inspect("codex").mode, "unconfigured");
+    engine.apply("codex", {
+      profile_id: "ta",
+      profile_name: "Tokens Anywhere",
+      base_url: "https://tokens-anywhere.com/v1",
+      api_format: "openai-responses",
+      api_key: "sk-ta-empty",
+      default_model: "gpt-5.4",
+    });
+    const toml = readFileSync(path.join(codexHome, "config.toml"), "utf8");
+    assert.match(toml, /requires_openai_auth = false/);
+  }
+
+  // 3. Existing OPENAI_API_KEY login in auth.json -> requires_openai_auth = true
+  {
+    const { dataDir, homeDir } = makeTempRoot(t, "aa-agentcfg-codex-apikey-");
+    const codexHome = path.join(homeDir, ".codex");
+    mkdirSync(codexHome, { recursive: true });
+    writeFileSync(path.join(codexHome, "auth.json"), JSON.stringify({ OPENAI_API_KEY: "sk-existing-login" }));
+    const engine = new AgentConfigEngine({ dataDir, homeDir, env: {} });
+    engine.apply("codex", {
+      profile_id: "ta",
+      profile_name: "Tokens Anywhere",
+      base_url: "https://tokens-anywhere.com/v1",
+      api_format: "openai-responses",
+      api_key: "sk-ta-apikey",
+      default_model: "gpt-5.4",
+    });
+    const toml = readFileSync(path.join(codexHome, "config.toml"), "utf8");
+    assert.match(toml, /requires_openai_auth = true/);
+    assert.match(toml, /experimental_bearer_token = "sk-ta-apikey"/);
+  }
+
+  // 4. Keyring credential store with prior requires_openai_auth = true -> preserved even without auth.json on disk
+  {
+    const { dataDir, homeDir } = makeTempRoot(t, "aa-agentcfg-codex-keyring-");
+    const codexHome = path.join(homeDir, ".codex");
+    mkdirSync(codexHome, { recursive: true });
+    writeFileSync(
+      path.join(codexHome, "config.toml"),
+      [
+        'cli_auth_credentials_store = "keyring"',
+        'model_provider = "custom"',
+        "",
+        "[model_providers.custom]",
+        'name = "custom"',
+        'base_url = "https://old.example/v1"',
+        'wire_api = "responses"',
+        "requires_openai_auth = true",
+        'experimental_bearer_token = "sk-old"',
+        "",
+      ].join("\n"),
+    );
+    const engine = new AgentConfigEngine({ dataDir, homeDir, env: {} });
+    engine.apply("codex", {
+      profile_id: "ta",
+      profile_name: "Tokens Anywhere",
+      base_url: "https://tokens-anywhere.com/v1",
+      api_format: "openai-responses",
+      api_key: "sk-ta-keyring",
+      default_model: "gpt-5.4",
+    });
+    const toml = readFileSync(path.join(codexHome, "config.toml"), "utf8");
+    assert.match(toml, /cli_auth_credentials_store = "keyring"/);
+    assert.match(toml, /requires_openai_auth = true/);
+  }
+
+  // 5. Healing legacy [model_providers.aa] that had requires_openai_auth = false while ChatGPT OAuth exists
+  {
+    const { dataDir, homeDir } = makeTempRoot(t, "aa-agentcfg-codex-heal-");
+    const codexHome = path.join(homeDir, ".codex");
+    mkdirSync(codexHome, { recursive: true });
+    const configPath = path.join(codexHome, "config.toml");
+    writeFileSync(
+      configPath,
+      [
+        'model_provider = "aa"',
+        'model = "gpt-5.4"',
+        "",
+        "[model_providers.aa]",
+        'name = "Tokens Anywhere"',
+        'base_url = "https://tokens-anywhere.com/v1"',
+        'wire_api = "responses"',
+        "requires_openai_auth = false",
+        'experimental_bearer_token = "sk-ta-heal"',
+        "",
+      ].join("\n"),
+    );
+    writeFileSync(
+      path.join(codexHome, "auth.json"),
+      JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null, tokens: { access_token: "oauth-tok" } }),
+    );
+    const engine = new AgentConfigEngine({ dataDir, homeDir, env: {} });
+    const input = {
+      profile_id: "ta",
+      profile_name: "Tokens Anywhere",
+      base_url: "https://tokens-anywhere.com/v1",
+      api_format: "openai-responses" as const,
+      api_key: "sk-ta-heal",
+      default_model: "gpt-5.4",
+    };
+    const diff = engine.diff("codex", input);
+    assert.equal(diff.would_change, true);
+    engine.apply("codex", input);
+    const toml = readFileSync(configPath, "utf8");
+    assert.match(toml, /requires_openai_auth = true/);
+  }
 });
 
 test("Dead localhost proxy detection (Magpie :3425 leftover) and 1-click overwrite or restore", (t) => {

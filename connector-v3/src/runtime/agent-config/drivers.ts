@@ -540,9 +540,19 @@ const CODEX_MANAGED_TOP_KEYS = new Set([
 function hasCodexOAuthLogin(authPath: string): boolean {
   const auth = readJsonObjectOrNull(authPath);
   if (!auth) return false;
-  if (isRecord(auth.tokens) && Object.keys(auth.tokens).length > 0) return true;
-  if (typeof auth.access_token === "string" && auth.access_token.trim()) return true;
+  if (isRecord(auth.tokens)) {
+    const tokenFields = [auth.tokens.access_token, auth.tokens.refresh_token, auth.tokens.id_token];
+    if (tokenFields.some((v) => typeof v === "string" && v.trim().length > 0)) return true;
+  }
+  if (typeof auth.access_token === "string" && auth.access_token.trim().length > 0) return true;
+  if (typeof auth.refresh_token === "string" && auth.refresh_token.trim().length > 0) return true;
   return false;
+}
+
+function hasCodexAuthLogin(authPath: string): boolean {
+  if (hasCodexOAuthLogin(authPath)) return true;
+  const auth = readJsonObjectOrNull(authPath);
+  return typeof auth?.OPENAI_API_KEY === "string" && auth.OPENAI_API_KEY.trim().length > 0;
 }
 
 const codexDriver: NativeAgentDriver = {
@@ -631,6 +641,7 @@ const codexDriver: NativeAgentDriver = {
   planApply(ctx, plan) {
     const home = codexHomeOf(ctx);
     const configPath = path.join(home, "config.toml");
+    const authPath = path.join(home, "auth.json");
     const existed = existsSync(configPath);
     const existingText = readTextIfExists(configPath) ?? "";
     const doc = splitTomlDocument(existingText);
@@ -639,6 +650,15 @@ const codexDriver: NativeAgentDriver = {
     const prevActiveSection = prevProviderKey
       ? doc.sections.find((s) => s.name === `model_providers.${prevProviderKey}`)
       : undefined;
+    const prevSecKv = prevActiveSection ? extractTomlKeyValues(prevActiveSection.bodyLines) : {};
+    const storeMode = prevTopKv.cli_auth_credentials_store?.trim().toLowerCase() ?? "";
+    // Preserve Codex's existing ChatGPT/API-key login state (matching CC Switch): when auth is present,
+    // `requires_openai_auth = true` keeps `codex app-server` `account/read` & `getAuthStatus` signed in
+    // while `experimental_bearer_token` still routes API requests with the Profile key. When no login
+    // exists on disk, keep `requires_openai_auth = false` so Codex does not block demanding sign-in.
+    const preserveLogin =
+      hasCodexAuthLogin(authPath) ||
+      ((storeMode === "keyring" || storeMode === "auto") && prevSecKv.requires_openai_auth?.trim() === "true");
 
     const backupData: Record<string, unknown> = {
       topLines: doc.topLines.filter((line) => {
@@ -669,10 +689,12 @@ const codexDriver: NativeAgentDriver = {
     const primarySpec = defaultModel ? plan.models.find((m) => m.id === defaultModel) : plan.models[0];
 
     const newTopEntries: string[] = [`model_provider = ${tomlString(AA_CODEX_PROVIDER_KEY)}`];
+    const requiresOpenaiAuth = preserveLogin ? "true" : "false";
     const changes: string[] = [
       `model_provider = "${AA_CODEX_PROVIDER_KEY}"`,
       `[model_providers.${AA_CODEX_PROVIDER_KEY}].base_url = ${baseUrl}`,
       `[model_providers.${AA_CODEX_PROVIDER_KEY}].wire_api = ${wireApi}`,
+      `[model_providers.${AA_CODEX_PROVIDER_KEY}].requires_openai_auth = ${requiresOpenaiAuth}`,
     ];
     if (defaultModel) {
       newTopEntries.push(`model = ${tomlString(defaultModel)}`);
@@ -695,7 +717,7 @@ const codexDriver: NativeAgentDriver = {
         `name = ${tomlString(plan.profileName)}`,
         `base_url = ${tomlString(baseUrl)}`,
         `wire_api = ${tomlString(wireApi)}`,
-        "requires_openai_auth = false",
+        `requires_openai_auth = ${requiresOpenaiAuth}`,
         `experimental_bearer_token = ${tomlString(plan.primaryApiKey)}`,
       ],
     });
