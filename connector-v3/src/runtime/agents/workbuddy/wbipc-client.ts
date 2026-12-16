@@ -159,7 +159,11 @@ function asRecord(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
-function defaultAppCandidates(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, homeDir: string): string[] {
+export function defaultWorkBuddyAppCandidates(
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+  homeDir: string,
+): string[] {
   if (platform === "darwin") {
     return [
       "/Applications/WorkBuddy.app",
@@ -176,6 +180,17 @@ function defaultAppCandidates(platform: NodeJS.Platform, env: NodeJS.ProcessEnv,
     ];
   }
   return ["/opt/WorkBuddy/workbuddy", "/usr/bin/workbuddy"];
+}
+
+/**
+ * Finds the installed WorkBuddy Desktop bundle or executable on disk without launching anything.
+ */
+export function findInstalledWorkBuddyAppPath(options: ProbeWorkBuddyOptions = {}): string | null {
+  const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
+  const homeDir = options.homeDir ?? os.homedir();
+  const candidates = options.appPaths ?? defaultWorkBuddyAppCandidates(platform, env, homeDir);
+  return candidates.find((p) => existsSync(p)) ?? null;
 }
 
 async function readMacAppVersion(appPath: string): Promise<string | null> {
@@ -236,8 +251,12 @@ export async function probeWorkBuddyInstallation(
   const platform = options.platform ?? process.platform;
   const homeDir = options.homeDir ?? os.homedir();
   const configDir = resolveWorkBuddyConfigDir(env, homeDir);
-  const candidates = options.appPaths ?? defaultAppCandidates(platform, env, homeDir);
-  const appPath = candidates.find((p) => existsSync(p)) ?? null;
+  const appPath = findInstalledWorkBuddyAppPath({
+    env,
+    platform,
+    homeDir,
+    ...(options.appPaths ? { appPaths: options.appPaths } : {}),
+  });
   const discovery = await readWbipcDiscovery(configDir).catch(() => null);
   const deviceId = await readWorkBuddyLocalDeviceId(configDir);
 

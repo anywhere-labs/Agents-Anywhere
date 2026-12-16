@@ -16,6 +16,7 @@ import {
   type AgentScanEntry,
 } from "../src/runtime/agents/agent-catalog.js";
 import {
+  appendPathDirsEnv,
   buildCodexDaemonStopCommand,
   checkAgentUpdate,
   compareAgentVersions,
@@ -27,6 +28,7 @@ import {
   prepareInstallCommandForPlatform,
   resolveAgentUpdatePlan,
   runAgentUpdatePlan,
+  wrapWindowsPowerShellCommand,
 } from "../src/runtime/agents/agent-updater.js";
 import type { CcSwitchStore } from "../src/runtime/agents/cc-switch.js";
 import type { MultiAgentAapHub } from "../src/runtime/agents/multi-agent-aap-hub.js";
@@ -854,6 +856,84 @@ test("Windows agent install/update safely quotes scoped npm packages, uses .cmd 
     assert.match(corruptUpd.error ?? "", /corrupted or incomplete.*truncated PE section \.bun/i);
     assert.equal(corruptUpd.restarted, false);
     assert.equal(claudeRestartCalls, 0);
+
+    // 5. Windows stale-PATH & custom-folder .cmd shim resilience:
+    // - Native `~/.local/bin/claude.exe` stays native even if username contains `node`
+    // - Custom-dir `claude.cmd` / `pi.cmd` shims detect as `npm` (while `.pi/agent/bin/pi.cmd` remains `native`)
+    // - Even when `availableMethods` reports `npm` unavailable (stale Connector PATH), an npm-origin Windows
+    //   install still plans `npm.cmd` upgrade instead of mis-routing to native `claude update`
+    // - `appendPathDirsEnv` appends program dir without duplicates and `wrapWindowsPowerShellCommand` refreshes Registry Path
+    assert.equal(
+      detectInstallOrigin("claude", "C:\\Users\\nodeuser\\.local\\bin\\claude.exe", "windows", (p) => p, () => ""),
+      "native",
+    );
+    assert.equal(
+      detectInstallOrigin("claude", "D:\\tools\\bin\\claude.cmd", "windows", (p) => p, () => ""),
+      "npm",
+    );
+    assert.equal(
+      detectInstallOrigin("pi", "D:\\tools\\bin\\pi.cmd", "windows", (p) => p, () => ""),
+      "npm",
+    );
+
+    const claudeCatalog = findCatalogAgent(AGENT_CATALOG, "claude")!;
+    const stalePathPlan = resolveAgentUpdatePlan({
+      agent: claudeCatalog,
+      program: "D:\\tools\\node\\claude.cmd",
+      platform: "windows",
+      availableMethods: [
+        { id: "script", command: "irm https://claude.ai/install.ps1 | iex", available: true },
+        { id: "npm", command: "npm install -g @anthropic-ai/claude-code@latest", available: false },
+      ],
+      realpathFn: (p) => p,
+      readTextFn: () => "",
+    });
+    assert.equal(stalePathPlan?.method, "npm");
+    assert.equal(stalePathPlan?.command, "npm.cmd install -g '@anthropic-ai/claude-code@latest'");
+
+    const mergedPath = appendPathDirsEnv(
+      { Path: "C:\\Windows\\System32;D:\\Tools\\Node" },
+      ["d:\\tools\\node", "C:\\nvm4w\\nodejs"],
+      "win32",
+    );
+    assert.equal(mergedPath.Path, "C:\\Windows\\System32;D:\\Tools\\Node;C:\\nvm4w\\nodejs");
+
+    const wrappedPs = wrapWindowsPowerShellCommand("npm.cmd install -g '@anthropic-ai/claude-code@latest'");
+    assert.match(wrappedPs, /GetEnvironmentVariable\('Path','Machine'\)/);
+    assert.match(wrappedPs, /GetEnvironmentVariable\('Path','User'\)/);
+    assert.ok(wrappedPs.endsWith("; npm.cmd install -g '@anthropic-ai/claude-code@latest'"));
+
+    // Verify AgentsService.update() injects program's parent dir into PATH on Windows
+    let seenUpdatePath = "";
+    const customDirClaudeEntry: AgentScanEntry = {
+      ...claudeScanEntry,
+      program: "D:\\tools\\node\\claude.cmd",
+      install_methods: [{ id: "npm", command: "npm install -g @anthropic-ai/claude-code@latest", needs: "npm", available: false }],
+    };
+    const pathInjectedService = new AgentsService({
+      hub: {
+        ...fakeHub,
+        isKnownAgent: (id: string) => id === "claude",
+        lastScanEntries: () => [customDirClaudeEntry],
+        scan: async () => [customDirClaudeEntry],
+      } as unknown as MultiAgentAapHub,
+      stateDb,
+      cacheDb,
+      catalog: AGENT_CATALOG,
+      ccSwitch: { currentId: () => null } as unknown as CcSwitchStore,
+      platform: "windows",
+      windowsUpdateSettleMs: 0,
+      windowsUpdateRetryDelayMs: 0,
+      installRunner: async (cmd, opts) => {
+        const pathKey = Object.keys(opts.env ?? {}).find((k) => k.toUpperCase() === "PATH") ?? "PATH";
+        seenUpdatePath = opts.env?.[pathKey] ?? "";
+        assert.equal(cmd, "npm.cmd install -g '@anthropic-ai/claude-code@latest'");
+        return { exitCode: 0, output: "updated" };
+      },
+    });
+    const pathInjectedRes = await pathInjectedService.update("claude", fakeCtx());
+    assert.equal(pathInjectedRes.state, "succeeded");
+    assert.ok(seenUpdatePath.includes("D:\\tools\\node"), `expected D:\\tools\\node in PATH, got: ${seenUpdatePath}`);
   } finally {
     cacheDb.close();
     stateDb.close();
