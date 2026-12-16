@@ -559,9 +559,102 @@ html[data-language-pending] body {
 .aa-md > :first-child {
   margin-top: 0;
 }
-.aa-md :is([data-streamdown="table-cell"], [data-streamdown="table-header-cell"]) {
+/* Markdown tables: single-surface hairline rhythm, readable CJK/English wrapping,
+   and smooth horizontal scroll without vertical scroll-chain traps (Android WebView >= M144). */
+.aa-md [data-slot="markdown-table-scroll"] {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  overscroll-behavior-y: auto;
+  touch-action: pan-x pan-y;
+  -webkit-overflow-scrolling: touch;
+}
+
+.aa-md [data-streamdown="table"] {
+  border-color: var(--border);
+}
+
+.aa-md [data-streamdown="table-header"] {
+  background-color: color-mix(in srgb, var(--foreground) 4%, var(--background));
+}
+
+.dark .aa-md [data-streamdown="table-header"] {
+  background-color: var(--card);
+}
+
+.aa-md [data-streamdown="table-header-cell"] {
+  white-space: normal;
+  word-break: keep-all;
+  overflow-wrap: break-word;
+  font-size: 0.8125em;
+  line-height: 1.45;
+  font-weight: 600;
+  color: var(--foreground);
+  vertical-align: bottom;
+  padding: 0.5625rem 0.875rem;
+  min-width: 4rem;
+  max-width: 24rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.aa-md [data-streamdown="table-cell"] {
   font-size: 0.875em;
-  line-height: 1.6;
+  line-height: 1.55;
+  vertical-align: top;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: break-word;
+  padding: 0.5625rem 0.875rem;
+  min-width: 4rem;
+  max-width: 24rem;
+}
+
+.aa-md :is([data-streamdown="table-cell"], [data-streamdown="table-header-cell"]) :is(code, a) {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+@media (hover: hover) {
+  .aa-md [data-streamdown="table-body"] [data-streamdown="table-row"]:hover {
+    background-color: color-mix(in srgb, var(--foreground) 2.5%, transparent);
+  }
+}
+
+/* Narrow phone & mobile embed table ergonomics */
+@media (max-width: 639px) {
+  .aa-md [data-slot="markdown-table-scroll"] [data-streamdown="table-header-cell"] {
+    font-size: 0.8125rem;
+    line-height: 1.4;
+    padding: 0.5rem 0.75rem;
+    min-width: 4.25rem;
+    max-width: 14.5rem;
+  }
+
+  .aa-md [data-slot="markdown-table-scroll"] [data-streamdown="table-cell"] {
+    font-size: 0.84375rem;
+    line-height: 1.55;
+    padding: 0.55rem 0.75rem;
+    min-width: 4.25rem;
+    max-width: 14.5rem;
+  }
+}
+
+html[data-mobile-embed="true"] .aa-md [data-slot="markdown-table"] {
+  border-color: color-mix(in srgb, var(--foreground) 12%, transparent);
+}
+
+html[data-mobile-embed="true"] .aa-md [data-slot="markdown-table-scroll"] [data-streamdown="table-header-cell"] {
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  padding: 0.5rem 0.75rem;
+  min-width: 4.25rem;
+  max-width: 14.5rem;
+}
+
+html[data-mobile-embed="true"] .aa-md [data-slot="markdown-table-scroll"] [data-streamdown="table-cell"] {
+  font-size: 0.84375rem;
+  line-height: 1.55;
+  padding: 0.55rem 0.75rem;
+  min-width: 4.25rem;
+  max-width: 14.5rem;
 }
 
 /* Desktop Electron frameless window drag regions & macOS traffic-light safe insets */
@@ -1663,6 +1756,14 @@ html[data-mobile-embed="true"] .animate-spin {
   .aa-mobile-embed-sheet .overflow-y-auto,
   .aa-mobile-embed-sheet .overflow-auto {
     overscroll-behavior-y: contain;
+    touch-action: pan-x pan-y;
+  }
+
+  /* Inline Markdown tables scroll horizontally only; keep vertical scroll chaining open so
+     Android System WebView 144+ never traps vertical sheet drags that begin over a table. */
+  .aa-mobile-embed-sheet [data-slot="markdown-table-scroll"] {
+    overscroll-behavior-x: contain;
+    overscroll-behavior-y: auto;
     touch-action: pan-x pan-y;
   }
 

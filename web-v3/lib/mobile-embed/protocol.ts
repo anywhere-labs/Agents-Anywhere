@@ -328,6 +328,12 @@ export interface ChromeModalMessage {
   open: boolean
 }
 
+export interface ChromeGestureLockMessage {
+  v: 3
+  type: "chrome.gesture_lock"
+  horizontal: boolean
+}
+
 export interface AapLoadOlderMessage {
   v: 3
   type: "aap.load_older"
@@ -525,6 +531,7 @@ export type WebToNativeMessage =
   | CopyMessage
   | ChromeActionsMessage
   | ChromeModalMessage
+  | ChromeGestureLockMessage
   | AapLoadOlderMessage
   | AapInteractMessage
   | AapOpenSlotMessage

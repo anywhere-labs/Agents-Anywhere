@@ -33,6 +33,7 @@ import {
   type MobileBridge,
 } from "@/lib/mobile-embed/bridge"
 import { MobileControlHttpAdapter } from "@/lib/mobile-embed/http-adapter"
+import { installHorizontalScrollGestureLock } from "@/lib/mobile-embed/gesture-lock"
 import {
   nativeToast,
   normalizeSonnerTone,
@@ -236,7 +237,9 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
     }
     const httpAdapter = new MobileControlHttpAdapter(bridge)
     const uninstallHttp = httpAdapter.install()
+    const uninstallGestureLock = installHorizontalScrollGestureLock(bridge)
     return () => {
+      uninstallGestureLock()
       uninstallHttp()
       setMobileBridgeActive(false)
     }

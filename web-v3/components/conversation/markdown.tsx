@@ -31,6 +31,11 @@ import { useI18n } from '@/components/i18n-provider'
 import { CodexDirectiveBlock, CodexFileCitationInline, CodexFollowupChip } from './codex-directives'
 import { useThreadEnv } from './env'
 import { MarkdownImage } from './markdown-image'
+import {
+  MarkdownTable,
+  MarkdownTableControlsContext,
+  type MarkdownTableControls,
+} from './markdown-table'
 
 /**
  * Math (KaTeX) and Mermaid are loaded the first time a reply has a formula or a diagram, not at start-up (they are
@@ -315,7 +320,7 @@ function MarkdownLink({ href, children, node: _node, ...rest }: React.ComponentP
   )
 }
 
-const components = { code: MarkdownCode, a: MarkdownLink, img: MarkdownImage }
+const components = { code: MarkdownCode, a: MarkdownLink, img: MarkdownImage, table: MarkdownTable }
 
 const DEFAULT_MARKDOWN_CONTROLS: ControlsConfig = {
   table: { copy: true, download: true, fullscreen: false },
@@ -331,9 +336,30 @@ function resolveMarkdownControls(controls: ControlsConfig | undefined): Controls
     controls.table === false
       ? false
       : typeof controls.table === 'object'
-        ? { ...controls.table, fullscreen: false }
+        ? {
+            copy: controls.table.copy !== false,
+            download: controls.table.download !== false,
+            fullscreen: false,
+          }
         : { copy: true, download: true, fullscreen: false }
   return { ...controls, table }
+}
+
+function resolveTableControls(controls: ControlsConfig, streaming: boolean): MarkdownTableControls {
+  if (controls === false) {
+    return { showCopy: false, showDownload: false, streaming }
+  }
+  if (controls === true || controls.table === true || controls.table === undefined) {
+    return { showCopy: true, showDownload: true, streaming }
+  }
+  if (controls.table === false) {
+    return { showCopy: false, showDownload: false, streaming }
+  }
+  return {
+    showCopy: controls.table.copy !== false,
+    showDownload: controls.table.download !== false,
+    streaming,
+  }
 }
 
 /**
@@ -383,27 +409,30 @@ function MarkdownImpl({
   const content = useMemo(() => preprocessCodexDirectives(children, { streaming }), [children, streaming])
   const plugins = usePlugins(content)
   const controls = useMemo(() => resolveMarkdownControls(env.markdownControls), [env.markdownControls])
+  const tableControls = useMemo(() => resolveTableControls(controls, streaming), [controls, streaming])
   const resolvedComponents = useMemo(
     () => (imageComponent ? { ...components, img: imageComponent } : components),
     [imageComponent]
   )
   const animated = !env.reduceMotion && animate && !suppressedOnMount
   return (
-    <Streamdown
-      className={cn('aa-md min-w-0', size === 'compact' && 'aa-md-compact', className)}
-      mode={mountedStatic ? 'static' : 'streaming'}
-      plugins={plugins}
-      remarkPlugins={markdownRemarkPlugins}
-      rehypePlugins={markdownRehypePlugins}
-      components={resolvedComponents}
-      translations={streamdownTranslations}
-      animated={animated}
-      isAnimating={streaming}
-      lineNumbers={false}
-      controls={controls}
-    >
-      {content}
-    </Streamdown>
+    <MarkdownTableControlsContext.Provider value={tableControls}>
+      <Streamdown
+        className={cn('aa-md min-w-0', size === 'compact' && 'aa-md-compact', className)}
+        mode={mountedStatic ? 'static' : 'streaming'}
+        plugins={plugins}
+        remarkPlugins={markdownRemarkPlugins}
+        rehypePlugins={markdownRehypePlugins}
+        components={resolvedComponents}
+        translations={streamdownTranslations}
+        animated={animated}
+        isAnimating={streaming}
+        lineNumbers={false}
+        controls={controls}
+      >
+        {content}
+      </Streamdown>
+    </MarkdownTableControlsContext.Provider>
   )
 }
 
