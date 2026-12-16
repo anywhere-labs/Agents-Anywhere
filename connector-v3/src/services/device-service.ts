@@ -79,6 +79,7 @@ import {
 import type { LanPeerPool } from "../runtime/lan/lan-peer-pool.js";
 import { AttachModeSchema } from "./terminals-service.js";
 import type { AttachMode } from "../runtime/terminal/terminal-manager.js";
+import { SystemLoadSampler, type SystemLoadSample } from "../runtime/device/system-load.js";
 import type { StateDb } from "../storage/state-db.js";
 
 const LanRelayTerminalInputFrameSchema = z
@@ -340,6 +341,80 @@ export const DeviceWatchEventSchema = z
   })
   .meta({ id: "DeviceWatchEvent" });
 
+export const DeviceLoadMemoryPartSchema = z
+  .object({
+    /** `app` | `wired` | `compressed` | `cache` | `used` | `free`; clients show unknown keys as they are. */
+    key: z.string(),
+    bytes: z.number().nonnegative(),
+  })
+  .meta({ id: "DeviceLoadMemoryPart" });
+
+export const DeviceLoadVolumeSchema = z
+  .object({
+    id: z.string(),
+    name: z.string(),
+    mount: z.string(),
+    used_bytes: z.number().nonnegative(),
+    total_bytes: z.number().nonnegative(),
+  })
+  .meta({ id: "DeviceLoadVolume" });
+
+export const DeviceLoadNetInterfaceSchema = z
+  .object({
+    id: z.string(),
+    /** Friendly name where the OS has one (`Wi-Fi`), otherwise the interface id. */
+    name: z.string(),
+    rx_bytes_per_sec: z.number().nonnegative(),
+    tx_bytes_per_sec: z.number().nonnegative(),
+    /** Carries the default route. */
+    is_default: z.boolean(),
+  })
+  .meta({ id: "DeviceLoadNetInterface" });
+
+export const DeviceLoadGpuSchema = z
+  .object({
+    name: z.string(),
+    utilization_percent: z.number().min(0).max(100),
+    memory_used_bytes: z.number().nonnegative().optional(),
+    memory_total_bytes: z.number().nonnegative().optional(),
+    temperature_c: z.number().optional(),
+    power_watts: z.number().nonnegative().optional(),
+    core_count: z.number().int().positive().optional(),
+  })
+  .meta({ id: "DeviceLoadGpu" });
+
+/**
+ * Everything after `memory_used_bytes` is optional: a field is left out when the platform (or this machine) cannot
+ * read it, and clients hide that card.
+ */
+export const DeviceLoadSampleSchema = z
+  .object({
+    sampled_at: z.string(),
+    /** How often samples arrive, so a client can size its history window. */
+    interval_ms: z.number().int().positive(),
+    /** Busy share of all logical cores since the previous sample, 0–100. */
+    cpu_percent: z.number().min(0).max(100),
+    /** Busy share of each logical core since the previous sample, 0–100. */
+    cpu_cores: z.array(z.number().min(0).max(100)),
+    /** `[1 min, 5 min, 15 min]` load averages; null on Windows, which has none. */
+    load_avg: z.array(z.number().nonnegative()).max(3).nullable(),
+    memory_total_bytes: z.number().nonnegative(),
+    /** Memory held by applications, excluding reclaimable file cache. */
+    memory_used_bytes: z.number().nonnegative(),
+    /** Parts of physical memory that add up to `memory_total_bytes`. */
+    memory_breakdown: z.array(DeviceLoadMemoryPartSchema).optional(),
+    swap_used_bytes: z.number().nonnegative().optional(),
+    swap_total_bytes: z.number().nonnegative().optional(),
+    /** Mounted volumes (refreshed every 30 seconds). */
+    disks: z.array(DeviceLoadVolumeSchema).optional(),
+    disk_read_bytes_per_sec: z.number().nonnegative().optional(),
+    disk_write_bytes_per_sec: z.number().nonnegative().optional(),
+    /** Physical network interfaces (virtual and idle ones left out). */
+    network: z.array(DeviceLoadNetInterfaceSchema).optional(),
+    gpus: z.array(DeviceLoadGpuSchema).optional(),
+  })
+  .meta({ id: "DeviceLoadSample" });
+
 export interface DeviceSettingsChangeHints {
   deviceNameChanged?: boolean;
   deviceColorChanged?: boolean;
@@ -347,6 +422,8 @@ export interface DeviceSettingsChangeHints {
 
 export interface DeviceServiceOptions {
   stateDb: StateDb;
+  /** Shared live load sampler for `watch_load` (tests inject one with fake readings). */
+  loadSampler?: SystemLoadSampler;
   dataDir: string;
   connectorVersion?: string;
   deviceName?: string;
@@ -426,9 +503,11 @@ export class DeviceService {
   private readonly getLanEndpointsFn?: () => LanEndpointSpec[];
   private readonly fetchImpl?: typeof fetch;
   private readonly watchers = new Set<DeviceWatcher>();
+  private readonly loadSampler: SystemLoadSampler;
 
   constructor(options: DeviceServiceOptions) {
     this.stateDb = options.stateDb;
+    this.loadSampler = options.loadSampler ?? new SystemLoadSampler();
     this.dataDir = options.dataDir;
     this.connectorVersion = options.connectorVersion ?? CONNECTOR_VERSION;
     this.deviceName = options.deviceName;
@@ -1910,6 +1989,47 @@ export class DeviceService {
       }
     } finally {
       this.watchers.delete(watcher);
+      ctx.signal.removeEventListener("abort", onAbort);
+    }
+  }
+
+  @stream({
+    description:
+      "Stream live host load about every two seconds while subscribed: CPU overall and per core, load average, memory breakdown and swap, volumes, disk and per-interface network rates, and GPUs where the platform can read them. Nothing is sampled while no one watches.",
+    output: DeviceLoadSampleSchema,
+  })
+  async *watch_load(ctx: RpcContext) {
+    this.assertClientOrMcpAllowed(ctx);
+    if (ctx.signal.aborted) return;
+    let pending: SystemLoadSample | null = this.loadSampler.current();
+    let wake: (() => void) | null = null;
+    const unsubscribe = this.loadSampler.subscribe((sample) => {
+      pending = sample;
+      const resolve = wake;
+      wake = null;
+      resolve?.();
+    });
+    const onAbort = () => {
+      const resolve = wake;
+      wake = null;
+      resolve?.();
+    };
+    ctx.signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      while (!ctx.signal.aborted) {
+        if (pending) {
+          // Coalesce: a slow consumer only ever gets the newest sample.
+          const sample: SystemLoadSample = pending;
+          pending = null;
+          yield sample;
+          continue;
+        }
+        await new Promise<void>((resolve) => {
+          wake = resolve;
+        });
+      }
+    } finally {
+      unsubscribe();
       ctx.signal.removeEventListener("abort", onAbort);
     }
   }

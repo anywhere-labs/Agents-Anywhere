@@ -6,9 +6,9 @@
 //     online/offline/E2EE + host/platform summary, clickable E2eeLockBadge, "+ New conversation",
 //     and Settings gear button that opens the NATIVE device settings Sheet).
 //   - Zero Web `<DeviceSettingsDialog />` and zero duplicate native top-bar actions (`chrome.actions: []`).
-//   - All 6 tabs: Overview (Agents + Persistent Projects + Recent Conversations), Conversations
+//   - All 7 tabs: Overview (Agents + Persistent Projects + Recent Conversations), Conversations
 //     (search filter, project filter chip, Recent/Manual sort, grouped sessions), Terminals, Files,
-//     Previews, and Logs.
+//     Previews, Logs, and Status (live host load).
 //   - Unpaired encrypted device (`route.paired === false` or `e2e_not_paired`) renders a clean
 //     pairing prompt delegating to `bridge.navPairDevice(deviceId)`.
 
@@ -42,6 +42,7 @@ import { Input } from "@/components/ui/input"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { DeviceAgents } from "@/components/workbench/device-agents"
+import { DeviceLoadPanel } from "@/components/workbench/device-load-panel"
 import { DeviceLogsPanel } from "@/components/workbench/device-logs-panel"
 import { DevicePreviewsPanel } from "@/components/workbench/device-previews-panel"
 import { resolveDeviceColor, SessionStatusIndicator } from "@/components/workbench/device-status"
@@ -78,7 +79,7 @@ import {
 } from "@/lib/workbench/tree"
 import { useDeviceAgents } from "@/lib/workbench/use-device-agents"
 
-const DEVICE_TABS = ["overview", "conversations", "terminals", "files", "previews", "logs"] as const
+const DEVICE_TABS = ["overview", "conversations", "terminals", "files", "previews", "logs", "status"] as const
 type DeviceTab = (typeof DEVICE_TABS)[number]
 
 const EMPTY_PROJECT_RECORDS: ProjectRecordView[] = []
@@ -226,7 +227,7 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
   const { device, tunnelDevice, info, reload, tunnelManager } = useDevice(deviceId)
   const isShared = Boolean(device && isSharedDevice(device))
   const sharedOwner = device?.owner_display_name?.trim() || t("devices.sharedBadge")
-  const activeTab: DeviceTab = isShared && tab === "logs" ? "overview" : tab
+  const activeTab: DeviceTab = isShared && (tab === "logs" || tab === "status") ? "overview" : tab
   const status = info.status
   const settings = info.settings
   const tunnelError = info.error
@@ -861,6 +862,7 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
             <TabsTrigger value="files">{t("devices.tabFiles")}</TabsTrigger>
             <TabsTrigger value="previews">{t("device.tabPreviews")}</TabsTrigger>
             {!isShared && <TabsTrigger value="logs">{t("device.tabLogs")}</TabsTrigger>}
+            {!isShared && <TabsTrigger value="status">{t("device.tabStatus")}</TabsTrigger>}
           </TabsList>
 
           {/* 1. Overview: Agents + Persistent Projects + Recent Conversations */}
@@ -1318,6 +1320,19 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
           {!isShared && (
             <TabsContent value="logs" className="mt-6 flex min-w-0 max-w-full flex-col">
               <DeviceLogsPanel tunnelManager={tunnelManager} device={effectiveDevice} online={online} />
+            </TabsContent>
+          )}
+
+          {/* 7. Status: live host load */}
+          {!isShared && (
+            <TabsContent value="status" className="mt-6 flex min-w-0 max-w-full flex-col">
+              <DeviceLoadPanel
+                key={deviceId}
+                tunnelManager={tunnelManager}
+                device={effectiveDevice}
+                online={online && !activeTunnelError}
+                active={activeTab === "status"}
+              />
             </TabsContent>
           )}
         </Tabs>

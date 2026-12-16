@@ -75,6 +75,7 @@ import {
 import {
   DeviceClient,
   type DeviceInfo,
+  type DeviceLoadSample,
   type DeviceWatchEvent,
   type FsListResponse,
   type FsMkdirResponse,
@@ -165,6 +166,7 @@ const SLOT_WATCH_MAX_TURNS = 10
 export type {
   AgentDescriptor,
   DeviceInfo,
+  DeviceLoadSample,
   DeviceWatchEvent,
   FsListResponse,
   FsReadResponse,
@@ -2004,6 +2006,25 @@ export class DeviceTunnelManager {
       new DeviceClient(mesh, hostDevice.id).lan_set_peer_relay(peerDeviceId, allowRelay)
     )
     return res.peer
+  }
+
+  /**
+   * Live host load (`aa.v3.Device/watch_load`, about every two seconds). Connectors older than this method
+   * answer `method_not_found`; callers hide the load card then.
+   */
+  async *watchDeviceLoad(
+    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+    signal?: AbortSignal
+  ): AsyncGenerator<DeviceLoadSample, void, void> {
+    const stream = this.streamWithRefresh(
+      device,
+      (mesh) => new DeviceClient(mesh, device.id).watch_load(signal ? { signal } : undefined),
+      signal
+    )
+    for await (const sample of stream) {
+      if (signal?.aborted) break
+      yield sample
+    }
   }
 
   async *watchDevice(
