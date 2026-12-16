@@ -7,6 +7,7 @@ import {
   isTerminalTypingKey,
   keySequence,
   resolveTerminalClipboardShortcut,
+  resolveTerminalRightClickAction,
   terminalPasteShortcutLabel,
   type TerminalKeyEventLike,
 } from "@/lib/terminal/keys"
@@ -106,58 +107,118 @@ describe("terminal host platform & clipboard shortcuts", () => {
     expect(detectTerminalHostPlatform(null, "", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")).toBe("windows")
     expect(detectTerminalHostPlatform(null, "MacIntel", "")).toBe("mac")
     expect(detectTerminalHostPlatform(null, "Linux x86_64", "Mozilla/5.0 (X11; Linux x86_64)")).toBe("other")
-    expect(terminalPasteShortcutLabel("windows")).toBe("Ctrl+V")
+    expect(terminalPasteShortcutLabel("windows")).toBe("Ctrl+Shift+V")
     expect(terminalPasteShortcutLabel("mac")).toBe("⌘V")
     expect(terminalPasteShortcutLabel("other")).toBe("Ctrl+Shift+V")
   })
 
-  it("handles Windows Ctrl+V, Ctrl+Shift+V, Shift+Insert paste and Ctrl+Shift+C / Ctrl+Insert copy", () => {
-    expect(resolveTerminalClipboardShortcut(keyEv({ key: "v", code: "KeyV", ctrlKey: true }), "windows")).toBe("paste")
-    expect(resolveTerminalClipboardShortcut(keyEv({ key: "V", code: "KeyV", ctrlKey: true }), "windows")).toBe("paste")
-    expect(
-      resolveTerminalClipboardShortcut(keyEv({ key: "V", code: "KeyV", ctrlKey: true, shiftKey: true }), "windows"),
-    ).toBe("paste")
-    expect(
-      resolveTerminalClipboardShortcut(keyEv({ key: "Insert", code: "Insert", shiftKey: true }), "windows"),
-    ).toBe("paste")
-    // IME ("Process") and non-Latin layouts (e.g. Cyrillic) on physical KeyV still paste on Windows.
-    expect(
-      resolveTerminalClipboardShortcut(keyEv({ key: "Process", code: "KeyV", ctrlKey: true }), "windows"),
-    ).toBe("paste")
-    expect(
-      resolveTerminalClipboardShortcut(keyEv({ key: "м", code: "KeyV", ctrlKey: true }), "windows"),
-    ).toBe("paste")
-    // Latin alternate layouts (e.g. Dvorak Ctrl+K on physical KeyV) are NOT misclassified as paste.
-    expect(
-      resolveTerminalClipboardShortcut(keyEv({ key: "k", code: "KeyV", ctrlKey: true }), "windows"),
-    ).toBeNull()
+  it("handles Ctrl+Shift+V / Shift+Insert paste and Ctrl+Shift+C / Ctrl+Insert copy on Windows & Linux while keeping Ctrl+V passthrough", () => {
+    for (const platform of ["windows", "other"] as const) {
+      // Plain Ctrl+V stays passthrough (\x16) so Vim visual-block / readline / CLIs work cleanly.
+      expect(resolveTerminalClipboardShortcut(keyEv({ key: "v", code: "KeyV", ctrlKey: true }), platform)).toBeNull()
+      expect(resolveTerminalClipboardShortcut(keyEv({ key: "V", code: "KeyV", ctrlKey: true }), platform)).toBeNull()
 
+      expect(
+        resolveTerminalClipboardShortcut(keyEv({ key: "V", code: "KeyV", ctrlKey: true, shiftKey: true }), platform),
+      ).toBe("paste")
+      expect(
+        resolveTerminalClipboardShortcut(keyEv({ key: "Insert", code: "Insert", shiftKey: true }), platform),
+      ).toBe("paste")
+      // IME ("Process") and non-Latin layouts (e.g. Cyrillic) on physical KeyV still paste with Ctrl+Shift+V.
+      expect(
+        resolveTerminalClipboardShortcut(
+          keyEv({ key: "Process", code: "KeyV", ctrlKey: true, shiftKey: true }),
+          platform,
+        ),
+      ).toBe("paste")
+      expect(
+        resolveTerminalClipboardShortcut(keyEv({ key: "М", code: "KeyV", ctrlKey: true, shiftKey: true }), platform),
+      ).toBe("paste")
+      // Latin alternate layouts (e.g. Dvorak Ctrl+Shift+K on physical KeyV) are NOT misclassified as paste.
+      expect(
+        resolveTerminalClipboardShortcut(keyEv({ key: "K", code: "KeyV", ctrlKey: true, shiftKey: true }), platform),
+      ).toBeNull()
+
+      expect(
+        resolveTerminalClipboardShortcut(keyEv({ key: "C", code: "KeyC", ctrlKey: true, shiftKey: true }), platform),
+      ).toBe("copy")
+      expect(
+        resolveTerminalClipboardShortcut(keyEv({ key: "Insert", code: "Insert", ctrlKey: true }), platform),
+      ).toBe("copy")
+      // Plain Ctrl+C keeps sending SIGINT.
+      expect(resolveTerminalClipboardShortcut(keyEv({ key: "c", code: "KeyC", ctrlKey: true }), platform)).toBeNull()
+      expect(
+        resolveTerminalClipboardShortcut(
+          keyEv({ key: "V", code: "KeyV", ctrlKey: true, shiftKey: true, altKey: true }),
+          platform,
+        ),
+      ).toBeNull()
+    }
+  })
+
+  it("keeps Cmd+C / Cmd+V native and Ctrl+V passthrough on macOS", () => {
+    expect(resolveTerminalClipboardShortcut(keyEv({ key: "v", code: "KeyV", ctrlKey: true }), "mac")).toBeNull()
+    expect(resolveTerminalClipboardShortcut(keyEv({ key: "v", code: "KeyV", metaKey: true }), "mac")).toBeNull()
     expect(
-      resolveTerminalClipboardShortcut(keyEv({ key: "C", code: "KeyC", ctrlKey: true, shiftKey: true }), "windows"),
-    ).toBe("copy")
-    expect(
-      resolveTerminalClipboardShortcut(keyEv({ key: "Insert", code: "Insert", ctrlKey: true }), "windows"),
-    ).toBe("copy")
-    // Plain Ctrl+C keeps sending SIGINT (copy-on-select already copies mouse selections).
-    expect(resolveTerminalClipboardShortcut(keyEv({ key: "c", code: "KeyC", ctrlKey: true }), "windows")).toBeNull()
-    expect(
-      resolveTerminalClipboardShortcut(keyEv({ key: "v", code: "KeyV", ctrlKey: true, altKey: true }), "windows"),
+      resolveTerminalClipboardShortcut(keyEv({ key: "V", code: "KeyV", ctrlKey: true, shiftKey: true }), "mac"),
     ).toBeNull()
   })
 
-  it("keeps Ctrl+V as literal-next on macOS and Linux while allowing Ctrl+Shift+V / Shift+Insert on Linux", () => {
-    expect(resolveTerminalClipboardShortcut(keyEv({ key: "v", code: "KeyV", ctrlKey: true }), "mac")).toBeNull()
-    expect(resolveTerminalClipboardShortcut(keyEv({ key: "v", code: "KeyV", metaKey: true }), "mac")).toBeNull()
-    expect(resolveTerminalClipboardShortcut(keyEv({ key: "v", code: "KeyV", ctrlKey: true }), "other")).toBeNull()
+  it("resolves smart right-click actions across all platforms (Shift+right-click opens menu)", () => {
     expect(
-      resolveTerminalClipboardShortcut(keyEv({ key: "V", code: "KeyV", ctrlKey: true, shiftKey: true }), "other"),
-    ).toBe("paste")
+      resolveTerminalRightClickAction({
+        shiftKey: true,
+        isMobileBridge: false,
+        hasSelection: true,
+        canType: true,
+        controlledElsewhere: false,
+      }),
+    ).toBe("menu")
     expect(
-      resolveTerminalClipboardShortcut(keyEv({ key: "Insert", code: "Insert", shiftKey: true }), "other"),
-    ).toBe("paste")
+      resolveTerminalRightClickAction({
+        shiftKey: false,
+        isMobileBridge: true,
+        hasSelection: false,
+        canType: true,
+        controlledElsewhere: false,
+      }),
+    ).toBe("menu")
     expect(
-      resolveTerminalClipboardShortcut(keyEv({ key: "C", code: "KeyC", ctrlKey: true, shiftKey: true }), "other"),
+      resolveTerminalRightClickAction({
+        shiftKey: false,
+        isMobileBridge: false,
+        hasSelection: true,
+        canType: false,
+        controlledElsewhere: true,
+      }),
     ).toBe("copy")
+    expect(
+      resolveTerminalRightClickAction({
+        shiftKey: false,
+        isMobileBridge: false,
+        hasSelection: false,
+        canType: true,
+        controlledElsewhere: false,
+      }),
+    ).toBe("paste")
+    expect(
+      resolveTerminalRightClickAction({
+        shiftKey: false,
+        isMobileBridge: false,
+        hasSelection: false,
+        canType: false,
+        controlledElsewhere: true,
+      }),
+    ).toBe("takeover")
+    expect(
+      resolveTerminalRightClickAction({
+        shiftKey: false,
+        isMobileBridge: false,
+        hasSelection: false,
+        canType: false,
+        controlledElsewhere: false,
+      }),
+    ).toBe("noop")
   })
 
   it("treats copy/select-all shortcuts as non-typing for viewers while Ctrl+V triggers takeover prompt", () => {

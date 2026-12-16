@@ -21,6 +21,7 @@ import {
   isTerminalTypingKey,
   keySequence,
   resolveTerminalClipboardShortcut,
+  resolveTerminalRightClickAction,
   terminalPasteShortcutLabel,
   type ExtraKey,
   type KeyModifiers,
@@ -294,6 +295,8 @@ export function TerminalView({
         disableStdin: true,
         allowProposedApi: false,
         macOptionIsMeta: true,
+        // Keep right-click from auto-selecting words on macOS so blank right-click reliably pastes.
+        rightClickSelectsWord: false,
         theme: readTheme(host),
       })
       const fit: FitAddon = new FitAddon()
@@ -524,16 +527,6 @@ export function TerminalView({
         binarySub.dispose()
       })
 
-      // Copy on left-button mouse selection. Ignore right/middle clicks so context-menu pasting never clobbers the clipboard.
-      const onMouseUp = (ev: MouseEvent) => {
-        if (ev.button !== 0) return
-        if (!term.hasSelection()) return
-        const text = term.getSelection()
-        if (text) void writeClipboard(text).then((ok) => ok && flashCopied())
-      }
-      termEl.addEventListener("mouseup", onMouseUp)
-      cleanups.push(() => termEl.removeEventListener("mouseup", onMouseUp))
-
       // ── Touch (coarse pointers only, bound to the terminal element only) ──
       if (touch) {
         let anchor: { row: number; start: number; end: number } | null = null
@@ -757,6 +750,21 @@ export function TerminalView({
           onContextMenu={(e) => {
             const term = termRef.current
             const hasSel = Boolean(term?.hasSelection())
+            const action = resolveTerminalRightClickAction({
+              shiftKey: e.shiftKey,
+              isMobileBridge: isNativeMobileBridgeActive(),
+              hasSelection: hasSel,
+              canType: Boolean(typing && session),
+              controlledElsewhere: Boolean(elsewhere && status === "live" && !state?.readOnly),
+            })
+            if (action !== "menu") {
+              e.preventDefault()
+              e.stopPropagation()
+              if (action === "copy") void handleCopySelection()
+              else if (action === "paste") void handlePasteClipboard()
+              else if (action === "takeover") session?.noteBlockedTyping()
+              return
+            }
             openContextMenu(e, [
               {
                 id: "copy",

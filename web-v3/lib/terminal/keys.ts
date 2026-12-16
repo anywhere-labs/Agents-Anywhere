@@ -138,7 +138,7 @@ export function detectTerminalHostPlatform(
 }
 
 export function terminalPasteShortcutLabel(platform: TerminalHostPlatform): string {
-  return platform === "mac" ? "⌘V" : platform === "windows" ? "Ctrl+V" : "Ctrl+Shift+V"
+  return platform === "mac" ? "⌘V" : "Ctrl+Shift+V"
 }
 
 function matchesLetterKey(ev: TerminalKeyEventLike, letter: string, code: string): boolean {
@@ -155,9 +155,9 @@ function isInsertKey(ev: TerminalKeyEventLike): boolean {
 /**
  * Classifies keyboard shortcuts that should be handled as clipboard actions rather than forwarded to the PTY
  * by xterm.js:
- * - Windows: `Ctrl+V`, `Ctrl+Shift+V`, `Shift+Insert` paste; `Ctrl+Shift+C`, `Ctrl+Insert` copy.
- * - Linux / other non-Mac: `Ctrl+Shift+V`, `Shift+Insert` paste; `Ctrl+Shift+C`, `Ctrl+Insert` copy
- *   (keeping `Ctrl+V` as `\x16` for Unix shells / Vim).
+ * - Windows & Linux / other non-Mac: `Ctrl+Shift+V` & `Shift+Insert` paste; `Ctrl+Shift+C` & `Ctrl+Insert` copy.
+ *   Plain `Ctrl+V` stays passthrough (`\x16`) on every platform so Vim visual-block, readline quoted-insert,
+ *   and terminal CLIs never lose `^V`.
  * - macOS: returns `null` (`Cmd+C` / `Cmd+V` are already left to the OS by xterm.js, and `Ctrl+V` stays `\x16`).
  */
 export function resolveTerminalClipboardShortcut(
@@ -167,7 +167,6 @@ export function resolveTerminalClipboardShortcut(
   if (platform === "mac" || ev.altKey || ev.metaKey) return null
 
   if (ev.ctrlKey && !ev.shiftKey) {
-    if (platform === "windows" && matchesLetterKey(ev, "v", "KeyV")) return "paste"
     if (isInsertKey(ev)) return "copy"
     return null
   }
@@ -183,6 +182,28 @@ export function resolveTerminalClipboardShortcut(
   }
 
   return null
+}
+
+export type TerminalRightClickAction = "menu" | "copy" | "paste" | "takeover" | "noop"
+
+/**
+ * Windows-Terminal-style smart right-click across all desktop & web platforms:
+ * - `Shift + right-click` (or mobile native bridge) opens the full context menu (Select All / Clear / Copy / Paste).
+ * - Plain right-click with an active selection copies and clears the selection.
+ * - Plain right-click on blank terminal pastes immediately when editable, or surfaces the takeover prompt for viewers.
+ */
+export function resolveTerminalRightClickAction(params: {
+  shiftKey: boolean
+  isMobileBridge: boolean
+  hasSelection: boolean
+  canType: boolean
+  controlledElsewhere: boolean
+}): TerminalRightClickAction {
+  if (params.shiftKey || params.isMobileBridge) return "menu"
+  if (params.hasSelection) return "copy"
+  if (params.canType) return "paste"
+  if (params.controlledElsewhere) return "takeover"
+  return "noop"
 }
 
 /** Whether a keydown counts as typing intent (as opposed to modifiers or viewer copy/select-all shortcuts). */
