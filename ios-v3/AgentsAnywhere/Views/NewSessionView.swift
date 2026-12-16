@@ -799,12 +799,14 @@ struct NewSessionView: View {
                 maxSelectionCount: 6,
                 matching: .images
             )
-            .fileImporter(
-                isPresented: Binding(get: { pickerKind == .files }, set: { if !$0 { pickerKind = nil } }),
-                allowedContentTypes: [.item],
-                allowsMultipleSelection: true,
-                onCompletion: handleImportedFiles
-            )
+            .sheet(
+                isPresented: Binding(get: { pickerKind == .files }, set: { if !$0 { pickerKind = nil } })
+            ) {
+                DocumentPickerView { urls in
+                    handleImportedFiles(.success(urls))
+                }
+                .ignoresSafeArea()
+            }
             .onChange(of: pickedPhotos) { _, items in
                 handlePickedPhotos(items)
             }

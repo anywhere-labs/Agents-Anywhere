@@ -2163,9 +2163,11 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 terminalID: nil
             ))
 
-        case .navOpenFile(let deviceID, let path, _):
+        case .navOpenFile(let deviceID, let path, let line):
             let resolvedPath = SidebarTree.resolveDevicePath(path, cwd: activeConversationCwd())
-            if NativeOverlayCoordinator.shouldUseQuickLook(path: resolvedPath) {
+            if line == -1 {
+                overlays.downloadAndShareFile(deviceID: deviceID, path: resolvedPath)
+            } else if NativeOverlayCoordinator.shouldUseQuickLook(path: resolvedPath) {
                 overlays.downloadAndPresentQuickLook(deviceID: deviceID, path: resolvedPath)
             } else {
                 presentPanelSheet(PanelSheetRequest(

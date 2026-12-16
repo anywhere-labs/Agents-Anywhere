@@ -668,12 +668,10 @@ struct ConversationChromeOverlay: View {
             maxSelectionCount: 6,
             matching: .images
         )
-        .fileImporter(
-            isPresented: Binding(get: { pickerKind == .files }, set: { if !$0 { pickerKind = nil } }),
-            allowedContentTypes: [.item],
-            allowsMultipleSelection: true
-        ) { result in
-            if case .success(let urls) = result {
+        .sheet(
+            isPresented: Binding(get: { pickerKind == .files }, set: { if !$0 { pickerKind = nil } })
+        ) {
+            DocumentPickerView { urls in
                 var rawInputs: [RawAttachmentInput] = []
                 for url in urls {
                     let accessed = url.startAccessingSecurityScopedResource()
@@ -696,6 +694,7 @@ struct ConversationChromeOverlay: View {
                     onError: { conversation.errorBanner = $0 }
                 )
             }
+            .ignoresSafeArea()
         }
         .onChange(of: pickedPhotos) { _, items in
             guard !items.isEmpty else { return }

@@ -493,9 +493,11 @@ final class ConversationPanelViewController: UIViewController {
                     }
                 }
 
-            case .navOpenFile(let deviceID, let path, _):
+            case .navOpenFile(let deviceID, let path, let line):
                 let resolvedPath = SidebarTree.resolveDevicePath(path, cwd: self.sessionCwd())
-                if NativeOverlayCoordinator.shouldUseQuickLook(path: resolvedPath) {
+                if line == -1 {
+                    self.overlays.downloadAndShareFile(deviceID: deviceID, path: resolvedPath)
+                } else if NativeOverlayCoordinator.shouldUseQuickLook(path: resolvedPath) {
                     self.overlays.downloadAndPresentQuickLook(deviceID: deviceID, path: resolvedPath)
                 } else {
                     self.activePath = resolvedPath
