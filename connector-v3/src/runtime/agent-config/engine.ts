@@ -15,17 +15,8 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 
 import { AgentConfigBackupStore } from "./backup-store.js";
-import {
-  defaultHomeDir,
-  fileOpsToChanges,
-  getAgentConfigDriver,
-  listAllInspectableAgentIds,
-  listConfigurableAgentIds,
-  normalizeConfigAgentId,
-  type DriverContext,
-  type NativeAgentDriver,
-  type PlannedFileOp,
-} from "./drivers.js";
+import { defaultHomeDir, getAgentConfigDriver, listAllInspectableAgentIds, listConfigurableAgentIds, normalizeConfigAgentId } from "./drivers.js";
+import { type DriverContext, fileOpsToChanges, type NativeAgentDriver, type PlannedFileOp } from "./vendor-drivers/shared.js";
 import {
   isLocalhostProxyUrl,
   isRecord,
