@@ -47,6 +47,7 @@ jobs:
       server_v3: ${{ steps.paths.outputs.server_v3 }}
       ios_v3: ${{ steps.paths.outputs.ios_v3 }}
       orches_cli: ${{ steps.paths.outputs.orches_cli }}
+      docs: ${{ steps.paths.outputs.docs }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -63,6 +64,7 @@ jobs:
           server_v3=false
           ios_v3=false
           orches_cli=false
+          docs=false
 
           run_everything() {
             echo "::notice::$1; running every v3 check"
@@ -72,6 +74,7 @@ jobs:
             server_v3=true
             ios_v3=true
             orches_cli=true
+            docs=true
           }
 
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
@@ -110,11 +113,15 @@ jobs:
                 ios-v3/*) ios_v3=true ;;
                 orches-cli/*) orches_cli=true ;;
                 skills/*) connector_v3=true; web_v3=true; orches_cli=true ;;
+                *.md|docs/*|docker/*.md|docker/*/*.md|*/README*.md|scripts/docs-blocks.mjs) docs=true ;;
+              esac
+              case "$path" in
+                connector-v3/package.json) docs=true ;;
               esac
             done < "$RUNNER_TEMP/changed-paths"
           fi
 
-          for scope in connector_v3 web_v3 desktop_v3 server_v3 ios_v3 orches_cli; do
+          for scope in connector_v3 web_v3 desktop_v3 server_v3 ios_v3 orches_cli docs; do
             echo "$scope=${!scope}" >> "$GITHUB_OUTPUT"
             echo "$scope: ${!scope}"
           done
@@ -309,3 +316,19 @@ jobs:
       - name: Run AAClientCore Swift 6 tests
         working-directory: ios-v3/Packages/AAClientCore
         run: swift test
+
+  docs:
+    name: Docs block parity & link checks
+    needs: changes
+    if: needs.changes.outputs.docs == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Verify bilingual block parity, links, mirrors, and version sync
+        run: node scripts/docs-blocks.mjs check

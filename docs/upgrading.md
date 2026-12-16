@@ -15,7 +15,7 @@ cd docker/v3
 
 # 1. 备份当前 .env 与 PostgreSQL 数据库
 cp .env ".env.bak.$(date +%Y%m%d%H%M%S)"
-docker compose exec postgres pg_dump -U agents_anywhere agents_anywhere > "backup-$(date +%Y%m%d%H%M%S).sql"
+docker compose exec postgres pg_dump -U aa aa > "backup-$(date +%Y%m%d%H%M%S).sql"
 
 # 2. 拉取最新代码与预构建多架构镜像（或从源码重建）
 git pull origin main

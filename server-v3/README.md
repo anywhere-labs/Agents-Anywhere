@@ -26,8 +26,8 @@ uv sync --group dev
 AA_CONTROL_DB_URL=postgresql+asyncpg://agents_anywhere:agents_anywhere_dev_password@127.0.0.1:55432/agents_anywhere \
   uv run alembic upgrade head
 
-# Start server
-uv run uvicorn aa_control.main:app --host 127.0.0.1 --port 8080 --reload
+# Start server (default dev port 8787, matching docs/development.md & web-v3 proxy)
+uv run uvicorn aa_control.main:app --host 127.0.0.1 --port 8787 --reload
 ```
 
 ## Verification & Contract Export
@@ -39,9 +39,23 @@ MESHCALL_STRICT=1 uv run python scripts/export_contracts.py --check
 MESHCALL_STRICT=1 uv run pytest -q
 ```
 
+## Source Layout & Layering
+
+`tests/test_architecture.py` enforces strict layering (`api/` & `rpc/` → `services/` → `core/` & `infra/`):
+
+| Directory | Responsibility |
+| --- | --- |
+| `aa_control/api/` | 95 FastAPI HTTP/SSE paths across `/auth`, `/devices`, `/drive`, `/assistant`, `/providers`, `/shares`, `/previews`, `/push`, `/mcp`, `/oauth`, `/admin`, `/internal`, `/announcement`, `/healthz`, `/readyz` |
+| `aa_control/rpc/` | MeshCall v0.5 `aa.v3.Control` service (18 methods: device fleet, tunnel tickets, SAS pairing relay, session digests, presence, push) |
+| `aa_control/services/` | Domain business logic (auth/OIDC, tunnel scope & collaborator ACL, Drive presigned URLs & `/d/<code>` short links, Orches sync, previews, push dispatch) |
+| `aa_control/core/` | `config.py` (181 settings / ~170 `AA_*` env vars), security/JWT, entitlements, error codes, shared types |
+| `aa_control/infra/` | Async SQLAlchemy/PostgreSQL, Redis presence/digest bus, S3/RustFS client, APNs/JPush/WebPush senders, MeshCall router client |
+| `migrations/versions/` | Linear Expand-First Alembic migrations `v3_1.py` through `v3_11.py` |
+| `generated/` | Auto-exported `aa-v3-control.meshcall.json` and `openapi.json` (checked by `scripts/export_contracts.py --check`) |
+
 ## Notes
 
 - Never commit `uv.lock`.
 - Encrypted device content is never cached in Redis or persisted in PostgreSQL.
 - Docker Compose deployment templates live in [docker/v3/compose.yml](../docker/v3/compose.yml).
-- Architecture specification: [docs/v3/next-architecture-proposal.md](../docs/v3/next-architecture-proposal.md).
+- Full architecture, API/RPC index & env var tables: [Architecture Reference (EN)](../docs/en/architecture.md) · [Protocols & Contracts (EN)](../docs/en/protocols-and-contracts.md) · [Env Vars & Ports (EN)](../docs/en/env-and-ports.md) · [中文架构参考](../docs/zh-CN/architecture.md).

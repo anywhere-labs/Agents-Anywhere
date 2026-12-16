@@ -2,7 +2,7 @@
 
 Agents Anywhere v3 Android 原生客户端，与 `ios-v3` 共享 **Liquid Glass 液态玻璃设计系统**、**MeshCall v0.5.1 + 第一方 AAP v0.1 + Commit-Reveal 8 位 SAS 端到端加密协议**，以及 **纯 Next.js 移动端静态导出嵌入包（`AA_MOBILE_EMBED=1` + `aa.native/3` 双向桥接）**。
 
-> 完整架构设计与三端契约见：[docs/v3/android-v3-architecture.md](../docs/v3/android-v3-architecture.md)
+> 完整架构设计与跨端契约见：[v3 全栈架构参考](../docs/zh-CN/architecture.md)（[English](../docs/en/architecture.md)）与 [移动端桥接协议 `aa.native/3`](../docs/v3/mobile-bridge-v3.md)
 
 <a id="ios-parity"></a>
 
@@ -93,8 +93,8 @@ Release 构建（`:app:assembleRelease` / `:app:bundleRelease`）**严禁静默�
 | Key Alias | `ANDROID_KEY_ALIAS` | `-Paa.keyAlias` | 签名密钥别名 |
 | Key 密码 | `ANDROID_KEY_PASSWORD` | `-Paa.keyPassword` | 私钥密码 |
 | 允许未签名 Dry-Run | `AA_ALLOW_UNSIGNED_RELEASE=1` | `-Paa.allowUnsignedRelease=true` | 仅限未配置任何正式签名变量时的 CI dry-run；缺签名且未显式允许时构建直接失败 |
-| 版本名 | `AA_ANDROID_VERSION_NAME` | `-Paa.versionName` | 默认 `3.0.0-alpha.1` |
-| 版本号 | `AA_ANDROID_VERSION_CODE` | `-Paa.versionCode` | 正整数（默认 `1`），供 CI 按发版递增或基于 semver/run_number 注入 |
+| 版本名 | `AA_ANDROID_VERSION_NAME` | `-Paa.versionName` | 默认由 `bump-v3-version.mjs` 同步（当前 `3.0.0-beta.9`） |
+| 版本号 | `AA_ANDROID_VERSION_CODE` | `-Paa.versionCode` | 正整数（按 SemVer 自动派生，当前 `300002009`），供 CI 覆写 |
 | JPush AppKey | `AA_JPUSH_APP_KEY` | `-Paa.jpushAppKey` | 可选；未配置时推送自动降级为 NoOp |
 | MeshCall JVM 源码目录 | `MESHCALL_JVM_DIR` | `-Paa.meshcallJvmDir` | Linux CI 检出 `meshcall-jvm` 0.5.1 的路径 |
 

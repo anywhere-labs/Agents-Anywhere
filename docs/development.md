@@ -1,5 +1,7 @@
 # Agents Anywhere v3 开发指南
 
+> 双语按块校对版开发指南（含全仓库源码地图与已知工程踩坑清单）请见 **[中文新版](zh-CN/development.md)** · **[English Version](en/development.md)**。本页保留作为兼容入口。
+
 ## 分支、环境与基本约定
 
 - `main` 是 **Agents Anywhere v3** 主线；历史 v2 代码与文档已归档至 [`_deprecated/v2/`](../_deprecated/v2/)，不参与当前构建与测试。
@@ -154,7 +156,7 @@ adb shell dumpsys webviewupdate | grep -E "Current WebView package|Preferred Web
   2. `cd web-v3 && corepack yarn contracts:sync`
   3. `cd desktop-v3 && corepack yarn contracts:generate`
   4. `./ios-v3/scripts/sync-contracts.sh` 与 `./android-v3/scripts/sync-contracts.sh`
-- **共享 SSOT 测试向量**：`contracts/aa-v3/` 保存跨语言统一规则（`sas-vectors.json`、`session-merge-vectors.json`、`collaborator-acl.json`、`device-palette.json`、`lan-tunnel-proof-vectors.json`），改动后须同步跑通所有消费端单测。
+- **共享 SSOT 测试向量**：`contracts/aa-v3/` 保存跨语言统一规则（`sas-vectors.json`、`session-merge-vectors.json`、`collaborator-acl.json`、`device-palette.json`、`composer-mentions-vectors.json`、`lan-tunnel-proof-vectors.json`），改动后须同步跑通所有消费端单测。
 - **同步上游 AAP（`vendor/aap/`）**：上游源码在 [`anywhere-labs/anywhere-agent-protocol`](https://github.com/anywhere-labs/anywhere-agent-protocol)。同步时统一运行：
   ```bash
   ./scripts/sync-vendor-aap.sh /path/to/anywhere-agent-protocol

@@ -34,7 +34,7 @@ AA_CONTROL_SERVER_URL=http://127.0.0.1:8787 corepack yarn dev
 - **Orches 编排子产品与双工作台模式**：
   - 独立路由 `/orches`（兼容 `/assistant`），经典模式下侧栏点击 Orches 向左翻页钻入，实验性 Orches 模式下点击设备向右翻页钻入，双向对称；`⌘J` / `Ctrl+J` 跳转到 `/orches`（再按一次返回原页面）。
   - 支持 Tokens Anywhere OAuth PKCE 托管 Key（Desktop 通过 `dev.agentsanywhere.desktop.v3://` Deep Link 回调）、BYOK 端侧加密同步、Cloud VFS 与 QuickJS-WASM 沙箱。
-- **移动端渲染包（[`embed/`](embed/README.md)）**：复用于 iOS / Android WebView（`corepack yarn embed:build`）。
+- **移动端嵌入包（`AA_MOBILE_EMBED=1` + `aa.native/3`）**：由纯 Next.js 16 静态导出生成 `out-mobile/`，复用于 iOS / Android 原生 WebView（`AA_MOBILE_EMBED=1 corepack yarn mobile:build`，协议见 [docs/v3/mobile-bridge-v3.md](../docs/v3/mobile-bridge-v3.md)）。历史 Vite 渲染包 `embed/`（`aa.render/2`）已废弃。
 
 ## Desktop 静态导出
 
@@ -64,8 +64,8 @@ AA_DESKTOP_EXPORT=1 corepack yarn build
 
 ## 相关文档索引
 
-- 全栈 v3 架构基线：[docs/v3/next-architecture-proposal.md](../docs/v3/next-architecture-proposal.md)
-- 跨端测试向量：[contracts/aa-v3/sas-vectors.json](../contracts/aa-v3/sas-vectors.json)、[contracts/aa-v3/session-merge-vectors.json](../contracts/aa-v3/session-merge-vectors.json)
+- 全栈 v3 架构参考：[docs/zh-CN/architecture.md](../docs/zh-CN/architecture.md) · [English](../docs/en/architecture.md)
+- 协议、RPC 与契约速查：[docs/zh-CN/protocols-and-contracts.md](../docs/zh-CN/protocols-and-contracts.md) · [contracts/aa-v3/](../contracts/aa-v3/README.md)
 - Desktop 宿主说明：[desktop-v3/README.md](../desktop-v3/README.md)
 - Connector 说明：[connector-v3/README.md](../connector-v3/README.md)
 - Agent 协作与设计系统护栏：[AGENTS.md](./AGENTS.md)
