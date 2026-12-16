@@ -123,6 +123,7 @@ export const IPC = {
   openSettingsEvent: "aa:ui:open-settings",
   systemResumeEvent: "aa:system:resume",
   showContextMenu: "aa:ui:context-menu",
+  clipboardReadText: "aa:clipboard:read-text",
 
   // Desktop application updates (seamless Generic HTTPS Feed + v2 /healthz fallback)
   updatesGetState: "aa:updates:get-state",
@@ -639,6 +640,9 @@ export interface DesktopBridge {
   readonly notifications: {
     show(payload: DesktopNotificationPayload): Promise<boolean>;
     setBadge(count: number): Promise<void>;
+  };
+  readonly clipboard: {
+    readText(): Promise<string>;
   };
   readonly lan: {
     status(): Promise<LanStatus>;

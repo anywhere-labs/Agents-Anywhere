@@ -793,6 +793,7 @@ export const en = {
   "terminal.rejected": "Input not delivered: control changed hands.",
   "terminal.copy": "Copy",
   "terminal.copied": "Copied",
+  "terminal.pasteFailed": "Couldn’t read the clipboard. Press {shortcut} to paste.",
   "terminal.selectToAttach": "Select a terminal to attach.",
   "terminal.viewers": "{count} attached",
   "terminal.exitedBadge": "Exited",

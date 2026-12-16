@@ -7,6 +7,8 @@ import test from "node:test";
 import {
   APP_CSP,
   controlProxyTarget,
+  isAllowedAppSessionPermission,
+  isAppUrl,
   isLoopbackOrLinkLocalHost,
   mapDynamicSegments,
   proxyRequest,
@@ -267,4 +269,22 @@ test("proxyRequest returns 504 on stalled headers without cutting off streaming 
   );
   assert.equal(resStream.status, 200);
   assert.equal(await resStream.text(), "data: late-event\n\n");
+});
+
+test("isAllowedAppSessionPermission scopes clipboard-read strictly to trusted app://aa/ origin", () => {
+  assert.equal(isAppUrl("app://aa/devices/dev-1"), true);
+  assert.equal(isAppUrl("app://other/devices/dev-1"), false);
+  assert.equal(isAppUrl("https://evil.example/"), false);
+  assert.equal(isAppUrl("blob:app://aa/1234"), false);
+
+  assert.equal(isAllowedAppSessionPermission("clipboard-read", "app://aa/devices/dev-1"), true);
+  assert.equal(isAllowedAppSessionPermission("clipboard-read", "https://evil.example/"), false);
+  assert.equal(isAllowedAppSessionPermission("clipboard-read", "blob:app://aa/1234"), false);
+  assert.equal(isAllowedAppSessionPermission("clipboard-read", ""), false);
+
+  assert.equal(isAllowedAppSessionPermission("clipboard-sanitized-write", "app://aa/"), true);
+  assert.equal(isAllowedAppSessionPermission("notifications", "app://aa/"), true);
+  assert.equal(isAllowedAppSessionPermission("fullscreen", "app://aa/"), true);
+  assert.equal(isAllowedAppSessionPermission("geolocation", "app://aa/"), false);
+  assert.equal(isAllowedAppSessionPermission("media", "app://aa/"), false);
 });

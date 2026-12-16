@@ -16,6 +16,31 @@ export const APP_SCHEME = "app";
 export const APP_HOST = "aa";
 export const APP_ORIGIN = `${APP_SCHEME}://${APP_HOST}`;
 
+export function isAppUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    return url.protocol === `${APP_SCHEME}:` && url.host === APP_HOST;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Permission gate for the main Electron session (`app://aa/`).
+ * Clipboard reads are strictly scoped to the trusted bundled app origin so untrusted frames
+ * or blob previews can never read the system clipboard.
+ */
+export function isAllowedAppSessionPermission(permission: string, requestingUrl: string): boolean {
+  if (permission === "clipboard-read") {
+    return isAppUrl(requestingUrl);
+  }
+  return (
+    permission === "clipboard-sanitized-write" ||
+    permission === "notifications" ||
+    permission === "fullscreen"
+  );
+}
+
 /** Dynamic Next.js static-export route prefixes and how many leading param segments each has. */
 const DYNAMIC_ROUTES: ReadonlyArray<{ prefix: string; ids: number }> = [
   { prefix: "devices", ids: 1 },

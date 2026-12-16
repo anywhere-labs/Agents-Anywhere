@@ -14,6 +14,7 @@
 import {
   app,
   BrowserWindow,
+  clipboard,
   dialog,
   ipcMain,
   Menu,
@@ -77,6 +78,8 @@ import {
   APP_ORIGIN,
   APP_SCHEME,
   controlProxyTarget,
+  isAllowedAppSessionPermission,
+  isAppUrl,
   isLoopbackOrLinkLocalHost,
   proxyRequest,
   serveStatic,
@@ -280,15 +283,6 @@ function readBuildInfo(): { serverVersion: string } {
 
 function appUrl(route = "/"): string {
   return `${APP_ORIGIN}${route.startsWith("/") ? route : `/${route}`}`;
-}
-
-function isAppUrl(raw: string): boolean {
-  try {
-    const url = new URL(raw);
-    return url.protocol === `${APP_SCHEME}:` && url.host === APP_HOST;
-  } catch {
-    return false;
-  }
 }
 
 function safeOpenExternal(raw: string): Promise<void> {
@@ -1176,12 +1170,9 @@ function installProtocol(): void {
     callback({ requestHeaders: headers });
   });
 
-  session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
-    callback(
-      permission === "clipboard-sanitized-write" ||
-        permission === "notifications" ||
-        permission === "fullscreen",
-    );
+  session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
+    const requestingUrl = details?.requestingUrl || wc.getURL();
+    callback(isAllowedAppSessionPermission(permission, requestingUrl));
   });
 }
 
@@ -1421,6 +1412,7 @@ function installIpc(): void {
     const targetWin = BrowserWindow.fromWebContents(event.sender) ?? mainWindow;
     return popupNativeContextMenu(targetWin, items, pos);
   });
+  handleIpc(IPC.clipboardReadText, () => clipboard.readText());
   handleIpc(IPC.deepLinkConsumePending, () => {
     rendererReadyForDeepLinks = true;
     // Allow one hydrated frame to paint before smoothly cross-fading the cold-start Wordmark Splash away.
