@@ -1,0 +1,134 @@
+diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
+index 419047d..df25d3f 100644
+--- a/android/app/build.gradle.kts
++++ b/android/app/build.gradle.kts
+@@ -37,6 +37,8 @@ android {
+         }
+     }
+
++    testOptions.unitTests.isIncludeAndroidResources = true
++
+     buildTypes {
+         debug {
+             buildConfigField("String", "OFFICIAL_SERVER_URL", debugServerUrl.asBuildConfigString())
+@@ -106,6 +108,8 @@ dependencies {
+     implementation(libs.telephoto.zoomable.image.coil3)
+     implementation(libs.termux.terminal.view)
+     coreLibraryDesugaring(libs.desugar.jdk.libs)
++    testImplementation(platform(libs.androidx.compose.bom))
++    testImplementation(libs.androidx.compose.ui.test.junit4)
+     testImplementation(libs.junit)
+     testImplementation("org.json:json:20240303")
+     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+diff --git a/android/app/src/main/java/com/agentsanywhere/app/ui/screens/sessiondetail/SessionRuntimeControls.kt b/android/app/src/main/java/com/agentsanywhere/app/ui/screens/sessiondetail/SessionRuntimeControls.kt
+index e45809b..f20c933 100644
+--- a/android/app/src/main/java/com/agentsanywhere/app/ui/screens/sessiondetail/SessionRuntimeControls.kt
++++ b/android/app/src/main/java/com/agentsanywhere/app/ui/screens/sessiondetail/SessionRuntimeControls.kt
+@@ -464,9 +464,13 @@ internal fun RuntimeNoticeCard(
+                 onDraftChange = { questionId, draft ->
+                     updateDraft(noticeDraft.copy(answers = inputRequestDrafts + (questionId to draft)))
+                 },
+-                modifier = Modifier
+-                    .weight(1f, fill = false)
+-                    .verticalScroll(inputScrollState),
++                // Timeline items have unbounded height. Let the outer LazyColumn
++                // scroll those questions. Only the bounded composer needs a viewport.
++                modifier = if (composerAdjacent) {
++                    Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(inputScrollState)
++                } else {
++                    Modifier.fillMaxWidth()
++                },
+             )
+         }
+
+diff --git a/android/app/src/test/java/com/agentsanywhere/app/ui/screens/sessiondetail/RuntimeNoticeCardTest.kt b/android/app/src/test/java/com/agentsanywhere/app/ui/screens/sessiondetail/RuntimeNoticeCardTest.kt
+new file mode 100644
+index 0000000..bbedad8
+--- /dev/null
++++ b/android/app/src/test/java/com/agentsanywhere/app/ui/screens/sessiondetail/RuntimeNoticeCardTest.kt
+@@ -0,0 +1,85 @@
++package com.agentsanywhere.app.ui.screens.sessiondetail
++
++import androidx.compose.foundation.lazy.LazyColumn
++import androidx.compose.ui.test.assertIsDisplayed
++import androidx.compose.ui.test.assertIsEnabled
++import androidx.compose.ui.test.assertIsNotEnabled
++import androidx.compose.ui.test.junit4.createComposeRule
++import androidx.compose.ui.test.onNodeWithText
++import androidx.compose.ui.test.performClick
++import androidx.compose.ui.test.performScrollTo
++import com.agentsanywhere.app.feature.sessiondetail.RuntimeNotice
++import com.agentsanywhere.app.feature.sessiondetail.RuntimeNoticeAction
++import com.agentsanywhere.app.feature.sessiondetail.RuntimeNoticeActionInput
++import com.agentsanywhere.app.feature.sessiondetail.RuntimeNoticeBlocking
++import org.junit.Assert.assertEquals
++import org.junit.Rule
++import org.junit.Test
++import org.junit.runner.RunWith
++import org.robolectric.RobolectricTestRunner
++import org.robolectric.annotation.Config
++
++@RunWith(RobolectricTestRunner::class)
++@Config(sdk = [34], qualifiers = "en-rUS-w360dp-h780dp")
++class RuntimeNoticeCardTest {
++    @get:Rule val compose = createComposeRule()
++
++    @Test fun timelineQuestionShowsChoicesAndSubmitsTheSelectedOption() {
++        var response: Map<String, Any?>? = null
++        val notice = questionNotice("timeline")
++        compose.setContent {
++            LazyColumn(reverseLayout = true) {
++                item {
++                    RuntimeNoticeCard(
++                        notice = notice, busy = false, actionsDisabled = false,
++                        errorMessage = null, compact = true,
++                        onRespond = { _, input -> response = input },
++                    )
++                }
++            }
++        }
++        compose.onNodeWithText("Cancel").assertIsDisplayed()
++        compose.onNodeWithText("Submit").assertIsDisplayed().assertIsNotEnabled()
++        compose.onNodeWithText("Pick a color").assertIsDisplayed()
++        compose.onNodeWithText("Color 0").assertIsDisplayed()
++        compose.onNodeWithText("Color 1").assertIsDisplayed().performClick()
++        compose.onNodeWithText("Submit").assertIsEnabled().performClick()
++        assertEquals(mapOf("answers" to mapOf("color" to mapOf("optionIds" to listOf("o_1")))), response)
++    }
++
++    @Test fun composerQuestionScrollsWithoutMovingActionsOffscreen() {
++        val notice = questionNotice("composer", optionCount = 20).copy(
++            blocking = RuntimeNoticeBlocking("session", "session-1"),
++        )
++        compose.setContent {
++            BlockingRuntimeNoticeStack(
++                notices = listOf(notice), respondingNoticeIds = emptySet(),
++                responseErrors = emptyMap(), canRespond = true, onRespond = { _, _, _ -> },
++            )
++        }
++        compose.onNodeWithText("Pick a color").assertIsDisplayed()
++        compose.onNodeWithText("Color 19").performScrollTo().assertIsDisplayed().performClick()
++        compose.onNodeWithText("Submit").assertIsDisplayed()
++        compose.onNodeWithText("Cancel").assertIsDisplayed()
++    }
++
++    private fun questionNotice(id: String, optionCount: Int = 2): RuntimeNotice {
++        val question = mapOf(
++            "id" to "color", "prompt" to "Pick a color", "allowCustom" to true,
++            "options" to List(optionCount) { mapOf("id" to "o_$it", "label" to "Color $it") },
++        )
++        val ui = mapOf("component" to "inputRequest", "version" to 1, "questions" to listOf(question))
++        return RuntimeNotice(
++            noticeId = id, type = "interaction", sessionId = "session-1",
++            title = "Codex needs your input", message = null, severity = "info", status = "open",
++            interactionType = "input_request", blocking = null, responseRequired = true,
++            revision = 1, updatedSeq = 1, source = mapOf("timelineItemId" to "item-1"),
++            actions = listOf(
++                RuntimeNoticeAction("submit", "Submit", "primary", RuntimeNoticeActionInput(true, null, ui), emptyMap()),
++                RuntimeNoticeAction("cancel", "Cancel", "secondary", RuntimeNoticeActionInput(false, null, null), emptyMap()),
++            ),
++            context = emptyMap(), metadata = emptyMap(), expiresAt = null,
++            createdAt = null, updatedAt = null, resolvedAt = null,
++        )
++    }
++}
