@@ -20,8 +20,10 @@ import {
   ArrowRightIcon,
   ArrowUpIcon,
   BarChart3Icon,
+  BanIcon,
   BookOpenIcon,
   CheckCheckIcon,
+  CheckCircleIcon,
   CheckIcon,
   ChevronRightIcon,
   ChevronsUpDownIcon,
@@ -127,6 +129,8 @@ import { DESKTOP_DOWNLOAD_URL } from "@/components/workbench/register-device-dia
 import { ResizeHandle } from "@/components/workbench/resize-handle"
 import { isMacPlatform } from "@/components/workbench/shortcuts-dialog"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
+import { RadarSidebarEntry, useRadarScope } from "@/components/radar/shell"
+import { radarKey } from "@/lib/radar/model"
 import { openContextMenu } from "@/lib/platform/context-menu"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 import { isDesktopLocalTarget, openLocalPathContextMenu } from "@/lib/platform/local-file-actions"
@@ -265,6 +269,7 @@ export interface SidebarResize {
 
 export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   const { t, locale } = useI18n()
+  const { radar } = useRadarScope()
   const homePaneRef = useRef<HTMLDivElement>(null)
   const detailPaneRef = useRef<HTMLDivElement>(null)
   const getHomePaneRoot = useCallback(() => homePaneRef.current, [])
@@ -527,6 +532,12 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
   const recentSectionOpen = prefs.recentSectionOpen ?? prefs.unassignedSectionOpen ?? true
 
   const isPinned = (s: SessionSummary) => s.pinned || pins.has(sessionKey(s))
+  // Session Radar follows are keyed by the same `radarKey(deviceId, sessionId)` the controller stores.
+  const followedKeys = useMemo(
+    () => new Set(radar.prefs.watches.map((w) => w.key)),
+    [radar.prefs.watches]
+  )
+  const isFollowed = (s: SessionSummary) => followedKeys.has(radarKey(s.device_id, s.id))
   const deviceName = (id: string) => devices.find((d) => d.id === id)?.name ?? id
   const isEncrypted = (id: string) =>
     Boolean(deviceTrusts[id]) || devices.find((d) => d.id === id)?.mode_hint === "encrypted"
@@ -882,6 +893,12 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         icon: isPinned(s) ? "pin-off" : "pin",
         onSelect: () => togglePin(s),
       },
+      {
+        id: "follow",
+        label: isFollowed(s) ? t("radar.unfollow") : t("radar.follow"),
+        icon: isFollowed(s) ? "ban" : "check-circle",
+        onSelect: () => radar.follow(s.device_id, s.id),
+      },
       ...(orderCtx && orderCtx.online && !isSharedDeviceId(s.device_id) && orderCtx.list.length > 1
         ? [
             {
@@ -950,6 +967,10 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         <DropdownMenuItem onClick={() => togglePin(s)}>
           {isPinned(s) ? <PinOffIcon /> : <PinIcon />}
           {isPinned(s) ? t("wb.unpin") : t("wb.pin")}
+        </DropdownMenuItem>
+        <DropdownMenuItem onClick={() => radar.follow(s.device_id, s.id)}>
+          {isFollowed(s) ? <BanIcon /> : <CheckCircleIcon />}
+          {isFollowed(s) ? t("radar.unfollow") : t("radar.follow")}
         </DropdownMenuItem>
         {orderCtx && orderCtx.online && !isSharedDeviceId(s.device_id) && orderCtx.list.length > 1 && (
           <>
@@ -2776,6 +2797,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                 </kbd>
               </SidebarMenuButton>
             </SidebarMenuItem>
+            <RadarSidebarEntry />
             {driveEnabled && driveRow}
           </SidebarMenu>
         </SidebarGroupContent>
@@ -2792,6 +2814,7 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         <SidebarGroupContent>
           <SidebarMenu>
             {newConversationRow()}
+            <RadarSidebarEntry />
             {orchesEnabled && orchesRow}
             {driveEnabled && driveRow}
           </SidebarMenu>

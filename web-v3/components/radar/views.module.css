@@ -1,0 +1,1324 @@
+/* Agents Anywhere — 会话雷达四视图样式
+ *
+ * 设计约束（Anywhere UI / web-v3 AGENTS.md）：
+ * - 无硬编码色：所有颜色来自主题语义变量（`--*`），随明暗主题切换。
+ * - 两档圆角几何：多行卡片用 superellipse(1.35)，胶囊/圆点用 round。
+ * - 类型层级固定：12px 元信息、14px 界面、16px 标题，不出现任意字号。
+ * - 移动端窄屏用容器查询自适应；扫线/卫星等动效在 prefers-reduced-motion 下降级。
+ *
+ * 雷达盘是“仪器”质感：黑底上以语义状态色（waiting/running/error/unread/idle/offline）
+ * 区分信号，协作卫星统一用 device-purple（品牌紫），绝不复用为会话状态色。
+ */
+
+/* ---- 视口容器：仪表盘骨架 -------------------------------------------------------- */
+
+.scope {
+  --rv-ink: var(--foreground);
+  --rv-ink-secondary: var(--foreground-secondary);
+  --rv-muted: var(--muted-foreground);
+  --rv-card: var(--card);
+  --rv-popover: var(--popover);
+  --rv-raised: var(--surface-raised);
+  --rv-hover: var(--surface-hover);
+  --rv-border: var(--border);
+  --rv-border-strong: var(--border-strong);
+  --rv-secondary: var(--secondary);
+  --rv-secondary-foreground: var(--secondary-foreground);
+  --rv-warning: var(--warning);
+  --rv-success: var(--success);
+  --rv-destructive: var(--destructive);
+  --rv-accent: var(--accent);
+  --rv-accent-foreground: var(--accent-foreground);
+  /* 协作卫星专用：品牌紫，独立于任何会话状态色。 */
+  --rv-team: var(--device-purple);
+  --rv-team-soft: color-mix(in oklch, var(--device-purple) 16%, transparent);
+  --rv-team-strong: color-mix(in oklch, var(--device-purple) 32%, transparent);
+  /* 仪器主强调色（扫线、运行中信号、聚焦）：语义蓝，明暗两套都清晰，
+     绝不使用 --primary —— 浅色主题下它是近黑，运行中会读成“黑色”。 */
+  --rv-signal: var(--series-1);
+
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px;
+  color: var(--rv-ink);
+  background:
+    radial-gradient(120% 100% at 12% -10%, color-mix(in oklch, var(--rv-team) 8%, transparent), transparent 58%),
+    var(--rv-card);
+  border-radius: var(--radius-card);
+  isolation: isolate;
+  overflow: hidden;
+  /* 容器查询基准：面板自身宽度（窄容器时列表等布局随之收缩）。 */
+  container-type: inline-size;
+}
+
+.scope *,
+.scope *::before,
+.scope *::after {
+  box-sizing: border-box;
+}
+
+.scope p,
+.scope h1,
+.scope h2,
+.scope h3 {
+  margin: 0;
+}
+
+.scope svg text {
+  font-family: inherit;
+}
+
+/* 仪器背景网格：极淡，只在深色下明显。 */
+.scope::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(to bottom, color-mix(in oklch, var(--rv-ink) 5%, transparent) 1px, transparent 1px),
+    linear-gradient(to right, color-mix(in oklch, var(--rv-ink) 5%, transparent) 1px, transparent 1px);
+  background-size: 40px 40px;
+  opacity: 0.55;
+}
+
+.scope > * {
+  position: relative;
+  z-index: 1;
+}
+
+/* ---- 顶部状态条 --------------------------------------------------------------- */
+
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--rv-muted);
+}
+
+.live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--rv-ink-secondary);
+}
+
+.liveDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--rv-signal);
+  box-shadow: 0 0 8px color-mix(in oklch, var(--rv-signal) 70%, transparent);
+  animation: rv-blink 3.2s ease-in-out infinite;
+}
+
+.stat {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.stat b {
+  font-weight: 600;
+  color: var(--rv-ink);
+}
+
+.statWarning {
+  color: var(--rv-warning);
+}
+
+.statWarning b {
+  color: var(--rv-warning);
+}
+
+.statUnread {
+  color: var(--rv-success);
+}
+
+.statUnread b {
+  color: var(--rv-success);
+}
+
+.legend {
+  margin-left: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+.legendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.legendDot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 6px currentColor;
+}
+
+/* ---- 雷达：图形 + 有序列表 ---------------------------------------------------- */
+
+.radar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  align-items: flex-start;
+}
+
+.radarFigure {
+  flex: 0 0 auto;
+  width: min(420px, max(260px, 48dvh), 100%);
+  margin-inline: auto;
+  min-width: 0;
+  margin-block: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.radarSvg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+  user-select: none;
+}
+
+.radarSvg text {
+  user-select: none;
+}
+
+.ring {
+  fill: none;
+  stroke: color-mix(in oklch, var(--rv-ink) 14%, transparent);
+  stroke-width: 0.7;
+  stroke-dasharray: 1 5;
+}
+
+.ringStrong {
+  fill: none;
+  stroke: color-mix(in oklch, var(--rv-ink) 20%, transparent);
+  stroke-width: 0.9;
+  stroke-dasharray: 2 6;
+  opacity: 0.8;
+}
+
+.crosshair {
+  fill: none;
+  stroke: color-mix(in oklch, var(--rv-ink) 13%, transparent);
+  stroke-width: 0.6;
+  stroke-dasharray: 1 7;
+  opacity: 0.7;
+}
+
+/* 外圈刻度：每 5° 一条次刻度，每 30° 一条主刻度，都是极淡的细线。 */
+.tickMinor {
+  fill: none;
+  stroke: color-mix(in oklch, var(--rv-ink) 12%, transparent);
+  stroke-width: 0.6;
+}
+
+.tickMajor {
+  fill: none;
+  stroke: color-mix(in oklch, var(--rv-ink) 22%, transparent);
+  stroke-width: 1;
+}
+
+/* 扫线：旋转扇区 + 亮边，营造移动光束的仪器感。 */
+.sweep {
+  transform-origin: 120px 120px;
+  animation: rv-spin 7.2s linear infinite;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.sweepTrail {
+  opacity: 0.5;
+}
+
+.sweepEdge {
+  stroke: var(--rv-signal);
+  stroke-width: 0.9;
+  opacity: 0.65;
+}
+
+/* 状态色层：状态只决定 --rv-tone，图形/标签都消费它，TSX 不出现任何色值。 */
+.toneIdle {
+  --rv-tone: var(--rv-muted);
+}
+
+.toneWaiting {
+  --rv-tone: var(--rv-warning);
+}
+
+.toneRunning {
+  --rv-tone: var(--rv-signal);
+}
+
+.toneError {
+  --rv-tone: var(--rv-destructive);
+}
+
+.toneUnread {
+  --rv-tone: var(--rv-success);
+}
+
+.toneOffline {
+  --rv-tone: color-mix(in oklch, var(--rv-muted) 80%, transparent);
+}
+
+/* 信号刻度（每颗信号向中心的短刻度线）。 */
+.stick {
+  stroke: var(--rv-tone, var(--rv-ink-secondary));
+  stroke-width: 1.4;
+  opacity: 0.72;
+}
+
+.stickActive {
+  opacity: 1;
+}
+
+.lead {
+  stroke: var(--rv-tone, var(--rv-ink-secondary));
+  stroke-width: 0.7;
+  stroke-dasharray: 2 3;
+  opacity: 0.55;
+}
+
+.azimuth {
+  stroke: var(--rv-ink);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  fill: none;
+}
+
+/* 信号点：外圈光晕、命中盘、核心。 */
+.signal {
+  cursor: pointer;
+  outline: none;
+}
+
+/* 命中盘：不可见，只为小信号提供足够大的点击面积，永远盖在视觉标记之上。 */
+.signalHit {
+  fill: transparent;
+}
+
+.signalHalo {
+  opacity: 0;
+  fill: none;
+  stroke: var(--rv-tone, var(--rv-ink-secondary));
+  stroke-width: 1;
+  transition: opacity 0.16s ease;
+}
+
+.signalCore {
+  fill: var(--rv-tone, var(--rv-ink));
+  stroke: var(--rv-card);
+  stroke-width: 0.9;
+  transition: r 0.16s ease, stroke-width 0.16s ease;
+}
+
+.signal:hover .signalHalo,
+.signal:focus .signalHalo,
+.signalIsActive .signalHalo {
+  opacity: 0.95;
+}
+
+.signal:focus .signalCore,
+.signalIsActive .signalCore {
+  stroke-width: 1.4;
+}
+
+.signal:focus-visible {
+  outline: none;
+}
+
+.signal:focus-visible .signalHalo {
+  opacity: 1;
+}
+
+.signalFocus {
+  opacity: 0;
+  fill: none;
+  stroke: var(--rv-ink);
+  stroke-width: 0.7;
+  stroke-dasharray: 2 2;
+}
+
+/* 需要留意的信号（等待/异常/离线）带脉冲，方便扫视时先看到。 */
+.signalHot .signalHalo {
+  opacity: 0.5;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: rv-pulse 3.2s ease-out infinite;
+}
+
+/* 协作卫星：只挂在被选中/聚焦的信号上，装饰性，不接收点击。 */
+.swarm {
+  pointer-events: none;
+}
+
+.swarmLink {
+  stroke: var(--rv-team);
+  stroke-width: 0.6;
+  stroke-dasharray: 1.5 2.5;
+  opacity: 0.5;
+  fill: none;
+}
+
+.swarmSatellite {
+  fill: var(--rv-card);
+  stroke: var(--rv-team);
+  stroke-width: 0.8;
+}
+
+.swarmCore {
+  fill: var(--rv-team);
+  opacity: 0.85;
+}
+
+.swarmCount {
+  font-size: 5.5px;
+  font-weight: 600;
+  fill: color-mix(in oklch, var(--rv-team) 80%, var(--rv-ink));
+  letter-spacing: 0.02em;
+}
+
+.hub {
+  fill: none;
+  stroke: color-mix(in oklch, var(--rv-ink) 18%, transparent);
+  stroke-width: 0.6;
+  stroke-dasharray: 2 4;
+}
+
+.hubCore {
+  fill: var(--rv-popover);
+  stroke: color-mix(in oklch, var(--rv-ink) 26%, transparent);
+  stroke-width: 0.8;
+}
+
+.hubNum {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  fill: var(--rv-ink);
+}
+
+.hubCap {
+  font-size: 7px;
+  letter-spacing: 0.18em;
+  fill: var(--rv-muted);
+}
+
+/* 读数条：选中信号的一句话概览。 */
+.readout {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 38px;
+  padding: 7px 10px;
+  border: 1px solid color-mix(in oklch, var(--rv-ink) 14%, transparent);
+  border-radius: var(--radius-lg);
+  background: color-mix(in oklch, var(--rv-popover) 72%, transparent);
+  text-align: left;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.readoutLink:hover {
+  border-color: color-mix(in oklch, var(--rv-signal) 45%, transparent);
+}
+
+.readoutLink:focus-visible {
+  border-color: color-mix(in oklch, var(--rv-signal) 60%, transparent);
+}
+
+.readoutMain {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.readoutName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--rv-ink);
+}
+
+.readoutSub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 15px;
+  color: var(--rv-muted);
+}
+
+.readoutGo {
+  flex: none;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: var(--rv-ink-secondary);
+}
+
+/* ---- 有序列表 --------------------------------------------------------------- */
+
+.list {
+  flex: 1 1 260px;
+  min-width: 0;
+  max-height: min(52dvh, 510px);
+  overflow-y: auto;
+  padding-right: 3px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklch, var(--rv-ink) 26%, transparent) transparent;
+}
+
+.listMore {
+  -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 22px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 22px), transparent 100%);
+}
+
+.list::-webkit-scrollbar {
+  width: 8px;
+}
+
+.list::-webkit-scrollbar-thumb {
+  background: color-mix(in oklch, var(--rv-ink) 26%, transparent);
+  border-radius: 8px;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sectionHead {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 3px 3px;
+  font-size: 11px;
+  line-height: 14px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--rv-muted);
+}
+
+.sectionHead::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(to right, color-mix(in oklch, var(--rv-ink) 14%, transparent), transparent);
+}
+
+.sectionNum {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  color: color-mix(in oklch, var(--rv-ink) 45%, transparent);
+}
+
+/* 行是容器不是按钮：打开按钮 + 独立铅笔按钮并排，别名编辑永不触发打开。
+   允许换行：成员快览要独占整行，窄屏下也不与标题/状态/打开互相挤压叠字。 */
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 4px;
+  width: 100%;
+  min-width: 0;
+  padding: 3px 4px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.row:hover {
+  background: color-mix(in oklch, var(--rv-signal) 7%, transparent);
+  border-color: color-mix(in oklch, var(--rv-signal) 22%, transparent);
+}
+
+.rowActive {
+  background: color-mix(in oklch, var(--rv-signal) 12%, transparent);
+  border-color: color-mix(in oklch, var(--rv-signal) 45%, transparent);
+}
+
+.row:focus-within {
+  background: color-mix(in oklch, var(--rv-signal) 10%, transparent);
+  border-color: color-mix(in oklch, var(--rv-signal) 40%, transparent);
+}
+
+.rowOpen {
+  /* 打开按钮保持自身文字宽度，窄屏随容器换行，不与状态标签叠字。 */
+  flex: none;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 4px;
+  border-radius: var(--radius-sm);
+  text-align: left;
+}
+
+.rowIndex {
+  flex: none;
+  width: 2.1em;
+  font-size: 11px;
+  line-height: 14px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+  color: color-mix(in oklch, var(--rv-ink) 45%, transparent);
+}
+
+.dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 7px currentColor;
+}
+
+/* 状态色作为 currentColor 供圆点/标签/图例复用（TSX 只选类名，不写色值）。 */
+.dotIdle,
+.tagIdle,
+.legendIdle {
+  color: var(--rv-muted);
+}
+
+.dotWaiting,
+.tagWaiting,
+.legendWaiting {
+  color: var(--rv-warning);
+}
+
+.dotRunning,
+.tagRunning,
+.legendRunning {
+  color: var(--rv-signal);
+}
+
+.dotError,
+.tagError,
+.legendError {
+  color: var(--rv-destructive);
+}
+
+.dotUnread,
+.tagUnread,
+.legendUnread {
+  color: var(--rv-success);
+}
+
+.dotOffline,
+.tagOffline,
+.legendOffline {
+  color: color-mix(in oklch, var(--rv-muted) 80%, transparent);
+}
+
+.rowMeta {
+  /* 保底宽度：展开成员或窄屏时标题不被压没，多余控件换到下一行。 */
+  flex: 1 1 150px;
+  min-width: 150px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.rowName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  line-height: 17px;
+  color: var(--rv-ink);
+}
+
+.rowNamePinned {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-weight: 500;
+}
+
+.rowSub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 15px;
+  color: var(--rv-muted);
+}
+
+/* 状态标签：细描边胶囊，颜色随状态（用 currentColor 复用上面的色层）。 */
+.tag {
+  flex: none;
+  padding: 0 6px;
+  height: 17px;
+  line-height: 15px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  opacity: 0.92;
+}
+
+/* 成员阶段标签：与状态同一套色层，语义独立（running/waiting/completed/...）。 */
+.memberPhase {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  font-size: 10px;
+  line-height: 14px;
+  opacity: 0.9;
+}
+
+.phaseRunning {
+  color: var(--rv-signal);
+}
+
+.phaseWaiting {
+  color: var(--rv-warning);
+}
+
+.phaseCompleted {
+  color: var(--rv-success);
+}
+
+.phaseFailed {
+  color: var(--rv-destructive);
+}
+
+.phaseCancelled,
+.phaseUnknown {
+  color: var(--rv-muted);
+}
+
+/* 协作胶囊：独立于状态色的品牌紫，可点击展开成员。 */
+.team {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 17px;
+  padding: 0 5px;
+  border: 1px solid var(--rv-team-strong);
+  border-radius: 999px;
+  background: var(--rv-team-soft);
+  font-size: 11px;
+  line-height: 15px;
+  color: color-mix(in oklch, var(--rv-team) 78%, var(--rv-ink));
+  font-variant-numeric: tabular-nums;
+}
+
+.teamLive {
+  border-color: color-mix(in oklch, var(--rv-team) 60%, transparent);
+  background: var(--rv-team-strong);
+  color: color-mix(in oklch, var(--rv-team) 88%, var(--rv-ink));
+}
+
+.teamDot {
+  flex: none;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--rv-team);
+  box-shadow: 0 0 5px var(--rv-team);
+}
+
+.teamNum {
+  font-weight: 600;
+}
+
+.teamLabel {
+  letter-spacing: 0.02em;
+}
+
+/* 行内成员快览：展开后出现。 */
+.members {
+  flex: 1 1 100%;
+  /* 独占整行：与标题/状态/打开按钮分行，窄屏也不叠字。 */
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 4px;
+  padding: 2px 4px 4px 2.2em;
+  border-top: 1px dashed color-mix(in oklch, var(--rv-ink) 14%, transparent);
+}
+
+.member {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--rv-ink-secondary);
+}
+
+.memberName {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 铅笔（别名编辑）按钮：始终可见，不依赖悬浮。 */
+.edit {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-sm);
+  color: var(--rv-muted);
+  opacity: 0.72;
+  transition: background 0.14s ease, color 0.14s ease, opacity 0.14s ease;
+}
+
+.edit:hover {
+  background: color-mix(in oklch, var(--rv-signal) 16%, transparent);
+  color: var(--rv-ink);
+  opacity: 1;
+}
+
+.edit:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.edit:disabled:hover {
+  background: none;
+}
+
+.edit svg {
+  display: block;
+  pointer-events: none;
+}
+
+/* ---- 项目矩阵 --------------------------------------------------------------- */
+
+.matrixWrap {
+  max-width: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid color-mix(in oklch, var(--rv-ink) 14%, transparent);
+  border-radius: var(--radius-lg);
+  background: color-mix(in oklch, var(--rv-popover) 70%, transparent);
+}
+
+/* 列最小宽度保证窄屏横向滚动，而非把名字挤成两个字符。 */
+.matrix {
+  display: grid;
+  grid-template-columns: minmax(132px, 176px) repeat(4, minmax(158px, 1fr));
+  min-width: 790px;
+}
+
+.matrixHead {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 10px;
+  border-bottom: 1px solid color-mix(in oklch, var(--rv-ink) 14%, transparent);
+  background: color-mix(in oklch, var(--rv-popover) 97%, transparent);
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--rv-muted);
+}
+
+.matrixHeadCorner {
+  font-size: 10px;
+  letter-spacing: 0.2em;
+  color: color-mix(in oklch, var(--rv-ink) 50%, transparent);
+}
+
+.matrixProject {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 10px;
+  border-bottom: 1px solid color-mix(in oklch, var(--rv-ink) 9%, transparent);
+  border-right: 1px solid color-mix(in oklch, var(--rv-ink) 9%, transparent);
+}
+
+.matrixProjectName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--rv-ink);
+}
+
+.matrixProjectMeta {
+  font-size: 12px;
+  line-height: 14px;
+  color: var(--rv-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.matrixCell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 7px 8px;
+  border-bottom: 1px solid color-mix(in oklch, var(--rv-ink) 9%, transparent);
+  border-right: 1px solid color-mix(in oklch, var(--rv-ink) 9%, transparent);
+}
+
+.matrix > *:nth-child(5n) {
+  border-right: 0;
+}
+
+/* 单元格：容器，容纳打开按钮与铅笔。允许换行，别名输入框独占整行。 */
+.chip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+  padding: 2px 3px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.chip:hover {
+  background: color-mix(in oklch, var(--rv-signal) 8%, transparent);
+  border-color: color-mix(in oklch, var(--rv-signal) 24%, transparent);
+}
+
+.chipActive {
+  background: color-mix(in oklch, var(--rv-signal) 12%, transparent);
+  border-color: color-mix(in oklch, var(--rv-signal) 45%, transparent);
+}
+
+.chip:focus-within {
+  background: color-mix(in oklch, var(--rv-signal) 12%, transparent);
+  border-color: color-mix(in oklch, var(--rv-signal) 45%, transparent);
+}
+
+.chipOpen {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 4px;
+  border-radius: var(--radius-sm);
+  text-align: left;
+}
+
+.chipDot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 6px currentColor;
+}
+
+.chipName {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--rv-ink);
+}
+
+.chipNone {
+  padding: 3px 6px;
+  font-size: 12px;
+  line-height: 16px;
+  color: color-mix(in oklch, var(--rv-ink) 40%, transparent);
+}
+
+.matrixFoot {
+  padding: 8px 2px 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--rv-muted);
+}
+
+/* ---- 看板视图 --------------------------------------------------------------- */
+
+.boardGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
+  gap: 12px;
+  align-items: start;
+}
+
+.boardCard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid color-mix(in oklch, var(--rv-ink) 12%, transparent);
+  border-radius: var(--radius-card);
+  background: color-mix(in oklch, var(--rv-popover) 78%, transparent);
+}
+
+.boardCardHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.boardCardTools {
+  min-width: 0;
+}
+
+.boardCardMain {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.boardCardName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--rv-ink);
+}
+
+.boardCardSub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 15px;
+  color: var(--rv-muted);
+}
+
+.boardCardTools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.boardCardBody {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* 卡片内成员区不需要行视图的左缩进与分隔线。 */
+.boardCardBody .members {
+  margin-top: 2px;
+  padding-left: 4px;
+}
+
+.boardCardFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed color-mix(in oklch, var(--rv-ink) 12%, transparent);
+}
+
+.boardCardCount {
+  font-size: 12px;
+  color: var(--rv-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 看板列：按关注清单固定分组，列内纵向流式排布。 */
+.boardColumns {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.boardColumn {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.boardColumnHead {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--rv-muted);
+}
+
+.boardColumnCount {
+  font-variant-numeric: tabular-nums;
+  color: color-mix(in oklch, var(--rv-ink) 50%, transparent);
+}
+
+/* ---- 列表视图（紧凑行） ------------------------------------------------------ */
+
+.listView {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.listRow {
+  display: flex;
+  /* 同 .row：成员快览要独占整行，窄屏允许控件换行，避免叠字。 */
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in oklch, var(--rv-ink) 10%, transparent);
+  border-radius: var(--radius-lg);
+  background: color-mix(in oklch, var(--rv-popover) 66%, transparent);
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.listRow:hover {
+  border-color: color-mix(in oklch, var(--rv-signal) 35%, transparent);
+  background: color-mix(in oklch, var(--rv-popover) 90%, transparent);
+}
+
+.listRowActive {
+  border-color: color-mix(in oklch, var(--rv-signal) 55%, transparent);
+}
+
+.listRowMain {
+  flex: 1;
+  min-width: 150px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+}
+
+.listRowName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--rv-ink);
+}
+
+.listRowSub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 15px;
+  color: var(--rv-muted);
+}
+
+.listRowTools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+/* 行内别名输入：替换原名字，最大 120 字符。 */
+.aliasInput {
+  /* 编辑态独占整行：任何视图里输入框都不与标题/按钮抢宽度。 */
+  flex: 1 1 100%;
+  width: 100%;
+  min-width: 0;
+  font: inherit;
+  font-size: 14px;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in oklch, var(--rv-signal) 55%, transparent);
+  background: var(--rv-raised);
+  color: var(--rv-ink);
+  outline: none;
+}
+
+.aliasInput:focus-visible {
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--rv-signal) 35%, transparent);
+}
+
+/* 次级图标按钮（置顶/已读/取消关注）：ghost、不描边。 */
+.iconAction {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  color: var(--rv-muted);
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.iconAction:hover {
+  background: color-mix(in oklch, var(--rv-raised) 90%, transparent);
+  color: var(--rv-ink);
+}
+
+.iconActionActive {
+  color: var(--rv-signal);
+}
+
+.iconAction svg {
+  pointer-events: none;
+}
+
+/* 打开按钮：以名字为主体，右侧箭头。 */
+.openLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  padding: 2px 4px;
+  border-radius: var(--radius-sm);
+  text-align: left;
+}
+
+/* ---- 空态 / 错误 / 响应式 ---------------------------------------------------- */
+
+.blank {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 22px 16px;
+  border: 1px dashed color-mix(in oklch, var(--rv-ink) 24%, transparent);
+  border-radius: var(--radius-lg);
+  background: color-mix(in oklch, var(--rv-popover) 50%, transparent);
+  text-align: center;
+  color: var(--rv-muted);
+}
+
+.blankTitle {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--rv-ink);
+}
+
+.blankText {
+  font-size: 12px;
+  line-height: 17px;
+}
+
+.error {
+  margin: 0;
+  padding: 6px 9px;
+  border: 1px solid color-mix(in oklch, var(--rv-destructive) 40%, transparent);
+  border-radius: var(--radius-md);
+  background: color-mix(in oklch, var(--rv-destructive) 9%, transparent);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--rv-destructive);
+}
+
+/* 容器足够窄时，列表不再固定最大高度，随内容自然铺开。 */
+@container (max-width: 760px) {
+  .radar { flex-direction: column; align-items: stretch; }
+  .rowMeta, .listRowMain { min-width: min(150px, 100%); }
+  .listRowTools, .boardCardTools { flex-wrap: wrap; max-width: 100%; }
+  .list {
+    flex: none;
+    max-height: none;
+    overflow: visible;
+  }
+
+  .listMore {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+}
+
+/* ---- 减弱动效：扫线停止、脉冲/过渡全部关闭 --------------------------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .scope *,
+  .scope *::before,
+  .scope *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .sweep {
+    opacity: 0.22;
+  }
+}
+
+@keyframes rv-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes rv-blink {
+  0%,
+  100% {
+    opacity: 0.3;
+  }
+  45% {
+    opacity: 1;
+  }
+}
+
+@keyframes rv-pulse {
+  0% {
+    transform: scale(0.62);
+    opacity: 0.75;
+  }
+  70% {
+    transform: scale(1.35);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.35);
+    opacity: 0;
+  }
+}

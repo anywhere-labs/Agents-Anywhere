@@ -1890,7 +1890,8 @@ export class DeviceTunnelManager {
     device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
     sessionId: string,
     kinds?: SlotKind[],
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: { unsupported: "throw" }
   ): AsyncGenerator<SlotsWatchEvent, void, void> {
     const stream = this.streamWithRefresh(
       device,
@@ -1907,7 +1908,7 @@ export class DeviceTunnelManager {
         yield ev
       }
     } catch (err) {
-      if (isUnsupportedSlotsMethodError(err)) {
+      if (isUnsupportedSlotsMethodError(err) && options?.unsupported !== "throw") {
         // Older Connector or legacy DSH bridge without `watch_slots`: keep the generator open until
         // the caller aborts so panel overview does not treat EOF as a disconnect reconnect loop.
         if (signal && !signal.aborted) {

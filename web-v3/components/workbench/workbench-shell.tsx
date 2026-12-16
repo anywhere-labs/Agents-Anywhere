@@ -43,6 +43,7 @@ import { MobileSingleHistoryGuard, useMobileViewportLock } from "@/components/wo
 import { NotificationMonitor } from "@/components/workbench/notification-monitor"
 import { OnboardingDialog, hasSeenOnboarding } from "@/components/workbench/onboarding-dialog"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
+import { RadarShell } from "@/components/radar/shell"
 import { RegisterDeviceDialog, type RegisterDeviceMethod } from "@/components/workbench/register-device-dialog"
 import { SettingsDialog, settingsSectionFrom, type SettingsSection } from "@/components/workbench/settings-dialog"
 import { ShortcutsDialog } from "@/components/workbench/shortcuts-dialog"
@@ -481,6 +482,9 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
       ) : (
         <WorkbenchUiContext.Provider value={ui}>
       <DesktopUpdateProvider>
+      {/* Session Radar mounts its controller exactly once for the whole workbench, so the sidebar
+          entry, the session context menus and the floating chrome all share one store. */}
+      <RadarShell>
       <SidebarProvider
         ref={shellRef}
         open={sidebarOpen}
@@ -713,6 +717,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
         />
         <NotificationMonitor />
       </SidebarProvider>
+      </RadarShell>
       </DesktopUpdateProvider>
     </WorkbenchUiContext.Provider>
       )}

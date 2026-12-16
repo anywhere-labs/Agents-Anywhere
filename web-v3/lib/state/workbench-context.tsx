@@ -5,7 +5,7 @@ import { createContext, useContext } from "react"
 import type { ControlPlaneClient } from "@/lib/mesh/control-client"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { SessionMergeState } from "@/lib/mesh/session-merge"
-import type { DesktopStateSnapshot, LanPeerInfo } from "@/lib/platform/desktop"
+import type { DesktopLocalConnection, DesktopStateSnapshot, LanPeerInfo } from "@/lib/platform/desktop"
 import type {
   ClientIdentityRecord,
   StoredAccountSession,
@@ -26,6 +26,58 @@ export interface EncryptedMeshState {
   error?: string
 }
 
+/** Bridge snapshots may carry different objects for the same route. Expiry alone is not a route change. */
+export function sameRadarLocalRoute(a: DesktopLocalConnection | null, b: DesktopLocalConnection | null): boolean {
+  return a === b || Boolean(a && b && a.deviceId === b.deviceId &&
+    a.routerUrl === b.routerUrl && a.credential === b.credential)
+}
+
+/** Local session summaries need the Desktop status and tunnel to agree before they can be attributed. */
+export function radarLocalSummaryScope(state: DesktopStateSnapshot | null, boundIds?: ReadonlySet<string>): string | null {
+  const id = state?.localConnection?.deviceId
+  const status = state?.status
+  if (!id || !state?.dataDir || !status ||
+    (status.device_id ? status.device_id !== id : boundIds?.has(id))) return null
+  return JSON.stringify([state.dataDir, status.active_profile_id, id])
+}
+
+export interface RadarLocalWatchRoute {
+  connection: DesktopLocalConnection | null
+  scope: string | null
+}
+
+/** Object identity is the epoch; never let a bare connection event borrow the previous profile. */
+export function reconcileRadarLocalWatchRoute(
+  previous: RadarLocalWatchRoute,
+  snapshot: DesktopStateSnapshot | null,
+  connection: DesktopLocalConnection | null,
+  boundIds: ReadonlySet<string>,
+): RadarLocalWatchRoute {
+  const scope = snapshot && sameRadarLocalRoute(snapshot.localConnection, connection)
+    ? radarLocalSummaryScope(snapshot, boundIds)
+    : null
+  return scope === previous.scope && sameRadarLocalRoute(previous.connection, connection)
+    ? previous
+    : { connection, scope }
+}
+
+/** Track the actual native stream lifetime; a quiet but open stream does not lose freshness. */
+export async function* observeRadarSummaryStream<T extends { type: string }>(
+  stream: AsyncIterable<T>,
+  current: () => boolean,
+  observe: (fresh: boolean) => void,
+): AsyncGenerator<T> {
+  try {
+    for await (const event of stream) {
+      if (!current()) return
+      yield event
+      if (current() && event.type === "sessions_snapshot") observe(true)
+    }
+  } finally {
+    if (current()) observe(false)
+  }
+}
+
 export interface WorkbenchContextValue {
   ready: boolean
   accounts: StoredAccountSession[]
@@ -41,6 +93,12 @@ export interface WorkbenchContextValue {
   devices: DeviceRecord[]
   /** True after the initial device snapshot (or offline local-only hydration) completes for the active account. */
   devicesLoaded: boolean
+  /** The device and session summaries belong to the current account and tunnel. False during account switches. */
+  sessionSummariesReady?: boolean
+  /** Radar-only flags; do not mark the native session list stale on a stream error. */
+  radarSummaryDisconnected?: ReadonlySet<string>
+  radarLocalSummariesReady?: boolean
+  radarLocalDeviceIds?: ReadonlySet<string>
   deviceTrusts: Record<string, ClientDeviceTrustRecord>
   encryptedMeshStates: Record<string, EncryptedMeshState>
   activateEncryptedDevice: (deviceId: string) => Promise<void>

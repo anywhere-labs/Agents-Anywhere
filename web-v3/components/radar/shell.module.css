@@ -1,0 +1,430 @@
+/* Session Radar shell chrome: mini draggable capsule, in-app alert stack, and board/search
+   popover positioning. Structural rules only; colours come from semantic theme tokens in TSX. */
+
+/* Mini floating capsule ------------------------------------------------------ */
+
+.mini {
+  position: fixed;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  -webkit-app-region: no-drag;
+  /* Anchored (no saved position): bottom-right of the viewport. */
+  right: 12px;
+  bottom: 12px;
+  touch-action: none;
+}
+
+.miniPlaced {
+  right: auto;
+  bottom: auto;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(86vw, 320px);
+  padding: 4px 6px 4px 4px;
+  border-radius: 9999px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.28);
+  transition: opacity 120ms ease, border-color 160ms ease;
+}
+
+.pillDragging {
+  cursor: grabbing;
+  transition: none;
+}
+
+.pillIdle {
+  cursor: grab;
+}
+
+.miniEmpty .pill {
+  opacity: 0.72;
+}
+
+.miniEmpty:hover .pill,
+.miniEmpty:focus-within .pill {
+  opacity: 1;
+}
+
+/* Brand mark inside the capsule */
+.brand {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 9999px;
+  background: var(--secondary);
+  color: var(--foreground);
+  flex: none;
+}
+
+.brandScan {
+  transform-origin: center;
+}
+
+.miniRunning .brandScan {
+  animation: rdc-spin 1.7s linear infinite;
+}
+
+.label {
+  font-size: 13px;
+  line-height: 1;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.statDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: currentColor;
+}
+
+.statRunning .statDot {
+  animation: rdc-pulse 2.6s ease-in-out infinite;
+}
+
+.statNewResult .statDot {
+  animation: rdc-ping 2.6s ease-out infinite;
+}
+
+.statAgents .statDot {
+  animation: rdc-pulse 2.2s ease-in-out infinite;
+}
+
+.close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 9999px;
+  color: var(--muted-foreground);
+  flex: none;
+  opacity: 0;
+  transition: opacity 120ms ease, background-color 120ms ease;
+}
+
+.mini:hover .close,
+.mini:focus-within .close {
+  opacity: 1;
+}
+
+.close:hover {
+  background: var(--secondary);
+  color: var(--foreground);
+}
+
+/* Tooltip hint that appears on hover/focus when the capsule is placed */
+.tip {
+  position: absolute;
+  right: calc(100% + 8px);
+  bottom: 50%;
+  transform: translateY(50%) translateX(4px);
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  white-space: nowrap;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 120ms ease, transform 120ms ease, visibility 120ms ease;
+}
+
+.mini:hover .tip,
+.mini:focus-within .tip {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(50%) translateX(0);
+}
+
+/* In-app alert stack --------------------------------------------------------- */
+
+.alerts {
+  position: fixed;
+  z-index: 41;
+  pointer-events: none;
+  right: 12px;
+  bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-end;
+  width: min(92vw, 360px);
+}
+
+.alertsAboveMini {
+  bottom: 84px;
+}
+
+.alert {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: 0 14px 34px rgb(0 0 0 / 0.3);
+  animation: rdc-rise 220ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.alertRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.alertTitle {
+  font-size: 13px;
+  font-weight: 500;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.alertMeta {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.alertActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.alertAction {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  padding: 2px 6px;
+  border-radius: 8px;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.alertAction:hover {
+  background: var(--secondary);
+  color: var(--foreground);
+}
+
+.alertActionPrimary {
+  color: var(--foreground);
+  font-weight: 500;
+}
+
+/* Board dialog body --------------------------------------------------------- */
+
+.boardBody {
+  -webkit-app-region: no-drag;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: min(68rem, calc(100vw - 2rem));
+  max-width: none;
+  height: min(50rem, calc(100dvh - 4.5rem));
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  gap: 12px;
+  padding: clamp(12px, 2vw, 24px);
+  overflow: hidden;
+}
+
+.boardHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.boardHeaderSpacer {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.boardViews {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.modeGroup {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+@media (max-width: 760px), (max-height: 560px) {
+  .boardBody {
+    width: calc(100vw - 1rem);
+    gap: 8px;
+    grid-template-rows: auto auto minmax(0, 1fr);
+  }
+  .boardBody [data-slot="dialog-description"],
+  .boardBody [data-slot="dialog-footer"],
+  .boardHeaderSpacer { display: none; }
+  .boardHeader { justify-content: space-between; }
+  .modeGroup button { padding-inline: 8px; }
+}
+
+@media (max-height: 400px) {
+  .boardBody { grid-template-rows: auto auto auto; overflow: auto; }
+}
+
+/* Search results list ------------------------------------------------------- */
+
+.searchInput {
+  width: 100%;
+}
+
+.searchList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.searchRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 12px;
+  text-align: left;
+  color: var(--popover-foreground);
+  transition: background-color 120ms ease;
+}
+
+.searchRow:hover,
+.searchRow[data-active="true"] {
+  background: var(--secondary);
+}
+
+.searchRowTitle {
+  font-size: 13px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.searchRowMeta {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.searchEmpty {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  padding: 8px 4px;
+}
+
+.searchHint {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  padding: 4px 2px;
+}
+
+.searchFollowed {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  padding: 2px 6px;
+  border-radius: 8px;
+  background: var(--secondary);
+}
+
+/* Keyframes ----------------------------------------------------------------- */
+
+@keyframes rdc-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes rdc-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
+  }
+}
+
+@keyframes rdc-ping {
+  0% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  70%,
+  100% {
+    opacity: 0.35;
+    transform: scale(1.5);
+  }
+}
+
+@keyframes rdc-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .brandScan,
+  .statRunning .statDot,
+  .statNewResult .statDot,
+  .statAgents .statDot,
+  .alert {
+    animation: none !important;
+  }
+}
