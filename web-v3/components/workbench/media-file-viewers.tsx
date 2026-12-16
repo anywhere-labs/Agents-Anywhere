@@ -33,6 +33,7 @@ import { Markdown } from "@/components/conversation/markdown"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { invalidateDeviceImage, useDeviceImageRevision } from "@/lib/attachments/previews"
 import { resolveMarkdownLinkTarget } from "@/lib/file-refs"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { getDesktopBridge, isDesktopApp, openDesktopTempPreview, openExternalUrl } from "@/lib/platform/desktop"
@@ -48,7 +49,10 @@ import type { DeviceRecord } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import { mimeOfPath, SVG_EXT } from "@/lib/workbench/file-lang"
 import {
+  appendCacheBustQuery,
   bytesOfReadResult,
+  concatBytes,
+  IMAGE_PDF_PREVIEW_MAX_BYTES,
   parseDelimitedTable,
   resolveRelativeDevicePath,
   RPC_READ_CHUNK_BYTES,
@@ -699,6 +703,7 @@ export const HtmlFileViewer = memo(function HtmlFileViewer({
   name,
   localPath,
   isLocalDesktop,
+  externalReloadNonce = 0,
   eof = true,
   loadedBytes,
   totalBytes,
@@ -710,6 +715,7 @@ export const HtmlFileViewer = memo(function HtmlFileViewer({
   name: string
   localPath?: string
   isLocalDesktop?: boolean
+  externalReloadNonce?: number
   eof?: boolean
   loadedBytes?: number
   totalBytes?: number
@@ -724,7 +730,7 @@ export const HtmlFileViewer = memo(function HtmlFileViewer({
 
   const sandboxAttr = allowScripts ? HTML_PREVIEW_SANDBOX_SCRIPTS : HTML_PREVIEW_SANDBOX_STATIC
   const canOpenLocalBrowser = Boolean(isLocalDesktop && isUsableLocalPath(localPath))
-  const frameKey = `${allowScripts ? "js" : "static"}:${reloadNonce}`
+  const frameKey = `${allowScripts ? "js" : "static"}:${reloadNonce}:${externalReloadNonce}`
 
   return (
     <div
@@ -1094,6 +1100,7 @@ function DeviceRelativeImage({
   basePath,
   tunnelManager,
   device,
+  refreshNonce = 0,
   className,
 }: {
   src?: string
@@ -1101,12 +1108,18 @@ function DeviceRelativeImage({
   basePath: string
   tunnelManager: DeviceTunnelManager | null
   device: TunnelDevice | null
+  refreshNonce?: number
   className?: string
 }) {
+  const { t } = useI18n()
   const resolvedPath = useMemo(
     () => (src ? resolveRelativeDevicePath(basePath, src) : null),
     [basePath, src]
   )
+  const invalidatedRev = useDeviceImageRevision(resolvedPath)
+  const [localRetry, setLocalRetry] = useState(0)
+  const effectiveRefresh = refreshNonce + localRetry + invalidatedRev
+  const forceReload = refreshNonce + localRetry > 0
   const [loadState, setLoadState] = useState<{ path: string; url?: string; failed?: boolean } | null>(null)
 
   useEffect(() => {
@@ -1114,7 +1127,13 @@ function DeviceRelativeImage({
     let alive = true
     let createdUrl: string | null = null
 
-    const toUrl = (res: { encoding: "utf8" | "base64"; content: string; eof: boolean }) => {
+    const replaceUrl = (nextUrl: string) => {
+      if (createdUrl) URL.revokeObjectURL(createdUrl)
+      createdUrl = nextUrl
+      setLoadState({ path: resolvedPath, url: nextUrl })
+    }
+
+    const toUrlFromResult = (res: { encoding: "utf8" | "base64"; content: string; eof: boolean }) => {
       if (!res.eof) return null
       const mime = mimeOfPath(resolvedPath)
       const blob =
@@ -1124,14 +1143,78 @@ function DeviceRelativeImage({
       return URL.createObjectURL(blob)
     }
 
+    const fetchFreshImage = async (hadCached: boolean) => {
+      try {
+        const first = await tunnelManager.readFile(device, resolvedPath, { maxBytes: RPC_READ_CHUNK_BYTES })
+        if (!alive) return
+        if (first.size > IMAGE_PDF_PREVIEW_MAX_BYTES) {
+          if (!hadCached) setLoadState({ path: resolvedPath, failed: true })
+          return
+        }
+        if (first.eof) {
+          sharedFilePreviewCache.set(device.id, resolvedPath, first)
+          const url = toUrlFromResult(first)
+          if (url) replaceUrl(url)
+          else if (!hadCached) setLoadState({ path: resolvedPath, failed: true })
+          return
+        }
+        const chunks: Uint8Array[] = [bytesOfReadResult(first)]
+        let offset = first.offset + first.bytes_read
+        let lastEof: boolean = first.eof
+        while (!lastEof && offset < first.size && offset < IMAGE_PDF_PREVIEW_MAX_BYTES) {
+          const next = await tunnelManager.readFile(device, resolvedPath, {
+            offsetBytes: offset,
+            maxBytes: RPC_READ_CHUNK_BYTES,
+          })
+          if (!alive) return
+          if (next.bytes_read === 0) break
+          chunks.push(bytesOfReadResult(next))
+          offset += next.bytes_read
+          lastEof = next.eof
+        }
+        if (!lastEof) {
+          if (!hadCached) setLoadState({ path: resolvedPath, failed: true })
+          return
+        }
+        const bytes = concatBytes(chunks)
+        const mime = mimeOfPath(resolvedPath)
+        replaceUrl(URL.createObjectURL(new Blob([bytes as BlobPart], { type: mime })))
+      } catch {
+        if (alive && !hadCached) setLoadState({ path: resolvedPath, failed: true })
+      }
+    }
+
+    if (forceReload) {
+      sharedFilePreviewCache.delete(device.id, resolvedPath)
+      queueMicrotask(() => {
+        if (alive) setLoadState({ path: resolvedPath })
+      })
+      void fetchFreshImage(false)
+      return () => {
+        alive = false
+        if (createdUrl) URL.revokeObjectURL(createdUrl)
+      }
+    }
+
     const cached = sharedFilePreviewCache.get(device.id, resolvedPath)
     if (cached) {
-      const url = toUrl(cached.result)
+      const url = toUrlFromResult(cached.result)
       if (url) {
         createdUrl = url
         queueMicrotask(() => {
           if (alive) setLoadState({ path: resolvedPath, url })
         })
+        // Background freshness check: if the image changed on disk since cached, seamlessly swap to fresh bytes.
+        void tunnelManager
+          .statFile(device, resolvedPath)
+          .then((stat) => {
+            if (!alive) return
+            if (stat.mtime !== cached.mtime || stat.size !== cached.size) {
+              sharedFilePreviewCache.delete(device.id, resolvedPath)
+              void fetchFreshImage(true)
+            }
+          })
+          .catch(() => undefined)
         return () => {
           alive = false
           if (createdUrl) URL.revokeObjectURL(createdUrl)
@@ -1139,38 +1222,24 @@ function DeviceRelativeImage({
       }
     }
 
-    void tunnelManager
-      .readFile(device, resolvedPath, { maxBytes: RPC_READ_CHUNK_BYTES })
-      .then((res) => {
-        if (!alive) return
-        sharedFilePreviewCache.set(device.id, resolvedPath, res)
-        const url = toUrl(res)
-        if (url) {
-          createdUrl = url
-          setLoadState({ path: resolvedPath, url })
-        } else {
-          setLoadState({ path: resolvedPath, failed: true })
-        }
-      })
-      .catch(() => {
-        if (alive) setLoadState({ path: resolvedPath, failed: true })
-      })
+    void fetchFreshImage(false)
 
     return () => {
       alive = false
       if (createdUrl) URL.revokeObjectURL(createdUrl)
     }
-  }, [device, resolvedPath, tunnelManager])
+  }, [device, effectiveRefresh, forceReload, resolvedPath, tunnelManager])
 
   const blobUrl = loadState?.path === resolvedPath ? (loadState.url ?? null) : null
   const failed = loadState?.path === resolvedPath ? Boolean(loadState.failed) : false
 
   if (!resolvedPath) {
     if (!src) return null
-    // eslint-disable-next-line @next/next/no-img-element
+    const remoteSrc = effectiveRefresh > 0 ? appendCacheBustQuery(src, effectiveRefresh) : src
     return (
+      // eslint-disable-next-line @next/next/no-img-element
       <img
-        src={src}
+        src={remoteSrc}
         alt={alt ?? ""}
         referrerPolicy="no-referrer"
         loading="lazy"
@@ -1185,6 +1254,21 @@ function DeviceRelativeImage({
       <span className="inline-flex items-center gap-1.5 rounded-lg bg-muted/60 px-2.5 py-1 text-xs text-muted-foreground">
         <ImageOffIcon className="size-3.5 shrink-0" aria-hidden />
         <span className="truncate">{alt || src}</span>
+        <button
+          type="button"
+          onClick={() => {
+            if (device) {
+              sharedFilePreviewCache.delete(device.id, resolvedPath)
+              invalidateDeviceImage(device.id, resolvedPath)
+            }
+            setLoadState({ path: resolvedPath })
+            setLocalRetry((n) => n + 1)
+          }}
+          className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-border bg-background px-1.5 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:bg-accent"
+        >
+          <RefreshCwIcon className="size-3" aria-hidden />
+          <span>{t("wb.retry")}</span>
+        </button>
       </span>
     )
   }
@@ -1210,6 +1294,7 @@ export const DeviceMarkdownPreview = memo(function DeviceMarkdownPreview({
   cwd,
   tunnelManager,
   device,
+  refreshNonce = 0,
   onOpenPath,
   threadEnv,
 }: {
@@ -1218,6 +1303,8 @@ export const DeviceMarkdownPreview = memo(function DeviceMarkdownPreview({
   cwd?: string
   tunnelManager: DeviceTunnelManager | null
   device: TunnelDevice | null
+  /** Monotonic counter bumped when the parent FilePreview is manually refreshed so embedded images bypass cache. */
+  refreshNonce?: number
   onOpenPath?: (path: string, line?: number) => void
   threadEnv?: ThreadEnv
 }) {
@@ -1227,6 +1314,7 @@ export const DeviceMarkdownPreview = memo(function DeviceMarkdownPreview({
   const markdownEnv = useMemo<ThreadEnv>(
     () => ({
       ...baseEnv,
+      imageRefreshEpoch: (baseEnv.imageRefreshEpoch ?? 0) + refreshNonce,
       sessionMeta: baseEnv.sessionMeta ?? (cwd ? { id: "", agent: "", cwd, title: "" } : undefined),
       open: (target: OpenTarget) => {
         const resolved = resolveMarkdownLinkTarget(target, path, cwd, resolveRelativeDevicePath)
@@ -1269,7 +1357,7 @@ export const DeviceMarkdownPreview = memo(function DeviceMarkdownPreview({
         openResolvedFile(resolved.path, resolved.line)
       },
     }),
-    [baseEnv, cwd, device, onOpenPath, path, threadEnv, tunnelManager]
+    [baseEnv, cwd, device, onOpenPath, path, refreshNonce, threadEnv, tunnelManager]
   )
 
   const ImageRenderer = useMemo(() => {
@@ -1281,12 +1369,13 @@ export const DeviceMarkdownPreview = memo(function DeviceMarkdownPreview({
           basePath={path}
           tunnelManager={tunnelManager}
           device={device}
+          refreshNonce={refreshNonce}
           className={className}
         />
       )
     }
     return BoundDeviceImage
-  }, [device, path, tunnelManager])
+  }, [device, path, refreshNonce, tunnelManager])
 
   return (
     <div className="min-h-0 flex-1 overflow-auto overscroll-contain [scrollbar-gutter:stable] rounded-2xl bg-background px-5 py-4 text-sm">

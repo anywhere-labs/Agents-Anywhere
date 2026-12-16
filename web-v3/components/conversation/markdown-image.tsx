@@ -17,6 +17,7 @@ import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { LocalFileOpenButton } from "@/components/workbench/local-file-actions"
+import { useDeviceImageRevision } from "@/lib/attachments/previews"
 import { driveRefOfHref } from "@/lib/drive/refs"
 import { fileRefOfHref } from "@/lib/file-refs"
 import {
@@ -27,6 +28,7 @@ import {
 import { isDesktopLocalTarget, openLocalPathContextMenu } from "@/lib/platform/local-file-actions"
 import { cn } from "@/lib/utils"
 import { mimeOfPath } from "@/lib/workbench/file-lang"
+import { appendCacheBustQuery } from "@/lib/workbench/file-preview-utils"
 import { resolveDevicePath } from "@/lib/workbench/tree"
 import { useThreadEnv } from "./env"
 
@@ -64,29 +66,42 @@ function LinkedMarkdownImage({
   const env = useThreadEnv()
   const fileRef = fileRefOfHref(src)
   const resolvedPath = fileRef ? resolveDevicePath(fileRef.path, env.sessionMeta?.cwd) : ""
+  const invalidatedRev = useDeviceImageRevision(resolvedPath || null)
+  const refreshToken = (env.imageRefreshEpoch ?? 0) + invalidatedRev
   const mime = resolvedPath ? mimeOfPath(resolvedPath) || "image/png" : "image/png"
   const immediateSrc = fileRef
-    ? (resolvedPath ? env.imageSrc(resolvedPath, mime, baseNameOf(fileRef.path)) : "") || null
-    : src
-  const [loaded, setLoaded] = useState<{ path: string; url: string | null } | null>(null)
+    ? (resolvedPath
+        ? env.imageSrc(
+            resolvedPath,
+            mime,
+            baseNameOf(fileRef.path),
+            refreshToken > 0 ? { cacheBust: refreshToken } : undefined
+          )
+        : "") || null
+    : refreshToken > 0
+      ? appendCacheBustQuery(src, refreshToken)
+      : src
+  const requestKey = `${resolvedPath}::${mime}::${refreshToken}`
+  const [loaded, setLoaded] = useState<{ key: string; url: string | null } | null>(null)
 
   useEffect(() => {
     if (!fileRef || immediateSrc || !resolvedPath || !env.loadImage) return
     let alive = true
+    const key = requestKey
     void env
       .loadImage(resolvedPath, mime)
       .then((url) => {
-        if (alive) setLoaded({ path: resolvedPath, url })
+        if (alive) setLoaded({ key, url })
       })
       .catch(() => {
-        if (alive) setLoaded({ path: resolvedPath, url: null })
+        if (alive) setLoaded({ key, url: null })
       })
     return () => {
       alive = false
     }
-  }, [env, fileRef, immediateSrc, mime, resolvedPath])
+  }, [env, fileRef, immediateSrc, mime, requestKey, resolvedPath])
 
-  const effectiveSrc = immediateSrc ?? (loaded?.path === resolvedPath ? loaded.url : null)
+  const effectiveSrc = immediateSrc ?? (loaded?.key === requestKey ? loaded.url : null)
   if (!effectiveSrc) return alt ? <span>{alt}</span> : null
 
   return (
@@ -121,21 +136,26 @@ function DeviceMarkdownImage({
   const mime = mimeOfPath(resolvedPath) || "image/png"
   const isLocalDesktop = isDesktopLocalTarget({ explicitIsLocal: env.isLocalDevice })
 
+  const invalidatedRev = useDeviceImageRevision(resolvedPath || null)
   const [retryToken, setRetryToken] = useState(0)
   const [fetched, setFetched] = useState<DeviceImageLoadState | null>(null)
   const [brokenKey, setBrokenKey] = useState<string | null>(null)
   const [zoomed, setZoomed] = useState(false)
   const [dims, setDims] = useState<{ w: number; h: number } | null>(null)
 
-  const immediateSrc = (resolvedPath ? env.imageSrc(resolvedPath, mime, fileName) : "") || null
-  const requestKey = `${resolvedPath}::${mime}::${retryToken}`
+  const refreshToken = retryToken + (env.imageRefreshEpoch ?? 0) + invalidatedRev
+  const immediateSrc =
+    (resolvedPath
+      ? env.imageSrc(resolvedPath, mime, fileName, refreshToken > 0 ? { cacheBust: refreshToken } : undefined)
+      : "") || null
+  const requestKey = `${resolvedPath}::${mime}::${refreshToken}`
 
   useEffect(() => {
     if (immediateSrc || !resolvedPath || !env.loadImage) return
     let alive = true
     const key = requestKey
     void env
-      .loadImage(resolvedPath, mime)
+      .loadImage(resolvedPath, mime, retryToken > 0 ? { force: true } : undefined)
       .then((url) => {
         if (!alive) return
         setFetched({ key, status: url ? "ready" : "error", url })
@@ -147,7 +167,7 @@ function DeviceMarkdownImage({
     return () => {
       alive = false
     }
-  }, [env, immediateSrc, mime, requestKey, resolvedPath])
+  }, [env, immediateSrc, mime, requestKey, resolvedPath, retryToken])
 
   const effectiveSrc =
     immediateSrc ?? (fetched?.key === requestKey && fetched.status === "ready" ? fetched.url : null)
@@ -205,6 +225,12 @@ function DeviceMarkdownImage({
           icon: "file",
           onSelect: openFileInPanel,
         },
+        {
+          id: "refresh-image",
+          label: t("common.refresh"),
+          icon: "refresh",
+          onSelect: retryLoad,
+        },
         ...(localEntries.length > 0 ? [{ type: "separator" as const }, ...localEntries] : []),
         { type: "separator" },
         {
@@ -239,7 +265,7 @@ function DeviceMarkdownImage({
       >
         <ImageOffIcon aria-hidden="true" className="size-3.5 shrink-0" />
         <span className="min-w-0 truncate text-foreground/85">{displayLabel}</span>
-        {resolvedPath && env.loadImage && (
+        {resolvedPath && (env.loadImage || Boolean(immediateSrc)) && (
           <button
             type="button"
             onClick={retryLoad}
@@ -323,6 +349,17 @@ function DeviceMarkdownImage({
               {dims ? ` · ${dims.w} × ${dims.h} px` : ""}
             </span>
             <div className="flex max-w-full shrink items-center gap-1">
+              {resolvedPath && (env.loadImage || Boolean(immediateSrc)) && (
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={t("common.refresh")}
+                  title={t("common.refresh")}
+                  onClick={retryLoad}
+                >
+                  <RefreshCwIcon className="size-3.5" />
+                </Button>
+              )}
               {isLocalDesktop && resolvedPath && <LocalFileOpenButton path={resolvedPath} variant="ghost" />}
               <Button
                 variant="ghost"
@@ -362,7 +399,9 @@ function RemoteMarkdownImage({
   const [zoomed, setZoomed] = useState(false)
   const [dims, setDims] = useState<{ w: number; h: number } | null>(null)
 
-  const renderKey = `${src}::${retryToken}`
+  const refreshToken = retryToken + (env.imageRefreshEpoch ?? 0)
+  const renderKey = `${src}::${refreshToken}`
+  const effectiveSrc = refreshToken > 0 ? appendCacheBustQuery(src, refreshToken) : src
   const failed = failedKey === renderKey
   const displayLabel = alt.trim() || t("md.imageNotAvailable")
   const canOpenExternal = isHttpUrl(src)
@@ -427,7 +466,7 @@ function RemoteMarkdownImage({
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             key={renderKey}
-            src={src}
+            src={effectiveSrc}
             alt={alt}
             referrerPolicy="no-referrer"
             loading="lazy"
@@ -453,7 +492,7 @@ function RemoteMarkdownImage({
           <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden overscroll-contain rounded-[calc(var(--radius-card)-0.5rem)] bg-background/40">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
-              src={src}
+              src={effectiveSrc}
               alt={alt}
               referrerPolicy="no-referrer"
               className="block h-auto max-h-[calc(80dvh-3.5rem)] w-auto max-w-full object-contain select-none"
@@ -476,19 +515,36 @@ function RemoteMarkdownImage({
               {displayLabel}
               {dims ? ` · ${dims.w} × ${dims.h} px` : ""}
             </span>
-            {canOpenExternal && (
-              <Button
-                variant="ghost"
-                size="xs"
-                onClick={() => {
-                  setZoomed(false)
-                  env.open({ kind: "url", url: src })
-                }}
-              >
-                <ExternalLinkIcon className="shrink-0" />
-                <span>{t("md.openExternalLink")}</span>
-              </Button>
-            )}
+            <div className="flex shrink-0 items-center gap-1">
+              {canOpenExternal && (
+                <>
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={t("common.refresh")}
+                    title={t("common.refresh")}
+                    onClick={() => {
+                      setFailedKey(null)
+                      setDims(null)
+                      setRetryToken((n) => n + 1)
+                    }}
+                  >
+                    <RefreshCwIcon className="size-3.5" />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => {
+                      setZoomed(false)
+                      env.open({ kind: "url", url: src })
+                    }}
+                  >
+                    <ExternalLinkIcon className="shrink-0" />
+                    <span>{t("md.openExternalLink")}</span>
+                  </Button>
+                </>
+              )}
+            </div>
           </div>
         </DialogContent>
       </Dialog>

@@ -11,6 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { OpenTarget, ThreadEnv } from "@/components/conversation/env"
 import { SidePanel, type PanelTabSpec, type PanelViewKind } from "@/components/conversation/side-panel"
 import { useMobileEmbed } from "@/components/mobile-embed/mobile-embed-providers"
+import { loadDeviceImage } from "@/lib/attachments/previews"
 import { randomUuid } from "@/lib/crypto/webcrypto"
 import { DriveTransfersProvider } from "@/lib/drive/transfers-context"
 import { fileRefOfUrl, resolveOpenTarget } from "@/lib/file-refs"
@@ -35,6 +36,7 @@ import {
   toSessionLayoutTab,
   writeCachedSessionPanel,
 } from "@/lib/workbench/panel-tabs"
+import { sharedFilePreviewCache } from "@/lib/workbench/file-preview-utils"
 import { canonicalFileTabPathKey, resolveDevicePath } from "@/lib/workbench/tree"
 
 const newPanelTabId = () => `tab:${randomUuid()}`
@@ -714,22 +716,61 @@ function EmbedPanelContent({ route }: { route: BridgeRoute }) {
       me: route.me ?? "",
       approvals: "host",
       reduceMotion: false,
-      imageSrc: (path, mime) => {
+      imageSrc: (path, mime, _name, opts) => {
         const resolved = resolveDevicePath(path, getActiveSessionCwd())
         if (deviceId && resolved) {
           if (bridge.transport === "ios") {
             const query = new URLSearchParams({ path: resolved })
             if (mime) query.set("mime", mime)
+            if (opts?.cacheBust) {
+              query.set("v", String(opts.cacheBust))
+              query.set("reload", "1")
+            }
             return `aa-app://device-file/${encodeURIComponent(deviceId)}?${query.toString()}`
           }
           if (bridge.transport === "android-webmsg" || bridge.transport === "android-jsi") {
             const query = new URLSearchParams({ path: resolved })
             if (mime) query.set("mime", mime)
+            if (opts?.cacheBust) {
+              query.set("v", String(opts.cacheBust))
+              query.set("reload", "1")
+            }
             return `https://appassets.androidplatform.net/__aa/device-file/${encodeURIComponent(deviceId)}?${query.toString()}`
           }
         }
         return ""
       },
+      loadImage:
+        tunnelManager && tunnelDevice
+          ? async (path, mime, opts) => {
+              const resolved = resolveDevicePath(path, getActiveSessionCwd())
+              if (!resolved) return null
+              if (deviceId) {
+                if (bridge.transport === "ios") {
+                  const query = new URLSearchParams({ path: resolved })
+                  if (mime) query.set("mime", mime)
+                  if (opts?.force) {
+                    query.set("v", String(Date.now()))
+                    query.set("reload", "1")
+                  }
+                  return `aa-app://device-file/${encodeURIComponent(deviceId)}?${query.toString()}`
+                }
+                if (bridge.transport === "android-webmsg" || bridge.transport === "android-jsi") {
+                  const query = new URLSearchParams({ path: resolved })
+                  if (mime) query.set("mime", mime)
+                  if (opts?.force) {
+                    query.set("v", String(Date.now()))
+                    query.set("reload", "1")
+                  }
+                  return `https://appassets.androidplatform.net/__aa/device-file/${encodeURIComponent(deviceId)}?${query.toString()}`
+                }
+              }
+              if (opts?.force) {
+                sharedFilePreviewCache.delete(tunnelDevice.id, resolved)
+              }
+              return loadDeviceImage(tunnelManager, tunnelDevice, resolved, mime, opts)
+            }
+          : undefined,
       answer: () => undefined,
       open: (target: OpenTarget) => {
         const resolved = resolveOpenTarget(target, getActiveSessionCwd())

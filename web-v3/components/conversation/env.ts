@@ -26,13 +26,15 @@ export interface ThreadEnv {
   /** `host`: the native app draws the approval buttons (its dock); the thread only marks the waiting call. */
   approvals: 'inline' | 'host'
   reduceMotion: boolean
-  /** Where an attachment's bytes come from (`aa-app://file?path=…` on mobile, a local preview on the web). */
-  imageSrc: (path: string, mime: string, name: string) => string
+  /** Where an attachment's bytes come from (`aa-app://device-file/...` on mobile, a local preview on the web). */
+  imageSrc: (path: string, mime: string, name: string, opts?: { cacheBust?: string | number }) => string
   /**
    * Where `imageSrc` has nothing yet (an image this browser did not send): read the bytes from the device and resolve
-   * an object URL, or null when it cannot be read. The web reads them over the tunnel; mobile uses `imageSrc` only.
+   * an object URL, or null when it cannot be read. Pass `{ force: true }` to bypass caches on manual refresh.
    */
-  loadImage?: (path: string, mime: string) => Promise<string | null>
+  loadImage?: (path: string, mime: string, opts?: { force?: boolean }) => Promise<string | null>
+  /** Monotonic epoch bumped by the host when manually refreshing a thread or subagent panel so image caches bust. */
+  imageRefreshEpoch?: number
   answer: (request_id: string, option_id: string, input?: unknown) => void
   open: (target: OpenTarget) => void
   /** Open a subagent's timeline in the host's side panel (when omitted, e.g. mobile embed, it expands inline). */

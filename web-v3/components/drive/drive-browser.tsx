@@ -31,7 +31,7 @@ import { DriveFilePage } from "@/components/drive/drive-file-page"
 import { driveErrorMessage, driveFolderLabel } from "@/components/drive/drive-labels"
 import { DriveMoveDialog } from "@/components/drive/drive-move-dialog"
 import { DriveNameDialog } from "@/components/drive/drive-name-dialog"
-import { DrivePreview } from "@/components/drive/drive-preview"
+import { clearDrivePreviewCache, DrivePreview } from "@/components/drive/drive-preview"
 import { DriveShareLinkDialog } from "@/components/drive/drive-share-link-dialog"
 import { DriveTransfersPanel } from "@/components/drive/drive-uploads"
 import { DriveUsage } from "@/components/drive/drive-usage"
@@ -395,6 +395,7 @@ export function DriveBrowser({
     openCreateFolder: () => nameDialog.show({ mode: "create" }),
     openUploadPicker: () => fileInput.current?.click(),
     reload: () => {
+      clearDrivePreviewCache()
       void load()
       transfers.refreshTransfers()
     },
@@ -615,7 +616,10 @@ export function DriveBrowser({
                 size="icon-sm"
                 aria-label={t("common.refresh")}
                 disabled={loading}
-                onClick={() => void load()}
+                onClick={() => {
+                  clearDrivePreviewCache()
+                  void load()
+                }}
               >
                 <RefreshCwIcon className={cn("size-4", loading && "animate-spin")} />
               </Button>

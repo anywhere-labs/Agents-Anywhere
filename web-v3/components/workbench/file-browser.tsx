@@ -73,6 +73,7 @@ import {
 } from "@/components/workbench/media-file-viewers"
 import type { StatusCapsuleItem } from "@/components/workbench/status-capsule"
 import { useStatusCapsuleNotice } from "@/components/workbench/status-capsule-context"
+import { invalidateDeviceImage, invalidateDeviceImages } from "@/lib/attachments/previews"
 import { planDriveUpload } from "@/lib/drive/entries"
 import { isActiveTransferStatus, useOptionalDriveTransfers } from "@/lib/drive/transfers-context"
 import { isMissingPathRpcError } from "@/lib/errors/rpc-error"
@@ -409,6 +410,7 @@ export function FilePreview({
   targetLine,
   lineNonce = 0,
   changeVersion = 0,
+  reloadNonce = 0,
   onSaved,
   onOpenPath,
   onOpenInNewTab,
@@ -432,6 +434,8 @@ export function FilePreview({
   lineNonce?: number
   /** Incremented by SidePanel when the Agent finishes editing this file so the preview auto-refreshes. */
   changeVersion?: number
+  /** Incremented by a parent container (e.g. SidePanel tab context menu or FileBrowser refresh) to force-invalidate cache. */
+  reloadNonce?: number
   onSaved?: () => void
   onOpenPath?: (path: string, line?: number) => void
   onOpenInNewTab?: () => void
@@ -470,24 +474,51 @@ export function FilePreview({
   const [editState, setEditState] = useState<{ path: string; draft: string } | null>(null)
   const [saving, setSaving] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
+  const [loadingFile, setLoadingFile] = useState(false)
   const [diskChanged, setDiskChanged] = useState(false)
-  const [nonce, setNonce] = useState(0)
+  const [manualRefresh, setManualRefresh] = useState<{ path: string; nonce: number }>({ path: "", nonce: 0 })
+  const [seenExternalReload, setSeenExternalReload] = useState(reloadNonce)
+  if (reloadNonce !== seenExternalReload) {
+    setSeenExternalReload(reloadNonce)
+    setManualRefresh((prev) => ({
+      path: effectivePath,
+      nonce: prev.path === effectivePath ? prev.nonce + 1 : 1,
+    }))
+  }
+  const activeRefreshNonce = manualRefresh.path === effectivePath ? manualRefresh.nonce : 0
 
   const editing = editState?.path === effectivePath
   const draft = editing ? editState.draft : ""
   const viewMode = viewModeState.key === viewKey ? viewModeState.mode : defaultViewMode
   const setViewMode = useCallback((mode: ViewMode) => setViewModeState({ key: viewKey, mode }), [viewKey])
 
+  const triggerRefresh = useCallback(() => {
+    if (device && effectivePath) {
+      sharedFilePreviewCache.delete(device.id, effectivePath)
+      invalidateDeviceImage(device.id, effectivePath)
+    }
+    setEditState(null)
+    setDiskChanged(false)
+    setManualRefresh((prev) => ({
+      path: effectivePath,
+      nonce: prev.path === effectivePath ? prev.nonce + 1 : 1,
+    }))
+  }, [device, effectivePath])
+
   // Primary load pipeline: fs_stat pre-check -> LRU cache -> chunked binary / text read.
   useEffect(() => {
     if (!tunnelManager || !device || !effectivePath || waitingForCwd) return
     let alive = true
-    const forceReload = nonce > 0
+    const forceReload = activeRefreshNonce > 0
+    if (forceReload) {
+      sharedFilePreviewCache.delete(device.id, effectivePath)
+    }
     const cachedEntry = !forceReload ? sharedFilePreviewCache.get(device.id, effectivePath) : undefined
 
     queueMicrotask(() => {
       if (!alive) return
       setDiskChanged(false)
+      setLoadingFile(true)
       if (cachedEntry) {
         setState({ path: effectivePath, payload: { kind: "ready", result: cachedEntry.result } })
       } else {
@@ -496,98 +527,108 @@ export function FilePreview({
     })
 
     const loadFile = async () => {
-      // 1. Lightweight stat pre-check (falls back gracefully if an older connector lacks fs_stat)
-      let stat: Awaited<ReturnType<DeviceTunnelManager["statFile"]>> | null = null
       try {
-        stat = await tunnelManager.statFile(device, effectivePath)
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
-        // If stat says method unsupported, fall through to direct readFile; otherwise report real fs errors.
-        if (!/unknown method|not_found.*method|unimplemented/i.test(msg)) {
-          if (alive && !cachedEntry) {
+        // 1. Lightweight stat pre-check (falls back gracefully if an older connector lacks fs_stat)
+        let stat: Awaited<ReturnType<DeviceTunnelManager["statFile"]>> | null = null
+        try {
+          stat = await tunnelManager.statFile(device, effectivePath)
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err)
+          // If stat says method unsupported, fall through to direct readFile; otherwise report real fs errors.
+          if (!/unknown method|not_found.*method|unimplemented/i.test(msg)) {
             const isDir = /is_a_directory|is a directory|EISDIR/i.test(msg)
-            setState(
-              isDir ? { path: effectivePath, payload: { kind: "directory" } } : { path: effectivePath, error: msg }
-            )
+            const isGone = /not_found|no such file|ENOENT/i.test(msg)
+            if (isDir || isGone) {
+              sharedFilePreviewCache.delete(device.id, effectivePath)
+            }
+            if (alive && (!cachedEntry || isDir || isGone)) {
+              setState(
+                isDir ? { path: effectivePath, payload: { kind: "directory" } } : { path: effectivePath, error: msg }
+              )
+            }
+            return
           }
+        }
+
+        if (!alive) return
+
+        if (stat?.is_dir) {
+          sharedFilePreviewCache.delete(device.id, effectivePath)
+          setState({ path: effectivePath, payload: { kind: "directory" } })
           return
         }
-      }
 
-      if (!alive) return
-
-      if (stat?.is_dir) {
-        setState({ path: effectivePath, payload: { kind: "directory" } })
-        return
-      }
-
-      // Skip blind 1 MiB read for known non-previewable binaries (zip, dmg, docx, sqlite, etc.)
-      if (stat && fileKind === "binary") {
-        setState({
-          path: effectivePath,
-          payload: { kind: "binary_meta", size: stat.size, mtime: stat.mtime, reason: "binary" },
-        })
-        return
-      }
-
-      // Skip read when media exceeds preview cap
-      if (stat && isMediaKind(fileKind)) {
-        const limit = mediaLimitForKind(fileKind)
-        if (stat.size > limit) {
+        // Skip blind 1 MiB read for known non-previewable binaries (zip, dmg, docx, sqlite, etc.)
+        if (stat && fileKind === "binary") {
           setState({
             path: effectivePath,
-            payload: { kind: "binary_meta", size: stat.size, mtime: stat.mtime, reason: "too_large", limit },
+            payload: { kind: "binary_meta", size: stat.size, mtime: stat.mtime, reason: "binary" },
           })
           return
         }
-      }
 
-      // Freshness cache hit: mtime & size unchanged -> zero fs_read transfer!
-      if (stat && !forceReload && cachedEntry && cachedEntry.mtime === stat.mtime && cachedEntry.size === stat.size) {
-        return
-      }
-
-      try {
-        if (isMediaKind(fileKind)) {
+        // Skip read when media exceeds preview cap
+        if (stat && isMediaKind(fileKind)) {
           const limit = mediaLimitForKind(fileKind)
-          const assembled = await readChunkedBinary(tunnelManager, device, effectivePath, limit)
-          if (!alive) return
-          if (!assembled.ok) {
+          if (stat.size > limit) {
             setState({
               path: effectivePath,
-              payload: {
-                kind: "binary_meta",
-                size: stat?.size ?? assembled.size,
-                mtime: stat?.mtime ?? assembled.mtime,
-                reason: "too_large",
-                limit,
-              },
+              payload: { kind: "binary_meta", size: stat.size, mtime: stat.mtime, reason: "too_large", limit },
             })
             return
           }
-          // Only cache single-chunk responses directly; multi-chunk assembled bytes stay in component state.
-          if (assembled.result.bytes_read <= RPC_READ_CHUNK_BYTES) {
-            sharedFilePreviewCache.set(device.id, effectivePath, assembled.result)
-          }
-          setState({
-            path: effectivePath,
-            payload: { kind: "ready", result: assembled.result, blobBytes: assembled.bytes },
-          })
+        }
+
+        // Freshness cache hit: mtime & size unchanged -> zero fs_read transfer!
+        if (stat && !forceReload && cachedEntry && cachedEntry.mtime === stat.mtime && cachedEntry.size === stat.size) {
           return
         }
 
-        const result = await tunnelManager.readFile(device, effectivePath, { maxBytes: TEXT_PREVIEW_CHUNK_BYTES })
-        if (!alive) return
-        sharedFilePreviewCache.set(device.id, effectivePath, result)
-        setState({ path: effectivePath, payload: { kind: "ready", result } })
-      } catch (err) {
-        if (!alive) return
-        const message = err instanceof Error ? err.message : String(err)
-        if (/is_a_directory|is a directory|EISDIR/i.test(message)) {
-          setState({ path: effectivePath, payload: { kind: "directory" } })
-        } else if (!cachedEntry) {
-          setState({ path: effectivePath, error: message })
+        try {
+          if (isMediaKind(fileKind)) {
+            const limit = mediaLimitForKind(fileKind)
+            const assembled = await readChunkedBinary(tunnelManager, device, effectivePath, limit)
+            if (!alive) return
+            if (!assembled.ok) {
+              setState({
+                path: effectivePath,
+                payload: {
+                  kind: "binary_meta",
+                  size: stat?.size ?? assembled.size,
+                  mtime: stat?.mtime ?? assembled.mtime,
+                  reason: "too_large",
+                  limit,
+                },
+              })
+              return
+            }
+            // Only cache single-chunk responses directly; multi-chunk assembled bytes stay in component state.
+            if (assembled.result.bytes_read <= RPC_READ_CHUNK_BYTES) {
+              sharedFilePreviewCache.set(device.id, effectivePath, assembled.result)
+            }
+            setState({
+              path: effectivePath,
+              payload: { kind: "ready", result: assembled.result, blobBytes: assembled.bytes },
+            })
+            return
+          }
+
+          const result = await tunnelManager.readFile(device, effectivePath, { maxBytes: TEXT_PREVIEW_CHUNK_BYTES })
+          if (!alive) return
+          sharedFilePreviewCache.set(device.id, effectivePath, result)
+          setState({ path: effectivePath, payload: { kind: "ready", result } })
+        } catch (err) {
+          if (!alive) return
+          const message = err instanceof Error ? err.message : String(err)
+          if (/is_a_directory|is a directory|EISDIR/i.test(message)) {
+            sharedFilePreviewCache.delete(device.id, effectivePath)
+            setState({ path: effectivePath, payload: { kind: "directory" } })
+          } else if (!cachedEntry) {
+            setState({ path: effectivePath, error: message })
+          }
         }
+      } finally {
+        if (alive) setLoadingFile(false)
       }
     }
 
@@ -595,7 +636,7 @@ export function FilePreview({
     return () => {
       alive = false
     }
-  }, [device, effectivePath, fileKind, mtime, nonce, tunnelManager, waitingForCwd])
+  }, [activeRefreshNonce, device, effectivePath, fileKind, mtime, tunnelManager, waitingForCwd])
 
   // Live freshness check when tab becomes active again or when the Agent finishes editing this file.
   const payload = state?.path === effectivePath ? state.payload : undefined
@@ -622,7 +663,11 @@ export function FilePreview({
             setDiskChanged(true)
           } else {
             sharedFilePreviewCache.delete(device.id, effectivePath)
-            setNonce((n) => n + 1)
+            invalidateDeviceImage(device.id, effectivePath)
+            setManualRefresh((prev) => ({
+              path: effectivePath,
+              nonce: prev.path === effectivePath ? prev.nonce + 1 : 1,
+            }))
           }
         }
       })
@@ -788,9 +833,13 @@ export function FilePreview({
     try {
       await tunnelManager.writeFile(device, effectivePath, draft, "utf8")
       sharedFilePreviewCache.delete(device.id, effectivePath)
+      invalidateDeviceImage(device.id, effectivePath)
       setEditState(null)
       setDiskChanged(false)
-      setNonce((n) => n + 1)
+      setManualRefresh((prev) => ({
+        path: effectivePath,
+        nonce: prev.path === effectivePath ? prev.nonce + 1 : 1,
+      }))
       onSaved?.()
       toast.success(t("panel.savedFile"))
     } catch (err) {
@@ -812,11 +861,11 @@ export function FilePreview({
         technicalDetail: error,
         action: {
           label: t("wb.retry"),
-          onClick: () => setNonce((n) => n + 1),
+          onClick: triggerRefresh,
         },
       },
     ]
-  }, [active, effectivePath, error, t])
+  }, [active, effectivePath, error, t, triggerRefresh])
   const hasStatusScope = useStatusCapsuleNotice(`file-preview:${effectivePath}`, previewErrorItems, 55)
 
   const displaySize =
@@ -1032,13 +1081,11 @@ export function FilePreview({
               variant="ghost"
               size="icon-xs"
               aria-label={t("common.refresh")}
+              aria-busy={loadingFile}
               title={t("common.refresh")}
-              onClick={() => {
-                if (device && effectivePath) sharedFilePreviewCache.delete(device.id, effectivePath)
-                setNonce((n) => n + 1)
-              }}
+              onClick={triggerRefresh}
             >
-              <RefreshCwIcon className="size-3.5" />
+              <RefreshCwIcon className={cn("size-3.5", loadingFile && "animate-spin")} />
             </Button>
 
             {payload &&
@@ -1104,12 +1151,7 @@ export function FilePreview({
             type="button"
             variant="outline"
             size="xs"
-            onClick={() => {
-              if (device && effectivePath) sharedFilePreviewCache.delete(device.id, effectivePath)
-              setEditState(null)
-              setDiskChanged(false)
-              setNonce((n) => n + 1)
-            }}
+            onClick={triggerRefresh}
           >
             <RefreshCwIcon className="size-3" />
             {t("preview.reloadFile")}
@@ -1144,8 +1186,8 @@ export function FilePreview({
             <FileTypeIcon path={effectivePath} className="size-7 stroke-[1.5] text-muted-foreground" />
             <p className="text-xs font-medium text-foreground">{t("preview.fileLoadFailed")}</p>
             {!hasStatusScope && <p className="max-w-sm break-words text-xs text-muted-foreground">{error}</p>}
-            <Button type="button" variant="outline" size="sm" onClick={() => setNonce((n) => n + 1)}>
-              <RefreshCwIcon className="size-3.5" />
+            <Button type="button" variant="outline" size="sm" onClick={triggerRefresh}>
+              <RefreshCwIcon className={cn("size-3.5", loadingFile && "animate-spin")} />
               {t("wb.retry")}
             </Button>
           </div>
@@ -1207,6 +1249,7 @@ export function FilePreview({
             cwd={cwd}
             tunnelManager={tunnelManager}
             device={device}
+            refreshNonce={activeRefreshNonce}
             onOpenPath={onOpenPath}
             threadEnv={threadEnv}
           />
@@ -1216,6 +1259,7 @@ export function FilePreview({
             name={name}
             localPath={effectivePath}
             isLocalDesktop={isLocalDesktop}
+            externalReloadNonce={activeRefreshNonce}
             eof={payload.result.eof}
             loadedBytes={payload.result.bytes_read}
             totalBytes={payload.result.size}
@@ -1267,6 +1311,7 @@ export function FileBrowser({
   device,
   initialPath,
   active = true,
+  reloadNonce = 0,
   openFile,
   onOpenFile,
   onOpenInNewTab,
@@ -1280,6 +1325,8 @@ export function FileBrowser({
   initialPath?: string
   /** False while hidden in an inactive side-panel tab so its error capsule stays scoped to the active tab. */
   active?: boolean
+  /** Incremented by SidePanel tab context menu to reload directory listings and invalidate preview caches. */
+  reloadNonce?: number
   /** Open this file (a path the conversation pointed at); `nonce` reopens it after the user went back. */
   openFile?: { path: string; nonce: number } | null
   /**
@@ -1313,6 +1360,7 @@ export function FileBrowser({
   const [error, setError] = useState<string | null>(null)
   const [missingPath, setMissingPath] = useState<string | null>(null)
   const [file, setFile] = useState<string | null>(null)
+  const [previewReloadNonce, setPreviewReloadNonce] = useState(0)
   const [showHidden, setShowHidden] = useState(false)
   const showHiddenRef = useRef(false)
   const [seenOpen, setSeenOpen] = useState<string | null>(null)
@@ -1429,6 +1477,32 @@ export function FileBrowser({
       })
     }
   }
+
+  const refreshBrowser = useCallback(() => {
+    const targetDir = listing?.path ?? missingPath ?? initialPath
+    if (device) {
+      if (targetDir) {
+        sharedFilePreviewCache.deletePrefix(device.id, targetDir)
+        invalidateDeviceImages(device.id, targetDir)
+      } else {
+        sharedFilePreviewCache.deleteDevice(device.id)
+        invalidateDeviceImages(device.id)
+      }
+      if (file) {
+        sharedFilePreviewCache.delete(device.id, file)
+        invalidateDeviceImage(device.id, file)
+      }
+    }
+    setPreviewReloadNonce((n) => n + 1)
+    void load(targetDir)
+  }, [device, file, initialPath, listing?.path, load, missingPath])
+
+  const lastExternalReloadRef = useRef(reloadNonce)
+  useEffect(() => {
+    if (reloadNonce === lastExternalReloadRef.current) return
+    lastExternalReloadRef.current = reloadNonce
+    queueMicrotask(() => refreshBrowser())
+  }, [refreshBrowser, reloadNonce])
 
   useEffect(() => {
     let alive = true
@@ -1910,7 +1984,7 @@ export function FileBrowser({
           variant="ghost"
           size="icon-xs"
           aria-label={t("common.refresh")}
-          onClick={() => void load(listing?.path ?? missingPath ?? initialPath)}
+          onClick={refreshBrowser}
         >
           <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
         </Button>
@@ -2015,6 +2089,7 @@ export function FileBrowser({
               cwd={listing?.path ?? initialPath}
               mtime={activeMtime}
               active={active}
+              reloadNonce={previewReloadNonce}
               flush={flush}
               onSaved={() => void load(listing?.path ?? initialPath)}
               onOpenPath={(nextPath) => setFile(nextPath)}
@@ -2055,6 +2130,7 @@ export function FileBrowser({
               cwd={listing?.path ?? initialPath}
               mtime={activeMtime}
               active={active}
+              reloadNonce={previewReloadNonce}
               onSaved={() => void load(listing?.path ?? initialPath)}
               onOpenPath={(nextPath) => (onOpenFile ? onOpenFile(nextPath) : setFile(nextPath))}
               onOpenInNewTab={onOpenInNewTab ? () => onOpenInNewTab(file, listing?.path ?? initialPath) : undefined}
