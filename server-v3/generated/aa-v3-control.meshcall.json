@@ -3050,7 +3050,9 @@
                   "enum": [
                     "approval",
                     "activity",
-                    "error"
+                    "error",
+                    "progress",
+                    "interrupted"
                   ],
                   "title": "Event Type",
                   "type": "string"
@@ -3118,6 +3120,42 @@
                   ],
                   "default": null,
                   "title": "Actor Role"
+                },
+                "todo_done": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Todo Done"
+                },
+                "todo_total": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Todo Total"
+                },
+                "detail": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Detail"
                 }
               },
               "required": [
@@ -3135,7 +3173,10 @@
             "agent_id",
             "title",
             "body",
-            "actor_role"
+            "actor_role",
+            "todo_done",
+            "todo_total",
+            "detail"
           ],
           "response": {
             "module": "aa_control.core.models",

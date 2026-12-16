@@ -552,6 +552,9 @@ class ControlRpcService:
         title: str | None = None,
         body: str | None = None,
         actor_role: Literal["owner", "collaborator"] | None = None,
+        todo_done: int | None = None,
+        todo_total: int | None = None,
+        detail: str | None = None,
     ) -> PushNotificationAck:
         """Enqueue a push notification for the device owner (strips content for encrypted devices)."""
         device = _require_device(ctx)
@@ -564,6 +567,9 @@ class ControlRpcService:
                 title=title,
                 body=body,
                 actor_role=actor_role,
+                todo_done=todo_done,
+                todo_total=todo_total,
+                detail=detail,
             )
             return await self._on_app_loop(
                 self._push.notify_from_device(
