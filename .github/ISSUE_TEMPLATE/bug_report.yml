@@ -1,0 +1,56 @@
+name: 问题反馈 / Bug Report
+description: 反馈程序错误或异常行为 / Report a bug or unexpected behavior
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述与复现步骤 / Description & Steps to Reproduce
+      description: 简述你遇到了什么问题、如何复现以及预期行为 / Briefly describe what happened, how to reproduce it, and what you expected
+      placeholder: |
+        1. 打开……
+        2. 点击……
+        3. 实际现象：……（预期：……）
+    validations:
+      required: true
+
+  - type: dropdown
+    id: surfaces
+    attributes:
+      label: 涉及端 / Affected Surface(s)
+      multiple: true
+      options:
+        - Desktop
+        - Web
+        - iOS
+        - Android
+        - anywhere-cli
+        - orches
+        - Server
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: 系统与版本 / OS & Version
+      description: 例如 macOS 15.4 / Desktop v3.0.0-beta.9、Android 15 等 / e.g. macOS 15.4, Desktop v3.0.0-beta.9, iOS 26
+      placeholder: "macOS / Windows / Linux / iOS / Android + 应用版本"
+    validations:
+      required: false
+
+  - type: input
+    id: agent
+    attributes:
+      label: 涉及的 Agent（选填）/ Agent Involved (Optional)
+      placeholder: "例如 Claude Code、Codex、Antigravity、Cursor 等"
+    validations:
+      required: false
+
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 日志或截图（选填）/ Logs or Screenshots (Optional)
+      description: 请注意脱敏，勿粘贴 API Key、令牌或个人敏感信息 / Please redact API keys, tokens, or personal data
+    validations:
+      required: false
