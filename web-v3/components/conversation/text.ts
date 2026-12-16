@@ -147,6 +147,34 @@ export function fileOf(t: ToolPart): string | undefined {
   return t.diffs?.[0]?.path ?? t.locations?.[0]?.path ?? fromInput
 }
 
+/**
+ * A read's text without the line numbers some agents print before each line (Claude Code: `12\tcode`; older versions
+ * `    12→code`), and the number of its first line, so the excerpt's own line numbers are not shown twice. Only when every
+ * line has one and they count up by one (a reminder the agent appended after a blank line is dropped); any other text
+ * comes back as it is.
+ */
+export function stripReadLineNumbers(text: string): { text: string; startLine?: number } {
+  const lines = text.replace(/\n$/, '').split('\n')
+  const out: string[] = []
+  let first: number | undefined
+  for (const [i, line] of lines.entries()) {
+    const m = /^ *(\d+)(?:\t|→)/.exec(line)
+    if (!m) {
+      const rest = lines.slice(i)
+      const appended = first !== undefined && /^<system-reminder>/.test(rest.find((l) => l.trim()) ?? '') && !rest[0].trim()
+      if (appended) break
+      return { text }
+    }
+    const n = Number(m[1])
+    if (first === undefined) {
+      if (n <= 0) return { text }
+      first = n
+    } else if (n !== first + i) return { text }
+    out.push(line.slice(m[0].length))
+  }
+  return first === undefined ? { text } : { text: out.join('\n'), startLine: first }
+}
+
 /** The first line a read covered, from its input or location. */
 export function startLineOf(t: ToolPart): number | undefined {
   const i = inputOf(t)
