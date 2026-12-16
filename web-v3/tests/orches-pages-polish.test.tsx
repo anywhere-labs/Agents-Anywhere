@@ -16,6 +16,15 @@ describe("Orches pages, workspace, side panel & settings polish contracts", () =
     expect(src).not.toContain('"Install failed"')
     expect(src).not.toContain('"Uninstall failed"')
     expect(src).not.toContain('"Skill install failed"')
+    // Built-in Orches Assistant closing prompt is removed from the landing page while Developer Settings keeps the toggle;
+    // the legacy deep-link notice jumps directly to Developer Settings rather than the Orches Cloud settings tab.
+    expect(src).not.toContain("assistantFooterTitle")
+    expect(src).not.toContain("assistantFooterOffDesc")
+    expect(src).not.toContain('openSettings("orches")')
+    expect(src).toContain('openSettings("developer")')
+
+    const devSrc = fs.readFileSync(path.join(ROOT, "components/workbench/settings-developer.tsx"), "utf8")
+    expect(devSrc).toContain("orchesAssistantEnabled")
   })
 
   it("moves E2EE unlock banner into normal flow with PasswordInput and fixes locked badge label", () => {

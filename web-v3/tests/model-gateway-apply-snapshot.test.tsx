@@ -3,9 +3,15 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 
+import {
+  buildDisabledAgentIdSet,
+  classifyLegacyAgentForMatrix,
+  classifyNativeAgentForMatrix,
+} from "@/components/workbench/model-gateway-apply-dialog"
 import { filterActiveMcpGrants } from "@/components/workbench/settings-dialog"
 import { messages } from "@/lib/i18n"
-import type { McpGrantView } from "@/lib/types/v3"
+import type { ModelProviderProfile } from "@/lib/providers/gateway"
+import type { McpGrantView, ProviderApiFormat } from "@/lib/types/v3"
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -89,5 +95,97 @@ describe("Sync Encryption clarity, Model Gateway UI & snapshot-once stability, a
     ]
     const active = filterActiveMcpGrants(grants, nowSec * 1000)
     expect(active.map((g) => g.id)).toEqual(["g-active", "g-active-2"])
+  })
+
+  it("filters disabled device agents out of the Model Gateway apply matrix (native & legacy)", () => {
+    const disabledSet = buildDisabledAgentIdSet([
+      { id: "claude", enabled: true },
+      { id: "codex", enabled: false },
+      { id: "qoder", enabled: false },
+    ])
+    expect(Array.from(disabledSet)).toEqual(["codex", "qoder"])
+    expect(buildDisabledAgentIdSet(null).size).toBe(0)
+
+    const activeFormats = new Set<ProviderApiFormat>(["anthropic-messages", "openai-responses"])
+
+    // Native inspection: disabled installed agent -> secondary("disabled"), never compatible
+    expect(
+      classifyNativeAgentForMatrix(
+        {
+          agent_id: "codex",
+          installed: true,
+          supports_model_config: true,
+          supported_formats: ["openai-responses"],
+        },
+        activeFormats,
+        disabledSet
+      )
+    ).toEqual({ kind: "secondary", reason: "disabled" })
+
+    // Native inspection: uninstalled takes priority even if disabled
+    expect(
+      classifyNativeAgentForMatrix(
+        {
+          agent_id: "qoder",
+          installed: false,
+          supports_model_config: true,
+          supported_formats: ["openai-responses"],
+        },
+        activeFormats,
+        disabledSet
+      )
+    ).toEqual({ kind: "secondary", reason: "not_installed" })
+
+    // Native inspection: enabled installed compatible agent -> compatible
+    expect(
+      classifyNativeAgentForMatrix(
+        {
+          agent_id: "claude",
+          installed: true,
+          supports_model_config: true,
+          supported_formats: ["anthropic-messages"],
+        },
+        activeFormats,
+        disabledSet
+      )
+    ).toEqual({ kind: "compatible", compatFormats: ["anthropic-messages"] })
+
+    // Legacy beta.7 inspection: disabled installed agent -> secondary("disabled")
+    const profile: ModelProviderProfile = {
+      id: "p1",
+      name: "Tokens",
+      kind: "custom",
+      defaultApiKey: "sk-test",
+      endpoints: [
+        { format: "openai-responses", baseUrl: "https://api.example.com/v1", enabled: true },
+        { format: "anthropic-messages", baseUrl: "https://api.example.com", enabled: true },
+      ],
+      models: [{ id: "gpt-5", enabled: true }],
+      modelMode: "manual",
+      syncedHash: "",
+      encrypted: false,
+      updatedAt: 1_800_000_000_000,
+    }
+    const caps = {
+      cc_switch_compatible: true,
+      supports_multi_model: true,
+      requires_model: false,
+      supported_formats: ["openai-responses"] as ProviderApiFormat[],
+      default_format: "openai-responses" as ProviderApiFormat,
+    }
+    expect(
+      classifyLegacyAgentForMatrix(
+        { agent_id: "codex", installed: true, capabilities: caps },
+        profile,
+        disabledSet
+      )
+    ).toEqual({ kind: "secondary", reason: "disabled" })
+    expect(
+      classifyLegacyAgentForMatrix(
+        { agent_id: "claude", installed: true, capabilities: caps },
+        profile,
+        disabledSet
+      )
+    ).toEqual({ kind: "compatible", compatFormats: ["openai-responses"] })
   })
 })
