@@ -19,7 +19,7 @@
 
 - **预置空抽屉**：`src/runtime/agent-config/vendor-drivers/`
   - 新增 Agent 原生配置驱动，或改动 `drivers.ts` 中单个 Agent 驱动超过 50 行时，**直接把该 Agent 驱动落入 `src/runtime/agent-config/vendor-drivers/<agent>.ts`**，由 `drivers.ts` 导入注册。
-- **碰了就搬一块**：任何 PR 若在 `>1500` 行的文件里新增或修改超过 50 行，顺手把这段职责迁入独立子模块，不在原文件继续横向堆叠。
+- **碰了就搬一块**：任何 PR 若在 `>1500` 行的文件里新增或修改超过 50 行，顺手把这段职责迁入独立子模块（可直接用 `node scripts/extract-module.mjs --from <src> --symbols <a,b> --to <dst>` 自动搬运声明并同步 import），不在原文件继续横向堆叠。
 
 ## 关键工程约束
 

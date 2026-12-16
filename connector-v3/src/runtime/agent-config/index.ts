@@ -1,15 +1,6 @@
 export { AgentConfigBackupStore } from "./backup-store.js";
-export {
-  AGENT_CONFIG_DRIVERS,
-  getAgentConfigDriver,
-  listAllInspectableAgentIds,
-  listConfigurableAgentIds,
-  normalizeConfigAgentId,
-  type DriverContext,
-  type NativeAgentDriver,
-  type PlannedFileOp,
-  type PlannedMutation,
-} from "./drivers.js";
+export { AGENT_CONFIG_DRIVERS, getAgentConfigDriver, listAllInspectableAgentIds, listConfigurableAgentIds, normalizeConfigAgentId } from "./drivers.js";
+export { type DriverContext, type NativeAgentDriver, type PlannedFileOp, type PlannedMutation } from "./vendor-drivers/shared.js";
 export {
   AgentConfigEngine,
   type AgentConfigAuthHint,
