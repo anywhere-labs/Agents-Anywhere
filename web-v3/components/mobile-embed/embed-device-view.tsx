@@ -195,8 +195,6 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
   const [archivedOpen, setArchivedOpen] = useState(false)
   const [projectDialog, setProjectDialog] = useState<ProjectDialogState>(null)
   const [deletingProject, setDeletingProject] = useState<DeviceProjectGroup | null>(null)
-  const [deletingSession, setDeletingSession] = useState<SessionSummary | null>(null)
-  const [deletingSessionPending, setDeletingSessionPending] = useState(false)
   const [rawSessions, setRawSessions] = useState<SessionSummary[]>([])
   const [sessionsLoaded, setSessionsLoaded] = useState(false)
   const [sessionsErrorCode, setSessionsErrorCode] = useState<string | null>(null)
@@ -555,19 +553,28 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
     })
   }
 
-  const confirmDeleteSession = async () => {
-    if (!deletingSession || !tunnelManager || !effectiveDevice) return
-    const target = deletingSession
-    setDeletingSessionPending(true)
+  const hideSession = async (target: SessionSummary) => {
+    if (!tunnelManager || !effectiveDevice) return
+    const wasPinned = Boolean(target.pinned)
     try {
-      await tunnelManager.deleteSession(effectiveDevice, target.id)
-      setDeletingSession(null)
+      await tunnelManager.setSessionHidden(effectiveDevice, target.id, true, { unpin: wasPinned })
       await loadSessions()
-      toast.success(t("common.saved"))
+      toast.success(t("conv.hiddenToast"), {
+        action: {
+          label: t("common.undo"),
+          onClick: () => {
+            void tunnelManager
+              .setSessionHidden(effectiveDevice, target.id, false)
+              .then(async () => {
+                await loadSessions()
+                toast.success(t("conv.unhiddenToast"))
+              })
+              .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
+          },
+        },
+      })
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
-    } finally {
-      setDeletingSessionPending(false)
     }
   }
 
@@ -673,7 +680,7 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
     }
     options.push({ id: "copy_id", label: t("conv.copyId"), symbol: "doc.on.doc" })
     if (online) {
-      options.push({ id: "delete", label: t("common.delete"), symbol: "trash", destructive: true })
+      options.push({ id: "hide", label: t("conv.hide"), symbol: "eye.slash" })
     }
 
     void nativeMenu({ title: s.title || t("wb.untitled"), options }, bridge).then((selected) => {
@@ -694,8 +701,8 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
       } else if (selected === "copy_id") {
         bridge.copy(s.id)
         toast.success(t("common.copied"))
-      } else if (selected === "delete") {
-        setDeletingSession(s)
+      } else if (selected === "hide") {
+        void hideSession(s)
       }
     })
   }
@@ -1354,20 +1361,6 @@ function EmbedDeviceContent({ route }: { route: BridgeRoute }) {
           setDeletingProject(null)
           await call(() => deleteDeviceProject(deviceId, targetId), t("common.saved"))
         }}
-      />
-
-      <ConfirmDialog
-        open={Boolean(deletingSession)}
-        onOpenChange={(open) => {
-          if (!open) setDeletingSession(null)
-        }}
-        title={t("conv.deleteTitle")}
-        description={t("conv.deleteDesc", { title: deletingSession?.title || t("wb.untitled") })}
-        confirmLabel={t("common.delete")}
-        cancelLabel={t("common.cancel")}
-        destructive
-        pending={deletingSessionPending}
-        onConfirm={() => void confirmDeleteSession()}
       />
     </main>
   )

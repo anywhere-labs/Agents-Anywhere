@@ -205,6 +205,11 @@ describe("Unified Hide visibility rules", () => {
     expect(headerSrc).not.toContain('t("conv.delete")')
     expect(sessionSrc).not.toContain("tunnelManager.deleteSession")
 
+    const embedDeviceSrc = readFileSync(path.join(root, "components/mobile-embed/embed-device-view.tsx"), "utf8")
+    expect(embedDeviceSrc).toContain('t("conv.hide")')
+    expect(embedDeviceSrc).not.toContain("tunnelManager.deleteSession")
+    expect(embedDeviceSrc).not.toContain('t("conv.deleteTitle")')
+
     expect(settingsSrc).toContain('id: "hidden"')
     expect(settingsSrc).toContain('data-slot="device-hidden-panel"')
     expect(settingsSrc).toContain('data-slot="hidden-project-row"')
