@@ -15,7 +15,12 @@ import { killChildProcessTree, resolveWindowsSpawnCommand } from "@anywhere-labs
 import { AAP_MESHCALL_AGENTS_SERVICE, AAP_MESHCALL_SESSIONS_SERVICE, connectMeshCall } from "@anywhere-labs/aap/meshcall";
 import { ErrorCode, Mesh, MeshCallError, Router } from "meshcall";
 import { inheritedEnv } from "../../common/child-env.js";
-import { findExecutableAsync, resolveSpawnCommand, type AsyncDirEntriesCache } from "../../common/executable.js";
+import {
+  findExecutableAsync,
+  isWindowsGuiExecutable,
+  resolveSpawnCommand,
+  type AsyncDirEntriesCache,
+} from "../../common/executable.js";
 
 export interface DshBridgeEndpointRecord {
   v: 1;
@@ -447,6 +452,17 @@ function probeDshBridgeVersion(
       platform === "win32"
         ? resolveWindowsSpawnCommand(command, [scriptPath, "--version"], { env: mergedEnv })
         : { command, args: [scriptPath, "--version"], windowsVerbatimArguments: false };
+    // Without `ELECTRON_RUN_AS_NODE=1`, spawning a Windows GUI Electron binary (e.g. `DSH NEXT.exe`)
+    // triggers `second-instance` and pulls a minimized desktop window back to the foreground.
+    if (
+      platform === "win32" &&
+      mergedEnv.ELECTRON_RUN_AS_NODE !== "1" &&
+      /\.exe$/iu.test(resolved.command) &&
+      isWindowsGuiExecutable(resolved.command)
+    ) {
+      resolve(null);
+      return;
+    }
     try {
       execFile(
         resolved.command,

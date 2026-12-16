@@ -1,4 +1,4 @@
-import { accessSync, constants, readdirSync, statSync } from "node:fs";
+import { accessSync, closeSync, constants, openSync, readdirSync, readSync, statSync } from "node:fs";
 import * as fsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -264,4 +264,56 @@ export function resolveSpawnCommand(
     };
   }
   return { file: command, args: [...args], windowsVerbatimArguments: false };
+}
+
+export type WindowsPeSubsystem = "gui" | "cui" | "other";
+
+/**
+ * Reads the Windows PE32 / PE32+ Optional Header `Subsystem` field without spawning the binary.
+ * Returns `"gui"` for `IMAGE_SUBSYSTEM_WINDOWS_GUI` (2) (e.g. Electron / desktop GUI apps like
+ * `DSH NEXT.exe`), `"cui"` for `IMAGE_SUBSYSTEM_WINDOWS_CUI` (3), `"other"` for other valid PE
+ * subsystems, or `null` when the file is unreadable or not a valid PE image with an Optional Header.
+ */
+export function inspectWindowsPeSubsystem(filePath: string): WindowsPeSubsystem | null {
+  let fd: number | undefined;
+  try {
+    const stat = statSync(filePath);
+    if (!stat.isFile() || stat.size < 64) return null;
+    fd = openSync(filePath, "r");
+    const dos = Buffer.alloc(64);
+    if (readSync(fd, dos, 0, 64, 0) < 64) return null;
+    if (dos[0] !== 0x4d || dos[1] !== 0x5a) return null;
+    const peOffset = dos.readUInt32LE(0x3c);
+    if (peOffset < 64 || peOffset + 24 > stat.size) return null;
+    const coff = Buffer.alloc(24);
+    if (readSync(fd, coff, 0, 24, peOffset) < 24) return null;
+    if (coff[0] !== 0x50 || coff[1] !== 0x45 || coff[2] !== 0x00 || coff[3] !== 0x00) return null;
+    const sizeOfOptionalHeader = coff.readUInt16LE(20);
+    const optOffset = peOffset + 24;
+    if (sizeOfOptionalHeader < 70 || optOffset + 70 > stat.size) return null;
+    const opt = Buffer.alloc(70);
+    if (readSync(fd, opt, 0, 70, optOffset) < 70) return null;
+    const magic = opt.readUInt16LE(0);
+    // 0x010b = PE32, 0x020b = PE32+; Subsystem is at offset 68 (0x44) in both layouts.
+    if (magic !== 0x010b && magic !== 0x020b) return null;
+    const subsystem = opt.readUInt16LE(68);
+    if (subsystem === 2) return "gui";
+    if (subsystem === 3) return "cui";
+    return "other";
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore close errors
+      }
+    }
+  }
+}
+
+/** Returns true when `filePath` is a Windows GUI-subsystem PE executable (Subsystem == 2). */
+export function isWindowsGuiExecutable(filePath: string): boolean {
+  return inspectWindowsPeSubsystem(filePath) === "gui";
 }
