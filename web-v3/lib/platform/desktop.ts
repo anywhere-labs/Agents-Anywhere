@@ -601,6 +601,9 @@ export interface DesktopBridge {
     show(payload: DesktopNotificationPayload): Promise<boolean>
     setBadge(count: number): Promise<void>
   }
+  readonly clipboard?: {
+    readText?: () => Promise<string>
+  }
   openExternal(url: string): Promise<void>
   showContextMenu?: (
     items: readonly NativeContextMenuItem[],

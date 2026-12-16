@@ -12,9 +12,20 @@ import { useI18n } from "@/components/i18n-provider"
 import { TerminalExtraKeys } from "@/components/terminal/extra-keys"
 import { Button } from "@/components/ui/button"
 import { openContextMenu } from "@/lib/platform/context-menu"
+import { getDesktopBridge } from "@/lib/platform/desktop"
 import { getMobileBridge, isNativeMobileBridgeActive } from "@/lib/mobile-embed/bridge"
 import { resolveTermKeyAction } from "@/lib/mobile-embed/term-keys"
-import { applyCtrl, keySequence, type ExtraKey, type KeyModifiers } from "@/lib/terminal/keys"
+import {
+  applyCtrl,
+  detectTerminalHostPlatform,
+  isTerminalTypingKey,
+  keySequence,
+  resolveTerminalClipboardShortcut,
+  terminalPasteShortcutLabel,
+  type ExtraKey,
+  type KeyModifiers,
+  type TerminalHostPlatform,
+} from "@/lib/terminal/keys"
 import {
   canType,
   controlledElsewhere,
@@ -43,6 +54,8 @@ const TOUCH_FONT = 12
 const MIN_VIEWER_FONT = 7
 /** Keystrokes within this window of a keyboard / IME / paste event count as typing (may auto-claim). */
 const TYPING_WINDOW_MS = 120
+/** Wait briefly for native browser/Electron `paste` before falling back to explicit clipboard read (zero double-paste). */
+const PASTE_FALLBACK_DELAY_MS = 80
 
 /** Holds the session created inside the effect so React can subscribe without setState-in-effect. */
 class SessionSlot {
@@ -98,11 +111,12 @@ function readTheme(host: HTMLElement): ITheme {
   return theme
 }
 
-function isTypingKey(ev: KeyboardEvent): boolean {
-  if (["Shift", "Control", "Alt", "Meta", "CapsLock"].includes(ev.key)) return false
-  // Copy shortcuts must keep working for viewers.
-  if ((ev.metaKey || ev.ctrlKey) && ["c", "C", "a", "A"].includes(ev.key)) return false
-  return true
+function currentHostPlatform(): TerminalHostPlatform {
+  return detectTerminalHostPlatform(
+    getDesktopBridge()?.platform,
+    typeof navigator === "undefined" ? undefined : navigator.platform,
+    typeof navigator === "undefined" ? undefined : navigator.userAgent,
+  )
 }
 
 async function writeClipboard(text: string): Promise<boolean> {
@@ -115,6 +129,27 @@ async function writeClipboard(text: string): Promise<boolean> {
     return true
   } catch {
     return false
+  }
+}
+
+async function readClipboardText(): Promise<{ ok: true; text: string } | { ok: false }> {
+  const desktopRead = getDesktopBridge()?.clipboard?.readText
+  if (desktopRead) {
+    try {
+      const text = await desktopRead()
+      return { ok: true, text: typeof text === "string" ? text : "" }
+    } catch {
+      // Older Desktop shells or restricted contexts fall through to the Web Clipboard API.
+    }
+  }
+  if (typeof navigator === "undefined" || !navigator.clipboard?.readText) {
+    return { ok: false }
+  }
+  try {
+    const text = await navigator.clipboard.readText()
+    return { ok: true, text }
+  } catch {
+    return { ok: false }
   }
 }
 
@@ -166,6 +201,8 @@ export function TerminalView({
   const termRef = useRef<Terminal | null>(null)
   /** Re-measure; `explicit` lifts a keep-size lock (the "fit to my window" button). */
   const relayoutRef = useRef<((explicit?: boolean) => void) | null>(null)
+  /** Route programmatic pastes through xterm.js (`term.paste`) with fresh typing intent. */
+  const pasteTextRef = useRef<((text: string) => void) | null>(null)
   // The list refreshes TerminalInfo after every resize; only the first size seeds the instance.
   const initialSizeRef = useRef({ cols: info.cols, rows: info.rows })
   const [slot] = useState(() => new SessionSlot())
@@ -398,15 +435,76 @@ export function TerminalView({
 
       // ── Input ──
       let lastTypingAt = -Infinity
+      let nativePasteSeq = 0
+      let pasteFallbackTimer: number | null = null
+      const clearPasteFallback = () => {
+        if (pasteFallbackTimer !== null) {
+          window.clearTimeout(pasteFallbackTimer)
+          pasteFallbackTimer = null
+        }
+      }
+      cleanups.push(clearPasteFallback)
+
       const markTyping = () => {
         lastTypingAt = performance.now()
       }
+      const pasteText = (text: string) => {
+        if (!text || !canType(session.getState())) return
+        if (ctrlRef.current) setCtrl(false)
+        markTyping()
+        term.paste(text)
+        term.focus()
+      }
+      pasteTextRef.current = pasteText
+      cleanups.push(() => {
+        if (pasteTextRef.current === pasteText) pasteTextRef.current = null
+      })
+
+      const hostPlatform = currentHostPlatform()
+      term.attachCustomKeyEventHandler((ev) => {
+        const action = resolveTerminalClipboardShortcut(ev, hostPlatform)
+        if (action === "copy") {
+          if (ev.type === "keydown" && term.hasSelection()) {
+            const text = term.getSelection()
+            if (text) {
+              ev.preventDefault()
+              void writeClipboard(text).then((ok) => ok && flashCopied())
+            }
+          }
+          return false
+        }
+        if (action === "paste") {
+          if (ev.type === "keydown" && !ev.repeat && canType(session.getState())) {
+            const seqBefore = nativePasteSeq
+            clearPasteFallback()
+            pasteFallbackTimer = window.setTimeout(() => {
+              pasteFallbackTimer = null
+              if (disposed || nativePasteSeq !== seqBefore || !canType(session.getState())) return
+              void readClipboardText().then((res) => {
+                if (disposed || nativePasteSeq !== seqBefore || !res.ok || !res.text) return
+                pasteText(res.text)
+              })
+            }, PASTE_FALLBACK_DELAY_MS)
+          }
+          return false
+        }
+        return true
+      })
+
       const onKeyDown = (ev: KeyboardEvent) => {
         markTyping()
-        if (!canType(session.getState()) && isTypingKey(ev)) session.noteBlockedTyping()
+        if (!canType(session.getState()) && isTerminalTypingKey(ev)) session.noteBlockedTyping()
+      }
+      const onPaste = () => {
+        nativePasteSeq += 1
+        clearPasteFallback()
+        if (ctrlRef.current) setCtrl(false)
+        markTyping()
       }
       termEl.addEventListener("keydown", onKeyDown, true)
-      for (const type of ["compositionend", "paste", "beforeinput"] as const) {
+      termEl.addEventListener("paste", onPaste, true)
+      cleanups.push(() => termEl.removeEventListener("paste", onPaste, true))
+      for (const type of ["compositionend", "beforeinput"] as const) {
         termEl.addEventListener(type, markTyping, true)
         cleanups.push(() => termEl.removeEventListener(type, markTyping, true))
       }
@@ -426,8 +524,9 @@ export function TerminalView({
         binarySub.dispose()
       })
 
-      // Copy on selection (mouse). Touch uses the long-press toolbar instead.
-      const onMouseUp = () => {
+      // Copy on left-button mouse selection. Ignore right/middle clicks so context-menu pasting never clobbers the clipboard.
+      const onMouseUp = (ev: MouseEvent) => {
+        if (ev.button !== 0) return
         if (!term.hasSelection()) return
         const text = term.getSelection()
         if (text) void writeClipboard(text).then((ok) => ok && flashCopied())
@@ -589,6 +688,20 @@ export function TerminalView({
     else toast.error(t("common.copyFailed"))
   }
 
+  const handlePasteClipboard = async () => {
+    const res = await readClipboardText()
+    if (!res.ok) {
+      termRef.current?.focus()
+      toast.error(t("terminal.pasteFailed", { shortcut: terminalPasteShortcutLabel(currentHostPlatform()) }))
+      return
+    }
+    if (res.text) {
+      pasteTextRef.current?.(res.text)
+    } else {
+      termRef.current?.focus()
+    }
+  }
+
   const status = state?.status ?? "connecting"
   const typing = state ? canType(state) : false
   const elsewhere = state ? controlledElsewhere(state) : false
@@ -657,16 +770,7 @@ export function TerminalView({
                 label: t("contextMenu.paste"),
                 icon: "clipboard-paste",
                 disabled: !typing || !session,
-                onSelect: () =>
-                  void navigator.clipboard
-                    ?.readText()
-                    .then((text) => {
-                      if (text && session) {
-                        session.input(text, { intent: "type" })
-                        term?.focus()
-                      }
-                    })
-                    .catch(() => undefined),
+                onSelect: () => void handlePasteClipboard(),
               },
               {
                 id: "select-all",

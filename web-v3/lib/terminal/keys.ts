@@ -100,3 +100,95 @@ export function applyCtrl(data: string): string {
   if (ch === "7" || ch === "/" || ch === "-") return "\x1f"
   return data
 }
+
+export type TerminalHostPlatform = "mac" | "windows" | "other"
+export type TerminalClipboardShortcut = "paste" | "copy" | null
+
+export interface TerminalKeyEventLike {
+  type?: string
+  key: string
+  code?: string
+  ctrlKey: boolean
+  shiftKey: boolean
+  altKey: boolean
+  metaKey: boolean
+}
+
+export function detectTerminalHostPlatform(
+  desktopPlatform?: string | null,
+  navigatorPlatform?: string | null,
+  userAgent?: string | null,
+): TerminalHostPlatform {
+  const dp = desktopPlatform?.trim().toLowerCase() ?? ""
+  if (dp === "darwin") return "mac"
+  if (dp === "win32") return "windows"
+  if (dp) return "other"
+
+  const np = navigatorPlatform?.trim() ?? ""
+  if (np) {
+    if (/mac|iphone|ipad|ipod/i.test(np)) return "mac"
+    if (/win/i.test(np)) return "windows"
+    return "other"
+  }
+
+  const ua = userAgent?.trim() ?? ""
+  if (/mac|iphone|ipad|ipod/i.test(ua)) return "mac"
+  if (/win/i.test(ua)) return "windows"
+  return "other"
+}
+
+export function terminalPasteShortcutLabel(platform: TerminalHostPlatform): string {
+  return platform === "mac" ? "⌘V" : platform === "windows" ? "Ctrl+V" : "Ctrl+Shift+V"
+}
+
+function matchesLetterKey(ev: TerminalKeyEventLike, letter: string, code: string): boolean {
+  const key = ev.key.toLowerCase()
+  if (key === letter) return true
+  // Support IME ("Process") and non-Latin keyboard layouts (e.g. Cyrillic) without misclassifying Latin layouts like Dvorak.
+  return ev.code === code && (ev.key === "Process" || !/^[a-z]$/i.test(ev.key))
+}
+
+function isInsertKey(ev: TerminalKeyEventLike): boolean {
+  return ev.key === "Insert" || ev.code === "Insert"
+}
+
+/**
+ * Classifies keyboard shortcuts that should be handled as clipboard actions rather than forwarded to the PTY
+ * by xterm.js:
+ * - Windows: `Ctrl+V`, `Ctrl+Shift+V`, `Shift+Insert` paste; `Ctrl+Shift+C`, `Ctrl+Insert` copy.
+ * - Linux / other non-Mac: `Ctrl+Shift+V`, `Shift+Insert` paste; `Ctrl+Shift+C`, `Ctrl+Insert` copy
+ *   (keeping `Ctrl+V` as `\x16` for Unix shells / Vim).
+ * - macOS: returns `null` (`Cmd+C` / `Cmd+V` are already left to the OS by xterm.js, and `Ctrl+V` stays `\x16`).
+ */
+export function resolveTerminalClipboardShortcut(
+  ev: TerminalKeyEventLike,
+  platform: TerminalHostPlatform,
+): TerminalClipboardShortcut {
+  if (platform === "mac" || ev.altKey || ev.metaKey) return null
+
+  if (ev.ctrlKey && !ev.shiftKey) {
+    if (platform === "windows" && matchesLetterKey(ev, "v", "KeyV")) return "paste"
+    if (isInsertKey(ev)) return "copy"
+    return null
+  }
+
+  if (ev.ctrlKey && ev.shiftKey) {
+    if (matchesLetterKey(ev, "v", "KeyV")) return "paste"
+    if (matchesLetterKey(ev, "c", "KeyC")) return "copy"
+    return null
+  }
+
+  if (!ev.ctrlKey && ev.shiftKey && isInsertKey(ev)) {
+    return "paste"
+  }
+
+  return null
+}
+
+/** Whether a keydown counts as typing intent (as opposed to modifiers or viewer copy/select-all shortcuts). */
+export function isTerminalTypingKey(ev: TerminalKeyEventLike): boolean {
+  if (["Shift", "Control", "Alt", "Meta", "CapsLock"].includes(ev.key)) return false
+  if ((ev.metaKey || ev.ctrlKey) && ["c", "C", "a", "A"].includes(ev.key)) return false
+  if (ev.ctrlKey && !ev.shiftKey && !ev.altKey && !ev.metaKey && isInsertKey(ev)) return false
+  return true
+}

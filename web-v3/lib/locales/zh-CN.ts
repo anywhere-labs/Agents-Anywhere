@@ -794,6 +794,7 @@ export const zhCN: Messages = {
   "terminal.rejected": "输入未送达：控制权已变更。",
   "terminal.copy": "复制",
   "terminal.copied": "已复制",
+  "terminal.pasteFailed": "无法读取剪贴板，请按 {shortcut} 粘贴。",
   "terminal.selectToAttach": "选择一个终端以连接。",
   "terminal.viewers": "{count} 个连接",
   "terminal.exitedBadge": "已退出",
