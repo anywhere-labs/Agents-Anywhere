@@ -684,6 +684,63 @@ public data class DeviceWatchEvent(
     val update: DeviceInstallUpdateResponseDeviceRemoteUpdateState? = null,
 )
 
+@Serializable
+public class DeviceServiceWatchLoadRequest()
+
+@Serializable
+public data class DeviceLoadMemoryPart(
+    val key: String,
+    val bytes: Double,
+)
+
+@Serializable
+public data class DeviceLoadVolume(
+    val id: String,
+    val name: String,
+    val mount: String,
+    @SerialName("used_bytes") val usedBytes: Double,
+    @SerialName("total_bytes") val totalBytes: Double,
+)
+
+@Serializable
+public data class DeviceLoadNetInterface(
+    val id: String,
+    val name: String,
+    @SerialName("rx_bytes_per_sec") val rxBytesPerSec: Double,
+    @SerialName("tx_bytes_per_sec") val txBytesPerSec: Double,
+    @SerialName("is_default") val isDefault: Boolean,
+)
+
+@Serializable
+public data class DeviceLoadGpu(
+    val name: String,
+    @SerialName("utilization_percent") val utilizationPercent: Double,
+    @SerialName("memory_used_bytes") val memoryUsedBytes: Double? = null,
+    @SerialName("memory_total_bytes") val memoryTotalBytes: Double? = null,
+    @SerialName("temperature_c") val temperatureC: Double? = null,
+    @SerialName("power_watts") val powerWatts: Double? = null,
+    @SerialName("core_count") val coreCount: Long? = null,
+)
+
+@Serializable
+public data class DeviceLoadSample(
+    @SerialName("sampled_at") val sampledAt: String,
+    @SerialName("interval_ms") val intervalMs: Long,
+    @SerialName("cpu_percent") val cpuPercent: Double,
+    @SerialName("cpu_cores") val cpuCores: List<Double>,
+    @SerialName("load_avg") val loadAvg: List<Double>?,
+    @SerialName("memory_total_bytes") val memoryTotalBytes: Double,
+    @SerialName("memory_used_bytes") val memoryUsedBytes: Double,
+    @SerialName("memory_breakdown") val memoryBreakdown: List<DeviceLoadMemoryPart>? = null,
+    @SerialName("swap_used_bytes") val swapUsedBytes: Double? = null,
+    @SerialName("swap_total_bytes") val swapTotalBytes: Double? = null,
+    val disks: List<DeviceLoadVolume>? = null,
+    @SerialName("disk_read_bytes_per_sec") val diskReadBytesPerSec: Double? = null,
+    @SerialName("disk_write_bytes_per_sec") val diskWriteBytesPerSec: Double? = null,
+    val network: List<DeviceLoadNetInterface>? = null,
+    val gpus: List<DeviceLoadGpu>? = null,
+)
+
 /** Device info, global settings, live state watch stream, persistent projects, symmetrical filesystem & Git access, attachments/drive transfers, and paired client management. */
 public class DeviceClient(private val rpc: MeshCallRpc, private val boundInstance: String) {
     /** A view of this client with [options] applied to every call. */
@@ -1057,6 +1114,15 @@ public class DeviceClient(private val rpc: MeshCallRpc, private val boundInstanc
     @JvmOverloads
     public fun watchAsync(observer: StreamObserver<DeviceWatchEvent>, options: CallOptions = CallOptions.DEFAULT): CallHandle =
         rpc.observe(watch(options), observer)
+
+    /** Stream live host load about every two seconds while subscribed: CPU overall and per core, load average, memory breakdown and swap, volumes, disk and per-interface network rates, and GPUs where the platform can read them. Nothing is sampled while no one watches. */
+    public fun watchLoad(options: CallOptions = CallOptions.DEFAULT): Flow<DeviceLoadSample> =
+        rpc.serverStream(SERVICE_NAME, "watch_load", DeviceServiceWatchLoadRequest(), serializer<DeviceServiceWatchLoadRequest>(), serializer<DeviceLoadSample>(), options.withInstance(boundInstance))
+
+    /** [watchLoad] for Java: items go to [observer]. */
+    @JvmOverloads
+    public fun watchLoadAsync(observer: StreamObserver<DeviceLoadSample>, options: CallOptions = CallOptions.DEFAULT): CallHandle =
+        rpc.observe(watchLoad(options), observer)
 
     public companion object {
         /** The service these calls address. */
