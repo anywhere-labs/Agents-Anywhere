@@ -246,6 +246,7 @@ function checkLinksAndHygiene(config) {
         rawTarget.startsWith("http://") ||
         rawTarget.startsWith("https://") ||
         rawTarget.startsWith("mailto:") ||
+        rawTarget.startsWith("blob:") ||
         rawTarget.startsWith("#") ||
         rawTarget.startsWith("drive:/") ||
         rawTarget.startsWith("aa-lan://") ||
