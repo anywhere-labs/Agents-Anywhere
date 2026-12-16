@@ -64,6 +64,23 @@ Hierarchy comes from a few steps used the same way everywhere, then weight and c
 - The left sidebar (`components/ui/sidebar.tsx`, offcanvas) folds away with ⌘B or the button in its header; while folded, `SidebarReopen` keeps a sidebar button and a new-conversation button at the top left. Its width comes from the shell (`--sidebar-width`), dragged by the right edge, double-click for the default; both are kept in this browser (`aa.sidebar.*`).
 - Right-hand panels use `Dock` (`components/workbench/dock.tsx`): docked beside the page (pushing it over) or, when there is no room, over it; they slide in and out whole with `DOCK_EASE` and are resized by the left edge. Orches docks from 1024px (⌘J or its sidebar row); the conversation side panel docks while the thread keeps 520px. Phones use bottom sheets.
 
+## Structural Evolution & Good/Bad Examples
+
+新功能与重构遵循「做对更省事、碰了就搬一块」：
+
+- **Good examples (follow these)**:
+  - Pure protocol / state utilities: `lib/mesh/pairing.ts` (211L), `lib/mesh/session-merge.ts` (471L), `lib/terminal/session.ts` — framework-free, single responsibility, easy unit tests.
+  - Layered feature modules: `lib/drive/*` + `components/drive/*` — pure domain logic cleanly separated from React views.
+- **Anti-patterns (do NOT keep expanding)**:
+  - `lib/mesh/device-tunnel.ts` (3437L) — mixes transport pool / reconnect state machine with domain RPC wrappers.
+  - `components/workbench/workbench-sidebar.tsx` (3578L)
+  - `app/(workbench)/sessions/[deviceId]/[sessionId]/page.tsx` (3002L)
+  - `lib/state/workbench-provider.tsx` (2909L) & `lib/state/assistant-context.tsx` (2890L)
+- **Preset empty drawer**: `lib/mesh/tunnel/`
+  - Adding new device-tunnel transport / RPC helpers, or modifying >50 lines of `lib/mesh/device-tunnel.ts`, should extract that responsibility into `lib/mesh/tunnel/<unit>.ts` rather than appending to `device-tunnel.ts`.
+- **Touch-and-move rule**: Any PR modifying >50 lines in a `>1500`-line file should move the touched slice into a focused sibling module.
+- **Hard wall — no vacuous guard tests**: File-scanning guard tests (such as `tests/design-discipline.test.ts`) MUST assert that their scanned target set is non-empty (`> 0`). Never keep a regex/AST guard that silently matches 0 call sites and passes vacuously.
+
 ## Verification
 
 ```bash

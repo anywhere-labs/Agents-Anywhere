@@ -4,6 +4,7 @@ import json
 import os
 from dataclasses import dataclass, field
 from typing import Any, Literal
+from urllib.parse import urlparse
 
 from aa_control.core.assistant import (
     DEFAULT_MAX_CONVERSATION_BYTES,
@@ -21,6 +22,20 @@ from aa_control.core.oidc import ALLOWED_OIDC_ALGORITHMS, DEFAULT_OIDC_ALGORITHM
 from aa_control.core.previews import PreviewPolicyDefaults
 
 AuthMode = Literal["local", "oidc"]
+
+MIN_CONTROL_SECRET_LENGTH = 16
+INSECURE_SECRET_PLACEHOLDERS: frozenset[str] = frozenset(
+    {
+        "aa-control-dev-secret",
+        "change-me",
+        "change-me-jwt-signing-secret-at-least-32-bytes",
+    }
+)
+
+
+def _is_loopback_origin(url: str) -> bool:
+    host = (urlparse(url).hostname or "").strip().lower()
+    return host in {"127.0.0.1", "localhost", "::1"}
 
 
 @dataclass(frozen=True)
@@ -500,7 +515,8 @@ class ControlSettings:
     mcp_access_token_ttl_seconds: int = 3600
     mcp_auth_code_ttl_seconds: int = 300
     password_iterations: int = 120_000
-    cors_origins: tuple[str, ...] = ("*",)
+    cors_origins: tuple[str, ...] = ()
+    allow_insecure_defaults: bool = False
     oauth_provider: OAuthProviderConfig | None = None
     terms_url: str | None = None
     privacy_url: str | None = None
@@ -510,6 +526,19 @@ class ControlSettings:
             raise ValueError(f"unsupported auth_mode: {self.auth_mode!r} (expected 'local' or 'oidc')")
         if self.auth_mode == "oidc" and self.oidc_auth is None:
             raise ValueError("oidc_auth configuration is required when auth_mode='oidc'")
+        cleaned_secret = (self.secret_key or "").strip()
+        if not cleaned_secret:
+            raise ValueError("AA_CONTROL_SECRET (secret_key) must be non-empty")
+        if not self.allow_insecure_defaults and cleaned_secret.lower() in INSECURE_SECRET_PLACEHOLDERS:
+            raise ValueError(
+                "AA_CONTROL_SECRET must not use a default/example placeholder secret; "
+                "generate a strong random secret (>= 16 chars) or set AA_CONTROL_ALLOW_INSECURE_DEFAULTS=1 for local dev"
+            )
+        if not self.allow_insecure_defaults and any(origin.strip() == "*" for origin in self.cors_origins):
+            raise ValueError(
+                "AA_CONTROL_CORS_ORIGINS must not contain '*' with credentialed CORS; "
+                "configure explicit origin(s) or set AA_CONTROL_ALLOW_INSECURE_DEFAULTS=1 for local dev"
+            )
         object.__setattr__(self, "default_entitlements", sanitize_entitlements(self.default_entitlements))
         cleaned_web_origin = (self.web_origin or "").strip().rstrip("/") or None
         object.__setattr__(self, "web_origin", cleaned_web_origin)
@@ -529,12 +558,21 @@ class ControlSettings:
             "AA_CONTROL_REDIS_URL",
             os.environ.get("AGENT_SERVER_REDIS_URL", "redis://127.0.0.1:56379/0"),
         )
-        secret_key = os.environ.get(
-            "AA_CONTROL_SECRET",
-            os.environ.get("AGENT_SERVER_SECRET", "aa-control-dev-secret"),
-        )
         public_origin = os.environ.get("AA_CONTROL_PUBLIC_ORIGIN", "http://127.0.0.1:8080").rstrip("/")
         web_origin = os.environ.get("AA_CONTROL_WEB_ORIGIN", "").strip().rstrip("/") or None
+        allow_insecure_defaults = _env_bool("AA_CONTROL_ALLOW_INSECURE_DEFAULTS", default=False)
+        raw_secret = (os.environ.get("AA_CONTROL_SECRET") or os.environ.get("AGENT_SERVER_SECRET") or "").strip()
+        if not raw_secret or raw_secret.lower() in INSECURE_SECRET_PLACEHOLDERS or len(raw_secret) < MIN_CONTROL_SECRET_LENGTH:
+            if allow_insecure_defaults and _is_loopback_origin(public_origin):
+                secret_key = raw_secret or "aa-control-dev-secret"
+            else:
+                raise ValueError(
+                    "AA_CONTROL_SECRET must be set to a strong non-placeholder secret "
+                    f"(at least {MIN_CONTROL_SECRET_LENGTH} characters); "
+                    "set AA_CONTROL_ALLOW_INSECURE_DEFAULTS=1 only for local loopback development"
+                )
+        else:
+            secret_key = raw_secret
         routers = _parse_routers_env()
         raw_auth_mode = os.environ.get("AA_CONTROL_AUTH_MODE", "local").strip().lower()
         if raw_auth_mode not in ("local", "oidc"):
@@ -555,8 +593,16 @@ class ControlSettings:
                 os.environ.get("AGENT_SERVER_PASSWORD_ITERATIONS", "120000"),
             )
         )
-        cors_raw = os.environ.get("AA_CONTROL_CORS_ORIGINS", "*")
-        cors_origins = tuple(item.strip() for item in cors_raw.split(",") if item.strip()) or ("*",)
+        cors_raw = os.environ.get("AA_CONTROL_CORS_ORIGINS", "").strip()
+        if cors_raw:
+            cors_origins = tuple(item.strip().rstrip("/") for item in cors_raw.split(",") if item.strip())
+        else:
+            cors_origins = tuple(dict.fromkeys(origin for origin in (web_origin, public_origin) if origin))
+        if not allow_insecure_defaults and any(origin == "*" for origin in cors_origins):
+            raise ValueError(
+                "AA_CONTROL_CORS_ORIGINS must not contain '*' with credentialed CORS; "
+                "configure explicit origin(s) or set AA_CONTROL_ALLOW_INSECURE_DEFAULTS=1 for local dev"
+            )
         oauth_provider = _parse_oauth_provider_env()
         return cls(
             database_url=db_url,
@@ -600,6 +646,7 @@ class ControlSettings:
             push_dedup_window_seconds=max(0, int(os.environ.get("AA_CONTROL_PUSH_DEDUP_WINDOW_SECONDS", "5"))),
             password_iterations=password_iterations,
             cors_origins=cors_origins,
+            allow_insecure_defaults=allow_insecure_defaults,
             oauth_provider=oauth_provider,
             terms_url=os.environ.get("AA_CONTROL_TERMS_URL") or None,
             privacy_url=os.environ.get("AA_CONTROL_PRIVACY_URL") or None,

@@ -10,8 +10,8 @@ Agents Anywhere 是一个跨设备的开源 Agent 工作台（当前主线为 **
 
 | 目录 | 内容 | 技术栈 |
 | --- | --- | --- |
-| `connector-v3/` | 工作设备侧主机与 `anywhere-cli`：MeshCall 服务、本地直连、8 位安全码配对（SAS）、原生直连模型网关、`serve --rpc` 与 CLI；契约由代码生成，见 [v3 架构提案](docs/v3/next-architecture-proposal.md) | TypeScript、Yarn、Node ≥ 22.5 |
-| `server-v3/` | 控制面服务端：账号/OIDC、设备路由发票、云盘与短链、分享、APNs/JPush 推送与灵动岛更新；契约在 `server-v3/generated/` | Python 3.12、FastAPI、PostgreSQL、Redis、Alembic、uv |
+| `connector-v3/` | 工作设备侧主机与 `anywhere-cli`（另有自己的 [connector-v3/AGENTS.md](connector-v3/AGENTS.md)）：MeshCall 服务、本地直连、8 位安全码配对（SAS）、原生直连模型网关、`serve --rpc` 与 CLI；契约由代码生成，见 [v3 架构提案](docs/v3/next-architecture-proposal.md) | TypeScript、Yarn、Node ≥ 22.5 |
+| `server-v3/` | 控制面服务端（另有自己的 [server-v3/AGENTS.md](server-v3/AGENTS.md)）：账号/OIDC、设备路由发票、云盘与短链、分享、APNs/JPush 推送与灵动岛更新；契约在 `server-v3/generated/` | Python 3.12、FastAPI、PostgreSQL、Redis、Alembic、uv |
 | `web-v3/` | Web 客户端（另有自己的 [web-v3/AGENTS.md](web-v3/AGENTS.md)），同时是 Desktop v3 与移动端 `out-mobile` 的静态导出源 | Next.js 16、React 19、TypeScript、Yarn |
 | `desktop-v3/` | 桌面客户端（Electron），托管或附着本机 `connector-v3` | Electron、TypeScript、Yarn |
 | `ios-v3/` | 原生 iOS / iPadOS / iPhone Duo 折叠屏客户端（Liquid Glass 壳层、`AAClientCore`、灵动岛与推送扩展）；见 [ios-v3/README.md](ios-v3/README.md) | Swift 6、SwiftUI / UIKit、Xcode 26+ |
@@ -54,6 +54,8 @@ Agents Anywhere 是一个跨设备的开源 Agent 工作台（当前主线为 **
   - 生成的契约和客户端（`connector-v3/generated/`、`server-v3/generated/`、`web-v3/lib/generated/`、`desktop-v3/src/generated/`、`ios-v3/Packages/AAClientCore/Sources/AAClientCore/Generated/`、`android-v3/core/src/main/kotlin/dev/agentsanywhere/v3/core/generated/`）以及 `contracts/aa-v3/` 中的共享 SSOT 契约一起提交，改了服务签名或共享规则就要同步更新并跑全端测试。
 - `web-v3` 移动端 WebView 隔离红线：只针对移动端嵌入页的样式或降级补丁必须严格限定在 `app/globals.css` 的 `html[data-mobile-embed="true"]` 作用域或 `components/mobile-embed/*` 内，**禁止**写进通用基础原语（`web-v3/components/ui/*`）以免误伤桌面端与 Web 端体验（由 `web-v3/tests/design-discipline.test.ts` 强制守护）。
 - CI（`.github/workflows/ci.yml`）按改动路径运行 `connector-v3`、`server-v3`、`web-v3`、`desktop-v3`、`orches-cli` 与 `ios-v3`（`AAClientCore` 契约与单元测试）检查；`contracts/aa-v3/`、`vendor/aap/` 或公共 workflow 改动会连带触发关联检查；Android 完整编译与 iOS Xcode 真机归档依靠本地检查与 `release-v3.yml`。
+
+- **跨端修改的规则**与目录规范：各子目录已有自己的 `AGENTS.md`（`connector-v3/`、`server-v3/`、`web-v3/`），动手前先读对应目录的好例子、反例与预置空抽屉；任何 PR 若修改 `>1500` 行文件超过 50 行，遵循「碰了就搬一块」，顺手把涉及职责迁入目标子模块。全仓只保留两条硬墙（① 服务端安全默认值配错即拒绝/启动失败；② 严禁恒真空转的守护测试），其余结构优化通过正面引导推进。
 
 ## 跨端修改的规则
 

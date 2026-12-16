@@ -277,6 +277,7 @@ services:
       AA_S3_BUCKET: ${AA_S3_BUCKET:-aa-drive}
       AA_PREVIEW_DOMAIN: ${AA_PREVIEW_DOMAIN:-preview.localhost}
       AA_PREVIEW_FRP_PLUGIN_SECRET: ${AA_PREVIEW_FRP_PLUGIN_SECRET:-}
+      AA_PREVIEW_TLS_ASK_SECRET: ${AA_PREVIEW_TLS_ASK_SECRET:-}
     volumes:
       - ./Caddyfile.cluster:/etc/caddy/Caddyfile:ro
       - caddy-data:/data

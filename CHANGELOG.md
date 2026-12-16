@@ -6,6 +6,7 @@
 
 ### 升级须知
 
+- 控制面安全默认值全面收紧为启动即失败 / 默认拒绝：生产启动必须显式设置不少于 16 位且非占位符的 `AA_CONTROL_SECRET`；`AA_CONTROL_CORS_ORIGINS` 默认仅允许配置的 `AA_CONTROL_WEB_ORIGIN` / `AA_CONTROL_PUBLIC_ORIGIN` 且不再接受 `"*"`（仅本机回环开发可通过 `AA_CONTROL_ALLOW_INSECURE_DEFAULTS=1` 放行）；启用 Caddy 按需签发证书（`on_demand_tls`）的端口预览部署必须配置非空的 `AA_PREVIEW_TLS_ASK_SECRET` 并在 `Caddyfile` 透传 `?secret={$AA_PREVIEW_TLS_ASK_SECRET}`，未配置时 `/internal/previews/tls-ask` 直接拒绝访问（使用通配符证书方案 `Caddyfile.preview-wildcard` 不受影响）。
 - 云盘可撤销短下载链接需要 Server v3 执行 `v3_11` 数据库迁移（仅新增 `drive_share_links` 表，不改写已有数据，兼容旧版客户端），并需在自托管反向代理（如 `docker/v3/Caddyfile`）将 `/d/*` 转发至控制面以启用根路径短链。
 - 共享与协作通知偏好同步需要 Server v3 执行 `v3_10` 数据库迁移（仅在 `users` 表新增默认值为关闭的 `notify_shared_activity` 列，不改写已有数据，兼容旧版客户端与 Connector）。
 - 设备共享（分享设备）需要 Server v3 执行 `v3_9` 数据库迁移（新增 `device_shares` 与 `device_share_invites` 表，不改写已有数据）。（[#1063](https://github.com/anywhere-labs/Agents-Anywhere/pull/1063)）
