@@ -1290,6 +1290,7 @@ test("WorkBuddyChannel waits briefly for local device online sync right after au
   await assert.rejects(
     () =>
       WorkBuddyChannel.connect({
+        env: { DISPLAY: ":0" },
         configDir,
         appPaths: [appPath],
         autoStart: true,
@@ -1331,6 +1332,7 @@ test("WorkBuddyChannel waits briefly for local device online sync right after au
   await assert.rejects(
     () =>
       WorkBuddyChannel.connect({
+        env: { DISPLAY: ":0" },
         configDir,
         appPaths: [appPath],
         autoStart: true,
