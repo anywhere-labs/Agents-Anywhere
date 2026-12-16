@@ -205,6 +205,9 @@ fun Root(
                         open = state.drawerOpen,
                         splitSidebarOpen = state.splitSidebarOpen,
                         gestureEnabled = drawerGestureAllowed,
+                        isHorizontalScrollLocked = { downX, downY ->
+                            app.webPool.main.isHorizontalGestureLockedAt(downX, downY)
+                        },
                         isUnfoldedPosture = isUnfoldedPosture,
                         onOpenChange = { state.drawerOpen = it },
                         onSplitSidebarOpenChange = { state.splitSidebarOpen = it },

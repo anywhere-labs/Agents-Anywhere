@@ -130,6 +130,28 @@ class BridgeProtocolTest {
             WebToNativeMessage.parseJson("""{"v":3,"type":"term.input","terminal_id":"t1","data":"bHM="}"""),
         )
         assertEquals("term.input", term.type)
+
+        val lockOn = assertIs<WebToNativeMessage.ChromeGestureLock>(
+            WebToNativeMessage.parseJson("""{"v":3,"type":"chrome.gesture_lock","horizontal":true}"""),
+        )
+        assertTrue(lockOn.horizontal)
+
+        val lockOff = assertIs<WebToNativeMessage.ChromeGestureLock>(
+            WebToNativeMessage.parseJson("""{"v":3,"type":"chrome.gesture_lock","horizontal":false}"""),
+        )
+        assertFalse(lockOff.horizontal)
+
+        // Missing optional field fails open (`horizontal = false`) so the drawer never stays locked.
+        val lockDefault = assertIs<WebToNativeMessage.ChromeGestureLock>(
+            WebToNativeMessage.parseJson("""{"v":3,"type":"chrome.gesture_lock"}"""),
+        )
+        assertFalse(lockDefault.horizontal)
+
+        // Unknown future messages degrade gracefully to `Unknown` for cross-version compatibility.
+        val unknown = assertIs<WebToNativeMessage.Unknown>(
+            WebToNativeMessage.parseJson("""{"v":3,"type":"chrome.future_hint","enabled":true}"""),
+        )
+        assertEquals("chrome.future_hint", unknown.type)
     }
 
     @Test
