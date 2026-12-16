@@ -12,158 +12,85 @@
 //   3. Remote encrypted device: cloud `mtun_e2e....` tunnel + `Noise_IK_25519_AESGCM_SHA256` with pinned `device_pub`
 //      from Commit-Reveal + 8-char Crockford Base32 SAS pairing. Never downgrades to plaintext.
 //   4. All 7 services are `targeted: true` — every call passes `{ instance: device.id }`.
+//
+// Domain RPC facades, LAN relay transport, and pure protocol mappers live in `./tunnel/*`.
 
-import {
-  Mesh,
-  Router,
-  UnavailableError,
-  type CallOptions,
-  type MeshCallRpc,
-  type RpcDuplex,
-  type RpcStream,
-} from "meshcall/web"
+import { Mesh, Router, UnavailableError, type MeshCallRpc } from "meshcall/web"
 
-import { buildAapContentParts } from "@/lib/aap/parts"
-import { clearSessionInterrupted, markSessionInterrupted } from "@/lib/notifications/dispatcher"
-import { randomUuid } from "@/lib/crypto/webcrypto"
-import {
-  AapClientError,
-  connectAapWeb,
-  type AapSession,
-  type AgentDescriptor,
-  type CommandDescriptor,
-  type CommandInvocation,
-  type ContentPart,
-  type SelectionValue,
-  type SessionsWatchEvent,
-  type SlotKind,
-  type SlotSnapshot,
-  type SlotSummary,
-  type SlotsWatchEvent,
-  type SlotWatchEvent,
-} from "@/lib/aap/web-client"
-import {
-  createAapSessionBridgeState,
-  mapAapSession,
-  mapAapSessionSummary,
-  mapAapTurnsToMessages,
-  mapInspectContextToPrepared,
-  reduceAapWatchEventToUiEvents,
-  resolveRewindAfterTurnId,
-  turnSeqFromGlobalSeq,
-  type AapSessionBridgeState,
-} from "@/lib/aap/timeline-adapter"
+import type { AapSessionBridgeState } from "@/lib/aap/timeline-adapter"
+import { connectAapWeb, type SelectionValue, type SlotKind } from "@/lib/aap/web-client"
 import { inspectRpcError, isRouterRefusal } from "@/lib/errors/rpc-error"
 import {
   AgentsClient,
-  type AgentConfigInspection,
-  type AgentConfigModelSpec,
-  type AgentsEvent,
   type AgentsListResponseAgentInfo,
   type AgentSettings as GeneratedAgentSettings,
-  type ApplyAgentConfigResponse,
-  type DeleteLocalProfileResponse,
-  type DiffAgentConfigResponse,
-  type InstallAgentResponse,
-  type ListAgentConfigsResponse,
-  type ListLocalProfilesResponse,
-  type LocalProfileSummary,
-  type ProfileEndpointInput,
-  type RestoreAgentConfigResponse,
-  type SignInResult,
 } from "@/lib/generated/agents"
-import {
-  DeviceClient,
-  type DeviceInfo,
-  type DeviceWatchEvent,
-  type FsListResponse,
-  type FsMkdirResponse,
-  type FsReadResponse,
-  type FsWriteResponse,
-  type LanRelayedPeerInfo,
-  type ProjectRecord,
-  type SessionLayout,
-  type SessionLayoutTab,
-  type SessionLayoutTabPatch,
-  type WorkbenchSessionMeta,
+import type {
+  SessionLayout,
+  SessionLayoutTab,
+  SessionLayoutTabPatch,
 } from "@/lib/generated/device"
+import type { ControlPlaneClient } from "@/lib/mesh/control-client"
+import { PairingError } from "@/lib/mesh/pairing"
+import * as agentsApi from "@/lib/mesh/tunnel/agents-api"
+import * as deviceApi from "@/lib/mesh/tunnel/device-api"
+import { createLocalLanRelayRpc } from "@/lib/mesh/tunnel/lan-relay"
+import {
+  isClientRevokedRpcError,
+  mapGeneratedAgentToEntry,
+  toWebSocketUrl,
+} from "@/lib/mesh/tunnel/mappers"
+import * as sasPairing from "@/lib/mesh/tunnel/sas-pairing"
+import * as sessionsApi from "@/lib/mesh/tunnel/sessions-api"
+import type {
+  AgentConfigMutationInput,
+  BridgeTunnelTransport,
+  CreateSessionPayload,
+  CreateTerminalOptions,
+  FetchDriveFilePayload,
+  InteractSessionPayload,
+  ListLogsParams,
+  ListMessagesParams,
+  LocalTunnelProvider,
+  OpenPreviewParams,
+  OpenSessionTabOptions,
+  PendingSasPairing,
+  PooledTunnel,
+  PrepareSessionPayload,
+  PushDriveFilePayload,
+  SasPairingHost,
+  SaveAttachmentPayload,
+  SendMessagePayload,
+  SessionTabFallbackOptions,
+  TunnelDeviceNamedRef,
+  TunnelDeviceRef,
+  TunnelDeviceTarget,
+  TunnelRpcHost,
+  UpdatePreviewParams,
+  UpsertLocalProfileInput,
+  WatchLogsParams,
+} from "@/lib/mesh/tunnel/types"
+import { ensureDesktopAllowedWs } from "@/lib/platform/desktop"
+import { vault } from "@/lib/storage/idb"
+import type {
+  AgentEntry,
+  AgentUpdate,
+  DeviceRecord,
+  DeviceSettings,
+  NewAgent,
+  OpenTunnelResponse,
+  ProviderInput,
+  TerminalAttachRequest,
+} from "@/lib/types/v3"
 import {
   CLIENT_PLATFORM_METADATA_KEY,
   CLIENT_USER_NAME_METADATA_KEY,
   detectClientAuthorPlatform,
 } from "@/lib/workbench/authors"
-import { toSessionLayout, type PanelTabSpec } from "@/lib/workbench/panel-tabs"
-import { LogsClient, type LogEntry, type LogsListResponse } from "@/lib/generated/logs"
-import {
-  PreviewsClient,
-  type ListeningPortInfo,
-  type ListeningPortsResponse,
-  type PreviewEvent,
-  type PreviewInfo,
-  type PreviewListResponse,
-} from "@/lib/generated/previews"
-import {
-  TerminalsClient,
-  type TerminalInfo as GeneratedTerminalInfo,
-  type TerminalOutputFrame as GeneratedTerminalOutputFrame,
-} from "@/lib/generated/terminals"
-import type { ControlPlaneClient } from "@/lib/mesh/control-client"
-import {
-  BASE64URL_32_RE,
-  buildTrustRecord,
-  computeSasCode,
-  computeSasCommit,
-  encodeBase64Url,
-  formatKeyFingerprint,
-  generatePairingId,
-  generateRandomNonce,
-  PairingError,
-} from "@/lib/mesh/pairing"
-import { clientPlatform, ensureDesktopAllowedWs, type DesktopLocalConnection } from "@/lib/platform/desktop"
-import { vault } from "@/lib/storage/idb"
-import { base64ToBytes, textToBase64 } from "@/lib/terminal/base64"
-import type {
-  AgentEntry,
-  AgentUpdate,
-  DeviceMode,
-  DeviceProviderBindings,
-  DeviceRecord,
-  DeviceSettings,
-  DeviceStatus,
-  ListDirsResult,
-  Message,
-  ModelProvider,
-  NewAgent,
-  OpenTunnelResponse,
-  PairedClientEntry,
-  PreparedAgent,
-  ProviderApiFormat,
-  ProviderInput,
-  ProviderList,
-  ReadFileResult,
-  SasPairingPollResult,
-  SasPairingRequest,
-  Session,
-  SessionListPayload,
-  SignInMethod,
-  SubscriptionUsage,
-  TerminalAttachRequest,
-  TerminalController,
-  TerminalInfo,
-  TerminalInputFrame,
-  TerminalOutputFrame,
-  WatchEvent,
-} from "@/lib/types/v3"
-
-const terminalUtf8Decoder = new TextDecoder()
-
-const INITIAL_WATCH_MAX_TURNS = 12
-const HISTORY_PAGE_MAX_TURNS = 10
-const HISTORY_PAGE_MAX_TURNS_CAP = 25
-const SLOT_WATCH_MAX_TURNS = 10
 
 export type {
   AgentDescriptor,
+  BridgeTunnelTransport,
   DeviceInfo,
   DeviceWatchEvent,
   FsListResponse,
@@ -173,6 +100,7 @@ export type {
   LanRelayedPeerInfo,
   ListeningPortInfo,
   ListeningPortsResponse,
+  LocalTunnelProvider,
   LogEntry,
   LogsListResponse,
   PreviewEvent,
@@ -183,391 +111,20 @@ export type {
   TerminalAttachRequest,
   TerminalInputFrame,
   TerminalOutputFrame,
+  TunnelDeviceTarget,
   WorkbenchSessionMeta,
-}
+} from "@/lib/mesh/tunnel/types"
 
-export interface LocalTunnelProvider {
-  getConnection: () => DesktopLocalConnection | null
-  refreshConnection: () => Promise<DesktopLocalConnection | null>
-}
-
-export interface BridgeTunnelTransport {
-  createRpc: (device: TunnelDeviceTarget) => MeshCallRpc
-  attachTerminal: (
-    device: TunnelDeviceTarget,
-    request: TerminalAttachRequest,
-    signal?: AbortSignal
-  ) => Promise<RpcDuplex<TerminalInputFrame, TerminalOutputFrame>>
-}
-
-export type TunnelDeviceTarget = Pick<DeviceRecord, "id" | "mode_hint" | "presence"> & {
-  e2e_public_key_hint?: string | null
-  is_lan?: boolean
-  lan_via_cloud?: boolean
-  lan_relay_host_id?: string | null
-}
-
-/**
- * True when an E2EE RPC/stream error indicates this client's pairing was revoked on the device:
- * - Explicit Connector revocation signal (`details.reason === "client_revoked"` or `"client_not_paired"`)
- *   thrown when an active E2EE tunnel is severed or called after revocation.
- * - Server-side Noise_IK handshake refusal (`source === "server"`, `reason === "e2e_handshake_failed"`)
- *   when the device still advertises the exact same public key (`devicePubHint === pinnedPub`), which is
- *   what MeshCall returns on a fresh reconnect after `authorizeE2EPeer` rejects a revoked peer.
- */
-export function isClientRevokedRpcError(
-  err: unknown,
-  opts?: { devicePubHint?: string | null; pinnedPub?: string | null }
-): boolean {
-  if (isRouterRefusal(err)) return false
-  const info = inspectRpcError(err)
-  if (info.reason === "client_revoked" || info.reason === "client_not_paired") {
-    return true
-  }
-  if (
-    info.source === "server" &&
-    info.reason === "e2e_handshake_failed" &&
-    opts?.devicePubHint &&
-    opts?.pinnedPub &&
-    opts.devicePubHint === opts.pinnedPub
-  ) {
-    return true
-  }
-  return false
-}
-
-interface PooledTunnel {
-  deviceId: string
-  mode: DeviceMode | "local" | "lan" | "bridge"
-  tunnelId: string
-  expiresAtMs: number
-  mesh: MeshCallRpc
-  pinnedPub?: string
-}
-
-/**
- * Wraps the local Desktop `LocalMesh` connection so any generated MeshCall client targeting
- * `peerDeviceId` transparently routes through `aa.v3.Device/lan_relay_*` on the local Connector.
- * Closing this wrapper is a no-op because the underlying `localMesh` belongs to the local machine.
- */
-function mergeCallOpts(base: CallOptions, extra?: CallOptions): CallOptions {
-  if (!extra) return { ...base }
-  const metadata =
-    base.metadata || extra.metadata ? { ...(base.metadata ?? {}), ...(extra.metadata ?? {}) } : undefined
-  return {
-    ...base,
-    ...extra,
-    ...(metadata ? { metadata } : {}),
-  }
-}
-
-type LocalDuplexOptions = Parameters<NonNullable<MeshCallRpc["duplex"]>>[3]
-
-export function createLocalLanRelayRpc(
-  localMesh: MeshCallRpc,
-  localDeviceId: string,
-  peerDeviceId: string,
-  baseOptions: CallOptions = {}
-): MeshCallRpc {
-  const forwardOpts = (opts?: CallOptions, stripSchemas: { response?: boolean; item?: boolean } = {}): CallOptions => {
-    const merged = mergeCallOpts(baseOptions, opts)
-    const out: CallOptions = { ...merged, instance: localDeviceId }
-    // `lan_relay_unary` / `lan_relay_stream` wrap responses in `{ payload }`; forwarding the inner
-    // method's `responseSchema` / `itemSchema` would make MeshCall reject the `{ payload }` envelope.
-    if (stripSchemas.response) delete out.responseSchema
-    if (stripSchemas.item) delete out.itemSchema
-    return out
-  }
-  const rpc: MeshCallRpc = {
-    async unary<Request, Response>(
-      service: string,
-      method: string,
-      request: Request,
-      options?: CallOptions
-    ): Promise<Response> {
-      const merged = forwardOpts(options, { response: true, item: true })
-      const res = await localMesh.unary<Record<string, unknown>, { payload: Response }>(
-        "aa.v3.Device",
-        "lan_relay_unary",
-        {
-          peer_device_id: peerDeviceId,
-          service,
-          method,
-          payload: (request ?? {}) as Record<string, unknown>,
-          ...(merged.timeoutMs !== undefined ? { timeout_ms: merged.timeoutMs } : {}),
-        },
-        merged
-      )
-      return res.payload
-    },
-    serverStream<Request, Item>(
-      service: string,
-      method: string,
-      request: Request,
-      options?: CallOptions
-    ): RpcStream<Item> {
-      const merged = forwardOpts(options, { response: true, item: true })
-      const inner = localMesh.serverStream<Record<string, unknown>, { payload: Item }>(
-        "aa.v3.Device",
-        "lan_relay_stream",
-        {
-          peer_device_id: peerDeviceId,
-          service,
-          method,
-          payload: (request ?? {}) as Record<string, unknown>,
-        },
-        merged
-      )
-      const wrapped: RpcStream<Item> = {
-        get trailers() {
-          return inner.trailers
-        },
-        cancel: (reason?: string) => inner.cancel(reason),
-        next: async () => {
-          const step = await inner.next()
-          if (step.done) return { done: true, value: undefined }
-          return { done: false, value: step.value.payload }
-        },
-        [Symbol.asyncIterator]() {
-          return this
-        },
-      }
-      return wrapped
-    },
-    async clientStream<Request, Item, Response>(): Promise<Response> {
-      throw new UnavailableError("clientStream is not supported over LAN relay", { retryable: false })
-    },
-    duplex<Request, InputItem, OutputItem>(
-      service: string,
-      method: string,
-      request: Request,
-      options?: LocalDuplexOptions
-    ): RpcDuplex<InputItem, OutputItem> {
-      if (service !== "aa.v3.Terminals" || method !== "attach" || !localMesh.duplex) {
-        throw new UnavailableError(`Duplex method ${service}/${method} is not supported over LAN relay`, {
-          retryable: false,
-        })
-      }
-      const merged = forwardOpts(options, { response: true }) as LocalDuplexOptions
-      const reqObj = (request ?? {}) as Record<string, unknown>
-      return localMesh.duplex<Record<string, unknown>, InputItem, OutputItem>(
-        "aa.v3.Device",
-        "lan_relay_terminal_attach",
-        { peer_device_id: peerDeviceId, ...reqObj },
-        merged
-      )
-    },
-    withOptions(options: CallOptions) {
-      return createLocalLanRelayRpc(
-        localMesh,
-        localDeviceId,
-        peerDeviceId,
-        mergeCallOpts(baseOptions, options)
-      ) as typeof rpc
-    },
-    async close() {
-      // Underlying `localMesh` is owned by the local machine tunnel.
-    },
-  }
-  return rpc
-}
+export { createLocalLanRelayRpc } from "@/lib/mesh/tunnel/lan-relay"
+export {
+  isClientRevokedRpcError,
+  isUnsupportedSlotsMethodError,
+  mapGeneratedAgentToEntry,
+  mapGeneratedInstallJob,
+  slugAgentId,
+} from "@/lib/mesh/tunnel/mappers"
 
 const TUNNEL_FRESH_MARGIN_MS = 60_000
-
-const DEFAULT_MAX_RPC_FILE_BYTES = 10 * 1024 * 1024
-
-function toWebSocketUrl(url: string): string {
-  if (url.startsWith("https://")) return `wss://${url.slice("https://".length)}`
-  if (url.startsWith("http://")) return `ws://${url.slice("http://".length)}`
-  return url
-}
-
-export function mapGeneratedInstallJob(
-  job: AgentsListResponseAgentInfo["install_job"]
-): import("@/lib/types/v3").AgentInstallJob | undefined {
-  if (!job) return undefined
-  return {
-    method: job.method,
-    state: job.state,
-    ...(job.stage ? { stage: job.stage } : {}),
-    ...(job.progress !== undefined ? { progress: job.progress } : {}),
-    ...(job.detail !== undefined ? { detail: job.detail } : {}),
-    started_at: job.started_at,
-    ...(job.ended_at !== undefined ? { ended_at: job.ended_at } : {}),
-    ...(job.exit_code !== undefined ? { exit_code: job.exit_code } : {}),
-    ...(job.error !== undefined ? { error: job.error } : {}),
-    output: job.output ?? "",
-  }
-}
-
-export function mapGeneratedAgentToEntry(
-  info: AgentsListResponseAgentInfo,
-  settings?: GeneratedAgentSettings | null
-): AgentEntry {
-  const signIn: SignInMethod[] | undefined =
-    info.login !== null && info.login !== undefined
-      ? [
-          {
-            id: "aa:program",
-            name: info.login.length > 0 ? info.login.join(" ") : info.name,
-            kind: "terminal",
-          },
-        ]
-      : undefined
-  const supportsCcSwitch = info.cc_switch_supported
-  const supportsUsage = info.usage_supported
-  return {
-    id: info.agent_id,
-    name: info.name,
-    builtin: info.kind === "builtin",
-    enabled: info.enabled,
-    command: settings?.command ?? info.program ?? info.agent_id,
-    args: settings?.args ?? [],
-    env_keys: settings?.env_keys ?? [],
-    customized: settings
-      ? info.kind === "builtin" &&
-        (settings.command !== null ||
-          (settings.supports_args && settings.args !== null && settings.args.length > 0) ||
-          settings.env_keys.length > 0)
-      : info.customized,
-    ...(signIn ? { sign_in: signIn } : {}),
-    running: info.status === "running" && !info.sleeping ? 1 : 0,
-    busy: 0,
-    sessions: info.session_count,
-    ...(info.kind === "custom" ? { custom: true as const } : {}),
-    installed: info.installed,
-    ...(info.program ? { program: info.program } : {}),
-    ...(info.missing ? { missing: info.missing } : {}),
-    ...(info.website ? { website: info.website } : {}),
-    ...(info.kind === "builtin" || info.install_methods.length > 0
-      ? {
-          install: {
-            methods: info.install_methods.map((m) => ({
-              id: m.id,
-              command: m.command,
-              available: m.available,
-              ...(m.needs ? { needs: m.needs } : {}),
-            })),
-            ...(info.install_job ? { job: mapGeneratedInstallJob(info.install_job) } : {}),
-          },
-        }
-      : {}),
-    ...(supportsCcSwitch
-      ? {
-          cc_switch: {
-            available: true,
-            ...(info.provider_id ? { provider: { id: info.provider_id } } : {}),
-          },
-        }
-      : {}),
-    ...(supportsUsage ? { usage: true } : {}),
-    can_sign_out: info.can_sign_out,
-    status: info.status,
-    sleeping: info.sleeping,
-    restart_required: info.restart_required,
-    last_error: info.last_error,
-    protocol: info.protocol,
-    version: info.version,
-    provider_id: info.provider_id,
-    command_override: settings ? settings.command : null,
-    scratch_dirs: settings?.scratch_dirs ?? info.scratch_dirs,
-    default_scratch_dirs: settings?.default_scratch_dirs ?? info.default_scratch_dirs,
-    agy_app_data_dir: settings?.agy_app_data_dir ?? info.agy_app_data_dir,
-    auto_title: settings?.auto_title ?? info.auto_title,
-  }
-}
-
-function mapGeneratedTerminalInfo(raw: GeneratedTerminalInfo): TerminalInfo {
-  const controller: TerminalController | null = raw.controller_id
-    ? {
-        client_id: raw.controller_id,
-        label: raw.controller_label ?? raw.controller_id,
-        connected: raw.controller_connected,
-        since: raw.created_at,
-      }
-    : null
-  return {
-    id: raw.id,
-    title: raw.title,
-    cwd: raw.cwd,
-    shell: raw.shell,
-    cols: raw.cols,
-    rows: raw.rows,
-    created_at: raw.created_at,
-    running: raw.running,
-    exit_code: raw.exit_code,
-    exit_signal: raw.signal,
-    exited_at: raw.exited_at,
-    pid: raw.pid,
-    mode: raw.mode,
-    owner: raw.owner,
-    controller,
-    generation: raw.generation,
-    viewers: raw.viewers,
-  }
-}
-
-function mapGeneratedTerminalFrame(frame: GeneratedTerminalOutputFrame): TerminalOutputFrame {
-  switch (frame.type) {
-    case "snapshot":
-      return {
-        type: "snapshot",
-        data: textToBase64(frame.data),
-        seq: frame.seq,
-        cols: frame.cols,
-        rows: frame.rows,
-      }
-    case "output":
-      return { type: "output", data: textToBase64(frame.data), seq: frame.seq }
-    case "control":
-      return {
-        type: "control",
-        controller: frame.controller_id
-          ? {
-              client_id: frame.controller_id,
-              label: frame.controller_label ?? frame.controller_id,
-              connected: frame.controller_connected,
-              since: new Date().toISOString(),
-            }
-          : null,
-        generation: frame.generation,
-        you: frame.you,
-        cols: frame.cols,
-        rows: frame.rows,
-      }
-    case "rejected":
-      return { type: "rejected", reason: frame.reason, generation: frame.generation }
-    case "exit":
-      return {
-        type: "exit",
-        exit_code: frame.exit_code,
-        exit_signal: frame.signal ?? null,
-      }
-  }
-}
-
-export function slugAgentId(name: string): string {
-  const slug = name
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^[^a-z0-9]+/, "")
-    .replace(/[-_.]+$/, "")
-    .slice(0, 64)
-  return slug || `custom-${randomUuid().slice(0, 8)}`
-}
-
-export function isUnsupportedSlotsMethodError(err: unknown): boolean {
-  if (err instanceof AapClientError) {
-    if (err.meshCode === "method_not_found" || err.code === "unsupported_capability") {
-      return true
-    }
-    if (/unknown (?:unary |stream )?method.*(?:watch_slots|get_slots)/i.test(err.message)) {
-      return true
-    }
-  }
-  const msg = err instanceof Error ? err.message : String(err)
-  return /unknown (?:unary |stream )?method.*(?:watch_slots|get_slots)/i.test(msg)
-}
 
 export class DeviceTunnelManager {
   private readonly accountId: string
@@ -581,13 +138,12 @@ export class DeviceTunnelManager {
   /** Per `(deviceId:sessionId)` AAP state for queue/turn ID resolution & pagination. */
   private readonly sessionBridges = new Map<string, AapSessionBridgeState>()
   /** Single-use client nonces held between `pairing_start` and host Allow -> `pairing_reveal`. */
-  private readonly pendingPairings = new Map<
-    string,
-    { deviceId: string; nonceC: Uint8Array; clientPub: string }
-  >()
+  private readonly pendingPairings = new Map<string, PendingSasPairing>()
   private readonly clientRevokedListeners = new Set<(deviceId: string) => void>()
   private readonly lanPeerIds = new Set<string>()
   private readonly cloudRelayedHosts = new Map<string, TunnelDeviceTarget>()
+  private readonly rpcHost: TunnelRpcHost
+  private readonly pairingHost: SasPairingHost
   private closed = false
 
   constructor(
@@ -602,6 +158,40 @@ export class DeviceTunnelManager {
     this.localProvider = localProvider
     this.bridgeTransport = bridgeTransport
     this.getUserDisplayName = getUserDisplayName
+    this.rpcHost = {
+      withRefresh: (device, fn) => this.withRefresh(device, fn),
+      streamWithRefresh: (device, open, signal) => this.streamWithRefresh(device, open, signal),
+      openRawTunnel: async (device) => {
+        const pooled = await this.openTunnelForDevice(device, false)
+        return {
+          mesh: this.withClientPlatform(pooled.mesh),
+          handleStreamError: async (err: unknown): Promise<never> => {
+            if (this.isTunnelRefreshableError(err, pooled)) {
+              await this.evict(device.id, pooled)
+              throw err
+            }
+            return this.handlePossibleRevocation(device, pooled, err)
+          },
+        }
+      },
+      bridgeTransport: this.bridgeTransport,
+      sessionBridges: this.sessionBridges,
+      bridgeKey: (deviceId, sessionId) => this.bridgeKey(deviceId, sessionId),
+    }
+    this.pairingHost = {
+      accountId: this.accountId,
+      control: this.control,
+      pendingPairings: this.pendingPairings,
+      isClosed: () => this.closed,
+      closeDevice: (deviceId) => this.closeDevice(deviceId),
+      bumpDeviceGen: (deviceId) => this.bumpDeviceGen(deviceId),
+      getDeviceGen: (deviceId) => this.connectGen.get(deviceId),
+      createRemoteTunnelSource: (deviceId, initialCredential, getPooled, e2eKey) =>
+        this.createRemoteTunnelSource(deviceId, initialCredential, getPooled, e2eKey),
+      setPooledTunnel: (deviceId, pooled) => {
+        this.pool.set(deviceId, pooled)
+      },
+    }
   }
 
   onClientRevoked(listener: (deviceId: string) => void): () => void {
@@ -689,6 +279,54 @@ export class DeviceTunnelManager {
     return false
   }
 
+  private createRemoteTunnelSource(
+    deviceId: string,
+    initialCredential: string,
+    getPooled: () => PooledTunnel | null,
+    e2eKey?: string
+  ): () => Promise<string> {
+    let initialCredPending = true
+    return async (): Promise<string> => {
+      if (initialCredPending) {
+        initialCredPending = false
+        return initialCredential
+      }
+      if (!this.control) {
+        throw new PairingError("device_offline", "Remote devices require signing in to a control server.")
+      }
+      const refreshed = await this.control.openTunnel({
+        deviceId,
+        ...(e2eKey ? { e2eKey } : {}),
+      })
+      if (e2eKey && !refreshed.credential.startsWith("mtun_e2e.")) {
+        throw new PairingError("e2e_required_locally", "Refused plaintext tunnel for an encrypted device.")
+      }
+      const pooled = getPooled()
+      if (pooled) {
+        pooled.tunnelId = refreshed.tunnel_id
+        pooled.expiresAtMs = Date.parse(refreshed.expires_at) || Date.now() + 3600_000
+      }
+      return refreshed.credential
+    }
+  }
+
+  private async commitPooledTunnel(
+    deviceId: string,
+    gen: number,
+    pooled: PooledTunnel,
+    closedMessage: string,
+    closeOnAbort = false
+  ): Promise<PooledTunnel> {
+    if (this.connectGen.get(deviceId) !== gen) {
+      if (closeOnAbort) await pooled.mesh.close?.().catch(() => undefined)
+      const replacement = this.pool.get(deviceId)
+      if (replacement) return replacement
+      throw new UnavailableError(closedMessage, { retryable: true })
+    }
+    this.pool.set(deviceId, pooled)
+    return pooled
+  }
+
   async closeDevice(deviceId: string): Promise<void> {
     this.bumpDeviceGen(deviceId)
     const existing = this.pool.get(deviceId)
@@ -720,280 +358,16 @@ export class DeviceTunnelManager {
 
   // ── 4-Stage Commit-Reveal + 8-char Crockford Base32 SAS Cross-Device Pairing (spec §1.9) ──
 
-  /**
-   * Stage 1: send pairing request + commitment (`pairing_start`) and hold `nonce_c` locally.
-   * Neither key/nonce exchange nor the SAS code is shown until the target device user clicks Allow.
-   */
-  async startSasPairing(
-    device: Pick<DeviceRecord, "id" | "name">,
-    clientLabel: string
-  ): Promise<SasPairingRequest> {
-    if (!this.control) {
-      throw new PairingError("device_offline", "Sign in to pair remote encrypted devices")
-    }
-    const identity = await vault.getOrCreateClientIdentity()
-    const pairingId = generatePairingId()
-    const nonceC = generateRandomNonce()
-
-    const commit = await computeSasCommit({
-      deviceId: device.id,
-      pairingId,
-      clientPub: identity.publicKey,
-      nonceC,
-    })
-
-    let startRes: { device_id: string; status: SasPairingRequest["status"]; expires_at: string }
-    try {
-      startRes = await this.control.pairingStart({
-        deviceId: device.id,
-        pairingId,
-        cPub: identity.publicKey,
-        clientLabel,
-        commit,
-        platform: clientPlatform(),
-      })
-    } catch (err) {
-      const info = inspectRpcError(err)
-      const msg = info.message || (err instanceof Error ? err.message : String(err))
-      if (info.reason === "pairing_rate_limited" || /rate.?limit|pause|cooldown/i.test(msg)) {
-        throw new PairingError("pairing_rate_limited", msg)
-      }
-      if (
-        info.reason === "pairing_in_progress" ||
-        info.reason === "too_many_pending_pairings" ||
-        /already in progress|pairing_in_progress|too.?many.*pending/i.test(msg)
-      ) {
-        throw new PairingError("pairing_in_progress", msg)
-      }
-      if (
-        info.code === "device_offline" ||
-        info.reason === "device_offline" ||
-        info.code === "not_found" ||
-        info.code === "unavailable" ||
-        /offline|not.?found|unavailable/i.test(msg)
-      ) {
-        throw new PairingError("device_offline", msg)
-      }
-      throw new PairingError("e2e_handshake_failed", msg)
-    }
-
-    if (startRes.device_id !== device.id) {
-      throw new PairingError(
-        "e2e_handshake_failed",
-        "Device returned mismatched device ID during SAS pairing"
-      )
-    }
-
-    this.pendingPairings.set(pairingId, {
-      deviceId: device.id,
-      nonceC,
-      clientPub: identity.publicKey,
-    })
-
-    return {
-      pairingId,
-      deviceId: device.id,
-      status: startRes.status,
-      expiresAt: startRes.expires_at,
-    }
+  startSasPairing(device: Pick<DeviceRecord, "id" | "name">, clientLabel: string) {
+    return sasPairing.startSasPairing(this.pairingHost, device, clientLabel)
   }
 
-  /**
-   * Stages 2–4 poll & automatic Commit-Reveal advancement:
-   * - While `awaiting_allow`, waits for the target device user to click Allow.
-   * - Once `pending_reveal` with `(d_pub, nonce_d)` arrives, verifies `d_pub`, performs the
-   *   single-use `pairing_reveal(nonce_c)`, computes the 8-char SAS code locally, and returns
-   *   `challenge` so both screens display the matching code simultaneously.
-   * - While `awaiting_approval` / `approved`, reports advisory remote status (never a trust signal).
-   */
-  async pollSasPairingStatus(
-    deviceId: string,
-    pairingId: string
-  ): Promise<SasPairingPollResult> {
-    if (!this.control) {
-      throw new PairingError("device_offline", "Not signed in to control plane")
-    }
-    const res = await this.control.pairingStatus({ deviceId, pairingId })
-
-    if (res.status === "pending_reveal" && res.d_pub && res.nonce_d) {
-      const pending = this.pendingPairings.get(pairingId)
-      if (pending && pending.deviceId === deviceId) {
-        this.pendingPairings.delete(pairingId)
-        if (res.device_id !== deviceId || !BASE64URL_32_RE.test(res.d_pub)) {
-          throw new PairingError(
-            "e2e_handshake_failed",
-            "Device returned invalid public key or mismatched device ID during SAS pairing"
-          )
-        }
-        const previous = await vault.getDeviceTrust(this.accountId, deviceId)
-        if (previous && previous.device_pub !== res.d_pub) {
-          throw new PairingError(
-            "device_pub_mismatch",
-            "This device advertised a different encryption key than the one pinned locally. " +
-              "If the device was reset, remove its local trust record in Settings first."
-          )
-        }
-        let revealed: { status: SasPairingPollResult["status"]; expires_at: string }
-        try {
-          revealed = await this.control.pairingReveal({
-            deviceId,
-            pairingId,
-            nonceC: encodeBase64Url(pending.nonceC),
-          })
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err)
-          if (/expired/i.test(msg)) throw new PairingError("pairing_expired", msg)
-          if (/invalidat|commit/i.test(msg)) throw new PairingError("pairing_invalidated", msg)
-          throw new PairingError("e2e_handshake_failed", msg)
-        }
-        const [sasCode, fingerprint] = await Promise.all([
-          computeSasCode({
-            deviceId,
-            pairingId,
-            clientPub: pending.clientPub,
-            devicePub: res.d_pub,
-            nonceC: pending.nonceC,
-            nonceD: res.nonce_d,
-          }),
-          formatKeyFingerprint(res.d_pub),
-        ])
-        const expiresAt = revealed.expires_at || res.expires_at
-        return {
-          pairing_id: pairingId,
-          status: revealed.status,
-          expires_at: expiresAt,
-          challenge: {
-            pairingId,
-            deviceId,
-            devicePub: res.d_pub,
-            sasCode,
-            fingerprint,
-            expiresAt,
-          },
-        }
-      }
-    }
-
-    if (
-      res.status === "approved" ||
-      res.status === "rejected" ||
-      res.status === "expired" ||
-      res.status === "invalidated"
-    ) {
-      this.pendingPairings.delete(pairingId)
-    }
-
-    return {
-      pairing_id: res.pairing_id,
-      status: res.status,
-      expires_at: res.expires_at,
-    }
+  pollSasPairingStatus(deviceId: string, pairingId: string) {
+    return sasPairing.pollSasPairingStatus(this.pairingHost, deviceId, pairingId)
   }
 
-  /**
-   * Step 5–6 of SAS pairing: called ONLY after the user confirms both screens show the exact same
-   * SAS code. Pins `d_pub` locally and establishes a mutual `Noise_IK_25519_AESGCM_SHA256` tunnel.
-   */
-  async completeSasPairing(params: {
-    deviceId: string
-    devicePub: string
-    deviceNameHint?: string
-  }): Promise<{ deviceId: string; info: DeviceInfo; trustPub: string }> {
-    if (!this.control) {
-      throw new PairingError("device_offline", "Not signed in to control plane")
-    }
-    const { deviceId, devicePub, deviceNameHint } = params
-    const previous = await vault.getDeviceTrust(this.accountId, deviceId)
-    if (previous && previous.device_pub !== devicePub) {
-      throw new PairingError(
-        "device_pub_mismatch",
-        "This device carries a different key than the one pinned locally. Remove the old trust record in Settings first."
-      )
-    }
-
-    const trustRecord = buildTrustRecord({ deviceId, devicePub, deviceNameHint })
-    await vault.saveDeviceTrust(this.accountId, trustRecord)
-    const rollback = async () => {
-      if (previous) await vault.saveDeviceTrust(this.accountId, previous)
-      else await vault.removeDeviceTrust(this.accountId, deviceId)
-    }
-
-    let mesh: Mesh | undefined
-    try {
-      const identity = await vault.getOrCreateClientIdentity()
-      const opened = await this.control.openTunnel({ deviceId, e2eKey: devicePub })
-      if (!opened.credential.startsWith("mtun_e2e.")) {
-        throw new PairingError(
-          "e2e_required_locally",
-          "Control plane returned a non-E2E tunnel credential for a locally pinned encrypted device"
-        )
-      }
-      await this.closeDevice(deviceId)
-      if (this.closed) {
-        throw new PairingError("device_offline", "Tunnel manager closed")
-      }
-      const gen = this.bumpDeviceGen(deviceId)
-      let pooledRef: PooledTunnel | null = null
-      let initialCredPending = true
-      const tunnelSource = async (): Promise<string> => {
-        if (initialCredPending) {
-          initialCredPending = false
-          return opened.credential
-        }
-        if (!this.control) {
-          throw new PairingError(
-            "device_offline",
-            "Remote devices require signing in to a control server."
-          )
-        }
-        const refreshed = await this.control.openTunnel({ deviceId, e2eKey: devicePub })
-        if (!refreshed.credential.startsWith("mtun_e2e.")) {
-          throw new PairingError(
-            "e2e_required_locally",
-            "Refused plaintext tunnel for an encrypted device."
-          )
-        }
-        if (pooledRef) {
-          pooledRef.tunnelId = refreshed.tunnel_id
-          pooledRef.expiresAtMs = Date.parse(refreshed.expires_at) || Date.now() + 3600_000
-        }
-        return refreshed.credential
-      }
-      mesh = new Mesh(new Router(toWebSocketUrl(opened.router_url)), {
-        tunnel: tunnelSource,
-        e2eKey: devicePub,
-        e2eIdentity: {
-          privateKey: identity.privateKey,
-          instanceId: deviceId,
-        },
-      })
-      await mesh.connect()
-      const info = await new DeviceClient(mesh, deviceId).info()
-      if (this.closed || this.connectGen.get(deviceId) !== gen) {
-        await mesh.close().catch(() => undefined)
-        throw new PairingError("device_offline", "Pairing cancelled while connecting")
-      }
-      pooledRef = {
-        deviceId,
-        mode: "encrypted",
-        tunnelId: opened.tunnel_id,
-        expiresAtMs: Date.parse(opened.expires_at) || Date.now() + 3600_000,
-        mesh,
-        pinnedPub: devicePub,
-      }
-      this.pool.set(deviceId, pooledRef)
-      return { deviceId, info, trustPub: devicePub }
-    } catch (err) {
-      await mesh?.close().catch(() => undefined)
-      await rollback().catch(() => undefined)
-      if (err instanceof PairingError) throw err
-      const msg = err instanceof Error ? err.message : String(err)
-      if (/rejected|denied|unauthorized|not.?paired/i.test(msg)) {
-        throw new PairingError("pairing_rejected", msg)
-      }
-      if (/expired/i.test(msg)) throw new PairingError("pairing_expired", msg)
-      throw new PairingError("e2e_handshake_failed", msg)
-    }
+  completeSasPairing(params: { deviceId: string; devicePub: string; deviceNameHint?: string }) {
+    return sasPairing.completeSasPairing(this.pairingHost, params)
   }
 
   // ── Unified Tunnel Pool (LocalRouter > Cloud Normal / Cloud E2E Noise_IK) ──
@@ -1025,9 +399,7 @@ export class DeviceTunnelManager {
       const inflight = this.connecting.get(device.id)
       if (inflight) return inflight.promise
     } else {
-      if (failedPooled && existing && existing !== failedPooled) {
-        return existing
-      }
+      if (failedPooled && existing && existing !== failedPooled) return existing
       const inflight = this.connecting.get(device.id)
       if (inflight?.forced) return inflight.promise
       if (inflight) {
@@ -1080,12 +452,6 @@ export class DeviceTunnelManager {
             await mesh.close().catch(() => undefined)
             throw err
           }
-          if (this.connectGen.get(device.id) !== gen) {
-            await mesh.close().catch(() => undefined)
-            const replacement = this.pool.get(device.id)
-            if (replacement) return replacement
-            throw new UnavailableError("Local tunnel was closed while connecting", { retryable: true })
-          }
           const pooled: PooledTunnel = {
             deviceId: device.id,
             mode: "local",
@@ -1094,8 +460,7 @@ export class DeviceTunnelManager {
             mesh,
           }
           pooledRef = pooled
-          this.pool.set(device.id, pooled)
-          return pooled
+          return this.commitPooledTunnel(device.id, gen, pooled, "Local tunnel was closed while connecting", true)
         }
       }
 
@@ -1106,11 +471,6 @@ export class DeviceTunnelManager {
           { id: localConn.deviceId, mode_hint: "normal", presence: "online" },
           forceRefresh
         )
-        if (this.connectGen.get(device.id) !== gen) {
-          const replacement = this.pool.get(device.id)
-          if (replacement) return replacement
-          throw new UnavailableError("LAN tunnel was closed while connecting", { retryable: true })
-        }
         const pooled: PooledTunnel = {
           deviceId: device.id,
           mode: "lan",
@@ -1118,19 +478,13 @@ export class DeviceTunnelManager {
           expiresAtMs: localPooled.expiresAtMs,
           mesh: createLocalLanRelayRpc(localPooled.mesh, localConn.deviceId, device.id),
         }
-        this.pool.set(device.id, pooled)
-        return pooled
+        return this.commitPooledTunnel(device.id, gen, pooled, "LAN tunnel was closed while connecting")
       }
 
       // 1c. Cloud-account-relayed local direct peer (1 hop: Cloud tunnel -> owned host A -> LAN peer B).
       const cloudRelayHost = this.cloudRelayedHosts.get(device.id)
       if (cloudRelayHost) {
         const hostPooled = await this.openTunnelForDevice(cloudRelayHost, forceRefresh)
-        if (this.connectGen.get(device.id) !== gen) {
-          const replacement = this.pool.get(device.id)
-          if (replacement) return replacement
-          throw new UnavailableError("Relayed tunnel was closed while connecting", { retryable: true })
-        }
         const pooled: PooledTunnel = {
           deviceId: device.id,
           mode: "lan",
@@ -1138,15 +492,11 @@ export class DeviceTunnelManager {
           expiresAtMs: hostPooled.expiresAtMs,
           mesh: createLocalLanRelayRpc(hostPooled.mesh, cloudRelayHost.id, device.id),
         }
-        this.pool.set(device.id, pooled)
-        return pooled
+        return this.commitPooledTunnel(device.id, gen, pooled, "Relayed tunnel was closed while connecting")
       }
 
       if (!this.control) {
-        throw new PairingError(
-          "device_offline",
-          "Remote devices require signing in to a control server."
-        )
+        throw new PairingError("device_offline", "Remote devices require signing in to a control server.")
       }
 
       // 2. Remote device: enforce local E2EE pin / mode_hint strictly.
@@ -1175,48 +525,20 @@ export class DeviceTunnelManager {
 
       if (requireE2ee) {
         if (!opened.credential.startsWith("mtun_e2e.")) {
-          throw new PairingError(
-            "e2e_required_locally",
-            "Refused plaintext tunnel for an encrypted device."
-          )
+          throw new PairingError("e2e_required_locally", "Refused plaintext tunnel for an encrypted device.")
         }
         const identity = await vault.getOrCreateClientIdentity()
         let pooledRef: PooledTunnel | null = null
-        let initialCredPending = true
-        const tunnelSource = async (): Promise<string> => {
-          if (initialCredPending) {
-            initialCredPending = false
-            return opened.credential
-          }
-          if (!this.control) {
-            throw new PairingError(
-              "device_offline",
-              "Remote devices require signing in to a control server."
-            )
-          }
-          const refreshed = await this.control.openTunnel({
-            deviceId: device.id,
-            e2eKey: trust!.device_pub,
-          })
-          if (!refreshed.credential.startsWith("mtun_e2e.")) {
-            throw new PairingError(
-              "e2e_required_locally",
-              "Refused plaintext tunnel for an encrypted device."
-            )
-          }
-          if (pooledRef) {
-            pooledRef.tunnelId = refreshed.tunnel_id
-            pooledRef.expiresAtMs = Date.parse(refreshed.expires_at) || Date.now() + 3600_000
-          }
-          return refreshed.credential
-        }
+        const tunnelSource = this.createRemoteTunnelSource(
+          device.id,
+          opened.credential,
+          () => pooledRef,
+          trust!.device_pub
+        )
         const mesh = new Mesh(new Router(remoteRouterUrl), {
           tunnel: tunnelSource,
           e2eKey: trust!.device_pub,
-          e2eIdentity: {
-            privateKey: identity.privateKey,
-            instanceId: device.id,
-          },
+          e2eIdentity: { privateKey: identity.privateKey, instanceId: device.id },
         })
         try {
           await mesh.connect()
@@ -1239,12 +561,6 @@ export class DeviceTunnelManager {
             err instanceof Error ? err.message : "E2E Noise_IK handshake failed"
           )
         }
-        if (this.connectGen.get(device.id) !== gen) {
-          await mesh.close().catch(() => undefined)
-          const replacement = this.pool.get(device.id)
-          if (replacement) return replacement
-          throw new UnavailableError("Encrypted tunnel was closed while connecting", { retryable: true })
-        }
         const pooled: PooledTunnel = {
           deviceId: device.id,
           mode: "encrypted",
@@ -1254,44 +570,17 @@ export class DeviceTunnelManager {
           pinnedPub: trust!.device_pub,
         }
         pooledRef = pooled
-        this.pool.set(device.id, pooled)
-        return pooled
+        return this.commitPooledTunnel(device.id, gen, pooled, "Encrypted tunnel was closed while connecting", true)
       }
 
       let pooledRef: PooledTunnel | null = null
-      let initialCredPending = true
-      const tunnelSource = async (): Promise<string> => {
-        if (initialCredPending) {
-          initialCredPending = false
-          return opened.credential
-        }
-        if (!this.control) {
-          throw new PairingError(
-            "device_offline",
-            "Remote devices require signing in to a control server."
-          )
-        }
-        const refreshed = await this.control.openTunnel({ deviceId: device.id })
-        if (pooledRef) {
-          pooledRef.tunnelId = refreshed.tunnel_id
-          pooledRef.expiresAtMs = Date.parse(refreshed.expires_at) || Date.now() + 3600_000
-        }
-        return refreshed.credential
-      }
-      const mesh = new Mesh(new Router(remoteRouterUrl), {
-        tunnel: tunnelSource,
-      })
+      const tunnelSource = this.createRemoteTunnelSource(device.id, opened.credential, () => pooledRef)
+      const mesh = new Mesh(new Router(remoteRouterUrl), { tunnel: tunnelSource })
       try {
         await mesh.connect()
       } catch (err) {
         await mesh.close().catch(() => undefined)
         throw err
-      }
-      if (this.connectGen.get(device.id) !== gen) {
-        await mesh.close().catch(() => undefined)
-        const replacement = this.pool.get(device.id)
-        if (replacement) return replacement
-        throw new UnavailableError("Tunnel was closed while connecting", { retryable: true })
       }
       const pooled: PooledTunnel = {
         deviceId: device.id,
@@ -1301,8 +590,7 @@ export class DeviceTunnelManager {
         mesh,
       }
       pooledRef = pooled
-      this.pool.set(device.id, pooled)
-      return pooled
+      return this.commitPooledTunnel(device.id, gen, pooled, "Tunnel was closed while connecting", true)
     })()
 
     const slot = { promise: task, forced: forceRefresh }
@@ -1409,1074 +697,294 @@ export class DeviceTunnelManager {
     return `${deviceId}::${sessionId}`
   }
 
+  private async evict(deviceId: string, pooled: PooledTunnel): Promise<void> {
+    if (this.pool.get(deviceId) !== pooled) return
+    this.pool.delete(deviceId)
+    await pooled.mesh.close?.().catch(() => undefined)
+  }
+
   // ── First-Party AAP v0.1 (`aap.v1.Agents` + `aap.v1.Sessions`) ──
 
-  async listSessions(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    limit?: number
-  ): Promise<SessionListPayload> {
-    return this.withRefresh(device, async (mesh) => {
-      const aap = connectAapWeb(mesh, { instance: device.id })
-      const devClient = new DeviceClient(mesh, device.id)
-      const [sessionsRes, projectsRes] = await Promise.all([
-        aap.getSessions({ ...(limit != null ? { limit } : {}), summary_only: true }),
-        devClient.list_projects(false).catch(() => ({ projects: [] })),
-      ])
-      const sessions = sessionsRes.sessions.map((s) => mapAapSessionSummary(s, device.id))
-      const projectCwds = new Set<string>()
-      for (const p of projectsRes.projects) projectCwds.add(p.cwd)
-      for (const s of sessions) if (s.cwd) projectCwds.add(s.cwd)
-      return { sessions, projects: [...projectCwds] }
+  listSessions(device: TunnelDeviceRef, limit?: number) {
+    return sessionsApi.listSessions(this.rpcHost, device, limit)
+  }
+
+  watchDeviceSessions(device: TunnelDeviceRef, signal?: AbortSignal) {
+    return sessionsApi.watchDeviceSessions(this.rpcHost, device, signal)
+  }
+
+  prepareSession(device: TunnelDeviceRef, payload: PrepareSessionPayload) {
+    return sessionsApi.prepareSession(this.rpcHost, device, payload)
+  }
+
+  getAapAgents(device: TunnelDeviceRef) {
+    return sessionsApi.getAapAgents(this.rpcHost, device)
+  }
+
+  createSession(device: TunnelDeviceNamedRef, payload: CreateSessionPayload) {
+    return sessionsApi.createSession(this.rpcHost, device, payload)
+  }
+
+  renameSession(device: TunnelDeviceNamedRef, id: string, title: string) {
+    return sessionsApi.renameSession(this.rpcHost, device, id, title)
+  }
+
+  deleteSession(device: TunnelDeviceRef, id: string) {
+    return sessionsApi.deleteSession(this.rpcHost, device, id)
+  }
+
+  watchSession(device: TunnelDeviceNamedRef, sessionId: string, signal?: AbortSignal) {
+    return sessionsApi.watchSession(this.rpcHost, device, sessionId, {
+      slot_kinds: ["timeline", "checklist"],
+      signal,
     })
   }
 
-  async *watchDeviceSessions(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    signal?: AbortSignal
-  ): AsyncGenerator<SessionsWatchEvent, void, void> {
-    const stream = this.streamWithRefresh(
-      device,
-      (mesh) => connectAapWeb(mesh, { instance: device.id }).watchSessions({ summary_only: true }, { signal }),
-      signal
-    )
-    for await (const ev of stream) {
-      if (signal?.aborted) break
-      yield ev
-    }
+  listMessages(device: TunnelDeviceRef, params: ListMessagesParams) {
+    return sessionsApi.listMessages(this.rpcHost, device, params)
   }
 
-  async prepareSession(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    payload: { agent: string; cwd?: string; draft_selections?: Record<string, SelectionValue> }
-  ): Promise<PreparedAgent> {
-    return this.withRefresh(device, async (mesh) => {
-      const aap = connectAapWeb(mesh, { instance: device.id })
-      const hasDraftSelections =
-        payload.draft_selections !== undefined && Object.keys(payload.draft_selections).length > 0
-      const ctx = await aap.inspectContext(
-        {
-          agent: payload.agent,
-          ...(payload.cwd ? { cwd: payload.cwd } : {}),
-          ...(hasDraftSelections ? { draft_selections: payload.draft_selections } : {}),
-        },
-        { timeoutMs: 60_000 }
-      )
-      return mapInspectContextToPrepared(ctx, payload.cwd)
-    })
+  sendMessage(device: TunnelDeviceRef, payload: SendMessagePayload) {
+    return sessionsApi.sendMessage(this.rpcHost, device, payload)
   }
 
-  async getAapAgents(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
-  ): Promise<AgentDescriptor[]> {
-    return this.withRefresh(device, async (mesh) => {
-      const res = await connectAapWeb(mesh, { instance: device.id }).getAgents()
-      return res.agents
-    })
+  runSessionCommand(device: TunnelDeviceRef, sessionId: string, commandId: string, args?: string) {
+    return sessionsApi.runSessionCommand(this.rpcHost, device, sessionId, commandId, args)
   }
 
-  async createSession(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence"> & { name?: string },
-    payload: {
-      agent: string
-      cwd?: string
-      config?: Record<string, SelectionValue>
-      prepared_id?: string
-      initial_send?: {
-        client_msg_id: string
-        content?: string
-        command?: CommandInvocation
-        delivery?: "auto" | "steer" | "queue"
-        attachments?: { path: string; name?: string; mime?: string; size?: number }[]
-        file_refs?: { path: string; label?: string; start_line?: number; end_line?: number }[]
-      }
-    }
-  ): Promise<Session> {
-    return this.withRefresh(device, async (mesh) => {
-      const aap = connectAapWeb(mesh, { instance: device.id })
-      let initialSend: {
-        client_msg_id: string
-        parts: ContentPart[]
-        command?: CommandInvocation
-        delivery?: "auto" | "steer" | "queue"
-      } | undefined
-      if (payload.initial_send) {
-        const parts = buildAapContentParts(payload.initial_send)
-        initialSend = {
-          client_msg_id: payload.initial_send.client_msg_id,
-          parts,
-          ...(payload.initial_send.command ? { command: payload.initial_send.command } : {}),
-          ...(payload.initial_send.delivery ? { delivery: payload.initial_send.delivery } : {}),
-        }
-      }
-      const res = await aap.createSession({
-        client_request_id: `req_${randomUuid()}`,
-        agent: payload.agent,
-        ...(payload.cwd ? { cwd: payload.cwd } : {}),
-        ...(payload.config && Object.keys(payload.config).length > 0
-          ? { selections: payload.config }
-          : {}),
-        ...(initialSend ? { initial_send: initialSend } : {}),
-      })
-      return mapAapSession(res.session, { id: device.id, name: device.name ?? device.id })
-    })
+  interactSession(device: TunnelDeviceRef, payload: InteractSessionPayload) {
+    return sessionsApi.interactSession(this.rpcHost, device, payload)
   }
 
-  async renameSession(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence"> & { name?: string },
-    id: string,
-    title: string
-  ): Promise<Session> {
-    return this.withRefresh(device, async (mesh) => {
-      const aap = connectAapWeb(mesh, { instance: device.id })
-      const res = await aap.renameSession(id, title)
-      return mapAapSession(res.session, { id: device.id, name: device.name ?? device.id })
-    })
+  stopSession(device: TunnelDeviceRef, id: string) {
+    return sessionsApi.stopSession(this.rpcHost, device, id)
   }
 
-  async deleteSession(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    id: string
-  ): Promise<{ ok: true }> {
-    return this.withRefresh(device, (mesh) =>
-      connectAapWeb(mesh, { instance: device.id }).deleteSession(id)
-    )
-  }
-
-  async *watchSession(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence"> & { name?: string },
-    sessionId: string,
-    signal?: AbortSignal
-  ): AsyncGenerator<WatchEvent, void, void> {
-    const bridge = createAapSessionBridgeState()
-    const key = this.bridgeKey(device.id, sessionId)
-    this.sessionBridges.set(key, bridge)
-
-    const deviceInfo = { id: device.id, name: device.name ?? device.id }
-    const stream = this.streamWithRefresh(
-      device,
-      (mesh) =>
-        connectAapWeb(mesh, { instance: device.id }).watchSession(
-          {
-            session_id: sessionId,
-            max_turns: INITIAL_WATCH_MAX_TURNS,
-            include_commands: false,
-            slot_kinds: ["timeline", "checklist"],
-          },
-          { signal }
-        ),
-      signal
-    )
-
-    try {
-      for await (const aapEvent of stream) {
-        if (signal?.aborted) break
-        const uiEvents = reduceAapWatchEventToUiEvents(bridge, aapEvent, deviceInfo)
-        for (const uiEv of uiEvents) {
-          yield uiEv
-        }
-      }
-    } finally {
-      if (this.sessionBridges.get(key) === bridge) {
-        this.sessionBridges.delete(key)
-      }
-    }
-  }
-
-  async listMessages(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    params: { id: string; before_seq?: number; limit?: number }
-  ): Promise<{ messages: Message[]; has_more: boolean } | undefined> {
-    const key = this.bridgeKey(device.id, params.id)
-    const bridge = this.sessionBridges.get(key)
-    const snapshotVersion = bridge?.snapshotVersion
-    const epoch = bridge?.view?.epoch
-    const isCurrent = () => this.sessionBridges.get(key) === bridge && bridge?.snapshotVersion === snapshotVersion
-    try {
-      return await this.withRefresh(device, async (mesh) => {
-        if (!isCurrent()) return
-        const aap = connectAapWeb(mesh, { instance: device.id })
-        const beforeTurnSeq =
-          params.before_seq != null ? turnSeqFromGlobalSeq(params.before_seq) : undefined
-        const slice = await aap.getTimeline({
-          session_id: params.id,
-          ...(epoch !== undefined ? { epoch } : {}),
-          ...(beforeTurnSeq != null ? { before_turn_seq: beforeTurnSeq } : {}),
-          max_turns: Math.max(1, Math.min(params.limit ?? HISTORY_PAGE_MAX_TURNS, HISTORY_PAGE_MAX_TURNS_CAP)),
-        })
-        if (!isCurrent() || (epoch !== undefined && slice.epoch !== epoch)) return
-        const sessionMeta: AapSession =
-          bridge?.view?.session ?? (await aap.getSession(params.id)).session
-        if (!isCurrent()) return
-        if (bridge && slice.turns.length > 0) {
-          const olderIds: string[] = []
-          for (const turn of slice.turns) {
-            if (!bridge.turnIds.includes(turn.id)) olderIds.push(turn.id)
-            bridge.turnIdByMessageId.set(turn.id, turn.id)
-            for (const item of turn.items) {
-              bridge.turnIdByMessageId.set(item.id, turn.id)
-            }
-          }
-          if (olderIds.length > 0) {
-            bridge.turnIds = [...olderIds, ...bridge.turnIds]
-          }
-        }
-        const messages = mapAapTurnsToMessages(slice.turns, {
-          session: sessionMeta,
-          slots: bridge?.view?.slots ?? [],
-        })
-        return { messages, has_more: slice.has_more }
-      })
-    } catch (err) {
-      if (!isCurrent() || (err instanceof AapClientError && err.code === "epoch_mismatch")) return
-      throw err
-    }
-  }
-
-  async sendMessage(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    payload: {
-      id: string
-      client_msg_id: string
-      content?: string
-      command?: CommandInvocation
-      delivery?: "auto" | "steer" | "queue"
-      attachments?: { path: string; name?: string; mime?: string; size?: number }[]
-      file_refs?: { path: string; label?: string; start_line?: number; end_line?: number }[]
-    }
-  ): Promise<{ message_id: string; session_id: string; delivered: "started" | "steered" | "queued" }> {
-    clearSessionInterrupted(device.id, payload.id)
-    const parts = buildAapContentParts(payload)
-
-    return this.withRefresh(device, async (mesh) => {
-      const aap = connectAapWeb(mesh, { instance: device.id })
-      const res = await aap.send({
-        session_id: payload.id,
-        client_msg_id: payload.client_msg_id,
-        parts,
-        ...(payload.command ? { command: payload.command } : {}),
-        ...(payload.delivery ? { delivery: payload.delivery } : {}),
-      })
-      if (res.outcome === "queued") {
-        const bridge = this.sessionBridges.get(this.bridgeKey(device.id, payload.id))
-        bridge?.queueIdByClientMsgId.set(payload.client_msg_id, res.queue_id)
-        return { message_id: res.queue_id, session_id: payload.id, delivered: "queued" }
-      }
-      return {
-        message_id: res.item_id,
-        session_id: payload.id,
-        delivered: res.outcome,
-      }
-    })
-  }
-
-  async runSessionCommand(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    sessionId: string,
-    commandId: string,
-    args?: string
-  ): Promise<{ notice?: string }> {
-    return this.withRefresh(device, (mesh) =>
-      connectAapWeb(mesh, { instance: device.id }).runCommand({
-        session_id: sessionId,
-        command_id: commandId,
-        ...(args ? { args } : {}),
-      })
-    )
-  }
-
-  async interactSession(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    payload: { session_id: string; interaction_id: string; action_id: string; input?: unknown }
-  ): Promise<{ resolved: boolean }> {
-    return this.withRefresh(device, (mesh) =>
-      connectAapWeb(mesh, { instance: device.id }).interact(payload)
-    )
-  }
-
-  async stopSession(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    id: string
-  ): Promise<{ ok: true }> {
-    // Arm local suppression BEFORE the RPC returns so fast `running -> idle` events stay silent.
-    markSessionInterrupted(device.id, id)
-    return this.withRefresh(device, (mesh) =>
-      connectAapWeb(mesh, { instance: device.id }).interrupt(id)
-    )
-  }
-
-  async stopSlot(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    sessionId: string,
-    slotId: string
-  ): Promise<{ ok: true }> {
+  async stopSlot(device: TunnelDeviceRef, sessionId: string, slotId: string): Promise<{ ok: true }> {
     return this.withRefresh(device, (mesh) =>
       connectAapWeb(mesh, { instance: device.id }).interrupt(sessionId, slotId)
     )
   }
 
-  async setSessionConfig(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence"> & { name?: string },
-    id: string,
-    configId: string,
-    value: SelectionValue
-  ): Promise<Session> {
-    return this.withRefresh(device, async (mesh) => {
-      const aap = connectAapWeb(mesh, { instance: device.id })
-      await aap.setSelections(id, { [configId]: value })
-      const { session } = await aap.getSession(id)
-      return mapAapSession(session, { id: device.id, name: device.name ?? device.id })
-    })
+  setSessionConfig(device: TunnelDeviceNamedRef, id: string, configId: string, value: SelectionValue) {
+    return sessionsApi.setSessionConfig(this.rpcHost, device, id, configId, value)
   }
 
-  async rewindSession(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+  rewindSession(
+    device: TunnelDeviceRef,
     id: string,
     messageId: string,
     content?: string,
     mode: "conversation" | "files" | "both" = "conversation"
-  ): Promise<{ message_id?: string }> {
-    return this.withRefresh(device, async (mesh) => {
-      const aap = connectAapWeb(mesh, { instance: device.id })
-      const bridge = this.sessionBridges.get(this.bridgeKey(device.id, id))
-      const afterTurnId = resolveRewindAfterTurnId(bridge, messageId)
-      await aap.rewindSession({ session_id: id, after_turn_id: afterTurnId, mode })
-      if (content) {
-        const sent = await aap.send({
-          session_id: id,
-          client_msg_id: `msg_${randomUuid()}`,
-          parts: [{ type: "text", text: content }],
-          delivery: "auto",
-        })
-        return { message_id: sent.outcome === "queued" ? sent.queue_id : sent.item_id }
-      }
-      return {}
-    })
+  ) {
+    return sessionsApi.rewindSession(this.rpcHost, device, id, messageId, content, mode)
   }
 
-  async forkSession(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence"> & { name?: string },
-    id: string,
-    messageId: string,
-    title?: string
-  ): Promise<Session> {
-    return this.withRefresh(device, async (mesh) => {
-      const aap = connectAapWeb(mesh, { instance: device.id })
-      const bridge = this.sessionBridges.get(this.bridgeKey(device.id, id))
-      const uptoTurnId = bridge?.turnIdByMessageId.get(messageId) ?? messageId
-      const res = await aap.forkSession({
-        session_id: id,
-        upto_turn_id: uptoTurnId,
-        ...(title ? { title } : {}),
-      })
-      return mapAapSession(res.session, { id: device.id, name: device.name ?? device.id })
-    })
+  forkSession(device: TunnelDeviceNamedRef, id: string, messageId: string, title?: string) {
+    return sessionsApi.forkSession(this.rpcHost, device, id, messageId, title)
   }
 
-  async cancelQueued(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    id: string,
-    clientMsgId: string
-  ): Promise<{ ok: true }> {
-    const bridge = this.sessionBridges.get(this.bridgeKey(device.id, id))
-    const queueId = bridge?.queueIdByClientMsgId.get(clientMsgId) ?? clientMsgId
-    return this.withRefresh(device, (mesh) =>
-      connectAapWeb(mesh, { instance: device.id }).cancelQueued(id, queueId)
-    )
+  cancelQueued(device: TunnelDeviceRef, id: string, clientMsgId: string) {
+    return sessionsApi.cancelQueued(this.rpcHost, device, id, clientMsgId)
   }
 
-  async compactSession(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    id: string,
-    instructions?: string
-  ): Promise<{ message_id: string }> {
-    return this.withRefresh(device, async (mesh) => {
-      const aap = connectAapWeb(mesh, { instance: device.id })
-      await aap.runCommand({
-        session_id: id,
-        command_id: "compact",
-        ...(instructions ? { args: instructions } : {}),
-      })
-      return { message_id: `compact_${Date.now()}` }
-    })
+  compactSession(device: TunnelDeviceRef, id: string, instructions?: string) {
+    return sessionsApi.compactSession(this.rpcHost, device, id, instructions)
   }
 
-  async reloadSession(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence"> & { name?: string },
-    id: string,
-    options?: { silent?: boolean }
-  ): Promise<{ session?: Session; notice?: string }> {
-    return this.withRefresh(device, async (mesh) => {
-      const res = await connectAapWeb(mesh, { instance: device.id }).runSessionAction(
-        {
-          session_id: id,
-          action_id: "reload",
-          ...(options?.silent ? { input: "poll" } : {}),
-        },
-        { timeoutMs: options?.silent ? 15_000 : 60_000 }
-      )
-      return {
-        ...(res.session
-          ? { session: mapAapSession(res.session, { id: device.id, name: device.name ?? device.id }) }
-          : {}),
-        ...(res.notice ? { notice: res.notice } : {}),
-      }
-    })
+  reloadSession(device: TunnelDeviceNamedRef, id: string, options?: { silent?: boolean }) {
+    return sessionsApi.reloadSession(this.rpcHost, device, id, options)
   }
 
-  async steerQueued(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    id: string,
-    clientMsgId: string
-  ): Promise<{ delivered: "steered" }> {
-    const bridge = this.sessionBridges.get(this.bridgeKey(device.id, id))
-    const queueId = bridge?.queueIdByClientMsgId.get(clientMsgId) ?? clientMsgId
-    await this.withRefresh(device, (mesh) =>
-      connectAapWeb(mesh, { instance: device.id }).promoteQueued({
-        session_id: id,
-        queue_id: queueId,
-        mode: "steer",
-      })
-    )
-    return { delivered: "steered" }
+  steerQueued(device: TunnelDeviceRef, id: string, clientMsgId: string) {
+    return sessionsApi.steerQueued(this.rpcHost, device, id, clientMsgId)
   }
 
-  async getSessionCommands(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    sessionId: string,
-    signal?: AbortSignal
-  ): Promise<CommandDescriptor[]> {
-    return this.withRefresh(device, async (mesh) => {
-      const aap = connectAapWeb(mesh, { instance: device.id })
-      try {
-        const res = await aap.getCommands(sessionId, { signal })
-        return res.commands
-      } catch (err) {
-        if (
-          err instanceof AapClientError &&
-          (err.meshCode === "method_not_found" || err.code === "unsupported_capability")
-        ) {
-          const { session } = await aap.getSession(sessionId, { signal })
-          return session.commands ?? []
-        }
-        throw err
-      }
-    })
+  getSessionCommands(device: TunnelDeviceRef, sessionId: string, signal?: AbortSignal) {
+    return sessionsApi.getSessionCommands(this.rpcHost, device, sessionId, signal)
   }
 
-  async getSessionSlots(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    sessionId: string,
-    kinds?: SlotKind[],
-    signal?: AbortSignal
-  ): Promise<SlotSummary[]> {
-    return this.withRefresh(device, async (mesh) => {
-      const aap = connectAapWeb(mesh, { instance: device.id })
-      try {
-        const res = await aap.getSlots(
-          { session_id: sessionId, ...(kinds ? { kinds } : {}) },
-          { signal }
-        )
-        return res.slots
-      } catch (err) {
-        if (isUnsupportedSlotsMethodError(err)) {
-          return []
-        }
-        throw err
-      }
-    })
+  getSessionSlots(device: TunnelDeviceRef, sessionId: string, kinds?: SlotKind[], signal?: AbortSignal) {
+    return sessionsApi.getSessionSlots(this.rpcHost, device, sessionId, kinds, signal)
   }
 
-  async *watchSessionSlots(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    sessionId: string,
-    kinds?: SlotKind[],
-    signal?: AbortSignal
-  ): AsyncGenerator<SlotsWatchEvent, void, void> {
-    const stream = this.streamWithRefresh(
-      device,
-      (mesh) =>
-        connectAapWeb(mesh, { instance: device.id }).watchSlots(
-          { session_id: sessionId, ...(kinds ? { kinds } : {}) },
-          { signal }
-        ),
-      signal
-    )
-    try {
-      for await (const ev of stream) {
-        if (signal?.aborted) break
-        yield ev
-      }
-    } catch (err) {
-      if (isUnsupportedSlotsMethodError(err)) {
-        // Older Connector or legacy DSH bridge without `watch_slots`: keep the generator open until
-        // the caller aborts so panel overview does not treat EOF as a disconnect reconnect loop.
-        if (signal && !signal.aborted) {
-          await new Promise<void>((resolve) => {
-            signal.addEventListener("abort", () => resolve(), { once: true })
-          })
-        }
-        return
-      }
-      throw err
-    }
+  watchSessionSlots(device: TunnelDeviceRef, sessionId: string, kinds?: SlotKind[], signal?: AbortSignal) {
+    return sessionsApi.watchSessionSlots(this.rpcHost, device, sessionId, kinds, signal)
   }
 
-  getSlot(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    sessionId: string,
-    slotId: string,
-    maxTurns?: number
-  ): Promise<SlotSnapshot> {
-    return this.withRefresh(device, (mesh) =>
-      connectAapWeb(mesh, { instance: device.id }).getSlot({
-        session_id: sessionId,
-        slot_id: slotId,
-        max_turns: maxTurns ?? SLOT_WATCH_MAX_TURNS,
-      })
-    )
+  getSlot(device: TunnelDeviceRef, sessionId: string, slotId: string, maxTurns?: number) {
+    return sessionsApi.getSlot(this.rpcHost, device, sessionId, slotId, maxTurns)
   }
 
-  async *watchSlot(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    sessionId: string,
-    slotId: string,
-    signal?: AbortSignal
-  ): AsyncGenerator<SlotWatchEvent, void, void> {
-    const stream = this.streamWithRefresh(
-      device,
-      (mesh) =>
-        connectAapWeb(mesh, { instance: device.id }).watchSlot(
-          { session_id: sessionId, slot_id: slotId, max_turns: SLOT_WATCH_MAX_TURNS },
-          { signal }
-        ),
-      signal
-    )
-    for await (const ev of stream) {
-      if (signal?.aborted) break
-      yield ev
-    }
+  watchSlot(device: TunnelDeviceRef, sessionId: string, slotId: string, signal?: AbortSignal) {
+    return sessionsApi.watchSlot(this.rpcHost, device, sessionId, slotId, signal)
   }
 
-  // ── aa.v3.Device (info, settings, projects, session meta, FS, git, transfers, paired clients) ──
+  // ── aa.v3.Device (info, LAN peers, settings, updates, projects, session meta) ──
 
-  getDeviceInfo(device: TunnelDeviceTarget): Promise<DeviceInfo> {
-    return this.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).info())
+  getDeviceInfo(device: TunnelDeviceTarget) {
+    return deviceApi.getDeviceInfo(this.rpcHost, device)
   }
 
-  /**
-   * Query local direct peers attached to an owned host device (`aa.v3.Device/lan_list_peers`).
-   * Gracefully returns `[]` when talking to older `<= 3.0.0-beta.8` Connectors that do not implement LAN mode.
-   */
-  async listDeviceLanPeers(
-    hostDevice: TunnelDeviceTarget,
-    includeDisabled = false
-  ): Promise<{ supported: boolean; peers: LanRelayedPeerInfo[] }> {
-    try {
-      const res = await this.withRefresh(hostDevice, (mesh) =>
-        new DeviceClient(mesh, hostDevice.id).lan_list_peers(includeDisabled ? true : undefined)
-      )
-      return { supported: true, peers: res.peers ?? [] }
-    } catch (err) {
-      const info = inspectRpcError(err)
-      if (
-        info.code === "unimplemented" ||
-        info.code === "not_found" ||
-        info.reason === "collaborator_forbidden" ||
-        info.reason === "lan_scope_forbidden" ||
-        info.reason === "lan_relay_hop_limit" ||
-        /unknown (?:unary |stream )?method|not.?found|unimplemented/i.test(info.message)
-      ) {
-        return { supported: false, peers: [] }
-      }
-      throw err
-    }
+  listDeviceLanPeers(hostDevice: TunnelDeviceTarget, includeDisabled = false) {
+    return deviceApi.listDeviceLanPeers(this.rpcHost, hostDevice, includeDisabled)
   }
 
-  /**
-   * Toggle whether other devices may remotely access a local direct peer through an owned host device.
-   */
-  async setDeviceLanPeerRelay(
-    hostDevice: TunnelDeviceTarget,
-    peerDeviceId: string,
-    allowRelay: boolean
-  ): Promise<LanRelayedPeerInfo> {
-    const res = await this.withRefresh(hostDevice, (mesh) =>
-      new DeviceClient(mesh, hostDevice.id).lan_set_peer_relay(peerDeviceId, allowRelay)
-    )
-    return res.peer
+  setDeviceLanPeerRelay(hostDevice: TunnelDeviceTarget, peerDeviceId: string, allowRelay: boolean) {
+    return deviceApi.setDeviceLanPeerRelay(this.rpcHost, hostDevice, peerDeviceId, allowRelay)
   }
 
-  async *watchDevice(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    signal?: AbortSignal
-  ): AsyncGenerator<DeviceWatchEvent, void, void> {
-    const stream = this.streamWithRefresh(
-      device,
-      (mesh) => new DeviceClient(mesh, device.id).watch(signal ? { signal } : undefined),
-      signal
-    )
-    for await (const ev of stream) {
-      if (signal?.aborted) break
-      yield ev
-    }
+  watchDevice(device: TunnelDeviceRef, signal?: AbortSignal) {
+    return deviceApi.watchDevice(this.rpcHost, device, signal)
   }
 
-  async getDeviceStatus(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
-  ): Promise<DeviceStatus> {
-    return this.withRefresh(device, async (mesh) => {
-      const [info, agentsRes] = await Promise.all([
-        new DeviceClient(mesh, device.id).info(),
-        new AgentsClient(mesh, device.id).list().catch(() => ({ agents: [] })),
-      ])
-      const runtimes = agentsRes.agents
-        .filter((a) => a.installed && a.enabled)
-        .map((a) => ({ id: a.agent_id, name: a.name, ...(a.usage_supported ? { usage: true } : {}) }))
-      const agentScratchDirs: Record<string, string[]> = {}
-      for (const a of agentsRes.agents) {
-        agentScratchDirs[a.agent_id] = a.scratch_dirs ?? []
-      }
-      return {
-        device_id: info.device_id,
-        device_name: info.device_name,
-        platform: info.platform,
-        hostname: info.hostname,
-        cwd: info.settings.default_cwd ?? "~",
-        arch: info.arch,
-        node_version: info.node_version ?? info.os_release,
-        connector_version: info.connector_version,
-        uptime_seconds: info.uptime_seconds ?? 0,
-        mode: info.mode ?? device.mode_hint,
-        allow_mcp: info.allow_mcp,
-        allow_local_mcp: typeof info.allow_local_mcp === "boolean" ? info.allow_local_mcp : info.allow_mcp,
-        allow_cloud_mcp:
-          (info.mode ?? device.mode_hint) === "encrypted"
-            ? false
-            : typeof info.allow_cloud_mcp === "boolean"
-              ? info.allow_cloud_mcp
-              : info.allow_mcp,
-        scratch_root: info.scratch_root,
-        ...(Object.keys(agentScratchDirs).length > 0 ? { agent_scratch_dirs: agentScratchDirs } : {}),
-        runtimes,
-      }
-    })
+  getDeviceStatus(device: TunnelDeviceRef) {
+    return deviceApi.getDeviceStatus(this.rpcHost, device)
   }
 
-  async getDeviceSettings(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
-  ): Promise<DeviceSettings> {
-    return this.withRefresh(device, async (mesh) => {
-      const info = await new DeviceClient(mesh, device.id).info()
-      const effectiveMode = info.mode ?? device.mode_hint
-      return {
-        mode: effectiveMode,
-        allow_mcp: info.allow_mcp,
-        allow_local_mcp: typeof info.allow_local_mcp === "boolean" ? info.allow_local_mcp : info.allow_mcp,
-        allow_cloud_mcp:
-          effectiveMode === "encrypted"
-            ? false
-            : typeof info.allow_cloud_mcp === "boolean"
-              ? info.allow_cloud_mcp
-              : info.allow_mcp,
-        require_pairing_confirm: true,
-        max_rpc_file_bytes: info.max_rpc_file_bytes ?? DEFAULT_MAX_RPC_FILE_BYTES,
-        device_name: info.device_name,
-        device_color: info.device_color ?? info.settings.device_color ?? null,
-        idle_sleep_seconds: info.settings.idle_sleep_seconds,
-        sort_mode: info.settings.sort_mode,
-        default_cwd: info.settings.default_cwd,
-        terminal_proxy: info.settings.terminal_proxy ?? { mode: "system", url: null, no_proxy: null },
-      }
-    })
+  getDeviceSettings(device: TunnelDeviceRef) {
+    return deviceApi.getDeviceSettings(this.rpcHost, device)
   }
 
-  async updateDeviceSettings(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    patch: Partial<DeviceSettings>
-  ): Promise<DeviceSettings> {
-    return this.withRefresh(device, async (mesh) => {
-      const devClient = new DeviceClient(mesh, device.id)
-      await devClient.update_settings(
-        patch.idle_sleep_seconds,
-        patch.sort_mode,
-        patch.default_cwd,
-        patch.device_name,
-        patch.device_color,
-        patch.terminal_proxy
-      )
-      return this.getDeviceSettings(device)
-    })
+  updateDeviceSettings(device: TunnelDeviceRef, patch: Partial<DeviceSettings>) {
+    return deviceApi.updateDeviceSettings(this.rpcHost, device, patch)
   }
 
-  getDeviceUpdateState(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
-  ): Promise<import("@/lib/types/v3").DeviceRemoteUpdateState> {
-    return this.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).get_update_state())
+  getDeviceUpdateState(device: TunnelDeviceRef) {
+    return deviceApi.getDeviceUpdateState(this.rpcHost, device)
   }
 
-  checkDeviceUpdate(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
-  ): Promise<import("@/lib/types/v3").DeviceRemoteUpdateState> {
-    return this.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).check_update())
+  checkDeviceUpdate(device: TunnelDeviceRef) {
+    return deviceApi.checkDeviceUpdate(this.rpcHost, device)
   }
 
-  startDeviceUpdate(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
-  ): Promise<import("@/lib/types/v3").DeviceRemoteUpdateState> {
-    return this.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).start_update())
+  startDeviceUpdate(device: TunnelDeviceRef) {
+    return deviceApi.startDeviceUpdate(this.rpcHost, device)
   }
 
-  cancelDeviceUpdate(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
-  ): Promise<import("@/lib/types/v3").DeviceRemoteUpdateState> {
-    return this.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).cancel_update())
+  cancelDeviceUpdate(device: TunnelDeviceRef) {
+    return deviceApi.cancelDeviceUpdate(this.rpcHost, device)
   }
 
-  installDeviceUpdate(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
-  ): Promise<{ accepted: true; state: import("@/lib/types/v3").DeviceRemoteUpdateState }> {
-    return this.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).install_update())
+  installDeviceUpdate(device: TunnelDeviceRef) {
+    return deviceApi.installDeviceUpdate(this.rpcHost, device)
   }
 
-  listProjects(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    includeArchived = false,
-    sortMode?: "recent" | "manual"
-  ): Promise<{ projects: ProjectRecord[] }> {
-    return this.withRefresh(device, (mesh) =>
-      new DeviceClient(mesh, device.id).list_projects(includeArchived, sortMode)
-    )
+  listProjects(device: TunnelDeviceRef, includeArchived = false, sortMode?: "recent" | "manual") {
+    return deviceApi.listProjects(this.rpcHost, device, includeArchived, sortMode)
   }
 
-  ensureProject(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    cwd: string,
-    name?: string
-  ): Promise<ProjectRecord> {
-    return this.withRefresh(device, (mesh) =>
-      new DeviceClient(mesh, device.id).ensure_project(cwd, name)
-    )
+  ensureProject(device: TunnelDeviceRef, cwd: string, name?: string) {
+    return deviceApi.ensureProject(this.rpcHost, device, cwd, name)
   }
 
-  updateProject(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    id: string,
-    patch: { name?: string; pinned?: boolean; archived?: boolean }
-  ): Promise<ProjectRecord> {
-    return this.withRefresh(device, (mesh) =>
-      new DeviceClient(mesh, device.id).update_project(id, patch.name, patch.pinned, patch.archived)
-    )
+  updateProject(device: TunnelDeviceRef, id: string, patch: { name?: string; pinned?: boolean; archived?: boolean }) {
+    return deviceApi.updateProject(this.rpcHost, device, id, patch)
   }
 
-  reorderProject(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    id: string,
-    prevId?: string | null,
-    nextId?: string | null
-  ): Promise<ProjectRecord> {
-    return this.withRefresh(device, (mesh) =>
-      new DeviceClient(mesh, device.id).reorder_project(id, prevId, nextId)
-    )
+  reorderProject(device: TunnelDeviceRef, id: string, prevId?: string | null, nextId?: string | null) {
+    return deviceApi.reorderProject(this.rpcHost, device, id, prevId, nextId)
   }
 
-  deleteProject(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    id: string
-  ): Promise<{ id: string; deleted: boolean }> {
-    return this.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).delete_project(id))
+  deleteProject(device: TunnelDeviceRef, id: string) {
+    return deviceApi.deleteProject(this.rpcHost, device, id)
   }
 
-  setSessionPinned(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    sessionId: string,
-    pinned: boolean
-  ): Promise<WorkbenchSessionMeta> {
-    return this.withRefresh(device, (mesh) =>
-      new DeviceClient(mesh, device.id).set_session_pinned(sessionId, pinned)
-    )
+  setSessionPinned(device: TunnelDeviceRef, sessionId: string, pinned: boolean) {
+    return deviceApi.setSessionPinned(this.rpcHost, device, sessionId, pinned)
   }
 
-  /** Hide or restore a conversation in AA metadata without touching the underlying agent session. */
-  setSessionHidden(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    sessionId: string,
-    hidden: boolean,
-    opts?: { unpin?: boolean }
-  ): Promise<WorkbenchSessionMeta> {
-    return this.withRefresh(device, async (mesh) => {
-      const client = new DeviceClient(mesh, device.id)
-      if (hidden && opts?.unpin) {
-        await client.set_session_pinned(sessionId, false).catch(() => undefined)
-      }
-      return client.set_session_archived(sessionId, hidden, false)
-    })
+  setSessionHidden(device: TunnelDeviceRef, sessionId: string, hidden: boolean, opts?: { unpin?: boolean }) {
+    return deviceApi.setSessionHidden(this.rpcHost, device, sessionId, hidden, opts)
   }
 
-  /** Save the conversation's side panel tabs on the device (legacy whole-layout fallback; active focus stays client-local). */
-  setSessionLayout(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    sessionId: string,
-    layout: SessionLayout
-  ): Promise<WorkbenchSessionMeta> {
-    return this.withRefresh(device, (mesh) =>
-      new DeviceClient(mesh, device.id).set_session_layout(sessionId, layout)
-    )
+  setSessionLayout(device: TunnelDeviceRef, sessionId: string, layout: SessionLayout) {
+    return deviceApi.setSessionLayout(this.rpcHost, device, sessionId, layout)
   }
 
-  private isLegacyLayoutFallback(err: unknown): boolean {
-    const info = inspectRpcError(err)
-    return info.code === "method_not_found"
+  openSessionTab(device: TunnelDeviceRef, sessionId: string, tab: SessionLayoutTab, options?: OpenSessionTabOptions) {
+    return deviceApi.openSessionTab(this.rpcHost, device, sessionId, tab, options)
   }
 
-  /** Atomically open (or deduplicate / replace in place) one conversation side-panel tab on the device. */
-  async openSessionTab(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    sessionId: string,
-    tab: SessionLayoutTab,
-    options?: {
-      insertAfterId?: string
-      index?: number
-      replaceTabId?: string
-      fallbackTabs?: readonly PanelTabSpec[]
-    }
-  ): Promise<WorkbenchSessionMeta> {
-    try {
-      return await this.withRefresh(device, (mesh) =>
-        new DeviceClient(mesh, device.id).open_session_tab(
-          sessionId,
-          tab,
-          options?.insertAfterId,
-          options?.index,
-          options?.replaceTabId
-        )
-      )
-    } catch (err) {
-      if (options?.fallbackTabs && this.isLegacyLayoutFallback(err)) {
-        return this.setSessionLayout(device, sessionId, toSessionLayout(options.fallbackTabs))
-      }
-      throw err
-    }
-  }
-
-  /** Atomically update one side-panel tab's reconstruction metadata (kind, terminal_id, path, subagent_id, url, title). */
-  async updateSessionTab(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+  updateSessionTab(
+    device: TunnelDeviceRef,
     sessionId: string,
     tabId: string,
     patch: SessionLayoutTabPatch,
-    options?: { fallbackTabs?: readonly PanelTabSpec[] }
-  ): Promise<WorkbenchSessionMeta> {
-    try {
-      return await this.withRefresh(device, (mesh) =>
-        new DeviceClient(mesh, device.id).update_session_tab(sessionId, tabId, patch)
-      )
-    } catch (err) {
-      if (options?.fallbackTabs && this.isLegacyLayoutFallback(err)) {
-        return this.setSessionLayout(device, sessionId, toSessionLayout(options.fallbackTabs))
-      }
-      throw err
-    }
+    options?: SessionTabFallbackOptions
+  ) {
+    return deviceApi.updateSessionTab(this.rpcHost, device, sessionId, tabId, patch, options)
   }
 
-  /** Atomically close one or more conversation side-panel tabs on the device. */
-  async closeSessionTabs(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+  closeSessionTabs(
+    device: TunnelDeviceRef,
     sessionId: string,
     tabIds: readonly string[],
-    options?: { fallbackTabs?: readonly PanelTabSpec[] }
-  ): Promise<WorkbenchSessionMeta> {
-    try {
-      return await this.withRefresh(device, (mesh) =>
-        new DeviceClient(mesh, device.id).close_session_tabs(sessionId, [...tabIds])
-      )
-    } catch (err) {
-      if (options?.fallbackTabs && this.isLegacyLayoutFallback(err)) {
-        return this.setSessionLayout(device, sessionId, toSessionLayout(options.fallbackTabs))
-      }
-      throw err
-    }
+    options?: SessionTabFallbackOptions
+  ) {
+    return deviceApi.closeSessionTabs(this.rpcHost, device, sessionId, tabIds, options)
   }
 
-  /** Atomically reorder conversation side-panel tabs on the device while preserving concurrently opened tabs. */
-  async reorderSessionTabs(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+  reorderSessionTabs(
+    device: TunnelDeviceRef,
     sessionId: string,
     orderedTabIds: readonly string[],
-    options?: { fallbackTabs?: readonly PanelTabSpec[] }
-  ): Promise<WorkbenchSessionMeta> {
-    try {
-      return await this.withRefresh(device, (mesh) =>
-        new DeviceClient(mesh, device.id).reorder_session_tabs(sessionId, [...orderedTabIds])
-      )
-    } catch (err) {
-      if (options?.fallbackTabs && this.isLegacyLayoutFallback(err)) {
-        return this.setSessionLayout(device, sessionId, toSessionLayout(options.fallbackTabs))
-      }
-      throw err
-    }
+    options?: SessionTabFallbackOptions
+  ) {
+    return deviceApi.reorderSessionTabs(this.rpcHost, device, sessionId, orderedTabIds, options)
   }
 
-  reorderSession(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    sessionId: string,
-    prevId?: string | null,
-    nextId?: string | null
-  ): Promise<WorkbenchSessionMeta> {
-    return this.withRefresh(device, (mesh) =>
-      new DeviceClient(mesh, device.id).reorder_session(sessionId, prevId, nextId)
-    )
+  reorderSession(device: TunnelDeviceRef, sessionId: string, prevId?: string | null, nextId?: string | null) {
+    return deviceApi.reorderSession(this.rpcHost, device, sessionId, prevId, nextId)
   }
 
-  markSessionRead(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    sessionId: string,
-    unread = false
-  ): Promise<WorkbenchSessionMeta> {
-    return this.withRefresh(device, (mesh) =>
-      new DeviceClient(mesh, device.id).mark_session_read(sessionId, unread)
-    )
+  markSessionRead(device: TunnelDeviceRef, sessionId: string, unread = false) {
+    return deviceApi.markSessionRead(this.rpcHost, device, sessionId, unread)
   }
 
-  // ── aa.v3.Agents (17 methods) ──
+  // ── aa.v3.Agents ──
 
-  async listAgents(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
-  ): Promise<{ agents: AgentEntry[] }> {
-    return this.withRefresh(device, async (mesh) => {
-      const client = new AgentsClient(mesh, device.id)
-      const res = await client.list()
-      return { agents: res.agents.map((a) => mapGeneratedAgentToEntry(a)) }
-    })
+  listAgents(device: TunnelDeviceRef) {
+    return agentsApi.listAgents(this.rpcHost, device)
   }
 
-  async *watchAgents(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    signal?: AbortSignal
-  ): AsyncGenerator<AgentsEvent, void, void> {
-    const stream = this.streamWithRefresh(
-      device,
-      (mesh) => new AgentsClient(mesh, device.id).watch(signal ? { signal } : undefined),
-      signal
-    )
-    for await (const ev of stream) {
-      if (signal?.aborted) break
-      yield ev
-    }
+  watchAgents(device: TunnelDeviceRef, signal?: AbortSignal) {
+    return agentsApi.watchAgents(this.rpcHost, device, signal)
   }
 
-  async refreshAgents(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
-  ): Promise<{ agents: AgentEntry[] }> {
-    return this.withRefresh(device, async (mesh) => {
-      const res = await new AgentsClient(mesh, device.id).refresh_scan({ timeoutMs: 30_000 })
-      return { agents: res.agents.map((a) => mapGeneratedAgentToEntry(a)) }
-    })
+  refreshAgents(device: TunnelDeviceRef) {
+    return agentsApi.refreshAgents(this.rpcHost, device)
   }
 
-  refreshAgentSessions(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    agentId?: string
-  ): Promise<{ refreshed: string[]; skipped: Record<string, string> }> {
-    return this.withRefresh(device, (mesh) =>
-      new AgentsClient(mesh, device.id).refresh_sessions(agentId, { timeoutMs: 30_000 })
-    )
+  refreshAgentSessions(device: TunnelDeviceRef, agentId?: string) {
+    return agentsApi.refreshAgentSessions(this.rpcHost, device, agentId)
   }
 
-  getAgentSettings(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    agentId: string
-  ): Promise<GeneratedAgentSettings> {
-    return this.withRefresh(device, (mesh) =>
-      new AgentsClient(mesh, device.id).get_settings(agentId)
-    )
+  getAgentSettings(device: TunnelDeviceRef, agentId: string) {
+    return agentsApi.getAgentSettings(this.rpcHost, device, agentId)
   }
 
-  async installAgent(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    id: string,
-    method: string
-  ): Promise<{ result: InstallAgentResponse; entry: AgentEntry | null }> {
-    return this.withRefresh(device, async (mesh) => {
-      const client = new AgentsClient(mesh, device.id)
-      const result = await client.install(
-        id,
-        method as "script" | "npm" | "brew" | "winget" | "uv",
-        { timeoutMs: 30 * 60_000 }
-      )
-      const list = await client.refresh_scan({ timeoutMs: 30_000 })
-      const found = list.agents.find((a) => a.agent_id === id)
-      return {
-        result,
-        entry: found ? mapGeneratedAgentToEntry(found) : null,
-      }
-    })
+  installAgent(device: TunnelDeviceRef, id: string, method: string) {
+    return agentsApi.installAgent(this.rpcHost, device, id, method)
   }
 
-  async checkAgentUpdates(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    options?: { agentId?: string; force?: boolean }
-  ): Promise<import("@/lib/types/v3").AgentUpdateInfo[]> {
-    return this.withRefresh(device, async (mesh) => {
-      const client = new AgentsClient(mesh, device.id)
-      const res = await client.check_updates(options?.agentId, options?.force, { timeoutMs: 30_000 })
-      return res.updates
-    })
+  checkAgentUpdates(device: TunnelDeviceRef, options?: { agentId?: string; force?: boolean }) {
+    return agentsApi.checkAgentUpdates(this.rpcHost, device, options)
   }
 
-  async updateAgentPackage(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    agentId: string
-  ): Promise<{
-    result: import("@/lib/types/v3").UpdateAgentPackageResult
-    entry: AgentEntry | null
-  }> {
-    return this.withRefresh(device, async (mesh) => {
-      const client = new AgentsClient(mesh, device.id)
-      const result = await client.update(agentId, { timeoutMs: 30 * 60_000 })
-      const list = await client.list({ timeoutMs: 30_000 }).catch(() => null)
-      const found = list?.agents.find((a) => a.agent_id === agentId)
-      return {
-        result,
-        entry: found ? mapGeneratedAgentToEntry(found) : null,
-      }
-    })
+  updateAgentPackage(device: TunnelDeviceRef, agentId: string) {
+    return agentsApi.updateAgentPackage(this.rpcHost, device, agentId)
   }
 
-  async addAgent(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    agent: NewAgent
-  ): Promise<AgentEntry> {
-    return this.withRefresh(device, async (mesh) => {
-      const info = await new AgentsClient(mesh, device.id).add_custom(
-        agent.agent_id ?? slugAgentId(agent.name),
-        agent.name,
-        agent.protocol ?? "acp",
-        agent.command,
-        agent.args,
-        agent.env,
-        agent.enabled ?? false,
-        agent.proxy
-      )
-      return mapGeneratedAgentToEntry(info)
-    })
+  addAgent(device: TunnelDeviceRef, agent: NewAgent) {
+    return agentsApi.addAgent(this.rpcHost, device, agent)
   }
 
-  async removeAgent(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    id: string,
-    force = false
-  ): Promise<{ removed: boolean }> {
-    void force
-    return this.withRefresh(device, async (mesh) => {
-      const res = await new AgentsClient(mesh, device.id).remove_custom(id, { timeoutMs: 30_000 })
-      return { removed: res.removed }
-    })
+  removeAgent(device: TunnelDeviceRef, id: string, force = false) {
+    return agentsApi.removeAgent(this.rpcHost, device, id, force)
   }
 
-  async updateAgent(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    update: AgentUpdate
-  ): Promise<AgentEntry> {
+  async updateAgent(device: TunnelDeviceRef, update: AgentUpdate): Promise<AgentEntry> {
     return this.withRefresh(device, async (mesh) => {
       const client = new AgentsClient(mesh, device.id)
       let latestInfo: AgentsListResponseAgentInfo | undefined
@@ -2551,887 +1059,217 @@ export class DeviceTunnelManager {
     })
   }
 
-  async restartAgent(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    id: string
-  ): Promise<AgentEntry> {
-    return this.withRefresh(device, async (mesh) => {
-      const info = await new AgentsClient(mesh, device.id).restart(id, { timeoutMs: 60_000 })
-      return mapGeneratedAgentToEntry(info)
-    })
+  restartAgent(device: TunnelDeviceRef, id: string) {
+    return agentsApi.restartAgent(this.rpcHost, device, id)
   }
 
-  async signInAgent(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    id: string,
-    method: string,
-    input?: Record<string, string>
-  ): Promise<SignInResult> {
-    return this.withRefresh(device, (mesh) =>
-      new AgentsClient(mesh, device.id).sign_in(id, method, input, {
-        timeoutMs: 120_000,
-      })
-    )
+  signInAgent(device: TunnelDeviceRef, id: string, method: string, input?: Record<string, string>) {
+    return agentsApi.signInAgent(this.rpcHost, device, id, method, input)
   }
 
-  async cancelSignIn(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    id: string
-  ): Promise<{ agent_id: string; cancelled: boolean }> {
-    return this.withRefresh(device, (mesh) => new AgentsClient(mesh, device.id).cancel_sign_in(id))
+  cancelSignIn(device: TunnelDeviceRef, id: string) {
+    return agentsApi.cancelSignIn(this.rpcHost, device, id)
   }
 
-  async getAgentAuthStatus(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    id: string
+  getAgentAuthStatus(device: TunnelDeviceRef, id: string) {
+    return agentsApi.getAgentAuthStatus(this.rpcHost, device, id)
+  }
+
+  signOutAgent(device: TunnelDeviceRef, id: string) {
+    return agentsApi.signOutAgent(this.rpcHost, device, id)
+  }
+
+  signInTerminal(device: TunnelDeviceRef, id: string, method: string) {
+    return agentsApi.signInTerminal(this.rpcHost, device, id, method)
+  }
+
+  listProviders(device: TunnelDeviceRef, id: string) {
+    return agentsApi.listProviders(this.rpcHost, device, id)
+  }
+
+  listProviderBindings(device: TunnelDeviceRef) {
+    return agentsApi.listProviderBindings(this.rpcHost, device)
+  }
+
+  saveProvider(device: TunnelDeviceRef, input: ProviderInput) {
+    return agentsApi.saveProvider(this.rpcHost, device, input)
+  }
+
+  removeProvider(device: TunnelDeviceRef, id: string, providerId: string) {
+    return agentsApi.removeProvider(this.rpcHost, device, id, providerId)
+  }
+
+  switchProvider(device: TunnelDeviceRef, id: string, providerId: string | null, restartIfRunning = true) {
+    return agentsApi.switchProvider(this.rpcHost, device, id, providerId, restartIfRunning)
+  }
+
+  subscriptionUsage(device: TunnelDeviceRef, id: string, refresh = false) {
+    return agentsApi.subscriptionUsage(this.rpcHost, device, id, refresh)
+  }
+
+  listAgentConfigs(device: TunnelDeviceRef, agentIds?: string[]) {
+    return agentsApi.listAgentConfigs(this.rpcHost, device, agentIds)
+  }
+
+  inspectAgentConfig(device: TunnelDeviceRef, agentId: string) {
+    return agentsApi.inspectAgentConfig(this.rpcHost, device, agentId)
+  }
+
+  listLocalProfiles(device: TunnelDeviceRef) {
+    return agentsApi.listLocalProfiles(this.rpcHost, device)
+  }
+
+  upsertLocalProfile(device: TunnelDeviceRef, input: UpsertLocalProfileInput) {
+    return agentsApi.upsertLocalProfile(this.rpcHost, device, input)
+  }
+
+  deleteLocalProfile(device: TunnelDeviceRef, profileId: string) {
+    return agentsApi.deleteLocalProfile(this.rpcHost, device, profileId)
+  }
+
+  diffAgentConfig(device: TunnelDeviceRef, agentId: string, input: AgentConfigMutationInput) {
+    return agentsApi.diffAgentConfig(this.rpcHost, device, agentId, input)
+  }
+
+  applyAgentConfig(
+    device: TunnelDeviceRef,
+    agentId: string,
+    input: AgentConfigMutationInput,
+    restartIfRunning = true
   ) {
-    return this.withRefresh(device, (mesh) =>
-      new AgentsClient(mesh, device.id).auth_status(id, { timeoutMs: 15_000 })
-    )
+    return agentsApi.applyAgentConfig(this.rpcHost, device, agentId, input, restartIfRunning)
   }
 
-  async signOutAgent(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    id: string
-  ) {
-    return this.withRefresh(device, (mesh) =>
-      new AgentsClient(mesh, device.id).sign_out(id, { timeoutMs: 30_000 })
-    )
-  }
-
-  async signInTerminal(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    id: string,
-    method: string
-  ): Promise<TerminalInfo> {
-    return this.withRefresh(device, async (mesh) => {
-      const res = await new AgentsClient(mesh, device.id).sign_in(id, method || "aa:program")
-      // The device answers with the program that signs in; running anything else (a bare shell) would leave the
-      // reader at a prompt that never signs in, and its exit code is what says the sign-in worked.
-      if (res.status !== "terminal" || !res.terminal) {
-        throw new Error(`${id} has no terminal sign-in`)
-      }
-      const { command, args } = res.terminal
-      const term = await new TerminalsClient(mesh, device.id).create(
-        undefined,
-        100,
-        30,
-        command,
-        undefined,
-        `Sign in: ${[command, ...args].join(" ")}`,
-        "user",
-        args
-      )
-      return mapGeneratedTerminalInfo(term)
-    })
-  }
-
-  async listProviders(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    id: string
-  ): Promise<ProviderList> {
-    return this.withRefresh(device, async (mesh) => {
-      const res = await new AgentsClient(mesh, device.id).list_providers(id)
-      return {
-        app: res.agent_id,
-        available: res.available,
-        ...(res.proxy_active !== undefined ? { proxy_active: res.proxy_active } : {}),
-        providers: res.providers.map((p) => ({
-          id: p.id,
-          name: p.name,
-          ...(p.base_url ? { base_url: p.base_url } : {}),
-          ...(p.api_format ? { api_format: p.api_format } : {}),
-          ...(p.model ? { model: p.model } : {}),
-          ...(p.models && p.models.length > 0 ? { models: p.models } : {}),
-          ...(p.model_specs && p.model_specs.length > 0 ? { model_specs: p.model_specs } : {}),
-          has_key: p.has_key,
-          official: p.official,
-          current: p.current,
-          ...(p.website ? { website: p.website } : {}),
-          ...(p.source_provider_id !== undefined ? { source_provider_id: p.source_provider_id } : {}),
-          ...(p.source_format !== undefined ? { source_format: p.source_format } : {}),
-          ...(p.applied_hash !== undefined ? { applied_hash: p.applied_hash } : {}),
-          ...(p.applied_summary !== undefined ? { applied_summary: p.applied_summary } : {}),
-          ...(p.applied_at !== undefined ? { applied_at: p.applied_at } : {}),
-        })),
-        ...(res.selected_provider_id ? { selected: res.selected_provider_id } : {}),
-        ...(res.capabilities !== undefined ? { capabilities: res.capabilities } : {}),
-      }
-    })
-  }
-
-  async listProviderBindings(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
-  ): Promise<DeviceProviderBindings> {
-    return this.withRefresh(device, async (mesh) => {
-      const res = await new AgentsClient(mesh, device.id).list_provider_bindings()
-      return {
-        bindings: res.bindings,
-        agents: res.agents,
-      }
-    })
-  }
-
-  async saveProvider(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    input: ProviderInput
-  ): Promise<ModelProvider> {
-    return this.withRefresh(device, async (mesh) => {
-      const p = await new AgentsClient(mesh, device.id).save_provider(
-        input.id,
-        input.provider_id,
-        input.name,
-        input.base_url,
-        input.api_key,
-        input.model,
-        input.api_format,
-        input.models,
-        input.model_specs,
-        input.source_provider_id,
-        input.source_format,
-        input.applied_hash,
-        input.applied_summary
-      )
-      return {
-        id: p.id,
-        name: p.name,
-        ...(p.base_url ? { base_url: p.base_url } : {}),
-        ...(p.api_format ? { api_format: p.api_format } : {}),
-        ...(p.model ? { model: p.model } : {}),
-        ...(p.models && p.models.length > 0 ? { models: p.models } : {}),
-        ...(p.model_specs && p.model_specs.length > 0 ? { model_specs: p.model_specs } : {}),
-        has_key: p.has_key,
-        official: p.official,
-        current: p.current,
-        ...(p.website ? { website: p.website } : {}),
-        ...(p.source_provider_id !== undefined ? { source_provider_id: p.source_provider_id } : {}),
-        ...(p.source_format !== undefined ? { source_format: p.source_format } : {}),
-        ...(p.applied_hash !== undefined ? { applied_hash: p.applied_hash } : {}),
-        ...(p.applied_summary !== undefined ? { applied_summary: p.applied_summary } : {}),
-        ...(p.applied_at !== undefined ? { applied_at: p.applied_at } : {}),
-      }
-    })
-  }
-
-  async removeProvider(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    id: string,
-    providerId: string
-  ): Promise<{ ok: true }> {
-    await this.withRefresh(device, (mesh) =>
-      new AgentsClient(mesh, device.id).remove_provider(id, providerId)
-    )
-    return { ok: true }
-  }
-
-  async switchProvider(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    id: string,
-    providerId: string | null,
-    restartIfRunning = true
-  ): Promise<{ provider_id: string | null; restart_required: boolean; restarted: boolean }> {
-    return this.withRefresh(device, async (mesh) => {
-      const res = await new AgentsClient(mesh, device.id).switch_provider(id, providerId, restartIfRunning)
-      return {
-        provider_id: res.provider_id,
-        restart_required: res.restart_required,
-        restarted: res.restarted,
-      }
-    })
-  }
-
-  async subscriptionUsage(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    id: string,
-    refresh = false
-  ): Promise<SubscriptionUsage> {
-    return this.withRefresh(device, async (mesh) => {
-      const res = await new AgentsClient(mesh, device.id).subscription_usage(id, refresh, {
-        timeoutMs: 60_000,
-      })
-      if (!res.usage) {
-        return {
-          status: "error",
-          windows: [],
-          error: res.supported ? "No subscription usage data available" : "Unsupported for this agent",
-          queried_at: Date.now(),
-          cached: res.cached,
-        }
-      }
-      return {
-        status: res.usage.status,
-        ...(res.usage.plan ? { plan: res.usage.plan } : {}),
-        windows: res.usage.windows.map((w) => ({
-          name: w.name,
-          used_percent: w.used_percent,
-          ...(w.resets_at ? { resets_at: w.resets_at } : {}),
-        })),
-        ...(res.usage.extra
-          ? {
-              extra: {
-                enabled: res.usage.extra.enabled,
-                ...(res.usage.extra.monthly_limit != null ? { monthly_limit: res.usage.extra.monthly_limit } : {}),
-                ...(res.usage.extra.used != null ? { used: res.usage.extra.used } : {}),
-                ...(res.usage.extra.currency ? { currency: res.usage.extra.currency } : {}),
-              },
-            }
-          : {}),
-        ...(res.usage.credits != null ? { credits: res.usage.credits } : {}),
-        ...(res.usage.error ? { error: res.usage.error } : {}),
-        queried_at: res.usage.queried_at,
-        cached: res.cached,
-      }
-    })
-  }
-
-  // ── Native Agent Configuration & Local Profiles (`aa.v3.Agents/*_agent_config`, `*_local_profile*`) ──
-
-  async listAgentConfigs(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    agentIds?: string[]
-  ): Promise<ListAgentConfigsResponse> {
-    return this.withRefresh(device, (mesh) =>
-      new AgentsClient(mesh, device.id).list_agent_configs(agentIds)
-    )
-  }
-
-  async inspectAgentConfig(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    agentId: string
-  ): Promise<AgentConfigInspection> {
-    return this.withRefresh(device, (mesh) =>
-      new AgentsClient(mesh, device.id).inspect_agent_config(agentId)
-    )
-  }
-
-  async listLocalProfiles(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
-  ): Promise<ListLocalProfilesResponse> {
-    return this.withRefresh(device, (mesh) =>
-      new AgentsClient(mesh, device.id).list_local_profiles()
-    )
-  }
-
-  async upsertLocalProfile(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    input: {
-      id?: string
-      name: string
-      default_api_key?: string | null
-      endpoints: ProfileEndpointInput[]
-      models?: AgentConfigModelSpec[]
-    }
-  ): Promise<LocalProfileSummary> {
-    return this.withRefresh(device, (mesh) =>
-      new AgentsClient(mesh, device.id).upsert_local_profile(
-        input.id,
-        input.name,
-        input.default_api_key,
-        input.endpoints,
-        input.models
-      )
-    )
-  }
-
-  async deleteLocalProfile(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    profileId: string
-  ): Promise<DeleteLocalProfileResponse> {
-    return this.withRefresh(device, (mesh) =>
-      new AgentsClient(mesh, device.id).delete_local_profile(profileId)
-    )
-  }
-
-  async diffAgentConfig(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    agentId: string,
-    input: {
-      profile_id?: string | null
-      profile_name?: string | null
-      base_url?: string | null
-      api_key?: string | null
-      api_format?: ProviderApiFormat | null
-      endpoints?: ProfileEndpointInput[] | null
-      models?: AgentConfigModelSpec[] | null
-      default_model?: string | null
-      vendors?: ("anthropic" | "openai" | "google" | "deepseek" | "moonshot" | "minimax" | "qwen" | "zhipu" | "other")[] | null
-      model_ids?: string[] | null
-      best_only?: boolean
-    }
-  ): Promise<DiffAgentConfigResponse> {
-    return this.withRefresh(device, (mesh) =>
-      new AgentsClient(mesh, device.id).diff_agent_config(
-        agentId,
-        input.profile_id,
-        input.profile_name,
-        input.base_url,
-        input.api_key,
-        input.api_format,
-        input.endpoints,
-        input.models,
-        input.default_model,
-        input.vendors,
-        input.model_ids,
-        input.best_only
-      )
-    )
-  }
-
-  async applyAgentConfig(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    agentId: string,
-    input: {
-      profile_id?: string | null
-      profile_name?: string | null
-      base_url?: string | null
-      api_key?: string | null
-      api_format?: ProviderApiFormat | null
-      endpoints?: ProfileEndpointInput[] | null
-      models?: AgentConfigModelSpec[] | null
-      default_model?: string | null
-      vendors?: ("anthropic" | "openai" | "google" | "deepseek" | "moonshot" | "minimax" | "qwen" | "zhipu" | "other")[] | null
-      model_ids?: string[] | null
-      best_only?: boolean
-    },
-    restartIfRunning = true
-  ): Promise<ApplyAgentConfigResponse> {
-    return this.withRefresh(device, (mesh) =>
-      new AgentsClient(mesh, device.id).apply_agent_config(
-        agentId,
-        input.profile_id,
-        input.profile_name,
-        input.base_url,
-        input.api_key,
-        input.api_format,
-        input.endpoints,
-        input.models,
-        input.default_model,
-        input.vendors,
-        input.model_ids,
-        input.best_only,
-        restartIfRunning,
-        { timeoutMs: 30_000 }
-      )
-    )
-  }
-
-  async restoreAgentConfig(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    agentId: string,
-    restartIfRunning = true
-  ): Promise<RestoreAgentConfigResponse> {
-    return this.withRefresh(device, (mesh) =>
-      new AgentsClient(mesh, device.id).restore_agent_config(agentId, restartIfRunning, {
-        timeoutMs: 30_000,
-      })
-    )
+  restoreAgentConfig(device: TunnelDeviceRef, agentId: string, restartIfRunning = true) {
+    return agentsApi.restoreAgentConfig(this.rpcHost, device, agentId, restartIfRunning)
   }
 
   // ── FS, Git, Transfers, Paired Clients (`aa.v3.Device`) ──
 
-  async listDirs(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    dirPath?: string,
-    showHidden = false
-  ): Promise<ListDirsResult> {
-    return this.withRefresh(device, async (mesh) => {
-      const res = await new DeviceClient(mesh, device.id).fs_list(
-        dirPath && dirPath.trim() ? dirPath : "~",
-        showHidden
-      )
-      return {
-        path: res.path,
-        parent: res.parent,
-        entries: res.entries.map((e) => ({
-          name: e.name,
-          path: e.path,
-          is_dir: e.is_dir,
-          is_symlink: e.is_symlink,
-          size: e.size_bytes,
-          mtime: e.mtime,
-        })),
-        truncated: res.truncated,
-      }
-    })
+  listDirs(device: TunnelDeviceRef, dirPath?: string, showHidden = false) {
+    return deviceApi.listDirs(this.rpcHost, device, dirPath, showHidden)
   }
 
-  /** Files and folders whose name matches `query` under `cwd` on the device (bounded on the device side). */
-  async searchFiles(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    cwd: string,
-    query: string
-  ): Promise<{ root: string; entries: { name: string; path: string; is_dir: boolean; size: number }[]; truncated: boolean }> {
-    return this.withRefresh(device, async (mesh) => {
-      const res = await new DeviceClient(mesh, device.id).fs_search(cwd, query)
-      return {
-        root: res.root,
-        entries: res.entries.map((e) => ({
-          name: e.name,
-          path: e.path,
-          is_dir: e.is_dir,
-          size: e.size_bytes,
-        })),
-        truncated: res.truncated,
-      }
-    })
+  searchFiles(device: TunnelDeviceRef, cwd: string, query: string) {
+    return deviceApi.searchFiles(this.rpcHost, device, cwd, query)
   }
 
-  async statFile(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
+  statFile(
+    device: TunnelDeviceRef,
     filePath: string,
     includeSha256 = false,
     options?: { timeoutMs?: number; signal?: AbortSignal }
-  ): Promise<{
-    path: string
-    name: string
-    kind: "dir" | "file" | "symlink" | "other"
-    is_dir: boolean
-    is_file: boolean
-    size: number
-    mtime: string
-    sha256: string | null
-  }> {
-    return this.withRefresh(device, async (mesh) => {
-      const res = await new DeviceClient(mesh, device.id).fs_stat(filePath, includeSha256, options)
-      return {
-        path: res.path,
-        name: res.name,
-        kind: res.kind,
-        is_dir: res.is_dir,
-        is_file: res.is_file,
-        size: res.size_bytes,
-        mtime: res.mtime,
-        sha256: res.sha256,
-      }
-    })
+  ) {
+    return deviceApi.statFile(this.rpcHost, device, filePath, includeSha256, options)
   }
 
-  async readFile(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    filePath: string,
-    options?: { offsetBytes?: number; maxBytes?: number }
-  ): Promise<ReadFileResult> {
-    return this.withRefresh(device, async (mesh) => {
-      const res = await new DeviceClient(mesh, device.id).fs_read(
-        filePath,
-        options?.maxBytes,
-        options?.offsetBytes
-      )
-      return {
-        path: res.path,
-        size: res.size_bytes,
-        offset: res.offset_bytes,
-        bytes_read: res.bytes_read,
-        eof: res.eof,
-        encoding: res.encoding,
-        content: res.content,
-        mtime: res.mtime,
-      }
-    })
+  readFile(device: TunnelDeviceRef, filePath: string, options?: { offsetBytes?: number; maxBytes?: number }) {
+    return deviceApi.readFile(this.rpcHost, device, filePath, options)
   }
 
-  writeFile(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    filePath: string,
-    content: string,
-    encoding: "utf8" | "base64" = "utf8"
-  ): Promise<FsWriteResponse> {
-    return this.withRefresh(device, (mesh) =>
-      new DeviceClient(mesh, device.id).fs_write(filePath, content, encoding)
-    )
+  writeFile(device: TunnelDeviceRef, filePath: string, content: string, encoding: "utf8" | "base64" = "utf8") {
+    return deviceApi.writeFile(this.rpcHost, device, filePath, content, encoding)
   }
 
-  makeDir(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    dirPath: string,
-    recursive = false
-  ): Promise<FsMkdirResponse> {
-    return this.withRefresh(device, (mesh) =>
-      new DeviceClient(mesh, device.id).fs_mkdir(dirPath, recursive)
-    )
+  makeDir(device: TunnelDeviceRef, dirPath: string, recursive = false) {
+    return deviceApi.makeDir(this.rpcHost, device, dirPath, recursive)
   }
 
-  gitStatus(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    cwd: string
-  ): Promise<{
-    is_repo: boolean
-    branch: string | null
-    clean: boolean
-    staged: string[]
-    modified: string[]
-    untracked: string[]
-    conflicted: string[]
-    [k: string]: unknown
-  }> {
-    return this.withRefresh(device, async (mesh) => {
-      const res = await new DeviceClient(mesh, device.id).git_status(cwd)
-      return res as unknown as {
-        is_repo: boolean
-        branch: string | null
-        clean: boolean
-        staged: string[]
-        modified: string[]
-        untracked: string[]
-        conflicted: string[]
-        [k: string]: unknown
-      }
-    })
+  gitStatus(device: TunnelDeviceRef, cwd: string) {
+    return deviceApi.gitStatus(this.rpcHost, device, cwd)
   }
 
-  gitDiff(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    cwd: string,
-    options?: { filePath?: string; staged?: boolean }
-  ): Promise<{ is_repo: boolean; diff?: string; truncated?: boolean; bytes?: number }> {
-    return this.withRefresh(device, (mesh) =>
-      new DeviceClient(mesh, device.id).git_diff(cwd, options?.filePath, options?.staged)
-    )
+  gitDiff(device: TunnelDeviceRef, cwd: string, options?: { filePath?: string; staged?: boolean }) {
+    return deviceApi.gitDiff(this.rpcHost, device, cwd, options)
   }
 
-  async saveAttachment(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    payload: { name: string; base64: string; mime?: string; session_id?: string; cwd?: string },
+  saveAttachment(
+    device: TunnelDeviceRef,
+    payload: SaveAttachmentPayload,
     options?: { timeoutMs?: number; signal?: AbortSignal }
-  ): Promise<{ id: string; path: string; name: string; mime: string; size: number }> {
-    return this.withRefresh(device, async (mesh) => {
-      const res = await new DeviceClient(mesh, device.id).save_attachment(
-        payload.name,
-        payload.base64,
-        payload.session_id,
-        payload.cwd,
-        options
-      )
-      return {
-        id: res.sha256.slice(0, 16),
-        path: res.path,
-        name: payload.name,
-        mime: payload.mime ?? "application/octet-stream",
-        size: res.size_bytes,
-      }
-    })
+  ) {
+    return deviceApi.saveAttachment(this.rpcHost, device, payload, options)
   }
 
-  async fetchDriveFile(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    payload: {
-      session_id: string
-      file_id: string
-      name: string
-      mime?: string
-      sha256?: string
-      file_key?: string
-      download_url?: string
-      iv_base64url?: string
-      aad?: string
-    },
+  fetchDriveFile(
+    device: TunnelDeviceRef,
+    payload: FetchDriveFilePayload,
     options?: { timeoutMs?: number; signal?: AbortSignal }
-  ): Promise<{ path: string; name: string; mime: string; size: number }> {
-    return this.withRefresh(device, async (mesh) => {
-      const res = await new DeviceClient(mesh, device.id).fetch_drive_file(
-        payload.download_url ?? payload.file_id,
-        payload.name,
-        payload.sha256,
-        payload.file_key,
-        payload.iv_base64url,
-        payload.aad,
-        options
-      )
-      return {
-        path: res.path,
-        name: payload.name,
-        mime: payload.mime ?? "application/octet-stream",
-        size: res.size_bytes,
-      }
-    })
+  ) {
+    return deviceApi.fetchDriveFile(this.rpcHost, device, payload, options)
   }
 
-  async pushDriveFile(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    payload: {
-      filePath: string
-      uploadUrl: string
-      headers?: Record<string, string>
-      fileId?: string
-      expectedSha256?: string
-    },
+  pushDriveFile(
+    device: TunnelDeviceRef,
+    payload: PushDriveFilePayload,
     options?: { timeoutMs?: number; signal?: AbortSignal }
-  ): Promise<{ path: string; size_bytes: number; sha256: string; etag: string | null }> {
-    return this.withRefresh(device, async (mesh) => {
-      const res = await new DeviceClient(mesh, device.id).push_drive_file(
-        payload.filePath,
-        payload.uploadUrl,
-        payload.headers,
-        payload.fileId,
-        payload.expectedSha256,
-        options
-      )
-      return {
-        path: res.path,
-        size_bytes: res.size_bytes,
-        sha256: res.sha256,
-        etag: res.etag,
-      }
-    })
+  ) {
+    return deviceApi.pushDriveFile(this.rpcHost, device, payload, options)
   }
 
-  async listPairedClients(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
-  ): Promise<{ clients: PairedClientEntry[] }> {
-    return this.withRefresh(device, async (mesh) => {
-      const res = await new DeviceClient(mesh, device.id).list_paired_clients()
-      return {
-        clients: res.clients.map((c) => ({
-          client_pub: c.client_pub_key,
-          label: c.client_label,
-          platform: (c.platform as PairedClientEntry["platform"]) ?? "web",
-          paired_at: c.paired_at,
-          ...(c.last_seen_at ? { last_seen_at: c.last_seen_at } : {}),
-          ...(c.role ? { role: c.role } : {}),
-          ...(c.share_id !== undefined ? { share_id: c.share_id } : {}),
-          ...(c.user_id !== undefined ? { user_id: c.user_id } : {}),
-          ...(c.user_display_name !== undefined ? { user_display_name: c.user_display_name } : {}),
-        })),
-      }
-    })
+  listPairedClients(device: TunnelDeviceRef) {
+    return deviceApi.listPairedClients(this.rpcHost, device)
   }
 
-  async revokePairedClient(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    clientPub: string
-  ): Promise<{ ok: true; revoked: boolean }> {
-    return this.withRefresh(device, async (mesh) => {
-      const res = await new DeviceClient(mesh, device.id).revoke_paired_client(clientPub)
-      return { ok: true, revoked: res.revoked }
-    })
+  revokePairedClient(device: TunnelDeviceRef, clientPub: string) {
+    return deviceApi.revokePairedClient(this.rpcHost, device, clientPub)
   }
 
   // ── aa.v3.Terminals ──
 
-  async listTerminals(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
-  ): Promise<{ terminals: TerminalInfo[] }> {
-    return this.withRefresh(device, async (mesh) => {
-      const res = await new TerminalsClient(mesh, device.id).list()
-      return { terminals: res.terminals.map(mapGeneratedTerminalInfo) }
-    })
+  listTerminals(device: TunnelDeviceRef) {
+    return deviceApi.listTerminals(this.rpcHost, device)
   }
 
-  async createTerminal(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    options?: { cwd?: string; shell?: string; args?: string[]; cols?: number; rows?: number; title?: string }
-  ): Promise<TerminalInfo> {
-    return this.withRefresh(device, async (mesh) => {
-      const info = await new TerminalsClient(mesh, device.id).create(
-        options?.cwd,
-        options?.cols,
-        options?.rows,
-        options?.shell,
-        undefined,
-        options?.title,
-        "user",
-        options?.args
-      )
-      return mapGeneratedTerminalInfo(info)
-    })
+  createTerminal(device: TunnelDeviceRef, options?: CreateTerminalOptions) {
+    return deviceApi.createTerminal(this.rpcHost, device, options)
   }
 
-  async resizeTerminal(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    id: string,
-    cols: number,
-    rows: number
-  ): Promise<TerminalInfo> {
-    return this.withRefresh(device, async (mesh) => {
-      const info = await new TerminalsClient(mesh, device.id).resize(id, cols, rows)
-      return mapGeneratedTerminalInfo(info)
-    })
+  resizeTerminal(device: TunnelDeviceRef, id: string, cols: number, rows: number) {
+    return deviceApi.resizeTerminal(this.rpcHost, device, id, cols, rows)
   }
 
-  async closeTerminal(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    id: string
-  ): Promise<{ ok: true }> {
-    await this.withRefresh(device, (mesh) => new TerminalsClient(mesh, device.id).close(id))
-    return { ok: true }
+  closeTerminal(device: TunnelDeviceRef, id: string) {
+    return deviceApi.closeTerminal(this.rpcHost, device, id)
   }
 
-  async attachTerminal(
-    device: TunnelDeviceTarget,
-    request: TerminalAttachRequest,
-    signal?: AbortSignal
-  ): Promise<RpcDuplex<TerminalInputFrame, TerminalOutputFrame>> {
-    if (this.bridgeTransport) {
-      return this.bridgeTransport.attachTerminal(device, request, signal)
-    }
-    const pooled = await this.openTunnelForDevice(device, false)
-    const client = new TerminalsClient(this.withClientPlatform(pooled.mesh), device.id)
-    const duplex = client.attach(
-      request.id,
-      request.mode,
-      request.cols,
-      request.rows,
-      request.resume_seq,
-      request.label,
-      signal ? { signal } : undefined
-    )
-    const handleStreamError = async (err: unknown): Promise<never> => {
-      if (this.isTunnelRefreshableError(err, pooled)) {
-        await this.evict(device.id, pooled)
-        throw err
-      }
-      return this.handlePossibleRevocation(device, pooled, err)
-    }
-    const wrapped: RpcDuplex<TerminalInputFrame, TerminalOutputFrame> = {
-      get trailers() {
-        return duplex.trailers
-      },
-      send: async (item) => {
-        try {
-          return await duplex.send(
-            item.type === "input"
-              ? { ...item, data: terminalUtf8Decoder.decode(base64ToBytes(item.data)) }
-              : item
-          )
-        } catch (err) {
-          return handleStreamError(err)
-        }
-      },
-      closeSend: () => duplex.closeSend(),
-      cancel: (reason) => duplex.cancel(reason),
-      next: async () => {
-        try {
-          const res = await duplex.next()
-          if (res.done) return { done: true, value: undefined }
-          return { done: false, value: mapGeneratedTerminalFrame(res.value) }
-        } catch (err) {
-          return handleStreamError(err)
-        }
-      },
-      return: async (value?: unknown): Promise<IteratorResult<TerminalOutputFrame, unknown>> => {
-        if (duplex.return) await duplex.return(value)
-        return { done: true, value: undefined }
-      },
-      [Symbol.asyncIterator]() {
-        return wrapped
-      },
-    }
-    return wrapped
+  attachTerminal(device: TunnelDeviceTarget, request: TerminalAttachRequest, signal?: AbortSignal) {
+    return deviceApi.attachTerminal(this.rpcHost, device, request, signal)
   }
 
   // ── aa.v3.Logs ──
 
-  listLogs(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    params?: { limit?: number; before_seq?: number; min_level?: "debug" | "info" | "warn" | "error"; source?: string }
-  ): Promise<LogsListResponse> {
-    return this.withRefresh(device, (mesh) =>
-      new LogsClient(mesh, device.id).list(
-        params?.limit,
-        params?.before_seq,
-        params?.min_level,
-        params?.source
-      )
-    )
+  listLogs(device: TunnelDeviceRef, params?: ListLogsParams) {
+    return deviceApi.listLogs(this.rpcHost, device, params)
   }
 
-  async *watchLogs(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    params?: { tail?: number; after_seq?: number; min_level?: "debug" | "info" | "warn" | "error"; source?: string },
-    signal?: AbortSignal
-  ): AsyncGenerator<LogEntry, void, void> {
-    const stream = this.streamWithRefresh(
-      device,
-      (mesh) =>
-        new LogsClient(mesh, device.id).watch(
-          params?.tail,
-          params?.after_seq,
-          params?.min_level,
-          params?.source,
-          signal ? { signal } : undefined
-        ),
-      signal
-    )
-    for await (const entry of stream) {
-      if (signal?.aborted) break
-      yield entry
-    }
+  watchLogs(device: TunnelDeviceRef, params?: WatchLogsParams, signal?: AbortSignal) {
+    return deviceApi.watchLogs(this.rpcHost, device, params, signal)
   }
 
   // ── aa.v3.Previews ──
 
-  listPreviews(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">
-  ): Promise<PreviewListResponse> {
-    return this.withRefresh(device, (mesh) => new PreviewsClient(mesh, device.id).list())
+  listPreviews(device: TunnelDeviceRef) {
+    return deviceApi.listPreviews(this.rpcHost, device)
   }
 
-  listListeningPorts(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    params?: { min_port?: number; max_port?: number }
-  ): Promise<ListeningPortsResponse> {
-    return this.withRefresh(device, (mesh) =>
-      new PreviewsClient(mesh, device.id).list_ports(params?.min_port, params?.max_port)
-    )
+  listListeningPorts(device: TunnelDeviceRef, params?: { min_port?: number; max_port?: number }) {
+    return deviceApi.listListeningPorts(this.rpcHost, device, params)
   }
 
-  openPreview(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    params: {
-      local_port: number
-      local_host?: string
-      visibility?: "private" | "public"
-      ttl_minutes?: number
-      title?: string
-    }
-  ): Promise<PreviewInfo> {
-    return this.withRefresh(device, (mesh) =>
-      new PreviewsClient(mesh, device.id).open(
-        params.local_port,
-        params.local_host,
-        params.visibility,
-        params.ttl_minutes,
-        params.title
-      )
-    )
+  openPreview(device: TunnelDeviceRef, params: OpenPreviewParams) {
+    return deviceApi.openPreview(this.rpcHost, device, params)
   }
 
-  updatePreview(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    params: { preview_id: string; visibility?: "private" | "public"; title?: string }
-  ): Promise<PreviewInfo> {
-    return this.withRefresh(device, (mesh) =>
-      new PreviewsClient(mesh, device.id).update(params.preview_id, params.visibility, params.title)
-    )
+  updatePreview(device: TunnelDeviceRef, params: UpdatePreviewParams) {
+    return deviceApi.updatePreview(this.rpcHost, device, params)
   }
 
-  closePreview(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    previewId: string
-  ): Promise<{ preview_id: string; closed: boolean }> {
-    return this.withRefresh(device, (mesh) =>
-      new PreviewsClient(mesh, device.id).close(previewId)
-    )
+  closePreview(device: TunnelDeviceRef, previewId: string) {
+    return deviceApi.closePreview(this.rpcHost, device, previewId)
   }
 
-  async *watchPreviews(
-    device: Pick<DeviceRecord, "id" | "mode_hint" | "presence">,
-    signal?: AbortSignal
-  ): AsyncGenerator<PreviewEvent, void, void> {
-    const stream = this.streamWithRefresh(
-      device,
-      (mesh) => new PreviewsClient(mesh, device.id).watch(signal ? { signal } : undefined),
-      signal
-    )
-    for await (const ev of stream) {
-      if (signal?.aborted) break
-      yield ev
-    }
-  }
-
-  private async evict(deviceId: string, pooled: PooledTunnel): Promise<void> {
-    if (this.pool.get(deviceId) !== pooled) return
-    this.pool.delete(deviceId)
-    await pooled.mesh.close?.().catch(() => undefined)
+  watchPreviews(device: TunnelDeviceRef, signal?: AbortSignal) {
+    return deviceApi.watchPreviews(this.rpcHost, device, signal)
   }
 }

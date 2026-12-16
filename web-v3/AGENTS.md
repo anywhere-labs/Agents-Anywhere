@@ -10,7 +10,7 @@ Read [`.agents/skills/anywhere-ui/SKILL.md`](./.agents/skills/anywhere-ui/SKILL.
 - `lib/storage/idb.ts` — Browser IndexedDB vault (`aa-v3-vault`) for client X25519 identity, multi-account sessions, immutable E2EE device trusts (`require_e2ee: true`, `trust_tier: "web_browser"`), offline session cache, assistant conversations, cached DEK, Cloud VFS, and user preferences.
 - `lib/api/control-http.ts` — Typed HTTP + SSE client for `server-v3` (`/auth/*`, `/devices/register`, `/drive/*`, `/admin/drive/policies/*`, `/assistant/*`, `/mcp/grants`).
 - `lib/auth/oidc.ts` — Browser OAuth 2.0 / OIDC PKCE S256 client (`oidc` auth mode).
-- `lib/mesh/control-client.ts` & `lib/mesh/device-tunnel.ts` — `meshcall/web` control plane (`aa.v3.Control`) and dual-mode device tunnel manager (`Noise_IK_25519_AESGCM_SHA256` + normal tunnels).
+- `lib/mesh/control-client.ts`, `lib/mesh/device-tunnel.ts` & `lib/mesh/tunnel/*` — `meshcall/web` control plane (`aa.v3.Control`), dual-mode device tunnel manager (`Noise_IK_25519_AESGCM_SHA256` + normal tunnels), and decoupled tunnel sub-modules (`types`, `lan-relay`, `mappers`, `sas-pairing`, `sessions-api`, `device-api`, `agents-api`).
 - `lib/mesh/pairing.ts` & `lib/mesh/session-merge.ts` — Commit-Reveal 8-character Crockford Base32 SAS pairing (`../contracts/aa-v3/sas-vectors.json`), SHA-256 key fingerprint formatter, and cross-client session merger (`../contracts/aa-v3/session-merge-vectors.json`).
 - `lib/assistant/{crypto,sync,tokens,vfs,mcp-client,runtime}.ts` — Lazy-loaded Pi Lite agent, arbitrary-password PBKDF2 + AES-256-GCM KEK/DEK encryption, dual-fingerprint sync, Tokens Anywhere PKCE + single-key reuse, OPFS/IDB Cloud VFS, and Streamable HTTP MCP client.
 - `lib/terminal/{session,keys,touch,mesh-transport,bridge-transport}.ts` & `components/terminal/*` — Framework-free `aa.v3.Terminals` client (snapshot/seq resume, controller/generation rules, auto-claim, keep_size), key→sequence map, touch gesture state machine, MeshCall duplex and mobile `term.*` bridge transports, and the xterm.js view.
@@ -71,14 +71,14 @@ Hierarchy comes from a few steps used the same way everywhere, then weight and c
 
 - **Good examples (follow these)**:
   - Pure protocol / state utilities: `lib/mesh/pairing.ts` (211L), `lib/mesh/session-merge.ts` (471L), `lib/terminal/session.ts` — framework-free, single responsibility, easy unit tests.
+  - Decoupled transport & RPC facades: `lib/mesh/tunnel/{types,lan-relay,mappers,sas-pairing,sessions-api,device-api,agents-api}.ts` behind `TunnelRpcHost` (reduced `lib/mesh/device-tunnel.ts` from 3437L to 1275L).
   - Layered feature modules: `lib/drive/*` + `components/drive/*` — pure domain logic cleanly separated from React views.
 - **Anti-patterns (do NOT keep expanding)**:
-  - `lib/mesh/device-tunnel.ts` (3437L) — mixes transport pool / reconnect state machine with domain RPC wrappers.
   - `components/workbench/workbench-sidebar.tsx` (3578L)
   - `app/(workbench)/sessions/[deviceId]/[sessionId]/page.tsx` (3002L)
   - `lib/state/workbench-provider.tsx` (2909L) & `lib/state/assistant-context.tsx` (2890L)
-- **Preset empty drawer**: `lib/mesh/tunnel/`
-  - Adding new device-tunnel transport / RPC helpers, or modifying >50 lines of `lib/mesh/device-tunnel.ts`, should extract that responsibility into `lib/mesh/tunnel/<unit>.ts` rather than appending to `device-tunnel.ts`.
+- **Populated drawer**: `lib/mesh/tunnel/`
+  - Now holds transport/LAN relay helpers, SAS pairing glue, pure mappers, and per-domain RPC facades (`sessions-api`, `device-api`, `agents-api`). Add new device-tunnel RPC helpers or protocol mappers inside `lib/mesh/tunnel/<unit>.ts` rather than expanding `lib/mesh/device-tunnel.ts`.
 - **Touch-and-move rule**: Any PR modifying >50 lines in a `>1500`-line file should move the touched slice into a focused sibling module.
 - **Hard wall — no vacuous guard tests**: File-scanning guard tests (such as `tests/design-discipline.test.ts`) MUST assert that their scanned target set is non-empty (`> 0`). Never keep a regex/AST guard that silently matches 0 call sites and passes vacuously.
 
