@@ -52,11 +52,13 @@ function DialogOverlay({
 
 function DialogContent({
   className,
+  overlayClassName,
   children,
   showCloseButton = true,
   scrollable = false,
   ...props
 }: DialogPrimitive.Popup.Props & {
+  overlayClassName?: string
   showCloseButton?: boolean
   /**
    * Scroll the content in a ScrollArea once it reaches the popup's
@@ -68,7 +70,7 @@ function DialogContent({
   return (
     <DialogPortal>
       <NativeModalChromeGuard />
-      <DialogOverlay />
+      <DialogOverlay className={overlayClassName} />
       <DialogPrimitive.Popup
         data-slot="dialog-content"
         className={cn(

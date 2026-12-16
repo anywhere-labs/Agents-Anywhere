@@ -1,7 +1,7 @@
 <!-- aa:block id="docs-index.header" -->
 # Agents Anywhere v3 开发者与 AI 编程工具文档（中文）
 
-> [English Documentation](../en/README.md) · 当前主线版本：**`3.0.0-beta.9`**（[发布说明](../releases/3.0.0-beta.9.md) · [更新日志](../../CHANGELOG.md)）
+> [English Documentation](../en/README.md) · 当前主线版本：**`3.0.0-beta.10`**（[发布说明](../releases/3.0.0-beta.10.md) · [更新日志](../../CHANGELOG.md)）
 
 本套文档面向**有经验的开发者与 AI 编程工具**编写：强调事实密度、架构边界、契约索引、源码定位与工程红线，避免需要通读整个仓库才能定位问题。面向普通用户的界面与操作说明位于应用内帮助中心（`/help`，源码在 `web-v3/lib/help/`）。
 <!-- /aa:block -->

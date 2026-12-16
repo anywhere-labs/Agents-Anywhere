@@ -145,6 +145,8 @@ export interface DesktopSettings {
   serviceProxyMode?: DesktopProxyMode
   serviceProxyUrl?: string | null
   serviceProxyNoProxy?: string | null
+  trustedUpdateOrigins?: string[]
+  defaultControlUrl?: string
   sidebarTranslucencySupported?: boolean
   loginItemSupported?: boolean
   loginItemRequiresApproval?: boolean
@@ -173,6 +175,10 @@ export type DesktopUpdateErrorCode =
 export interface DesktopUpdatePreferences {
   autoDownload?: boolean
   allowPrerelease?: boolean
+  trustUnofficialOrigin?: {
+    origin: string
+    trusted: boolean
+  }
 }
 
 export interface DesktopUpdateState {
@@ -187,6 +193,10 @@ export interface DesktopUpdateState {
   canAutoInstall: boolean
   autoDownload: boolean
   allowPrerelease: boolean
+  unofficialServerOrigin?: string | null
+  unofficialAutoDownloadTrusted?: boolean
+  updateSourceOrigin?: string | null
+  isUnofficialUpdate?: boolean
   ignored: boolean
   dialogOpen: boolean
   progressPercent: number | null

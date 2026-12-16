@@ -28,6 +28,72 @@ export function normalizeServerUrlForCompare(raw: string | null | undefined): st
   return trimmed.replace(/\/+$/u, "").toLowerCase()
 }
 
+export function extractServerOrigin(raw: string | null | undefined): string | null {
+  const trimmed = (raw ?? "").trim()
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null
+    if (parsed.username || parsed.password) return null
+    return parsed.origin
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Returns true iff `serverUrl` shares the exact `http(s)` origin of the built-in official
+ * control server URL (so `https://v3.agents-anywhere.com` and
+ * `https://v3.agents-anywhere.com/api/control` both match cleanly, while any other host,
+ * scheme, or port is treated as unofficial).
+ */
+export function isOfficialControlServer(
+  serverUrl: string | null | undefined,
+  officialControlUrl: string | null | undefined
+): boolean {
+  const targetOrigin = extractServerOrigin(serverUrl)
+  const officialOrigin = extractServerOrigin(officialControlUrl)
+  if (!targetOrigin || !officialOrigin) return false
+  return targetOrigin === officialOrigin
+}
+
+export type DesktopLoginHandoffDecision =
+  | "same_account"
+  | "upgrade_same_account"
+  | "confirm_switch"
+  | "confirm_login"
+
+/**
+ * Classifies an incoming external `/auth/desktop-login` deep link.
+ *
+ * Security invariant: EVERY external launch requires explicit confirmation in Desktop
+ * (`confirm_login` or `confirm_switch`), EXCEPT when Desktop is already signed in to the exact
+ * same `userId` and normalized `serverUrl` (either already `full` -> `same_account`, or
+ * CLI `device`-tier -> `upgrade_same_account`).
+ */
+export function classifyDesktopLoginHandoff(input: {
+  parsed: Pick<DesktopLoginHandoffParams, "serverUrl" | "userId">
+  status: {
+    logged_in: boolean
+    user?: { id: string } | null
+    server_url?: string | null
+  }
+  authAccessLevel?: string | null
+}): DesktopLoginHandoffDecision {
+  const { parsed, status, authAccessLevel } = input
+  if (status.logged_in && status.user) {
+    const sameUser = status.user.id === parsed.userId
+    const sameServer =
+      normalizeServerUrlForCompare(status.server_url) ===
+      normalizeServerUrlForCompare(parsed.serverUrl)
+    if (sameUser && sameServer) {
+      return authAccessLevel === "full" ? "same_account" : "upgrade_same_account"
+    }
+    return "confirm_switch"
+  }
+  return "confirm_login"
+}
+
 export function buildDesktopLoginDeepLink(input: {
   serverUrl: string
   userId: string
