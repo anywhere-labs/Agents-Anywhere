@@ -281,7 +281,12 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
               title: sessionMetaTitle ?? "",
             }
           : undefined,
-      markdownControls: false,
+      markdownControls: {
+        table: { copy: true, download: false, fullscreen: true },
+        code: true,
+        mermaid: false,
+        image: false,
+      },
     }),
     [
       bridge,

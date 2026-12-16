@@ -229,6 +229,7 @@ export class MobileBridge {
   private disposed = false
   private lastScrollSent: { atBottom: boolean; distance: number } | null = null
   private chromeModalDepth = 0
+  private horizontalGestureLocked = false
   private lastInteractionAnchor: { rect: BridgeAnchorRect; ts: number } | null = null
   private windowMessageHandler: ((ev: MessageEvent) => void) | null = null
   private interactionCaptureHandler: ((ev: Event) => void) | null = null
@@ -549,6 +550,13 @@ export class MobileBridge {
   setChromeModalOpen(open: boolean): void {
     this.chromeModalDepth = open ? Math.max(1, this.chromeModalDepth) : 0
     this.post({ type: "chrome.modal", open })
+  }
+
+  /** Signals whether the active touch started inside a scrolled horizontal region (e.g. wide table). */
+  setHorizontalGestureLock(horizontal: boolean): void {
+    if (this.horizontalGestureLocked === horizontal) return
+    this.horizontalGestureLocked = horizontal
+    this.post({ type: "chrome.gesture_lock", horizontal })
   }
 
   /** Ref-counted modal chrome lock so nested dialogs never restore native top bar early. */

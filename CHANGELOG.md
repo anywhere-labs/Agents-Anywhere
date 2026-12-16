@@ -19,6 +19,7 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 修复 CodeBuddy 等 ACP v1 Agent 切换模型时因配置项缺少 `type` 字段报 `-32602` 错误的问题，并补齐 ACP v1 的 `fs/read_text_file` 反向文件读取能力，修复挂附件时 Agent 无法读取本地文件的问题。（[#1176](https://github.com/anywhere-labs/Agents-Anywhere/pull/1176)）
 - 修复 Windows 上扫描 Agent 版本时对 Electron / 桌面 GUI 类 `.exe`（如 `DSH NEXT.exe`）执行 `--version` 触发单实例激活、把最小化窗口拉回前台抢焦点的问题：探测前解析 PE 子系统头，对 Windows GUI 可执行文件自动跳过 `--version` 启动探测。
 - 优化 WorkBuddy 接入与 Windows Agent 一键更新稳定性：在 macOS / Windows 启用或连接已安装但未启动的 WorkBuddy 时，自动在后台拉起 WorkBuddy 桌面端并等待就绪（无界面环境自动安全跳过，无需先手动打开）；加固 Windows 下 Agent 一键更新与版本检测——PowerShell 更新前自动刷新系统与用户 `PATH` 并补齐目标程序所在目录（新装 Node.js 后无需重启桌面端即可更新），解包 `.cmd` 版本检测命令避免 `spawn EINVAL`，并修正自定义目录下 `claude.cmd`/`pi.cmd` 的 npm 来源识别避免误走原生自更新。
 - 修复拒绝 Claude Code 工具审批后会话底部弹出原始 `[ede_diagnostic]` 红色报错气泡的问题（现正常标记为「已停止」），同时修复审批卡片中输入拒绝反馈文本时可能被丢弃的问题，修复 Windows 上 npm 安装的 Pi（`pi.cmd`）因版本探测未解包触发 `spawn EINVAL` 导致连接失败的问题，并将 Android 审批卡片反馈输入栏统一为与 iOS 一致的单行胶囊输入配圆形发送按钮及中文文案。（[#1133](https://github.com/anywhere-labs/Agents-Anywhere/pull/1133)）
@@ -204,6 +205,7 @@
 
 ### Web 与 Desktop 界面
 
+- 优化对话与 Markdown 文件预览中的表格排版与移动端交互：改用单层圆角细线卡片与清晰的深浅色表头底色，消除双层边框套娃与长路径/代码挤压中文列的问题；新增左右边缘渐隐与滑动提示、移动端一键复制表格（走原生剪贴板与触感反馈）以及支持固定表头与一键「固定首列」的展开全屏表格查看器；同时修复 Android System WebView 144+ 下工作区弹窗内按住表格无法上下滚动文档的滚动链阻断问题，并新增横向滚动手势锁定信号以配合移动端侧边栏抽屉避让。
 - 对话里新建或修改文件的改动块现在按文件语言显示语法高亮。（[#1148](https://github.com/anywhere-labs/Agents-Anywhere/pull/1148)）
 - 修复移动端嵌入设备页中对话操作菜单仍残留旧「删除」入口且确认弹窗标题显示未插值模板字符串、点击后报错失败的问题，与全端统一改为可撤销的「隐藏对话」。（[#1168](https://github.com/anywhere-labs/Agents-Anywhere/pull/1168)）
 - 修复手机端 Web / PWA 浏览器中按软键盘回车键直接发送消息、无法换行的问题：触屏与移动设备下回车键现默认插入换行并同步标注软键盘 `enterKeyHint="enter"`（外接物理键盘仍可通过 `⌘/Ctrl+Enter` 发送），桌面端保持 `Enter` 发送、`Shift+Enter` 换行不变。（[#1169](https://github.com/anywhere-labs/Agents-Anywhere/pull/1169)）
