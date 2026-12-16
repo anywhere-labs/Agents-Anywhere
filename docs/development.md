@@ -138,7 +138,12 @@ cd android-v3
 
 # 发布前全量自检
 ./scripts/preflight-release.sh
+
+# 查看当前模拟器/真机实际生效的 Android System WebView 版本
+adb shell dumpsys webviewupdate | grep -E "Current WebView package|Preferred WebView package"
 ```
+
+> **多版本 WebView 必测提醒**：本地 AVD 镜像自带的 Android System WebView 通常显著落后于线上真机（如 M133 vs M144+），而 Chromium M139+（`Type.ime()` 视口缩放）与 M144+（`overflow: hidden` 上的 `overscroll-behavior` 行为变更）均会直接影响内嵌页滚动与输入法布局。凡改动 Android WebView、输入法、安全区、底部 Sheet 或 `web-v3` 移动端嵌入层时，务必尽量同时覆盖旧版（`≤ M138`）与新版（`≥ M139 / ≥ M144`）WebView 并在汇报中写明实测版本号；完整测试矩阵见 [android-v3/README.md](../android-v3/README.md#多版本-android-system-webview-兼容性测试)。
 
 ---
 
