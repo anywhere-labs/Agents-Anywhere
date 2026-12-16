@@ -5016,6 +5016,9 @@ class AppState(
                     openPanelSheet(tab = "file", path = resolvedPath)
                 }
             }
+            is WebToNativeMessage.NavDownloadFile -> {
+                downloadAndShareDeviceFile(msg.deviceId, msg.path, msg.filename)
+            }
             is WebToNativeMessage.NavOpenSession -> openConversation(msg.deviceId, msg.sessionId)
             is WebToNativeMessage.NavOpenNewSession -> openNewConversation(msg.deviceId, msg.agentId, msg.cwd)
             is WebToNativeMessage.NavOpenDeviceSettings -> openDeviceSettings(msg.deviceId, DeviceSettingsSection.fromWire(msg.section))
@@ -5073,6 +5076,31 @@ class AppState(
                 }
             } catch (err: Throwable) {
                 showToast(err.message ?: "无法预览文件", "danger")
+            }
+        }
+    }
+
+    private fun downloadAndShareDeviceFile(deviceId: String, path: String, suggestedFilename: String? = null) {
+        val resolvedPath = resolveActiveSessionFilePath(deviceId, path).trim()
+        if (resolvedPath.isEmpty()) return
+        showToast("正在下载文件…", "info")
+        scope.launch {
+            try {
+                FileIntentLauncher.downloadAndShare(
+                    context = app,
+                    displayName = FileIntentLauncher.sanitizeDownloadFileName(suggestedFilename, resolvedPath),
+                    readChunk = { offset, maxBytes ->
+                        tunnelPool.withDeviceClient(deviceId) {
+                            it.fsRead(filePath = resolvedPath, maxBytes = maxBytes, offsetBytes = offset)
+                        }
+                    },
+                    onOversize = { showToast("文件超过 10 MB，请使用「转存到云盘」下载。", "warning") },
+                    onShareFailed = { showToast("未能打开系统分享面板", "warning") },
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Throwable) {
+                showToast(err.message ?: "文件下载失败", "danger")
             }
         }
     }

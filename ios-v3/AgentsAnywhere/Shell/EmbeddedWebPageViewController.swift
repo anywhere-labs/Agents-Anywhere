@@ -2183,6 +2183,14 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 ))
             }
 
+        case .navDownloadFile(let deviceID, let path, let filename):
+            let resolvedPath = SidebarTree.resolveDevicePath(path, cwd: activeConversationCwd())
+            overlays.downloadAndShareFile(
+                deviceID: deviceID,
+                path: resolvedPath,
+                suggestedFilename: filename
+            )
+
         case .navOpenPanel(let tab, let path, let slotID, let terminalID):
             if let deviceID = activeDeviceID() {
                 let resolvedPath = path.map { SidebarTree.resolveDevicePath($0, cwd: activeConversationCwd()) }

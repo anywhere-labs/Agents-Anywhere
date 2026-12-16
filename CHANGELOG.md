@@ -205,6 +205,7 @@
 
 ### Web 与 Desktop 界面
 
+- 修复移动端内嵌工作区文件列表与文件预览中点击「下载」无响应的问题，改为调用原生下载与系统分享保存流程。（[#1181](https://github.com/anywhere-labs/Agents-Anywhere/pull/1181)）
 - 优化对话与 Markdown 文件预览中的表格排版与移动端交互：改用单层圆角细线卡片与清晰的深浅色表头底色，消除双层边框套娃与长路径/代码挤压中文列的问题；新增左右边缘渐隐与滑动提示、移动端一键复制表格（走原生剪贴板与触感反馈）；同时修复 Android System WebView 144+ 下工作区弹窗内按住表格无法上下滚动文档的滚动链阻断问题，并新增横向滚动手势锁定信号以配合移动端侧边栏抽屉避让。（[#1178](https://github.com/anywhere-labs/Agents-Anywhere/pull/1178)）
 - 对话里新建或修改文件的改动块现在按文件语言显示语法高亮。（[#1148](https://github.com/anywhere-labs/Agents-Anywhere/pull/1148)）
 - 修复移动端嵌入设备页中对话操作菜单仍残留旧「删除」入口且确认弹窗标题显示未插值模板字符串、点击后报错失败的问题，与全端统一改为可撤销的「隐藏对话」。（[#1168](https://github.com/anywhere-labs/Agents-Anywhere/pull/1168)）
@@ -301,6 +302,7 @@
 
 ### Android
 
+- 支持在对话工作区文件列表与预览中点击「下载」直接分段拉取设备文件（10 MB 上限）并呼起系统分享保存面板。（[#1181](https://github.com/anywhere-labs/Agents-Anywhere/pull/1181)）
 - 优化对话中宽表格与代码块的横向滑动体验：查看宽表格右侧列后，从屏幕左边缘向右滑回首列时侧边栏抽屉与平板收起态边缘手势会自动让位不再误拖出（滑回最左列后恢复正常拖出侧边栏），同时收紧手机端左侧抽屉触发区宽度以减少对首列内容的侵入。（[#1180](https://github.com/anywhere-labs/Agents-Anywhere/pull/1180)）
 - 配对成功后，「端到端加密连接已建立」前面显示对勾图标，不再显示问号。（[#1153](https://github.com/anywhere-labs/Agents-Anywhere/pull/1153)）
 - 在图片预览中点按「分享或保存」不再闪退，现在会正常打开系统分享面板；无法分享时会给出提示。按钮也改为显示分享图标，不再显示问号。（[#1151](https://github.com/anywhere-labs/Agents-Anywhere/pull/1151)）
@@ -329,6 +331,7 @@
 
 ### iOS
 
+- 修复紧凑模式与折叠屏外屏切后台返回后黑屏、对话与新建对话页选择本地文件点「打开」无响应（并补齐读取失败提示），以及工作区文件面板点击「下载」无响应的问题（现分段拉取文件并呼起系统分享保存面板，支持 10 MB 上限保护）。（[#1181](https://github.com/anywhere-labs/Agents-Anywhere/pull/1181)）
 - 修复在对话中右滑回滚已横向滑动的宽表格或代码块时容易误拉出侧边栏的问题：当触点位于尚未滑回最左列的横向滚动区域内时，左边缘右滑会先让表格或代码块自然滑回第一列，滑到底后再右滑则照常打开侧边栏。（[#1179](https://github.com/anywhere-labs/Agents-Anywhere/pull/1179)）
 - 对话里新建或修改文件的改动块现在按文件语言显示语法高亮。（[#1148](https://github.com/anywhere-labs/Agents-Anywhere/pull/1148)）
 - 修复内嵌对话与侧边面板手动刷新设备图片/附件时仍返回旧缓存的问题：携带强制刷新参数（`reload=1` / `v`）的设备文件请求现会绕过并覆盖本地二进制缓存并禁用 WebView 缓存，立即呈现设备端最新图片与大图查看内容。（[#1154](https://github.com/anywhere-labs/Agents-Anywhere/pull/1154)）

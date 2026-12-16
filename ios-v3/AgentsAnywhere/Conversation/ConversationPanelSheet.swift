@@ -502,6 +502,14 @@ final class ConversationPanelViewController: UIViewController {
                     self.switchTab("file")
                 }
 
+            case .navDownloadFile(let deviceID, let path, let filename):
+                let resolvedPath = SidebarTree.resolveDevicePath(path, cwd: self.sessionCwd())
+                self.overlays.downloadAndShareFile(
+                    deviceID: deviceID,
+                    path: resolvedPath,
+                    suggestedFilename: filename
+                )
+
             case .navOpenPanel(let tab, let path, let slotID, let terminalID):
                 if tab == "close" {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()

@@ -87,6 +87,7 @@ import {
 import {
   isNativeExternalDocumentPath,
   isNativeMobileBridgeActive,
+  nativeDownloadFile,
   nativeOpenFile,
 } from "@/lib/mobile-embed/native-ui"
 import { useOptionalWorkbench } from "@/lib/state/workbench-context"
@@ -752,6 +753,10 @@ export function FilePreview({
       toast.error(
         t("panel.tooLargeToDownload", { size: formatSize(knownSize), limit: formatSize(DOWNLOAD_MAX_BYTES) })
       )
+      return
+    }
+    if (isNativeMobileBridgeActive()) {
+      nativeDownloadFile(device.id, effectivePath, devicePathBaseName(effectivePath) || undefined)
       return
     }
 
@@ -1521,6 +1526,10 @@ export function FileBrowser({
         toast.error(
           t("panel.tooLargeToDownload", { size: formatSize(entry.size), limit: formatSize(DOWNLOAD_MAX_BYTES) })
         )
+        return
+      }
+      if (isNativeMobileBridgeActive()) {
+        nativeDownloadFile(device.id, entry.path, entry.name || undefined)
         return
       }
       setDownloadingPath(entry.path)

@@ -29,6 +29,7 @@ import {
   contextIconToSymbol,
   isNativeExternalDocumentPath,
   nativeConfirm,
+  nativeDownloadFile,
   nativeImageViewer,
   nativeMenu,
   nativeOpenFile,
@@ -849,6 +850,27 @@ describe("MobileNativeUiAdapter (native overlays & nav takeover)", () => {
     })
     expect(receivedPaired).toBe(false)
     off()
+    bridge.dispose()
+  })
+
+  it("emits nav.download_file with optional filename and advertises the capability", () => {
+    const { bridge, sent } = makeTestBridge()
+    bridge.sendReady()
+    expect(sent[0]).toMatchObject({
+      v: 3,
+      type: "ready",
+      capabilities: expect.arrayContaining(["nav.download_file"]),
+    })
+
+    nativeDownloadFile("dev_1", "/work/report.pdf", "report.pdf", bridge)
+    nativeDownloadFile("dev_1", "/work/notes.txt", "   ", bridge)
+    bridge.navDownloadFile("dev_1", "/work/README.md")
+
+    expect(sent.slice(1)).toEqual([
+      { v: 3, type: "nav.download_file", device_id: "dev_1", path: "/work/report.pdf", filename: "report.pdf" },
+      { v: 3, type: "nav.download_file", device_id: "dev_1", path: "/work/notes.txt" },
+      { v: 3, type: "nav.download_file", device_id: "dev_1", path: "/work/README.md" },
+    ])
     bridge.dispose()
   })
 

@@ -319,6 +319,7 @@ public enum WebToNativeMessage: Sendable, Hashable {
     case aapInteract(deviceID: String, sessionID: String, interactionID: String, actionID: String, input: JSONValue?)
     case aapOpenSlot(deviceID: String, sessionID: String, slotID: String)
     case navOpenFile(deviceID: String, path: String, line: Int?)
+    case navDownloadFile(deviceID: String, path: String, filename: String?)
     case navOpenPanel(tab: String, path: String?, slotID: String?, terminalID: String?)
     case navOpenPreview(url: String)
     case navOpenLink(url: String)
@@ -410,6 +411,10 @@ public enum WebToNativeMessage: Sendable, Hashable {
         case "nav.open_file":
             guard let deviceID = raw["device_id"]?.stringValue, let path = raw["path"]?.stringValue else { return nil }
             return .navOpenFile(deviceID: deviceID, path: path, line: raw["line"]?.intValue.map(Int.init))
+
+        case "nav.download_file":
+            guard let deviceID = raw["device_id"]?.stringValue, let path = raw["path"]?.stringValue else { return nil }
+            return .navDownloadFile(deviceID: deviceID, path: path, filename: raw["filename"]?.stringValue)
 
         case "nav.open_panel":
             return .navOpenPanel(

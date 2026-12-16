@@ -69,6 +69,164 @@ final class NativeOverlayCoordinator: NSObject, QLPreviewControllerDataSource {
         }
     }
 
+    private static let directDownloadMaxBytes = 10 * 1024 * 1024
+    private static let directDownloadChunkBytes = 512 * 1024
+    private static let downloadTempDirPrefix = "aa-dl-"
+    private static let staleDownloadTempAge: TimeInterval = 3600
+
+    private static func sanitizeDownloadFilename(_ suggested: String?, fallbackPath: String) -> String {
+        let rawCandidate: String = {
+            if let suggested = suggested?.trimmingCharacters(in: .whitespacesAndNewlines), !suggested.isEmpty {
+                return suggested
+            }
+            return fallbackPath
+                .split(whereSeparator: { $0 == "/" || $0 == "\\" })
+                .last
+                .map(String.init) ?? ""
+        }()
+        let cleaned = String(rawCandidate.unicodeScalars.map { scalar -> Character in
+            if scalar.value < 0x20 || scalar.value == 0x7F || scalar == "/" || scalar == "\\" || scalar == ":" {
+                return "_"
+            }
+            return Character(scalar)
+        }).trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.isEmpty || cleaned == "." || cleaned == ".." {
+            return "file"
+        }
+        return cleaned
+    }
+
+    private static func cleanupStaleDownloadTempDirs() {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory
+        guard let entries = try? fm.contentsOfDirectory(
+            at: tempRoot,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return
+        }
+        let cutoff = Date().addingTimeInterval(-staleDownloadTempAge)
+        for url in entries where url.lastPathComponent.hasPrefix(downloadTempDirPrefix) {
+            if let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+               modified < cutoff {
+                try? fm.removeItem(at: url)
+            }
+        }
+    }
+
+    private func topPresentingViewController() -> UIViewController? {
+        var current = presenter
+        while let next = current?.presentedViewController, !next.isBeingDismissed {
+            current = next
+        }
+        return current
+    }
+
+    /// 通过设备隧道分段流式下载文件（10 MB 上限）并弹出系统分享/保存面板，替代 WKWebView 中无效的 blob <a download>。
+    func downloadAndShareFile(deviceID: String, path: String, suggestedFilename: String? = nil) {
+        let normalizedPath = SidebarTree.stripWindowsUriLeadingSlash(path.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard !normalizedPath.isEmpty else { return }
+        presentToast(message: "正在下载文件…", tone: "info")
+        Task { [weak self] in
+            guard let self else { return }
+            Self.cleanupStaleDownloadTempDirs()
+
+            var tmpDir: URL?
+            var targetURL: URL?
+            var fileHandle: FileHandle?
+            var shouldKeepTempDir = false
+            defer {
+                try? fileHandle?.close()
+                if !shouldKeepTempDir, let tmpDir {
+                    try? FileManager.default.removeItem(at: tmpDir)
+                }
+            }
+
+            do {
+                let device = try await self.model.tunnels.deviceClient(for: deviceID)
+                let safeName = Self.sanitizeDownloadFilename(suggestedFilename, fallbackPath: normalizedPath)
+                var offset = 0
+                var totalWritten = 0
+
+                for _ in 0..<64 {
+                    if Task.isCancelled { throw CancellationError() }
+                    let remaining = Self.directDownloadMaxBytes - totalWritten
+                    let requestBytes = min(Self.directDownloadChunkBytes, remaining + 1)
+                    let chunk = try await device.fsRead(
+                        filePath: normalizedPath,
+                        maxBytes: requestBytes,
+                        offsetBytes: offset
+                    )
+                    if offset == 0 && chunk.sizeBytes > Self.directDownloadMaxBytes {
+                        self.presentToast(message: "文件超过 10 MB，请使用「转存到云盘」下载。", tone: "warning")
+                        return
+                    }
+                    let bytes: Data
+                    if chunk.encoding == "base64" {
+                        if chunk.content.isEmpty {
+                            bytes = Data()
+                        } else if let decoded = Data(base64Encoded: chunk.content) {
+                            bytes = decoded
+                        } else {
+                            throw NSError(
+                                domain: "AgentsAnywhere.FileDownload",
+                                code: 1,
+                                userInfo: [NSLocalizedDescriptionKey: "文件内容解码失败"]
+                            )
+                        }
+                    } else {
+                        bytes = Data(chunk.content.utf8)
+                    }
+                    if totalWritten + bytes.count > Self.directDownloadMaxBytes {
+                        self.presentToast(message: "文件超过 10 MB，请使用「转存到云盘」下载。", tone: "warning")
+                        return
+                    }
+                    if fileHandle == nil {
+                        let tmp = FileManager.default.temporaryDirectory
+                            .appendingPathComponent("\(Self.downloadTempDirPrefix)\(UUID().uuidString)", isDirectory: true)
+                        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+                        let target = tmp.appendingPathComponent(safeName)
+                        FileManager.default.createFile(atPath: target.path, contents: nil)
+                        fileHandle = try FileHandle(forWritingTo: target)
+                        tmpDir = tmp
+                        targetURL = target
+                    }
+                    if !bytes.isEmpty {
+                        try fileHandle?.write(contentsOf: bytes)
+                    }
+                    totalWritten += bytes.count
+                    offset += chunk.bytesRead
+                    if chunk.eof || chunk.bytesRead == 0 || (chunk.sizeBytes > 0 && offset >= chunk.sizeBytes) {
+                        break
+                    }
+                }
+
+                try fileHandle?.close()
+                fileHandle = nil
+
+                guard let target = targetURL, let tmp = tmpDir, let targetPresenter = self.topPresentingViewController() else {
+                    return
+                }
+                let activity = UIActivityViewController(activityItems: [target], applicationActivities: nil)
+                activity.completionWithItemsHandler = { _, _, _, _ in
+                    try? FileManager.default.removeItem(at: tmp)
+                }
+                if let popover = activity.popoverPresentationController, let presenterView = targetPresenter.view {
+                    popover.sourceView = presenterView
+                    popover.sourceRect = CGRect(x: presenterView.bounds.midX, y: presenterView.bounds.midY, width: 1, height: 1)
+                    popover.permittedArrowDirections = []
+                }
+                shouldKeepTempDir = true
+                targetPresenter.present(activity, animated: true)
+            } catch is CancellationError {
+                return
+            } catch {
+                self.presentToast(message: "文件下载失败：\(error.localizedDescription)", tone: "error")
+            }
+        }
+    }
+
     func numberOfPreviewItems(in controller: QLPreviewController) -> Int {
         quickLookFileURL == nil ? 0 : 1
     }

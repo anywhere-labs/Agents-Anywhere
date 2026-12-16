@@ -345,6 +345,7 @@ sealed interface WebToNativeMessage {
 
     data class AapOpenSlot(val deviceId: String, val sessionId: String, val slotId: String) : WebToNativeMessage
     data class NavOpenFile(val deviceId: String, val path: String, val line: Int? = null) : WebToNativeMessage
+    data class NavDownloadFile(val deviceId: String, val path: String, val filename: String? = null) : WebToNativeMessage
     data class NavOpenPanel(
         val tab: String,
         val path: String? = null,
@@ -506,6 +507,11 @@ sealed interface WebToNativeMessage {
                     val deviceId = raw["device_id"].str ?: return null
                     val path = raw["path"].str ?: return null
                     NavOpenFile(deviceId, path, raw["line"].int)
+                }
+                "nav.download_file" -> {
+                    val deviceId = raw["device_id"].str ?: return null
+                    val path = raw["path"].str ?: return null
+                    NavDownloadFile(deviceId, path, raw["filename"].str)
                 }
                 "nav.open_panel" -> NavOpenPanel(
                     tab = raw["tab"].str ?: "files",
