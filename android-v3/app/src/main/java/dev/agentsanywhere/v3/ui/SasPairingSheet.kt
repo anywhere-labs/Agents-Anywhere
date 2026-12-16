@@ -251,7 +251,7 @@ fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            AASymbol("CheckCircle2", size = 20.dp, tint = c.green)
+                            AASymbol("CircleCheck", size = 20.dp, tint = c.green)
                             AAText("端到端加密连接已建立", font = AAFonts.headline, color = c.green)
                         }
                         GlassButton(
