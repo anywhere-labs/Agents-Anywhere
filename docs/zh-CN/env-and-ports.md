@@ -72,7 +72,7 @@
 | **认证与 OIDC** | `AA_AUTH_MODE` (`local\|oidc`), `AA_OIDC_*` | 外部 OIDC 发现/JWKS 与权益同步 |
 | **MeshCall 路由** | `AA_ROUTER_URL`, `AA_ROUTER_PUBLIC_URL`, `AA_ROUTER_USER`, `AA_ROUTER_PASSWORD`, `MESHCALL_ROUTER_AUTH` | 边缘 `meshcall-router` 凭据（PBKDF2-SHA256 哈希 JSON） |
 | **云盘对象存储** | `AA_S3_ENDPOINT`, `AA_S3_PUBLIC_ENDPOINT`, `AA_S3_BUCKET`, `AA_S3_REGION`, `AA_S3_ACCESS_KEY_ID`, `AA_S3_SECRET_ACCESS_KEY`, `AA_S3_PATH_STYLE` | 内网建桶/清理用 `AA_S3_ENDPOINT`，客户端 SigV4 预签名用 `AA_S3_PUBLIC_ENDPOINT` |
-| **FRP 端口预览** | `AA_PREVIEW_ENABLED`, `AA_PREVIEW_DOMAIN`, `AA_PREVIEW_FRP_SERVER_ADDR`, `AA_PREVIEW_FRP_SERVER_PORT`, `AA_PREVIEW_FRP_TOKEN`, **`AA_PREVIEW_FRP_PLUGIN_SECRET`** | 启用预览时 `AA_PREVIEW_FRP_PLUGIN_SECRET` 必须非空，否则内部插件鉴权默认拒绝 |
+| **FRP 端口预览** | `AA_PREVIEW_ENABLED`, `AA_PREVIEW_DOMAIN`, `AA_PREVIEW_FRP_SERVER_ADDR`, `AA_PREVIEW_FRP_SERVER_PORT`, `AA_PREVIEW_FRP_TOKEN`, **`AA_PREVIEW_FRP_PLUGIN_SECRET`**, **`AA_PREVIEW_TLS_ASK_SECRET`** | 启用预览时两项密钥均必须非空（默认 fail-closed 拒绝） |
 | **推送与灵动岛** | `AA_VAPID_*`（Web Push）, `AA_JPUSH_*`（Android/iOS）, `AA_APNS_*`（iOS 直连 `.p8`）, `AA_IOS_PUSH_PROVIDER` (`auto\|apns\|jpush`) | v3 已彻底移除旧版 FCM |
 | **Tokens Anywhere** | `AA_TOKENS_ANYWHERE_*` | 可选托管模型服务站点与 OAuth PKCE 客户端参数 |
 <!-- /aa:block -->

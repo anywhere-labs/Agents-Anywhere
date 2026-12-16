@@ -8,7 +8,9 @@
       "docs/zh-CN/protocols-and-contracts.md",
       "docs/zh-CN/development.md",
       "docs/zh-CN/env-and-ports.md",
-      "docs/zh-CN/orches-and-mcp.md"
+      "docs/zh-CN/orches-and-mcp.md",
+      "docker/README.md",
+      "docker/ADVANCED_FEATURES.md"
     ],
     "en": [
       "README.en.md",
@@ -17,7 +19,9 @@
       "docs/en/protocols-and-contracts.md",
       "docs/en/development.md",
       "docs/en/env-and-ports.md",
-      "docs/en/orches-and-mcp.md"
+      "docs/en/orches-and-mcp.md",
+      "docker/README.en.md",
+      "docker/ADVANCED_FEATURES.en.md"
     ]
   },
   "exactMirrors": [
@@ -35,6 +39,9 @@
   ],
   "hygieneFiles": [
     "AGENTS.md",
+    "SECURITY.md",
+    "connector-v3/AGENTS.md",
+    "server-v3/AGENTS.md",
     "docs/README.md",
     "docs/getting-started.md",
     "docs/development.md",
@@ -46,8 +53,6 @@
     "docs/v3/mcp-guide.md",
     "docs/v3/release-cicd.md",
     "docs/v3/session-titles.md",
-    "docker/README.md",
-    "docker/ADVANCED_FEATURES.md",
     "docker/v3/PREVIEW_WILDCARD_TLS.md",
     "connector-v3/README.md",
     "server-v3/README.md",
@@ -72,6 +77,7 @@
     "docs/development.md",
     "docs/upgrading.md",
     "docker/README.md",
+    "docker/README.en.md",
     "web-v3/embed/README.md"
   ]
 }

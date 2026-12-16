@@ -15,7 +15,7 @@ This documentation suite is written for **experienced developers and AI coding a
 | **Looking up env vars, ports, schemes, or local files** | [Environment Variables, Ports & Local Artifacts](env-and-ports.md) |
 | **Integrating Orches / MCP orchestration** | [Orches & MCP Reference](orches-and-mcp.md) · [Orches CLI](../../orches-cli/README.md) |
 | **Working on LAN Direct, Mobile Bridge, or Desktop Discovery** | [LAN Mode Spec (zh)](../v3/lan-mode-spec.md) · [Mobile Bridge `aa.native/3` (zh)](../v3/mobile-bridge-v3.md) · [Desktop Install Contract (zh)](../v3/desktop-install.md) · [Session Titles (zh)](../v3/session-titles.md) |
-| **Self-hosting & production upgrades** | [Docker Self-Hosting Guide](../../docker/README.md) · [Advanced Features (S3 / FRP / Push)](../../docker/ADVANCED_FEATURES.md) · [Wildcard Preview TLS](../../docker/v3/PREVIEW_WILDCARD_TLS.md) · [Upgrading Guide](../upgrading.md) |
+| **Self-hosting & production upgrades** | [Docker Self-Hosting Guide](../../docker/README.en.md) · [Advanced Features (S3 / MinIO · FRP · Push)](../../docker/ADVANCED_FEATURES.en.md) · [Wildcard Preview TLS](../../docker/v3/PREVIEW_WILDCARD_TLS.md) · [Upgrading Guide](../upgrading.md) |
 | **Version bumping & multi-platform releases** | [Versioning Rules](../versioning.md) · [CI/CD Release Guide](../v3/release-cicd.md) |
 <!-- /aa:block -->
 

@@ -169,6 +169,126 @@
         "sha256": "6ceef76e86146b73"
       }
     },
+    "docker-adv.intro": {
+      "zh-CN": {
+        "file": "docker/ADVANCED_FEATURES.md",
+        "line": 1,
+        "sha256": "984afd62d99d681b"
+      },
+      "en": {
+        "file": "docker/ADVANCED_FEATURES.en.md",
+        "line": 1,
+        "sha256": "07211174d5bc6a17"
+      }
+    },
+    "docker-adv.previews": {
+      "zh-CN": {
+        "file": "docker/ADVANCED_FEATURES.md",
+        "line": 88,
+        "sha256": "8f0bef310bd2d98c"
+      },
+      "en": {
+        "file": "docker/ADVANCED_FEATURES.en.md",
+        "line": 88,
+        "sha256": "b2180fe5e3b421cc"
+      }
+    },
+    "docker-adv.push": {
+      "zh-CN": {
+        "file": "docker/ADVANCED_FEATURES.md",
+        "line": 156,
+        "sha256": "2ddedf8199ac2943"
+      },
+      "en": {
+        "file": "docker/ADVANCED_FEATURES.en.md",
+        "line": 156,
+        "sha256": "31341b246d7cf415"
+      }
+    },
+    "docker-adv.s3": {
+      "zh-CN": {
+        "file": "docker/ADVANCED_FEATURES.md",
+        "line": 21,
+        "sha256": "48ef086c01897224"
+      },
+      "en": {
+        "file": "docker/ADVANCED_FEATURES.en.md",
+        "line": 21,
+        "sha256": "3339099835dfd091"
+      }
+    },
+    "docker-readme.ai-prompt": {
+      "zh-CN": {
+        "file": "docker/README.md",
+        "line": 13,
+        "sha256": "00f02e4dee497e41"
+      },
+      "en": {
+        "file": "docker/README.en.md",
+        "line": 13,
+        "sha256": "ef5c7f2736436d37"
+      }
+    },
+    "docker-readme.clients-and-advanced": {
+      "zh-CN": {
+        "file": "docker/README.md",
+        "line": 140,
+        "sha256": "8c0d1692606ddeb5"
+      },
+      "en": {
+        "file": "docker/README.en.md",
+        "line": 140,
+        "sha256": "275f6cdd1f4c0fbe"
+      }
+    },
+    "docker-readme.intro": {
+      "zh-CN": {
+        "file": "docker/README.md",
+        "line": 1,
+        "sha256": "2c242c75722ac2ff"
+      },
+      "en": {
+        "file": "docker/README.en.md",
+        "line": 1,
+        "sha256": "ed1430aac19ae013"
+      }
+    },
+    "docker-readme.manual-steps": {
+      "zh-CN": {
+        "file": "docker/README.md",
+        "line": 60,
+        "sha256": "e8814cfecaa28381"
+      },
+      "en": {
+        "file": "docker/README.en.md",
+        "line": 60,
+        "sha256": "bf2809eb61deffec"
+      }
+    },
+    "docker-readme.ops-and-local": {
+      "zh-CN": {
+        "file": "docker/README.md",
+        "line": 176,
+        "sha256": "57e3a57e4b028fde"
+      },
+      "en": {
+        "file": "docker/README.en.md",
+        "line": 174,
+        "sha256": "869bcfff669a04dd"
+      }
+    },
+    "docker-readme.prereqs-and-arch": {
+      "zh-CN": {
+        "file": "docker/README.md",
+        "line": 30,
+        "sha256": "666157a88f8e3d4e"
+      },
+      "en": {
+        "file": "docker/README.en.md",
+        "line": 30,
+        "sha256": "02b6064e59f237f9"
+      }
+    },
     "docs-index.block-workflow": {
       "zh-CN": {
         "file": "docs/zh-CN/README.md",
@@ -202,7 +322,7 @@
       "en": {
         "file": "docs/en/README.md",
         "line": 9,
-        "sha256": "6f301b39151b095f"
+        "sha256": "8745870753922c51"
       }
     },
     "docs-index.subprojects": {
@@ -269,12 +389,12 @@
       "zh-CN": {
         "file": "docs/zh-CN/env-and-ports.md",
         "line": 63,
-        "sha256": "c07fd3e71a82e983"
+        "sha256": "95791e5dd991a128"
       },
       "en": {
         "file": "docs/en/env-and-ports.md",
         "line": 63,
-        "sha256": "8488ab25b2ecfd64"
+        "sha256": "7e13515a02bc0479"
       }
     },
     "orches.cli-architecture": {
@@ -473,12 +593,12 @@
       "zh-CN": {
         "file": "README.md",
         "line": 110,
-        "sha256": "6359abedc39f0c2c"
+        "sha256": "bbab60f677380d7e"
       },
       "en": {
         "file": "README.en.md",
         "line": 110,
-        "sha256": "175d190e8f744ee3"
+        "sha256": "6e5726d435f65c51"
       }
     },
     "readme.hero": {
@@ -490,7 +610,7 @@
       "en": {
         "file": "README.en.md",
         "line": 1,
-        "sha256": "3fd780ecb0099030"
+        "sha256": "6871f09f2c5662d3"
       }
     },
     "readme.license": {
@@ -533,12 +653,12 @@
       "zh-CN": {
         "file": "README.md",
         "line": 165,
-        "sha256": "4eda45eaf39ae300"
+        "sha256": "df3a3ca7b04bb607"
       },
       "en": {
         "file": "README.en.md",
         "line": 165,
-        "sha256": "20764b24d790564e"
+        "sha256": "ad072d87fc1558d7"
       }
     },
     "readme.sponsors": {

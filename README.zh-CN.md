@@ -132,7 +132,7 @@ anywhere-cli login          # 扫码或浏览器登录（自托管实例可加 -
 anywhere-cli serve          # 将当前主机接入工作台；详见 connector-v3/README.md
 ```
 
-> 如需在自有服务器上私有化部署整套控制面与中继服务，请查阅 [Docker 自托管部署指南](docker/README.md)（支持直接交由 AI 助手协助完成部署）。
+> 如需在自有服务器上私有化部署整套控制面与中继服务，请查阅 [Docker 自托管部署指南](docker/README.md)（含 [对象存储 / FRP 预览 / 推送进阶配置](docker/ADVANCED_FEATURES.md)，支持直接交由 AI 助手协助完成部署）。
 
 <details>
 <summary>平台要求、自动更新与 v2.x 历史归档说明</summary>
@@ -181,7 +181,7 @@ flowchart LR
 - **本地直连（局域网 / 虚拟内网）**：在同一 Wi-Fi 或 Tailscale 等虚拟内网下，手机、平板与另一台电脑可直接点对点连接工作设备（离线亦可），全程强制端到端加密，并支持严格单跳的安全中转。
 - **同步加密（PIN）**：可选为跨设备同步的模型网关配置与密钥叠加仅由你持有口令的端到端密文保护。
 
-如需私有化部署到自己的服务器，请查阅完整的 [**Docker 自托管部署指南**](docker/README.md)——你也可以直接把该文档交给自己的 AI 编程助手（如 Claude Code、Codex、Antigravity 等），由它协助完成环境检查、密钥生成与一键部署。
+如需私有化部署到自己的服务器，请查阅完整的 [**Docker 自托管部署指南**](docker/README.md)（及 [对象存储 S3/MinIO、FRP 预览与离线推送进阶配置](docker/ADVANCED_FEATURES.md)）——你也可以直接把这两份文档交给自己的 AI 编程助手（如 Claude Code、Codex、Antigravity 等），由它协助完成环境检查、密钥生成与一键部署。
 <!-- /aa:block -->
 
 <!-- aa:block id="readme.developers" -->

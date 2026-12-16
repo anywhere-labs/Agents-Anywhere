@@ -63,7 +63,7 @@ Default Connector data directory is `~/.agents-anywhere/connector-v3` (override 
 <!-- aa:block id="env.server" -->
 ## Server v3 Key Environment Variable Groups (Source: `server-v3/aa_control/core/config.py`)
 
-`server-v3` defines 181 settings (~170 `AA_*` env vars); see [`docker/v3/.env.example`](../../docker/v3/.env.example) and [`docker/ADVANCED_FEATURES.md`](../../docker/ADVANCED_FEATURES.md) for full deployment presets:
+`server-v3` defines 181 settings (~170 `AA_*` env vars); see [`docker/v3/.env.example`](../../docker/v3/.env.example) and [`docker/ADVANCED_FEATURES.en.md`](../../docker/ADVANCED_FEATURES.en.md) for full deployment presets:
 
 | Group | Key Variables | Notes |
 | --- | --- | --- |
@@ -72,7 +72,7 @@ Default Connector data directory is `~/.agents-anywhere/connector-v3` (override 
 | **Auth & OIDC** | `AA_AUTH_MODE` (`local\|oidc`), `AA_OIDC_*` | External OIDC discovery/JWKS and entitlement sync |
 | **MeshCall Router** | `AA_ROUTER_URL`, `AA_ROUTER_PUBLIC_URL`, `AA_ROUTER_USER`, `AA_ROUTER_PASSWORD`, `MESHCALL_ROUTER_AUTH` | Edge `meshcall-router` credentials (PBKDF2-SHA256 hash JSON) |
 | **Cloud Drive S3** | `AA_S3_ENDPOINT`, `AA_S3_PUBLIC_ENDPOINT`, `AA_S3_BUCKET`, `AA_S3_REGION`, `AA_S3_ACCESS_KEY_ID`, `AA_S3_SECRET_ACCESS_KEY`, `AA_S3_PATH_STYLE` | Internal bucket/cleanup uses `AA_S3_ENDPOINT`; client SigV4 presigned URLs use `AA_S3_PUBLIC_ENDPOINT` |
-| **FRP Port Previews** | `AA_PREVIEW_ENABLED`, `AA_PREVIEW_DOMAIN`, `AA_PREVIEW_FRP_SERVER_ADDR`, `AA_PREVIEW_FRP_SERVER_PORT`, `AA_PREVIEW_FRP_TOKEN`, **`AA_PREVIEW_FRP_PLUGIN_SECRET`** | `AA_PREVIEW_FRP_PLUGIN_SECRET` MUST be non-empty when previews are enabled or internal auth rejects requests |
+| **FRP Port Previews** | `AA_PREVIEW_ENABLED`, `AA_PREVIEW_DOMAIN`, `AA_PREVIEW_FRP_SERVER_ADDR`, `AA_PREVIEW_FRP_SERVER_PORT`, `AA_PREVIEW_FRP_TOKEN`, **`AA_PREVIEW_FRP_PLUGIN_SECRET`**, **`AA_PREVIEW_TLS_ASK_SECRET`** | Both secrets MUST be non-empty when previews / Caddy on-demand TLS are enabled (fail-closed) |
 | **Push & Live Activities** | `AA_VAPID_*` (Web Push), `AA_JPUSH_*` (Android/iOS), `AA_APNS_*` (direct iOS `.p8`), `AA_IOS_PUSH_PROVIDER` (`auto\|apns\|jpush`) | Legacy FCM has been completely removed in v3 |
 | **Tokens Anywhere** | `AA_TOKENS_ANYWHERE_*` | Optional managed model gateway origin and OAuth PKCE client config |
 <!-- /aa:block -->

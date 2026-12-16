@@ -19,7 +19,7 @@
   <a href="docs/releases/3.0.0-beta.9.md"><img src="https://img.shields.io/badge/release-v3.0.0--beta.9-222222?style=flat" alt="Release v3.0.0-beta.9"></a>
   <a href="https://www.npmjs.com/package/anywhere-cli"><img src="https://img.shields.io/badge/npm-anywhere--cli-222222?style=flat" alt="npm anywhere-cli"></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-Apache--2.0-222222?style=flat" alt="Apache-2.0"></a>
-  <a href="docker/README.md"><img src="https://img.shields.io/badge/self--hosted-Docker-222222?style=flat" alt="Self-host with Docker"></a>
+  <a href="docker/README.en.md"><img src="https://img.shields.io/badge/self--hosted-Docker-222222?style=flat" alt="Self-host with Docker"></a>
 </p>
 
 Install the desktop app or run `anywhere-cli` on your work machines to drive your coding agents from macOS, Windows, Linux, iOS, iPadOS, Android, and Web—reviewing plans, approving actions, and inspecting files and terminals from anywhere. Every task executes locally on your own hardware; see [Security and privacy](#security-and-privacy).
@@ -132,7 +132,7 @@ anywhere-cli login          # Sign in via browser/QR (add --server https://<doma
 anywhere-cli serve          # Connect this host to your workbench; see connector-v3/README.md
 ```
 
-> Hosting your own control plane and relay server? Follow the [Docker self-hosting guide](docker/README.md) (ready to hand directly to your AI coding assistant).
+> Hosting your own control plane and relay server? Follow the [Docker self-hosting guide](docker/README.en.md) (with [advanced modules](docker/ADVANCED_FEATURES.en.md), ready to hand directly to your AI coding assistant).
 
 <details>
 <summary>Platform requirements, in-app updates, and legacy v2.x archive</summary>
@@ -181,7 +181,7 @@ flowchart LR
 - **Local Direct (LAN / Virtual LAN)**: On the same Wi-Fi or Tailscale network, your phone, tablet, or another laptop can connect directly peer-to-peer (even offline) with mandatory end-to-end encryption and optional single-hop relay controls.
 - **Sync Encryption (PIN)**: Optional passphrase-based encryption for cloud-synced Model Gateway configs and keys so only your devices can decrypt them.
 
-Want to host on your own server? Follow the complete [**Docker self-hosting guide**](docker/README.md) — you can also hand that guide directly to your AI coding assistant (such as Claude Code, Codex, or Antigravity) to verify prerequisites, generate secrets, and complete the deployment for you.
+Want to host on your own server? Follow the complete [**Docker self-hosting guide**](docker/README.en.md) (and [advanced features for S3/MinIO, FRP previews, and push](docker/ADVANCED_FEATURES.en.md)) — you can also hand them directly to your AI coding assistant (such as Claude Code, Codex, or Antigravity) to verify prerequisites, generate secrets, and complete the deployment for you.
 <!-- /aa:block -->
 
 <!-- aa:block id="readme.developers" -->
