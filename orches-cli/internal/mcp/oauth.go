@@ -1,3 +1,17 @@
+// Headless OAuth 2.1 + PKCE S256 Cloud MCP token provisioner (`provisionCloudMcpToken`),
+// reusing the local Connector's full-access user token without opening a browser.
+//
+// Invariants:
+//   - Persists and reuses per-server `client_id` across refreshes to avoid unbounded dynamic
+//     client registrations; if the server rejects an obsolete `client_id` (`400`/`404`), re-registers
+//     once and retries.
+//   - Maps HTTP `401` to `session_expired` (`ExitAuth`) and `403` to `full_access_required`
+//     (`ExitForbidden`), reading at most 1 MiB per response body.
+//
+// Gotchas:
+//   - Uses the fixed non-routable redirect URI `https://agents-anywhere.local/orches-cli`
+//     allowlisted by `server-v3`.
+
 package mcp
 
 import (

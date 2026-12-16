@@ -1,3 +1,18 @@
+// Pure Foundation state machine (`DynamicBottomInsetScrollPlanner` + `ConversationBottomBarHeightModel`)
+// coordinating `WKWebView` `contentInset.bottom` and `contentOffset.y` across keyboard show/hide
+// and multiline composer height changes.
+//
+// Invariants:
+// - Lift ONLY when anchored at bottom (`!showsScrollToBottom`); scrolled-up readers receive updated
+//   `contentInset.bottom` without moving `contentOffset.y`.
+// - Shrinking reverses at most `appliedLift` (or clamps smoothly to `newMaxY` when inside overhang)
+//   and never yanks scrolled-up viewports; any user drag resets `appliedLift = 0`.
+// - Never fights active touch or interactive keyboard swipe-to-dismiss; closing composer uses
+//   `restingCollapsedComposerHeight` to keep dismiss animation heights stable.
+//
+// Gotchas:
+// - Keep strictly UIKit-free (`Foundation` only) so every edge case stays covered by `swift test`.
+
 import Foundation
 
 /// Output of `DynamicBottomInsetScrollPlanner.planTransition(...)`, instructing the `WKWebView` scroll

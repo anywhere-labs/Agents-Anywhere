@@ -1,3 +1,15 @@
+// `AppUpdateChecker` actor and `AppInstallChannel` detector: polls GitHub's zero-rate-limit
+// `releases.atom` feed, evaluates prerelease/ignored-version policies, and routes updates cleanly.
+//
+// Invariants:
+// - App Store compliance: NEVER downloads or side-loads IPA binaries; uses read-only StoreKit 2
+//   `AppTransaction.shared` (never triggers an Apple ID sign-in prompt) to distinguish App Store,
+//   TestFlight, and direct/dev installs.
+// - Actor-level single-flight deduplicates concurrent `check()` calls.
+//
+// Gotchas:
+// - Keep receipt/channel classification in pure helpers so `swift test` covers it on macOS/Linux.
+
 import Foundation
 import StoreKit
 

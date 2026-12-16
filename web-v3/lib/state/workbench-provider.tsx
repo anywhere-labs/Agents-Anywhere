@@ -1,5 +1,22 @@
 "use client"
 
+/**
+ * Top-level React workbench state orchestrator combining cloud account auth, `DeviceTunnelManager`,
+ * local Desktop connector, direct LAN peers, 1-hop relayed peers, cross-device session merging,
+ * projects, and live watch streams.
+ *
+ * Invariants:
+ * - Anti-detour deduplication: never appends a LAN or 1-hop relayed peer already present as
+ *   `localDevice`, a cloud device, or a direct LAN peer.
+ * - Remote `encrypted` devices stay disconnected (and skip cold-boot caches) until activated;
+ *   `client_revoked` clears the local trust pin and opens re-pairing immediately.
+ * - Cross-tab refresh coordination prevents stale tabs from racing `POST /auth/refresh` (401).
+ *
+ * Gotchas:
+ * - Memoized selectors intentionally key off primitive status fields so periodic `watch_status`
+ *   ticks do not churn object references and cascade re-renders across the workbench.
+ */
+
 import {
   useCallback,
   useEffect,

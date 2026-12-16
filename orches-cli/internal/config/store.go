@@ -1,3 +1,16 @@
+// Package config manages local JSON state inside Connector's `dataDir` (`orches-config.json`,
+// `orches-mcp-auth.json`, `orches-cache.json`) and read-only discovery readers for Connector's
+// `local-mcp.json` and `local-admin.json`.
+//
+// Invariants:
+//   - Stable short handles (`s1`, `s2`, ...) allocate monotonically via `next_handle_seq` and
+//     persist across re-lists so handles never shift under a running agent.
+//   - Credential/config files are written atomically with `0600` permissions; lookup caches are
+//     bounded (`pruneSessionsCache`) and best-effort (never fail a user command on write error).
+//
+// Gotchas:
+//   - `LocalAdminDiscovery` and `LocalMcpDiscovery` JSON keys are shared with
+//     `connector-v3/src/storage/lock.ts` and must remain backward-compatible.
 package config
 
 import (

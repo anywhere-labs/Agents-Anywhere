@@ -1,3 +1,20 @@
+/**
+ * Single-writer data-dir lock (`connector.lock`) and `local-admin.json` discovery publisher
+ * guaranteeing at most one Connector `serve` process owns `<dataDir>`.
+ *
+ * Invariants:
+ * - Atomic publish: writes temp JSON with `openSync(..., "wx", 0o600)` + `fsyncSync`, then links via
+ *   `linkSync` (falling back to direct `O_EXCL` on filesystems lacking hardlinks).
+ * - 5-step contention protocol: live `LocalAdmin/status` probe (1500ms) -> corrupt lock 50ms recheck
+ *   -> dead PID reclaim -> cold-start grace poll (10s) -> OS process-table check (`ps`/`tasklist`) to
+ *   separate PID reuse from a wedged Connector (`EXIT_LOCK_UNRESPONSIVE = 5`).
+ * - TOCTOU-safe reclaim & release: `reclaimStaleLock` re-verifies `instance_nonce` / file stat before
+ *   atomic rename+unlink; `release()` only unlinks files whose `instance_nonce` matches itself.
+ *
+ * Gotchas:
+ * - `desktop-v3` and `orches-cli` rely on `local-admin.json` schema and semantic exit codes
+ *   (`EXIT_ALREADY_RUNNING = 4`, `EXIT_LOCK_UNRESPONSIVE = 5`).
+ */
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {

@@ -1,3 +1,16 @@
+// Pure ImageIO/CoreImage inspector (`ImageCompatibilityInspector`), converter
+// (`ImageCompatibilityConverter`), and user-copy builder normalizing vision-hostile iOS images
+// (HDR / Gain Map, >8-bit depth, HEIC/HEIF/AVIF/RAW/TIFF/CMYK) into 8-bit SDR sRGB JPEG/PNG.
+//
+// Invariants:
+// - Container-truth inspection: classifies image format from actual `CGImageSourceGetType` UTI
+//   rather than untrusted filename extensions, aligning filenames with real UTIs (`PhotosPicker`).
+// - Renders through 8-bit SDR sRGB so HDR gain maps are discarded cleanly without highlight clipping.
+//
+// Gotchas:
+// - Keep memory bounded for 48MP/ProRAW inputs; `ImageCompatibilityCopy` follows Apple UX writing
+//   guidelines (plain-language trade-off without raw pixel-format jargon).
+
 import CoreGraphics
 import CoreImage
 import Foundation

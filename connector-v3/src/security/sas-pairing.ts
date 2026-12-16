@@ -1,3 +1,19 @@
+/**
+ * Host-side 4-stage Commit-Reveal + 8-char Crockford Base32 SAS cross-device pairing state machine
+ * (`awaiting_allow -> pending_reveal -> awaiting_approval -> approved|rejected|expired|invalidated`),
+ * shared by cloud profiles and `LAN_PAIRING_PROFILE_ID` (`contracts/aa-v3/sas-vectors.json`).
+ *
+ * Invariants:
+ * - `nonce_d` is never generated or returned until the local host user explicitly clicks Allow.
+ * - `pairingReveal` is single-use and checks the client commit with `timingSafeEqual` (mismatch
+ *   immediately invalidates the session).
+ * - Rate-limit isolation: collaborator failures track in per-share/user `collab:<id>` sub-buckets
+ *   so collaborator brute-force attempts can never lock out the device owner.
+ * - Wall-clock timer safety: `armExpiryTimer` uses `.unref()` and re-arms if `Date.now() < expiresAtMs`.
+ *
+ * Gotchas:
+ * - Terminal records prune from >128 down to 64 per bucket; `pairingId` reuse is rejected per profile.
+ */
 import { randomBytes, timingSafeEqual } from "node:crypto";
 
 import {

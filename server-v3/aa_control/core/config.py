@@ -1,3 +1,18 @@
+"""Immutable `ControlSettings` and subsystem configuration dataclasses parsed from
+`AA_CONTROL_*` environment variables.
+
+Invariants (fail-closed startup security wall):
+- Refuses empty, short (<16 chars), or placeholder `AA_CONTROL_SECRET` and refuses wildcard
+  `*` in `AA_CONTROL_CORS_ORIGINS` (since `CORSMiddleware` enables `allow_credentials=True`).
+- `AA_CONTROL_ALLOW_INSECURE_DEFAULTS=1` is honored ONLY when `public_origin` is loopback.
+- `auth_mode="oidc"` strictly requires complete `oidc_auth` configuration.
+
+Gotchas:
+- Secret fields must use `field(repr=False)` to avoid leaking in logs; `_read_secret_env`
+  supports both file paths and inline values (with PEM newline unescaping).
+- Legacy `AGENT_SERVER_*` fallback env vars remain for migration compatibility.
+"""
+
 from __future__ import annotations
 
 import json

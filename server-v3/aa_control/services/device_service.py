@@ -1,3 +1,18 @@
+"""Device fleet domain service: device registration, online presence streams, owned + shared
+device merging (`merge_owned_device`, `merge_shared_device`), security mode switching,
+remote rename/color propagation, and opaque SAS pairing RPC relay.
+
+Invariants:
+- Hard E2EE privacy wall: `encrypted` devices NEVER persist or expose runtime `summary`,
+  project lists, or session digests; switching `normal -> encrypted` atomically purges
+  `aa:v3:digest:device:<id>` across owner and all collaborators.
+- SAS pairing relay forwards opaque frames to `aa.v3.DeviceAdmin` and never sees private
+  keys or SAS codes.
+
+Gotchas:
+- Watch fan-out on device updates must notify both the owner and active share collaborators.
+"""
+
 from __future__ import annotations
 
 import contextlib

@@ -1,3 +1,18 @@
+"""MeshCall v0.5 cluster-aware Router edge pool managing both outbound control-plane RPC
+clients (`_meshes`) and dedicated `aa.v3.Control` serving loops (`_servers`) with
+exponential backoff (`1s..15s`).
+
+Invariants:
+- `host_mesh.mount(control_service, strict=True)` enforces strict contract validation at
+  startup; `_serve_on_router` races `wait_refused()` and `wait_closed()` so router refusals
+  tear down and reconnect immediately.
+- Multi-router fallback retries ONLY on device-offline errors, never on application errors.
+
+Gotchas:
+- `stop()` must cancel serving tasks before closing client meshes to avoid spurious error
+  logs or hanging shutdown; health checks validate `mesh.auth.whoami()` within 2s.
+"""
+
 from __future__ import annotations
 
 import asyncio

@@ -1,3 +1,17 @@
+// Package mcp implements the zero-WebSocket Streamable HTTP JSON-RPC 2.0 MCP client
+// shared by `orches`, routing transparently between local loopback (`127.0.0.1`) and
+// cloud OAuth 2.1 endpoints with deterministic semantic exit codes (`0/1/2/3/4/124`).
+//
+// Invariants:
+//   - `CloudOnlyTools` (`list_drive_files`, `save_to_drive`) never use the local fast-path.
+//   - In `auto` mode, local-device calls opportunistically route via `local-mcp.json` and
+//     fall back silently to standard cloud resolution on connection failure or 401.
+//   - HTTP 401 triggers at most one forced token/endpoint refresh retry; `Endpoint.Token`
+//     carries `json:"-"` so secrets never serialize into `orches status --json`.
+//
+// Gotchas:
+//   - Uses distinct `httpClient` and `localHTTP` transports; `canonicalScopes` compares
+//     sorted scope sets (`ORCHES_MCP_SCOPES`) before reusing cached cloud tokens.
 package mcp
 
 import (

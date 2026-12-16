@@ -1,3 +1,20 @@
+/**
+ * Durable SQLite store (`<dataDir>/state.db`, `0o600`, WAL, `foreign_keys = ON`, `busy_timeout = 5000`)
+ * for authoritative, non-reconstructible Connector state: device identity, cloud profiles & E2EE
+ * keys, paired clients (cloud + LAN), LAN peers, projects, session metadata/sidecars, agent configs,
+ * and provider bindings. Reconstructible caches live separately in `cache-db.ts`.
+ *
+ * Invariants:
+ * - SSOT content barrier: `session_sidecar_items` is strictly metadata-only; `assertNoForbiddenSidecarKeys`
+ *   throws `RangeError` on `text`/`content`/`output`/`diff`/`body`/`messages`/`tool_output`/`tool_input`.
+ * - Forward-version safety: refuses startup when `PRAGMA user_version > STATE_SCHEMA_VERSION`;
+ *   older schemas evolve via idempotent `PRAGMA table_info` + `ALTER TABLE ADD COLUMN`.
+ * - `allowMcp` legacy flag stays synchronized with `allowLocalMcp` / `allowCloudMcp`.
+ *
+ * Gotchas:
+ * - Keep new columns nullable or defaulted so older binaries and rolling upgrades remain safe.
+ * - One-time `migration:windows_project_paths` normalizes Windows drive paths inside a transaction.
+ */
 import { randomBytes, randomUUID } from "node:crypto";
 import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";

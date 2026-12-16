@@ -1,3 +1,17 @@
+// Non-session I/O and raw MCP subcommands: `files` (`ls|search|read|write`), `drive` (`ls|save`),
+// `exec` (one-shot shell with remote exit-code propagation), `term` (interactive PTYs), `tools`,
+// and raw `call`.
+//
+// Invariants:
+//   - Device-scoped commands route through `smartResolver.resolveDeviceAndArg` so optional
+//     `[device]` prefixes disambiguate cleanly against filesystem paths (`looksLikePath`).
+//   - `drive` commands always target cloud MCP (`CloudOnlyTools`); `files write` handles binary
+//     auto-base64 encoding without corrupting payloads.
+//
+// Gotchas:
+//   - `shellJoin` formats argv arrays for `exec_command`—changing quoting can break arguments with
+//     spaces or metacharacters across POSIX and Windows targets.
+
 package cli
 
 import (

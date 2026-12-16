@@ -1,3 +1,21 @@
+/**
+ * `aa.v3.Agents` MeshCall service: manages agent discovery/inventory, custom agent CRUD,
+ * enable/disable/restart, installs/updates, OAuth sign-in/out, native `AgentConfigEngine`
+ * profile binding, and subscription usage queries.
+ *
+ * Invariants:
+ * - Client-only surface: `mcp` and `control_plane` callers are always rejected via `assertAllowed`.
+ * - Secret boundary: `env` values never leave the device (`env_keys` names only on the wire).
+ * - Detached installs: install/update jobs run detached from `ctx.signal` so closing/refreshing
+ *   the UI never aborts an active install; concurrent usage/update fetches deduplicate via
+ *   monotonic generation counters (`inflightUsage` / `inflightUpdates`).
+ *
+ * Gotchas:
+ * - Changing any `@query`/`@mutates`/`@stream` Zod schema requires `corepack yarn contracts:generate`
+ *   and cross-client contract sync; new response fields must remain optional for older clients.
+ * - Windows updates need file-lock settle/retry handling (`windowsUpdateSettleMs`); per-agent proxy
+ *   precedence is `agentConfig.proxy ?? customAgent.proxy ?? DEFAULT_PROXY_CONFIG`.
+ */
 import { execFile, spawn } from "node:child_process";
 import path from "node:path";
 

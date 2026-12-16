@@ -1,5 +1,22 @@
 "use client"
 
+/**
+ * Account-level Portable Orches Assistant state provider (`AssistantProvider`, aliased as
+ * `MobileProvidersScope`) managing draft-first conversations, live tool-calling runs, KEK/DEK
+ * E2EE envelope hydration, user model providers, Tokens Anywhere grants, and cross-tab SSE sync.
+ *
+ * Invariants:
+ * - Draft-first (`DRAFT_RUN_ID = "__draft__"`): empty or failed brand-new drafts are never
+ *   persisted to IndexedDB or shown in the sidebar.
+ * - Cloud sync is decoupled and non-blocking so sync failures never turn a completed local turn
+ *   into a user-facing send error; replacing a Tokens Anywhere grant revokes the prior grant.
+ *
+ * Gotchas:
+ * - Must tolerate older control planes lacking `/providers` endpoints (keep local-first providers).
+ * - Keep the SSE subscription effect free of rapidly changing encryption/token/conversation deps
+ *   or it will thrash reconnects.
+ */
+
 import {
   createContext,
   useCallback,

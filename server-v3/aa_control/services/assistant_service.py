@@ -1,3 +1,19 @@
+"""Account-level Portable Orches Assistant service: conversation sync, KEK/DEK key envelope
+lifecycle, user model providers CRUD, Tokens Anywhere secret storage/balance proxy, and
+multi-tab SSE event streaming.
+
+Invariants:
+- Encrypted conversations never store or expose plaintext `title`, `settings`, or `messages`
+  (`_meta_view` / `_detail_view` null them whenever `row.encrypted` is true).
+- Tokens Anywhere API keys are encrypted at rest via `encrypt_tokens_secret` and never
+  returned raw; SSE subscriptions enforce `max_sse_connections_per_user`.
+
+Gotchas:
+- Key envelope rotation increments `key_version` / `dek_epoch`; resetting encryption must
+  coordinate with `DriveService` encrypted assistant VFS artifacts. Keep wire fields optional
+  for older Web and mobile clients.
+"""
+
 from __future__ import annotations
 
 import json

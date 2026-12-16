@@ -1,3 +1,16 @@
+// Package cli implements the `orches` command-line interface, global flag dispatch,
+// natural-language vs `--json` output routing, and deterministic semantic exit codes.
+//
+// Invariants:
+//   - Always maps errors to deterministic semantic exit codes (`ClientError.ExitCode`).
+//   - `--json` mode emits strictly structured JSON on stdout (diagnostics stay on stderr or
+//     inside the JSON error envelope) so coding agents can parse reliably.
+//   - `cmdDevices` refreshes the local lookup cache ONLY on unfiltered lists so filtered
+//     queries never truncate cached devices.
+//
+// Gotchas:
+//   - `cmdLogin` delegates Device Flow through the local Connector's `LocalAdminHTTP` so
+//     `orches` shares Connector credentials; keep help text synced via `sync-orches-skill.mjs`.
 package cli
 
 import (

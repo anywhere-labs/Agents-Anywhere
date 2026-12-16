@@ -2,6 +2,18 @@
 
 `android-v3/` 是原生 Kotlin + Jetpack Compose（Kyant Backdrop Liquid Glass 材质）客户端（`compileSdk 37` / `minSdk 29` / `targetSdk 36`，JDK 17），分为无 Android 依赖的纯 JVM 核心库 `:core`（`core/`）与 Compose 原生外壳 `:app`（`app/`），共享 `aa.native/3` 双向桥接协议、`Noise_IK` E2EE、8 位 SAS 配对与 `web-v3` 移动端静态嵌入包。
 
+## 目录职责地图
+
+| 路径 | 职责与边界 |
+| --- | --- |
+| `core/.../generated/` | 由 `scripts/sync-contracts.sh` 生成的 6 个强类型 Kotlin MeshCall 客户端（严禁手改）。 |
+| `core/.../{auth,security,mesh,aap}/` | `ControlHttpClient` / `AuthSession`、Keystore `TrustStore` 与 `SasPairing`、`DeviceTunnelPool`（`Noise_IK` 防降级 + 7 服务白名单 + 单飞去重）、`AttachmentTransfer` 与 AAP 客户端。 |
+| `core/.../{lan,merge,sync,composer}/` | LAN 防绕路（`LanAntiDetour`）、端点探测与单跳中转、`SessionMerge` / `SidebarTree`、`DeviceSync` / `BackgroundKeepAlivePolicy`、`ComposerMentions` 与交互 Dock 逻辑。 |
+| `core/.../{bridge,push,cache,update}/` | `aa.native/3` 协议（`NativeBridgeProtocol`）、`BridgeTransportDispatcher`、发送跟底控制器、通知与 15s 手动打断抑制策略、`LocalCache` 与版本更新检查。 |
+| `app/.../{App,AppState,MainActivity}.kt` | 应用入口与顶层状态协调器（严格延迟初始化 JPush）。 |
+| `app/.../bridge/` | `NativeWebViewBridge`（含 `ImeFilteredWebView` 应对 M139+ IME 视口双扣）、`WebViewPool`、`MobileEmbedAssets` 与 `ScrollStabilityPolicy`。 |
+| `app/.../{design,ui,platform,push,data}/` | Kyant Liquid Glass 材质/Token/图标、25 个 Compose 页面与 Sheet、系统能力（`ExternalLaunchers` 10 MB 分段下载、`LanNsdDiscovery`、`AppUpdateManager`）、`LiveKeepAliveService` / `JPushAdapter` 与本地 Keystore 存储。 |
+
 ## 好例子与反例（先看邻居再动手）
 
 新增逻辑或重构模块时，**优先照好例子把纯逻辑下沉至 `:core` 或拆进独立平台/桥接类，禁止继续往 `AppState.kt` 等反例大文件里堆代码**：

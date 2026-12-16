@@ -1,3 +1,19 @@
+/**
+ * Atomically publishes Desktop installation discovery metadata to both v2/v3 shared
+ * `~/.agents-anywhere/connector-runtime.json` (`contracts/local-machine/2.0`) and v3-exclusive
+ * `~/.agents-anywhere/desktop-v3.json` under `withMachineStateLock`.
+ *
+ * Invariants:
+ * - Unpackaged dev launches (`packaged: false`) never overwrite a live packaged installation
+ *   (`hasLivePackagedInstallation`).
+ * - Updates preserve unknown fields and existing Connector state in `connector-runtime.json`,
+ *   rejecting unsupported schema versions (`version !== 2`); writes use `open("wx", 0o600)` +
+ *   `fsyncSync` + `renameSync`. Linux AppImage records `env.APPIMAGE` instead of temporary mount paths.
+ *
+ * Gotchas:
+ * - Strips UTF-8 BOM on read for Windows interop; `desktop-v3.json` tolerates corrupt JSON while
+ *   `connector-runtime.json` throws on invalid version to avoid clobbering shared state.
+ */
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";

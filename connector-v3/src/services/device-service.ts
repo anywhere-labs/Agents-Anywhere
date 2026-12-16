@@ -1,3 +1,18 @@
+/**
+ * `aa.v3.Device` MeshCall service: exposes device info/settings, persistent projects, session
+ * metadata/layout tabs, filesystem & Git operations, attachment/Cloud Drive transfers, paired
+ * client management, and strict 1-hop LAN jump-host relay RPCs (`lan_list_peers`, `lan_relay_*`).
+ *
+ * Invariants:
+ * - Strict 1-hop LAN relay: `assertLanRelayCaller` rejects `lanHop >= 1`, collaborators, MCP, and
+ *   `control_plane`; sets `forwardHop = 1` for remote/LAN callers and `0` for local Desktop UI.
+ * - Relay calls require BOTH global `lanSettings.allowJumpRelay` and per-peer `peer.allowRelay`.
+ *
+ * Gotchas:
+ * - Extended wire fields on `DeviceInfoSchema` / `DeviceSettingsSchema` (`allow_local_mcp`,
+ *   `allow_cloud_mcp`, `terminal_proxy`, `lan_endpoints`, `lan_relay_enabled`) must stay `.optional()`
+ *   for mixed-version compatibility; run `corepack yarn contracts:generate` after schema edits.
+ */
 import os from "node:os";
 
 import { MeshCallError, mutates, query, service, stream, z, type DuplexChannel, type RpcContext } from "meshcall";
