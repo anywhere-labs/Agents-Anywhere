@@ -91,7 +91,7 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
           {
             type: "bullets",
             items: [
-              "**Native SDK runtime**: Agents Anywhere drives Claude Code through its official SDK, so extra CLI launch arguments aren't needed in **Launch** settings.",
+              "**Built-in native integration**: Agents Anywhere drives Claude Code directly, so extra CLI launch arguments aren't needed in **Launch** settings.",
               "**Scratch folders**: Quick chats without a chosen repository live under scratch folders (`~/Documents/Claude`, `~/.claude`) so your project list stays tidy.",
               "**Isolated network proxy**: To route only Claude Code through a proxy, configure **Claude Code Settings › General › Network Proxy** and click **Restart**.",
             ],
@@ -201,8 +201,8 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
           {
             type: "bullets",
             items: [
-              "**Persistent app-server runtime**: Codex runs through its official `app-server` mode so multiple project conversations stay responsive in parallel.",
-              "**Automatic read-only guard & one-click takeover**: If another Codex window (such as a local terminal) currently holds the write lock for the same conversation, Agents Anywhere opens it read-only while keeping history in sync. Once the other window closes, click **Retry takeover** in the bottom bar to resume writing.",
+              "**Always-ready background connection**: Codex stays ready in the background so multiple project conversations remain responsive in parallel.",
+              "**Read-only when open in another window**: If another Codex window (such as a local terminal) is currently using the same conversation, Agents Anywhere opens it read-only while keeping history in sync. Once the other window closes, click **Retry takeover** in the bottom bar to resume writing.",
               "**Custom launch args & isolated proxy**: Override executable paths, arguments, or env vars in **Codex Settings › Launch**, and set a Codex-only proxy in **General › Network Proxy** (click **Restart** after saving).",
               "**Scratch folders**: Quick chats without a project folder are grouped under scratch directories (`~/Documents/Codex`, `~/.codex`).",
             ],
@@ -588,13 +588,13 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
                 id: "pi",
                 name: "Pi",
                 summary:
-                  "First-party native integration with local `pi` (no `npx` bridge needed), supporting permission & Plan modes, Project Trust approval, native fork & non-destructive tree rewind, live compaction progress, `!` shell shortcuts, `xhigh` / `max` thinking levels, and native Model Gateway configuration.",
+                  "Native integration for local `pi` supporting permission approvals, Plan mode, conversation branching, live compaction progress, and Model Gateway setup.",
               },
               {
                 id: "omp",
                 name: "Oh My Pi",
                 summary:
-                  "Connects natively over ACP (`omp acp`) with one-click install, `omp login`, `omp update`, Plan mode, thinking levels, and multi-protocol Model Gateway configuration with lossless restore.",
+                  "Auto-detects `omp` (`omp acp`) with one-click install, sign-in, built-in updates, Plan mode, thinking effort, and Model Gateway setup.",
               },
               {
                 id: "qwen",
@@ -618,13 +618,13 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
                 id: "kilo",
                 name: "Kilo Code",
                 summary:
-                  "Connects via `kilo acp` with one-click npm (`@kilocode/cli`) install, native sign-in, and native Model Gateway direct configuration.",
+                  "Connects via `kilo acp` with one-click npm (`@kilocode/cli`) install, sign-in, and Model Gateway support.",
               },
               {
                 id: "goose",
                 name: "Goose",
                 summary:
-                  "Connects via `goose acp` with official script or Homebrew (`block-goose-cli`) install, `goose configure` setup, and multi-protocol Model Gateway support.",
+                  "Connects via `goose acp` with official script or Homebrew (`block-goose-cli`) install, account setup, and Model Gateway support.",
               },
               {
                 id: "qoder",
@@ -713,7 +713,7 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
               },
               {
                 title: "Enter the command, arguments, and environment variables",
-                body: "Provide the executable and flags on that computer (for example `my-agent --acp` or `/usr/local/bin/my-aap-agent`). Add any write-only environment variables if the tool requires API keys.",
+                body: "Provide the executable and flags on that computer (for example `my-agent --acp` or `/usr/local/bin/my-aap-agent`). Add any environment variables (hidden after saving) if the tool requires API keys.",
               },
               {
                 title: "Save and enable",

@@ -1,8 +1,8 @@
 # Agents Anywhere v3 — iOS / iPadOS Client (`ios-v3/`)
 
-原生 Swift 6 / SwiftUI + UIKit 客户端（iOS 18+，iOS 26 原生 Liquid Glass 优先并向后兼容 `.ultraThinMaterial`），完整接入 Agents Anywhere v3 架构（`server-v3` + `connector-v3` + AAP v0.1 + Commit-Reveal 8 位 SAS + 纯 `Noise_IK` E2EE + APNs/JPush 双通道推送 + 与 Android 共享的 `web-v3` 纯 Next.js 静态嵌入包）。
+原生 Swift 6 / SwiftUI + UIKit 客户端（最低部署目标 **iOS / iPadOS 26.0+**，原生 Liquid Glass 材质），完整接入 Agents Anywhere v3 架构（`server-v3` + `connector-v3` + AAP v0.1 + Commit-Reveal 8 位 SAS + 纯 `Noise_IK` E2EE + 本地直连 LAN 模式 + APNs/JPush 双通道推送 + 与 Android 共享的 `web-v3` 纯 Next.js 静态嵌入包）。
 
-架构设计详见 [docs/v3/ios-v3-architecture.md](../docs/v3/ios-v3-architecture.md)，跨端桥接契约见 `docs/v3/mobile-bridge-v3.md`。
+架构设计详见 [v3 全栈架构参考](../docs/zh-CN/architecture.md)（[English](../docs/en/architecture.md)），跨端桥接契约见 [docs/v3/mobile-bridge-v3.md](../docs/v3/mobile-bridge-v3.md)。
 
 ## 目录结构
 

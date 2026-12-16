@@ -1,6 +1,6 @@
-# 移动端渲染包（`web-v3/embed`，`aa.render/2`）
+# 移动端渲染包（`web-v3/embed`，历史 `aa.render/2`）
 
-iOS（`ios-v3/`）和 Android（`android-v3/`）用 WebView 加载的单文件 HTML：用 web-v3 自己的对话组件（`components/conversation/*`、`lib/timeline/store.ts`、Streamdown + Shiki）画消息流，用 web-v3 的 xterm.js 终端（`components/terminal/terminal-view.tsx` + `lib/terminal/bridge-transport.ts`）画终端。WebView 不联网：所有数据经 bridge 从原生层来，协议见 [docs/v3/mobile-bridge.md](../../../docs/v3/mobile-bridge.md)。
+> **已由 `AA_MOBILE_EMBED=1`（`aa.native/3`）取代**：当前 iOS / Android 生产构建统一使用 `web-v3` 纯 Next.js 16 静态导出（`AA_MOBILE_EMBED=1 corepack yarn mobile:build`，输出 `web-v3/out-mobile/`），协议真相见 [docs/v3/mobile-bridge-v3.md](../../docs/v3/mobile-bridge-v3.md)。本目录仅保留历史 `aa.render/2` 单文件原型（旧草案已归档至 [docs/_deprecated/v3/mobile-bridge.md](../../docs/_deprecated/v3/mobile-bridge.md)）。
 
 ## 构建
 
