@@ -137,6 +137,11 @@ class MobileEmbedAssets(
             val deviceId = Uri.decode(path.removePrefix("/__aa/device-file/").substringBefore('/'))
             val filePath = uri.getQueryParameter("path").orEmpty()
             val mime = uri.getQueryParameter("mime")?.takeIf { it.isNotBlank() } ?: guessMime(filePath)
+            val reloadParam = uri.getQueryParameter("reload")?.lowercase()
+            val bypassCache =
+                reloadParam == "1" ||
+                    reloadParam == "true" ||
+                    !uri.getQueryParameter("v").isNullOrBlank()
             val reader = deviceFileReader() ?: return notFoundResponse()
             if (deviceId.isBlank() || filePath.isBlank()) return notFoundResponse()
             val bytes = runCatching { runBlocking { reader(deviceId, filePath) } }.getOrNull()
@@ -147,7 +152,7 @@ class MobileEmbedAssets(
                 200,
                 "OK",
                 mapOf(
-                    "Cache-Control" to "private, max-age=60",
+                    "Cache-Control" to if (bypassCache) "no-store" else "private, max-age=60",
                     "Access-Control-Allow-Origin" to ORIGIN,
                 ),
                 ByteArrayInputStream(bytes),

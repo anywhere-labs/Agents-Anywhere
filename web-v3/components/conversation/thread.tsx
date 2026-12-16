@@ -21,6 +21,7 @@ import { openDesktopContextMenu, selectedPageText } from '@/lib/platform/context
 import { isDesktopLocalTarget, openLocalPathContextMenu } from '@/lib/platform/local-file-actions'
 import { blobUrlToBase64, isNativeMobileBridgeActive, nativeImageViewer } from '@/lib/mobile-embed/native-ui'
 import { LocalFileOpenButton } from '@/components/workbench/local-file-actions'
+import { useDeviceImageRevision } from '@/lib/attachments/previews'
 import { cn } from '@/lib/utils'
 import { resolveDevicePath, tildePath } from '@/lib/workbench/tree'
 import { parseCompiledComposerPrompt } from '@/lib/workbench/composer-mentions'
@@ -455,21 +456,42 @@ function UserTurn({
 }
 
 /** An image attachment's bytes: the host's immediate source (a local thumbnail), else read from the device once. */
-function DeviceImage({ part, className }: { part: ImagePart; className?: string }) {
+function DeviceImage({
+  part,
+  refreshToken = 0,
+  className,
+}: {
+  part: ImagePart
+  refreshToken?: number
+  className?: string
+}) {
   const env = useThreadEnv()
-  const immediate = env.imageSrc(part.path, part.mime, part.name)
-  const [loaded, setLoaded] = useState<{ path: string; url: string | null } | null>(null)
+  const resolvedPath = resolveDevicePath(part.path, env.sessionMeta?.cwd)
+  const revRaw = useDeviceImageRevision(part.path)
+  const revResolved = useDeviceImageRevision(resolvedPath !== part.path ? resolvedPath : null)
+  const effectiveRefresh = refreshToken + (env.imageRefreshEpoch ?? 0) + Math.max(revRaw, revResolved)
+  const immediate = env.imageSrc(
+    part.path,
+    part.mime,
+    part.name,
+    effectiveRefresh > 0 ? { cacheBust: effectiveRefresh } : undefined
+  )
+  const requestKey = `${part.path}::${part.mime}::${effectiveRefresh}`
+  const [loaded, setLoaded] = useState<{ key: string; url: string | null } | null>(null)
   useEffect(() => {
     if (immediate || !env.loadImage) return
     let alive = true
-    void env.loadImage(part.path, part.mime).then((url) => {
-      if (alive) setLoaded({ path: part.path, url })
-    })
+    const key = requestKey
+    void env
+      .loadImage(part.path, part.mime, refreshToken > 0 ? { force: true } : undefined)
+      .then((url) => {
+        if (alive) setLoaded({ key, url })
+      })
     return () => {
       alive = false
     }
-  }, [env, immediate, part.mime, part.path])
-  const src = immediate || (loaded?.path === part.path ? loaded.url : null)
+  }, [env, immediate, part.mime, part.path, refreshToken, requestKey])
+  const src = immediate || (loaded?.key === requestKey ? loaded.url : null)
   if (!src) return <ImageIcon className="m-auto size-6 text-muted-foreground" />
   // eslint-disable-next-line @next/next/no-img-element
   return <img src={src} alt={part.name} loading="lazy" className={className} />
@@ -479,11 +501,16 @@ function UserAttachment({ part }: { part: ImagePart | FilePart }) {
   const env = useThreadEnv()
   const { t } = useI18n()
   const [zoomed, setZoomed] = useState(false)
+  const [refreshToken, setRefreshToken] = useState(0)
   const resolvedPath = resolveDevicePath(part.path, env.sessionMeta?.cwd)
   const isLocalDesktop = isDesktopLocalTarget({ explicitIsLocal: env.isLocalDevice })
   const open = () => {
     env.haptic?.('light')
     env.open({ kind: 'file', path: part.path })
+  }
+  const triggerRefresh = () => {
+    env.haptic?.('light')
+    setRefreshToken((n) => n + 1)
   }
   if (part.type === 'image')
     return (
@@ -495,7 +522,12 @@ function UserAttachment({ part }: { part: ImagePart | FilePart }) {
           onClick={() => {
             env.haptic?.('light')
             if (isNativeMobileBridgeActive()) {
-              const immediate = env.imageSrc(part.path, part.mime, part.name)
+              const immediate = env.imageSrc(
+                part.path,
+                part.mime,
+                part.name,
+                refreshToken > 0 ? { cacheBust: refreshToken } : undefined
+              )
               if (immediate && immediate.startsWith('aa-app://')) {
                 // Native host already cached this image in `NativeBlobStore`; skip Base64 round-trip completely.
                 nativeImageViewer({ title: part.name, path: resolvedPath })
@@ -540,6 +572,12 @@ function UserAttachment({ part }: { part: ImagePart | FilePart }) {
                   icon: 'file',
                   onSelect: open,
                 },
+                {
+                  id: 'refresh-attachment',
+                  label: t('common.refresh'),
+                  icon: 'refresh',
+                  onSelect: triggerRefresh,
+                },
                 ...(localEntries.length > 0 ? [{ type: 'separator' as const }, ...localEntries] : []),
                 { type: 'separator' },
                 {
@@ -559,7 +597,7 @@ function UserAttachment({ part }: { part: ImagePart | FilePart }) {
           }
           className="flex size-28 overflow-hidden rounded-2xl bg-card focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
         >
-          <DeviceImage part={part} className="size-full object-cover" />
+          <DeviceImage part={part} refreshToken={refreshToken} className="size-full object-cover" />
         </button>
         <Dialog open={zoomed} onOpenChange={setZoomed}>
           <DialogContent
@@ -570,6 +608,7 @@ function UserAttachment({ part }: { part: ImagePart | FilePart }) {
             <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-[calc(var(--radius-card)-0.5rem)] bg-background/40">
               <DeviceImage
                 part={part}
+                refreshToken={refreshToken}
                 className="block h-auto max-h-[calc(80dvh-3.5rem)] w-auto max-w-full object-contain"
               />
               <DialogClose
@@ -590,6 +629,15 @@ function UserAttachment({ part }: { part: ImagePart | FilePart }) {
                 {part.name} · {formatBytes(part.size)}
               </span>
               <div className="flex max-w-full shrink items-center gap-1">
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={t('common.refresh')}
+                  title={t('common.refresh')}
+                  onClick={triggerRefresh}
+                >
+                  <RefreshCwIcon className="size-3.5" />
+                </Button>
                 {isLocalDesktop && <LocalFileOpenButton path={resolvedPath} variant="ghost" />}
                 <Button
                   variant="ghost"

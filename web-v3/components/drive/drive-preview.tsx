@@ -5,8 +5,8 @@
 // code highlighted, Markdown rendered (with a source toggle); encrypted files (the server holds ciphertext only),
 // large files and other kinds get a download instead.
 
-import { useEffect, useMemo, useState } from "react"
-import { DownloadIcon, FileIcon, Link2Icon, LoaderCircleIcon, LockIcon } from "lucide-react"
+import { useCallback, useEffect, useState } from "react"
+import { DownloadIcon, FileIcon, Link2Icon, LoaderCircleIcon, LockIcon, RefreshCwIcon } from "lucide-react"
 
 import { RowIcon, RowMenu, driveRowLabel, type DriveRowHandlers } from "@/components/drive/drive-entry-list"
 import { driveErrorMessage } from "@/components/drive/drive-labels"
@@ -67,6 +67,18 @@ function remember(key: string, value: Loaded) {
   if (cache.size > 12) cache.delete(cache.keys().next().value!)
 }
 
+/** Drop cached Drive file previews (for one file id or all files) so manual refresh fetches fresh bytes. */
+export function clearDrivePreviewCache(fileId?: string): void {
+  if (!fileId) {
+    cache.clear()
+    return
+  }
+  const prefix = `${fileId}:`
+  for (const key of [...cache.keys()]) {
+    if (key.startsWith(prefix)) cache.delete(key)
+  }
+}
+
 export function DrivePreview({
   row,
   now,
@@ -89,22 +101,37 @@ export function DrivePreview({
   const fetchable = kind === "image" || kind === "pdf" || kind === "markdown" || kind === "html" || kind === "text"
   const key = `${row.id}:${row.modifiedAt}`
   const [loaded, setLoaded] = useState<Loaded | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [reloadState, setReloadState] = useState<{ key: string; nonce: number }>({ key, nonce: 0 })
+  const reloadNonce = reloadState.key === key ? reloadState.nonce : 0
   const [sourceToggle, setSourceToggle] = useState<{ key: string; show: boolean }>({ key, show: false })
   const showSource = sourceToggle.key === key ? sourceToggle.show : false
   const toggleSource = () => setSourceToggle({ key, show: !showSource })
 
+  const triggerRefresh = useCallback(() => {
+    clearDrivePreviewCache(row.id)
+    setReloadState((prev) => ({
+      key,
+      nonce: prev.key === key ? prev.nonce + 1 : 1,
+    }))
+  }, [key, row.id])
+
   useEffect(() => {
     if (!fetchable || !serverUrl) return
-    const cached = cache.get(key)
+    const forceReload = reloadNonce > 0
+    if (forceReload) clearDrivePreviewCache(row.id)
+    const cached = !forceReload ? cache.get(key) : undefined
     let alive = true
     queueMicrotask(() => {
-      if (alive) setLoaded(cached ?? null)
+      if (!alive) return
+      setLoaded(cached ?? null)
+      setLoading(!cached || Boolean(cached.error))
     })
     if (cached && !cached.error) return
     void (async () => {
       try {
         const res = await fetchDriveDownloadUrl(serverUrl, await getFreshAccessToken(), row.id)
-        const response = await fetch(res.download.url)
+        const response = await fetch(res.download.url, forceReload ? { cache: "reload" } : undefined)
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
         const value: Loaded =
           kind === "image" || kind === "pdf"
@@ -114,12 +141,14 @@ export function DrivePreview({
         if (alive) setLoaded(value)
       } catch (err) {
         if (alive) setLoaded({ id: key, error: driveErrorMessage(err, t, row.name) })
+      } finally {
+        if (alive) setLoading(false)
       }
     })()
     return () => {
       alive = false
     }
-  }, [fetchable, getFreshAccessToken, key, kind, row.id, row.name, serverUrl, t])
+  }, [fetchable, getFreshAccessToken, key, kind, reloadNonce, row.id, row.name, serverUrl, t])
 
   const shown = loaded?.id === key ? loaded : null
   const [blobUrl, setBlobUrl] = useState<string | null>(null)
@@ -144,7 +173,7 @@ export function DrivePreview({
       {t("drive.download")}
     </Button>
   )
-  const noPreview = (text: string) => (
+  const noPreview = (text: string, allowRetry = false) => (
     <div className="flex flex-col items-center gap-3 rounded-2xl bg-background px-6 py-12 text-center">
       {kind === "encrypted" ? (
         <LockIcon className="size-6 text-muted-foreground" />
@@ -152,7 +181,15 @@ export function DrivePreview({
         <FileIcon className="size-6 text-muted-foreground" />
       )}
       <p className="max-w-sm text-sm text-muted-foreground">{text}</p>
-      {kind !== "encrypted" && download}
+      <div className="flex flex-wrap items-center justify-center gap-2">
+        {allowRetry && (
+          <Button variant="outline" size="sm" onClick={triggerRefresh}>
+            <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
+            {t("wb.retry")}
+          </Button>
+        )}
+        {kind !== "encrypted" && download}
+      </div>
     </div>
   )
 
@@ -161,7 +198,7 @@ export function DrivePreview({
   else if (kind === "tooLarge")
     body = noPreview(t("drive.previewTooLarge", { limit: formatSize(drivePreviewLimit(row)) }))
   else if (kind === null) body = noPreview(t("drive.previewNone"))
-  else if (shown?.error) body = noPreview(t("drive.previewFailed", { error: shown.error }))
+  else if (shown?.error) body = noPreview(t("drive.previewFailed", { error: shown.error }), true)
   else if (!shown)
     body = (
       <div className="flex items-center gap-2 p-4 text-xs text-muted-foreground">
@@ -213,6 +250,18 @@ export function DrivePreview({
         {(kind === "markdown" || kind === "html") && shown?.text !== undefined && (
           <Button variant="ghost" size="xs" onClick={toggleSource}>
             {showSource ? t("panel.rendered") : t("panel.source")}
+          </Button>
+        )}
+        {fetchable && (
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label={t("common.refresh")}
+            aria-busy={loading}
+            title={t("common.refresh")}
+            onClick={triggerRefresh}
+          >
+            <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
           </Button>
         )}
         <Button

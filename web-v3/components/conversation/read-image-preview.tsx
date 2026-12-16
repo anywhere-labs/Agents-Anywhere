@@ -17,6 +17,7 @@ import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { LocalFileOpenButton } from "@/components/workbench/local-file-actions"
+import { useDeviceImageRevision } from "@/lib/attachments/previews"
 import {
   blobUrlToBase64,
   isNativeMobileBridgeActive,
@@ -62,6 +63,7 @@ export const ReadImagePreview = memo(function ReadImagePreview({
   const env = useThreadEnv()
   const { t } = useI18n()
   const resolvedPath = target.path ? resolveDevicePath(target.path, env.sessionMeta?.cwd) : ""
+  const invalidatedRev = useDeviceImageRevision(resolvedPath || null)
   const isLocalDesktop = isDesktopLocalTarget({ explicitIsLocal: env.isLocalDevice })
   const hasSourceToggle = Boolean(renderSource && hasMeaningfulImageTextOutput(output))
 
@@ -74,12 +76,15 @@ export const ReadImagePreview = memo(function ReadImagePreview({
   const [dims, setDims] = useState<{ w: number; h: number } | null>(null)
   const [brokenKey, setBrokenKey] = useState<string | null>(null)
 
+  const refreshToken = retryToken + (env.imageRefreshEpoch ?? 0) + invalidatedRev
   const immediateSrc =
     target.inlineSrc ||
-    (resolvedPath ? env.imageSrc(resolvedPath, target.mime, target.name) : "") ||
+    (resolvedPath
+      ? env.imageSrc(resolvedPath, target.mime, target.name, refreshToken > 0 ? { cacheBust: refreshToken } : undefined)
+      : "") ||
     null
 
-  const requestKey = `${resolvedPath}::${target.mime}::${retryToken}`
+  const requestKey = `${resolvedPath}::${target.mime}::${refreshToken}`
   const [fetched, setFetched] = useState<LoadState | null>(null)
 
   useEffect(() => {
@@ -90,7 +95,7 @@ export const ReadImagePreview = memo(function ReadImagePreview({
     let alive = true
     const key = requestKey
     void env
-      .loadImage(resolvedPath, target.mime)
+      .loadImage(resolvedPath, target.mime, retryToken > 0 ? { force: true } : undefined)
       .then((url) => {
         if (!alive) return
         setFetched({ key, status: url ? "ready" : "error", url })
@@ -102,7 +107,7 @@ export const ReadImagePreview = memo(function ReadImagePreview({
     return () => {
       alive = false
     }
-  }, [active, env, immediateSrc, requestKey, resolvedPath, target.mime])
+  }, [active, env, immediateSrc, requestKey, resolvedPath, retryToken, target.mime])
 
   const effectiveSrc =
     immediateSrc ?? (fetched?.key === requestKey && fetched.status === "ready" ? fetched.url : null)
@@ -168,6 +173,16 @@ export const ReadImagePreview = memo(function ReadImagePreview({
           icon: "file",
           onSelect: openInSidePanel,
         },
+        ...(!target.inlineSrc
+          ? [
+              {
+                id: "refresh-image",
+                label: t("common.refresh"),
+                icon: "refresh" as const,
+                onSelect: retryLoad,
+              },
+            ]
+          : []),
         ...(localEntries.length > 0 ? [{ type: "separator" as const }, ...localEntries] : []),
         { type: "separator" },
         {
@@ -231,6 +246,19 @@ export const ReadImagePreview = memo(function ReadImagePreview({
                 {dims.w} × {dims.h}
               </span>
             )}
+            {!target.inlineSrc && resolvedPath && (env.loadImage || Boolean(immediateSrc)) && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t("common.refresh")}
+                aria-busy={isLoading}
+                title={t("common.refresh")}
+                onClick={retryLoad}
+              >
+                <RefreshCwIcon className={cn("size-3.5", isLoading && "animate-spin")} />
+              </Button>
+            )}
             {effectiveSrc && !isError && (
               <>
                 <Button
@@ -289,7 +317,7 @@ export const ReadImagePreview = memo(function ReadImagePreview({
                 <p className="text-[11px] text-muted-foreground">{t("conv.readImageFailedHint")}</p>
               </div>
               <div className="mt-1 flex flex-wrap items-center justify-center gap-1.5">
-                {resolvedPath && env.loadImage && (
+                {resolvedPath && (env.loadImage || Boolean(immediateSrc)) && (
                   <Button type="button" variant="outline" size="xs" onClick={retryLoad} className="gap-1.5">
                     <RefreshCwIcon className="size-3" />
                     <span>{t("wb.retry")}</span>
@@ -374,6 +402,18 @@ export const ReadImagePreview = memo(function ReadImagePreview({
                 {dims ? ` · ${dims.w} × ${dims.h} px` : ""}
               </span>
               <div className="flex max-w-full shrink items-center gap-1">
+                {!target.inlineSrc && resolvedPath && (env.loadImage || Boolean(immediateSrc)) && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={t("common.refresh")}
+                    title={t("common.refresh")}
+                    onClick={retryLoad}
+                  >
+                    <RefreshCwIcon className="size-3.5" />
+                  </Button>
+                )}
                 {isLocalDesktop && resolvedPath && <LocalFileOpenButton path={resolvedPath} variant="ghost" />}
                 {target.path && (
                   <Button

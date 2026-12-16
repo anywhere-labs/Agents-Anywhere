@@ -80,7 +80,7 @@ import {
 } from "@/lib/aap/web-client"
 import { ControlApiError } from "@/lib/api/control-http"
 import { SessionExpiredError } from "@/lib/auth/session"
-import { loadDeviceImage, sentPreview } from "@/lib/attachments/previews"
+import { invalidateDeviceImages, loadDeviceImage, sentPreview } from "@/lib/attachments/previews"
 import { driveRefHref } from "@/lib/drive/refs"
 import { inspectRpcError, isMissingCwdRpcError } from "@/lib/errors/rpc-error"
 import { resolveOpenTarget } from "@/lib/file-refs"
@@ -89,6 +89,7 @@ import { isDesktopLocalTarget } from "@/lib/platform/local-file-actions"
 import { jitteredBackoffMs, sleepAbortableWithWake } from "@/lib/platform/network-wake"
 import { useRouteParams } from "@/lib/platform/route-params"
 import { useWorkbench } from "@/lib/state/workbench-context"
+import { sharedFilePreviewCache } from "@/lib/workbench/file-preview-utils"
 import { pushRecentFile } from "@/lib/workbench/recent-files"
 import { stashContextHandoff } from "@/lib/workbench/context-handoff"
 import { didOlderHistoryAdvance, shouldAutoFillOlderHistory } from "@/lib/timeline/auto-fill"
@@ -584,6 +585,7 @@ export default function SessionWorkspacePage() {
   const [reconnecting, setReconnecting] = useState(false)
   const [reconnectAttempt, setReconnectAttempt] = useState(0)
   const [retryNonce, setRetryNonce] = useState(0)
+  const [imageRefreshEpoch, setImageRefreshEpoch] = useState(0)
   useForegroundWake()
   const [pairOpen, setPairOpen] = useState(false)
   const [reloadingSessionId, setReloadingSessionId] = useState<string | null>(null)
@@ -1409,6 +1411,9 @@ export default function SessionWorkspacePage() {
       if (activeSessionRef.current !== targetSessionId) return
       setConnecting(true)
       store.reset()
+      sharedFilePreviewCache.deleteDevice(deviceId)
+      invalidateDeviceImages(deviceId)
+      setImageRefreshEpoch((n) => n + 1)
       if (res.session) {
         store.apply({ type: "session", session: res.session })
       }
@@ -2129,11 +2134,17 @@ export default function SessionWorkspacePage() {
       // Approvals are answered in the dock above the composer; the thread marks the waiting tool call.
       approvals: "host",
       reduceMotion: false,
-      imageSrc: (path) => sentPreview(path) ?? "",
+      imageSrc: (path, _mime, _name, opts) => (opts?.cacheBust ? "" : (sentPreview(path) ?? "")),
       loadImage:
         tunnelManager && tunnelDevice
-          ? (path, mime) => loadDeviceImage(tunnelManager, tunnelDevice, path, mime)
+          ? (path, mime, opts) => {
+              if (opts?.force) {
+                sharedFilePreviewCache.delete(tunnelDevice.id, path)
+              }
+              return loadDeviceImage(tunnelManager, tunnelDevice, path, mime, opts)
+            }
           : undefined,
+      imageRefreshEpoch,
       answer: (requestId, optionId, input) => {
         if (!tunnelManager || !tunnelDevice) return
         void call(() =>
@@ -2221,7 +2232,7 @@ export default function SessionWorkspacePage() {
           : undefined,
       isLocalDevice: Boolean(device?.is_local || isLocalDevice(deviceId)),
     }),
-    [call, canFork, canRewind, clientIdentity?.clientId, copy, currentAuthorPlatform, cwd, device?.is_local, deviceId, forkAt, isLocalDevice, lockedByOtherWriter, myId, myName, myPub, router, runRewind, sessionId, sessionMetaAgent, sessionMetaCwd, sessionMetaId, sessionMetaTitle, store, t, tunnelDevice, tunnelManager]
+    [call, canFork, canRewind, clientIdentity?.clientId, copy, currentAuthorPlatform, cwd, device?.is_local, deviceId, forkAt, imageRefreshEpoch, isLocalDevice, lockedByOtherWriter, myId, myName, myPub, router, runRewind, sessionId, sessionMetaAgent, sessionMetaCwd, sessionMetaId, sessionMetaTitle, store, t, tunnelDevice, tunnelManager]
   )
 
   // Lazy on-demand slash command catalog: `watchSession` subscribes with `include_commands: false` so initial

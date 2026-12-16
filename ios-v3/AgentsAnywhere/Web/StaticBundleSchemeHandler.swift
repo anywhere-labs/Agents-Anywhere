@@ -88,6 +88,14 @@ final class NativeBlobStore: @unchecked Sendable {
         }
     }
 
+    func invalidate(cacheKey: String) {
+        lock.withLock {
+            if let token = tokenByCacheKey[cacheKey] {
+                removeLocked(token: token)
+            }
+        }
+    }
+
     private func touchLocked(token: String) {
         if let idx = lruOrder.firstIndex(of: token) {
             lruOrder.remove(at: idx)
@@ -227,6 +235,9 @@ final class StaticBundleSchemeHandler: NSObject, WKURLSchemeHandler {
         let requestedMime = comps?.queryItems?.first(where: { $0.name == "mime" })?.value
         let requestedMax = comps?.queryItems?.first(where: { $0.name == "max_bytes" })?.value.flatMap(Int.init)
         let maxBytes = min(max(1024, requestedMax ?? (8 * 1024 * 1024)), 10 * 1024 * 1024)
+        let reloadParam = comps?.queryItems?.first(where: { $0.name == "reload" })?.value?.lowercased()
+        let versionParam = comps?.queryItems?.first(where: { $0.name == "v" })?.value
+        let bypassCache = reloadParam == "1" || reloadParam == "true" || (versionParam?.isEmpty == false)
 
         guard !deviceID.isEmpty, !path.isEmpty else {
             finishWithStatus(400, body: Data("Missing deviceID or path".utf8), mimeType: "text/plain; charset=utf-8", url: url, task: task)
@@ -234,10 +245,13 @@ final class StaticBundleSchemeHandler: NSObject, WKURLSchemeHandler {
         }
 
         let cacheKey = Self.deviceFileCacheKey(deviceID: deviceID, path: path)
-        if let cached = blobStore.fetchByCacheKey(cacheKey) {
+        if !bypassCache, let cached = blobStore.fetchByCacheKey(cacheKey) {
             let mime = (requestedMime?.isEmpty == false ? requestedMime! : nil) ?? cached.mimeType
             finishWithBinary(cached.data, mimeType: mime, url: url, task: task, cacheControl: "private, max-age=300")
             return
+        }
+        if bypassCache {
+            blobStore.invalidate(cacheKey: cacheKey)
         }
 
         guard let loader = deviceFileLoader else {
@@ -247,6 +261,7 @@ final class StaticBundleSchemeHandler: NSObject, WKURLSchemeHandler {
 
         let taskKey = ObjectIdentifier(task)
         let store = blobStore
+        let responseCacheControl = bypassCache ? "no-store" : "private, max-age=300"
         let asyncJob = Task { [weak self] in
             do {
                 let loaded = try await loader(deviceID, path, maxBytes)
@@ -257,7 +272,7 @@ final class StaticBundleSchemeHandler: NSObject, WKURLSchemeHandler {
                 store.store(data: loaded.data, mimeType: finalMime, cacheKey: cacheKey)
                 await MainActor.run {
                     guard let self, self.activeTasks.removeValue(forKey: taskKey) != nil else { return }
-                    self.finishWithBinary(loaded.data, mimeType: finalMime, url: url, task: task, cacheControl: "private, max-age=300")
+                    self.finishWithBinary(loaded.data, mimeType: finalMime, url: url, task: task, cacheControl: responseCacheControl)
                 }
             } catch {
                 await MainActor.run {
