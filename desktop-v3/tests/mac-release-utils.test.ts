@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -161,4 +163,143 @@ test("Desktop v3 icon packaging follows Apple Icon Composer (.icon) on macOS and
     sizes.push(w === 0 ? 256 : w);
   }
   assert.deepEqual(sizes, [16, 24, 32, 48, 64, 128, 256]);
+});
+
+test("multi-Team-ID macOS signing slot & Windows multi-publisherName config build valid requirements and scope macOS requirements to top-level .app only", async () => {
+  const desktopRoot = path.resolve(here, "..", "..");
+  const signingConfigUrl = pathToFileURL(path.join(desktopRoot, "scripts", "signing-config.mjs")).href;
+  const signingMod = (await import(signingConfigUrl)) as {
+    parseTeamIdFromIdentity(identity: string | null): string | null;
+    buildMacDesignatedRequirement(input: { appId: string; teamIds: string[] }): string;
+    resolveMacSigningTrust(input: {
+      configTeamIds?: string[];
+      envValue?: string;
+      identity?: string | null;
+      appId?: string;
+    }): {
+      identityTeamId: string | null;
+      explicitTeamIds: string[];
+      teamIds: string[];
+      shouldInjectRequirement: boolean;
+      designatedRequirement: string | null;
+    };
+    resolveWindowsTrustedPublisherNames(input: {
+      configPublisherNames?: string[];
+      envValue?: string;
+    }): string[];
+    buildWindowsPublisherBuilderArgs(names: string[]): string[];
+  };
+
+  // config.json exposes default empty signing trust slots.
+  const cfg = JSON.parse(readFileSync(path.join(desktopRoot, "config.json"), "utf8")) as {
+    signing?: { macTeamIds?: string[]; winPublisherNames?: string[] };
+  };
+  assert.deepEqual(cfg.signing, { macTeamIds: [], winPublisherNames: [] });
+
+  assert.equal(
+    signingMod.parseTeamIdFromIdentity("Developer ID Application: Personal Dev (ABCD1234EF)"),
+    "ABCD1234EF",
+  );
+  assert.equal(signingMod.parseTeamIdFromIdentity("CSC_LINK"), null);
+
+  // Default empty slots + single signing identity -> do not override default Apple signing.
+  const defaultTrust = signingMod.resolveMacSigningTrust({
+    configTeamIds: [],
+    envValue: "",
+    identity: "Developer ID Application: Personal Dev (ABCD1234EF)",
+  });
+  assert.equal(defaultTrust.shouldInjectRequirement, false);
+  assert.equal(defaultTrust.designatedRequirement, null);
+  assert.deepEqual(defaultTrust.teamIds, ["ABCD1234EF"]);
+
+  // Merging identity Team ID + config + env deduplicates and builds a valid Designated Requirement.
+  const multiTrust = signingMod.resolveMacSigningTrust({
+    configTeamIds: ["WXYZ987654"],
+    envValue: "ABCD1234EF, QWER112233",
+    identity: "Developer ID Application: Personal Dev (ABCD1234EF)",
+    appId: "dev.agentsanywhere.desktop.v3",
+  });
+  assert.equal(multiTrust.shouldInjectRequirement, true);
+  assert.deepEqual(multiTrust.teamIds, ["ABCD1234EF", "WXYZ987654", "QWER112233"]);
+  assert.equal(
+    multiTrust.designatedRequirement,
+    'designated => identifier "dev.agentsanywhere.desktop.v3" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and (certificate leaf[subject.OU] = "ABCD1234EF" or certificate leaf[subject.OU] = "WXYZ987654" or certificate leaf[subject.OU] = "QWER112233")',
+  );
+
+  // Invalid Team ID fails fast.
+  assert.throws(
+    () =>
+      signingMod.resolveMacSigningTrust({
+        configTeamIds: ["bad-team"],
+      }),
+    /Invalid Apple Team ID/,
+  );
+
+  // On macOS, validate syntax directly against Apple's `csreq` compiler.
+  if (process.platform === "darwin" && multiTrust.designatedRequirement) {
+    const csreq = spawnSync("csreq", ["-r", "-", "-t"], {
+      input: multiTrust.designatedRequirement,
+      encoding: "utf8",
+    });
+    assert.equal(csreq.status, 0, `csreq rejected requirement: ${csreq.stderr}`);
+    assert.match(csreq.stdout, /ABCD1234EF/);
+    assert.match(csreq.stdout, /WXYZ987654/);
+    assert.match(csreq.stdout, /QWER112233/);
+  }
+
+  // Custom mac-sign.cjs hook MUST attach requirements ONLY to the top-level `.app` bundle,
+  // never to Helper.app, orches, frpc, or nested Mach-O binaries.
+  const req = createRequire(import.meta.url);
+  const macSign = req(path.join(desktopRoot, "scripts", "mac-sign.cjs")) as {
+    buildTopLevelSignOptions: (
+      opts: { app: string; optionsForFile?: (filePath: string) => Record<string, unknown> },
+      requirement: string,
+    ) => { optionsForFile: (filePath: string) => Record<string, unknown> };
+  };
+  const appPath = "/tmp/release/mac-universal/Agents Anywhere.app";
+  const wrapped = macSign.buildTopLevelSignOptions(
+    {
+      app: appPath,
+      optionsForFile: () => ({ entitlements: "/tmp/ent.plist", hardenedRuntime: true }),
+    },
+    multiTrust.designatedRequirement!,
+  );
+  const topOpts = wrapped.optionsForFile(appPath);
+  assert.equal(topOpts.requirements, `=${multiTrust.designatedRequirement}`);
+  assert.equal(topOpts.hardenedRuntime, true);
+
+  for (const nested of [
+    `${appPath}/Contents/Frameworks/Agents Anywhere Helper.app`,
+    `${appPath}/Contents/Resources/connector/bin/orches-darwin-arm64`,
+    `${appPath}/Contents/Resources/connector/node_modules/@corsair-dev/frpc-darwin-arm64/frpc`,
+    `${appPath}/Contents/Resources/app.asar.unpacked/nested.app`,
+  ]) {
+    const nestedOpts = wrapped.optionsForFile(nested);
+    assert.equal(
+      nestedOpts.requirements,
+      undefined,
+      `nested binary must not inherit top-level identifier requirement: ${nested}`,
+    );
+    assert.equal(nestedOpts.entitlements, "/tmp/ent.plist");
+  }
+
+  // Windows multi-publisherName merging & CLI flag serialization.
+  const winNames = signingMod.resolveWindowsTrustedPublisherNames({
+    configPublisherNames: ["Personal Dev LLC"],
+    envValue: "Personal Dev LLC, Anywhere Labs Inc.",
+  });
+  assert.deepEqual(winNames, ["Personal Dev LLC", "Anywhere Labs Inc."]);
+  assert.deepEqual(signingMod.buildWindowsPublisherBuilderArgs(winNames), [
+    "--config.win.signtoolOptions.publisherName=Personal Dev LLC",
+    "--config.win.signtoolOptions.publisherName=Anywhere Labs Inc.",
+  ]);
+
+  // JSON array env value preserves full X.509 Distinguished Names containing commas.
+  const dnNames = signingMod.resolveWindowsTrustedPublisherNames({
+    envValue: JSON.stringify(["CN=Personal Dev, O=Personal Dev, C=US", "CN=Anywhere Labs, O=Anywhere Labs, C=US"]),
+  });
+  assert.deepEqual(dnNames, [
+    "CN=Personal Dev, O=Personal Dev, C=US",
+    "CN=Anywhere Labs, O=Anywhere Labs, C=US",
+  ]);
 });

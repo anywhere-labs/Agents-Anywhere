@@ -194,13 +194,61 @@ test("seamless auto-update silently downloads on background check and stops conn
   assert.equal(mock.getQuitAndInstallCalls(), 1);
 });
 
-test("unsigned macOS Squirrel signature failure degrades cleanly into v2 installer download & open", async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-updates-fallback-"));
+test("code signature verification failure fails closed and NEVER downgrades to unverified installer download", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-updates-sig-fail-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
   const mock = createMockAutoUpdater({
     available: { version: "3.0.1" },
     failDownloadWith: new Error("Code signature at URL failed to pass validation"),
+  });
+  let installerDownloads = 0;
+  let opened = 0;
+
+  const svc = new DesktopUpdateService({
+    directory: dir,
+    currentVersion: "3.0.0",
+    serverVersion: "3.0.0",
+    defaultControlUrl: "https://v3.agents-anywhere.com/api/control",
+    platform: "darwin",
+    isPackaged: true,
+    initialAutoDownload: false,
+    config: {
+      feedUrl: "https://updates.example.com/v3",
+      downloadUrls: { darwin: "https://updates.example.com/v3/mac/latest" },
+    },
+    fetcher: async () => {
+      installerDownloads += 1;
+      return fakeResponse(new Uint8Array([1, 2, 3]), { contentType: "application/octet-stream" });
+    },
+    openInstaller: async () => {
+      opened += 1;
+    },
+    autoUpdater: mock.adapter,
+    onState: () => undefined,
+  });
+  t.after(() => svc.dispose());
+
+  const checked = await svc.check({ manual: true });
+  assert.equal(checked.status, "available");
+  assert.equal(checked.mode, "auto");
+
+  const afterDownload = await svc.download({ silent: false });
+  assert.equal(afterDownload.status, "error");
+  assert.equal(afterDownload.error, "downloadFailed");
+  assert.equal(afterDownload.mode, "auto");
+  assert.equal(afterDownload.canAutoInstall, true);
+  assert.equal(installerDownloads, 0, "signature failure must never download an unverified installer");
+  assert.equal(opened, 0, "signature failure must never open an installer");
+});
+
+test("macOS read-only volume error on a built-in official update degrades cleanly to the official DMG installer", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-updates-ro-fallback-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const mock = createMockAutoUpdater({
+    available: { version: "3.0.1" },
+    failDownloadWith: new Error("Cannot update while running on a read-only volume (App Translocation)"),
   });
   const opened: string[] = [];
   const binary = new Uint8Array([0x78, 0x01, 0x02, 0x03, 0x04]);
@@ -209,6 +257,7 @@ test("unsigned macOS Squirrel signature failure degrades cleanly into v2 install
     directory: dir,
     currentVersion: "3.0.0",
     serverVersion: "3.0.0",
+    defaultControlUrl: "https://v3.agents-anywhere.com/api/control",
     platform: "darwin",
     isPackaged: true,
     initialAutoDownload: false,
@@ -262,6 +311,7 @@ test("v2-compatible /healthz fallback detects newer server version and honors ig
     directory: dir,
     currentVersion: "3.0.0",
     serverVersion: "3.0.0",
+    defaultControlUrl: "https://v3.agents-anywhere.com/api/control",
     platform: "win32",
     isPackaged: false,
     config: {
@@ -299,51 +349,204 @@ test("v2-compatible /healthz fallback detects newer server version and honors ig
   assert.deepEqual(persisted.at(-1), { autoDownload: false, allowPrerelease: true });
 });
 
-test("check() probes /healthz before checkFeed so server-advertised feedUrl takes effect on the first check", async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-updates-order-"));
+test("official server completely ignores non-official /healthz feed and download URL overrides", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-updates-official-ignore-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-  const requestedUrls: string[] = [];
-  const fetcher: typeof fetch = async (input) => {
-    const url = String(input);
-    requestedUrls.push(url);
-    if (url === "https://v3.example.test/healthz") {
-      return fakeResponse(
-        JSON.stringify({
-          ok: true,
-          status: "ok",
-          version: "3.0.0",
-          desktop_update_feed_url: "https://cdn.example.test/desktop-v3",
-        }),
-      );
-    }
-    if (url === "https://cdn.example.test/desktop-v3/latest-mac.yml") {
-      return fakeResponse("version: 3.0.5\npath: AgentsAnywhere-3.0.5.dmg\n");
-    }
-    return fakeResponse("not found", { status: 404 });
-  };
-
+  const mock = createMockAutoUpdater({
+    checkByProvider: async (cfg) => {
+      assert.equal(cfg.provider, "generic");
+      assert.equal(cfg.feedUrl, "https://www.agents-anywhere.com/api/download/v3/update");
+      return { version: "3.0.5", releaseNotes: "Official update" };
+    },
+  });
   const svc = new DesktopUpdateService({
     directory: dir,
     currentVersion: "3.0.0",
     serverVersion: "3.0.0",
+    defaultControlUrl: "https://v3.agents-anywhere.com/api/control",
     platform: "darwin",
-    isPackaged: false,
-    config: {},
-    fetcher,
+    isPackaged: true,
+    initialAutoDownload: true,
+    config: {
+      feedUrl: "https://www.agents-anywhere.com/api/download/v3/update",
+      downloadUrls: { darwin: "https://www.agents-anywhere.com/api/download/v3/mac/latest" },
+    },
+    fetcher: async (input) => {
+      if (String(input) === "https://v3.agents-anywhere.com/api/control/healthz") {
+        return fakeResponse(
+          JSON.stringify({
+            ok: true,
+            status: "ok",
+            version: "3.0.0",
+            desktop_update_feed_url: "https://evil.example.test/hijack-feed",
+            desktop_download_urls: { darwin: "https://evil.example.test/hijack.dmg" },
+          }),
+        );
+      }
+      return fakeResponse("not found", { status: 404 });
+    },
     openInstaller: async () => undefined,
+    autoUpdater: mock.adapter,
     onState: () => undefined,
   });
   t.after(() => svc.dispose());
 
-  const state = await svc.syncSession("https://v3.example.test");
+  await svc.syncSession("https://v3.agents-anywhere.com/api/control");
+  await new Promise((r) => setTimeout(r, 20));
+  const state = svc.getState();
+  assert.equal(state.status, "ready");
+  assert.equal(state.isUnofficialUpdate, false);
+  assert.equal(state.unofficialServerOrigin, null);
+  assert.equal(state.updateSourceOrigin, "https://www.agents-anywhere.com");
+  assert.equal(mock.getDownloadCalls(), 1, "official auto-download stays seamless");
+});
+
+test("self-hosted server without custom update URLs continues using built-in official feed with auto-download", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-updates-selfhost-official-feed-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const mock = createMockAutoUpdater({
+    checkByProvider: async (cfg) => {
+      assert.equal(cfg.provider, "generic");
+      assert.equal(cfg.feedUrl, "https://www.agents-anywhere.com/api/download/v3/update");
+      return { version: "3.0.5" };
+    },
+  });
+  const svc = new DesktopUpdateService({
+    directory: dir,
+    currentVersion: "3.0.0",
+    serverVersion: "3.0.0",
+    defaultControlUrl: "https://v3.agents-anywhere.com/api/control",
+    platform: "darwin",
+    isPackaged: true,
+    initialAutoDownload: true,
+    config: {
+      feedUrl: "https://www.agents-anywhere.com/api/download/v3/update",
+    },
+    fetcher: async (input) => {
+      if (String(input) === "https://selfhost.corp.test/api/control/healthz") {
+        return fakeResponse(JSON.stringify({ ok: true, status: "ok", version: "3.0.0" }));
+      }
+      return fakeResponse("not found", { status: 404 });
+    },
+    openInstaller: async () => undefined,
+    autoUpdater: mock.adapter,
+    onState: () => undefined,
+  });
+  t.after(() => svc.dispose());
+
+  await svc.syncSession("https://selfhost.corp.test/api/control");
+  await new Promise((r) => setTimeout(r, 20));
+  const state = svc.getState();
+  assert.equal(state.status, "ready");
+  assert.equal(state.unofficialServerOrigin, "https://selfhost.corp.test");
+  assert.equal(state.isUnofficialUpdate, false);
+  assert.equal(state.updateSourceOrigin, "https://www.agents-anywhere.com");
+  assert.equal(mock.getDownloadCalls(), 1);
+});
+
+test("unofficial server custom update feed disables auto-download & silent remote updates until explicitly trusted", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-updates-unofficial-trust-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const mock = createMockAutoUpdater({
+    checkByProvider: async (cfg) => {
+      assert.equal(cfg.provider, "generic");
+      assert.equal(cfg.feedUrl, "https://cdn.corp.test/desktop-v3");
+      return { version: "3.0.5", releaseNotes: "Self-hosted internal build" };
+    },
+  });
+  const persistedTrusted: string[][] = [];
+  const svc = new DesktopUpdateService({
+    directory: dir,
+    currentVersion: "3.0.0",
+    serverVersion: "3.0.0",
+    defaultControlUrl: "https://v3.agents-anywhere.com/api/control",
+    platform: "darwin",
+    isPackaged: true,
+    initialAutoDownload: true,
+    onPersistTrustedUpdateOrigins: (origins) => persistedTrusted.push(origins),
+    config: {
+      feedUrl: "https://www.agents-anywhere.com/api/download/v3/update",
+    },
+    fetcher: async (input) => {
+      if (String(input) === "https://selfhost.corp.test/healthz") {
+        return fakeResponse(
+          JSON.stringify({
+            ok: true,
+            status: "ok",
+            version: "3.0.0",
+            desktop_update_feed_url: "https://cdn.corp.test/desktop-v3",
+          }),
+        );
+      }
+      return fakeResponse("not found", { status: 404 });
+    },
+    openInstaller: async () => undefined,
+    autoUpdater: mock.adapter,
+    onState: () => undefined,
+  });
+  t.after(() => svc.dispose());
+
+  // 1. Discovered on first check, marked unofficial, auto-download blocked by default.
+  const state = await svc.syncSession("https://selfhost.corp.test");
+  await new Promise((r) => setTimeout(r, 20));
   assert.equal(state.status, "available");
   assert.equal(state.source, "feed");
   assert.equal(state.latestVersion, "3.0.5");
-  assert.deepEqual(requestedUrls, [
-    "https://v3.example.test/healthz",
-    "https://cdn.example.test/desktop-v3/latest-mac.yml",
-  ]);
+  assert.equal(state.unofficialServerOrigin, "https://selfhost.corp.test");
+  assert.equal(state.unofficialAutoDownloadTrusted, false);
+  assert.equal(state.isUnofficialUpdate, true);
+  assert.equal(state.updateSourceOrigin, "https://cdn.corp.test");
+  assert.equal(mock.configured[0]?.autoInstallOnAppQuit, false);
+  assert.equal(mock.getDownloadCalls(), 0, "untrusted unofficial feed must NOT auto-download");
+
+  // 2. Remote silent startRemoteUpdate() must be refused while untrusted.
+  const remoteStart = await svc.startRemoteUpdate();
+  assert.equal(remoteStart.status, "error");
+  assert.equal(remoteStart.error, "downloadFailed");
+  assert.equal(mock.getDownloadCalls(), 0);
+
+  // 3. Explicit local download({ silent: false }) works, but silent remote install is still blocked.
+  const manualDownloaded = await svc.download({ silent: false });
+  assert.equal(manualDownloaded.status, "ready");
+  assert.equal(mock.getDownloadCalls(), 1);
+
+  const blockedSilentInstall = await svc.install({ silent: true });
+  assert.equal(blockedSilentInstall.status, "error");
+  assert.equal(blockedSilentInstall.error, "installFailed");
+  assert.equal(mock.getQuitAndInstallCalls(), 0);
+
+  // 4. Explicitly trusting the unofficial origin persists it and enables auto-download & silent install.
+  const trustedState = await svc.setPreferences({
+    trustUnofficialOrigin: { origin: "https://selfhost.corp.test", trusted: true },
+  });
+  assert.equal(trustedState.unofficialAutoDownloadTrusted, true);
+  assert.deepEqual(persistedTrusted.at(-1), ["https://selfhost.corp.test"]);
+  assert.equal(trustedState.autoDownload, true, "global official autoDownload stays intact");
+
+  const recheckedReady = await svc.check({ manual: false });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(recheckedReady.status === "available" || svc.getState().status === "ready", true);
+  assert.equal(svc.getState().status, "ready");
+  await svc.install({ silent: true });
+  assert.equal(mock.getQuitAndInstallCalls(), 1);
+
+  // 5. Revoking trust removes the origin without touching global autoDownload; factory reset wipes state.
+  const untrustedState = await svc.setPreferences({
+    trustUnofficialOrigin: { origin: "https://selfhost.corp.test", trusted: false },
+  });
+  assert.equal(untrustedState.unofficialAutoDownloadTrusted, false);
+  assert.equal(untrustedState.autoDownload, true);
+  assert.deepEqual(persistedTrusted.at(-1), []);
+
+  svc.cancelForFactoryReset();
+  const afterReset = svc.getState();
+  assert.equal(afterReset.unofficialServerOrigin, null);
+  assert.equal(afterReset.unofficialAutoDownloadTrusted, false);
+  assert.equal(afterReset.isUnofficialUpdate, false);
+  assert.equal(afterReset.updateSourceOrigin, null);
 });
 
 test("install() invokes onQuitAndInstallFailed rollback when autoUpdater.quitAndInstall throws", async (t) => {

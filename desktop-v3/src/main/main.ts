@@ -198,6 +198,7 @@ const allowedWsHosts = new Set<string>();
 
 let supervisor: ConnectorSupervisor;
 let settings: SettingsStore;
+let builtInDefaultControlUrl = "";
 let keychainNoticeGate: MacKeychainNoticeGate;
 let secrets: SecureStore;
 let sideBrowser: SideBrowserManager;
@@ -658,6 +659,7 @@ function effectiveSettingsForRenderer(): DesktopSettings {
   });
   return {
     ...stored,
+    defaultControlUrl: builtInDefaultControlUrl,
     sidebarTranslucency: stored.sidebarTranslucency !== false,
     sidebarTranslucencyLevel: stored.sidebarTranslucencyLevel ?? 20,
     sidebarTranslucencyMaterial: stored.sidebarTranslucencyMaterial ?? "mica",
@@ -1788,6 +1790,7 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(async () => {
     void recordDesktopInstallation();
     const config = readConfig();
+    builtInDefaultControlUrl = config.defaultControlUrl;
     settings = new SettingsStore(path.join(app.getPath("userData"), "desktop-settings.json"), {
       controlUrl: process.env.AA_DESKTOP_CONTROL_URL || config.defaultControlUrl,
       theme: "dark",
@@ -1968,15 +1971,22 @@ if (!app.requestSingleInstanceLock()) {
       directory: path.join(app.getPath("userData"), "updates"),
       currentVersion: app.getVersion(),
       serverVersion: buildInfo.serverVersion,
+      defaultControlUrl: config.defaultControlUrl,
       platform: process.platform,
       isPackaged: app.isPackaged,
       config: config.updates,
       initialAutoDownload: currentSettings.updateAutoDownload,
       initialAllowPrerelease: currentSettings.updateAllowPrerelease,
+      initialTrustedUpdateOrigins: currentSettings.trustedUpdateOrigins,
       onPersistPreferences: (prefs) => {
         settings.update({
           updateAutoDownload: prefs.autoDownload,
           updateAllowPrerelease: prefs.allowPrerelease,
+        });
+      },
+      onPersistTrustedUpdateOrigins: (origins) => {
+        settings.update({
+          trustedUpdateOrigins: origins,
         });
       },
       fetcher: (input, init) => net.fetch(String(input), init),

@@ -21,6 +21,7 @@ import {
   LoaderCircleIcon,
   RefreshCwIcon,
   RotateCcwIcon,
+  ShieldAlertIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 
@@ -62,6 +63,7 @@ interface DesktopUpdatesContextValue {
   openDialog: () => Promise<void>
   closeDialog: () => Promise<void>
   setPreferences: (patch: DesktopUpdatePreferences) => Promise<void>
+  promptTrustUnofficialOrigin: (origin: string) => void
 }
 
 const DesktopUpdatesContext = createContext<DesktopUpdatesContextValue>({
@@ -75,6 +77,7 @@ const DesktopUpdatesContext = createContext<DesktopUpdatesContextValue>({
   openDialog: async () => undefined,
   closeDialog: async () => undefined,
   setPreferences: async () => undefined,
+  promptTrustUnofficialOrigin: () => undefined,
 })
 
 export function useDesktopUpdates(): DesktopUpdatesContextValue {
@@ -103,6 +106,7 @@ export function DesktopUpdateProvider({ children }: { children: ReactNode }) {
   const { activeAccount } = useWorkbench()
   const [state, setState] = useState<DesktopUpdateState | null>(null)
   const [pending, setPending] = useState(false)
+  const [pendingTrustOrigin, setPendingTrustOrigin] = useState<string | null>(null)
   const notifiedReadyVersionRef = useRef<string | null>(null)
   const serverUrl = activeAccount?.serverUrl?.trim() || null
 
@@ -177,6 +181,17 @@ export function DesktopUpdateProvider({ children }: { children: ReactNode }) {
     (patch: DesktopUpdatePreferences) => runAction((u) => u.setPreferences(patch)),
     [runAction]
   )
+  const promptTrustUnofficialOrigin = useCallback((origin: string) => {
+    setPendingTrustOrigin(origin)
+  }, [])
+  const confirmTrustUnofficialOrigin = useCallback(() => {
+    if (!pendingTrustOrigin) return
+    const target = pendingTrustOrigin
+    setPendingTrustOrigin(null)
+    void setPreferences({
+      trustUnofficialOrigin: { origin: target, trusted: true },
+    })
+  }, [pendingTrustOrigin, setPreferences])
 
   // Show one calm, actionable toast when a seamless background download completes.
   useEffect(() => {
@@ -213,8 +228,21 @@ export function DesktopUpdateProvider({ children }: { children: ReactNode }) {
       openDialog,
       closeDialog,
       setPreferences,
+      promptTrustUnofficialOrigin,
     }),
-    [busy, cancel, check, closeDialog, download, ignore, install, openDialog, setPreferences, state]
+    [
+      busy,
+      cancel,
+      check,
+      closeDialog,
+      download,
+      ignore,
+      install,
+      openDialog,
+      promptTrustUnofficialOrigin,
+      setPreferences,
+      state,
+    ]
   )
 
   const showDialog = Boolean(
@@ -271,7 +299,7 @@ export function DesktopUpdateProvider({ children }: { children: ReactNode }) {
           }
         }}
       >
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent overlayClassName="z-[60]" className="z-[60] sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>{dialogTitle}</DialogTitle>
             <DialogDescription>{dialogDescription}</DialogDescription>
@@ -279,6 +307,27 @@ export function DesktopUpdateProvider({ children }: { children: ReactNode }) {
 
           {state && (
             <div className="space-y-4">
+              {state.isUnofficialUpdate && (
+                <div
+                  role="note"
+                  data-update-unofficial-source=""
+                  className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs leading-relaxed text-amber-800 dark:text-amber-200"
+                >
+                  <ShieldAlertIcon
+                    className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400"
+                    aria-hidden
+                  />
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="font-medium break-all">
+                      {t("updates.unofficialSourceNotice", {
+                        origin: state.updateSourceOrigin || state.unofficialServerOrigin || "",
+                      })}
+                    </p>
+                    <p className="opacity-85">{t("updates.unofficialSourceDetail")}</p>
+                  </div>
+                </div>
+              )}
+
               <div className="flex items-center justify-between gap-3 rounded-xl bg-background px-3.5 py-2.5 text-xs tabular-nums">
                 <span className="text-muted-foreground">
                   {t("updates.currentVersion", { version: state.currentVersion })}
@@ -385,6 +434,48 @@ export function DesktopUpdateProvider({ children }: { children: ReactNode }) {
                 {t("updates.downloadNow")}
               </Button>
             )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={pendingTrustOrigin !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingTrustOrigin(null)
+        }}
+      >
+        <DialogContent
+          overlayClassName="z-[60]"
+          className="z-[60] sm:max-w-md"
+          data-unofficial-update-trust-dialog=""
+        >
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <ShieldAlertIcon
+                className="size-4 shrink-0 text-amber-600 dark:text-amber-400"
+                aria-hidden
+              />
+              <span>{t("updates.unofficialTrustDialogTitle")}</span>
+            </DialogTitle>
+            <DialogDescription className="pt-1 leading-relaxed break-words">
+              {t("updates.unofficialTrustDialogDesc", { origin: pendingTrustOrigin ?? "" })}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setPendingTrustOrigin(null)}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              size="sm"
+              data-unofficial-update-trust-confirm=""
+              onClick={confirmTrustUnofficialOrigin}
+            >
+              {t("updates.unofficialTrustConfirm")}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -554,8 +645,39 @@ export function DesktopUpdateFooterIndicator({ className }: { className?: string
 /** Settings › Local software update controls (manual check, progress, auto-download, prerelease channel). */
 export function DesktopUpdateSettingsGroup() {
   const { t, locale } = useI18n()
-  const { state, busy, check, download, install, openDialog, setPreferences } = useDesktopUpdates()
+  const {
+    state,
+    busy,
+    check,
+    download,
+    install,
+    openDialog,
+    setPreferences,
+    promptTrustUnofficialOrigin,
+  } = useDesktopUpdates()
   if (!getDesktopBridge()?.updates || !state) return null
+
+  const unofficialOrigin = state.unofficialServerOrigin?.trim() || null
+  const autoDownloadChecked = unofficialOrigin
+    ? Boolean(state.unofficialAutoDownloadTrusted)
+    : state.autoDownload
+  const autoDownloadHint = unofficialOrigin
+    ? t("updates.unofficialAutoDownloadHint", { origin: unofficialOrigin })
+    : t("updates.autoDownloadHint")
+
+  const handleAutoDownloadToggle = (checked: boolean) => {
+    if (unofficialOrigin) {
+      if (checked) {
+        promptTrustUnofficialOrigin(unofficialOrigin)
+        return
+      }
+      void setPreferences({
+        trustUnofficialOrigin: { origin: unofficialOrigin, trusted: false },
+      })
+      return
+    }
+    void setPreferences({ autoDownload: checked })
+  }
 
   const statusText = (() => {
     if (state.status === "checking") return t("updates.checking")
@@ -633,12 +755,13 @@ export function DesktopUpdateSettingsGroup() {
           </div>
         )}
 
-        <Row label={t("updates.autoDownloadLabel")} hint={t("updates.autoDownloadHint")}>
+        <Row label={t("updates.autoDownloadLabel")} hint={autoDownloadHint}>
           <Switch
-            checked={state.autoDownload}
+            checked={autoDownloadChecked}
             disabled={busy}
+            data-update-auto-download-switch=""
             aria-label={t("updates.autoDownloadLabel")}
-            onCheckedChange={(checked) => void setPreferences({ autoDownload: checked })}
+            onCheckedChange={handleAutoDownloadToggle}
           />
         </Row>
 

@@ -120,6 +120,13 @@ test("SettingsStore normalizes URLs and allows clearing to empty string", (t) =>
     theme: "light",
     locale: "en",
     localOnlyProfiles: ["prof-1", "prof-1"],
+    trustedUpdateOrigins: [
+      "https://selfhost.example.test/api/control",
+      "https://SELFHOST.EXAMPLE.TEST/",
+      "ftp://invalid.test",
+      "https://user:pass@bad.test",
+    ],
+    defaultControlUrl: "https://spoofed.example.test",
     windowBounds: { x: 100, y: 80, width: 1280, height: 800, maximized: false },
   });
   const reloaded = new SettingsStore(path.join(dir, "settings.json"), { controlUrl: "" });
@@ -127,7 +134,13 @@ test("SettingsStore normalizes URLs and allows clearing to empty string", (t) =>
   assert.equal(reloaded.get().theme, "light");
   assert.equal(reloaded.get().locale, "en");
   assert.deepEqual(reloaded.get().localOnlyProfiles, ["prof-1"]);
+  assert.deepEqual(reloaded.get().trustedUpdateOrigins, ["https://selfhost.example.test"]);
+  assert.equal(reloaded.get().defaultControlUrl, undefined, "runtime-only defaultControlUrl must never persist");
   assert.deepEqual(reloaded.get().windowBounds, { x: 100, y: 80, width: 1280, height: 800, maximized: false });
+
+  // Factory reset clears trustedUpdateOrigins cleanly.
+  const resetDefaults = reloaded.reset();
+  assert.equal(resetDefaults.trustedUpdateOrigins, undefined);
 });
 
 test("deepLinkRoute, parseEnvOutput, and version compatibility helpers", () => {

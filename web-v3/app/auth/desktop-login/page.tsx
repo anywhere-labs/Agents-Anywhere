@@ -7,6 +7,7 @@ import {
   CircleAlertIcon,
   LaptopIcon,
   LoaderCircleIcon,
+  ShieldAlertIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 
@@ -15,18 +16,22 @@ import { AuthHeaderActions, ResultCard, SignInShell } from "@/components/sign-in
 import { FullPageSpinner } from "@/components/spinner"
 import { Button } from "@/components/ui/button"
 import {
+  classifyDesktopLoginHandoff,
+  isOfficialControlServer,
   normalizeServerUrlForCompare,
   parseDesktopLoginParams,
 } from "@/lib/auth/desktop-handoff"
 import { APP_CONFIG } from "@/lib/config"
 import { getDesktopBridge } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
+import { cn } from "@/lib/utils"
 
 type HandoffPhase =
   | "booting"
   | "not_desktop"
   | "invalid"
   | "same_account"
+  | "confirm_login"
   | "confirm_switch"
   | "starting"
   | "waiting"
@@ -51,7 +56,8 @@ function DesktopLoginInner() {
     return "booting"
   })
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
-  const [switchBusy, setSwitchBusy] = useState(false)
+  const [confirmBusy, setConfirmBusy] = useState(false)
+  const [officialControlUrl, setOfficialControlUrl] = useState<string>(APP_CONFIG.cloudServerUrl)
   const startedKeyRef = useRef<string | null>(null)
   const upgradingSameAccountRef = useRef(false)
   const finalizedRef = useRef(false)
@@ -117,6 +123,9 @@ function DesktopLoginInner() {
   }, [bridge, completeApproved, parsed, t])
 
   // Decide initial action once Connector status is known.
+  // Security invariant: NEVER call `allowRemoteOrigin`, `loginHandoffStart`, or `setControlUrl`
+  // before the user explicitly confirms in Desktop — except when already signed in to the exact
+  // same `userId` + `serverUrl` upgrading a CLI `device`-tier session to `full`.
   useEffect(() => {
     if (!bridge || !parsed) return
     const status = desktopState?.status
@@ -127,29 +136,38 @@ function DesktopLoginInner() {
 
     let cancelled = false
     void (async () => {
-      if (status.logged_in && status.user) {
-        const sameUser = status.user.id === parsed.userId
-        const sameServer =
-          normalizeServerUrlForCompare(status.server_url) ===
-          normalizeServerUrlForCompare(parsed.serverUrl)
-        if (sameUser && sameServer) {
-          const authStatus = await bridge.auth.status().catch(() => null)
-          if (cancelled) return
-          if (authStatus?.access_level === "full") {
-            setPhase("same_account")
-            return
-          }
-          // Existing local session is device-tier (e.g. from CLI `anywhere-cli login`).
-          // Run Web-to-Desktop handoff to upgrade in place to a full-access user session.
-          upgradingSameAccountRef.current = true
-          await beginHandoff()
+      const desktopSettings = await bridge.settings.get().catch(() => null)
+      if (cancelled) return
+      if (desktopSettings && desktopSettings.defaultControlUrl !== undefined) {
+        setOfficialControlUrl(desktopSettings.defaultControlUrl)
+      } else {
+        setOfficialControlUrl(APP_CONFIG.cloudServerUrl)
+      }
+
+      const preliminary = classifyDesktopLoginHandoff({ parsed, status })
+      if (preliminary === "upgrade_same_account") {
+        const authStatus = await bridge.auth.status().catch(() => null)
+        if (cancelled) return
+        const decision = classifyDesktopLoginHandoff({
+          parsed,
+          status,
+          authAccessLevel: authStatus?.access_level ?? null,
+        })
+        if (decision === "same_account" || authStatus?.access_level === "full") {
+          setPhase("same_account")
           return
         }
-        if (!cancelled) setPhase("confirm_switch")
+        // Existing local session is device-tier (e.g. from CLI `anywhere-cli login`) on the exact
+        // same account and server. Upgrade in place to a full-access user session.
+        upgradingSameAccountRef.current = true
+        await beginHandoff()
         return
       }
+
       upgradingSameAccountRef.current = false
-      if (!cancelled) await beginHandoff()
+      if (!cancelled) {
+        setPhase(preliminary === "confirm_switch" ? "confirm_switch" : "confirm_login")
+      }
     })()
     return () => {
       cancelled = true
@@ -244,9 +262,19 @@ function DesktopLoginInner() {
     router.replace("/")
   }
 
+  const handleConfirmLogin = async () => {
+    if (!bridge || confirmBusy) return
+    setConfirmBusy(true)
+    try {
+      await beginHandoff()
+    } finally {
+      setConfirmBusy(false)
+    }
+  }
+
   const handleSwitchAndSignIn = async () => {
-    if (!bridge || switchBusy) return
-    setSwitchBusy(true)
+    if (!bridge || confirmBusy) return
+    setConfirmBusy(true)
     try {
       await bridge.auth.logout({ unbind: false })
       await beginHandoff()
@@ -254,7 +282,7 @@ function DesktopLoginInner() {
       setErrorMessage(err instanceof Error ? err.message : String(err))
       setPhase("error")
     } finally {
-      setSwitchBusy(false)
+      setConfirmBusy(false)
     }
   }
 
@@ -263,7 +291,11 @@ function DesktopLoginInner() {
     desktopState?.status?.user?.name ||
     desktopState?.status?.user?.id ||
     ""
+  const currentServerUrl = desktopState?.status?.server_url?.trim() || ""
   const targetAccountLabel = parsed?.userLabel || parsed?.userId || ""
+  const isOfficialTarget = parsed
+    ? isOfficialControlServer(parsed.serverUrl, officialControlUrl)
+    : false
 
   if (phase === "booting" || phase === "starting") {
     return <FullPageSpinner label={t("devices.addDesktopStarting")} />
@@ -316,38 +348,161 @@ function DesktopLoginInner() {
     )
   }
 
-  if (phase === "confirm_switch") {
+  if ((phase === "confirm_login" || phase === "confirm_switch") && parsed) {
+    const isSwitch = phase === "confirm_switch"
+    const heading = isSwitch
+      ? isOfficialTarget
+        ? t("desktopHandoff.switchTitle")
+        : t("desktopHandoff.switchUnofficialTitle")
+      : isOfficialTarget
+        ? t("desktopHandoff.confirmTitle")
+        : t("desktopHandoff.confirmUnofficialTitle")
+    const summary = isSwitch
+      ? t("desktopHandoff.switchDesc", {
+          current: currentAccountLabel,
+          target: targetAccountLabel,
+        })
+      : isOfficialTarget
+        ? t("desktopHandoff.confirmDesc")
+        : t("desktopHandoff.confirmUnofficialDesc")
+    const primaryLabel = isSwitch
+      ? isOfficialTarget
+        ? t("desktopHandoff.switchConfirm")
+        : t("desktopHandoff.switchUnofficialConfirm")
+      : isOfficialTarget
+        ? t("desktopHandoff.confirmContinue")
+        : t("desktopHandoff.confirmUnofficialContinue")
+    const secondaryLabel = isSwitch ? t("desktopHandoff.keepCurrent") : t("common.cancel")
+
     return (
       <SignInShell brandName={APP_CONFIG.brandName} homeHref="/" headerEnd={<AuthHeaderActions />}>
-        <ResultCard
-          icon={LaptopIcon}
-          title={t("desktopHandoff.switchTitle")}
-          description={t("desktopHandoff.switchDesc", {
-            current: currentAccountLabel,
-            target: targetAccountLabel,
-          })}
+        <div
+          data-desktop-handoff-confirm-card={phase}
+          data-desktop-handoff-official={isOfficialTarget ? "true" : "false"}
+          className={cn(
+            "flex w-full max-w-md flex-col items-center gap-5 rounded-2xl border bg-card p-6 text-center shadow-xs",
+            isOfficialTarget ? "border-border" : "border-amber-500/35"
+          )}
         >
+          <div className="flex flex-col items-center gap-2.5">
+            <div
+              className={cn(
+                "flex size-12 items-center justify-center rounded-full ring-1",
+                isOfficialTarget
+                  ? "bg-background text-foreground ring-border"
+                  : "bg-amber-500/12 text-amber-600 ring-amber-500/30 dark:text-amber-400"
+              )}
+            >
+              {isOfficialTarget ? (
+                <LaptopIcon className="size-5" aria-hidden />
+              ) : (
+                <ShieldAlertIcon className="size-5" aria-hidden />
+              )}
+            </div>
+            {!isOfficialTarget && (
+              <span
+                data-desktop-handoff-unofficial-badge=""
+                className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-300"
+              >
+                {t("desktopHandoff.unofficialBadge")}
+              </span>
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            <h1 className="text-lg font-semibold tracking-tight text-balance text-foreground">
+              {heading}
+            </h1>
+            <p className="text-sm leading-relaxed text-balance text-muted-foreground">{summary}</p>
+          </div>
+
+          <div className="w-full divide-y divide-border/60 rounded-xl border border-border/70 bg-background/80 text-left text-xs">
+            {isSwitch && currentAccountLabel && (
+              <div className="flex flex-col gap-0.5 px-3.5 py-2.5">
+                <span className="text-muted-foreground">
+                  {t("desktopHandoff.currentAccountField")}
+                </span>
+                <span className="font-medium break-words text-foreground">
+                  {currentAccountLabel}
+                </span>
+              </div>
+            )}
+            {isSwitch && currentServerUrl && (
+              <div className="flex flex-col gap-0.5 px-3.5 py-2.5">
+                <span className="text-muted-foreground">
+                  {t("desktopHandoff.currentServerField")}
+                </span>
+                <span className="font-mono break-all text-muted-foreground">
+                  {currentServerUrl}
+                </span>
+              </div>
+            )}
+            {targetAccountLabel && (
+              <div className="flex flex-col gap-0.5 px-3.5 py-2.5">
+                <span className="text-muted-foreground">{t("desktopHandoff.accountField")}</span>
+                <span className="font-medium break-words text-foreground">
+                  {targetAccountLabel}
+                </span>
+              </div>
+            )}
+            <div className="flex flex-col gap-1 px-3.5 py-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">{t("desktopHandoff.serverField")}</span>
+                <span
+                  className={cn(
+                    "inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium",
+                    isOfficialTarget
+                      ? "bg-muted text-muted-foreground"
+                      : "bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                  )}
+                >
+                  {isOfficialTarget
+                    ? t("desktopHandoff.officialBadge")
+                    : t("desktopHandoff.unofficialBadge")}
+                </span>
+              </div>
+              <span
+                data-desktop-handoff-server=""
+                className="font-mono text-[12px] leading-snug break-all text-foreground"
+              >
+                {parsed.serverUrl}
+              </span>
+            </div>
+          </div>
+
+          {!isOfficialTarget && (
+            <div
+              role="note"
+              data-desktop-handoff-unofficial-notice=""
+              className="w-full rounded-xl border border-amber-500/25 bg-amber-500/8 px-3.5 py-2.5 text-left text-xs leading-relaxed text-amber-800 dark:text-amber-200"
+            >
+              {t("desktopHandoff.unofficialNotice")}
+            </div>
+          )}
+
           <div className="flex w-full flex-col gap-2">
             <Button
               size="lg"
               className="w-full"
-              disabled={switchBusy}
-              onClick={() => void handleSwitchAndSignIn()}
+              data-desktop-handoff-confirm=""
+              disabled={confirmBusy}
+              onClick={() => void (isSwitch ? handleSwitchAndSignIn() : handleConfirmLogin())}
             >
-              {switchBusy && <LoaderCircleIcon className="size-4 animate-spin" />}
-              {t("desktopHandoff.switchConfirm")}
+              {confirmBusy && <LoaderCircleIcon className="size-4 animate-spin" />}
+              {primaryLabel}
             </Button>
             <Button
               size="lg"
               variant="outline"
               className="w-full"
-              disabled={switchBusy}
+              data-desktop-handoff-cancel=""
+              disabled={confirmBusy}
               onClick={() => router.replace("/")}
             >
-              {t("desktopHandoff.keepCurrent")}
+              {secondaryLabel}
             </Button>
           </div>
-        </ResultCard>
+        </div>
       </SignInShell>
     )
   }

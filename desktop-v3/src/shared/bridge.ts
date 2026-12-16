@@ -277,6 +277,10 @@ export interface DesktopSettings {
   serviceProxyUrl?: string | null;
   /** Comma-separated bypass hosts/suffixes (`NO_PROXY` syntax) for custom service proxy. */
   serviceProxyNoProxy?: string | null;
+  /** Persisted unofficial server origins explicitly trusted for automatic update downloads. */
+  trustedUpdateOrigins?: string[];
+  /** Runtime-computed (not persisted): compiled built-in official control server URL from `config.json`. */
+  defaultControlUrl?: string;
   /** Runtime-computed (not persisted): whether this OS supports native window translucency (macOS / Win 11 22H2+). */
   sidebarTranslucencySupported?: boolean;
   /** Runtime-computed (not persisted): whether this OS supports login-item auto-start. */
@@ -308,6 +312,11 @@ export type DesktopUpdateErrorCode =
 export interface DesktopUpdatePreferences {
   autoDownload?: boolean;
   allowPrerelease?: boolean;
+  /** Explicitly trust or untrust an unofficial server origin for automatic update downloads. */
+  trustUnofficialOrigin?: {
+    origin: string;
+    trusted: boolean;
+  };
 }
 
 export interface DesktopUpdateState {
@@ -322,6 +331,14 @@ export interface DesktopUpdateState {
   canAutoInstall: boolean;
   autoDownload: boolean;
   allowPrerelease: boolean;
+  /** Normalized origin of the currently connected unofficial/self-hosted server, or null when offline/official. */
+  unofficialServerOrigin?: string | null;
+  /** Whether the currently connected unofficial server origin is explicitly trusted for auto-downloads. */
+  unofficialAutoDownloadTrusted?: boolean;
+  /** Normalized origin serving the currently discovered/staged update, if any. */
+  updateSourceOrigin?: string | null;
+  /** True when the currently discovered/staged update comes from a non-official source. */
+  isUnofficialUpdate?: boolean;
   ignored: boolean;
   dialogOpen: boolean;
   progressPercent: number | null;

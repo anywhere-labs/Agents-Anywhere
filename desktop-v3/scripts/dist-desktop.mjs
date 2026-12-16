@@ -16,7 +16,16 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, openSync, readSync, closeSync, readdirSync, rmSync, statSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  readSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,6 +44,11 @@ import {
   readWindowsReleaseCredentials,
   withoutReleaseSecrets,
 } from "./release-credentials.mjs";
+import {
+  buildWindowsPublisherBuilderArgs,
+  resolveMacSigningTrust,
+  resolveWindowsTrustedPublisherNames,
+} from "./signing-config.mjs";
 
 const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const OUTPUT_DIR = join(PROJECT_ROOT, "release");
@@ -215,7 +229,39 @@ function findMachOBinaries(rootDir) {
   return results.sort();
 }
 
-async function verifyMac({ signed, notarized, universal, targetArch, dmgArtifact }) {
+function readDesktopSigningConfig() {
+  try {
+    const parsed = JSON.parse(readFileSync(join(PROJECT_ROOT, "config.json"), "utf8"));
+    return {
+      macTeamIds: Array.isArray(parsed?.signing?.macTeamIds) ? parsed.signing.macTeamIds : [],
+      winPublisherNames: Array.isArray(parsed?.signing?.winPublisherNames)
+        ? parsed.signing.winPublisherNames
+        : [],
+    };
+  } catch {
+    return { macTeamIds: [], winPublisherNames: [] };
+  }
+}
+
+function readDesktopAppId() {
+  try {
+    const pkg = JSON.parse(readFileSync(join(PROJECT_ROOT, "package.json"), "utf8"));
+    return typeof pkg?.build?.appId === "string" && pkg.build.appId.trim()
+      ? pkg.build.appId.trim()
+      : "dev.agentsanywhere.desktop.v3";
+  } catch {
+    return "dev.agentsanywhere.desktop.v3";
+  }
+}
+
+async function verifyMac({
+  signed,
+  notarized,
+  universal,
+  targetArch,
+  dmgArtifact,
+  expectedMacTeamIds = [],
+}) {
   const app = locatePackagedMacApp();
   if (!app) {
     fail("The packaged application was not found under release/, so it could not be verified.");
@@ -287,7 +333,7 @@ async function verifyMac({ signed, notarized, universal, targetArch, dmgArtifact
   }
 
   if (!signed) {
-    log("Artifact is unsigned; Gatekeeper will prompt on first launch and Squirrel.Mac auto-update will fall back to DMG download.");
+    log("Artifact is unsigned; Gatekeeper will prompt on first launch and Squirrel.Mac auto-update will reject unsigned updates.");
     return;
   }
 
@@ -300,6 +346,17 @@ async function verifyMac({ signed, notarized, universal, targetArch, dmgArtifact
   const described = spawnSync("codesign", ["-dvv", app], { encoding: "utf8" });
   const authority = /Authority=([^\n]+)/.exec(`${described.stderr ?? ""}`)?.[1];
   log(`Signature authority: ${authority ?? "unknown"}`);
+
+  if (expectedMacTeamIds.length > 0) {
+    const reqDump = spawnSync("codesign", ["-d", "-r-", app], { encoding: "utf8" });
+    const reqText = `${reqDump.stdout ?? ""}\n${reqDump.stderr ?? ""}`;
+    for (const teamId of expectedMacTeamIds) {
+      if (!reqText.includes(teamId)) {
+        fail(`Packaged .app Designated Requirement is missing trusted Team ID ${teamId}: ${reqText.trim()}`);
+      }
+    }
+    log(`Verified top-level .app Designated Requirement trusts Team ID(s): ${expectedMacTeamIds.join(", ")}`);
+  }
 
   if (notarized) {
     log(`Verifying notarization ticket on ${app}`);
@@ -341,12 +398,36 @@ async function main() {
   const cleanEnvironment = withoutReleaseSecrets(process.env);
   const signed = credentials.signing.source !== "none";
   const notarized = platform === "mac" && credentials.notarization !== "none";
+  const signingConfig = readDesktopSigningConfig();
+  const appId = readDesktopAppId();
+  const macSigningTrust =
+    platform === "mac"
+      ? resolveMacSigningTrust({
+          configTeamIds: signingConfig.macTeamIds,
+          envValue: process.env.MACOS_TRUSTED_TEAM_IDS ?? "",
+          identity: credentials.signing.identity,
+          appId,
+        })
+      : null;
+  const winTrustedPublisherNames =
+    platform === "win"
+      ? resolveWindowsTrustedPublisherNames({
+          configPublisherNames: signingConfig.winPublisherNames,
+          envValue: process.env.WIN_TRUSTED_PUBLISHER_NAMES ?? "",
+        })
+      : [];
 
   if (platform === "mac") {
     log(`Signing: ${describeSigning(credentials, "no Developer ID credentials")}`);
+    if (signed && macSigningTrust?.shouldInjectRequirement) {
+      log(`Trusted macOS Team IDs (Designated Requirement): ${macSigningTrust.teamIds.join(", ")}`);
+    }
     log(`Notarization: ${notarized ? credentials.notarization : "none — artifact stays unnotarized"}`);
   } else if (platform === "win") {
     log(`Signing: ${describeSigning(credentials, "no signing certificate")}`);
+    if (winTrustedPublisherNames.length > 0) {
+      log(`Trusted Windows publisher names: ${winTrustedPublisherNames.join(", ")}`);
+    }
   }
 
   const universalMac = platform === "mac" && builderFlags.includes("--universal");
@@ -381,7 +462,20 @@ async function main() {
   rmSync(OUTPUT_DIR, { recursive: true, force: true });
 
   const builderEnvironment =
-    platform === "mac" ? withActoolOnPath({ ...credentials.environment }) : { ...credentials.environment };
+    platform === "mac"
+      ? withActoolOnPath({
+          ...credentials.environment,
+          ...(signed && macSigningTrust?.designatedRequirement
+            ? { AA_MAC_DESIGNATED_REQUIREMENT: macSigningTrust.designatedRequirement }
+            : {}),
+        })
+      : { ...credentials.environment };
+  const signingBuilderArgs =
+    platform === "mac" && signed && macSigningTrust?.designatedRequirement
+      ? ["--config.mac.sign=scripts/mac-sign.cjs"]
+      : platform === "win" && winTrustedPublisherNames.length > 0
+        ? buildWindowsPublisherBuilderArgs(winTrustedPublisherNames)
+        : [];
   electronBuilder(
     [
       ...(process.env.AA_ELECTRON_DIST ? [`--config.electronDist=${resolve(process.env.AA_ELECTRON_DIST)}`] : []),
@@ -393,6 +487,7 @@ async function main() {
       // outer `.dmg` notarization below, then staple both `.dmg` and `.app` from Apple's cloud
       // ticket and re-archive the stapled `.app` into `.zip` + `.zip.blockmap`.
       ...(platform === "mac" ? ["--config.mac.notarize=false"] : []),
+      ...signingBuilderArgs,
       `--config.directories.output=${OUTPUT_DIR}`,
       ...passthrough,
     ],
@@ -474,7 +569,15 @@ async function main() {
         await notarize({ appPath: app, ...notarizeOptions });
       }
     }
-    await verifyMac({ signed, notarized, universal: universalMac, targetArch, dmgArtifact });
+    await verifyMac({
+      signed,
+      notarized,
+      universal: universalMac,
+      targetArch,
+      dmgArtifact,
+      expectedMacTeamIds:
+        signed && macSigningTrust?.shouldInjectRequirement ? macSigningTrust.teamIds : [],
+    });
   }
 }
 
