@@ -26,7 +26,6 @@ import { toast } from "sonner"
 import { ConfirmDialog } from "@/components/console/confirm-dialog"
 import { CopyButton } from "@/components/copy-button"
 import { useI18n } from "@/components/i18n-provider"
-import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { ProgressiveBlur } from "@/components/ui/progressive-blur"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
@@ -504,7 +503,7 @@ export function OrchesCliLanding({
                 variant="outline"
                 size="sm"
                 className="w-fit shrink-0"
-                onClick={() => openSettings("orches")}
+                onClick={() => openSettings("developer")}
               >
                 {t("orches.openAssistantSettings")}
               </Button>
@@ -957,33 +956,6 @@ export function OrchesCliLanding({
                 </div>
               </details>
             </div>
-          </section>
-
-          {/* 6. Quiet Closing Statement (Experimental built-in Orches Assistant opt-in) */}
-          <section className="flex flex-col gap-4 border-t border-border pt-12 pb-4 text-left sm:flex-row sm:items-center sm:justify-between sm:gap-6">
-            <div className="min-w-0 flex-1 space-y-1.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <OrchesIcon className="size-4 shrink-0 text-muted-foreground" />
-                <h2 className={TYPE.itemTitle}>
-                  {t("orches.assistantFooterTitle")}
-                </h2>
-                <Badge variant="warning">
-                  {t("settings.orchesAssistantExperimental")}
-                </Badge>
-              </div>
-              <p className={`max-w-xl ${TYPE.body}`}>
-                {t("orches.assistantFooterOffDesc")}
-              </p>
-            </div>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="w-fit shrink-0"
-              onClick={() => openSettings("orches")}
-            >
-              {t("orches.openAssistantSettings")}
-            </Button>
           </section>
         </div>
       </div>

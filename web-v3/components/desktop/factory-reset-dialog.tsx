@@ -331,8 +331,8 @@ export function FactoryResetDialog({
                   {t("desktop.factoryResetWillKeepTitle")}
                 </p>
                 <ul className="mt-2 list-disc space-y-1.5 pl-4 text-xs leading-relaxed text-muted-foreground">
-                  <li>{t("desktop.factoryResetKeepProjects")}</li>
                   <li>{t("desktop.factoryResetKeepClis")}</li>
+                  <li>{t("desktop.factoryResetKeepProjects")}</li>
                   <li>{t("desktop.factoryResetKeepCloud")}</li>
                   <li>{t("desktop.factoryResetKeepApp")}</li>
                 </ul>
