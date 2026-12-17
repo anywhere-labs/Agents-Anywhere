@@ -24,17 +24,19 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.core.aap.AapProviderLock
-import dev.agentsanywhere.v3.design.AA
-import dev.agentsanywhere.v3.design.AAFonts
-import dev.agentsanywhere.v3.design.AASymbol
-import dev.agentsanywhere.v3.design.AAText
-import dev.agentsanywhere.v3.design.GlassButton
-import dev.agentsanywhere.v3.design.MenuItem
-import dev.agentsanywhere.v3.design.MenuRequest
-import dev.agentsanywhere.v3.design.claimTouches
-import dev.agentsanywhere.v3.design.continuousRect
-import dev.agentsanywhere.v3.design.glass
+import dev.anywherelabs.uikit.GlassButton
+import dev.anywherelabs.uikit.MenuItem
+import dev.anywherelabs.uikit.MenuRequest
+import dev.anywherelabs.uikit.OnGlass
+import dev.anywherelabs.uikit.UIKit
+import dev.anywherelabs.uikit.UIKitFonts
+import dev.anywherelabs.uikit.UIKitSymbol
+import dev.anywherelabs.uikit.UIKitText
+import dev.anywherelabs.uikit.claimTouches
+import dev.anywherelabs.uikit.continuousRect
+import dev.anywherelabs.uikit.glass
 
 /**
  * Liquid Glass composer replacement when a Codex session's recorded model provider is not
@@ -51,7 +53,8 @@ fun ProviderLockedBar(
     onContinue: (providerId: String, providerName: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
+    val cardBackdrop = rememberLayerBackdrop()
     val haptics = LocalHapticFeedback.current
     val defaultId = remember(lock.activeProvider, lock.availableProviders) {
         lock.activeProvider?.takeIf { id -> lock.availableProviders.any { it.id == id } }
@@ -80,7 +83,7 @@ fun ProviderLockedBar(
         modifier = modifier
             .fillMaxWidth()
             .claimTouches()
-            .glass(shape = continuousRect(28.dp))
+            .glass(shape = continuousRect(28.dp), exportTo = cardBackdrop)
             .padding(horizontal = 16.dp, vertical = 14.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -94,74 +97,76 @@ fun ProviderLockedBar(
                         .background(c.orange.copy(alpha = 0.14f), CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
-                    AASymbol(name = "Lock", size = 14.dp, tint = c.orange)
+                    UIKitSymbol(name = "Lock", size = 14.dp, tint = c.orange)
                 }
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    AAText(text = title, font = AAFonts.subheadline, weight = 600, color = c.label, maxLines = 2)
-                    AAText(text = description, font = AAFonts.caption, color = c.secondaryLabel, maxLines = 3)
+                    UIKitText(text = title, font = UIKitFonts.subheadline, weight = 600, color = c.label, maxLines = 2)
+                    UIKitText(text = description, font = UIKitFonts.caption, color = c.secondaryLabel, maxLines = 3)
                 }
             }
 
             if (selectedOption != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Spacer(Modifier.weight(1f))
-                    if (lock.availableProviders.size > 1) {
-                        val pickerTitle = if (selectedOption.id == lock.activeProvider) {
-                            "${selectedOption.name} · 当前激活"
-                        } else {
-                            selectedOption.name
+                OnGlass(cardBackdrop) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Spacer(Modifier.weight(1f))
+                        if (lock.availableProviders.size > 1) {
+                            val pickerTitle = if (selectedOption.id == lock.activeProvider) {
+                                "${selectedOption.name} · 当前激活"
+                            } else {
+                                selectedOption.name
+                            }
+                            GlassButton(
+                                title = pickerTitle,
+                                symbol = "ChevronsUpDown",
+                                enabled = enabled && !continuing,
+                                font = UIKitFonts.footnote,
+                                height = 36.dp,
+                                modifier = Modifier.onGloballyPositioned { pickerAnchor = it.boundsInRoot() },
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onOpenMenu(
+                                        MenuRequest(
+                                            anchor = pickerAnchor,
+                                            alignEnd = true,
+                                            items = lock.availableProviders.map { option ->
+                                                val suffix = if (option.id == lock.activeProvider) "（当前激活）" else ""
+                                                MenuItem(
+                                                    title = "${option.name}$suffix",
+                                                    symbol = if (option.id == selectedOption.id) "Check" else null,
+                                                    action = { pickedId = option.id },
+                                                )
+                                            },
+                                        ),
+                                    )
+                                },
+                            )
                         }
+
                         GlassButton(
-                            title = pickerTitle,
-                            symbol = "ChevronsUpDown",
+                            title = when {
+                                continuing -> "正在创建续聊…"
+                                lock.availableProviders.size == 1 -> "使用 ${selectedOption.name} 继续"
+                                else -> "继续对话"
+                            },
+                            symbol = if (continuing) null else "ArrowRight",
+                            prominent = true,
+                            loading = continuing,
                             enabled = enabled && !continuing,
-                            font = AAFonts.footnote,
+                            font = UIKitFonts.footnote,
                             height = 36.dp,
-                            modifier = Modifier.onGloballyPositioned { pickerAnchor = it.boundsInRoot() },
                             onClick = {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onOpenMenu(
-                                    MenuRequest(
-                                        anchor = pickerAnchor,
-                                        alignEnd = true,
-                                        items = lock.availableProviders.map { option ->
-                                            val suffix = if (option.id == lock.activeProvider) "（当前激活）" else ""
-                                            MenuItem(
-                                                title = "${option.name}$suffix",
-                                                symbol = if (option.id == selectedOption.id) "Check" else null,
-                                                action = { pickedId = option.id },
-                                            )
-                                        },
-                                    ),
-                                )
+                                onContinue(selectedOption.id, selectedOption.name)
                             },
                         )
                     }
-
-                    GlassButton(
-                        title = when {
-                            continuing -> "正在创建续聊…"
-                            lock.availableProviders.size == 1 -> "使用 ${selectedOption.name} 继续"
-                            else -> "继续对话"
-                        },
-                        symbol = if (continuing) null else "ArrowRight",
-                        prominent = true,
-                        loading = continuing,
-                        enabled = enabled && !continuing,
-                        font = AAFonts.footnote,
-                        height = 36.dp,
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onContinue(selectedOption.id, selectedOption.name)
-                        },
-                    )
                 }
             }
         }
