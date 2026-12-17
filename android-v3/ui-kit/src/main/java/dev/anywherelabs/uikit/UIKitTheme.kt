@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -307,11 +308,50 @@ fun UIKitHairline(
 enum class Press { Dim, Scale, None }
 
 /**
+ * Pure press-feedback size scaling calibrated against iOS 27.2 hold measurements:
+ * - Wide capsules (`240×64 dp`) grow by `~14 dp` along major axis (`→ 254×68 dp`, `~1.058×`).
+ * - Circular buttons (`64×64 dp`) grow up to `+25%` steady (`→ 80×80 dp`, spring peak `~82 dp`).
+ */
+internal object PressFeedbackPhysics {
+    fun liquidScaleFactor(
+        widthPx: Float,
+        heightPx: Float,
+        density: Float,
+        progress: Float,
+    ): Float {
+        if (widthPx <= 0f || heightPx <= 0f || density <= 0f) return 1f
+        val maxDim = maxOf(widthPx, heightPx)
+        val minDim = minOf(widthPx, heightPx).coerceAtLeast(1f)
+        val aspect = maxDim / minDim
+        // Smoothly interpolate grow budget from 16dp (aspect=1 circle) to 14dp (aspect>=3 capsule).
+        val capsuleT = ((aspect - 1f) / 2f).coerceIn(0f, 1f)
+        val growDp = UIKitMetrics.liquidPressCircleGrow.value +
+            (UIKitMetrics.liquidPressGrow.value - UIKitMetrics.liquidPressCircleGrow.value) * capsuleT
+        val gain = ((growDp * density) / maxDim).coerceAtMost(UIKitMetrics.liquidPressMaxScaleGain)
+        return 1f + gain * progress
+    }
+}
+
+/**
+ * Independent brightness/glow channel for glass controls: rises briskly on touch-down and
+ * decays slower than size recovery (~430ms vs ~165ms) on release.
+ */
+@Composable
+fun animateGlassPressGlow(pressed: Boolean): State<Float> = animateFloatAsState(
+    targetValue = if (pressed) 1f else 0f,
+    animationSpec = if (pressed) UIKitMotion.liquidPressGlowAttack else UIKitMotion.liquidPressGlowRelease,
+    label = "glassPressGlow",
+)
+
+/**
  * Watches pointer-down on [PointerEventPass.Initial] (0ms latency — bypasses Compose's 100ms
  * `TapIndicationDelay` inside scrollable/draggable parents) without consuming any event.
+ * Optionally reports the live local touch position so glass controls can draw a finger-tracked
+ * highlight without triggering backdrop resampling.
  */
 internal fun Modifier.observeImmediatePress(
     enabled: Boolean,
+    onPositionChange: ((Offset) -> Unit)? = null,
     onPressedChange: (Boolean) -> Unit,
 ): Modifier = pointerInput(enabled) {
     if (!enabled) {
@@ -321,6 +361,7 @@ internal fun Modifier.observeImmediatePress(
     val slop = viewConfiguration.touchSlop * 1.25f
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        onPositionChange?.invoke(down.position)
         onPressedChange(true)
         try {
             while (true) {
@@ -329,6 +370,7 @@ internal fun Modifier.observeImmediatePress(
                 if (change == null || !change.pressed || (change.position - down.position).getDistance() > slop) {
                     break
                 }
+                onPositionChange?.invoke(change.position)
             }
         } finally {
             onPressedChange(false)
@@ -348,6 +390,7 @@ fun Modifier.pressable(
     label: String? = null,
     interaction: MutableInteractionSource = remember { MutableInteractionSource() },
     onPressedChange: ((Boolean) -> Unit)? = null,
+    onPressPositionChange: ((Offset) -> Unit)? = null,
     onClick: () -> Unit,
 ): Modifier {
     var immediateDown by remember { mutableStateOf(false) }
@@ -361,7 +404,10 @@ fun Modifier.pressable(
     }
     val p by animateFloatAsState(target, spec, label = "press")
     return this
-        .observeImmediatePress(enabled && feedback != Press.None) { down ->
+        .observeImmediatePress(
+            enabled = enabled && feedback != Press.None,
+            onPositionChange = onPressPositionChange,
+        ) { down ->
             immediateDown = down
             onPressedChange?.invoke(down)
         }
@@ -386,10 +432,15 @@ fun Modifier.claimTouches(): Modifier = pointerInput(Unit) {
     }
 }
 
-/** Uniform liquid glass swell under finger pressure. */
+/** Uniform liquid glass swell under finger pressure (aspect-calibrated for circles and capsules). */
 fun GraphicsLayerScope.liquidScale(p: Float) {
     if (size.width <= 0f || size.height <= 0f) return
-    val s = 1f + (UIKitMetrics.liquidPressGrow.toPx() / maxOf(size.width, size.height)).coerceAtMost(0.24f) * p
+    val s = PressFeedbackPhysics.liquidScaleFactor(
+        widthPx = size.width,
+        heightPx = size.height,
+        density = density,
+        progress = p,
+    )
     scaleX = s
     scaleY = s
 }

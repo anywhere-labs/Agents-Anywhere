@@ -44,6 +44,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Path
@@ -179,6 +181,7 @@ fun Modifier.glass(
     shape: Shape,
     kind: GlassKind = GlassKind.Regular,
     pressed: Float = 0f,
+    pressPosition: Offset = Offset.Unspecified,
     exportTo: LayerBackdrop? = null,
     /** The size the blur radius follows, if not the drawn size (e.g. a sheet sliding off screen: its visible part). */
     blurSize: (() -> androidx.compose.ui.geometry.Size)? = null,
@@ -200,6 +203,7 @@ fun Modifier.glass(
                 lightFill = prominentIsLightFill,
                 dark = dark,
                 pressed = pressed,
+                pressPosition = pressPosition,
             )
         }
         return this
@@ -215,8 +219,17 @@ fun Modifier.glass(
             // Pressed: a tint of the opposite tone, clipped to the shape (a bare drawRect filled the whole bounds,
             // which showed as a pale rectangle around the capsule once the button grows under the finger).
             .drawBehind {
-                if (pressed > 0f) drawOutline(shape.createOutline(size, layoutDirection, this),
-                    (if (prominentIsLightFill) Color.Black else Color.White).copy(alpha = 0.18f * pressed))
+                if (pressed > 0.005f) {
+                    val clip = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawBehind)) }
+                    clipPath(clip) {
+                        drawLocalPressHighlight(
+                            pressed = pressed,
+                            pressPosition = pressPosition,
+                            dark = dark,
+                            prominentLightFill = prominentIsLightFill,
+                        )
+                    }
+                }
             }
     }
     val on = mode == GlassMode.Blur && Build.VERSION.SDK_INT >= 31
@@ -245,6 +258,7 @@ fun Modifier.glass(
                     frost = frost,
                     isSheet = isSheet,
                     pressed = pressed,
+                    pressPosition = pressPosition,
                     blurSize = blurSize,
                 )
             }
@@ -295,7 +309,10 @@ fun Modifier.glass(
             onDrawSurface = {
                 drawRect(fallbackSurface)
                 if (fallbackLift.alpha > 0f) drawRect(fallbackLift)
-                if (pressed > 0f) drawRect(c.glassPressed.copy(alpha = c.glassPressed.alpha * pressed))
+                if (pressed > 0.005f) {
+                    drawRect(c.glassPressed.copy(alpha = c.glassPressed.alpha * pressed.coerceIn(0f, 1f)))
+                    drawLocalPressHighlight(pressed = pressed, pressPosition = pressPosition, dark = dark)
+                }
             },
         )
     }
@@ -312,6 +329,7 @@ fun Modifier.glass(
             frost = frost,
             isSheet = isSheet,
             pressed = pressed,
+            pressPosition = pressPosition,
         )
     }
 
@@ -337,7 +355,10 @@ fun Modifier.glass(
             val clip = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawBehind)) }
             clipPath(clip) {
                 drawRect(solid)
-                if (pressed > 0f) drawRect(c.glassPressed.copy(alpha = c.glassPressed.alpha * pressed))
+                if (pressed > 0.005f) {
+                    drawRect(c.glassPressed.copy(alpha = c.glassPressed.alpha * pressed.coerceIn(0f, 1f)))
+                    drawLocalPressHighlight(pressed = pressed, pressPosition = pressPosition, dark = dark)
+                }
             }
         }
         .then(stroke)
@@ -350,6 +371,46 @@ fun Modifier.glass(
  * single-pass 1.0× `RIM_COMBINED_AGSL` (`BlendMode.SrcOver` + Light inner bevel), and calibrated outer drop
  * shadow as [downsampledLiquidGlass].
  */
+/**
+ * Draws a lightweight 1.0× local radial press sheen centered at the live finger contact point
+ * (or the control center if unspecified). Runs strictly on the foreground Canvas inside the
+ * clipped outline — ZERO offscreen FBOs and ZERO backdrop re-sampling on touch.
+ */
+private fun DrawScope.drawLocalPressHighlight(
+    pressed: Float,
+    pressPosition: Offset,
+    dark: Boolean,
+    prominentLightFill: Boolean = false,
+) {
+    val p = pressed.coerceIn(0f, 1f)
+    if (p <= 0.005f || size.width <= 1f || size.height <= 1f) return
+    val center = if (pressPosition.isSpecified) {
+        Offset(
+            x = pressPosition.x.coerceIn(0f, size.width),
+            y = pressPosition.y.coerceIn(0f, size.height),
+        )
+    } else {
+        Offset(size.width * 0.5f, size.height * 0.5f)
+    }
+    val radius = maxOf(size.height * 1.15f, size.width * 0.58f).coerceAtLeast(1f)
+    val baseColor = if (prominentLightFill) Color.Black else Color.White
+    val peakAlpha = when {
+        prominentLightFill -> 0.16f * p
+        dark -> 0.24f * p
+        else -> 0.34f * p
+    }
+    val midAlpha = peakAlpha * 0.36f
+    drawRect(
+        brush = Brush.radialGradient(
+            0.0f to baseColor.copy(alpha = peakAlpha),
+            0.55f to baseColor.copy(alpha = midAlpha),
+            1.0f to Color.Transparent,
+            center = center,
+            radius = radius,
+        ),
+    )
+}
+
 @androidx.annotation.RequiresApi(Build.VERSION_CODES.TIRAMISU)
 @Composable
 private fun Modifier.staticLiquidGlass(
@@ -358,6 +419,7 @@ private fun Modifier.staticLiquidGlass(
     frost: Float,
     isSheet: Boolean,
     pressed: Float,
+    pressPosition: Offset,
 ): Modifier {
     val baseFill = IOSLiquidGlass.staticBaseGlassColor(dark = dark, frost = frost, isSheet = isSheet)
     val shadowSpec = IOSLiquidGlass.outerShadow(dark, isSheet)
@@ -414,6 +476,7 @@ private fun Modifier.staticLiquidGlass(
             }
             clipPath(clipPath) {
                 drawRect(baseFill)
+                drawLocalPressHighlight(pressed = pressed, pressPosition = pressPosition, dark = dark)
                 drawRect(brush = rimCombinedBrush, blendMode = BlendMode.SrcOver)
             }
         }
@@ -432,6 +495,7 @@ private fun Modifier.prominentLiquidGlass(
     lightFill: Boolean,
     dark: Boolean,
     pressed: Float,
+    pressPosition: Offset,
 ): Modifier {
     val rimSpecShader = remember { IOSLiquidGlass.newRimSpecShader() }
     val rimHairShader = remember { IOSLiquidGlass.newRimHairShader() }
@@ -499,11 +563,17 @@ private fun Modifier.prominentLiquidGlass(
             }
             clipPath(clipPath) {
                 drawRect(fill)
+                drawLocalPressHighlight(
+                    pressed = pressed,
+                    pressPosition = pressPosition,
+                    dark = dark,
+                    prominentLightFill = lightFill,
+                )
                 if (!lightFill) {
                     drawRect(brush = rimSpecBrush, blendMode = BlendMode.Screen)
                 } else {
                     drawRect(brush = rimHairBrush, blendMode = BlendMode.Multiply)
-                    if (pressed > 0f) drawRect(Color.Black.copy(alpha = 0.14f * pressed))
+                    if (pressed > 0.005f) drawRect(Color.Black.copy(alpha = 0.08f * pressed.coerceIn(0f, 1f)))
                 }
             }
         }
@@ -528,6 +598,7 @@ private fun Modifier.downsampledLiquidGlass(
     frost: Float,
     isSheet: Boolean,
     pressed: Float,
+    pressPosition: Offset,
     blurSize: (() -> androidx.compose.ui.geometry.Size)?,
 ): Modifier {
     val freeze = LocalBackdropFreeze.current
@@ -702,6 +773,7 @@ private fun Modifier.downsampledLiquidGlass(
                 }
                 if (pressed > 0.005f) {
                     drawRect(pressedTint.copy(alpha = pressedTint.alpha * pressed.coerceIn(0f, 1f)))
+                    drawLocalPressHighlight(pressed = pressed, pressPosition = pressPosition, dark = dark)
                 }
                 // Single-pass analytical 1.0x native-resolution specular + hairline contour (`SrcOver`).
                 drawRect(brush = rimCombinedBrush, blendMode = BlendMode.SrcOver)
@@ -709,7 +781,7 @@ private fun Modifier.downsampledLiquidGlass(
         }
 }
 
-private class DownsampledGlassCache {
+internal class DownsampledGlassCache {
     var w: Float = -1f
     var h: Float = -1f
     var visW: Float = -1f
@@ -917,8 +989,10 @@ fun GlassButton(
     val interactive = enabled && !loading
     val interaction = remember { MutableInteractionSource() }
     var immediateDown by remember { mutableStateOf(false) }
+    var pressPosition by remember { mutableStateOf(Offset.Unspecified) }
     val interactionPressed by interaction.collectIsPressedAsState()
     val pressed = (immediateDown || interactionPressed) && interactive
+    val pressGlow by animateGlassPressGlow(pressed)
     val c = UIKit.colors
     val content = when {
         prominent && destructive -> Color.White
@@ -937,12 +1011,14 @@ fun GlassButton(
                 interactive,
                 interaction = interaction,
                 onPressedChange = { immediateDown = it },
+                onPressPositionChange = { pressPosition = it },
                 onClick = onClick,
             )
             .glass(
                 shape = shape,
                 kind = if (prominent) GlassKind.Prominent else GlassKind.Button,
-                pressed = if (pressed) 1f else 0f,
+                pressed = pressGlow,
+                pressPosition = pressPosition,
                 fillOverride = fillOverride,
             )
             .padding(horizontal = if (title == null) 0.dp else UIKitMetrics.glassButtonHorizontalPadding),
@@ -975,8 +1051,10 @@ fun GlassCircleButton(
 ) {
     val interaction = remember { MutableInteractionSource() }
     var immediateDown by remember { mutableStateOf(false) }
+    var pressPosition by remember { mutableStateOf(Offset.Unspecified) }
     val interactionPressed by interaction.collectIsPressedAsState()
     val pressed = enabled && (immediateDown || interactionPressed)
+    val pressGlow by animateGlassPressGlow(pressed)
     Box(
         modifier
             .size(size)
@@ -987,9 +1065,10 @@ fun GlassCircleButton(
                 label = label,
                 interaction = interaction,
                 onPressedChange = { immediateDown = it },
+                onPressPositionChange = { pressPosition = it },
                 onClick = onClick,
             )
-            .glass(CircleShape, pressed = if (pressed) 1f else 0f),
+            .glass(CircleShape, pressed = pressGlow, pressPosition = pressPosition),
         contentAlignment = Alignment.Center,
     ) { UIKitSymbol(symbol, size = iconSize) }
 }
@@ -999,15 +1078,20 @@ fun GlassCircleButton(
 fun GlassToolbarGroup(content: @Composable RowScope.(MutableInteractionSource) -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     var immediateDown by remember { mutableStateOf(false) }
+    var pressPosition by remember { mutableStateOf(Offset.Unspecified) }
     val interactionPressed by interaction.collectIsPressedAsState()
     val pressed = immediateDown || interactionPressed
     val progress by animateFloatAsState(if (pressed) 1f else 0f, UIKitMotion.liquidPress, label = "toolbarGroupPress")
+    val pressGlow by animateGlassPressGlow(pressed)
     Row(
         Modifier
             .height(UIKitMetrics.toolbarButtonDiameter)
-            .observeImmediatePress(true) { immediateDown = it }
+            .observeImmediatePress(
+                enabled = true,
+                onPositionChange = { pressPosition = it },
+            ) { immediateDown = it }
             .graphicsLayer { liquidScale(progress) }
-            .glass(ContinuousCapsule, pressed = if (pressed) 1f else 0f),
+            .glass(ContinuousCapsule, pressed = pressGlow, pressPosition = pressPosition),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) { content(interaction) }

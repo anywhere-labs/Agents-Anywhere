@@ -173,7 +173,12 @@ object UIKitMetrics {
     val iconDefault: Dp = 20.dp
     val spinner: Dp = 14.dp
     const val pressedOpacity: Float = 0.4f
-    val liquidPressGrow: Dp = 10.dp
+    /** Press-hold growth along major axis for wide capsules (240×64 → 254×68). */
+    val liquidPressGrow: Dp = 14.dp
+    /** Press-hold growth for circular / compact buttons (64×64 → 80×80 steady, ~82 peak). */
+    val liquidPressCircleGrow: Dp = 16.dp
+    /** Upper bound on press scale gain (+25%, matching iOS 27.2 64→80 steady). */
+    const val liquidPressMaxScaleGain: Float = 0.25f
     val switchTrackWidth: Dp = 63.dp
     val switchTrackHeight: Dp = 28.dp
     val switchThumbWidth: Dp = 37.dp
@@ -205,6 +210,13 @@ object UIKitMotion {
         tween(durationMillis = durationMs, easing = iosEaseOut)
 
     val liquidPress: SpringSpec<Float> = spring(dampingRatio = 0.62f, stiffness = 780.0f)
+    /** Fast critically-damped attack for touch-down local glass highlight. */
+    val liquidPressGlowAttack: SpringSpec<Float> = iosSpring(response = 0.12f, dampingRatio = 1.0f)
+    /**
+     * Slower critically-damped release decay for local glass highlight (~430ms full fade vs ~165ms
+     * size recovery), calibrated against iOS 27.2 press recordings.
+     */
+    val liquidPressGlowRelease: SpringSpec<Float> = iosSpring(response = 0.585f, dampingRatio = 1.0f)
     val switchThumb: SpringSpec<Float> = spring(dampingRatio = 0.80f, stiffness = 860.0f)
     val drawerSpring = UIKitMotionSpec(response = 0.28f, dampingRatio = 0.92f, projectionSeconds = 0.18f, threshold = 0.45f)
     /** Calibrated against iOS 27.2 sheet presentation curve (t50 ≈ 98ms, t90 ≈ 220ms). */
