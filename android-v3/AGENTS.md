@@ -50,8 +50,8 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home
 # 构建并同步 web-v3 移动端嵌入包（改动 web-v3 移动端后执行）
 ./android-v3/scripts/sync-web-embed.sh --build
 
-# 纯 JVM 单测 + 组件库单测 + app 单测 + Debug APK 编译
-(cd android-v3 && ./gradlew :core:test :ui-kit:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug)
+# 纯 JVM 单测 + 组件库单测 + 独立示例编译 + app 单测 + Debug APK 编译
+(cd android-v3 && ./gradlew :core:test :ui-kit:assembleDebug :ui-kit:testDebugUnitTest :ui-kit-sample:assembleDebug :app:testDebugUnitTest :app:assembleDebug)
 
 # 发布前 6 阶段全量自检
 ./android-v3/scripts/preflight-release.sh

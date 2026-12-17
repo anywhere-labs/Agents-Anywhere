@@ -21,7 +21,7 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "AAv3Android"
-include(":core", ":ui-kit", ":app")
+include(":core", ":ui-kit", ":ui-kit-sample", ":app")
 
 // MeshCall JVM SDK (io.github.t4wefan:meshcall:0.5.1), built from a sibling checkout as an included build.
 // Lookup order: MESHCALL_JVM_DIR -> -Paa.meshcallJvmDir / -PmeshcallJvmDir -> local.properties `meshcall.jvm.dir` -> ../../meshcall/meshcall-jvm -> mavenLocal().
