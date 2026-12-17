@@ -45,8 +45,10 @@ from aa_control.core.models import (
     RouterTokenEntry,
 )
 from aa_control.core.utc import unix_ms_to_iso
+from aa_control.infra.router_jwt import RouterJwtSigner
 from aa_control.infra.router_token_cache import RouterTokenCache, RouterTokenKind
 
+ROUTER_AUTH_SERVICE_NAME = "meshcall.router.v1.AuthService"
 CONTROL_SERVICE_NAME = "aa.v3.Control"
 DEVICE_ADMIN_SERVICE_NAME = "aa.v3.DeviceAdmin"
 AAP_AGENTS_SERVICE_NAME = "aap.v1.Agents"
@@ -89,6 +91,18 @@ class ActiveRouterTunnel:
 
 class _DynamicPayload(BaseModel):
     model_config = {"extra": "allow"}
+
+
+class _RevokePrincipalRequest(BaseModel):
+    principal: str
+    ttl_seconds: int | None = None
+    issuer: str = ""
+
+
+class _RevokePrincipalResult(BaseModel):
+    revoked: bool = True
+    disconnected: int = 0
+    expires_at_unix_ms: int = 0
 
 
 class RouterPoolPort(Protocol):
@@ -227,9 +241,13 @@ class MeshCallRouterPool:
         endpoints: tuple[RouterEndpoint, ...],
         *,
         token_cache: RouterTokenCache | None = None,
+        jwt_signer: RouterJwtSigner | None = None,
+        jwt_revoke_ttl_seconds: int = 1800,
     ) -> None:
         self._endpoints = endpoints
         self._token_cache = token_cache
+        self._jwt_signer = jwt_signer
+        self._jwt_revoke_ttl_seconds = max(60, int(jwt_revoke_ttl_seconds))
         self._meshes: dict[str, Mesh] = {}
         self._server_tasks: dict[str, asyncio.Task[None]] = {}
         self._servers: dict[str, Any] = {}
@@ -411,6 +429,22 @@ class MeshCallRouterPool:
         scopes_digest: str,
         ttl_seconds: int,
     ) -> RouterTokenEntry:
+        if self._jwt_signer is not None:
+            start = self._rr_index % len(group)
+            self._rr_index += 1
+            ep = group[start]
+            signed = self._jwt_signer.sign_token(
+                scopes=scopes,
+                ttl_seconds=ttl_seconds,
+                principal=principal,
+            )
+            return RouterTokenEntry(
+                router_id=ep.id,
+                router_url=ep.public_url,
+                token=signed.token,
+                token_id=signed.token_id,
+                expires_at=unix_ms_to_iso(signed.expires_at_unix_ms),
+            )
         group_key = group[0].cluster_id or group[0].public_url
         lock_key = f"{kind}:{principal}:{group_key}:{scopes_digest}"
         async with self._token_lock(lock_key):
@@ -617,44 +651,100 @@ class MeshCallRouterPool:
         return entries
 
     async def revoke_principal_tokens(self, principal: str) -> int:
-        """Purge cached tokens for ``principal`` and revoke them on all router groups."""
-        if self._token_cache is None:
-            return 0
-        token_ids = await self._token_cache.pop_principal_tokens(principal)
-        if not token_ids:
-            return 0
+        """Purge cached stateful tokens and revoke stateless JWTs for ``principal`` across router groups."""
         groups = self._endpoint_cluster_groups()
         revoked_count = 0
 
-        async def _revoke_in_group(group: list[RouterEndpoint], token_id: str) -> bool:
-            for ep in group:
-                mesh = self._meshes.get(ep.id)
-                if mesh is None:
-                    continue
-                revoke_fn = getattr(mesh.auth, "revoke_token", None)
-                if revoke_fn is None:
+        if self._token_cache is not None:
+            token_ids = await self._token_cache.pop_principal_tokens(principal)
+            if token_ids:
+                async def _revoke_in_group(group: list[RouterEndpoint], token_id: str) -> bool:
+                    for ep in group:
+                        mesh = self._meshes.get(ep.id)
+                        if mesh is None:
+                            continue
+                        revoke_fn = getattr(mesh.auth, "revoke_token", None)
+                        if revoke_fn is None:
+                            return False
+                        try:
+                            return bool(
+                                await asyncio.wait_for(
+                                    revoke_fn(token_id),
+                                    timeout=_REVOKE_TOKEN_TIMEOUT_SECONDS,
+                                )
+                            )
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as exc:  # noqa: BLE001
+                            logger.warning("failed revoking router token={} on router={}: {}", token_id, ep.id, exc)
+                            continue
                     return False
-                try:
-                    return bool(
-                        await asyncio.wait_for(
-                            revoke_fn(token_id),
-                            timeout=_REVOKE_TOKEN_TIMEOUT_SECONDS,
-                        )
-                    )
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("failed revoking router token={} on router={}: {}", token_id, ep.id, exc)
-                    continue
-            return False
 
-        for token_id in token_ids:
-            group_results = await asyncio.gather(
-                *(_revoke_in_group(group, token_id) for group in groups),
+                for token_id in token_ids:
+                    group_results = await asyncio.gather(
+                        *(_revoke_in_group(group, token_id) for group in groups),
+                        return_exceptions=False,
+                    )
+                    if any(group_results):
+                        revoked_count += 1
+
+        if self._jwt_signer is not None and groups:
+            req = _RevokePrincipalRequest(
+                principal=principal,
+                ttl_seconds=self._jwt_revoke_ttl_seconds,
+                issuer=self._jwt_signer.issuer,
+            )
+
+            async def _revoke_principal_in_group(group: list[RouterEndpoint]) -> bool:
+                for ep in group:
+                    mesh = self._meshes.get(ep.id)
+                    if mesh is None:
+                        continue
+                    call_unary = getattr(mesh, "call_unary", None)
+                    if call_unary is None:
+                        return False
+                    try:
+                        resp = await asyncio.wait_for(
+                            call_unary(
+                                ROUTER_AUTH_SERVICE_NAME,
+                                "revoke_principal",
+                                req,
+                                _RevokePrincipalResult,
+                                timeout=_REVOKE_TOKEN_TIMEOUT_SECONDS,
+                            ),
+                            timeout=_REVOKE_TOKEN_TIMEOUT_SECONDS + 1.0,
+                        )
+                        return bool(resp.revoked)
+                    except asyncio.CancelledError:
+                        raise
+                    except MeshCallError as exc:
+                        if exc.code in {"method_not_found", "unimplemented"}:
+                            logger.debug("router {} does not implement AuthService/revoke_principal yet", ep.id)
+                            return False
+                        logger.warning(
+                            "failed revoking JWT principal={} on router={}: {}",
+                            principal,
+                            ep.id,
+                            exc,
+                        )
+                        continue
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning(
+                            "failed revoking JWT principal={} on router={}: {}",
+                            principal,
+                            ep.id,
+                            exc,
+                        )
+                        continue
+                return False
+
+            jwt_results = await asyncio.gather(
+                *(_revoke_principal_in_group(group) for group in groups),
                 return_exceptions=False,
             )
-            if any(group_results):
+            if any(jwt_results):
                 revoked_count += 1
+
         return revoked_count
 
     def _ordered_endpoints(self, preferred_router_ids: tuple[str, ...] = ()) -> list[RouterEndpoint]:

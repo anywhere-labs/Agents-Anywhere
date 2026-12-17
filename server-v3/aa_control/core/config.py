@@ -62,6 +62,16 @@ class RouterEndpoint:
 
 
 @dataclass(frozen=True)
+class RouterJwtConfig:
+    """Optional offline Ed25519 JWT signing config for stateless MeshCall Router auth."""
+
+    private_key: str = field(repr=False)
+    issuer: str = "aa-control"
+    kid: str = "k1"
+    audience: str | None = "meshcall"
+
+
+@dataclass(frozen=True)
 class OAuthProviderConfig:
     """Optional external OAuth login provider configured via environment (local mode)."""
 
@@ -479,6 +489,7 @@ class ControlSettings:
     public_origin: str = "http://127.0.0.1:8080"
     web_origin: str | None = None
     routers: tuple[RouterEndpoint, ...] = ()
+    router_jwt: RouterJwtConfig | None = None
     auth_mode: AuthMode = "local"
     oidc_auth: OidcAuthConfig | None = None
     default_entitlements: EntitlementMap = field(default_factory=dict)
@@ -604,6 +615,15 @@ class ControlSettings:
                 "configure explicit origin(s) or set AA_CONTROL_ALLOW_INSECURE_DEFAULTS=1 for local dev"
             )
         oauth_provider = _parse_oauth_provider_env()
+        router_jwt_key = os.environ.get("AA_CONTROL_ROUTER_JWT_PRIVATE_KEY", "").strip()
+        router_jwt: RouterJwtConfig | None = None
+        if router_jwt_key:
+            router_jwt = RouterJwtConfig(
+                private_key=router_jwt_key,
+                issuer=os.environ.get("AA_CONTROL_ROUTER_JWT_ISSUER", "aa-control").strip() or "aa-control",
+                kid=os.environ.get("AA_CONTROL_ROUTER_JWT_KID", "k1").strip() or "k1",
+                audience=os.environ.get("AA_CONTROL_ROUTER_JWT_AUDIENCE", "meshcall").strip() or None,
+            )
         return cls(
             database_url=db_url,
             redis_url=redis_url,
@@ -611,6 +631,7 @@ class ControlSettings:
             public_origin=public_origin,
             web_origin=web_origin,
             routers=routers,
+            router_jwt=router_jwt,
             auth_mode=auth_mode,
             oidc_auth=oidc_auth,
             default_entitlements=default_entitlements,

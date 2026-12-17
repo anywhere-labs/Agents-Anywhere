@@ -67,7 +67,8 @@ const DEFAULT_RING_BUFFER_SIZE = 500;
 const SEGMENT_RE = /^connector-(\d{6})\.ndjson$/;
 const SENSITIVE_KEY_RE =
   /^(?:.*(?:token|secret|password|passwd|api_?key|private_?key|authorization|cookie)|env)$/i;
-const SENSITIVE_VALUE_RE = /(?:mt_[A-Za-z0-9._-]+|mtun_[A-Za-z0-9._-]+|Bearer\s+[^\s"',;]+)/gi;
+const SENSITIVE_VALUE_RE =
+  /(?:mt_[A-Za-z0-9._-]+|mtun_[A-Za-z0-9._-]+|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}|Bearer\s+[^\s"',;]+)/gi;
 
 export function redactString(input: string): string {
   return input.replace(SENSITIVE_VALUE_RE, "[REDACTED]");

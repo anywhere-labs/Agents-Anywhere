@@ -23,6 +23,11 @@ x-control-env: &control-env
   # Router temporary token TTLs only govern new WS handshakes (live links stay open past expiry).
   AA_CONTROL_CLIENT_ROUTER_TOKEN_TTL: ${AA_CONTROL_CLIENT_ROUTER_TOKEN_TTL:-1800}
   AA_CONTROL_DEVICE_ROUTER_TOKEN_TTL: ${AA_CONTROL_DEVICE_ROUTER_TOKEN_TTL:-1800}
+  # Optional stateless Ed25519 JWT signing for MeshCall Router (requires meshcall-router with jwt_issuers support).
+  AA_CONTROL_ROUTER_JWT_PRIVATE_KEY: ${AA_CONTROL_ROUTER_JWT_PRIVATE_KEY:-}
+  AA_CONTROL_ROUTER_JWT_ISSUER: ${AA_CONTROL_ROUTER_JWT_ISSUER:-aa-control}
+  AA_CONTROL_ROUTER_JWT_KID: ${AA_CONTROL_ROUTER_JWT_KID:-k1}
+  AA_CONTROL_ROUTER_JWT_AUDIENCE: ${AA_CONTROL_ROUTER_JWT_AUDIENCE:-meshcall}
   # Connection pools, multi-worker concurrency & per-user live stream caps
   # Sizing formula: nodes * AA_CONTROL_WORKERS * (DB_POOL_SIZE + DB_MAX_OVERFLOW) < postgres max_connections
   # Default (10 + 15 = 25/worker): 3 nodes * 4 workers = 300 < 400 max_connections.
