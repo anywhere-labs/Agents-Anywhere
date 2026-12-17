@@ -14,6 +14,7 @@ import headlessModule from "@xterm/headless";
 
 import { inheritedEnv } from "../../common/child-env.js";
 import { findExecutable, resolveSpawnCommand } from "../../common/executable.js";
+import { loginShell } from "../../common/login-shell.js";
 import { resolveUserPath } from "../device/device-ops.js";
 
 const HeadlessTerminalCtor =
@@ -723,6 +724,8 @@ export class TerminalManager {
     const requestedMode: TerminalMode = opts.mode ?? "pty";
 
     const baseEnv: Record<string, string> = opts.baseEnv ? { ...opts.baseEnv } : inheritedEnv();
+    // Like SSH, a default terminal tells programs in it which login shell it is running.
+    if (opts.shell === undefined && !IS_WINDOWS) baseEnv.SHELL = shell;
     if (opts.env) {
       for (const [k, v] of Object.entries(opts.env)) {
         if (typeof v !== "string") {
@@ -1784,7 +1787,7 @@ function signalName(sigNum: number): string {
 
 function defaultShell(): string {
   if (IS_WINDOWS) return process.env.ComSpec || "cmd.exe";
-  return process.env.SHELL || "/bin/sh";
+  return loginShell();
 }
 
 function resolveExecutable(command: string, pathEnv: string | undefined): string | undefined {
