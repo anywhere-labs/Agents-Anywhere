@@ -1,0 +1,3 @@
+interface:
+  display_name: "界面文案与帮助"
+  short_description: "编写和审校按钮、设置、确认弹窗、报错、权限提示和帮助文章"
