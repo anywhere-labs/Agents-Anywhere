@@ -143,4 +143,61 @@ class LiquidGlassOpticsTest {
         assertEquals(expectedResidual, kotlin.math.abs(twoPassClipped - onePassClipped), 1e-6f)
         assertTrue("AA fringe residual must stay below 3/255", expectedResidual < 3f / 255f)
     }
+
+    @Test
+    fun casStrengthRetainsClearSharpeningAndReachesZeroByDefaultFrostSmoothly() {
+        // Full 1.0x resolution never needs CAS reconstruction
+        assertEquals(0f, IOSLiquidGlass.casStrength(sampleScale = 1.0f, frost = 0.0f), 1e-6f)
+        assertEquals(0f, IOSLiquidGlass.casStrength(sampleScale = Float.NaN, frost = 0.0f), 1e-6f)
+
+        // Ultra-clear (0.00..0.18 at 0.75x) keeps full sharpening
+        assertEquals(0.24f, IOSLiquidGlass.casStrength(sampleScale = 0.75f, frost = 0.00f), 1e-5f)
+        assertEquals(0.24f, IOSLiquidGlass.casStrength(sampleScale = 0.75f, frost = 0.18f), 1e-5f)
+
+        // Default frost (0.50) and heavy frost (1.00) must be strictly 0 so POST_INTERIOR_AGSL skips 4 neighbor reads
+        assertEquals(0f, IOSLiquidGlass.casStrength(sampleScale = 0.50f, frost = 0.50f), 1e-6f)
+        assertEquals(0f, IOSLiquidGlass.casStrength(sampleScale = 0.50f, frost = 0.75f), 1e-6f)
+        assertEquals(0f, IOSLiquidGlass.casStrength(sampleScale = 0.50f, frost = 1.00f), 1e-6f)
+        assertEquals(0f, IOSLiquidGlass.casStrength(sampleScale = 0.75f, frost = 0.50f), 1e-6f)
+
+        // Smooth monotonic attenuation across 0.20..0.50 (no visible step jumps when dragging slider)
+        var prev = IOSLiquidGlass.casStrength(sampleScale = 0.50f, frost = 0.20f)
+        assertTrue("Expected active CAS near 0.20 at 0.50x, got $prev", prev > 0.40f)
+        for (i in 21..50) {
+            val f = i / 100f
+            val cur = IOSLiquidGlass.casStrength(sampleScale = 0.50f, frost = f)
+            assertTrue("CAS must decrease monotonically at frost=$f: prev=$prev cur=$cur", cur <= prev + 1e-6f)
+            assertTrue("CAS step must stay smooth at frost=$f: delta=${prev - cur}", (prev - cur) < 0.04f)
+            prev = cur
+        }
+        assertEquals(0f, prev, 1e-6f)
+    }
+
+    @Test
+    fun refractionDisplacementSkipsFlatInteriorAndPreservesContinuousBevelAndPaddingDecay() {
+        val bevel = 25f
+        val refract = 38f
+
+        // Flat interior (sd <= -bevelHeight): strictly 0 -> shader skips gradSdRoundedRect completely
+        assertEquals(0f, IOSLiquidGlass.refractionDisplacementPx(sdPx = -bevel, bevelHeightPx = bevel, refractAmountPx = refract), 1e-6f)
+        assertEquals(0f, IOSLiquidGlass.refractionDisplacementPx(sdPx = -bevel - 50f, bevelHeightPx = bevel, refractAmountPx = refract), 1e-6f)
+
+        // Exact C0 continuity at boundary sd = 0- and sd = 0+
+        val atZero = IOSLiquidGlass.refractionDisplacementPx(sdPx = 0f, bevelHeightPx = bevel, refractAmountPx = refract)
+        val justInside = IOSLiquidGlass.refractionDisplacementPx(sdPx = -0.001f, bevelHeightPx = bevel, refractAmountPx = refract)
+        val justOutside = IOSLiquidGlass.refractionDisplacementPx(sdPx = 0.001f, bevelHeightPx = bevel, refractAmountPx = refract)
+        assertEquals(refract, atZero, 1e-4f)
+        assertTrue("Expected continuity inside sd=0-: $justInside vs $refract", kotlin.math.abs(refract - justInside) < 0.4f)
+        assertTrue("Expected continuity outside sd=0+: $justOutside vs $refract", kotlin.math.abs(refract - justOutside) < 0.1f)
+
+        // Monotonic exponential decay into offscreen blur padding (sd > 0)
+        val pad1 = IOSLiquidGlass.refractionDisplacementPx(sdPx = 5f, bevelHeightPx = bevel, refractAmountPx = refract)
+        val pad2 = IOSLiquidGlass.refractionDisplacementPx(sdPx = 15f, bevelHeightPx = bevel, refractAmountPx = refract)
+        assertTrue("Outer padding displacement must decay monotonically", pad1 in pad2..refract && pad2 > 0f)
+
+        // Tiny / zero / non-finite edge safety
+        assertEquals(0f, IOSLiquidGlass.refractionDisplacementPx(sdPx = -1f, bevelHeightPx = 0f, refractAmountPx = refract), 1e-6f)
+        assertEquals(0f, IOSLiquidGlass.refractionDisplacementPx(sdPx = Float.NaN, bevelHeightPx = bevel, refractAmountPx = refract), 1e-6f)
+        assertEquals(0f, IOSLiquidGlass.refractionDisplacementPx(sdPx = -2f, bevelHeightPx = bevel, refractAmountPx = 0f), 1e-6f)
+    }
 }

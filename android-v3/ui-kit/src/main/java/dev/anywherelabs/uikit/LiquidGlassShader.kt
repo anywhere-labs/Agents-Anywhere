@@ -56,7 +56,7 @@ import kotlin.math.sqrt
  */
 object IOSLiquidGlass {
 
-    private const val REFRACT_SHADER_KEY = "uikit-liquid-glass-refract-v6"
+    private const val REFRACT_SHADER_KEY = "uikit-liquid-glass-refract-v7"
     private const val POST_SHADER_KEY = "uikit-liquid-glass-post-v6"
 
     /**
@@ -72,6 +72,48 @@ object IOSLiquidGlass {
         if (!density.isFinite() || density <= 1.25f) return 1.0f
         if (isSheet) return if (density >= 2.0f) 0.50f else 0.75f
         return if (density >= 2.0f && frost.coerceIn(0f, 1f) >= 0.20f) 0.50f else 0.75f
+    }
+
+    /**
+     * Anti-ringing Contrast Adaptive Sharpening (CAS) weight for `POST_INTERIOR_AGSL`.
+     * Preserves edge sharpening for clear low-frost refraction (`0.00..0.18`), attenuates smoothly
+     * across `0.18..0.48`, and reaches strictly `0f` by default frost (`0.50`) so the shader's
+     * `if (cas > 0.01)` gate skips all 4 neighbor texture reads at default and heavy frost.
+     */
+    internal fun casStrength(sampleScale: Float, frost: Float): Float {
+        if (!sampleScale.isFinite() || sampleScale >= 0.99f) return 0f
+        val t = frost.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f
+        val peak = if (sampleScale <= 0.55f) 0.44f else 0.24f
+        val raw = (1f - smoothstep(0.18f, 0.48f, t)) * peak
+        return if (raw <= 0.01f) 0f else raw
+    }
+
+    /**
+     * Pure CPU mirror of `REFRACT_AGSL`'s radial displacement profile (in scaled px) for unit tests:
+     * - Flat interior (`sdPx <= -bevelHeightPx`): strictly `0f` (`<= 0.01f` skips gradient & warp).
+     * - Bevel rim (`-bevelHeightPx < sdPx <= 0`): inward spherical `circleMap` profile peaking at `sdPx == 0`.
+     * - Offscreen blur padding (`sdPx > 0`): C0-continuous exponential decay outward.
+     */
+    internal fun refractionDisplacementPx(
+        sdPx: Float,
+        bevelHeightPx: Float,
+        refractAmountPx: Float,
+    ): Float {
+        if (!sdPx.isFinite() || !bevelHeightPx.isFinite() || !refractAmountPx.isFinite()) return 0f
+        if (refractAmountPx <= 0f) return 0f
+        val safeBevel = max(bevelHeightPx, 1f)
+        return if (sdPx <= 0f) {
+            val dPx = -sdPx
+            if (dPx < bevelHeightPx) {
+                val u = (1f - dPx / safeBevel).coerceIn(0f, 1f)
+                (1f - sqrt((1f - u * u).coerceAtLeast(0f))) * refractAmountPx
+            } else {
+                0f
+            }
+        } else {
+            val decayWidth = max(bevelHeightPx * 0.45f, 1f)
+            refractAmountPx * kotlin.math.exp((-sdPx / decayWidth).toDouble()).toFloat()
+        }
     }
 
     /** Smoothly transitions between small controls (height <= 56dp) and large panels (minDim >= 108dp). */
@@ -336,12 +378,13 @@ object IOSLiquidGlass {
         val pad = scope.padding
 
         // Stage 1: Bevel lens refraction/warp (+ optional folded 5-tap micro-soften) on the sharp backdrop!
+        val invBevelHeightPx = 1f / max(bevelHeightPx, 1f)
+        val invDecayWidthPx = 1f / max(bevelHeightPx * 0.45f, 1f)
         scope.runtimeShaderEffect(REFRACT_SHADER_KEY, REFRACT_AGSL, "content") {
             setFloatUniform("size", sz.width, sz.height)
             setFloatUniform("offset", pad, pad)
             setFloatUniform("cornerRadii", radii)
-            setFloatUniform("bevelHeight", bevelHeightPx)
-            setFloatUniform("refractAmount", refractAmtPx)
+            setFloatUniform("lensParams", bevelHeightPx, invBevelHeightPx, refractAmtPx, invDecayWidthPx)
             setFloatUniform("microSoften", stage1MicroSoftenPx)
         }
 
@@ -457,12 +500,13 @@ object IOSLiquidGlass {
         val recW = kotlin.math.ceil(wS).toInt().coerceAtLeast(1) + padInt * 2
         val recH = kotlin.math.ceil(hS).toInt().coerceAtLeast(1) + padInt * 2
 
+        val invBevelHeightS = 1f / max(bevelHeightS, 1f)
+        val invDecayWidthS = 1f / max(bevelHeightS * 0.45f, 1f)
         refractShader.apply {
             setFloatUniform("size", wS, hS)
             setFloatUniform("offset", padS, padS)
             setFloatUniform("cornerRadii", radiiScaled)
-            setFloatUniform("bevelHeight", bevelHeightS)
-            setFloatUniform("refractAmount", refractAmtS)
+            setFloatUniform("lensParams", bevelHeightS, invBevelHeightS, refractAmtS, invDecayWidthS)
             setFloatUniform("microSoften", stage1MicroSoftenS)
         }
         val stage1 = PlatformRenderEffect.createRuntimeShaderEffect(refractShader, "content")
@@ -476,21 +520,18 @@ object IOSLiquidGlass {
             envelopeGain = blurParams.envelopeGain,
         )
 
-        // Anti-ringing Contrast Adaptive Sharpening (CAS) restores downsampled refraction crispness when
-        // frost is low/moderate and smoothly yields to velvety blur at high frost.
-        val casStrength = if (scale < 0.99f) {
-            (1f - smoothstep(0.18f, 0.80f, tClamped)) * (if (scale <= 0.55f) 0.44f else 0.24f)
-        } else {
-            0f
-        }
+        // Anti-ringing Contrast Adaptive Sharpening (CAS) restores downsampled refraction crispness at
+        // clear/low frost and smoothly drops to 0 by default frost (0.50) to skip 4 neighbor texture taps.
+        val cas = casStrength(sampleScale = scale, frost = tClamped)
+        val bloomGain = if (bloomStrength > 0.005f) bloomStrength / max(1f - bloomThresholdNorm, 0.05f) else 0f
+        val invScaledDensity = 1f / max(scaledDensityVal, 1f)
         postInteriorShader.apply {
             setFloatUniform("size", wS, hS)
             setFloatUniform("offset", padS, padS)
             setFloatUniform("cornerRadii", radiiScaled)
-            setFloatUniform("density", scaledDensityVal)
             setFloatUniform("toneParams", tone.c0, tone.c1, tone.c2, tone.saturation)
             setFloatUniform("modeFlags", if (dark) 1f else 0f, tClamped, pw, pressed.coerceIn(0f, 1f))
-            setFloatUniform("reconstructParams", bloomStrength, bloomThresholdNorm, casStrength, 0f)
+            setFloatUniform("reconstructParams", bloomGain, bloomThresholdNorm, cas, invScaledDensity)
         }
         val stage3 = PlatformRenderEffect.createChainEffect(
             PlatformRenderEffect.createRuntimeShaderEffect(postInteriorShader, "content"),
@@ -760,8 +801,7 @@ uniform shader content;
 uniform float2 size;
 uniform float2 offset;
 uniform float4 cornerRadii;   // (topLeft, topRight, bottomRight, bottomLeft) in px
-uniform float bevelHeight;    // rim refraction width in px
-uniform float refractAmount;  // peak inward refraction displacement in px
+uniform float4 lensParams;    // (bevelHeight, invBevelHeight, refractAmount, invDecayWidth) in px
 uniform float microSoften;    // <= 0.25 = crystal sharp 1-tap; else 5-tap bilinear cross (16-texel Gaussian)
 
 float radiusAt(float2 p, float4 radii) {
@@ -800,25 +840,29 @@ half4 main(float2 coord) {
     float r = radiusAt(centered, cornerRadii);
     float sd = sdRoundedRect(centered, halfSize, r);
 
-    float minHalf = min(halfSize.x, halfSize.y);
-    float gradR = min(r * 1.25, minHalf);
-    float2 n = gradSdRoundedRect(centered, halfSize, gradR);
-
     float disp = 0.0;
     if (sd <= 0.0) {
         float dPx = -sd;
-        if (dPx < bevelHeight) {
-            float u = 1.0 - dPx / max(bevelHeight, 1.0);
-            disp = circleMap(u) * refractAmount;
+        if (dPx < lensParams.x) {
+            float u = 1.0 - dPx * lensParams.y;
+            disp = circleMap(u) * lensParams.z;
         }
     } else {
         // C0-continuous decay in the offscreen blur padding so surrounding hues diffuse smoothly into Stage 2
-        disp = refractAmount * exp(-sd / max(bevelHeight * 0.45, 1.0));
+        disp = lensParams.z * exp(-sd * lensParams.w);
     }
 
     float2 minBound = float2(0.5);
     float2 maxBound = size + offset * 2.0 - float2(0.5);
-    float2 sampleCoord = (disp > 0.01) ? clamp(coord - disp * n, minBound, maxBound) : coord;
+    float2 sampleCoord = coord;
+    // Skip gradient & normalization completely across the flat unrefracted interior (`disp <= 0.01`),
+    // while keeping `r` (distance) and `gradR` (normal) strictly separate on refracted rims/padding.
+    if (disp > 0.01) {
+        float minHalf = min(halfSize.x, halfSize.y);
+        float gradR = min(r * 1.25, minHalf);
+        float2 n = gradSdRoundedRect(centered, halfSize, gradR);
+        sampleCoord = clamp(coord - disp * n, minBound, maxBound);
+    }
 
     if (microSoften <= 0.25) {
         return content.eval(sampleCoord);
@@ -959,10 +1003,9 @@ uniform shader content;
 uniform float2 size;
 uniform float2 offset;
 uniform float4 cornerRadii;
-uniform float density;
 uniform float4 toneParams;        // (c0, c1, c2, saturation)
 uniform float4 modeFlags;         // (isDark, frost, panelWeight, pressed)
-uniform float4 reconstructParams; // (bloomStrength, bloomThresholdNorm, casStrength, reserved)
+uniform float4 reconstructParams; // (bloomGain, bloomThresholdNorm, casStrength, invScaledDensity)
 
 float radiusAt(float2 p, float4 radii) {
     if (p.x >= 0.0) {
@@ -999,13 +1042,14 @@ float3 sampleRgb(float2 c) {
 }
 
 half4 main(float2 coord) {
-    float2 minBound = float2(0.5);
-    float2 maxBound = size + offset * 2.0 - float2(0.5);
     float3 rgb = sampleRgb(coord);
 
-    // 0. Anti-ringing Contrast Adaptive Sharpening (CAS) reconstruction on downsampled refraction edges
+    // 0. Anti-ringing Contrast Adaptive Sharpening (CAS) reconstruction on clear/low-frost refraction edges;
+    // skipped completely (`cas <= 0.01`) at default & heavy frost to avoid 4 neighbor texture taps.
     float cas = reconstructParams.z;
     if (cas > 0.01) {
+        float2 minBound = float2(0.5);
+        float2 maxBound = size + offset * 2.0 - float2(0.5);
         float3 nS = sampleRgb(clamp(coord + float2( 0.0, -1.0), minBound, maxBound));
         float3 sS = sampleRgb(clamp(coord + float2( 0.0,  1.0), minBound, maxBound));
         float3 wS = sampleRgb(clamp(coord + float2(-1.0,  0.0), minBound, maxBound));
@@ -1019,9 +1063,7 @@ half4 main(float2 coord) {
     // 1. Fused volumetric soft-light highlight bloom (0 extra FBOs)
     if (reconstructParams.x > 0.005) {
         float bLuma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
-        float span = max(1.0 - reconstructParams.y, 0.05);
-        float gain = reconstructParams.x / span;
-        float3 h = clamp(gain * (0.70 * rgb + 0.30 * float3(bLuma) - float3(reconstructParams.y)), 0.0, 1.0);
+        float3 h = clamp(reconstructParams.x * (0.70 * rgb + 0.30 * float3(bLuma) - float3(reconstructParams.y)), 0.0, 1.0);
         rgb = clamp(rgb + h * (1.0 - rgb), 0.0, 1.0);
     }
 
@@ -1030,21 +1072,25 @@ half4 main(float2 coord) {
     float3 satRgb = float3(luma) + toneParams.w * (rgb - float3(luma));
     float3 glass = clamp(float3(toneParams.x) + (toneParams.y + toneParams.z * luma) * satRgb, 0.0, 1.0);
 
-    // 3. Smooth broad-scale Light-mode 3D inner bevel (2.8..8dp band — well below 0.5x Nyquist)
+    // 3. Smooth broad-scale Light-mode 3D inner bevel (0.7..28dp band — skip gradient outside active band)
     float isDark = modeFlags.x;
     if (isDark < 0.5) {
         float2 halfSize = size * 0.5;
         float2 centered = (coord - offset) - halfSize;
         float r = radiusAt(centered, cornerRadii);
         float sd = sdRoundedRect(centered, halfSize, r);
-        float dDp = max(-sd, 0.0) / max(density, 1.0);
-        float minHalf = min(halfSize.x, halfSize.y);
-        float2 n = gradSdRoundedRect(centered, halfSize, min(r * 1.25, minHalf));
-        float glassLuma = dot(glass, float3(0.2126, 0.7152, 0.0722));
-        float brightBg = smoothstep(0.60, 0.96, glassLuma);
-        float topWeight = 0.32 + 0.68 * clamp(-n.y * 0.5 + 0.5, 0.0, 1.0);
-        float innerBand = smoothstep(0.7, 2.8, dDp) * exp(-max(dDp - 2.8, 0.0) / 5.5);
-        glass = clamp(glass - float3(0.025 * brightBg * topWeight * innerBand), 0.0, 1.0);
+        float dDp = max(-sd, 0.0) * reconstructParams.w;
+        if (dDp > 0.7 && dDp < 28.0) {
+            float glassLuma = dot(glass, float3(0.2126, 0.7152, 0.0722));
+            float brightBg = smoothstep(0.60, 0.96, glassLuma);
+            if (brightBg > 0.001) {
+                float minHalf = min(halfSize.x, halfSize.y);
+                float2 n = gradSdRoundedRect(centered, halfSize, min(r * 1.25, minHalf));
+                float topWeight = 0.32 + 0.68 * clamp(-n.y * 0.5 + 0.5, 0.0, 1.0);
+                float innerBand = smoothstep(0.7, 2.8, dDp) * exp(-max(dDp - 2.8, 0.0) / 5.5);
+                glass = clamp(glass - float3(0.025 * brightBg * topWeight * innerBand), 0.0, 1.0);
+            }
+        }
     }
 
     return half4(half3(glass), half(1.0));
