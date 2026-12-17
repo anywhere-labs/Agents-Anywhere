@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -86,6 +85,8 @@ import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.iosDropShadow
 import dev.agentsanywhere.v3.design.pressable
 import dev.agentsanywhere.v3.design.style
+import dev.anywherelabs.uikit.GlassProgressBar
+import dev.anywherelabs.uikit.GlassSearchField
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -426,21 +427,11 @@ fun ModelAndThinkingSheet(
                                             mono = true,
                                         )
                                     }
-                                    Box(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .height(5.dp)
-                                            .clip(RoundedCornerShape(50))
-                                            .background(c.groupedFill),
-                                    ) {
-                                        Box(
-                                            Modifier
-                                                .fillMaxWidth(frac.coerceAtLeast(0.02f))
-                                                .height(5.dp)
-                                                .clip(RoundedCornerShape(50))
-                                                .background(if (pct >= 85) c.red else c.label.copy(alpha = 0.72f)),
-                                        )
-                                    }
+                                    GlassProgressBar(
+                                        progress = frac.coerceAtLeast(0.02f),
+                                        height = 5.dp,
+                                        indicatorColor = if (pct >= 85) c.red else c.label.copy(alpha = 0.72f),
+                                    )
                                     if (canCompact) {
                                         GlassButton(
                                             title = "压缩上下文",
@@ -950,7 +941,7 @@ private fun WebAlignedEffortSlider(
                     Modifier
                         .fillMaxWidth()
                         .height(trackHeight)
-                        .clip(RoundedCornerShape(50))
+                        .clip(ContinuousCapsule)
                         .background(c.groupedFill),
                 )
                 // Active filled track
@@ -1054,24 +1045,14 @@ private fun SubscriptionUsageBody(
                             if (resetLabel != null) "已用 $pct% · $resetLabel" else "已用 $pct%",
                             font = AAFonts.caption,
                             color = if (pct >= 90) c.red else c.secondaryLabel,
-                            mono = true,
+                            tabularNums = true,
                         )
                     }
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(c.groupedFill),
-                    ) {
-                        Box(
-                            Modifier
-                                .fillMaxWidth(clamped.coerceAtLeast(0.02f))
-                                .height(5.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(if (pct >= 90) c.red else c.label.copy(alpha = 0.84f)),
-                        )
-                    }
+                    GlassProgressBar(
+                        progress = clamped.coerceAtLeast(0.02f),
+                        height = 5.dp,
+                        indicatorColor = if (pct >= 90) c.red else c.label.copy(alpha = 0.84f),
+                    )
                 }
             }
             if (entry.error != null) {
@@ -1206,39 +1187,11 @@ fun DeviceFilePickerSheet(
                 AASymbol("Folder", size = 14.dp, tint = c.secondaryLabel)
                 AAText(currentPath, font = AAFonts.caption, color = c.secondaryLabel, mono = true, maxLines = 1)
             }
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .height(40.dp)
-                    .clip(ContinuousCapsule)
-                    .background(c.sheetCard)
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                AASymbol("Search", size = 15.dp, tint = c.secondaryLabel)
-                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    if (searchText.isEmpty()) {
-                        AAText("在当前目录内筛选文件名", font = AAFonts.subheadline, color = c.tertiaryLabel, maxLines = 1)
-                    }
-                    BasicTextField(
-                        value = searchText,
-                        onValueChange = { searchText = it },
-                        singleLine = true,
-                        textStyle = AAFonts.subheadline.style(color = c.label),
-                        cursorBrush = SolidColor(c.label),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                if (searchText.isNotEmpty()) {
-                    Box(
-                        Modifier.size(24.dp).pressable(Press.Dim) { searchText = "" },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        AASymbol("X", size = 13.dp, tint = c.secondaryLabel)
-                    }
-                }
-            }
+            GlassSearchField(
+                value = searchText,
+                onValueChange = { searchText = it },
+                placeholder = "在当前目录内筛选文件名",
+            )
         }
 
         Column(

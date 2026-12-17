@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -94,6 +93,7 @@ import dev.agentsanywhere.v3.design.SheetSubpageHeader
 import dev.agentsanywhere.v3.design.ContinuousCapsule
 import dev.agentsanywhere.v3.design.continuousRect
 import dev.anywherelabs.uikit.GlassConfirmDialog
+import dev.anywherelabs.uikit.GlassProgressBar
 import dev.anywherelabs.uikit.GlassSlider
 import dev.anywherelabs.uikit.GroupedCheckRow
 import dev.anywherelabs.uikit.GroupedDivider
@@ -977,21 +977,10 @@ private fun SettingsDrivePage(
                             )
                         }
                         if (q.quotaBytes > 0L) {
-                            Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .height(6.dp)
-                                    .clip(RoundedCornerShape(50))
-                                    .background(c.groupedFill),
-                            ) {
-                                Box(
-                                    Modifier
-                                        .fillMaxWidth(frac.coerceAtLeast(0.02f))
-                                        .height(6.dp)
-                                        .clip(RoundedCornerShape(50))
-                                        .background(if (frac >= 0.9f) c.red else c.label.copy(alpha = 0.78f)),
-                                )
-                            }
+                            GlassProgressBar(
+                                progress = frac.coerceAtLeast(0.02f),
+                                indicatorColor = if (frac >= 0.9f) c.red else c.label.copy(alpha = 0.78f),
+                            )
                         }
                     }
                 }
@@ -1466,7 +1455,7 @@ private fun SettingsLiquidGlassPage(
                                         weight = 500,
                                         color = c.label,
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(50))
+                                            .clip(ContinuousCapsule)
                                             .background(if (dark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.06f))
                                             .pressable(Press.Dim) {
                                                 haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
@@ -1565,22 +1554,22 @@ private fun AppearancePreviewTile(
                     Modifier
                         .align(Alignment.CenterHorizontally)
                         .size(width = 26.dp, height = 5.dp)
-                        .clip(RoundedCornerShape(50))
+                        .clip(ContinuousCapsule)
                         .background(if (isDarkPreview) Color(0xFF292929) else Color(0xFF1F1F1F)),
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(10.dp).clip(CircleShape).background(p.groupedFill))
-                        Box(Modifier.size(width = 30.dp, height = 4.dp).clip(RoundedCornerShape(2.dp)).background(p.label.copy(alpha = 0.8f)))
+                        Box(Modifier.size(width = 30.dp, height = 4.dp).clip(continuousRect(2.dp)).background(p.label.copy(alpha = 0.8f)))
                     }
-                    Box(Modifier.size(width = 20.dp, height = 10.dp).clip(RoundedCornerShape(50)).background(p.groupedFill))
+                    Box(Modifier.size(width = 20.dp, height = 10.dp).clip(ContinuousCapsule).background(p.groupedFill))
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     Box(Modifier.size(width = 48.dp, height = 15.dp).clip(continuousRect(6.dp)).background(p.sheetCard))
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Box(Modifier.size(width = 62.dp, height = 4.dp).clip(RoundedCornerShape(2.dp)).background(p.label.copy(alpha = 0.85f)))
-                    Box(Modifier.size(width = 48.dp, height = 4.dp).clip(RoundedCornerShape(2.dp)).background(p.secondaryLabel.copy(alpha = 0.65f)))
+                    Box(Modifier.size(width = 62.dp, height = 4.dp).clip(continuousRect(2.dp)).background(p.label.copy(alpha = 0.85f)))
+                    Box(Modifier.size(width = 48.dp, height = 4.dp).clip(continuousRect(2.dp)).background(p.secondaryLabel.copy(alpha = 0.65f)))
                     Box(Modifier.fillMaxWidth().height(16.dp).clip(continuousRect(5.dp)).background(p.sheetCard))
                 }
                 Spacer(Modifier.weight(1f))
@@ -1588,7 +1577,7 @@ private fun AppearancePreviewTile(
                     Modifier
                         .fillMaxWidth()
                         .height(17.dp)
-                        .clip(RoundedCornerShape(50))
+                        .clip(ContinuousCapsule)
                         .background(p.groupedFill)
                         .padding(horizontal = 5.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1693,7 +1682,7 @@ private fun SettingsChatFontSizePage(state: AppState) {
                         Box(
                             Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(50))
+                                .clip(ContinuousCapsule)
                                 .background(if (selected) c.primaryControlBackground else c.groupedFill)
                                 .pressable(Press.Dim) {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)

@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -68,6 +67,9 @@ import dev.agentsanywhere.v3.design.SheetHeader
 import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.iosSpring
 import dev.agentsanywhere.v3.design.pressable
+import dev.anywherelabs.uikit.ContinuousCapsule
+import dev.anywherelabs.uikit.GlassBadgePill
+import dev.anywherelabs.uikit.GlassProgressBar
 import dev.agentsanywhere.v3.design.resolveUiFontFamily
 import dev.agentsanywhere.v3.design.style
 import dev.agentsanywhere.v3.platform.AppUpdateManager
@@ -179,7 +181,7 @@ fun AppUpdateSheet(
                 Row(
                     Modifier
                         .padding(top = 2.dp)
-                        .clip(RoundedCornerShape(50))
+                        .clip(ContinuousCapsule)
                         .background(c.groupedFill)
                         .padding(horizontal = 14.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -213,8 +215,8 @@ fun AppUpdateSheet(
                         if (isPrerelease) {
                             UpdateTagPill(
                                 text = "预览版",
-                                textColor = c.orange,
-                                backgroundColor = c.orange.copy(alpha = if (dark) 0.18f else 0.12f),
+                                textColor = c.label,
+                                backgroundColor = c.groupedFill,
                             )
                         }
                         if (isStoreChannel) {
@@ -588,21 +590,10 @@ internal fun UpdateDownloadProgressCard(
         },
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(6.dp)
-                .clip(RoundedCornerShape(50))
-                .background(c.groupedFill),
-        ) {
-            Box(
-                Modifier
-                    .fillMaxWidth(animatedFraction)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(50))
-                    .background(if (update.status == AppUpdateStatus.READY) c.green else c.label),
-            )
-        }
+        GlassProgressBar(
+            progress = animatedFraction,
+            indicatorColor = if (update.status == AppUpdateStatus.READY) c.green else c.label,
+        )
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -635,23 +626,12 @@ private fun UpdateTagPill(
     textColor: Color,
     backgroundColor: Color,
     tabularNums: Boolean = false,
-) {
-    Box(
-        Modifier
-            .clip(RoundedCornerShape(50))
-            .background(backgroundColor)
-            .padding(horizontal = 10.dp, vertical = 4.dp),
-    ) {
-        AAText(
-            text = text,
-            font = AAFonts.caption,
-            weight = 500,
-            color = textColor,
-            tabularNums = tabularNums,
-            maxLines = 1,
-        )
-    }
-}
+) = GlassBadgePill(
+    text = text,
+    textColor = textColor,
+    backgroundColor = backgroundColor,
+    tabularNums = tabularNums,
+)
 
 @Composable
 private fun UpdateActionButton(

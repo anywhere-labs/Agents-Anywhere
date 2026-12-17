@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -58,6 +57,7 @@ import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.glass
 import dev.agentsanywhere.v3.design.pressable
 import dev.agentsanywhere.v3.design.style
+import dev.anywherelabs.uikit.ContinuousCapsule
 import kotlinx.coroutines.delay
 import java.time.Duration
 import java.time.Instant
@@ -618,7 +618,7 @@ private fun MentionPickerBody(
                 val active = category == cat
                 Box(
                     Modifier
-                        .clip(RoundedCornerShape(50))
+                        .clip(ContinuousCapsule)
                         .background(
                             if (active) c.label else if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f),
                         )
@@ -653,7 +653,7 @@ private fun MentionPickerBody(
                             val selected = activeFileDevice?.id == dev.id
                             Row(
                                 Modifier
-                                    .clip(RoundedCornerShape(50))
+                                    .clip(ContinuousCapsule)
                                     .background(
                                         if (selected) {
                                             if (dark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.10f)
@@ -664,7 +664,7 @@ private fun MentionPickerBody(
                                     .border(
                                         1.dp,
                                         if (selected) c.label.copy(alpha = 0.25f) else hairline,
-                                        RoundedCornerShape(50),
+                                        ContinuousCapsule,
                                     )
                                     .pressable(Press.Dim) {
                                         selectedFileDeviceId = dev.id
@@ -757,7 +757,7 @@ private fun MentionPickerBody(
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(continuousRect(12.dp))
                                 .pressable(Press.Dim) {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onPick(m)
@@ -941,11 +941,13 @@ fun DockedMentionPopover(
     modifier: Modifier = Modifier,
 ) {
     var category by remember { mutableStateOf(MentionCategory.ALL) }
+    val popoverShape = continuousRect(22.dp)
     Box(
         modifier
             .fillMaxWidth()
             .heightIn(max = 270.dp)
-            .glass(continuousRect(22.dp))
+            .glass(popoverShape)
+            .clip(popoverShape)
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
         MentionPickerBody(
@@ -986,7 +988,7 @@ fun MentionPickerSheet(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 6.dp)
                 .height(40.dp)
-                .clip(RoundedCornerShape(50))
+                .clip(ContinuousCapsule)
                 .background(c.sheetCard)
                 .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1059,9 +1061,9 @@ fun ComposerMentionPillChip(
     Row(
         Modifier
             .height(28.dp)
-            .clip(RoundedCornerShape(50))
+            .clip(ContinuousCapsule)
             .background(fill)
-            .border(0.75.dp, stroke, RoundedCornerShape(50))
+            .border(0.75.dp, stroke, ContinuousCapsule)
             .padding(start = 8.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),

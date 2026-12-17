@@ -45,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -86,6 +87,11 @@ import dev.agentsanywhere.v3.design.SheetSubpageHeader
 import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.pressable
 import dev.agentsanywhere.v3.design.style
+import dev.anywherelabs.uikit.GlassTextField
+import dev.anywherelabs.uikit.GroupedSection
+import dev.anywherelabs.uikit.InsetGroupedList
+import dev.anywherelabs.uikit.NavigationStackState
+import dev.anywherelabs.uikit.SheetNavigationStack
 import dev.agentsanywhere.v3.platform.CustomTabsLauncher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -237,8 +243,8 @@ private fun ManualLoginSheet(
 ) {
     val scope = rememberCoroutineScope()
     var browserSheetUrl by remember(visible) { mutableStateOf<String?>(null) }
-    val stack = remember(visible) { mutableStateListOf<ManualStep>(ManualStep.Chooser) }
-    val step = stack.lastOrNull() ?: ManualStep.Chooser
+    val stack = remember(visible) { NavigationStackState<ManualStep>(listOf(ManualStep.Chooser)) }
+    val step = stack.current
 
     val handleManualDismiss: () -> Unit = {
         if (step == ManualStep.Success) {
@@ -270,17 +276,17 @@ private fun ManualLoginSheet(
 
         fun push(next: ManualStep) {
             error = null
-            stack.add(next)
+            stack.push(next)
         }
 
         fun pop() {
-            if (stack.size > 1) {
+            if (stack.canPop) {
                 error = null
-                stack.removeAt(stack.lastIndex)
+                stack.pop()
             }
         }
 
-        BackHandler(enabled = stack.size > 1 && browserSheetUrl == null && step != ManualStep.Success) { pop() }
+        BackHandler(enabled = stack.canPop && browserSheetUrl == null && step != ManualStep.Success) { pop() }
 
         suspend fun probeAndRoute(rawUrl: String) {
             busy = true
@@ -342,10 +348,10 @@ private fun ManualLoginSheet(
             }
         }
 
-        AASheetNavStack(
-            currentPage = step,
-            depth = stack.size - 1,
+        SheetNavigationStack(
+            stack = stack,
             onClose = handleManualDismiss,
+            handleSystemBack = false,
             modifier = Modifier.fillMaxWidth().weight(1f),
         ) { cur ->
             val title = when (cur) {
@@ -511,22 +517,19 @@ private fun ManualLoginSheet(
                                 align = TextAlign.Center,
                             )
 
-                            Column(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
-                                    .background(c.sheetCard)
-                                    .border(0.75.dp, c.separator, continuousRect(AAMetrics.sheetCardCornerRadius))
-                                    .padding(horizontal = 20.dp, vertical = 18.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                AAText("确认码", font = AAFonts.subheadline, weight = 600, color = c.secondaryLabel)
-                                AAText(
-                                    cur.started.userCode,
-                                    font = AAFont(32f, 38f, 700),
-                                    color = c.label,
-                                    mono = true,
-                                )
+                            GroupedSection {
+                                Column(
+                                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    AAText("确认码", font = AAFonts.subheadline, weight = 600, color = c.secondaryLabel)
+                                    AAText(
+                                        cur.started.userCode,
+                                        font = AAFont(32f, 38f, 700),
+                                        color = c.label,
+                                        mono = true,
+                                    )
+                                }
                             }
 
                             GlassButton(
@@ -753,16 +756,8 @@ fun PrivacyPolicySheet(
     onDismiss: () -> Unit,
 ) {
     AASheet(visible = visible, onDismiss = onDismiss, allowsLarge = true, allowsMedium = false, initialLarge = true) {
-        val c = AA.colors
         SheetHeader(title = "隐私政策") { onDismiss() }
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
+        InsetGroupedList(modifier = Modifier.fillMaxWidth().weight(1f), sectionSpacing = 14.dp) {
             PrivacySection(
                 "本地凭证与加密隔离",
                 "登录凭据、本机加密密钥与已配对设备信任记录仅保存在系统安全存储中，不会同步到云端或离开这台手机。",
@@ -775,7 +770,6 @@ fun PrivacyPolicySheet(
                 "推送通知与权限",
                 "仅在你明确授权开启推送通知且服务器支持时才初始化推送服务；相机权限仅在你主动点击「扫码登录」或拍照附件时申请，不进行后台采集。",
             )
-            Spacer(Modifier.height(16.dp))
         }
     }
 }
@@ -783,16 +777,14 @@ fun PrivacyPolicySheet(
 @Composable
 private fun PrivacySection(title: String, body: String) {
     val c = AA.colors
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(continuousRect(20.dp))
-            .background(c.sheetCard)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        AAText(title, font = AAFonts.headline, color = c.label)
-        AAText(body, font = AAFonts.subheadline, color = c.secondaryLabel)
+    GroupedSection {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            AAText(title, font = AAFonts.headline, color = c.label)
+            AAText(body, font = AAFonts.subheadline, color = c.secondaryLabel)
+        }
     }
 }
 
@@ -825,25 +817,13 @@ internal fun NativeField(
     val c = AA.colors
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         AAText(label, font = AAFonts.footnote, color = c.secondaryLabel)
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .clip(continuousRect(14.dp))
-                .background(c.fillTertiary)
-                .padding(horizontal = 14.dp, vertical = 13.dp),
-        ) {
-            if (value.isEmpty()) {
-                AAText(placeholder, font = AAFonts.body, color = c.tertiaryLabel)
-            }
-            BasicTextField(
-                value = value,
-                onValueChange = onChange,
-                singleLine = true,
-                visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
-                textStyle = AAFonts.body.style(color = c.label),
-                cursorBrush = SolidColor(c.label),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
+        GlassTextField(
+            value = value,
+            onValueChange = onChange,
+            placeholder = placeholder,
+            containerColor = c.fillTertiary,
+            borderColor = Color.Transparent,
+            visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+        )
     }
 }

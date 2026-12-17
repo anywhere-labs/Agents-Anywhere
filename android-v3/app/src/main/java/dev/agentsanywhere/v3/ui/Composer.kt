@@ -33,7 +33,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -112,6 +111,7 @@ import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
 import dev.agentsanywhere.v3.design.GlassKind
+import dev.anywherelabs.uikit.ContinuousCapsule
 import dev.agentsanywhere.v3.design.LocalDark
 import dev.agentsanywhere.v3.design.MenuItem
 import dev.agentsanywhere.v3.design.MenuRequest
@@ -1006,7 +1006,7 @@ private fun ComposerExpandedToolbarRow(
                         Row(
                             Modifier
                                 .height(34.dp)
-                                .clip(RoundedCornerShape(50))
+                                .clip(ContinuousCapsule)
                                 .background(softChipFill)
                                 .pressable(Press.Dim, enabled = optionsEnabled, onClick = onOpenOptionsSheet),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1049,7 +1049,7 @@ private fun ComposerExpandedToolbarRow(
                         Row(
                             Modifier
                                 .height(34.dp)
-                                .clip(RoundedCornerShape(50))
+                                .clip(ContinuousCapsule)
                                 .background(softChipFill)
                                 .pressable(Press.Dim, enabled = optionsEnabled, onClick = onOpenOptionsSheet)
                                 .padding(start = 13.dp, end = 10.dp),

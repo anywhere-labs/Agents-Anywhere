@@ -78,6 +78,9 @@ import dev.agentsanywhere.v3.design.glass
 import dev.agentsanywhere.v3.design.pressable
 import dev.agentsanywhere.v3.platform.CustomTabsLauncher
 import dev.anywherelabs.uikit.ActionFlowLayout
+import dev.anywherelabs.uikit.GroupedDivider
+import dev.anywherelabs.uikit.GroupedSection
+import dev.anywherelabs.uikit.GroupedValueRow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -288,18 +291,12 @@ fun QrCodeLoginSheet(
                             color = c.secondaryLabel,
                         )
 
-                        Column(
-                            Modifier
-                                .fillMaxWidth()
-                                .glass(continuousRect(28.dp))
-                                .padding(20.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            QrInfoRow("账号", payload.resolvedUserLabel)
-                            AAHairline()
-                            QrInfoRow("服务器", payload.resolvedServerUrl)
-                            AAHairline()
-                            QrInfoRow("本机名称", state.deviceLabel)
+                        GroupedSection {
+                            GroupedValueRow("账号", payload.resolvedUserLabel)
+                            GroupedDivider(indent = 18.dp)
+                            GroupedValueRow("服务器", payload.resolvedServerUrl, mono = true)
+                            GroupedDivider(indent = 18.dp)
+                            GroupedValueRow("本机名称", state.deviceLabel)
                         }
 
                         stepError?.let {
@@ -434,25 +431,6 @@ fun QrCodeLoginSheet(
             }
             Spacer(Modifier.height(16.dp))
         }
-    }
-}
-
-@Composable
-private fun QrInfoRow(label: String, value: String) {
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        AAText(label, font = AAFonts.subheadline, color = AA.colors.secondaryLabel)
-        AAText(
-            value,
-            font = AAFonts.subheadline,
-            color = AA.colors.label,
-            maxLines = 1,
-            align = TextAlign.End,
-            modifier = Modifier.weight(1f),
-        )
     }
 }
 

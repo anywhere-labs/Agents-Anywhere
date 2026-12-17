@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -223,7 +222,7 @@ fun DeviceSettingsSheet(
                             if (lanMeta is LanDeviceMeta.Relayed) {
                                 Box(
                                     Modifier
-                                        .clip(RoundedCornerShape(50))
+                                        .clip(ContinuousCapsule)
                                         .background(c.groupedFill)
                                         .padding(horizontal = 8.dp, vertical = 2.dp),
                                 ) {
@@ -232,7 +231,7 @@ fun DeviceSettingsSheet(
                             } else if (lanMeta is LanDeviceMeta.Direct) {
                                 Box(
                                     Modifier
-                                        .clip(RoundedCornerShape(50))
+                                        .clip(ContinuousCapsule)
                                         .background(c.groupedFill)
                                         .padding(horizontal = 8.dp, vertical = 2.dp),
                                 ) {
@@ -241,7 +240,7 @@ fun DeviceSettingsSheet(
                             } else if (isShared) {
                                 Box(
                                     Modifier
-                                        .clip(RoundedCornerShape(50))
+                                        .clip(ContinuousCapsule)
                                         .background(c.groupedFill)
                                         .padding(horizontal = 8.dp, vertical = 2.dp),
                                 ) {
@@ -515,7 +514,7 @@ private fun DowngradeRecoveryBannerCard(onReconnect: () -> Unit) {
             Modifier
                 .fillMaxWidth()
                 .height(40.dp)
-                .clip(RoundedCornerShape(50))
+                .clip(ContinuousCapsule)
                 .background(c.orange.copy(alpha = 0.18f))
                 .pressable(Press.Dim, onClick = onReconnect),
             horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
@@ -658,7 +657,7 @@ private fun CollaboratorGeneralSection(
                     Modifier
                         .fillMaxWidth()
                         .height(44.dp)
-                        .clip(RoundedCornerShape(50))
+                        .clip(ContinuousCapsule)
                         .background(c.red.copy(alpha = 0.12f))
                         .pressable(Press.Dim, enabled = !leaving) { leaveConfirmOpen = true },
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -938,7 +937,7 @@ private fun OwnerSharingSection(
                     AAText(errorMsg!!, font = AAFonts.subheadline, color = c.red, align = TextAlign.Center)
                     Box(
                         Modifier
-                            .clip(RoundedCornerShape(50))
+                            .clip(ContinuousCapsule)
                             .background(c.groupedFill)
                             .pressable(Press.Dim) { reload() }
                             .padding(horizontal = 14.dp, vertical = 7.dp),
@@ -1088,7 +1087,7 @@ private fun OwnerSharingSection(
                                         AAText(display, font = AAFonts.subheadline, weight = 500, color = c.label, maxLines = 1)
                                         Box(
                                             Modifier
-                                                .clip(RoundedCornerShape(50))
+                                                .clip(ContinuousCapsule)
                                                 .background(c.groupedFill)
                                                 .padding(horizontal = 6.dp, vertical = 1.dp),
                                         ) {

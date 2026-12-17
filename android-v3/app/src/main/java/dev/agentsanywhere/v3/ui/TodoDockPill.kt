@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -52,6 +51,7 @@ import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.glass
 import dev.agentsanywhere.v3.design.iosSpring
 import dev.agentsanywhere.v3.design.pressable
+import dev.anywherelabs.uikit.ContinuousCapsule
 
 /**
  * 1:1 Android counterpart to iOS `TodoDockPill.swift`:
@@ -102,12 +102,14 @@ fun ConversationFloatingPillRow(
             ),
         ) {
             val prog = progress ?: return@AnimatedVisibility
+            val cardShape = continuousRect(24.dp)
             Column(
                 Modifier
                     .fillMaxWidth()
                     .padding(start = 14.dp, end = 14.dp, bottom = 8.dp)
                     .claimTouches()
-                    .glass(continuousRect(24.dp)),
+                    .glass(cardShape)
+                    .clip(cardShape),
             ) {
                 // Header
                 Row(
@@ -122,7 +124,7 @@ fun ConversationFloatingPillRow(
                     if (prog.total > 0) {
                         Box(
                             Modifier
-                                .clip(RoundedCornerShape(50))
+                                .clip(ContinuousCapsule)
                                 .background(softFill)
                                 .padding(horizontal = 8.dp, vertical = 2.dp),
                         ) {
@@ -208,7 +210,7 @@ fun ConversationFloatingPillRow(
                             )
                             Box(
                                 Modifier
-                                    .clip(RoundedCornerShape(50))
+                                    .clip(ContinuousCapsule)
                                     .background(softFill)
                                     .pressable(Press.Dim, onClick = onRetryTodo)
                                     .padding(horizontal = 12.dp, vertical = 6.dp),

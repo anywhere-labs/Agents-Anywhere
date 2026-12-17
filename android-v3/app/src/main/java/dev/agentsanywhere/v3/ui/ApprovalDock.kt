@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -620,7 +619,7 @@ private fun ApprovalFormBody(
                         Modifier
                             .weight(1f)
                             .height(3.dp)
-                            .clip(RoundedCornerShape(50))
+                            .clip(ContinuousCapsule)
                             .background(
                                 when {
                                     active -> c.label

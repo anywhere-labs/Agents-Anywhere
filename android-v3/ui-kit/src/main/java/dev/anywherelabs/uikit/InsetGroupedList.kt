@@ -152,7 +152,10 @@ fun GroupedNavigationRow(
     }
 }
 
-/** Read-only key/value info row inside a [GroupedSection] with long-value truncation protection. */
+/**
+ * Read-only or tappable (e.g. copyable) key/value info row inside a [GroupedSection]
+ * with full-width trailing alignment and truncation protection.
+ */
 @Composable
 fun GroupedValueRow(
     title: String,
@@ -161,11 +164,15 @@ fun GroupedValueRow(
     tabularNums: Boolean = !mono,
     valueColor: Color = UIKit.colors.secondaryLabel,
     symbol: String? = null,
+    trailingSymbol: String? = null,
+    maxValueLines: Int = 1,
+    onClick: (() -> Unit)? = null,
 ) {
     val c = UIKit.colors
     Row(
         Modifier
             .fillMaxWidth()
+            .let { base -> if (onClick != null) base.pressable(Press.Dim, label = title, onClick = onClick) else base }
             .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -182,10 +189,13 @@ fun GroupedValueRow(
             color = valueColor,
             mono = mono,
             tabularNums = tabularNums,
-            maxLines = 1,
+            maxLines = maxValueLines,
             align = TextAlign.End,
             modifier = Modifier.weight(1f),
         )
+        if (!trailingSymbol.isNullOrBlank()) {
+            UIKitSymbol(trailingSymbol, size = 14.dp, tint = c.secondaryLabel)
+        }
     }
 }
 

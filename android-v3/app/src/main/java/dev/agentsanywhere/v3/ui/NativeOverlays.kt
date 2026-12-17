@@ -107,6 +107,10 @@ import dev.anywherelabs.uikit.GlassAlertActionButton
 import dev.anywherelabs.uikit.GlassAlertDialog
 import dev.anywherelabs.uikit.GlassAlertTextField
 import dev.anywherelabs.uikit.GlassConfirmDialog
+import dev.anywherelabs.uikit.GlassImageViewer
+import dev.anywherelabs.uikit.GlassToastData
+import dev.anywherelabs.uikit.GlassToastHost
+import dev.anywherelabs.uikit.ToastTone
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -168,7 +172,22 @@ fun NativeOverlaysHost(state: AppState) {
     }
 
     // 3. Top floating Liquid Glass Toast (supports Undo action for unified hide/recovery)
-    ToastOverlay(state.toast, onDismiss = { state.toast = null })
+    GlassToastHost(
+        toast = state.toast?.let { banner ->
+            GlassToastData(
+                message = banner.message,
+                tone = when (banner.tone) {
+                    "danger", "error" -> ToastTone.Danger
+                    "warning" -> ToastTone.Warning
+                    "success" -> ToastTone.Success
+                    else -> ToastTone.Neutral
+                },
+                actionLabel = banner.actionLabel,
+                onAction = banner.onAction,
+            )
+        },
+        onDismiss = { state.toast = null },
+    )
 }
 
 @Composable
@@ -426,305 +445,85 @@ private fun NativePromptDialog(
     }
 }
 
-internal object ImageViewerGestureMath {
-    fun clampPanOffset(
-        offset: Offset,
-        scale: Float,
-        containerSize: IntSize,
-    ): Offset {
-        if (scale <= 1.02f || containerSize.width <= 0 || containerSize.height <= 0) {
-            return Offset.Zero
-        }
-        val maxX = ((containerSize.width * (scale - 1f)) / 2f).coerceAtLeast(0f)
-        val maxY = ((containerSize.height * (scale - 1f)) / 2f).coerceAtLeast(0f)
-        return Offset(
-            x = offset.x.coerceIn(-maxX, maxX),
-            y = offset.y.coerceIn(-maxY, maxY),
-        )
-    }
-
-    fun shouldDismissOnVerticalRelease(
-        dragY: Float,
-        dismissThresholdPx: Float,
-    ): Boolean = abs(dragY) >= dismissThresholdPx
-
-    fun backdropAlphaForDrag(
-        dragY: Float,
-        fadeDistancePx: Float,
-        baseAlpha: Float = 0.96f,
-    ): Float {
-        if (fadeDistancePx <= 0f) return baseAlpha
-        val progress = (abs(dragY) / fadeDistancePx).coerceIn(0f, 1f)
-        return (baseAlpha * (1f - progress * 0.60f)).coerceIn(0.28f, baseAlpha)
-    }
-}
-
 @Composable
 private fun NativeImageViewer(
     state: AppState,
     ov: ActiveNativeOverlay.ImageViewer,
     onDismiss: () -> Unit,
 ) {
-    // Full-screen photo viewer always runs on a pure-black canvas regardless of system Light/Dark
-    // theme, so lock dark theme inside the viewer (matching iOS `ImageViewerViewController.swift`)
-    // to prevent harsh bright-white Liquid Glass buttons on black background in Light mode.
-    AATheme(dark = true) {
-        RegisterGlassOverlay()
-        BackHandler { onDismiss() }
-        val context = LocalContext.current
-        val density = LocalDensity.current
-        val scope = rememberCoroutineScope()
-        val viewerBackdrop = rememberLayerBackdrop()
-        var containerSize by remember { mutableStateOf(IntSize.Zero) }
-        var scale by remember(ov) { mutableFloatStateOf(1f) }
-        var offset by remember(ov) { mutableStateOf(Offset.Zero) }
-        val dismissOffsetY = remember(ov) { Animatable(0f) }
-        var rawBytes by remember(ov) { mutableStateOf<ByteArray?>(null) }
-        var loading by remember(ov) { mutableStateOf(false) }
-        var errorMsg by remember(ov) { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var rawBytes by remember(ov) { mutableStateOf<ByteArray?>(null) }
+    var loading by remember(ov) { mutableStateOf(false) }
+    var errorMsg by remember(ov) { mutableStateOf<String?>(null) }
 
-        val dismissThresholdPx = with(density) { 110.dp.toPx() }
-        val fadeDistancePx = with(density) { 240.dp.toPx() }
+    val displayName = ov.title?.takeIf { it.isNotBlank() }
+        ?: ov.path?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+        ?: "图片"
 
-        val displayName = ov.title?.takeIf { it.isNotBlank() }
-            ?: ov.path?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
-            ?: "图片"
-
-        LaunchedEffect(ov) {
-            errorMsg = null
-            val inlineB64 = ov.dataBase64?.takeIf { it.isNotBlank() }
-            if (inlineB64 != null) {
-                val pure = inlineB64.substringAfter("base64,", inlineB64)
-                rawBytes = withContext(Dispatchers.IO) {
-                    runCatching { Base64.decode(pure, Base64.DEFAULT) }.getOrNull()
-                }
-                if (rawBytes == null) errorMsg = "无法解码图片内容"
-                return@LaunchedEffect
+    LaunchedEffect(ov) {
+        errorMsg = null
+        val inlineB64 = ov.dataBase64?.takeIf { it.isNotBlank() }
+        if (inlineB64 != null) {
+            val pure = inlineB64.substringAfter("base64,", inlineB64)
+            rawBytes = withContext(Dispatchers.IO) {
+                runCatching { Base64.decode(pure, Base64.DEFAULT) }.getOrNull()
             }
-            val devId = ov.deviceId
-            val remotePath = ov.path
-            if (devId.isNullOrBlank() || remotePath.isNullOrBlank()) {
-                errorMsg = "无法加载图片，缺少图片数据或文件路径"
-                return@LaunchedEffect
-            }
-            loading = true
-            try {
-                rawBytes = withContext(Dispatchers.IO) { state.readRemoteDeviceFileBytes(devId, remotePath) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                errorMsg = "无法加载这张图片，请确认设备在线后重试"
-            } finally {
-                loading = false
-            }
+            if (rawBytes == null) errorMsg = "无法解码图片内容"
+            return@LaunchedEffect
         }
-
-        val bitmapState = produceState<ImageBitmap?>(initialValue = null, rawBytes) {
-            value = rawBytes?.let { bytes ->
-                withContext(Dispatchers.Default) {
-                    runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
-                }
-            }
+        val devId = ov.deviceId
+        val remotePath = ov.path
+        if (devId.isNullOrBlank() || remotePath.isNullOrBlank()) {
+            errorMsg = "无法加载图片，缺少图片数据或文件路径"
+            return@LaunchedEffect
         }
-        val bitmap = bitmapState.value
-        val backdropAlpha = ImageViewerGestureMath.backdropAlphaForDrag(
-            dragY = dismissOffsetY.value,
-            fadeDistancePx = fadeDistancePx,
-        )
+        loading = true
+        try {
+            rawBytes = withContext(Dispatchers.IO) { state.readRemoteDeviceFileBytes(devId, remotePath) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            errorMsg = "无法加载这张图片，请确认设备在线后重试"
+        } finally {
+            loading = false
+        }
+    }
 
-        Box(
-            Modifier
-                .fillMaxSize()
-                .onSizeChanged { containerSize = it },
-        ) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .layerBackdrop(viewerBackdrop)
-                    .background(Color.Black.copy(alpha = backdropAlpha))
-                    .pointerInput(ov) {
-                        detectTapGestures(
-                            onDoubleTap = {
-                                if (scale > 1.05f) {
-                                    scale = 1f
-                                    offset = Offset.Zero
-                                } else {
-                                    scale = 2.5f
-                                    offset = ImageViewerGestureMath.clampPanOffset(offset, 2.5f, containerSize)
-                                }
-                            },
-                        )
-                    }
-                    .pointerInput(ov, containerSize) {
-                        awaitEachGesture {
-                            awaitFirstDown(requireUnconsumed = false)
-                            var verticalDismissActive = false
-                            do {
-                                val event = awaitPointerEvent()
-                                val pressedCount = event.changes.count { it.pressed }
-                                if (pressedCount == 0) break
-                                val zoom = event.calculateZoom()
-                                val pan = event.calculatePan()
-                                if (zoom != 1f || scale > 1.02f || pressedCount > 1) {
-                                    verticalDismissActive = false
-                                    if (dismissOffsetY.value != 0f) {
-                                        scope.launch { dismissOffsetY.snapTo(0f) }
-                                    }
-                                    val nextScale = (scale * zoom).coerceIn(1f, 5f)
-                                    if (nextScale <= 1.02f) {
-                                        scale = 1f
-                                        offset = Offset.Zero
-                                    } else {
-                                        scale = nextScale
-                                        offset = ImageViewerGestureMath.clampPanOffset(
-                                            offset = offset + pan,
-                                            scale = nextScale,
-                                            containerSize = containerSize,
-                                        )
-                                    }
-                                    event.changes.forEach { it.consume() }
-                                } else if (abs(pan.y) > abs(pan.x) || verticalDismissActive) {
-                                    verticalDismissActive = true
-                                    scope.launch { dismissOffsetY.snapTo(dismissOffsetY.value + pan.y) }
-                                    event.changes.forEach { it.consume() }
-                                }
-                            } while (event.changes.any { it.pressed })
-
-                            if (verticalDismissActive && scale <= 1.02f) {
-                                if (ImageViewerGestureMath.shouldDismissOnVerticalRelease(dismissOffsetY.value, dismissThresholdPx)) {
-                                    onDismiss()
-                                } else {
-                                    scope.launch { dismissOffsetY.animateTo(0f, iosSpring(0.25f, 0.85f)) }
-                                }
-                            }
-                        }
-                    },
-            ) {
-                when {
-                    loading -> Box(Modifier.align(Alignment.Center)) { AASpinner(24.dp, color = Color.White) }
-                    bitmap != null -> Image(
-                        bitmap = bitmap,
-                        contentDescription = displayName,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                scaleX = scale
-                                scaleY = scale
-                                translationX = offset.x
-                                translationY = offset.y + dismissOffsetY.value
-                            },
-                    )
-                    else -> AAText(
-                        errorMsg ?: "无法解码图片内容",
-                        font = AAFonts.callout,
-                        color = Color.White.copy(alpha = 0.72f),
-                        align = TextAlign.Center,
-                        modifier = Modifier.align(Alignment.Center).padding(horizontal = 28.dp),
-                    )
-                }
-            }
-
-            // Top Liquid Glass Bar: `[×]` | centered title | `[Share]` (1:1 `ImageViewerViewController.swift:89`)
-            CompositionLocalProvider(LocalWebBackdrop provides viewerBackdrop) {
-                Row(
-                    Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .windowInsetsPadding(WindowInsets.statusBars)
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    GlassCircleButton(symbol = "X", label = "关闭", onClick = onDismiss)
-                    AAText(
-                        displayName,
-                        font = AAFonts.subheadline,
-                        weight = 600,
-                        color = Color.White,
-                        maxLines = 1,
-                        align = TextAlign.Center,
-                        modifier = Modifier.weight(1f),
-                    )
-                    GlassCircleButton(
-                        symbol = "square.and.arrow.up",
-                        label = "分享或保存",
-                        enabled = rawBytes != null && !loading,
-                        onClick = {
-                            val bytes = rawBytes ?: return@GlassCircleButton
-                            val ext = displayName.substringAfterLast('.', "png").lowercase()
-                            val mime = when (ext) {
-                                "jpg", "jpeg" -> "image/jpeg"
-                                "webp" -> "image/webp"
-                                "gif" -> "image/gif"
-                                else -> "image/png"
-                            }
-                            val safeName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "image.$ext" }
-                            scope.launch {
-                                // Must live under a root declared in `res/xml/file_paths.xml` (`cache/preview/`),
-                                // otherwise FileProvider refuses to build a content URI.
-                                val file = withContext(Dispatchers.IO) {
-                                    runCatching { FileIntentLauncher.writePreviewFile(context, safeName, bytes) }.getOrNull()
-                                }
-                                if (file == null || !FileIntentLauncher.shareFile(context, file, mime)) {
-                                    state.showToast("无法分享图片", "warning")
-                                }
-                            }
-                        },
-                    )
-                }
+    val bitmapState = produceState<ImageBitmap?>(initialValue = null, rawBytes) {
+        value = rawBytes?.let { bytes ->
+            withContext(Dispatchers.Default) {
+                runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
             }
         }
     }
-}
 
-@Composable
-private fun ToastOverlay(banner: ToastBanner?, onDismiss: () -> Unit) {
-    Box(
-        Modifier
-            .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.statusBars)
-            .padding(top = AAMetrics.toastTop, start = 16.dp, end = 16.dp),
-        contentAlignment = Alignment.TopCenter,
-    ) {
-        AnimatedVisibility(
-            visible = banner != null,
-            enter = fadeIn(AAMotion.iosTween(170)) + slideInVertically(iosSpring(0.24f, 0.90f)) { -it / 2 },
-            exit = fadeOut(AAMotion.iosTween(120)) + slideOutVertically(AAMotion.iosTween(120)) { -it / 2 },
-        ) {
-            RegisterGlassOverlay()
-            val current = banner ?: return@AnimatedVisibility
-            val accent = when (current.tone) {
-                "danger", "error" -> AA.colors.red
-                "warning" -> AA.colors.orange
-                "success" -> AA.colors.green
-                else -> AA.colors.label
+    GlassImageViewer(
+        title = displayName,
+        bitmap = bitmapState.value,
+        loading = loading,
+        errorMessage = errorMsg,
+        resetKey = ov,
+        shareEnabled = rawBytes != null && !loading,
+        onDismiss = onDismiss,
+        onShare = {
+            val bytes = rawBytes ?: return@GlassImageViewer
+            val ext = displayName.substringAfterLast('.', "png").lowercase()
+            val mime = when (ext) {
+                "jpg", "jpeg" -> "image/jpeg"
+                "webp" -> "image/webp"
+                "gif" -> "image/gif"
+                else -> "image/png"
             }
-            GlassCapsule(
-                minHeight = 38.dp,
-                horizontal = AAMetrics.toastPaddingHorizontal,
-                vertical = AAMetrics.toastPaddingVertical,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    AAText(current.message, font = AAFonts.footnote, color = accent, maxLines = 2)
-                    val label = current.actionLabel
-                    val action = current.onAction
-                    if (label != null && action != null) {
-                        AAText(
-                            text = label,
-                            font = AAFonts.footnote,
-                            weight = 600,
-                            color = AA.colors.label,
-                            modifier = Modifier.pressable(Press.Dim) {
-                                onDismiss()
-                                action()
-                            },
-                        )
-                    }
+            val safeName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "image.$ext" }
+            scope.launch {
+                val file = withContext(Dispatchers.IO) {
+                    runCatching { FileIntentLauncher.writePreviewFile(context, safeName, bytes) }.getOrNull()
+                }
+                if (file == null || !FileIntentLauncher.shareFile(context, file, mime)) {
+                    state.showToast("无法分享图片", "warning")
                 }
             }
-        }
-    }
+        },
+    )
 }
