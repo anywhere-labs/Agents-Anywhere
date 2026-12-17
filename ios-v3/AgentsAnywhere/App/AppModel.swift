@@ -501,6 +501,7 @@ final class AppModel {
 
     @ObservationIgnored var onChromePrefsChanged: (([String: JSONValue]) -> Void)?
     @ObservationIgnored var onPresentToast: ((_ message: String, _ tone: String, _ actionTitle: String?, _ onAction: (() -> Void)?) -> Void)?
+    @ObservationIgnored var onEnsurePushPermissionIfSupported: ((IosPushRoute) -> Void)?
 
     func showToast(
         _ message: String,
@@ -1073,7 +1074,7 @@ final class AppModel {
         observedConversation?.prepareForForegroundResume(awayDuration: awayDuration)
         await recoverConnections(forceWatcherRestart: true, awayDuration: awayDuration)
         if isSignedIn {
-            await syncPushRegistration()
+            await syncPushRegistration(ensureSystemPermission: true)
         }
     }
 
@@ -1142,12 +1143,19 @@ final class AppModel {
     func setPushEnabled(_ enabled: Bool) async {
         pushEnabledByUser = enabled
         UserDefaults.standard.set(enabled, forKey: "aa.v3.pushEnabled")
-        await syncPushRegistration()
+        await syncPushRegistration(ensureSystemPermission: enabled)
     }
 
-    func syncPushRegistration() async {
+    func syncPushRegistration(ensureSystemPermission: Bool = false) async {
         guard isSignedIn, let cid = try? await auth.clientID() else { return }
         pushState = await push.syncRegistration(clientID: cid, enabledByUser: pushEnabledByUser)
+        if ensureSystemPermission,
+           isSignedIn,
+           pushEnabledByUser,
+           pushState.activeRoute != .disabled
+        {
+            onEnsurePushPermissionIfSupported?(pushState.activeRoute)
+        }
     }
 
     /// Hydrates synced shared/collaborator notification preference (`GET /push/preferences`).
@@ -1404,7 +1412,10 @@ final class AppModel {
             currentDestination: destination,
             observedConversation: observedConversation,
             notifySharedActivity: notifySharedActivity,
-            currentUserID: currentUser?.id
+            currentUserID: currentUser?.id,
+            isSessionManuallyInterrupted: { [weak self] devID, sessID in
+                self?.interruptTracker.isRecentlyInterrupted(deviceID: devID, sessionID: sessID) ?? false
+            }
         )
     }
 
@@ -2329,7 +2340,7 @@ final class AppModel {
             }
         }
 
-        await syncPushRegistration()
+        await syncPushRegistration(ensureSystemPermission: true)
         Task { [weak self] in
             await self?.hydratePushPreferences()
         }

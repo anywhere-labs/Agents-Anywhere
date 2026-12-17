@@ -1977,16 +1977,25 @@ enum SidebarTimeFormatter {
         var week: [MergedSessionItem] = []
         var older: [MergedSessionItem] = []
 
+        let todaySec = startOfToday.timeIntervalSinceReferenceDate
+        let yesterdaySec = startOfYesterday.timeIntervalSinceReferenceDate
+        let last7DaysSec = startOfLast7Days.timeIntervalSinceReferenceDate
+
         for item in sessions {
             guard let d = parseDate(item.updatedAt) else {
                 older.append(item)
                 continue
             }
-            if d >= startOfToday {
+            // Compare raw time intervals instead of `Date.>=` / `Date.<=`:
+            // Xcode 27.3 SDK marks those operators `@backDeployed(before: iOS 27.2)`, which
+            // weak-imports `_$s10Foundation4DateV2geoiySbAC_ACtFZ` and crashes at 0x0 on early
+            // iOS 27.2 betas whose Foundation doesn't export the symbol yet.
+            let sec = d.timeIntervalSinceReferenceDate
+            if sec >= todaySec {
                 today.append(item)
-            } else if d >= startOfYesterday {
+            } else if sec >= yesterdaySec {
                 yesterday.append(item)
-            } else if d >= startOfLast7Days {
+            } else if sec >= last7DaysSec {
                 week.append(item)
             } else {
                 older.append(item)

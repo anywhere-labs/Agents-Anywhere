@@ -67,8 +67,8 @@ struct LiveActivityTests {
         #expect(ctx.agentID == nil)
         #expect(ctx.agentName == nil)
         #expect(state.encrypted == true)
-        #expect(state.title == "加密设备 · Mac Studio")
-        #expect(state.detail?.contains("secret") == false)
+        #expect(state.title == "已加密")
+        #expect(state.detail == nil)
         #expect(state.todoDone == 0)
         #expect(state.todoTotal == 0)
         #expect(state.hasTodoProgress == false)
@@ -206,5 +206,183 @@ struct LiveActivityTests {
         var e = a
         e.phase = .waitingApproval
         #expect(!a.hasSameVisibleContent(as: e))
+    }
+
+    @Test("Decodes server-v3 running todo progress APNs payload and handles null detail safely")
+    func decodesRunningTodoProgressAndNullDetail() throws {
+        let todoJSON = """
+        {
+          "phase": "running",
+          "title": "联调推送与灵动岛",
+          "detail": "正在执行：验证 Todo 后台推送",
+          "todo_done": 2,
+          "todo_total": 5,
+          "started_at_epoch": 1797029800.0,
+          "updated_at_epoch": 1797030050.0,
+          "encrypted": false
+        }
+        """
+        let decoded = try JSONDecoder().decode(SessionActivityState.self, from: Data(todoJSON.utf8))
+        #expect(decoded.phase == .running)
+        #expect(decoded.hasTodoProgress == true)
+        #expect(decoded.todoDone == 2)
+        #expect(decoded.todoTotal == 5)
+        #expect(decoded.detail == "正在执行：验证 Todo 后台推送")
+
+        let nullDetailJSON = """
+        {
+          "phase": "running",
+          "title": "已加密",
+          "detail": null,
+          "todo_done": 0,
+          "todo_total": 0,
+          "started_at_epoch": 1797029800.0,
+          "updated_at_epoch": 1797030050.0,
+          "encrypted": true
+        }
+        """
+        let encryptedDecoded = try JSONDecoder().decode(SessionActivityState.self, from: Data(nullDetailJSON.utf8))
+        #expect(encryptedDecoded.encrypted == true)
+        #expect(encryptedDecoded.title == "已加密")
+        #expect(encryptedDecoded.detail == nil)
+        #expect(encryptedDecoded.hasTodoProgress == false)
+    }
+
+    @Test("LiveActivityLifecyclePlanner never updates ended/retained/zombie activities and handles cross-device interrupts")
+    func lifecyclePlannerPreventsDeadlocksAndHandlesInterrupts() {
+        let ctx = SessionActivityStaticContext(
+            deviceID: "dev-1",
+            deviceName: "Mac Studio",
+            deviceColor: "blue",
+            sessionID: "s-1",
+            agentID: "claude",
+            agentName: "Claude Code",
+            encrypted: false,
+            startedAtEpoch: 1000
+        )
+        let runningState = SessionActivityState(
+            phase: .running,
+            title: "Task",
+            detail: nil,
+            startedAtEpoch: 1000,
+            updatedAtEpoch: 1010,
+            encrypted: false
+        )
+        let completedState = SessionActivityState(
+            phase: .completed,
+            title: "Task",
+            detail: "回复已完成",
+            startedAtEpoch: 1000,
+            updatedAtEpoch: 1050,
+            encrypted: false
+        )
+
+        // 1. Live active activity with matching static context updates in place.
+        let inPlace = LiveActivityLifecyclePlanner.planStartOrUpdate(
+            tracked: LiveActivityTrackedSnapshot(
+                activeActivityID: "act-1",
+                activeSessionKey: "dev-1:s-1",
+                activeContext: ctx,
+                activeState: runningState
+            ),
+            targetKey: "dev-1:s-1",
+            targetContext: ctx,
+            isSystemActivityActive: true,
+            isAppForeground: true
+        )
+        #expect(inPlace == .updateInPlace(activityID: "act-1"))
+
+        // 2. After finishActivityWithRetention, activeActivityID is nil and retainedEndedActivityID holds act-1:
+        //    starting a new turn on the SAME session MUST dismiss retained act-1 and request a brand-new activity.
+        let afterRetention = LiveActivityLifecyclePlanner.planStartOrUpdate(
+            tracked: LiveActivityTrackedSnapshot(
+                activeActivityID: nil,
+                activeSessionKey: nil,
+                activeContext: nil,
+                activeState: nil,
+                retainedEndedActivityID: "act-1"
+            ),
+            targetKey: "dev-1:s-1",
+            targetContext: ctx,
+            isSystemActivityActive: false,
+            isAppForeground: true
+        )
+        #expect(afterRetention == .replaceAndRequest(idsToEnd: ["act-1"]))
+
+        // 3. Zombie guard: if APNs event="end" terminated act-1 in background (`isSystemActivityActive == false`),
+        //    NEVER reuse act-1 even if local state still had it; replace & request fresh instead.
+        let zombieEnded = LiveActivityLifecyclePlanner.planStartOrUpdate(
+            tracked: LiveActivityTrackedSnapshot(
+                activeActivityID: "act-1",
+                activeSessionKey: "dev-1:s-1",
+                activeContext: ctx,
+                activeState: runningState
+            ),
+            targetKey: "dev-1:s-1",
+            targetContext: ctx,
+            isSystemActivityActive: false,
+            isAppForeground: true
+        )
+        #expect(zombieEnded == .replaceAndRequest(idsToEnd: ["act-1"]))
+
+        // 4. Terminal state guard: even if activeState were somehow terminal, never update in-place.
+        let terminalState = LiveActivityLifecyclePlanner.planStartOrUpdate(
+            tracked: LiveActivityTrackedSnapshot(
+                activeActivityID: "act-1",
+                activeSessionKey: "dev-1:s-1",
+                activeContext: ctx,
+                activeState: completedState
+            ),
+            targetKey: "dev-1:s-1",
+            targetContext: ctx,
+            isSystemActivityActive: true,
+            isAppForeground: true
+        )
+        #expect(terminalState == .replaceAndRequest(idsToEnd: ["act-1"]))
+
+        // 5. Background replacement defers Activity.request until foreground while still cleaning old IDs.
+        let bgDefer = LiveActivityLifecyclePlanner.planStartOrUpdate(
+            tracked: LiveActivityTrackedSnapshot(
+                activeActivityID: "act-1",
+                activeSessionKey: "dev-1:s-1",
+                activeContext: ctx,
+                activeState: runningState
+            ),
+            targetKey: "dev-1:s-2",
+            targetContext: SessionActivityStaticContext(
+                deviceID: "dev-1",
+                deviceName: "Mac Studio",
+                deviceColor: "blue",
+                sessionID: "s-2",
+                agentID: "claude",
+                agentName: "Claude Code",
+                encrypted: false,
+                startedAtEpoch: 1200
+            ),
+            isSystemActivityActive: true,
+            isAppForeground: false
+        )
+        #expect(bgDefer == .deferUntilForeground(idsToEnd: ["act-1"]))
+
+        // 6. Manual interrupt (local or cross-device on/after turn start) dismisses immediately without "已完成".
+        #expect(LiveActivityLifecyclePlanner.shouldDismissImmediatelyOnTurnEnd(
+            isViewingNow: false,
+            isLocallyInterrupted: true,
+            lastInterruptedAtEpoch: nil,
+            turnStartedAtEpoch: 1000
+        ) == true)
+        #expect(LiveActivityLifecyclePlanner.shouldDismissImmediatelyOnTurnEnd(
+            isViewingNow: false,
+            isLocallyInterrupted: false,
+            lastInterruptedAtEpoch: 1045,
+            turnStartedAtEpoch: 1000
+        ) == true)
+        // Stale interrupt from an earlier turn does not suppress completion retention of a newer turn.
+        #expect(LiveActivityLifecyclePlanner.shouldDismissImmediatelyOnTurnEnd(
+            isViewingNow: false,
+            isLocallyInterrupted: false,
+            lastInterruptedAtEpoch: 950,
+            turnStartedAtEpoch: 1000
+        ) == false)
     }
 }

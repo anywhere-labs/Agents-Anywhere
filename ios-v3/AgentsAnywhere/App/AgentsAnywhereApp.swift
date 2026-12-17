@@ -16,18 +16,9 @@ struct AgentsAnywhereApp: App {
             RootContainerView(model: model, appDelegate: appDelegate)
                 .preferredColorScheme(model.appearance.colorScheme)
                 .task {
-                    appDelegate.appModel = model
+                    appDelegate.attachAppModel(model)
                     await model.bootstrap()
-                    if model.isSignedIn && model.pushEnabledByUser {
-                        #if DEBUG
-                        let skipPush = DebugLaunch.shouldSkipPushPrompt
-                        #else
-                        let skipPush = false
-                        #endif
-                        if !skipPush {
-                            appDelegate.requestPushPermissionsAndRegister()
-                        }
-                    }
+                    appDelegate.consumePendingPushDestinationIfReady()
                     #if DEBUG
                     if let demoMode = ProcessInfo.processInfo.environment["AA_DEBUG_LIVE_ACTIVITY"],
                        !demoMode.isEmpty {
@@ -51,6 +42,13 @@ struct AgentsAnywhereApp: App {
                 .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { userActivity in
                     if let url = userActivity.webpageURL {
                         model.handleDeepLinkURL(url)
+                    }
+                }
+                .onChange(of: model.hasActiveWorkspace) { _, isActive in
+                    if isActive {
+                        appDelegate.consumePendingPushDestinationIfReady()
+                    } else {
+                        appDelegate.clearPendingPushDestination()
                     }
                 }
                 .onChange(of: scenePhase) { _, newPhase in

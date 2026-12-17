@@ -81,6 +81,80 @@ public struct PushNotificationDestination: Sendable, Hashable {
     }
 }
 
+/// Buffers a tapped notification destination during cold launch (before `AppModel` is attached and
+/// workspace auth has resolved), then delivers it once the workspace is ready.
+public struct PendingPushDestinationQueue: Sendable, Equatable {
+    public private(set) var pending: PushNotificationDestination?
+
+    public init() {}
+
+    /// Returns `destination` immediately when `isWorkspaceReady` is `true`, otherwise retains the
+    /// latest tapped destination until `consumeIfReady(isWorkspaceReady: true)` is called.
+    @discardableResult
+    public mutating func enqueue(
+        _ destination: PushNotificationDestination,
+        isWorkspaceReady: Bool
+    ) -> PushNotificationDestination? {
+        if isWorkspaceReady {
+            pending = nil
+            return destination
+        }
+        pending = destination
+        return nil
+    }
+
+    /// Consumes and returns the buffered destination once the workspace is ready.
+    public mutating func consumeIfReady(isWorkspaceReady: Bool) -> PushNotificationDestination? {
+        guard isWorkspaceReady, let destination = pending else { return nil }
+        pending = nil
+        return destination
+    }
+
+    public mutating func clear() {
+        pending = nil
+    }
+}
+
+public enum PushPermissionDecisionStatus: Sendable, Equatable {
+    case notDetermined
+    case denied
+    case authorized
+    case provisional
+    case ephemeral
+}
+
+public enum PushPermissionAction: Sendable, Equatable {
+    /// Do nothing (signed out, user disabled notifications, server has no push route, or OS permission denied).
+    case none
+    /// First-time prompt: ask iOS for alert/badge/sound authorization, then register for APNs.
+    case requestAuthorizationAndRegister
+    /// Permission already granted: silently ensure `registerForRemoteNotifications()` is active without prompting.
+    case registerForRemoteNotificationsSilently
+}
+
+public enum PushPermissionPolicy {
+    /// Determines whether the app should prompt for system notification permission or silently
+    /// refresh APNs registration based on auth state, user toggle, server capability, and OS status.
+    public static func action(
+        isSignedIn: Bool,
+        pushEnabledByUser: Bool,
+        activeRoute: IosPushRoute,
+        authorizationStatus: PushPermissionDecisionStatus
+    ) -> PushPermissionAction {
+        guard isSignedIn, pushEnabledByUser, activeRoute != .disabled else {
+            return .none
+        }
+        switch authorizationStatus {
+        case .notDetermined:
+            return .requestAuthorizationAndRegister
+        case .authorized, .provisional, .ephemeral:
+            return .registerForRemoteNotificationsSilently
+        case .denied:
+            return .none
+        }
+    }
+}
+
 public protocol PushTokenRegistrar: Sendable {
     func fetchPushConfig() async throws -> PushConfigResponse
     func putPushToken(clientID: String, token: String, label: String?) async throws
