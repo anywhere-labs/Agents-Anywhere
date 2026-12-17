@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -22,12 +23,14 @@ import androidx.compose.ui.unit.dp
 
 /**
  * Standardized iOS-style rounded input field using G2 continuous corners and theme tokens.
+ * Supply [label] for labeled form rows; omit for standalone inline fields.
  */
 @Composable
 fun GlassTextField(
     value: String,
     onValueChange: (String) -> Unit,
     modifier: Modifier = Modifier,
+    label: String? = null,
     placeholder: String = "",
     enabled: Boolean = true,
     singleLine: Boolean = true,
@@ -44,35 +47,45 @@ fun GlassTextField(
     val c = UIKit.colors
     val fontResolver = LocalUiFontFamilyResolver.current
     val shape = continuousRect(cornerRadius)
-    Row(
-        modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(containerColor)
-            .border(0.75.dp, borderColor, shape)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        leading?.invoke()
-        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-            if (value.isEmpty() && placeholder.isNotBlank()) {
-                UIKitText(placeholder, font = UIKitFonts.body, color = c.tertiaryLabel, maxLines = 1)
+    val fieldRow: @Composable (Modifier) -> Unit = { rowMod ->
+        Row(
+            rowMod
+                .fillMaxWidth()
+                .clip(shape)
+                .background(containerColor)
+                .border(0.75.dp, borderColor, shape)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            leading?.invoke()
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                if (value.isEmpty() && placeholder.isNotBlank()) {
+                    UIKitText(placeholder, font = UIKitFonts.body, color = c.tertiaryLabel, maxLines = 1)
+                }
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    enabled = enabled,
+                    singleLine = singleLine,
+                    keyboardOptions = keyboardOptions,
+                    keyboardActions = keyboardActions,
+                    visualTransformation = visualTransformation,
+                    textStyle = UIKitFonts.body.style(color = if (enabled) c.label else c.secondaryLabel, mono = mono, fontResolver = fontResolver),
+                    cursorBrush = SolidColor(c.label),
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
-            BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                enabled = enabled,
-                singleLine = singleLine,
-                keyboardOptions = keyboardOptions,
-                keyboardActions = keyboardActions,
-                visualTransformation = visualTransformation,
-                textStyle = UIKitFonts.body.style(color = if (enabled) c.label else c.secondaryLabel, mono = mono, fontResolver = fontResolver),
-                cursorBrush = SolidColor(c.label),
-                modifier = Modifier.fillMaxWidth(),
-            )
+            trailing?.invoke()
         }
-        trailing?.invoke()
+    }
+    if (!label.isNullOrBlank()) {
+        Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            UIKitText(label, font = UIKitFonts.footnote, color = c.secondaryLabel)
+            fieldRow(Modifier)
+        }
+    } else {
+        fieldRow(modifier)
     }
 }
 
@@ -84,10 +97,11 @@ fun GlassSearchField(
     value: String,
     onValueChange: (String) -> Unit,
     modifier: Modifier = Modifier,
-    placeholder: String = "搜索",
+    placeholder: String = LocalUIKitStrings.current.searchPlaceholder,
     containerColor: Color = UIKit.colors.sheetCard,
 ) {
     val c = UIKit.colors
+    val strings = LocalUIKitStrings.current
     val fontResolver = LocalUiFontFamilyResolver.current
     Row(
         modifier
@@ -115,7 +129,7 @@ fun GlassSearchField(
         if (value.isNotEmpty()) {
             Box(
                 Modifier
-                    .pressable(Press.Dim, label = "清空搜索") { onValueChange("") }
+                    .pressable(Press.Dim, label = strings.clearSearch) { onValueChange("") }
                     .padding(2.dp),
             ) {
                 UIKitSymbol("X", size = 15.dp, tint = c.secondaryLabel)

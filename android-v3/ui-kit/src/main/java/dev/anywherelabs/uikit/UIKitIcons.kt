@@ -11,7 +11,7 @@ import androidx.compose.ui.unit.dp
 
 /**
  * Host-injectable icon resolver so `:ui-kit` stays decoupled from application icon registries.
- * Built-in core chrome vectors ([UIKitBuiltinIcons]) are always available as fallback even without a resolver.
+ * Built-in core chrome vectors are always available as fallback even without a host resolver.
  */
 fun interface SymbolResolver {
     fun resolve(name: String): ImageVector?
@@ -19,8 +19,8 @@ fun interface SymbolResolver {
 
 val LocalSymbolResolver = staticCompositionLocalOf<SymbolResolver?> { null }
 
-/** Minimal standalone chrome vectors built into `:ui-kit` (close, back, chevrons, check, alert shield). */
-object UIKitBuiltinIcons {
+/** Minimal standalone chrome vectors built into `:ui-kit` (close, back, chevrons, check, search, share, alert shield). */
+internal object UIKitBuiltinIcons {
     private val cache = mutableMapOf<String, ImageVector>()
 
     fun getOrNull(name: String): ImageVector? {
@@ -30,6 +30,8 @@ object UIKitBuiltinIcons {
             "chevron.right" -> "ChevronRight"
             "chevron.down" -> "ChevronDown"
             "checkmark" -> "Check"
+            "magnifyingglass" -> "Search"
+            "square.and.arrow.up", "Share" -> "Share"
             else -> name
         }
         cache[canonical]?.let { return it }
@@ -39,6 +41,19 @@ object UIKitBuiltinIcons {
             "ChevronRight" -> strokeIcon("ChevronRight", 2f, "m9 18 6-6-6-6")
             "ChevronDown" -> strokeIcon("ChevronDown", 2f, "m6 9 6 6 6-6")
             "Check" -> strokeIcon("Check", 2f, "M20 6 9 17l-5-5")
+            "Search" -> strokeIcon(
+                "Search",
+                2f,
+                "M11 3a8 8 0 1 0 0 16 8 8 0 0 0 0-16z",
+                "m21 21-4.3-4.3",
+            )
+            "Share" -> strokeIcon(
+                "Share",
+                2f,
+                "M12 3v12",
+                "m8 7 4-4 4 4",
+                "M4 13v6a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6",
+            )
             "ShieldAlert" -> strokeIcon(
                 "ShieldAlert",
                 2f,

@@ -127,22 +127,18 @@ internal object IOSSoftEdge {
 }
 
 /**
- * Pure geometry & scroll-activation policy for the Sidebar top `.soft` blur edge (unit-tested in
- * `SoftEdgeOpticsTest`, aligned 1:1 with iOS `527fa2d42`):
- * - Restores dual-scale `.soft` progressive blur across the status bar & `Agents Anywhere` wordmark.
- * - Strictly caps the total blur + scrim height at `topHeaderHeight - 2dp` so at `scrollY = 0`
- *   the first row (`+ 新对话` / `← 返回工作台`) sits completely outside the blur/scrim zone with zero
- *   blur, zero dimming, and zero halo bleed.
- * - Ramps visibility alpha smoothly `0f -> 1f` across the first `10dp` of scroll strictly in the
+ * Pure geometry & scroll-activation policy for a sidebar top `.soft` blur edge:
+ * - Applies dual-scale `.soft` progressive blur across the status bar and floating header title.
+ * - Caps total blur + scrim height strictly above row 1 (`topHeaderHeight - 1dp`) so at `scrollY = 0`
+ *   the first list item sits completely outside the blur/scrim zone with zero dimming or halo bleed.
+ * - Ramps visibility alpha smoothly `0f -> 1f` across the first `12dp` of scroll strictly in the
  *   Draw phase (zero recompositions, zero GPU blur passes when the drawer opens at `scrollY = 0`).
- * - Bottom edge has NO blur and NO fade mask: scrolling rows extend full-bleed to screen bottom.
  */
 object SidebarEdgePolicy {
     const val TOP_HEADER_BELOW_STATUS_DP = 60f
     const val TOP_CLEARANCE_ABOVE_FIRST_ROW_DP = 1f
-    /** Keeps full-strength `.soft` blur across the entire status bar + `Agents Anywhere` glyph body
-     *  (`statusTop + 4dp .. 36dp`), then smoothly feathers across a 23dp cosine S-curve to exact 0
-     *  strictly above row 1 (`+ 新对话` / `← 返回工作台` at `statusTop + 60dp`). */
+    /** Keeps full-strength `.soft` blur across the status bar and header glyph body (`statusTop + 4dp..36dp`),
+     *  then feathers across a 23dp cosine S-curve to exact 0 strictly above row 1 (`statusTop + 60dp`). */
     const val TOP_PLATEAU_BELOW_STATUS_DP = 36f
     const val SCROLL_ACTIVATION_SPAN_DP = 12f
 

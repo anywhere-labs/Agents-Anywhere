@@ -1,117 +1,212 @@
 package dev.anywherelabs.uikit
 
-import androidx.compose.runtime.mutableFloatStateOf
-
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
 import android.os.PowerManager
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import kotlin.math.abs
 
 /**
- * How glass is drawn, read by every glass component through `LocalGlassMode` (never per component):
- *  - Blur: glass blurs what is under it: the thread (Kyant backdrop over the WebView's hardware layer) or native
- *    content (RenderEffect), Android 12+.
- *  - Off: opaque solid colours + highlight stroke + shadow, same shapes and sizes, and nothing is recorded.
+ * Effective Liquid Glass rendering mode read by glass surfaces via [LocalGlassMode]:
+ * - [Blur]: real-time optical refraction + hardware Gaussian blur (Android 12+).
+ * - [Off]: opaque solid surfaces + calibrated highlight stroke + drop shadow, zero backdrop recording.
  */
 enum class GlassMode { Blur, Off }
 
 /**
- * The 「毛玻璃效果」 setting (SharedPreferences), the API level and power saver combined into the effective mode.
- * Changes apply at once (Compose state).
+ * Persistence-agnostic snapshot of user-configurable Liquid Glass preferences.
+ * Host apps supply their own [GlassConfigStore] (e.g. SharedPreferences or DataStore) so `:ui-kit`
+ * stays decoupled from application storage filenames and key schemas.
  */
-class GlassSettings(private val context: Context) {
-    private val prefs = context.getSharedPreferences("aa.glass", Context.MODE_PRIVATE)
-    private val power = context.getSystemService(PowerManager::class.java)
+@Immutable
+data class GlassConfig(
+    val enabled: Boolean = true,
+    val ignorePowerSaver: Boolean = false,
+    val frost: Float = DEFAULT_FROST,
+    val sheetGlass: Boolean = true,
+    val softEdge: Boolean = true,
+) {
+    fun normalized(): GlassConfig = copy(
+        frost = frost.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: DEFAULT_FROST,
+    )
 
-    /** Below Android 12 there is no RenderEffect: the switch is shown disabled. */
+    companion object {
+        const val DEFAULT_FROST: Float = 0.5f
+    }
+}
+
+/** Storage adapter injected by host applications to persist [GlassConfig]. */
+interface GlassConfigStore {
+    fun load(): GlassConfig
+    fun save(config: GlassConfig)
+}
+
+/** Default ephemeral [GlassConfigStore] for standalone samples, previews, and tests. */
+class InMemoryGlassConfigStore(initial: GlassConfig = GlassConfig()) : GlassConfigStore {
+    private var current: GlassConfig = initial.normalized()
+    override fun load(): GlassConfig = current
+    override fun save(config: GlassConfig) {
+        current = config.normalized()
+    }
+}
+
+/**
+ * Runtime Liquid Glass state holder combining host-persisted [GlassConfig], API level,
+ * system power-saver status, and accessibility contrast / reduced-motion overrides.
+ */
+class GlassSettings(
+    private val context: Context,
+    private val store: GlassConfigStore = InMemoryGlassConfigStore(),
+) {
+    private val power: PowerManager? = context.getSystemService(PowerManager::class.java)
+    private val initial: GlassConfig = store.load().normalized()
+
+    /** Below Android 12 there is no RenderEffect blur pipeline. */
     val supported: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
-    var enabled by mutableStateOf(prefs.getBoolean("enabled", true)); private set
-    var ignorePowerSaver by mutableStateOf(prefs.getBoolean("ignorePowerSaver", false)); private set
+    var enabled by mutableStateOf(initial.enabled); private set
+    var ignorePowerSaver by mutableStateOf(initial.ignorePowerSaver); private set
+
     /**
-     * Liquid Glass tint/opacity level in `0…1`, aligned 1:1 with iOS 27's `UIViewGlassGetTintAmount`:
-     * - `0.0`: Clear (「透明」— lowest blur & lowest veil, crisp edge refraction)
-     * - `0.5`: Default (「默认」— Apple's standard Liquid Glass balance)
-     * - `1.0`: Tinted (「色调」— strongest blur & highest opacity veil for maximum contrast)
+     * Liquid Glass tint/opacity level in `0..1`, aligned with iOS 27 `UIViewGlassGetTintAmount`:
+     * - `0.0`: Clear (lowest blur & veil, crisp edge refraction)
+     * - `0.5`: Default (standard Liquid Glass balance)
+     * - `1.0`: Tinted (strongest blur & highest opacity veil for maximum contrast)
      */
-    private var frostSaved by mutableFloatStateOf(prefs.getFloat("frost", DEFAULT_FROST).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: DEFAULT_FROST)
+    private var frostSaved by mutableFloatStateOf(initial.frost)
     var frostOverride by mutableStateOf<Float?>(null)
     val frost: Float get() = frostOverride ?: frostSaved
-    val isDefaultFrost: Boolean get() = kotlin.math.abs(frost - DEFAULT_FROST) < 0.015f
+    val isDefaultFrost: Boolean get() = abs(frost - DEFAULT_FROST) < 0.015f
 
-    /** Localized label matching iOS 27 `LIQUID_GLASS_TINT_DESCRIPTION_*` stops. */
-    fun frostDescription(value: Float = frost): String = when {
-        value < 0.12f -> "透明"
-        value < 0.45f -> "更透明"
-        value <= 0.55f -> "默认"
-        value < 0.88f -> "色调更深"
-        else -> "色调"
+    /** Localized frost stop label using [strings] (defaults to [UIKitDefaultStrings]). */
+    fun frostDescription(
+        value: Float = frost,
+        strings: UIKitStrings = UIKitDefaultStrings,
+    ): String = when {
+        value < 0.12f -> strings.frostClear
+        value < 0.45f -> strings.frostMoreClear
+        value <= 0.55f -> strings.frostDefault
+        value < 0.88f -> strings.frostMoreTinted
+        else -> strings.frostTinted
     }
-    /**
-     * Glass on the sheets and menus (「面板和菜单的玻璃」). Separate from the main switch because it costs the most power:
-     * the whole screen (sidebar + conversation) is recorded and a sheet-sized area blurred every frame. Off: sheets and
-     * menus are opaque and the screen is not recorded; the toolbar, composer and approval dock keep their glass.
-     */
-    private var sheetGlassSaved by mutableStateOf(prefs.getBoolean("sheetGlass", true))
-    /** Debug override (`--es sheet_glass on|off`) for this launch; touching the switch clears it. */
+
+    /** Whether floating modal sheets/menus also sample live root backdrop blur. */
+    private var sheetGlassSaved by mutableStateOf(initial.sheetGlass)
     var sheetGlassOverride by mutableStateOf<Boolean?>(null)
     val sheetGlass: Boolean get() = sheetGlassOverride ?: sheetGlassSaved
-    /**
-     * Progressive soft edge blur & eased fade (`TopEdge` / `BottomEdge`, 「柔和边缘效果」).
-     * When off, edges stay crisp with zero edge blur shader cost while floating Liquid Glass buttons
-     * continue refracting the unblurred content beneath them.
-     */
-    private var softEdgeSaved by mutableStateOf(prefs.getBoolean("softEdge", true))
+
+    /** Progressive soft-edge blur & cosine fade for [TopEdge] / [BottomEdge]. */
+    private var softEdgeSaved by mutableStateOf(initial.softEdge)
     var softEdgeOverride by mutableStateOf<Boolean?>(null)
     val softEdge: Boolean get() = softEdgeOverride ?: softEdgeSaved
-    var powerSave by mutableStateOf(power.isPowerSaveMode); private set
-    /** Debug override (`--es glass blur|tint`). */
+
+    var powerSave by mutableStateOf(power?.isPowerSaveMode == true); private set
+
+    /** Optional runtime override (`"blur"` / `"tint"` / `"off"`), e.g. from debug launch extras. */
     var debugOverride by mutableStateOf<String?>(null)
 
     init {
-        ContextCompat.registerReceiver(context, object : BroadcastReceiver() {
-            override fun onReceive(c: Context, intent: Intent) { powerSave = power.isPowerSaveMode }
-        }, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
+        runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                object : BroadcastReceiver() {
+                    override fun onReceive(c: Context, intent: Intent) {
+                        powerSave = power?.isPowerSaveMode == true
+                    }
+                },
+                IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        }
     }
 
-    /** System contrast raised (Android 14+) or animations removed: solid colours, like iOS "Reduce Transparency". */
+    /** System high-contrast (Android 14+) or reduced-motion: fall back to solid high-contrast surfaces. */
     var accessibilitySolid by mutableStateOf(false); private set
 
     fun refreshAccessibility() {
-        val contrast = if (Build.VERSION.SDK_INT >= 34) context.getSystemService(android.app.UiModeManager::class.java).contrast else 0f
-        val animations = android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        val contrast = if (Build.VERSION.SDK_INT >= 34) {
+            context.getSystemService(android.app.UiModeManager::class.java)?.contrast ?: 0f
+        } else {
+            0f
+        }
+        val animations = android.provider.Settings.Global.getFloat(
+            context.contentResolver,
+            android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+            1f,
+        )
         accessibilitySolid = contrast > 0f || animations == 0f
     }
 
     val pausedForPowerSaver: Boolean get() = supported && enabled && powerSave && !ignorePowerSaver
 
-    val mode: GlassMode get() {
-        when (debugOverride) {
-            "tint", "off" -> return GlassMode.Off
-            "blur" -> return if (supported) GlassMode.Blur else GlassMode.Off
+    val mode: GlassMode
+        get() {
+            when (debugOverride) {
+                "tint", "off" -> return GlassMode.Off
+                "blur" -> return if (supported) GlassMode.Blur else GlassMode.Off
+            }
+            return if (!supported || !enabled || pausedForPowerSaver || accessibilitySolid) GlassMode.Off else GlassMode.Blur
         }
-        return if (!supported || !enabled || pausedForPowerSaver || accessibilitySolid) GlassMode.Off else GlassMode.Blur
+
+    fun snapshot(): GlassConfig = GlassConfig(
+        enabled = enabled,
+        ignorePowerSaver = ignorePowerSaver,
+        frost = frostSaved,
+        sheetGlass = sheetGlassSaved,
+        softEdge = softEdgeSaved,
+    )
+
+    private fun persist() {
+        store.save(snapshot())
     }
 
-    fun updateEnabled(value: Boolean) { debugOverride = null; enabled = value; prefs.edit().putBoolean("enabled", value).apply() }
-    fun updateSheetGlass(value: Boolean) { sheetGlassOverride = null; sheetGlassSaved = value; prefs.edit().putBoolean("sheetGlass", value).apply() }
-    fun updateSoftEdge(value: Boolean) { softEdgeOverride = null; softEdgeSaved = value; prefs.edit().putBoolean("softEdge", value).apply() }
+    fun updateEnabled(value: Boolean) {
+        debugOverride = null
+        enabled = value
+        persist()
+    }
+
+    fun updateSheetGlass(value: Boolean) {
+        sheetGlassOverride = null
+        sheetGlassSaved = value
+        persist()
+    }
+
+    fun updateSoftEdge(value: Boolean) {
+        softEdgeOverride = null
+        softEdgeSaved = value
+        persist()
+    }
+
     fun updateFrost(value: Float) {
         if (!value.isFinite()) return
         frostOverride = null
         frostSaved = value.coerceIn(0f, 1f)
-        prefs.edit().putFloat("frost", frostSaved).apply()
+        persist()
     }
+
     fun resetFrost() = updateFrost(DEFAULT_FROST)
-    fun updateIgnorePowerSaver(value: Boolean) { ignorePowerSaver = value; prefs.edit().putBoolean("ignorePowerSaver", value).apply() }
+
+    fun updateIgnorePowerSaver(value: Boolean) {
+        ignorePowerSaver = value
+        persist()
+    }
 
     companion object {
-        const val DEFAULT_FROST = 0.5f
+        const val DEFAULT_FROST: Float = GlassConfig.DEFAULT_FROST
     }
 }
+
+/** Composable convenience resolving [GlassSettings.frostDescription] with [LocalUIKitStrings]. */
+@Composable
+fun GlassSettings.localizedFrostDescription(value: Float = frost): String =
+    frostDescription(value = value, strings = LocalUIKitStrings.current)

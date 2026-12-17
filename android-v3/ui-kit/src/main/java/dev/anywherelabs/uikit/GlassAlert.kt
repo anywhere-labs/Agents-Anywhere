@@ -244,10 +244,10 @@ fun GlassConfirmDialog(
     title: String,
     message: String? = null,
     confirmLabel: String,
-    cancelLabel: String = "取消",
+    cancelLabel: String = LocalUIKitStrings.current.cancel,
     destructive: Boolean = false,
     busy: Boolean = false,
-    busyLabel: String = "处理中…",
+    busyLabel: String = LocalUIKitStrings.current.busy,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {

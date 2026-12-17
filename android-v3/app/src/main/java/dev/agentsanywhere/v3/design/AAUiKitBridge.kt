@@ -28,7 +28,6 @@ import dev.anywherelabs.uikit.GlassToolbarGroup as UIKitGlassToolbarGroup
 import dev.anywherelabs.uikit.LocalBackdropFreeze as UIKitLocalBackdropFreeze
 import dev.anywherelabs.uikit.LocalContentColor as UIKitLocalContentColor
 import dev.anywherelabs.uikit.LocalDark as UIKitLocalDark
-import dev.anywherelabs.uikit.LocalFrostedSource as UIKitLocalFrostedSource
 import dev.anywherelabs.uikit.LocalGlassFrost as UIKitLocalGlassFrost
 import dev.anywherelabs.uikit.LocalGlassMode as UIKitLocalGlassMode
 import dev.anywherelabs.uikit.LocalGlassOverlayCount as UIKitLocalGlassOverlayCount
@@ -94,11 +93,9 @@ typealias AAMotion = UIKitMotion
 typealias GlassKind = dev.anywherelabs.uikit.GlassKind
 typealias GlassMode = dev.anywherelabs.uikit.GlassMode
 typealias GlassSettings = dev.anywherelabs.uikit.GlassSettings
-typealias IOSLiquidGlass = dev.anywherelabs.uikit.IOSLiquidGlass
 typealias BackdropFreezeState = dev.anywherelabs.uikit.BackdropFreezeState
 typealias OverlayCount = dev.anywherelabs.uikit.OverlayCount
 typealias GlassOverlayCount = dev.anywherelabs.uikit.GlassOverlayCount
-typealias FrostedSource = dev.anywherelabs.uikit.FrostedSource
 typealias AASheetPortalState = dev.anywherelabs.uikit.SheetPortalState
 typealias AAModalPortalState = dev.anywherelabs.uikit.ModalPortalState
 typealias MenuItem = dev.anywherelabs.uikit.MenuItem
@@ -120,7 +117,6 @@ val LocalNestedGlass get() = UIKitLocalNestedGlass
 val LocalGlassFrost get() = UIKitLocalGlassFrost
 val LocalGlassSoftEdge get() = UIKitLocalGlassSoftEdge
 val LocalGlassMode get() = UIKitLocalGlassMode
-val LocalFrostedSource get() = UIKitLocalFrostedSource
 val LocalOverlayCount get() = UIKitLocalOverlayCount
 val LocalGlassOverlayCount get() = UIKitLocalGlassOverlayCount
 val LocalBackdropFreeze get() = UIKitLocalBackdropFreeze

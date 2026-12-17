@@ -87,6 +87,7 @@ import dev.agentsanywhere.v3.core.update.AppUpdateStatus
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.design.AA
+import dev.agentsanywhere.v3.design.AABrandMetrics
 import dev.agentsanywhere.v3.design.AAFonts
 import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AAMotion
@@ -2183,12 +2184,12 @@ private fun SidebarSessionRow(
                 session.state == "running" -> AASpinner(14.dp, color = c.secondaryLabel)
                 session.state == "waiting" || session.state == "waiting_interaction" -> {
                     // 1:1 iOS `SidebarView.swift:1897` & Web v3: compact 8dp semantic orange dot
-                    Box(Modifier.size(AAMetrics.sidebarUnreadDot).clip(CircleShape).background(c.orange))
+                    Box(Modifier.size(AABrandMetrics.sidebarUnreadDot).clip(CircleShape).background(c.orange))
                 }
                 session.state == "error" || session.state == "disconnected" ->
                     AASymbol("CircleAlert", size = 14.dp, tint = c.red)
                 unreadVisible ->
-                    Box(Modifier.size(AAMetrics.sidebarUnreadDot).clip(CircleShape).background(c.label))
+                    Box(Modifier.size(AABrandMetrics.sidebarUnreadDot).clip(CircleShape).background(c.label))
             }
         } else if (!selected && showAge) {
             val rel = formatShortAgo(session.updatedAt)

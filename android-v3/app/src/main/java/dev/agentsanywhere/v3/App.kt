@@ -8,10 +8,11 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import dev.agentsanywhere.v3.bridge.WebViewPool
-import dev.agentsanywhere.v3.design.GlassSettings
-import dev.agentsanywhere.v3.design.IOSLiquidGlass
 import dev.agentsanywhere.v3.design.initUiFonts
+import dev.agentsanywhere.v3.platform.AAGlassConfigStore
 import dev.agentsanywhere.v3.push.NotificationChannels
+import dev.anywherelabs.uikit.GlassSettings
+import dev.anywherelabs.uikit.IOSLiquidGlass
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -34,7 +35,7 @@ class App : Application() {
         // Warm AGSL SkSL compiler paths asynchronously before the first glass surface draws.
         IOSLiquidGlass.prewarmShadersAsync()
         NotificationChannels.ensureCreated(this)
-        glass = GlassSettings(this)
+        glass = GlassSettings(this, AAGlassConfigStore(this))
         webPool = WebViewPool(this)
         state = AppState(this, webPool)
 

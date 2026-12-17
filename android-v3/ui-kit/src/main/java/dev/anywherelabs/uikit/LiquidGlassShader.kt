@@ -56,8 +56,8 @@ import kotlin.math.sqrt
  */
 object IOSLiquidGlass {
 
-    private const val REFRACT_SHADER_KEY = "aa-ios27-liquid-glass-refract-v6"
-    private const val POST_SHADER_KEY = "aa-ios27-liquid-glass-post-v6"
+    private const val REFRACT_SHADER_KEY = "uikit-liquid-glass-refract-v6"
+    private const val POST_SHADER_KEY = "uikit-liquid-glass-post-v6"
 
     /**
      * Adaptive downsampling factor for offscreen Liquid Glass optics (refraction + Gaussian pyramid blur + tone):
@@ -68,14 +68,14 @@ object IOSLiquidGlass {
      * - At ultra-clear refraction (`frost < 0.20f`) or lower-DPI tablets (`density < 2.0f`): uses **0.75×**
      *   (~44% fewer pixels) so sub-pixel clear refraction stays crystal sharp.
      */
-    fun opticalSampleScale(density: Float, frost: Float, isSheet: Boolean): Float {
+    internal fun opticalSampleScale(density: Float, frost: Float, isSheet: Boolean): Float {
         if (!density.isFinite() || density <= 1.25f) return 1.0f
         if (isSheet) return if (density >= 2.0f) 0.50f else 0.75f
         return if (density >= 2.0f && frost.coerceIn(0f, 1f) >= 0.20f) 0.50f else 0.75f
     }
 
     /** Smoothly transitions between small controls (height <= 56dp) and large panels (minDim >= 108dp). */
-    fun panelWeight(widthDp: Float, heightDp: Float, isSheet: Boolean): Float {
+    internal fun panelWeight(widthDp: Float, heightDp: Float, isSheet: Boolean): Float {
         if (isSheet) return 1f
         val minDim = min(widthDp, heightDp)
         return smoothstep(56f, 108f, minDim)
@@ -93,14 +93,14 @@ object IOSLiquidGlass {
      *   so bright text strokes (`S > 1 - k*(1 - B)`) on dark pages dissolve cleanly without clashing with
      *   white foreground icons/labels, while preserving 100% exact RGB identity whenever `S == B`.
      */
-    data class TwoLayerBlurParams(
+    internal data class TwoLayerBlurParams(
         val sigmaSharpDp: Float,
         val sigmaWideDp: Float,
         val wideBlendAlpha: Float,
         val envelopeGain: Float,
     )
 
-    fun twoLayerBlurParams(
+    internal fun twoLayerBlurParams(
         widthDp: Float,
         heightDp: Float,
         dark: Boolean,
@@ -153,7 +153,7 @@ object IOSLiquidGlass {
      * Effective single-blur fallback sigma (dp) for API 31–32 (where `RuntimeShader` DAG isn't available)
      * and unit-test verification.
      */
-    fun targetBlurSigmaDp(
+    internal fun targetBlurSigmaDp(
         widthDp: Float,
         heightDp: Float,
         dark: Boolean,
@@ -169,14 +169,14 @@ object IOSLiquidGlass {
      * Converts target Gaussian `sigma` (dp) to Android Skia `BlurEffect` radius (px).
      * Empirically calibrated on Android API 36: `measured_sigma_dp = 0.57735 * radius_dp + 0.25`.
      */
-    fun sigmaDpToSkiaRadiusPx(sigmaDp: Float, density: Density): Float = with(density) {
+    internal fun sigmaDpToSkiaRadiusPx(sigmaDp: Float, density: Density): Float = with(density) {
         if (sigmaDp <= 0.30f) return 0f
         val radiusDp = ((sigmaDp - 0.25f) * 1.73205f).coerceAtLeast(0f)
         radiusDp.dp.toPx().coerceIn(0f, 48.dp.toPx())
     }
 
     /** Effective single-pass Skia blur radius (px) for API 31–32 fallback and unit callers. */
-    fun blurRadiusPx(
+    internal fun blurRadiusPx(
         widthPx: Float,
         heightPx: Float,
         density: Density,
@@ -195,9 +195,9 @@ object IOSLiquidGlass {
     }
 
     /** Calibrated tone-curve coefficients `(c0, c1, c2, saturation)` matched to iOS 27.2 (<1/255 RMSE). */
-    data class ToneParams(val c0: Float, val c1: Float, val c2: Float, val saturation: Float)
+    internal data class ToneParams(val c0: Float, val c1: Float, val c2: Float, val saturation: Float)
 
-    fun toneParams(dark: Boolean, frost: Float, panelWeight: Float, isSheet: Boolean): ToneParams {
+    internal fun toneParams(dark: Boolean, frost: Float, panelWeight: Float, isSheet: Boolean): ToneParams {
         val t = frost.coerceIn(0f, 1f)
         val pw = panelWeight.coerceIn(0f, 1f)
 
@@ -248,7 +248,7 @@ object IOSLiquidGlass {
      * - Regular controls & docks: soft floating elevation (`12.5..14dp` radius, `4..4.5dp` Y offset).
      * - Floating modal alerts & menus (`isSheet`): deeper modal elevation (`22..24dp` radius, `8dp` Y offset).
      */
-    fun outerShadow(dark: Boolean, isSheet: Boolean = false): Shadow = if (isSheet) {
+    internal fun outerShadow(dark: Boolean, isSheet: Boolean = false): Shadow = if (isSheet) {
         Shadow(
             radius = if (dark) 24.dp else 22.dp,
             offset = DpOffset(0.dp, 8.dp),
@@ -270,7 +270,7 @@ object IOSLiquidGlass {
      * 3. Stage 3 (`POST_AGSL`): Unclamped vibrancy, `t = 0.50` piecewise material tone/darkening,
      *    polar specular rim, 1px hairline contour, Light inner bevel, and interactive press glow.
      */
-    fun applyEffects(
+    internal fun applyEffects(
         scope: BackdropEffectScope,
         dark: Boolean,
         frost: Float,
@@ -509,7 +509,7 @@ object IOSLiquidGlass {
 
     /** Configures an analytical full-1.0× native-resolution specular rim shader (`BlendMode.Screen`). */
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-    fun updateRimSpecShader(
+    internal fun updateRimSpecShader(
         shader: RuntimeShader,
         size: Size,
         cornerRadiiPx: FloatArray,
@@ -528,7 +528,7 @@ object IOSLiquidGlass {
      * (`#000000` dark / `#FFFFFF` light) so static-canvas Liquid Glass buttons (inside `ModalSheet`,
      * `NewSessionScreen` phone, etc.) match live-backdrop `downsampledLiquidGlass` to <1/255 with zero FBOs.
      */
-    fun staticBaseGlassColor(dark: Boolean, frost: Float, isSheet: Boolean): Color {
+    internal fun staticBaseGlassColor(dark: Boolean, frost: Float, isSheet: Boolean): Color {
         val tone = toneParams(dark = dark, frost = frost, panelWeight = if (isSheet) 1f else 0f, isSheet = isSheet)
         val v = if (dark) {
             tone.c0.coerceIn(0f, 1f)
@@ -540,7 +540,7 @@ object IOSLiquidGlass {
 
     /** Configures an analytical full-1.0× native-resolution hairline contour shader (`BlendMode.Multiply`). */
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-    fun updateRimHairShader(
+    internal fun updateRimHairShader(
         shader: RuntimeShader,
         size: Size,
         cornerRadiiPx: FloatArray,
@@ -561,16 +561,16 @@ object IOSLiquidGlass {
     }
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-    fun newRefractShader(): RuntimeShader = RuntimeShader(REFRACT_AGSL)
+    internal fun newRefractShader(): RuntimeShader = RuntimeShader(REFRACT_AGSL)
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-    fun newPostInteriorShader(): RuntimeShader = RuntimeShader(POST_INTERIOR_AGSL)
+    internal fun newPostInteriorShader(): RuntimeShader = RuntimeShader(POST_INTERIOR_AGSL)
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-    fun newRimSpecShader(): RuntimeShader = RuntimeShader(RIM_SPEC_AGSL)
+    internal fun newRimSpecShader(): RuntimeShader = RuntimeShader(RIM_SPEC_AGSL)
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-    fun newRimHairShader(): RuntimeShader = RuntimeShader(RIM_HAIR_AGSL)
+    internal fun newRimHairShader(): RuntimeShader = RuntimeShader(RIM_HAIR_AGSL)
 
     /** Pre-warms Skia's SkSL compiler path on a background daemon thread at app launch (API 33+). */
     fun prewarmShadersAsync() {
@@ -584,7 +584,7 @@ object IOSLiquidGlass {
                     RuntimeShader(RIM_HAIR_AGSL)
                 }
             },
-            "aa-agsl-prewarm",
+            "uikit-agsl-prewarm",
         ).apply {
             isDaemon = true
             priority = Thread.NORM_PRIORITY - 1
@@ -666,7 +666,7 @@ object IOSLiquidGlass {
     }
 
     /** Extracts exact `[topLeft, topRight, bottomRight, bottomLeft]` corner radii in px for any Compose/Kyant shape. */
-    fun resolveCornerRadiiPx(
+    internal fun resolveCornerRadiiPx(
         shape: Shape,
         size: Size,
         layoutDirection: LayoutDirection,

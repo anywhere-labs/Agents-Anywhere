@@ -201,7 +201,7 @@ fun <T> SheetNavigationStack(
                     } else {
                         GlassCircleButton(
                             symbol = "X",
-                            label = "关闭",
+                            label = LocalUIKitStrings.current.close,
                             iconSize = UIKitMetrics.sheetCloseIcon,
                             onClick = {
                                 notifyDismissing?.invoke()

@@ -92,6 +92,7 @@ fun GlassImageViewer(
     shareEnabled: Boolean = bitmap != null && !loading,
     onShare: (() -> Unit)? = null,
 ) {
+    val strings = LocalUIKitStrings.current
     UIKitTheme(dark = true) {
         RegisterGlassOverlay()
         BackHandler { onDismiss() }
@@ -193,7 +194,7 @@ fun GlassImageViewer(
                             },
                     )
                     else -> UIKitText(
-                        errorMessage ?: "无法解码图片内容",
+                        errorMessage ?: strings.imageDecodeError,
                         font = UIKitFonts.callout,
                         color = Color.White.copy(alpha = 0.72f),
                         align = TextAlign.Center,
@@ -212,7 +213,7 @@ fun GlassImageViewer(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    GlassCircleButton(symbol = "X", label = "关闭", onClick = onDismiss)
+                    GlassCircleButton(symbol = "X", label = strings.close, onClick = onDismiss)
                     UIKitText(
                         title,
                         font = UIKitFonts.subheadline,
@@ -225,7 +226,7 @@ fun GlassImageViewer(
                     if (onShare != null) {
                         GlassCircleButton(
                             symbol = "square.and.arrow.up",
-                            label = "分享或保存",
+                            label = strings.shareOrSave,
                             enabled = shareEnabled,
                             onClick = onShare,
                         )

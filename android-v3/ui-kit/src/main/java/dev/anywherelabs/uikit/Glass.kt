@@ -108,43 +108,6 @@ val LocalGlassSoftEdge = androidx.compose.runtime.compositionLocalOf { true }
 /** The effective glass mode (setting × API level × power saver), provided once at the root. */
 val LocalGlassMode = staticCompositionLocalOf { GlassMode.Off }
 
-/** Native content that frosted glass may blur (the sidebar list); the thread goes through `LocalWebBackdrop`. */
-class FrostedSource {
-    internal var layer: GraphicsLayer? = null
-    internal var origin = Offset.Zero
-    /** Bumped on every recording so the glass over it redraws (one frame later). */
-    internal var version by mutableIntStateOf(0)
-}
-
-val LocalFrostedSource = staticCompositionLocalOf<FrostedSource?> { null }
-
-/** Records this content (a native, non-WebView area) so `aaFrostedGlass` over it can blur it. */
-@Composable
-fun Modifier.frostedSource(source: FrostedSource?): Modifier {
-    if (source == null) return this
-    val glassOn = LocalGlassMode.current == GlassMode.Blur && Build.VERSION.SDK_INT >= 31
-    val overlayCovering = (LocalOverlayCount.current?.value ?: 0) > 0
-    if (!glassOn || overlayCovering) return this
-    val layer = rememberGraphicsLayer()
-    val lastRecordNs = remember { LongArray(1) }
-    source.layer = layer
-    return this
-        .onGloballyPositioned { source.origin = it.positionInRoot() }
-        .drawWithContent {
-            val now = System.nanoTime()
-            // Throttle full-list GraphicsLayer capture & RenderEffect invalidation (~15fps) so 60fps
-            // spinners inside the sidebar never saturate RenderThread or trigger an infinite draw loop.
-            if (lastRecordNs[0] == 0L || now - lastRecordNs[0] >= 66_000_000L) {
-                lastRecordNs[0] = now
-                layer.record { this@drawWithContent.drawContent() }
-                drawLayer(layer)
-                source.version++
-            } else {
-                this@drawWithContent.drawContent()
-            }
-        }
-}
-
 enum class GlassKind {
     /** `.glassEffect(.regular)`. */
     Regular,
@@ -212,18 +175,21 @@ fun RegisterGlassOverlay() {
  * Text colours on glass are chosen for the worst case (tools/contrast.py).
  */
 @Composable
-fun Modifier.glass(shape: Shape, kind: GlassKind = GlassKind.Regular, pressed: Float = 0f,
-                   exportTo: LayerBackdrop? = null,
-                   /** The size the blur radius follows, if not the drawn size (a sheet sliding off screen: its visible part). */
-                   blurSize: (() -> androidx.compose.ui.geometry.Size)? = null,
-                   fillOverride: Color? = null): Modifier {
+fun Modifier.glass(
+    shape: Shape,
+    kind: GlassKind = GlassKind.Regular,
+    pressed: Float = 0f,
+    exportTo: LayerBackdrop? = null,
+    /** The size the blur radius follows, if not the drawn size (e.g. a sheet sliding off screen: its visible part). */
+    blurSize: (() -> androidx.compose.ui.geometry.Size)? = null,
+    fillOverride: Color? = null,
+): Modifier {
     val mode = LocalGlassMode.current
-    val source = LocalFrostedSource.current
     val web = LocalWebBackdrop.current
     val c = UIKit.colors
     val dark = LocalDark.current
     if (kind == GlassKind.Prominent) {
-        // Prominent Liquid Glass capsule (e.g. Sidebar "新对话", primary CTAs): G2 continuous shape + calibrated
+        // Prominent Liquid Glass capsule (e.g. primary CTAs): G2 continuous shape + calibrated
         // outer drop shadow + API 33+ analytical 1.0× AGSL optical rim matching non-prominent Liquid Glass.
         val prominentFill = fillOverride ?: c.primaryControlBackground
         val prominentIsLightFill = fillOverride == null && dark
@@ -255,25 +221,14 @@ fun Modifier.glass(shape: Shape, kind: GlassKind = GlassKind.Regular, pressed: F
     }
     val on = mode == GlassMode.Blur && Build.VERSION.SDK_INT >= 31
     val webBlur = on && web != null
-    val nativeBlur = on && !webBlur && source != null && kind != GlassKind.Button
     val frost = LocalGlassFrost.current
-    val density = LocalDensity.current
-    val radius = with(density) {
-        val baseDp = if (kind == GlassKind.Sheet) 24f else 10f + 12f * frost
-        baseDp.dp.toPx()
-    }
-    // Solid / native-blur glass: top-and-bottom specular edge that fades out at the sides.
+    // Solid fallback glass: top-and-bottom specular edge that fades out at the sides.
     val stroke = Modifier.border(1.dp, Brush.verticalGradient(0f to c.glassStrokeTop, 0.3f to Color.Transparent,
         0.7f to Color.Transparent, 1f to c.glassStrokeBottom), shape)
     val solid = when (kind) {
         GlassKind.Sheet -> c.sheetBackgroundOpaque
         GlassKind.Button -> c.glassButtonTint
         else -> c.glassTintOpaque
-    }
-    val translucent = when {
-        kind == GlassKind.Sheet -> c.sheetBackground
-        dark -> Color(0xFF1E1E20).copy(alpha = 0.42f + 0.32f * frost)
-        else -> Color.White.copy(alpha = 0.44f + 0.30f * frost)
     }
 
     if (webBlur) {
@@ -293,8 +248,8 @@ fun Modifier.glass(shape: Shape, kind: GlassKind = GlassKind.Regular, pressed: F
                     blurSize = blurSize,
                 )
             }
-            // Exported surfaces (`Composer`, `ApprovalDock`) keep Kyant `drawBackdrop` for nested `OnGlass`
-            // children, with folded 5-tap micro-soften, fused bloom, and tightened 20dp offscreen padding.
+            // Exported surfaces keep Kyant `drawBackdrop` for nested `OnGlass` children,
+            // with folded 5-tap micro-soften, fused bloom, and tightened 20dp offscreen padding.
             return this.drawBackdrop(
                 backdrop = web,
                 shape = { shape },
@@ -345,15 +300,12 @@ fun Modifier.glass(shape: Shape, kind: GlassKind = GlassKind.Regular, pressed: F
         )
     }
 
-    val blurLayer = if (nativeBlur) rememberGraphicsLayer() else null
-    var origin by remember { mutableStateOf(Offset.Zero) }
     val isSheet = kind == GlassKind.Sheet
 
-    // API 33+ static-canvas Liquid Glass path (inside `ModalSheet`, `NewSessionScreen` phone, etc. where
-    // `LocalWebBackdrop` is null): uses the exact same analytical 1.0× AGSL polar specular rim, hairline
-    // contour, Light-mode 3D inner bevel, tone base, and outer drop shadow as live `downsampledLiquidGlass`,
-    // with ZERO extra FBOs so every non-prominent glass button looks 100% identical across the entire app!
-    if (on && !nativeBlur && Build.VERSION.SDK_INT >= 33) {
+    // API 33+ static-canvas Liquid Glass path (inside `ModalSheet` or screens where `LocalWebBackdrop` is null):
+    // uses the exact same analytical 1.0× AGSL polar specular rim, hairline contour, Light-mode 3D inner bevel,
+    // tone base, and outer drop shadow as live `downsampledLiquidGlass`, with ZERO extra FBOs.
+    if (on && Build.VERSION.SDK_INT >= 33) {
         return this.staticLiquidGlass(
             shape = shape,
             dark = dark,
@@ -381,24 +333,10 @@ fun Modifier.glass(shape: Shape, kind: GlassKind = GlassKind.Regular, pressed: F
             color = fallbackShadowColor,
             punchOutInterior = true,
         )
-        .then(if (nativeBlur) Modifier.onGloballyPositioned { origin = it.positionInRoot() } else Modifier)
         .drawBehind {
             val clip = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawBehind)) }
-            val src = source?.layer
-            if (blurLayer != null && src != null) {
-                @Suppress("UNUSED_VARIABLE") val v = source.version
-                blurLayer.renderEffect = BlurEffect(radius, radius, TileMode.Clamp)
-                val dx = source.origin.x - origin.x
-                val dy = source.origin.y - origin.y
-                blurLayer.record(IntSize(size.width.toInt(), size.height.toInt())) {
-                    drawRect(c.background)
-                    translate(dx, dy) { drawLayer(src) }
-                }
-                clipPath(clip) { drawLayer(blurLayer) }
-            }
             clipPath(clip) {
-                // A source may not have recorded its first frame yet: stay opaque until it exists.
-                drawRect(if (blurLayer != null && src != null) translucent else solid)
+                drawRect(solid)
                 if (pressed > 0f) drawRect(c.glassPressed.copy(alpha = c.glassPressed.alpha * pressed))
             }
         }
@@ -944,25 +882,7 @@ private class ShadowPathCache {
 }
 
 /**
- * Candidate `scrim` (`--es panel scrim`): text on a Kyant panel over the thread gets a soft backing of the panel's
- * own tint, as opaque as the worst case needs (contrast.py: 0.76 light / 0.73 dark), only behind the text.
- */
-@Composable
-fun Modifier.textScrim(): Modifier {
-    return this
-    if (LocalGlassMode.current != GlassMode.Blur || LocalWebBackdrop.current == null || Build.VERSION.SDK_INT < 31) return this
-    val c = UIKit.colors
-    val dark = LocalDark.current
-    val color = c.liquidPanelSurface.copy(alpha = if (dark) 0.73f else 0.76f)
-    return drawBehind {
-        val padX = 6.dp.toPx(); val padY = 2.dp.toPx()
-        drawRoundRect(color, topLeft = Offset(-padX, -padY), size = androidx.compose.ui.geometry.Size(size.width + 2 * padX, size.height + 2 * padY),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(8.dp.toPx()))
-    }
-}
-
-/**
- * Hairline contrast rim for API 31–32 / nativeBlur / solid fallback paths, darkest at the left & right curved ends.
+ * Hairline contrast rim for API 31–32 / solid fallback paths, darkest at the left & right curved ends.
  */
 @Composable
 private fun Modifier.rim(shape: Shape, @Suppress("UNUSED_PARAMETER") dark: Boolean): Modifier {

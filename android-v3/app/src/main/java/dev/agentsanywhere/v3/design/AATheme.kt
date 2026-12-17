@@ -38,12 +38,12 @@ import dev.anywherelabs.uikit.LocalContentColor
 import dev.anywherelabs.uikit.SymbolResolver
 import dev.anywherelabs.uikit.UIKit
 import dev.anywherelabs.uikit.UIKitFont
-import dev.anywherelabs.uikit.UIKitFonts
-import dev.anywherelabs.uikit.UIKitMetrics
+import dev.anywherelabs.uikit.UIKitStrings
 import dev.anywherelabs.uikit.UIKitSymbol
 import dev.anywherelabs.uikit.UIKitText
 import dev.anywherelabs.uikit.UIKitTheme
 import dev.anywherelabs.uikit.UiFontFamilyResolver
+import androidx.compose.ui.unit.dp
 
 /**
  * Agents Anywhere brand layer over `:ui-kit` ([UIKitTheme]):
@@ -72,6 +72,32 @@ fun resolveUiFontFamily(weight: Int): FontFamily {
 
 private val AAFontResolver = UiFontFamilyResolver { weight -> resolveUiFontFamily(weight) }
 private val AASymbolResolver = SymbolResolver { name -> AAIcons.get(name) }
+
+/** Agents Anywhere Chinese chrome strings injected into `:ui-kit`'s [UIKitTheme]. */
+val AAUIKitStrings = UIKitStrings(
+    close = "关闭",
+    back = "返回",
+    cancel = "取消",
+    busy = "处理中…",
+    searchPlaceholder = "搜索",
+    clearSearch = "清空搜索",
+    shareOrSave = "分享或保存",
+    imageDecodeError = "无法解码图片内容",
+    frostClear = "透明",
+    frostMoreClear = "更透明",
+    frostDefault = "默认",
+    frostMoreTinted = "色调更深",
+    frostTinted = "色调",
+)
+
+/** Product-specific metrics kept in `:app` instead of `:ui-kit` (agent marks, status dots, wordmark). */
+object AABrandMetrics {
+    val wordmarkSizeSp: Float = 24f
+    val sidebarAgentIcon: Dp = 18.dp
+    val sidebarUnreadDot: Dp = 8.dp
+    val toolbarStatusIcon: Dp = 16.dp
+    val avatarDefaultColor: Color = Color(0xFF1FA861)
+}
 
 fun initUiFonts(context: Context) {
     DefaultUiFontFamilyResolver = AAFontResolver
@@ -121,6 +147,7 @@ fun AATheme(dark: Boolean, content: @Composable () -> Unit) {
         dark = dark,
         fontResolver = AAFontResolver,
         symbolResolver = AASymbolResolver,
+        strings = AAUIKitStrings,
         content = content,
     )
 }
@@ -138,7 +165,7 @@ private val WordmarkText = buildAnnotatedString {
 }
 
 @Composable
-fun AAWordmark(fontSize: Float = UIKitFonts.wordmark.size, modifier: Modifier = Modifier) {
+fun AAWordmark(fontSize: Float = AABrandMetrics.wordmarkSizeSp, modifier: Modifier = Modifier) {
     BasicText(
         WordmarkText,
         modifier,
@@ -226,7 +253,7 @@ fun resolveAgentDisplayName(agent: String, fallback: String? = null): String {
 }
 
 @Composable
-fun AgentIcon(agent: String, size: Dp = UIKitMetrics.sidebarAgentIcon, tint: Color = LocalContentColor.current) {
+fun AgentIcon(agent: String, size: Dp = AABrandMetrics.sidebarAgentIcon, tint: Color = LocalContentColor.current) {
     UIKitSymbol(resolveAgentIconName(agent), size = size, tint = tint)
 }
 
@@ -235,7 +262,7 @@ fun AccountAvatar(
     name: String,
     size: Dp,
     avatarUrl: String? = null,
-    backgroundColor: Color = UIKit.colors.avatar,
+    backgroundColor: Color = AABrandMetrics.avatarDefaultColor,
     textColor: Color = Color.White,
 ) {
     val context = LocalContext.current

@@ -82,6 +82,7 @@ import dev.agentsanywhere.v3.core.composer.ComposerSessionAccess
 import dev.agentsanywhere.v3.core.merge.SessionTitles
 import dev.agentsanywhere.v3.core.sync.ConversationSyncPhase
 import dev.agentsanywhere.v3.design.AA
+import dev.agentsanywhere.v3.design.AABrandMetrics
 import dev.agentsanywhere.v3.design.AAFonts
 import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AAMotion
@@ -661,7 +662,7 @@ fun ConversationScreen(
                                             modifier = Modifier.weight(1f, fill = false),
                                         )
                                         if (isEncrypted && isPaired) {
-                                            AASymbol("Lock", size = AAMetrics.toolbarStatusIcon, tint = c.green)
+                                            AASymbol("Lock", size = AABrandMetrics.toolbarStatusIcon, tint = c.green)
                                         }
                                     }
                                     Row(
@@ -806,7 +807,7 @@ fun ConversationScreen(
                             Modifier
                         } else {
                             Modifier.animateContentSize(
-                                animationSpec = iosSpring(AAMotion.panelSpring.response, AAMotion.panelSpring.dampingRatio),
+                                animationSpec = iosSpring(response = 0.24f, dampingRatio = 0.94f),
                             )
                         }
                         Box(

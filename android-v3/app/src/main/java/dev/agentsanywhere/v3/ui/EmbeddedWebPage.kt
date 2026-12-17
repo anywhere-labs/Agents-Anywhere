@@ -35,6 +35,7 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.core.bridge.NativeToWebMessage
 import dev.agentsanywhere.v3.design.AA
+import dev.agentsanywhere.v3.design.AABrandMetrics
 import dev.agentsanywhere.v3.design.AAFonts
 import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AASymbol
@@ -180,7 +181,7 @@ fun EmbeddedWebPage(
                                             }
                                             AAText(title, font = AAFonts.headline, color = c.label, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
                                             if (showGreenLock) {
-                                                AASymbol("Lock", size = AAMetrics.toolbarStatusIcon, tint = c.green)
+                                                AASymbol("Lock", size = AABrandMetrics.toolbarStatusIcon, tint = c.green)
                                             }
                                         }
                                         if (!subtitle.isNullOrBlank()) {

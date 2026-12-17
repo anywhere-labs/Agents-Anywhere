@@ -255,7 +255,7 @@ fun rememberDisplayCornerRadii(
  * rendered with smooth G2 continuous squircle corners ([continuousRect]).
  */
 @Composable
-fun rememberSystemSheetCornerRadii(isTabletCard: Boolean): DisplayCornerRadii {
+internal fun rememberSystemSheetCornerRadii(isTabletCard: Boolean): DisplayCornerRadii {
     val view = LocalView.current
     val density = LocalDensity.current
     val config = LocalConfiguration.current

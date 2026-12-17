@@ -103,6 +103,7 @@ import dev.anywherelabs.uikit.GroupedToggleRow
 import dev.anywherelabs.uikit.GroupedValueRow
 import dev.anywherelabs.uikit.InsetGroupedList
 import dev.anywherelabs.uikit.SheetNavigationStack
+import dev.anywherelabs.uikit.localizedFrostDescription
 import dev.anywherelabs.uikit.rememberNavigationStack
 import dev.agentsanywhere.v3.design.glass
 import dev.agentsanywhere.v3.design.pressable
@@ -1113,7 +1114,7 @@ private fun SettingsGeneralPage(
         !glass.enabled -> "已关闭"
         glass.powerSave && !glass.ignorePowerSaver -> "省电暂停"
         glass.isDefaultFrost -> "已开启 · 默认"
-        else -> "已开启 · ${glass.frostDescription()} (${(glass.frost * 100).roundToInt()}%)"
+        else -> "已开启 · ${glass.localizedFrostDescription()} (${(glass.frost * 100).roundToInt()}%)"
     }
     val fontSizeLabel = when (state.chatFontSize) {
         "small" -> "偏小 · 88%"
@@ -1375,7 +1376,7 @@ private fun SettingsLiquidGlassPage(
                         ) {
                             AASymbol("Sparkles", size = 16.dp, tint = c.label)
                             AAText(
-                                if (effectiveOn) "液态玻璃 · ${glass.frostDescription()} (${(glass.frost * 100).roundToInt()}%)" else "实色质感表面",
+                                if (effectiveOn) "液态玻璃 · ${glass.localizedFrostDescription()} (${(glass.frost * 100).roundToInt()}%)" else "实色质感表面",
                                 font = AAFonts.subheadline,
                                 weight = 500,
                                 color = c.label,
@@ -1443,10 +1444,10 @@ private fun SettingsLiquidGlassPage(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 AAText(
-                                    "${glass.frostDescription()} · ${(glass.frost * 100).roundToInt()}%",
+                                    "${glass.localizedFrostDescription()} · ${(glass.frost * 100).roundToInt()}%",
                                     font = AAFonts.subheadline,
                                     color = c.secondaryLabel,
-                                    mono = true,
+                                    tabularNums = true,
                                 )
                                 if (!glass.isDefaultFrost) {
                                     AAText(

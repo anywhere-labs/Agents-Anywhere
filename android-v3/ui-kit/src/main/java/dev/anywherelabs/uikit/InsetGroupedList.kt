@@ -105,6 +105,7 @@ fun GroupedDivider(
 fun GroupedNavigationRow(
     title: String,
     symbol: String? = null,
+    symbolTint: Color = UIKit.colors.secondaryLabel,
     value: String? = null,
     valueColor: Color = UIKit.colors.secondaryLabel,
     trailingSymbol: String = "ChevronRight",
@@ -123,7 +124,7 @@ fun GroupedNavigationRow(
     ) {
         if (!symbol.isNullOrBlank()) {
             Box(Modifier.width(24.dp), contentAlignment = Alignment.Center) {
-                UIKitSymbol(symbol, size = 19.dp, tint = c.secondaryLabel)
+                UIKitSymbol(symbol, size = 19.dp, tint = symbolTint)
             }
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {

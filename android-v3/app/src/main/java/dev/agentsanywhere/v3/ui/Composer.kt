@@ -284,7 +284,7 @@ fun Composer(
     val partition = remember(selections) { ComposerSelectionPartition.partition(selections) }
     val expanded = focused || textValue.text.isNotEmpty() || mentions.isNotEmpty() || attachments.isNotEmpty()
     val morphSpring = remember {
-        iosSpring<Float>(response = AAMotion.composerExpand.response, dampingRatio = AAMotion.composerExpand.dampingRatio, visibilityThreshold = 0.001f)
+        iosSpring<Float>(response = 0.24f, dampingRatio = 0.96f, visibilityThreshold = 0.001f)
     }
     // Single Animatable read ONLY in `layout` / `graphicsLayer` phases so focusing/expanding/collapsing
     // the Composer triggers ZERO per-frame recompositions of this 1,300-line composable!

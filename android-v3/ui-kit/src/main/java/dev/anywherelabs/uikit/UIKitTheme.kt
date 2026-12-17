@@ -98,10 +98,12 @@ fun UIKitTheme(
     colors: UIKitColors = if (dark) UIKitDarkColors else UIKitLightColors,
     fontResolver: UiFontFamilyResolver? = null,
     symbolResolver: SymbolResolver? = null,
+    strings: UIKitStrings? = null,
     content: @Composable () -> Unit,
 ) {
     val inheritedFontResolver = LocalUiFontFamilyResolver.current
     val inheritedSymbolResolver = LocalSymbolResolver.current
+    val inheritedStrings = LocalUIKitStrings.current
     CompositionLocalProvider(
         LocalUIKitColors provides colors,
         LocalDark provides dark,
@@ -109,6 +111,7 @@ fun UIKitTheme(
         LocalOverscrollFactory provides null,
         LocalUiFontFamilyResolver provides (fontResolver ?: inheritedFontResolver),
         LocalSymbolResolver provides (symbolResolver ?: inheritedSymbolResolver),
+        LocalUIKitStrings provides (strings ?: inheritedStrings),
         content = content,
     )
 }

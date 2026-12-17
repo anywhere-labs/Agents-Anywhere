@@ -186,7 +186,7 @@ fun ApprovalDock(
                     .fillMaxWidth()
                     .glass(continuousRect(cornerRadius), exportTo = cardBackdrop)
                     .clip(continuousRect(cornerRadius))
-                    .animateContentSize(iosSpring(AAMotion.panelSpring.response, AAMotion.panelSpring.dampingRatio)),
+                    .animateContentSize(iosSpring(response = 0.24f, dampingRatio = 0.94f)),
             ) {
                 // Header bar
                 Row(

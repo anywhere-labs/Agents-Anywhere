@@ -156,7 +156,7 @@ private fun Modifier.sheetHeaderDrag(controller: SheetHeaderDragController?): Mo
  * bottom-aligned `Composer` or `QueuedMessageBar` columns) render at full-screen root z-order
  * without expanding or displacing their caller's layout bounds.
  */
-class SheetPortalEntry(
+internal class SheetPortalEntry(
     val id: Long,
     visible: Boolean,
     onDismiss: () -> Unit,
@@ -187,13 +187,13 @@ class SheetPortalState {
     internal val entries = mutableStateListOf<SheetPortalEntry>()
     private var nextId = 1L
 
-    fun nextEntryId(): Long = nextId++
+    internal fun nextEntryId(): Long = nextId++
 
-    fun add(entry: SheetPortalEntry) {
+    internal fun add(entry: SheetPortalEntry) {
         if (entries.none { it.id == entry.id }) entries.add(entry)
     }
 
-    fun remove(id: Long) {
+    internal fun remove(id: Long) {
         entries.removeAll { it.id == id }
     }
 }
@@ -201,12 +201,10 @@ class SheetPortalState {
 val LocalSheetPortal = staticCompositionLocalOf<SheetPortalState?> { null }
 
 /**
- * Root-level portal for floating Liquid Glass modal alerts (`NativeConfirmDialog`, `NativePromptDialog`,
- * `NativeRenameDialog`, `NativeE2eeActionDialog`, `PasteShareInviteDialog`), keeping every dialog
- * strictly outside `rootOverlayBackdrop` (zero cyclic RenderNode self-sampling and never clipped to
- * narrow containers such as the 312dp split Sidebar).
+ * Root-level portal for floating Liquid Glass modal alerts, keeping every dialog strictly outside
+ * root backdrop capture layers (zero cyclic RenderNode self-sampling and never clipped to narrow panes).
  */
-class ModalPortalEntry(
+internal class ModalPortalEntry(
     val id: Long,
     content: @Composable () -> Unit,
 ) {
@@ -217,13 +215,13 @@ class ModalPortalState {
     internal val entries = mutableStateListOf<ModalPortalEntry>()
     private var nextId = 1L
 
-    fun nextEntryId(): Long = nextId++
+    internal fun nextEntryId(): Long = nextId++
 
-    fun add(entry: ModalPortalEntry) {
+    internal fun add(entry: ModalPortalEntry) {
         if (entries.none { it.id == entry.id }) entries.add(entry)
     }
 
-    fun remove(id: Long) {
+    internal fun remove(id: Long) {
         entries.removeAll { it.id == id }
     }
 }
@@ -1047,6 +1045,7 @@ internal fun sheetHeaderTopInset(): Dp =
 /** The sheet's navigation bar (1:1 iOS `SheetCloseToolbar`): trailing close (`xmark`) or leading back (`chevron.backward`), centered headline title. */
 @Composable
 fun SheetHeader(title: String, back: Boolean = false, onLeading: () -> Unit) {
+    val strings = LocalUIKitStrings.current
     val topInset = sheetHeaderTopInset()
     val headerDrag = LocalSheetHeaderDrag.current
     val notifyDismissing = LocalSheetNotifyDismissing.current
@@ -1074,7 +1073,7 @@ fun SheetHeader(title: String, back: Boolean = false, onLeading: () -> Unit) {
             ) {
                 GlassCircleButton(
                     "BackChevron",
-                    "返回",
+                    strings.back,
                     iconSize = UIKitMetrics.sheetBackIcon,
                     onClick = onLeading,
                 )
@@ -1090,7 +1089,7 @@ fun SheetHeader(title: String, back: Boolean = false, onLeading: () -> Unit) {
             ) {
                 GlassCircleButton(
                     "X",
-                    "关闭",
+                    strings.close,
                     iconSize = UIKitMetrics.sheetCloseIcon,
                     onClick = {
                         notifyDismissing?.invoke()
@@ -1103,13 +1102,13 @@ fun SheetHeader(title: String, back: Boolean = false, onLeading: () -> Unit) {
 }
 
 /**
- * 1:1 iOS Large-Title Sheet Header (used on root `设置` and root `设备设置`):
- * trailing `44.dp` Liquid Glass `[×]` button at top-right (optional when pinned by [SheetNavigationStack]),
- * followed by left-aligned `34sp` Bold title.
+ * Large-title sheet header: optional trailing 44dp Liquid Glass `[×]` button at top-right
+ * (omitted when pinned by [SheetNavigationStack]), followed by left-aligned 34sp Bold title.
  */
 @Composable
 fun SheetLargeTitleHeader(title: String, showCloseButton: Boolean = true, onClose: () -> Unit = {}) {
     val c = UIKit.colors
+    val strings = LocalUIKitStrings.current
     val topInset = sheetHeaderTopInset()
     val headerDrag = LocalSheetHeaderDrag.current
     val notifyDismissing = LocalSheetNotifyDismissing.current
@@ -1134,7 +1133,7 @@ fun SheetLargeTitleHeader(title: String, showCloseButton: Boolean = true, onClos
                 ) {
                     GlassCircleButton(
                         symbol = "X",
-                        label = "关闭",
+                        label = strings.close,
                         iconSize = UIKitMetrics.sheetCloseIcon,
                         onClick = {
                             notifyDismissing?.invoke()
@@ -1167,6 +1166,7 @@ fun SheetSubpageHeader(
     trailingClearance: Dp = 72.dp,
 ) {
     val c = UIKit.colors
+    val strings = LocalUIKitStrings.current
     val topInset = sheetHeaderTopInset()
     val headerDrag = LocalSheetHeaderDrag.current
     val asymmetric = trailingClearance > 72.dp
@@ -1193,7 +1193,7 @@ fun SheetSubpageHeader(
         }
         GlassCircleButton(
             symbol = "BackChevron",
-            label = "返回",
+            label = strings.back,
             iconSize = UIKitMetrics.sheetBackIcon,
             modifier = Modifier.align(Alignment.CenterStart).offset(x = 16.dp),
             onClick = onBack,
