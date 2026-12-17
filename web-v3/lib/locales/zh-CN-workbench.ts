@@ -27,6 +27,8 @@ export const zhCNWorkbench: Record<keyof typeof enWorkbench, string> = {
   "palette.groupAgents": "Agent",
   "palette.groupProjects": "项目",
   "palette.groupSettings": "设置",
+  "palette.openOrchesPage": "打开 Orches 页面",
+  "palette.toggleOrchesSidebar": "切换 Orches 侧边栏",
   "palette.startHere": "开始对话",
   "palette.sourceGlobalSettings": "全局设置",
   "palette.sourceDeviceSettings": "设备设置",

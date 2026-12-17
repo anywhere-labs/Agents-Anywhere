@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -993,6 +994,7 @@ fun ConversationScreen(
                                 state.copyToClipboard(it)
                                 state.showToast("已复制")
                             },
+                            onOpenMenu = { state.activeMenu = it },
                         )
                     }
 
@@ -1146,7 +1148,15 @@ fun ConversationPanelSheet(
 
         val activeTab = sheetBridge.barSubtitle?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: current.tab
         val showTerminalExtraKeys = activeTab == "terminal"
+        val isTabletFloatingCard = config.screenWidthDp >= 600
         val restingBottomSafe = rememberRestingBottomSafeInset()
+        val imeBottomDp = with(density) { WindowInsets.ime.getBottom(density).toDp().value }
+        val tabletCardBottomInsetDp = if (isTabletFloatingCard) {
+            val cardBottomClearance = restingBottomSafe.value + 16f
+            (imeBottomDp - cardBottomClearance).coerceAtLeast(0f) + 12f
+        } else {
+            0f
+        }
         val terminalBarHeightDpState = remember { mutableFloatStateOf(0f) }
         var controlsClearanceDp by remember { mutableFloatStateOf(116f) }
         val panelTopDp = 16f
@@ -1156,6 +1166,7 @@ fun ConversationPanelSheet(
             dark,
             config.fontScale,
             restingBottomSafe,
+            isTabletFloatingCard,
             showTerminalExtraKeys,
             state.chatDetail,
             state.subagentDetail,
@@ -1163,10 +1174,11 @@ fun ConversationPanelSheet(
             sheetBridge.isReady,
         ) {
             snapshotFlow { terminalBarHeightDpState.floatValue }.collectLatest { barH ->
+                val baseSafeDp = if (isTabletFloatingCard) 0f else restingBottomSafe.value
                 val bottomDp = if (showTerminalExtraKeys) {
-                    barH.takeIf { it > 0f } ?: (restingBottomSafe.value + 54f)
+                    barH.takeIf { it > 0f } ?: (baseSafeDp + 54f)
                 } else {
-                    restingBottomSafe.value
+                    baseSafeDp
                 }
                 sheetBridge.setTheme(
                     dark = dark,
@@ -1250,7 +1262,10 @@ fun ConversationPanelSheet(
                                     terminalBarHeightDpState.floatValue = next
                                 }
                             }
-                            .imeAwareBottomPadding(restingGap = 10.dp, imeGap = 8.dp)
+                            .let { mod ->
+                                if (isTabletFloatingCard) mod.padding(bottom = tabletCardBottomInsetDp.dp)
+                                else mod.imeAwareBottomPadding(restingGap = 10.dp, imeGap = 8.dp)
+                            }
                             .padding(start = 12.dp, end = 12.dp, top = 8.dp)
                             .claimTouches(),
                     ) {

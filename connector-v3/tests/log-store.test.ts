@@ -16,9 +16,10 @@ test("LogStore redacts secrets/tokens and enforces 8 KiB entry truncation", (t) 
   const dir = makeTempDir(t);
   const logs = new LogStore(dir);
 
+  const sampleJwt = "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJhYS1jb250cm9sIiwic3ViIjoiZGV2aWNlOmRldi0xIn0.signaturePayload1234567890";
   const entry = logs.info(
     "auth",
-    "Using Bearer topsecret123 with mt_abc.def and mtun_e2e.xyz999",
+    `Using Bearer topsecret123 with mt_abc.def, mtun_e2e.xyz999, and ${sampleJwt}`,
     {
       access_token: "raw-token",
       password: "my-password",
@@ -31,6 +32,7 @@ test("LogStore redacts secrets/tokens and enforces 8 KiB entry truncation", (t) 
   assert.ok(!entry.message.includes("topsecret123"));
   assert.ok(!entry.message.includes("mt_abc.def"));
   assert.ok(!entry.message.includes("mtun_e2e.xyz999"));
+  assert.ok(!entry.message.includes("signaturePayload1234567890"));
   assert.equal(entry.fields?.access_token, "[REDACTED]");
   assert.equal(entry.fields?.password, "[REDACTED]");
   assert.equal(entry.fields?.env, "[REDACTED]");

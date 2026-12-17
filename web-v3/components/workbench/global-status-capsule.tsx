@@ -137,5 +137,5 @@ export function GlobalStatusCapsule() {
   ])
 
   if (suppressed || items.length === 0) return null
-  return <StatusCapsule items={items} />
+  return <StatusCapsule items={items} className="md:top-[calc(0.75rem+env(safe-area-inset-top,0px))]" />
 }

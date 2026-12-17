@@ -44,13 +44,11 @@ export function LockedSessionBar({
         className
       )}
     >
-      <div className="flex min-w-0 items-start gap-3 sm:items-center">
-        <span
+      <div className="flex min-w-0 items-start gap-2.5 sm:items-center">
+        <LockIcon
           aria-hidden="true"
-          className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-warning/12 text-warning sm:mt-0"
-        >
-          <LockIcon className="size-4" />
-        </span>
+          className="mt-0.5 size-4 shrink-0 text-warning sm:mt-0"
+        />
         <div className="min-w-0 flex-1 space-y-0.5">
           <p className="text-sm font-medium leading-snug text-foreground">
             {t("conv.lockedByOtherTitle", { agent })}

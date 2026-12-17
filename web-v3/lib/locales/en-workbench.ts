@@ -27,6 +27,8 @@ export const enWorkbench = {
   "palette.groupAgents": "Agents",
   "palette.groupProjects": "Projects",
   "palette.groupSettings": "Settings",
+  "palette.openOrchesPage": "Open Orches Page",
+  "palette.toggleOrchesSidebar": "Toggle Orches Sidebar",
   "palette.startHere": "Start a conversation",
   "palette.sourceGlobalSettings": "Settings",
   "palette.sourceDeviceSettings": "Device Settings",

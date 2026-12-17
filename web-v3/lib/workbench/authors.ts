@@ -205,3 +205,39 @@ export function resolveMessageAuthorLabel(input: {
   }
   return author
 }
+
+/**
+ * True when a user message in a shared session was sent by another user (collaborator vs owner,
+ * or another collaborator), so the thread aligns it to the start (left) edge instead of the viewer's
+ * own end (right) edge.
+ *
+ * Messages from the viewer's own account across other devices/platforms (iOS / Android / Desktop / Web / CLI / MCP)
+ * return `false` and stay right-aligned.
+ */
+export function isOtherUserMessage(input: {
+  author?: string | null
+  authorUserId?: string | null
+  myUserId?: string | null
+  isSharedDevice?: boolean
+}): boolean {
+  const authorUserId = (input.authorUserId ?? "").trim()
+  const myUserId = (input.myUserId ?? "").trim()
+  if (authorUserId && myUserId) {
+    return authorUserId !== myUserId
+  }
+  const author = (input.author ?? "").trim()
+  if (author && myUserId) {
+    const shareUserMatch = /(?:^|:)share:[^:]+:user:([^:/\s]+)/.exec(author)
+    if (shareUserMatch?.[1]) {
+      return shareUserMatch[1] !== myUserId
+    }
+    const userMatch = /(?:^|:)user:([^:/\s]+)/.exec(author)
+    if (userMatch?.[1]) {
+      return userMatch[1] !== myUserId
+    }
+  }
+  if (input.isSharedDevice && (author === "local_admin" || author.startsWith("local_client"))) {
+    return true
+  }
+  return false
+}

@@ -23,6 +23,11 @@ export interface ThreadEnv {
     authorUserId?: string,
     authorName?: string
   ) => string | null
+  /**
+   * True when a user message originated from another user (collaborator on an owned device, or the device owner /
+   * another collaborator on a shared device). Collaborator messages align on the left edge instead of the right.
+   */
+  isOtherUser?: (author?: string, authorUserId?: string) => boolean
   /** `host`: the native app draws the approval buttons (its dock); the thread only marks the waiting call. */
   approvals: 'inline' | 'host'
   reduceMotion: boolean

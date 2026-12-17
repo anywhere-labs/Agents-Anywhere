@@ -27,7 +27,8 @@ import type { AapChatController } from "@/lib/mobile-embed/aap-chat-controller"
 import type { BridgeRoute } from "@/lib/mobile-embed/protocol"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { didOlderHistoryAdvance, shouldAutoFillOlderHistory } from "@/lib/timeline/auto-fill"
-import { resolveMessageAuthorLabel, type ClientAuthorPlatform } from "@/lib/workbench/authors"
+import { isSharedDevice } from "@/lib/types/v3"
+import { isOtherUserMessage, resolveMessageAuthorLabel, type ClientAuthorPlatform } from "@/lib/workbench/authors"
 import { bytesOfReadResult } from "@/lib/workbench/file-preview-utils"
 import { mimeOfPath } from "@/lib/workbench/file-lang"
 import { useLocalPrefs } from "@/lib/workbench/local-prefs"
@@ -91,7 +92,7 @@ function distanceFromBottom(): number {
 export default function EmbedChatView({ route }: { route: BridgeRoute }) {
   const { t } = useI18n()
   const { bridge, theme, chatController: controller } = useMobileEmbed()
-  const { tunnelManager, activeAccount } = useWorkbench()
+  const { tunnelManager, activeAccount, devices } = useWorkbench()
   const [localPrefs] = useLocalPrefs(activeAccount?.accountId ?? "mobile::native")
 
   const deviceId = route.device_id ?? ""
@@ -145,6 +146,12 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
   )
 
   const currentPlatform = useMemo(() => detectNativeEmbedPlatform(), [])
+  const sharedDevice = useMemo(() => {
+    const dev =
+      route.devices?.find((d) => d.id === deviceId) ??
+      devices.find((d) => d.id === deviceId)
+    return Boolean(dev && isSharedDevice(dev))
+  }, [deviceId, devices, route.devices])
   const sessionMetaId = state.session?.id
   const sessionMetaAgent = state.session?.agent
   const sessionMetaCwd = state.session?.cwd
@@ -162,6 +169,13 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
           currentPlatform,
           myUserId: route.user_id ?? null,
           t,
+        }),
+      isOtherUser: (author, authorUserId) =>
+        isOtherUserMessage({
+          author,
+          authorUserId,
+          myUserId: route.user_id ?? null,
+          isSharedDevice: sharedDevice,
         }),
       // Native iOS / Android hosts render the Liquid Glass ApprovalDock; the WebView thread only shows a compact waiting badge.
       approvals: "host",
@@ -301,6 +315,7 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
       sessionMetaId,
       sessionMetaTitle,
       t,
+      sharedDevice,
       tunnelDevice,
       tunnelManager,
     ]

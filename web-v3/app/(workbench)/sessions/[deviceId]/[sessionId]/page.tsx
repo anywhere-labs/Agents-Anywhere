@@ -37,7 +37,7 @@ import type { DetailMode } from "@/components/conversation/steps"
 import { ScrollRootContext, threadMemory, useWindowTrimmer } from "@/components/conversation/virtual"
 import { useI18n } from "@/components/i18n-provider"
 import { getDesktopBridge, isDesktopApp, openExternalUrl } from "@/lib/platform/desktop"
-import { detectClientAuthorPlatform, resolveMessageAuthorLabel } from "@/lib/workbench/authors"
+import { detectClientAuthorPlatform, isOtherUserMessage, resolveMessageAuthorLabel } from "@/lib/workbench/authors"
 import { stripEphemeralPreviewAuth } from "@/lib/workbench/side-browser-url"
 import type { SessionLayout, WorkbenchSessionMeta } from "@/lib/generated/device"
 import { Button } from "@/components/ui/button"
@@ -2189,6 +2189,7 @@ export default function SessionWorkspacePage() {
   const myName = activeAccount?.user.display_name ?? ""
   const myId = activeAccount?.user.id
   const myPub = clientIdentity?.publicKey
+  const sharedDevice = Boolean(device && isSharedDevice(device))
   const currentAuthorPlatform = useMemo(() => detectClientAuthorPlatform(), [])
   const threadEnv = useMemo<ThreadEnv>(
     () => ({
@@ -2204,6 +2205,13 @@ export default function SessionWorkspacePage() {
           myClientId: clientIdentity?.clientId,
           myPublicKey: myPub,
           t,
+        }),
+      isOtherUser: (author, authorUserId) =>
+        isOtherUserMessage({
+          author,
+          authorUserId,
+          myUserId: myId,
+          isSharedDevice: sharedDevice,
         }),
       // Approvals are answered in the dock above the composer; the thread marks the waiting tool call.
       approvals: "host",
@@ -2306,7 +2314,7 @@ export default function SessionWorkspacePage() {
           : undefined,
       isLocalDevice: Boolean(device?.is_local || isLocalDevice(deviceId)),
     }),
-    [call, canFork, canRewind, clientIdentity?.clientId, copy, currentAuthorPlatform, cwd, device?.is_local, deviceId, forkAt, imageRefreshEpoch, isLocalDevice, lockedByOtherWriter, myId, myName, myPub, providerUnavailable, router, runRewind, sessionId, sessionMetaAgent, sessionMetaCwd, sessionMetaId, sessionMetaTitle, store, t, tunnelDevice, tunnelManager]
+    [call, canFork, canRewind, clientIdentity?.clientId, copy, currentAuthorPlatform, cwd, device?.is_local, deviceId, forkAt, imageRefreshEpoch, isLocalDevice, lockedByOtherWriter, myId, myName, myPub, providerUnavailable, router, runRewind, sessionId, sessionMetaAgent, sessionMetaCwd, sessionMetaId, sessionMetaTitle, sharedDevice, store, t, tunnelDevice, tunnelManager]
   )
 
   // Lazy on-demand slash command catalog: `watchSession` subscribes with `include_commands: false` so initial

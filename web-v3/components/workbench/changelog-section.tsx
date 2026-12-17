@@ -90,7 +90,7 @@ export function ChangelogSection({
                 open={idx === 0}
                 data-slot="changelog-version"
                 data-version={entry.version}
-                className="aa-changelog-details group rounded-2xl bg-card ring-1 ring-border/50 transition-colors open:ring-border/80"
+                className="aa-changelog-details group rounded-2xl bg-card transition-colors"
               >
                 <summary className="flex cursor-pointer list-none items-center gap-2.5 px-4 py-3.5 select-none focus-visible:rounded-2xl focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none [&::-webkit-details-marker]:hidden">
                   <ChevronRightIcon

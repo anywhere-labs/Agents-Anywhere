@@ -63,6 +63,7 @@ import dev.agentsanywhere.v3.BuildConfig
 import dev.agentsanywhere.v3.bridge.NativeWebViewBridge
 import dev.agentsanywhere.v3.core.auth.AuthState
 import dev.agentsanywhere.v3.core.auth.DriveQuotaResponse
+import dev.agentsanywhere.v3.core.ui.OAuthScopeFormatter
 import dev.agentsanywhere.v3.core.auth.McpGrantItem
 import dev.agentsanywhere.v3.core.bridge.BridgeRoute
 import dev.agentsanywhere.v3.core.bridge.NativeBarAction
@@ -450,7 +451,7 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
 
                 SettingsPage.NewSessionComposer -> SettingsChoiceListPage(
                     options = listOf(
-                        Triple("auto", "自动", "手机窄屏沉底，平板/折叠屏展开态居中，与 iOS 保持一致。"),
+                        Triple("auto", "自动", "手机窄屏停靠底部，平板或折叠屏展开时居中显示。"),
                         Triple("center", "居中", "输入框始终居中显示在「新对话」标题下方。"),
                         Triple("bottom", "底部", "输入框始终停靠在屏幕底部，便于单手拇指操作。"),
                     ),
@@ -487,8 +488,8 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
 
                 SettingsPage.SendWhileRunning -> SettingsChoiceListPage(
                     options = listOf(
-                        Triple("queue", "排队等待", "Agent 正在回复时发送的消息先进入队列，按顺序执行。"),
-                        Triple("steer", "立即引导", "若 Agent 支持插话，发送后立即引导当前轮次调整方向。"),
+                        Triple("queue", "排队发送", "Agent 正在回复时发送的消息先进入队列，按顺序执行。"),
+                        Triple("steer", "插话引导", "若 Agent 支持插话，发送后立即引导当前轮次调整方向。"),
                     ),
                     selected = state.sendWhileRunning,
                     hairline = hairline,
@@ -602,6 +603,7 @@ private fun SettingsRootPage(
             // Primary host name -> stacked Prominent「设备设置」+ Secondary「断开连接」G2 Liquid Glass buttons -> helper note.
             val primaryHost = state.primaryLanHost
             val primaryHostName = primaryHost?.let { state.resolveDeviceName(it.peerDeviceId) } ?: "局域网设备"
+            var confirmLanDisconnect by remember { mutableStateOf(false) }
             val hostOnline = primaryHost?.let {
                 state.devices.firstOrNull { d -> d.id == it.peerDeviceId }?.presence == "online"
             } ?: false
@@ -675,11 +677,25 @@ private fun SettingsRootPage(
                             title = "断开连接",
                             symbol = "WifiOff",
                             prominent = false,
+                            destructive = true,
                             height = 44.dp,
                             modifier = Modifier.fillMaxWidth(),
-                            onClick = { state.disconnectLanAndReturnToSignIn() },
+                            onClick = { confirmLanDisconnect = true },
                         )
                     }
+                }
+                if (confirmLanDisconnect) {
+                    AALiquidConfirmDialog(
+                        title = "断开与「$primaryHostName」的连接？",
+                        message = "将断开与这台电脑的局域网加密连接并返回登录页。不会删除电脑上的项目和对话。",
+                        confirmLabel = "断开连接",
+                        destructive = true,
+                        onDismiss = { confirmLanDisconnect = false },
+                        onConfirm = {
+                            confirmLanDisconnect = false
+                            state.disconnectLanAndReturnToSignIn()
+                        },
+                    )
                 }
                 AAText(
                     "若要登录账号或连接其他设备使用，请先断开此设备的连接。",
@@ -762,6 +778,7 @@ private fun SettingsAccountPage(
     val c = AA.colors
     val scope = rememberCoroutineScope()
     var refreshing by remember { mutableStateOf(false) }
+    var confirmSignOut by remember { mutableStateOf(false) }
 
     // Match iOS `AccountSettingsSheet`: refresh upstream OIDC profile/avatar whenever Account opens.
     LaunchedEffect(signedIn?.user?.id) {
@@ -843,10 +860,7 @@ private fun SettingsAccountPage(
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .pressable(Press.Dim) {
-                            onSignedOut()
-                            state.signOut()
-                        }
+                        .pressable(Press.Dim) { confirmSignOut = true }
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -859,6 +873,21 @@ private fun SettingsAccountPage(
             }
         }
         Spacer(Modifier.height(16.dp))
+    }
+
+    if (confirmSignOut) {
+        AALiquidConfirmDialog(
+            title = "退出当前账号？",
+            message = "退出后将清除本机登录状态。你的电脑代码和历史对话不会受影响，随时可以重新登录。",
+            confirmLabel = "退出登录",
+            destructive = true,
+            onDismiss = { confirmSignOut = false },
+            onConfirm = {
+                confirmSignOut = false
+                onSignedOut()
+                state.signOut()
+            },
+        )
     }
 }
 
@@ -1047,29 +1076,49 @@ private fun SettingsAuthorizedAppsPage(state: AppState, hairline: Color) {
                     ) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             AAText(g.clientName.ifBlank { g.clientId }, font = AAFonts.body, color = c.label, maxLines = 1)
-                            val scopeLabel = g.scopes.joinToString(", ").takeIf { it.isNotBlank() }
+                            val scopeLabel = OAuthScopeFormatter.formatScopesZh(g.scopes)
                             val dateLabel = g.createdAt.take(10).takeIf { it.isNotBlank() }
                             val sub = listOfNotNull(scopeLabel, dateLabel).joinToString(" · ")
                             if (sub.isNotBlank()) AAText(sub, font = AAFonts.caption, color = c.secondaryLabel, maxLines = 1)
                         }
+                        var confirmingRevoke by remember(g.id) { mutableStateOf(false) }
+                        var revoking by remember(g.id) { mutableStateOf(false) }
                         AAText(
                             "撤销",
                             font = AAFonts.subheadline,
                             color = c.red,
-                            modifier = Modifier.pressable(Press.Dim) {
-                                scope.launch {
-                                    runCatching { state.revokeMcpGrant(g.id) }
-                                        .onSuccess {
-                                            grants = grants.filterNot { it.id == g.id }
-                                            state.showToast("已撤销授权", "success")
-                                        }
-                                        .onFailure {
-                                            if (it is CancellationException) throw it
-                                            state.showToast(it.message ?: "撤销失败", "danger")
-                                        }
-                                }
-                            },
+                            modifier = Modifier
+                                .pressable(Press.Dim, enabled = !revoking) { confirmingRevoke = true }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
                         )
+                        if (confirmingRevoke) {
+                            val appLabel = g.clientName.ifBlank { "此应用" }
+                            AALiquidConfirmDialog(
+                                title = "撤销「$appLabel」的授权？",
+                                message = "撤销后，该应用将无法继续访问你的账号与设备。你的电脑代码和历史对话不会受影响。",
+                                confirmLabel = "撤销授权",
+                                destructive = true,
+                                busy = revoking,
+                                onDismiss = { if (!revoking) confirmingRevoke = false },
+                                onConfirm = {
+                                    if (revoking) return@AALiquidConfirmDialog
+                                    revoking = true
+                                    scope.launch {
+                                        runCatching { state.revokeMcpGrant(g.id) }
+                                            .onSuccess {
+                                                confirmingRevoke = false
+                                                grants = grants.filterNot { it.id == g.id }
+                                                state.showToast("已撤销授权", "success")
+                                            }
+                                            .onFailure {
+                                                if (it is CancellationException) throw it
+                                                state.showToast("撤销授权失败，请稍后重试", "danger")
+                                            }
+                                        revoking = false
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -1122,7 +1171,7 @@ private fun SettingsGeneralPage(
         "normal" -> "标准"
         else -> "详细"
     }
-    val sendRunningLabel = if (state.sendWhileRunning == "steer") "立即引导" else "排队等待"
+    val sendRunningLabel = if (state.sendWhileRunning == "steer") "插话引导" else "排队发送"
 
     Column(
         Modifier
@@ -1238,71 +1287,78 @@ private fun SettingsLiquidGlassPage(
             .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        // Real live optical Liquid Glass preview (uses live AGSL LayerBackdrop + .glass(), mirroring iOS 27's DBSLiquidGlassPreviewView)
+        // Real live optical Liquid Glass preview on a calm monochrome AA conversation canvas
         SettingsSection(title = "效果预览") {
             val previewBackdrop = rememberLayerBackdrop()
             val previewMode = if (effectiveOn) GlassMode.Blur else GlassMode.Off
+            val previewCanvas = c.background
+            val previewBubbleFill = c.groupedFill
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(156.dp)
-                    .background(if (dark) Color(0xFF060608) else Color(0xFFF6F6F9)),
+                    .height(176.dp)
+                    .background(previewCanvas),
             ) {
-                // Sample colorful + text conversation backdrop recorded into `previewBackdrop`
+                // Authentic monochrome AA conversation backdrop recorded into `previewBackdrop`
                 Box(
                     Modifier
                         .fillMaxSize()
                         .then(if (effectiveOn) Modifier.layerBackdrop(previewBackdrop) else Modifier)
-                        .background(if (dark) Color(0xFF060608) else Color(0xFFF6F6F9))
+                        .background(previewCanvas)
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                 ) {
                     Column(
                         Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalArrangement = Arrangement.spacedBy(9.dp),
                     ) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                             Box(
                                 Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (dark) Color(0xFF28282E) else Color(0xFFE4E4EA))
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    .clip(continuousRect(14.dp))
+                                    .background(previewBubbleFill)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
                             ) {
-                                AAText("检查折射边缘与背景文字清晰度", font = AAFonts.caption, color = c.label, maxLines = 1)
+                                AAText("帮我整理今天的发布检查清单", font = AAFonts.footnote, color = c.label, maxLines = 1)
                             }
                         }
-                        AAText(
-                            "half4 main(float2 coord) { return refractLiquidGlass(coord); }",
-                            font = AAFonts.caption,
-                            color = c.secondaryLabel,
-                            mono = true,
-                            maxLines = 1,
-                        )
-                        Spacer(Modifier.weight(1f))
-                        // Vibrant color blocks + crisp code label rising right behind the floating glass pills
-                        Box(Modifier.fillMaxWidth().height(60.dp)) {
-                            Row(
-                                Modifier.fillMaxSize().padding(horizontal = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                for (swatch in listOf(Color(0xFFFF3B30), Color(0xFFFF9500), Color(0xFF34C759), Color(0xFF007AFF), Color(0xFFAF52DE))) {
-                                    Box(Modifier.weight(1f).fillMaxSize().clip(continuousRect(11.dp)).background(swatch))
-                                }
-                            }
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             AAText(
-                                "Liquid Glass Optical Refraction · 0% Clear → 50% Default → 100% Tinted",
-                                font = AAFonts.caption2,
-                                weight = 600,
-                                color = Color.White.copy(alpha = 0.92f),
+                                "已完成核对，以下 3 项已就绪：",
+                                font = AAFonts.footnote,
+                                weight = 500,
+                                color = c.label,
                                 maxLines = 1,
-                                modifier = Modifier.align(Alignment.TopCenter).padding(top = 4.dp),
+                            )
+                            AAText(
+                                "1. 核心单测与安装包构建已全部通过，可以随时进入发版流程。",
+                                font = AAFonts.caption,
+                                color = c.secondaryLabel,
+                                maxLines = 1,
+                            )
+                        }
+                        // Crisp monochrome code block rising right behind the floating glass composer bar
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(continuousRect(12.dp))
+                                .background(previewBubbleFill)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            AASymbol("SquareTerminal", size = 14.dp, tint = c.secondaryLabel)
+                            AAText(
+                                "git status -sb · 全部检查通过",
+                                font = AAFonts.caption,
+                                color = c.label,
+                                maxLines = 1,
                             )
                         }
                     }
                 }
 
-                // Optional soft-edge top fade preview reflecting 「柔和边缘效果」 live
+                // Live soft-edge top fade preview reflecting「柔和边缘效果」
                 if (glass.softEdge) {
-                    val edgeBg = if (dark) Color(0xFF060608) else Color(0xFFF6F6F9)
                     Box(
                         Modifier
                             .align(Alignment.TopCenter)
@@ -1310,15 +1366,15 @@ private fun SettingsLiquidGlassPage(
                             .height(34.dp)
                             .background(
                                 androidx.compose.ui.graphics.Brush.verticalGradient(
-                                    0f to edgeBg.copy(alpha = 0.92f),
-                                    0.55f to edgeBg.copy(alpha = 0.35f),
+                                    0f to previewCanvas.copy(alpha = 0.92f),
+                                    0.55f to previewCanvas.copy(alpha = 0.35f),
                                     1f to Color.Transparent,
                                 ),
                             ),
                     )
                 }
 
-                // Real floating Liquid Glass controls refracting and blurring the live preview backdrop
+                // Real floating Liquid Glass controls refracting and blurring the live conversation backdrop
                 CompositionLocalProvider(
                     LocalGlassMode provides previewMode,
                     LocalGlassFrost provides glass.frost,
@@ -1795,13 +1851,13 @@ private fun SettingsNotificationsPage(state: AppState, hairline: Color) {
         osPermissionGranted = notifPermissionGranted,
     )
     val statusSummary = when (availability) {
-        PushAvailability.ENABLED -> "已开启极光推送（加密设备严格无正文提醒）"
-        PushAvailability.USER_DISABLED -> if (!state.privacyConsented) "尚未同意推送隐私协议（SDK 未启动）" else "已关闭消息推送"
+        PushAvailability.ENABLED -> "已开启，端到端加密设备仅发送不含正文的提醒"
+        PushAvailability.USER_DISABLED -> if (!state.privacyConsented) "开启后即可在任务完成或需要审批时收到提醒" else "已关闭消息推送"
         PushAvailability.PERMISSION_REQUIRED -> "系统尚未授予通知权限，点击下方按钮开启"
-        PushAvailability.SERVER_DISABLED -> "当前服务器未配置 Android 推送通道，暂不可用"
-        PushAvailability.SDK_NOT_CONFIGURED -> "当前安装包未配置极光推送 AppKey，暂不可用"
-        PushAvailability.PENDING_TOKEN -> "正在等待极光推送注册设备标识…"
-        PushAvailability.ERROR -> "推送注册失败：${state.pushState.lastError ?: "未知错误"}"
+        PushAvailability.SERVER_DISABLED -> "当前服务器未开启消息推送服务"
+        PushAvailability.SDK_NOT_CONFIGURED -> "当前安装包未包含推送服务"
+        PushAvailability.PENDING_TOKEN -> "正在开启消息推送…"
+        PushAvailability.ERROR -> "暂时无法开启消息推送，请稍后重试"
     }
     val keepAliveSubtitle = when {
         state.keepAliveServiceActive -> "当前正在后台保持连接，空闲后自动暂停"
@@ -2251,8 +2307,6 @@ private fun SettingsAboutPage(
                 .background(c.sheetCard),
         ) {
             SettingsNavRow("隐私政策与加密说明", "ShieldCheck", onClick = onOpenPrivacy)
-            SettingsDivider(hairline)
-            SettingsValueRow("共享协议", "AAP v0.1 · aa.native/3", mono = true)
             SettingsDivider(hairline, indent = 18.dp)
             SettingsValueRow("界面字体", "MiSans")
         }

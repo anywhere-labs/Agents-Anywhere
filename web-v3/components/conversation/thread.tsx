@@ -32,7 +32,7 @@ import { UserMessageContent } from './mention-pill'
 import { DetailProvider, StepGroup, type DetailMode, type StepContext } from './steps'
 import { formatBytes, formatTokens } from './text'
 import { replyText, segmentsOf, TurnCache, userText, type Segment, type TurnData } from './turns'
-import { LazyBlock, LazyTurn, threadMemory } from './virtual'
+import { LazyBlock, LazyTurn, threadMemory, useViewportWidthEpoch } from './virtual'
 
 const EMPTY_STRING_SET = new Set<string>()
 
@@ -166,16 +166,7 @@ export function Thread({
       {showQueued &&
         control?.queued.map((q) => (
         <Item key={`q-${q.client_msg_id}`} id={`q-${q.client_msg_id}`} anchor={false}>
-          <Message align="end">
-            <MessageContent>
-              <MessageHeader className="justify-end">{t('conv.queuedHint')}</MessageHeader>
-              <Bubble align="end" variant="outline">
-                <BubbleContent className="whitespace-pre-wrap text-muted-foreground">
-                  <UserMessageContent text={q.content} />
-                </BubbleContent>
-              </Bubble>
-            </MessageContent>
-          </Message>
+          <QueuedUserTurn content={q.content} hint={t('conv.queuedHint')} />
         </Item>
       ))}
     </>
@@ -249,6 +240,72 @@ const MOBILE_USER_FOLD_TRIGGER_LINES = 6
 const MOBILE_USER_FOLD_VISIBLE_LINES = 5
 const DESKTOP_USER_FOLD_MAX_PX = 256
 const DESKTOP_USER_FOLD_TRIGGER_PX = DESKTOP_USER_FOLD_MAX_PX + 16
+const USER_SINGLE_LINE_HEIGHT_RATIO = 1.45
+
+/** Exported for unit tests: synchronous frame-0 estimate of whether a user bubble starts as a single-line pill. */
+export function estimateUserBubbleSingleLine(displayText: string, isMobileEmbed: boolean): boolean {
+  if (!displayText || displayText.includes('\n')) return false
+  return displayText.length <= (isMobileEmbed ? 14 : 28)
+}
+
+function measureTextElementLineHeight(el: HTMLElement, fallbackFontSize: number): number {
+  const style = window.getComputedStyle(el)
+  const parsedLH = parseFloat(style.lineHeight)
+  const fontSize = parseFloat(style.fontSize) || fallbackFontSize
+  return Number.isFinite(parsedLH) && parsedLH > 0 ? parsedLH : fontSize * 1.7
+}
+
+function QueuedUserTurn({ content, hint }: { content: string; hint: string }) {
+  const parsedMentions = useMemo(() => parseCompiledComposerPrompt(content), [content])
+  const displayText = parsedMentions ? parsedMentions.displayText : content
+  const isMobileEmbed =
+    typeof document !== 'undefined' && document.documentElement.dataset.mobileEmbed === 'true'
+  const hasExplicitNewline = displayText.includes('\n')
+  const [singleLine, setSingleLine] = useState<boolean>(() =>
+    estimateUserBubbleSingleLine(displayText, isMobileEmbed)
+  )
+  const textRef = useRef<HTMLDivElement | null>(null)
+  const viewportWidthEpoch = useViewportWidthEpoch()
+
+  useLayoutEffect(() => {
+    if (!displayText || hasExplicitNewline) return
+    const el = textRef.current
+    if (!el) return
+    const measure = () => {
+      const lh = measureTextElementLineHeight(el, isMobileEmbed ? 16 : 15)
+      const next = el.getBoundingClientRect().height <= lh * USER_SINGLE_LINE_HEIGHT_RATIO
+      setSingleLine((prev) => (prev === next ? prev : next))
+    }
+    measure()
+    if (isMobileEmbed || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [displayText, hasExplicitNewline, isMobileEmbed, viewportWidthEpoch])
+
+  const isSingleLine = !hasExplicitNewline && singleLine
+
+  return (
+    <Message align="end">
+      <MessageContent>
+        <MessageHeader className="justify-end">{hint}</MessageHeader>
+        <Bubble align="end" variant="outline">
+          <BubbleContent
+            data-user-bubble-shape={isSingleLine ? 'pill' : 'multiline'}
+            className={cn(
+              'px-4.5 py-2.5 text-reading whitespace-pre-wrap text-muted-foreground',
+              isSingleLine ? 'rounded-full' : 'rounded-3xl'
+            )}
+          >
+            <div ref={textRef}>
+              <UserMessageContent text={content} parsed={parsedMentions} />
+            </div>
+          </BubbleContent>
+        </Bubble>
+      </MessageContent>
+    </Message>
+  )
+}
 
 function UserTurn({
   message,
@@ -266,6 +323,7 @@ function UserTurn({
   const displayText = parsedMentions ? parsedMentions.displayText : text
   const isMobileEmbed =
     typeof document !== 'undefined' && document.documentElement.dataset.mobileEmbed === 'true'
+  const hasExplicitNewline = displayText.includes('\n')
   // Desktop keeps character/newline heuristic AND measures rendered height so wrapped CJK / narrow-pane
   // messages exceeding max-h-64 (256px) fold cleanly too; mobile embed measures exact rendered lines
   // (> 6 rendered lines folds cleanly to 5 visible lines so long prompts never swallow the screen).
@@ -285,22 +343,34 @@ function UserTurn({
     if (!mayNeedMobileFold) return { long: false, collapsedMaxPx: 145 }
     return threadMemory.userFold.get(foldCacheKey) ?? { long: mobileHeuristicLong, collapsedMaxPx: 145 }
   })
+  const [singleLine, setSingleLine] = useState<boolean>(() => {
+    if (hasExplicitNewline) return false
+    const cached = threadMemory.userSingleLine.get(foldCacheKey)
+    if (cached !== undefined) return cached
+    return estimateUserBubbleSingleLine(displayText, isMobileEmbed)
+  })
   const textMeasureRef = useRef<HTMLDivElement | null>(null)
+  const viewportWidthEpoch = useViewportWidthEpoch()
   const [expanded, setExpanded] = useState(false)
   const expandedRef = useRef(expanded)
   expandedRef.current = expanded
 
   useLayoutEffect(() => {
     if (!text) return
-    if (isMobileEmbed && !mayNeedMobileFold) return
+    const needsMobileSingleLineCheck =
+      isMobileEmbed && !hasExplicitNewline && !threadMemory.userSingleLine.has(foldCacheKey)
+    if (isMobileEmbed && !mayNeedMobileFold && !needsMobileSingleLineCheck) return
     const el = textMeasureRef.current
     if (!el) return
     const measure = () => {
+      const lineHeight = measureTextElementLineHeight(el, isMobileEmbed ? 17 : 15)
+      if (!hasExplicitNewline) {
+        const nextSingleLine = el.getBoundingClientRect().height <= lineHeight * USER_SINGLE_LINE_HEIGHT_RATIO
+        threadMemory.setUserSingleLine(foldCacheKey, nextSingleLine)
+        setSingleLine((prev) => (prev === nextSingleLine ? prev : nextSingleLine))
+      }
       if (isMobileEmbed) {
-        const style = window.getComputedStyle(el)
-        const parsedLH = parseFloat(style.lineHeight)
-        const fontSize = parseFloat(style.fontSize) || 17
-        const lineHeight = Number.isFinite(parsedLH) && parsedLH > 0 ? parsedLH : fontSize * 1.7
+        if (!mayNeedMobileFold) return
         const isLong = el.scrollHeight > lineHeight * (MOBILE_USER_FOLD_TRIGGER_LINES + 0.35)
         const collapsedMaxPx = Math.ceil(lineHeight * MOBILE_USER_FOLD_VISIBLE_LINES)
         // Child `useLayoutEffect` runs BEFORE parent `EmbedChatView`'s `useLayoutEffect` (`settle()`).
@@ -331,13 +401,17 @@ function UserTurn({
       }
     }
     measure()
+    if (isMobileEmbed && !mayNeedMobileFold) return
     if (typeof ResizeObserver === 'undefined') return
     const ro = new ResizeObserver(measure)
     ro.observe(el)
     return () => ro.disconnect()
-  }, [expanded, foldCacheKey, isMobileEmbed, mayNeedMobileFold, text])
+  }, [expanded, foldCacheKey, hasExplicitNewline, isMobileEmbed, mayNeedMobileFold, text, viewportWidthEpoch])
 
   const long = isMobileEmbed ? mobileFoldMetrics.long : desktopHeuristicLong || desktopMeasuredLong
+  const isSingleLine = !hasExplicitNewline && !long && singleLine
+  const fromOtherUser = Boolean(env.isOtherUser?.(message.author, message.author_user_id))
+  const align: 'start' | 'end' = fromOtherUser ? 'start' : 'end'
   const authorName =
     !message.author && !message.author_platform && !message.author_user_id && !message.author_name
       ? null
@@ -354,11 +428,25 @@ function UserTurn({
   const canRewind = !steer && !outgoing && message.rewindable && Boolean(env.rewind)
   const files = message.parts.filter((p): p is ImagePart | FilePart => p.type === 'image' || p.type === 'file')
   return (
-    <Message align="end" className="group/user" data-steer={steer ? 'true' : undefined}>
+    <Message
+      align={align}
+      className="group/user"
+      data-steer={steer ? 'true' : undefined}
+      data-collaborator={fromOtherUser ? 'true' : undefined}
+    >
       <MessageContent>
-        {headerLabel && <MessageHeader className="justify-end">{headerLabel}</MessageHeader>}
+        {headerLabel && (
+          <MessageHeader className={align === 'end' ? 'justify-end' : 'justify-start'}>
+            {headerLabel}
+          </MessageHeader>
+        )}
         {files.length > 0 && (
-          <div className="flex max-w-[80%] flex-wrap justify-end gap-2 self-end">
+          <div
+            className={cn(
+              'flex max-w-[80%] flex-wrap gap-2',
+              align === 'end' ? 'justify-end self-end' : 'justify-start self-start'
+            )}
+          >
             {files.map((f, i) => (
               <UserAttachment key={i} part={f} />
             ))}
@@ -366,7 +454,7 @@ function UserTurn({
         )}
         {text && (
           <Bubble
-            align="end"
+            align={align}
             variant="muted"
             className={cn(outgoing && 'opacity-70')}
             onContextMenu={(e) => {
@@ -394,7 +482,13 @@ function UserTurn({
               ])
             }}
           >
-            <BubbleContent className="px-4 py-2.5 text-reading whitespace-pre-wrap">
+            <BubbleContent
+              data-user-bubble-shape={isSingleLine ? 'pill' : 'multiline'}
+              className={cn(
+                'px-4.5 py-2.5 text-reading whitespace-pre-wrap',
+                isSingleLine ? 'rounded-full' : 'rounded-3xl'
+              )}
+            >
               <div
                 ref={textMeasureRef}
                 data-user-text-collapsed={!expanded && long ? 'true' : 'false'}
@@ -425,7 +519,10 @@ function UserTurn({
           <button
             type="button"
             onClick={() => setExpanded((v) => !v)}
-            className="self-end px-2 text-xs text-muted-foreground transition-colors hover:text-foreground"
+            className={cn(
+              'px-2 text-xs text-muted-foreground transition-colors hover:text-foreground',
+              align === 'end' ? 'self-end' : 'self-start'
+            )}
           >
             {expanded ? t('conv.collapse') : t('conv.expandUser', { count: displayText.length })}
           </button>

@@ -75,6 +75,7 @@ import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASwitch
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
+import dev.agentsanywhere.v3.design.ContinuousCapsule
 import dev.agentsanywhere.v3.design.GlassButton
 import dev.agentsanywhere.v3.design.LocalDark
 import dev.agentsanywhere.v3.design.Press
@@ -82,6 +83,7 @@ import dev.agentsanywhere.v3.design.SheetHeader
 import dev.agentsanywhere.v3.design.SheetInlineRootHeader
 import dev.agentsanywhere.v3.design.SheetSubpageHeader
 import dev.agentsanywhere.v3.design.continuousRect
+import dev.agentsanywhere.v3.design.iosDropShadow
 import dev.agentsanywhere.v3.design.pressable
 import dev.agentsanywhere.v3.design.style
 import kotlinx.coroutines.CancellationException
@@ -956,7 +958,7 @@ private fun WebAlignedEffortSlider(
                     Modifier
                         .width(fillWidthDp)
                         .height(trackHeight)
-                        .clip(RoundedCornerShape(50))
+                        .clip(ContinuousCapsule)
                         .background(c.label),
                 )
                 // Stepped stop dots
@@ -975,15 +977,21 @@ private fun WebAlignedEffortSlider(
                             ),
                     )
                 }
-                // Concentric capsule thumb (1:1 iOS `round12_01`: solid dark `#1F1F21` inside white track in dark mode)
+                // Concentric G2 capsule thumb using design tokens & iOS drop shadow (zero hardcoded hex / Material shadow)
                 Box(
                     Modifier
                         .align(Alignment.CenterStart)
                         .offset { IntOffset(thumbLeftPx, 0) }
-                        .shadow(2.dp, RoundedCornerShape(50))
+                        .iosDropShadow(
+                            shape = ContinuousCapsule,
+                            radius = 4.dp,
+                            offsetY = 1.dp,
+                            color = Color.Black.copy(alpha = if (dark) 0.36f else 0.16f),
+                            punchOutInterior = false,
+                        )
                         .size(width = thumbWidth, height = thumbHeight)
-                        .clip(RoundedCornerShape(50))
-                        .background(if (dark) Color(0xFF1F1F21) else Color.White),
+                        .clip(ContinuousCapsule)
+                        .background(if (dark) c.primaryControlForeground else Color.White),
                 )
             }
         }
@@ -1132,8 +1140,9 @@ fun DeviceFilePickerSheet(
         var isLoading by remember(visible, deviceId) { mutableStateOf(false) }
         var isSearching by remember(visible, deviceId) { mutableStateOf(false) }
         var errorMessage by remember(visible, deviceId) { mutableStateOf<String?>(null) }
+        var reloadNonce by remember(visible, deviceId) { mutableStateOf(0) }
 
-        LaunchedEffect(visible, deviceId, currentPath) {
+        LaunchedEffect(visible, deviceId, currentPath, reloadNonce) {
             if (!visible || deviceId.isBlank()) return@LaunchedEffect
             isLoading = true
             errorMessage = null
@@ -1145,13 +1154,13 @@ fun DeviceFilePickerSheet(
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
-                errorMessage = err.message ?: "无法读取目录"
+                errorMessage = dev.agentsanywhere.v3.core.ui.UiErrorFormatter.formatUserMessage(err, "无法读取目录")
             } finally {
                 isLoading = false
             }
         }
 
-        LaunchedEffect(visible, deviceId, currentPath, searchText) {
+        LaunchedEffect(visible, deviceId, currentPath, searchText, reloadNonce) {
             val q = searchText.trim()
             if (!visible || q.isEmpty()) {
                 searchResults = emptyList()
@@ -1160,9 +1169,18 @@ fun DeviceFilePickerSheet(
             }
             delay(200L)
             isSearching = true
-            searchResults = state.searchDeviceFileEntries(deviceId, currentPath, q, maxResults = 50L)
-                .filterNot { it.isDir }
-            isSearching = false
+            errorMessage = null
+            try {
+                searchResults = state.searchDeviceFileEntries(deviceId, currentPath, q, maxResults = 50L)
+                    .filterNot { it.isDir }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Throwable) {
+                searchResults = emptyList()
+                errorMessage = dev.agentsanywhere.v3.core.ui.UiErrorFormatter.formatUserMessage(err, "搜索文件失败，请重试")
+            } finally {
+                isSearching = false
+            }
         }
 
         val isSearchActive = searchText.trim().isNotEmpty()
@@ -1192,7 +1210,7 @@ fun DeviceFilePickerSheet(
                 Modifier
                     .fillMaxWidth()
                     .height(40.dp)
-                    .clip(RoundedCornerShape(50))
+                    .clip(ContinuousCapsule)
                     .background(c.sheetCard)
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1243,14 +1261,21 @@ fun DeviceFilePickerSheet(
                 errorMessage != null && displayedEntries.isEmpty() -> Column(
                     Modifier
                         .fillMaxWidth()
-                        .clip(continuousRect(20.dp))
+                        .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
                         .background(c.sheetCard)
-                        .padding(16.dp),
+                        .padding(18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    AAText("无法读取目录", font = AAFonts.body, weight = 600, color = c.label)
+                    AAText(if (isSearchActive) "搜索文件失败" else "无法读取目录", font = AAFonts.body, weight = 600, color = c.label)
                     AAText(errorMessage.orEmpty(), font = AAFonts.footnote, color = c.secondaryLabel, align = TextAlign.Center)
+                    GlassButton(
+                        title = "重试",
+                        symbol = "RefreshCw",
+                        height = 40.dp,
+                        font = AAFonts.footnote,
+                        onClick = { reloadNonce += 1 },
+                    )
                 }
                 else -> {
                     Column(

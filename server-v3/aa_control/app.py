@@ -40,7 +40,9 @@ from aa_control.infra.push import (
     build_push_provider,
 )
 from aa_control.infra.redis_store import RedisControlStore
+from aa_control.infra.router_jwt import RouterJwtSigner
 from aa_control.infra.router_pool import MeshCallRouterPool, RouterPoolPort
+from aa_control.infra.router_token_cache import RouterTokenCache
 from aa_control.infra.tokens_client import HttpTokensAnywhereClient, TokensAnywhereClientPort
 from aa_control.rpc.control_service import ControlRpcService
 from aa_control.services.admin_service import APP_VERSION, AdminService
@@ -136,7 +138,30 @@ def create_app(
         max_watch_streams_per_user=cfg.max_watch_streams_per_user,
         max_assistant_sse_per_user=cfg.assistant.max_sse_connections_per_user,
     )
-    pool: RouterPoolPort = router_pool if router_pool is not None else MeshCallRouterPool(cfg.routers)
+    token_cache = RouterTokenCache(redis_conn, secret_key=cfg.secret_key)
+    jwt_signer = (
+        RouterJwtSigner(
+            private_key=cfg.router_jwt.private_key,
+            issuer=cfg.router_jwt.issuer,
+            kid=cfg.router_jwt.kid,
+            audience=cfg.router_jwt.audience,
+        )
+        if cfg.router_jwt is not None
+        else None
+    )
+    pool: RouterPoolPort = (
+        router_pool
+        if router_pool is not None
+        else MeshCallRouterPool(
+            cfg.routers,
+            token_cache=token_cache,
+            jwt_signer=jwt_signer,
+            jwt_revoke_ttl_seconds=max(
+                cfg.client_router_token_ttl_seconds,
+                cfg.device_router_token_ttl_seconds,
+            ),
+        )
+    )
     owns_push_provider = push_provider is None
     provider: PushProvider = push_provider if push_provider is not None else build_push_provider(cfg.push)
 

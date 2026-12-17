@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.SasPairingUiState
 import dev.agentsanywhere.v3.design.AA
@@ -66,30 +67,30 @@ fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
             Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 8.dp),
+                .padding(horizontal = 24.dp, vertical = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             // Persistent hero block matching `SASPairingView.swift:141-156`
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                AASymbol("ShieldCheck", size = 38.dp, tint = c.green)
+                AASymbol("ShieldCheck", size = 34.dp, tint = c.green)
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     AAText(
                         "与「$deviceName」建立端到端加密",
-                        font = AAFonts.title3,
+                        font = AAFonts.headline,
                         weight = 700,
                         color = c.label,
                         align = TextAlign.Center,
                     )
                     AAText(
                         "核对两台屏幕上的 8 位安全码，确认一致后即可建立端到端加密连接。",
-                        font = AAFonts.subheadline,
+                        font = AAFonts.footnote,
                         color = c.secondaryLabel,
                         align = TextAlign.Center,
                     )
@@ -168,7 +169,7 @@ fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
                         Column(
                             Modifier.fillMaxWidth(),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             AAText(
                                 if (current.remoteStatus == "approved") {
@@ -176,7 +177,7 @@ fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
                                 } else {
                                     "请确认电脑与手机显示的 8 位安全码完全一致"
                                 },
-                                font = AAFonts.subheadline,
+                                font = AAFonts.footnote,
                                 color = if (current.remoteStatus == "approved") c.green else c.secondaryLabel,
                                 align = TextAlign.Center,
                             )
@@ -185,15 +186,15 @@ fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
                                     .fillMaxWidth()
                                     .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
                                     .background(c.sheetCard)
-                                    .border(0.75.dp, c.separator, continuousRect(AAMetrics.sheetCardCornerRadius))
-                                    .padding(vertical = 18.dp, horizontal = 16.dp),
+                                    .padding(vertical = 14.dp, horizontal = 16.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 AAText(
                                     formatted,
-                                    font = AAFont(size = 36f, lineHeight = 42f, weight = 700),
+                                    font = AAFont(size = 32f, lineHeight = 38f, weight = 700),
                                     color = c.label,
                                     mono = true,
+                                    letterSpacing = 3.sp,
                                 )
                             }
                             Column(
@@ -230,13 +231,27 @@ fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
                                     )
                                 }
                             }
-                            GlassButton(
-                                title = "安全码一致，允许连接",
-                                symbol = "ShieldCheck",
-                                prominent = true,
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = { state.confirmSasCodeMatch() },
-                            )
+                            Column(
+                                Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                GlassButton(
+                                    title = "安全码一致，允许连接",
+                                    symbol = "ShieldCheck",
+                                    prominent = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { state.confirmSasCodeMatch() },
+                                )
+                                GlassButton(
+                                    title = "不一致，拒绝",
+                                    destructive = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        state.dismissSasPairing()
+                                        state.showToast("已拒绝此次配对连接", "info")
+                                    },
+                                )
+                            }
                         }
                     }
                 }

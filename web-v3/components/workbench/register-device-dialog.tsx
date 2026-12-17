@@ -388,12 +388,14 @@ export function RegisterDeviceDialog({
               value={created.device.id}
               copyLabel={t("common.copy")}
               copyFailedLabel={t("common.copyFailed")}
+              className="rounded-2xl bg-card"
             />
             <CopyableValue
               label="Device Secret"
               value={created.device_secret}
               copyLabel={t("common.copy")}
               copyFailedLabel={t("common.copyFailed")}
+              className="rounded-2xl bg-card"
             />
             <DialogFooter>
               <Button onClick={() => handleClose(false)}>{t("common.close")}</Button>
@@ -404,7 +406,7 @@ export function RegisterDeviceDialog({
             <button
               type="button"
               onClick={() => setMethod("desktop")}
-              className="flex w-full items-start gap-3.5 rounded-2xl border border-border bg-card p-4 text-left transition-colors hover:bg-surface-hover"
+              className="flex w-full items-start gap-3.5 rounded-2xl bg-card p-4 text-left transition-colors hover:bg-surface-hover"
             >
               <LaptopIcon className="mt-0.5 size-5 shrink-0 text-foreground" />
               <span className="min-w-0 flex-1 space-y-1">
@@ -420,7 +422,7 @@ export function RegisterDeviceDialog({
             <button
               type="button"
               onClick={() => setMethod("cli")}
-              className="flex w-full items-start gap-3.5 rounded-2xl border border-border bg-card p-4 text-left transition-colors hover:bg-surface-hover"
+              className="flex w-full items-start gap-3.5 rounded-2xl bg-card p-4 text-left transition-colors hover:bg-surface-hover"
             >
               <TerminalIcon className="mt-0.5 size-5 shrink-0 text-foreground" />
               <span className="min-w-0 flex-1 space-y-1">
@@ -444,7 +446,7 @@ export function RegisterDeviceDialog({
                   <div
                     role="status"
                     aria-busy="true"
-                    className="flex flex-col items-center gap-3 rounded-2xl bg-background px-5 py-7 text-center"
+                    className="flex flex-col items-center gap-3 rounded-2xl bg-card px-5 py-7 text-center"
                   >
                     <LoaderCircleIcon className="size-6 animate-spin text-muted-foreground" />
                     <p className="text-sm text-muted-foreground">{t("devices.addDesktopStarting")}</p>
@@ -463,7 +465,7 @@ export function RegisterDeviceDialog({
                 <div className="space-y-4">
                   <div
                     role="alert"
-                    className="flex flex-col items-center gap-3 rounded-2xl bg-background px-5 py-6 text-center"
+                    className="flex flex-col items-center gap-3 rounded-2xl bg-card px-5 py-6 text-center"
                   >
                     <p className="text-sm text-destructive">{handoffError}</p>
                     <Button type="button" variant="outline" size="sm" onClick={() => void startDesktopHandoff()}>
@@ -483,10 +485,8 @@ export function RegisterDeviceDialog({
             if (handoffStatus === "pending_web_confirm") {
               return (
                 <div className="space-y-4" data-add-desktop-confirm="">
-                  <div className="flex flex-col items-center gap-3 rounded-2xl bg-background px-5 py-6 text-center">
-                    <div className="flex size-11 items-center justify-center rounded-full bg-card ring-1 ring-border">
-                      <LaptopIcon className="size-5 text-foreground" />
-                    </div>
+                  <div className="flex flex-col items-center gap-3 rounded-2xl bg-card px-5 py-6 text-center">
+                    <LaptopIcon className="size-7 stroke-[1.5] text-foreground" aria-hidden="true" />
                     <div className="space-y-1.5">
                       <p className="text-base font-semibold text-foreground">
                         {t("devices.addDesktopConfirmHeading", { device: resolvedDesktopName })}
@@ -522,7 +522,7 @@ export function RegisterDeviceDialog({
             if (handoffApproved) {
               return (
                 <div className="space-y-4" data-add-desktop-approved="">
-                  <div className="flex flex-col items-center gap-3 rounded-2xl bg-background px-5 py-6 text-center">
+                  <div className="flex flex-col items-center gap-3 rounded-2xl bg-card px-5 py-6 text-center">
                     <CheckCircle2Icon className="size-10 text-success" />
                     <div className="space-y-1.5">
                       <p className="text-base font-semibold text-foreground">
@@ -543,7 +543,7 @@ export function RegisterDeviceDialog({
             if (handoffStatus === "rejected" || handoffStatus === "expired") {
               return (
                 <div className="space-y-4">
-                  <div className="flex flex-col items-center gap-3 rounded-2xl bg-background px-5 py-6 text-center">
+                  <div className="flex flex-col items-center gap-3 rounded-2xl bg-card px-5 py-6 text-center">
                     <p className="text-sm text-muted-foreground">
                       {handoffStatus === "rejected"
                         ? t("devices.addDesktopRejected")
@@ -566,7 +566,7 @@ export function RegisterDeviceDialog({
             if (handoffStatus === "pending_scan") {
               return (
                 <div className="space-y-4" data-add-desktop-waiting="">
-                  <div className="flex flex-col items-center gap-3 rounded-2xl bg-background px-5 py-6 text-center">
+                  <div className="flex flex-col items-center gap-3 rounded-2xl bg-card px-5 py-6 text-center">
                     <LoaderCircleIcon className="size-7 animate-spin text-muted-foreground" />
                     <div className="space-y-1.5">
                       <p className="text-sm font-medium text-foreground">
@@ -610,7 +610,7 @@ export function RegisterDeviceDialog({
 
             return (
               <div className="space-y-4">
-                <ol className="space-y-2.5 rounded-2xl bg-background p-4 text-sm text-foreground">
+                <ol className="space-y-2.5 rounded-2xl bg-card p-4 text-sm text-foreground">
                   <li className="flex gap-2.5">
                     <span className="font-mono text-xs font-medium text-muted-foreground">1.</span>
                     <span>{t("devices.addDesktopStep1")}</span>
@@ -667,11 +667,12 @@ export function RegisterDeviceDialog({
                 value={loginCommand}
                 copyLabel={t("common.copy")}
                 copyFailedLabel={t("common.copyFailed")}
+                className="rounded-2xl bg-card"
               />
             </div>
 
             {claimed ? (
-              <div className="space-y-3 rounded-2xl bg-background p-5 text-center">
+              <div className="space-y-3 rounded-2xl bg-card p-5 text-center">
                 <CheckCircle2Icon className="mx-auto size-7 text-success" />
                 <p className="text-sm font-medium text-foreground">{t("claim.successTitle")}</p>
                 <p className="text-xs leading-relaxed text-muted-foreground">
@@ -733,7 +734,7 @@ export function RegisterDeviceDialog({
                 </Field>
 
                 {preview && (
-                  <div className="space-y-2.5 rounded-2xl bg-background p-3.5 text-xs">
+                  <div className="space-y-2.5 rounded-2xl bg-card p-3.5 text-xs">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-muted-foreground">{t("claim.accessLevel")}</span>
                       <Badge variant={preview.access_level === "full" ? "destructive" : "secondary"}>
@@ -768,7 +769,7 @@ export function RegisterDeviceDialog({
             )}
 
             {/* Collapsible headless / scripted registration fallback */}
-            <details className="rounded-2xl bg-background px-4 py-3 text-sm">
+            <details className="rounded-2xl bg-card px-4 py-3 text-sm">
               <summary className="cursor-pointer text-xs font-medium text-muted-foreground hover:text-foreground">
                 {t("devices.registerHeadlessTitle")}
               </summary>

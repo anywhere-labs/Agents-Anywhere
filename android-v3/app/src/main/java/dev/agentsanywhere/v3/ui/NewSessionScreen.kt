@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -61,6 +62,7 @@ import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.lan.LanDeviceMeta
 import dev.agentsanywhere.v3.core.merge.SidebarProjectInput
 import dev.agentsanywhere.v3.core.sync.DeviceSync
+import dev.agentsanywhere.v3.core.ui.UiErrorFormatter
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFont
 import dev.agentsanywhere.v3.design.AAFonts
@@ -68,6 +70,7 @@ import dev.agentsanywhere.v3.design.AAHairline
 import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AAMotion
 import dev.agentsanywhere.v3.design.imeAwareBottomPadding
+import dev.agentsanywhere.v3.design.style
 import dev.agentsanywhere.v3.design.AASheet
 import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
@@ -221,7 +224,7 @@ fun NewSessionScreen(
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
-                inventoryErrors = inventoryErrors + (devId to (err.message ?: "无法加载设备 Agent 列表"))
+                inventoryErrors = inventoryErrors + (devId to UiErrorFormatter.formatUserMessage(err, "无法加载设备 Agent 列表"))
             } finally {
                 loadingDevices = loadingDevices - devId
             }
@@ -428,7 +431,7 @@ fun NewSessionScreen(
                     bottom = if (useCenteredComposer) 28.dp else 0.dp,
                 )
                 .let { mod ->
-                    if (useCenteredComposer) mod
+                    if (useCenteredComposer) mod.imePadding()
                     else mod.imeAwareBottomPadding(restingGap = 88.dp, imeGap = 86.dp)
                 },
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1271,6 +1274,7 @@ private fun DeviceDirectoryBrowserSheet(
         var entries by remember(visible, deviceId) { mutableStateOf<List<FsEntry>>(emptyList()) }
         var loading by remember(visible, deviceId) { mutableStateOf(false) }
         var loadError by remember(visible, deviceId) { mutableStateOf<String?>(null) }
+        var reloadNonce by remember(visible, deviceId) { mutableStateOf(0) }
 
         var showCreateFolder by remember(visible, deviceId) { mutableStateOf(false) }
         var newFolderName by remember(visible, deviceId) { mutableStateOf("") }
@@ -1281,7 +1285,7 @@ private fun DeviceDirectoryBrowserSheet(
             it.name.endsWith(":\\") || it.name.endsWith(":/")
         }
 
-        LaunchedEffect(visible, deviceId, currentPath) {
+        LaunchedEffect(visible, deviceId, currentPath, reloadNonce) {
             if (!visible || deviceId.isBlank()) return@LaunchedEffect
             loading = true
             loadError = null
@@ -1296,7 +1300,7 @@ private fun DeviceDirectoryBrowserSheet(
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
-                loadError = err.message ?: "无法读取目录"
+                loadError = UiErrorFormatter.formatUserMessage(err, "无法读取目录")
             } finally {
                 loading = false
             }
@@ -1327,10 +1331,10 @@ private fun DeviceDirectoryBrowserSheet(
                     val lower = msg.lowercase()
                     createError = when {
                         lower.contains("method_not_found") || lower.contains("unimplemented") ->
-                            "该设备的 Connector 版本较旧，升级后即可新建文件夹"
+                            "这台电脑上的客户端版本较旧，更新后即可新建文件夹。"
                         lower.contains("already_exists") ->
                             "当前位置已存在同名文件或文件夹"
-                        else -> msg
+                        else -> UiErrorFormatter.formatUserMessage(err, "无法创建文件夹")
                     }
                 }
             }
@@ -1342,6 +1346,7 @@ private fun DeviceDirectoryBrowserSheet(
             Modifier
                 .fillMaxWidth()
                 .weight(1f)
+                .imePadding()
                 .padding(horizontal = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -1413,10 +1418,7 @@ private fun DeviceDirectoryBrowserSheet(
                                     },
                                     enabled = !creatingFolder,
                                     singleLine = true,
-                                    textStyle = TextStyle(
-                                        color = c.label,
-                                        fontSize = 15.sp,
-                                    ),
+                                    textStyle = AAFonts.body.style(color = c.label),
                                     cursorBrush = SolidColor(c.label),
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                                     keyboardActions = KeyboardActions(onDone = { submitCreateFolder() }),
@@ -1426,23 +1428,14 @@ private fun DeviceDirectoryBrowserSheet(
                             if (creatingFolder) {
                                 AASpinner(16.dp)
                             } else {
-                                Box(
-                                    Modifier
-                                        .pressable(Press.Scale, enabled = newFolderName.isNotBlank(), label = "创建") {
-                                            submitCreateFolder()
-                                        }
-                                        .clip(CircleShape)
-                                        .background(if (newFolderName.isNotBlank()) c.primaryControlBackground else c.groupedFill)
-                                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    AAText(
-                                        "创建",
-                                        font = AAFonts.footnote,
-                                        weight = 600,
-                                        color = if (newFolderName.isNotBlank()) c.primaryControlForeground else c.tertiaryLabel,
-                                    )
-                                }
+                                GlassButton(
+                                    title = "创建",
+                                    prominent = true,
+                                    enabled = newFolderName.isNotBlank(),
+                                    height = 34.dp,
+                                    font = AAFonts.footnote,
+                                    onClick = { submitCreateFolder() },
+                                )
                             }
                         }
                         if (createError != null) {
@@ -1456,7 +1449,20 @@ private fun DeviceDirectoryBrowserSheet(
                 when {
                     loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { AASpinner(20.dp) }
                     loadError != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        AAText(loadError!!, font = AAFonts.footnote, color = c.red, align = TextAlign.Center)
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        ) {
+                            AAText(loadError!!, font = AAFonts.footnote, color = c.red, align = TextAlign.Center)
+                            GlassButton(
+                                title = "重试",
+                                symbol = "RefreshCw",
+                                height = 40.dp,
+                                font = AAFonts.footnote,
+                                onClick = { reloadNonce += 1 },
+                            )
+                        }
                     }
                     entries.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         AAText("此目录下没有子文件夹", font = AAFonts.subheadline, color = c.secondaryLabel)
