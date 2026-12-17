@@ -4,6 +4,7 @@ import os from "node:os";
 import { performance } from "node:perf_hooks";
 
 import { inheritedEnv } from "../../common/child-env.js";
+import { loginShell } from "../../common/login-shell.js";
 import { resolveUserPath } from "../device/device-ops.js";
 import { TerminalError } from "./terminal-manager.js";
 
@@ -72,7 +73,7 @@ function resolveShellInvocation(
     }
     return { file, args: ["/d", "/s", "/c", command] };
   }
-  const file = override || process.env.SHELL || "/bin/sh";
+  const file = override || loginShell();
   return { file, args: ["-c", command] };
 }
 

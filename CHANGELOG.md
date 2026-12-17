@@ -193,6 +193,7 @@
 
 ### 本机连接
 
+- 用 `chsh` 更换登录 Shell 后，新建终端会直接使用新的 Shell（例如 zsh 与 oh-my-zsh），与 SSH 登录一致，不再沿用 Connector 启动时的旧 Shell，也无需重启 Connector。（[#1193](https://github.com/anywhere-labs/Agents-Anywhere/pull/1193)）
 - 新增「本地直连」与局域网单跳中转能力：在电脑的「设备设置 › 本地直连」（或命令行 `anywhere-cli lan enable`）可按需开启「允许局域网连接」（默认关闭，连接全程端到端加密且首次需扫码或核对 8 位安全码配对），支持自动发现同 Wi-Fi 设备及多网卡 / Tailscale、ZeroTier 等虚拟内网地址自动择优探测；桌面端侧边栏 `+` 菜单支持「添加本地直连设备」（免登录云端账号亦可用），并可在中转主机的「本地直连」页面为每台本地直连设备单独开关「允许远程访问本地直连的设备」（默认开启，支持经由你的云端账号中转或局域网直连控制，严格限制 1 跳且不对协作者开放，同时内置防绕路去重）；侧边栏与详情页清晰区分连接方式（局域网直连以彩色 Wi-Fi 图标标识，云端账号中转以独立彩色中转图标标识），经过中转的设备页与设备设置均提供一键跳转至中转主机的「本地直连」设置；移动端未登录启动页新增「在局域网内使用」单入口模式，扫码连接一台主电脑即可直接控制它和经由它中转的本地直连设备。（[#1136](https://github.com/anywhere-labs/Agents-Anywhere/pull/1136)、[#1137](https://github.com/anywhere-labs/Agents-Anywhere/pull/1137)、[#1138](https://github.com/anywhere-labs/Agents-Anywhere/pull/1138)）
 - 端到端加密设备现已放开本机回环外部工具控制（Local MCP）：云端 MCP 与控制面扇出仍严格隔离，不再对服务端暴露任何加密设备数据；需要在本机使用 `orches` CLI 或本地 MCP 工具的用户，可在该电脑的「设备设置 › 外部控制」或通过 `aa-connector mcp on` 单独开启仅限本机访问的开关。
 - 优化 `aa-connector login`、`orches login` 与 `aa-connector pair` 的命令行交互体验：登录默认连接官方云端服务、支持裸域名并自动补齐 `/api/control`、在桌面环境自动打开浏览器（支持 `--no-browser`，SSH 与无图形界面下自动跳过）且等待授权不再每秒刷屏；端到端加密配对新增交互式单命令向导 `aa-connector pair`（自动发现或等待新请求、确认允许、展示 8 位验证码并核对批准），同时 `pair allow`/`approve`/`reject` 支持省略唯一配对 ID 与 `--wait`，`pair approve` 默认要求提供 `--code`（或显式 `--yes`）以防误跳过验证码核对。
