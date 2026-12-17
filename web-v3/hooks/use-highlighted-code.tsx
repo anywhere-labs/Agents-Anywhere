@@ -52,6 +52,7 @@ export function useHighlightedCode(
   const [asyncResult, setAsyncResult] = React.useState<{
     code: string
     language: string
+    themes: Themes
     tokens: Tokens
   } | null>(null)
 
@@ -76,12 +77,12 @@ export function useHighlightedCode(
         isIncomplete,
       },
       (r) => {
-        if (live) setAsyncResult({ code: targetCode, language, tokens: r.tokens })
+        if (live) setAsyncResult({ code: targetCode, language, themes, tokens: r.tokens })
       }
     )
     if (sync) {
       queueMicrotask(() => {
-        if (live) setAsyncResult({ code: targetCode, language, tokens: sync.tokens })
+        if (live) setAsyncResult({ code: targetCode, language, themes, tokens: sync.tokens })
       })
     }
     return () => {
@@ -91,9 +92,22 @@ export function useHighlightedCode(
 
   return React.useMemo(() => {
     const lines = code.split("\n")
-    const tokens =
-      syncTokens ??
-      (asyncResult?.language === language && asyncResult.code === targetCode ? asyncResult.tokens : [])
+    // While streaming (`isIncomplete`) or completing a streamed fence, `@streamdown/code` skips
+    // synchronous cache writes so `syncTokens` is null on every throttled tick. Reuse the most
+    // recent async tokens for the same language/themes; the per-line exact content check below
+    // keeps every already-completed line colored with zero monochrome flicker while only the
+    // newly changing tail line shows plain until the next async pass resolves.
+    const sameAsyncContext =
+      asyncResult !== null &&
+      asyncResult.language === language &&
+      asyncResult.themes[0] === themes[0] &&
+      asyncResult.themes[1] === themes[1]
+    const reusableAsyncTokens =
+      sameAsyncContext &&
+      (asyncResult.code === targetCode || isIncomplete || code.startsWith(asyncResult.code))
+        ? asyncResult.tokens
+        : []
+    const tokens = syncTokens ?? reusableAsyncTokens
     return lines.map((line, i) => {
       const row = tokens[i]
       if (!row || row.map((t) => t.content).join("") !== line) return line
@@ -112,7 +126,7 @@ export function useHighlightedCode(
         </span>
       ))
     })
-  }, [code, targetCode, language, syncTokens, asyncResult])
+  }, [code, targetCode, language, themes, isIncomplete, syncTokens, asyncResult])
 }
 
 /**

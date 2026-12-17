@@ -468,11 +468,13 @@ export function isBrowserShrinkClamp(params: {
   prevScrollTop: number
   currentScrollTop: number
   clientHeight: number
+  extraBottomInset?: number
 }): boolean {
   if (!(params.prevScrollHeight > 0)) return false
   if (params.currentScrollHeight >= params.prevScrollHeight - 1) return false
   if (params.currentScrollTop >= params.prevScrollTop - 0.5) return false
-  const maxScroll = Math.max(0, params.currentScrollHeight - params.clientHeight)
+  const extra = params.extraBottomInset ?? 0
+  const maxScroll = Math.max(0, params.currentScrollHeight + extra - params.clientHeight)
   return Math.abs(params.currentScrollTop - maxScroll) <= 2
 }
 
@@ -532,8 +534,9 @@ function useDocumentChatScroller({
   const stickRef = useRef(true)
   const lastScrollTopRef = useRef(0)
   const lastScrollHeightRef = useRef(0)
-  const programmaticTargetRef = useRef<number | null>(null)
+  const programmaticWindowRef = useRef<{ min: number; max: number; latest: number; at: number } | null>(null)
   const settlingRef = useRef(false)
+  const touchStartXRef = useRef<number | null>(null)
   const touchStartYRef = useRef<number | null>(null)
   const isTouchActiveRef = useRef(false)
   const anchorRef = useRef<ScrollAnchor | null>(null)
@@ -542,6 +545,7 @@ function useDocumentChatScroller({
   const postSnapRafRef = useRef<number | null>(null)
   const smoothScrollTokenRef = useRef(0)
   const smoothScrollingToEndRef = useRef(false)
+  const smoothTargetHeightRef = useRef(0)
   const smoothCleanupRef = useRef<(() => void) | null>(null)
   const prevFirstSeqRef = useRef<{ sessionKey: string; seq: number | undefined }>({
     sessionKey: "",
@@ -589,6 +593,7 @@ function useDocumentChatScroller({
   const cancelSmoothTracking = useCallback(() => {
     smoothScrollTokenRef.current += 1
     smoothScrollingToEndRef.current = false
+    smoothTargetHeightRef.current = 0
     smoothCleanupRef.current?.()
     smoothCleanupRef.current = null
     if (postSnapRafRef.current !== null && typeof cancelAnimationFrame === "function") {
@@ -613,15 +618,26 @@ function useDocumentChatScroller({
   )
 
   const writeScrollTop = useCallback((el: HTMLElement, nextTop: number) => {
-    const clamped = Math.max(0, nextTop)
+    const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
+    const clamped = Math.max(0, Math.min(nextTop, maxScroll))
     el.scrollTop = clamped
     if (Math.abs(el.scrollTop - clamped) > 2) {
       window.scrollTo(0, clamped)
     }
     const actual = el.scrollTop
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now()
+    const prev = programmaticWindowRef.current
+    programmaticWindowRef.current =
+      prev && now - prev.at <= 140
+        ? {
+            min: Math.min(prev.min, actual),
+            max: Math.max(prev.max, actual),
+            latest: actual,
+            at: now,
+          }
+        : { min: actual, max: actual, latest: actual, at: now }
     lastScrollTopRef.current = actual
     lastScrollHeightRef.current = el.scrollHeight
-    programmaticTargetRef.current = actual
   }, [])
 
   // Locate the first visible turn & leaf `[data-virtual-anchor]` in O(1) when the existing anchor
@@ -822,10 +838,11 @@ function useDocumentChatScroller({
       const launchSmoothGlide = () => {
         if (smoothScrollTokenRef.current !== token || !stickRef.current) return
         const targetEl = scroller()
+        smoothTargetHeightRef.current = targetEl.scrollHeight
         window.addEventListener("scrollend", finish, { once: true })
         window.addEventListener("scroll", onScrollIdle, { passive: true })
         window.scrollTo({ top: targetEl.scrollHeight, behavior: "smooth" })
-        idleTimer = setTimeout(finish, 160)
+        idleTimer = setTimeout(finish, 240)
         safetyTimer = setTimeout(finish, 1800)
       }
 
@@ -850,7 +867,7 @@ function useDocumentChatScroller({
   )
 
   const onUserScrollUpIntent = useCallback(() => {
-    programmaticTargetRef.current = null
+    programmaticWindowRef.current = null
     if (smoothScrollingToEndRef.current) {
       cancelSmoothTracking()
     }
@@ -866,11 +883,27 @@ function useDocumentChatScroller({
     try {
       cancelAnchorCapture()
       const el = scroller()
+      const container = contentRef.current
+      if (container && container.clientWidth > 0) {
+        threadMemory.syncContainerWidth(container.clientWidth)
+      }
       const dist = distanceFromBottom()
       const props = latestPropsRef.current
+      const nativeOverhang = extraBottomInset()
 
-      // Respect compositor/inertial upward scroll that happened before JS `onScroll` fired.
+      const shrinkClamped = isBrowserShrinkClamp({
+        prevScrollHeight: lastScrollHeightRef.current,
+        currentScrollHeight: el.scrollHeight,
+        prevScrollTop: lastScrollTopRef.current,
+        currentScrollTop: el.scrollTop,
+        clientHeight: el.clientHeight,
+        extraBottomInset: nativeOverhang,
+      })
+
+      // Respect compositor/inertial upward scroll that happened before JS `onScroll` fired —
+      // unless the decrease was only the browser auto-clamping `scrollTop` after content shrank.
       if (
+        !shrinkClamped &&
         stickRef.current &&
         !smoothScrollingToEndRef.current &&
         !isNativeScrollTransitionActive() &&
@@ -889,23 +922,23 @@ function useDocumentChatScroller({
         props.firstMessageSeq < prevFirst.seq
       prevFirstSeqRef.current = { sessionKey: props.sessionKey, seq: props.firstMessageSeq }
 
-      const shrinkClamped = isBrowserShrinkClamp({
-        prevScrollHeight: lastScrollHeightRef.current,
-        currentScrollHeight: el.scrollHeight,
-        prevScrollTop: lastScrollTopRef.current,
-        currentScrollTop: el.scrollTop,
-        clientHeight: el.clientHeight,
-      })
-
       if (stickRef.current) {
-        if (smoothScrollingToEndRef.current || isNativeScrollTransitionActive()) {
+        if (smoothScrollingToEndRef.current) {
+          if (nativeOverhang <= 0 && el.scrollHeight > smoothTargetHeightRef.current + 1) {
+            smoothTargetHeightRef.current = el.scrollHeight
+            window.scrollTo({ top: el.scrollHeight, behavior: "smooth" })
+          }
+          lastScrollHeightRef.current = el.scrollHeight
+          return
+        }
+        if (isNativeScrollTransitionActive()) {
           lastScrollHeightRef.current = el.scrollHeight
           return
         }
         // When UIKit owns an active keyboard/composer `contentInset.bottom` overhang, native
         // `contentSize` KVO keeps `contentOffset.y` glued to the true bottom above the composer;
         // calling `window.scrollTo(0, el.scrollHeight)` here would clamp and snap upward by `-overhang`.
-        if (extraBottomInset() > 0) {
+        if (nativeOverhang > 0) {
           lastScrollTopRef.current = el.scrollTop
           lastScrollHeightRef.current = el.scrollHeight
         } else if (dist > 1) {
@@ -1046,19 +1079,21 @@ function useDocumentChatScroller({
     writeScrollTop,
   ])
 
-  useLayoutEffect(() => {
-    settle()
-  }, [settle, messagesRef, outgoingRef, queuedCount, loadingOlder, loaded, hasMore, stale, epoch])
-
   // Only reset scroll position & remembered turn heights when switching to a different conversation —
   // never on in-session watch reconnect `epoch` bumps (1:1 with Web v3 `MessageScroller`).
+  // Registered BEFORE `settle()` so switching sessions resets `threadMemory` and `stickRef` first.
   useLayoutEffect(() => {
     threadMemory.reset()
     cancelSmoothTracking()
+    programmaticWindowRef.current = null
     setStick(true)
     const el = scroller()
     writeScrollTop(el, el.scrollHeight)
   }, [cancelSmoothTracking, sessionKey, setStick, writeScrollTop])
+
+  useLayoutEffect(() => {
+    settle()
+  }, [settle, messagesRef, outgoingRef, queuedCount, loadingOlder, loaded, hasMore, stale, epoch])
 
   // Run `settle()` SYNCHRONOUSLY inside `ResizeObserver` (1:1 with Web v3 `MessageScroller`):
   // ResizeObserver fires after layout and BEFORE browser paint, so anchor scroll compensation
@@ -1079,6 +1114,7 @@ function useDocumentChatScroller({
     const onTouchStart = (e: TouchEvent) => {
       isTouchActiveRef.current = true
       prependCooldownUntilRef.current = 0
+      programmaticWindowRef.current = null
       // Touching the WebView thread directly while a smooth scroll-to-bottom is in flight catches
       // and halts the scroll where the user tapped (tapping native's bottom pill hits chromeLayer, not window).
       if (smoothScrollingToEndRef.current) {
@@ -1086,17 +1122,24 @@ function useDocumentChatScroller({
         setStick(false)
         captureAnchor()
       }
+      touchStartXRef.current = e.touches.length === 1 ? (e.touches[0]?.clientX ?? null) : null
       touchStartYRef.current = e.touches.length === 1 ? (e.touches[0]?.clientY ?? null) : null
     }
     const onTouchEnd = () => {
       isTouchActiveRef.current = false
+      touchStartXRef.current = null
       touchStartYRef.current = null
     }
     const onTouchMove = (e: TouchEvent) => {
-      const y = e.touches.length === 1 ? e.touches[0]?.clientY : undefined
-      if (y !== undefined && touchStartYRef.current !== null && y - touchStartYRef.current > 4) {
-        // Finger dragging downward = scrolling upward away from the bottom; unlock & anchor immediately.
-        onUserScrollUpIntent()
+      if (bridge.isHorizontalGestureLocked()) return
+      const touch = e.touches.length === 1 ? e.touches[0] : undefined
+      if (touch && touchStartYRef.current !== null) {
+        const dy = touch.clientY - touchStartYRef.current
+        const dx = touchStartXRef.current !== null ? touch.clientX - touchStartXRef.current : 0
+        if (dy > 4 && Math.abs(dy) >= Math.abs(dx)) {
+          // Finger dragging downward = scrolling upward away from the bottom; unlock & anchor immediately.
+          onUserScrollUpIntent()
+        }
       }
     }
     const onWheel = (e: WheelEvent) => {
@@ -1111,12 +1154,12 @@ function useDocumentChatScroller({
       const prevTop = lastScrollTopRef.current
       const dist = distanceFromBottom()
       const now = typeof performance !== "undefined" ? performance.now() : 0
+      const nativeOverhang = extraBottomInset()
 
       // If `scrollHeight` just shrank and the browser auto-clamped `scrollTop` down to the new
       // `maxScrollTop`, do NOT treat the clamp as a user scroll or overwrite `anchorRef` / `lastScrollTopRef`
-      // before `settle()` runs — compensate immediately from the pre-clamp `lastScrollTopRef`!
+      // before `settle()` runs — keep pinned when sticking, or compensate from pre-clamp `lastScrollTopRef`.
       if (
-        !stickRef.current &&
         !smoothScrollingToEndRef.current &&
         isBrowserShrinkClamp({
           prevScrollHeight: lastScrollHeightRef.current,
@@ -1124,17 +1167,31 @@ function useDocumentChatScroller({
           prevScrollTop: prevTop,
           currentScrollTop: curTop,
           clientHeight: el.clientHeight,
+          extraBottomInset: nativeOverhang,
         })
       ) {
-        programmaticTargetRef.current = null
+        programmaticWindowRef.current = null
+        if (stickRef.current) {
+          lastScrollTopRef.current = curTop
+          lastScrollHeightRef.current = el.scrollHeight
+          if (!isNativeScrollTransitionActive()) {
+            bridge.reportScrollState(dist <= AT_BOTTOM_PX, dist)
+          }
+          return
+        }
         settle()
         return
       }
 
-      const programmaticTarget = programmaticTargetRef.current
-      programmaticTargetRef.current = null
+      const prog = programmaticWindowRef.current
       const isProgrammatic =
-        programmaticTarget !== null && Math.abs(curTop - programmaticTarget) <= 1.5
+        prog !== null &&
+        now - prog.at <= 140 &&
+        curTop >= prog.min - 1.5 &&
+        curTop <= prog.max + 1.5
+      if (prog && (Math.abs(curTop - prog.latest) <= 1.5 || now - prog.at > 140 || !isProgrammatic)) {
+        programmaticWindowRef.current = null
+      }
 
       lastScrollTopRef.current = curTop
       lastScrollHeightRef.current = el.scrollHeight

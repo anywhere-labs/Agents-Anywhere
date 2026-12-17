@@ -34,7 +34,7 @@ import { SidePanel, type PanelTabSpec, type PanelViewKind } from "@/components/c
 import { ConversationFloatingBottomRow } from "@/components/conversation/todo-pill"
 import { Thread, type ThreadItem } from "@/components/conversation/thread"
 import type { DetailMode } from "@/components/conversation/steps"
-import { ScrollRootContext, useWindowTrimmer } from "@/components/conversation/virtual"
+import { ScrollRootContext, threadMemory, useWindowTrimmer } from "@/components/conversation/virtual"
 import { useI18n } from "@/components/i18n-provider"
 import { getDesktopBridge, isDesktopApp, openExternalUrl } from "@/lib/platform/desktop"
 import { detectClientAuthorPlatform, resolveMessageAuthorLabel } from "@/lib/workbench/authors"
@@ -50,6 +50,7 @@ import {
   MessageScrollerProvider,
   MessageScrollerViewport,
   useMessageScroller,
+  type MessageScrollerHandle,
 } from "@/components/ui/message-scroller"
 import { ProgressiveBlur } from "@/components/ui/progressive-blur"
 import { useSidebar } from "@/components/ui/sidebar"
@@ -580,6 +581,25 @@ export default function SessionWorkspacePage() {
   const timelineMeta = useTimelineMeta(store)
 
   const viewportRef = useRef<HTMLDivElement | null>(null)
+  const scrollerActionsRef = useRef<MessageScrollerHandle | null>(null)
+  const viewportWidthRoRef = useRef<ResizeObserver | null>(null)
+  const setViewportRef = useCallback((node: HTMLDivElement | null) => {
+    viewportRef.current = node
+    viewportWidthRoRef.current?.disconnect()
+    viewportWidthRoRef.current = null
+    if (node && typeof ResizeObserver !== "undefined") {
+      const ro = new ResizeObserver((entries) => {
+        const w = entries[0]?.contentRect.width
+        if (w && w > 0) threadMemory.syncContainerWidth(w)
+      })
+      ro.observe(node)
+      viewportWidthRoRef.current = ro
+    }
+  }, [])
+  useEffect(() => () => {
+    viewportWidthRoRef.current?.disconnect()
+    viewportWidthRoRef.current = null
+  }, [])
   const [connectError, setConnectError] = useState<{ code: string; message: string; terminal?: boolean } | null>(null)
   const [connecting, setConnecting] = useState(true)
   const [reconnecting, setReconnecting] = useState(false)
@@ -619,8 +639,12 @@ export default function SessionWorkspacePage() {
   // A new conversation starts empty; the device going offline or coming back keeps what is shown (a re-watch is
   // snapshot-then-replace anyway).
   useEffect(() => {
-    return () => store.reset()
-  }, [sessionId, store])
+    threadMemory.reset()
+    return () => {
+      store.reset()
+      threadMemory.reset()
+    }
+  }, [deviceId, sessionId, store])
 
   useEffect(() => {
     const abort = new AbortController()
@@ -722,6 +746,7 @@ export default function SessionWorkspacePage() {
     if (!tunnelManager || !tunnelDevice) return { ok: false, advanced: false }
     const before = store.get()
     if (before.loadingOlder || !before.has_more) return { ok: true, advanced: false }
+    scrollerActionsRef.current?.beginPrepend()
     try {
       await store.loadOlder((beforeSeq) => tunnelManager.listMessages(tunnelDevice, {
         id: sessionId,
@@ -739,6 +764,8 @@ export default function SessionWorkspacePage() {
     } catch (err) {
       toast.error(errorText(err))
       return { ok: false, advanced: false }
+    } finally {
+      scrollerActionsRef.current?.endPrepend()
     }
   }, [sessionId, store, tunnelDevice, tunnelManager])
 
@@ -1070,15 +1097,24 @@ export default function SessionWorkspacePage() {
         ),
         ...(optimisticText ? [{ type: "text" as const, text: optimisticText }] : []),
       ]
-      store.addOutgoing({
-        id: clientMsgId,
-        seq: Number.MAX_SAFE_INTEGER,
-        done: true,
-        role: "user",
-        client_msg_id: clientMsgId,
-        created_at: new Date().toISOString(),
-        parts,
-      })
+      const currentControl = store.get().control
+      const isSessionRunning = currentControl?.state === "running"
+      const isQueuedSend = isSessionRunning && delivery === "queue"
+      const isNativeSteerSend =
+        isSessionRunning && delivery === "steer" && currentControl?.steer === "native"
+      if (!isQueuedSend) {
+        store.addOutgoing({
+          id: clientMsgId,
+          seq: Number.MAX_SAFE_INTEGER,
+          done: true,
+          role: "user",
+          ...(isNativeSteerSend ? { steered: true } : {}),
+          client_msg_id: clientMsgId,
+          created_at: new Date().toISOString(),
+          parts,
+        })
+      }
+      scrollerActionsRef.current?.scrollToEnd(true)
       try {
         await tunnelManager.sendMessage(tunnelDevice, {
           id: sessionId,
@@ -1108,7 +1144,7 @@ export default function SessionWorkspacePage() {
         })
         return true
       } catch (err) {
-        store.removeOutgoing(clientMsgId)
+        if (!isQueuedSend) store.removeOutgoing(clientMsgId)
         showError(err)
         return false
       }
@@ -1258,6 +1294,7 @@ export default function SessionWorkspacePage() {
           created_at: new Date().toISOString(),
           parts: [{ type: "text", text: formatCommandInvocationText(command) }],
         })
+        scrollerActionsRef.current?.scrollToEnd(true)
         try {
           await tunnelManager.sendMessage(tunnelDevice, {
             id: sessionId,
@@ -2552,7 +2589,7 @@ export default function SessionWorkspacePage() {
   return (
     <>
       <div ref={rowRef} className="relative flex min-h-0 flex-1 overflow-hidden">
-        <MessageScrollerProvider>
+        <MessageScrollerProvider actionsRef={scrollerActionsRef}>
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" {...drop.handlers}>
           <DropOverlay show={drop.over} />
 
@@ -2615,7 +2652,7 @@ export default function SessionWorkspacePage() {
                 <ThreadEnvContext.Provider value={threadEnv}>
                   <MessageScroller key={`${deviceId}:${sessionId}`} className="min-h-0 flex-1">
                     <MessageScrollerViewport
-                      ref={viewportRef}
+                      ref={setViewportRef}
                       className="scroll-pt-[calc(4.5rem+env(safe-area-inset-top,0px))] px-4 pt-[calc(4.5rem+env(safe-area-inset-top,0px))] sm:px-6"
                     >
                       <MessageScrollerContent className="mx-auto w-full max-w-3xl pb-[calc(var(--composer-h,0px)+4.5rem)]">

@@ -25,10 +25,21 @@ const MAX_HEIGHT_ENTRIES = 4000
 /** What is remembered about turns/blocks no longer drawn: their heights, and step groups/steps toggled by hand. */
 export const threadMemory = {
   level: 'normal' as PressureLevel,
+  widthBucket: 0,
   heights: new Map<string, number>(),
   opened: new Map<string, boolean>(),
   userFold: new Map<string, { long: boolean; collapsedMaxPx: number }>(),
   listeners: new Set<() => void>(),
+  /** Invalidate cached turn/block heights & user-fold measurements when container width changes meaningfully (e.g. side panel toggle or orientation change). */
+  syncContainerWidth(widthPx: number) {
+    if (!(widthPx > 0)) return
+    const nextBucket = Math.round(widthPx / 24)
+    if (this.widthBucket !== 0 && this.widthBucket !== nextBucket) {
+      this.heights.clear()
+      this.userFold.clear()
+    }
+    this.widthBucket = nextBucket
+  },
   setHeight(key: string, value: number) {
     if (!(value > 0)) return
     if (this.heights.has(key)) this.heights.delete(key)
@@ -56,6 +67,7 @@ export const threadMemory = {
     }
   },
   reset() {
+    this.widthBucket = 0
     this.heights.clear()
     this.opened.clear()
     this.userFold.clear()
@@ -177,12 +189,19 @@ export const LazyTurn = memo(function LazyTurn({
   const getRoot = useContext(ScrollRootContext)
   const level = useLevel()
   const [near, setNear] = useState(initiallyNear)
+  const drawn = pinned || near
+  const drawnRef = useRef(drawn)
+  useLayoutEffect(() => {
+    drawnRef.current = drawn
+  }, [drawn])
   useLayoutEffect(() => {
     const el = ref.current
     if (!el || typeof IntersectionObserver === 'undefined') return
     const o = observerFor(getRoot(), level)
     o.watchers.set(el, (isNear, height) => {
-      if (!isNear && height > 0) threadMemory.setHeight(id, height)
+      // Only cache height when the turn was actually drawn — never poison `threadMemory` with an
+      // unmeasured rough `estimate` on an initial non-intersecting observer callback.
+      if (!isNear && drawnRef.current && height > 0) threadMemory.setHeight(id, height)
       setNear(isNear)
     })
     o.io.observe(el)
@@ -197,7 +216,6 @@ export const LazyTurn = memo(function LazyTurn({
     if (!pinned || !ref.current) return
     return observePinnedHeight(ref.current, id)
   }, [id, pinned])
-  const drawn = pinned || near
   return (
     <div
       ref={ref}
@@ -218,6 +236,7 @@ export const LazyTurn = memo(function LazyTurn({
  */
 export const LazyBlock = memo(function LazyBlock({
   id,
+  virtualize = true,
   pinned = false,
   initiallyNear = false,
   estimate,
@@ -227,6 +246,8 @@ export const LazyBlock = memo(function LazyBlock({
   children,
 }: {
   id: string
+  /** When false, renders children directly in the same wrapper element with zero observer overhead so crossing a virtualization threshold never remounts children. */
+  virtualize?: boolean
   pinned?: boolean
   initiallyNear?: boolean
   estimate: number
@@ -239,14 +260,23 @@ export const LazyBlock = memo(function LazyBlock({
   const ref = useRef<HTMLDivElement & HTMLLIElement>(null)
   const getRoot = useContext(ScrollRootContext)
   const level = useLevel()
-  const [near, setNear] = useState(initiallyNear)
+  // If mounted while `virtualize === false`, start `near = true` so enabling virtualization later
+  // (e.g. crossing segment 6 -> 7 or step 10 -> 11 mid-stream) never collapses already-visible
+  // blocks to blank placeholders before IntersectionObserver confirms visibility.
+  const [near, setNear] = useState(() => !virtualize || initiallyNear)
+  const drawn = !virtualize || pinned || near
+  const drawnRef = useRef(drawn)
+  useLayoutEffect(() => {
+    drawnRef.current = drawn
+  }, [drawn])
 
   useLayoutEffect(() => {
+    if (!virtualize) return
     const el = ref.current
     if (!el || typeof IntersectionObserver === 'undefined') return
     const o = observerFor(getRoot(), level)
     o.watchers.set(el, (isNear, height) => {
-      if (!isNear && height > 0) threadMemory.setHeight(id, height)
+      if (!isNear && drawnRef.current && height > 0) threadMemory.setHeight(id, height)
       setNear(isNear)
     })
     o.io.observe(el)
@@ -255,19 +285,18 @@ export const LazyBlock = memo(function LazyBlock({
       o.watchers.delete(el)
       releaseObserver(o)
     }
-  }, [id, getRoot, level])
+  }, [id, getRoot, level, virtualize])
 
   useEffect(() => {
-    if (!pinned || !ref.current) return
+    if (!virtualize || !pinned || !ref.current) return
     return observePinnedHeight(ref.current, id)
-  }, [id, pinned])
+  }, [id, pinned, virtualize])
 
-  const drawn = pinned || near
   const props = {
     ref,
     'data-virtual-block': id,
     'data-virtual-anchor': anchorable ? id : undefined,
-    className: className ? `[contain:layout_style] ${className}` : '[contain:layout_style]',
+    className: className ? `min-w-0 [contain:layout_style] ${className}` : 'min-w-0 [contain:layout_style]',
     style: drawn ? undefined : { height: threadMemory.heights.get(id) ?? estimate },
   }
   if (as === 'li') {
@@ -302,6 +331,7 @@ export function VirtualChunkList<T>({
   itemEstimatePx = 36,
   initialAnchor = 'top',
   anchorable = false,
+  stableChunks = false,
   listElement = 'div',
   isItemPinned,
   renderChunk,
@@ -317,6 +347,8 @@ export function VirtualChunkList<T>({
   /** Which end(s) start eagerly mounted on first paint before IntersectionObserver fires. */
   initialAnchor?: 'top' | 'bottom' | 'both'
   anchorable?: boolean
+  /** Keep identical chunk wrappers below and above `threshold` (toggling only `LazyBlock.virtualize`) so live growing lists never remount existing items when crossing `threshold`. */
+  stableChunks?: boolean
   /** Render semantic `<ul>` with `<li role="presentation"><ul>...</ul></li>` chunks when rows are `<li>`. */
   listElement?: 'div' | 'ul'
   isItemPinned?: (item: T, index: number) => boolean
@@ -325,7 +357,8 @@ export function VirtualChunkList<T>({
   chunkClassName?: string
   role?: React.AriaRole
 }) {
-  if (items.length <= threshold) {
+  const virtualize = items.length > threshold
+  if (!virtualize && !stableChunks) {
     if (listElement === 'ul') {
       return <ul className={className}>{renderChunk(items, 0)}</ul>
     }
@@ -344,11 +377,12 @@ export function VirtualChunkList<T>({
     const nearTop = chunkIdx < 2
     const nearBottom = chunkIdx >= chunks.length - 2
     const initiallyNear =
-      initialAnchor === 'both'
+      !virtualize ||
+      (initialAnchor === 'both'
         ? nearTop || nearBottom
         : initialAnchor === 'bottom'
           ? nearBottom
-          : nearTop
+          : nearTop)
     const blockId = `${scopeKey}:c${chunkIdx}`
     if (listElement === 'ul') {
       return (
@@ -356,6 +390,7 @@ export function VirtualChunkList<T>({
           key={blockId}
           id={blockId}
           as="li"
+          virtualize={virtualize}
           pinned={pinned}
           initiallyNear={initiallyNear}
           estimate={Math.max(itemEstimatePx, chunk.items.length * itemEstimatePx)}
@@ -369,6 +404,7 @@ export function VirtualChunkList<T>({
       <LazyBlock
         key={blockId}
         id={blockId}
+        virtualize={virtualize}
         pinned={pinned}
         initiallyNear={initiallyNear}
         estimate={Math.max(itemEstimatePx, chunk.items.length * itemEstimatePx)}
