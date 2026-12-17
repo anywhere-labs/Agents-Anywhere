@@ -390,7 +390,7 @@ object IOSLiquidGlass {
      *    unclamped vibrancy + `t = 0.50` piecewise adaptive tone + Light-mode pillowy inner bevel)
      *
      * Specular rims and the `0.72dp` jewel hairline contour are rendered separately at full **1.0× native
-     * resolution** via [createRimSpecShader] (`BlendMode.Screen`) and [createRimHairShader] (`BlendMode.Multiply`)
+     * resolution** in a single premultiplied `BlendMode.SrcOver` pass via [newRimCombinedShader]
      * directly on the Canvas (zero full-res FBOs!).
      */
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
@@ -507,6 +507,52 @@ object IOSLiquidGlass {
         )
     }
 
+    /**
+     * Premultiplied `SrcOver` coefficients `(premulRgb, alpha)` algebraically equivalent to drawing
+     * white specular [spec] (`BlendMode.Screen`) followed by hairline/dim multiplier [hairMul]
+     * (`BlendMode.Multiply`) over any opaque interior color `C`:
+     *   `Multiply(m, Screen(s, C)) = m * (s + C * (1 - s)) = (m * s) + C * (1 - (1 - m * (1 - s)))`
+     *
+     * Since `s, m ∈ [0, 1]`, `0 <= m * s <= 1 - m * (1 - s) <= 1` holds unconditionally (valid
+     * premultiplied alpha with zero clamping distortion).
+     */
+    internal data class PremulRimSample(val premulRgb: Float, val alpha: Float)
+
+    internal fun composeRimPremul(spec: Float, hairMul: Float): PremulRimSample {
+        val s = spec.coerceIn(0f, 1f)
+        val m = hairMul.coerceIn(0f, 1f)
+        val premul = m * s
+        val alpha = 1f - m * (1f - s)
+        return PremulRimSample(premulRgb = premul, alpha = alpha)
+    }
+
+    /**
+     * Configures the fused analytical full-1.0× native-resolution specular + hairline rim shader
+     * (`BlendMode.SrcOver`), replacing the two-pass `RIM_SPEC_AGSL` (Screen) + `RIM_HAIR_AGSL`
+     * (Multiply) sequence on `downsampledLiquidGlass` and `staticLiquidGlass`.
+     */
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    internal fun updateRimCombinedShader(
+        shader: RuntimeShader,
+        size: Size,
+        cornerRadiiPx: FloatArray,
+        density: Float,
+        dark: Boolean,
+        pressed: Float,
+        includeLightInnerBevel: Boolean = false,
+    ) {
+        val safeDensity = density.coerceAtLeast(1f)
+        shader.setFloatUniform("size", size.width, size.height)
+        shader.setFloatUniform("cornerRadii", cornerRadiiPx)
+        shader.setFloatUniform("metrics", 1f / safeDensity, max(1.15f, safeDensity * 0.72f))
+        shader.setFloatUniform(
+            "params",
+            if (dark) 1f else 0f,
+            pressed.coerceIn(0f, 1f),
+            if (!dark && includeLightInnerBevel) 1f else 0f,
+        )
+    }
+
     /** Configures an analytical full-1.0× native-resolution specular rim shader (`BlendMode.Screen`). */
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     internal fun updateRimSpecShader(
@@ -567,6 +613,9 @@ object IOSLiquidGlass {
     internal fun newPostInteriorShader(): RuntimeShader = RuntimeShader(POST_INTERIOR_AGSL)
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    internal fun newRimCombinedShader(): RuntimeShader = RuntimeShader(RIM_COMBINED_AGSL)
+
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     internal fun newRimSpecShader(): RuntimeShader = RuntimeShader(RIM_SPEC_AGSL)
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
@@ -580,6 +629,7 @@ object IOSLiquidGlass {
                 runCatching {
                     RuntimeShader(REFRACT_AGSL)
                     RuntimeShader(POST_INTERIOR_AGSL)
+                    RuntimeShader(RIM_COMBINED_AGSL)
                     RuntimeShader(RIM_SPEC_AGSL)
                     RuntimeShader(RIM_HAIR_AGSL)
                 }
@@ -998,6 +1048,106 @@ half4 main(float2 coord) {
     }
 
     return half4(half3(glass), half(1.0));
+}
+"""
+
+    // Analytical 1.0x fused specular rim + hairline contour + optional Light inner bevel + press tint.
+    // Drawn in a single BlendMode.SrcOver pass using exact premultiplied equivalence to Screen(s) then Multiply(m):
+    //   rgb = float3(m * s), alpha = 1.0 - m * (1.0 - s)   (valid premultiplied since alpha - rgb = 1 - m >= 0)
+    private const val RIM_COMBINED_AGSL = """
+uniform float2 size;
+uniform float4 cornerRadii;
+uniform float2 metrics; // (invDensity, hairEdgePx)
+uniform float3 params;  // (isDark, pressed, includeLightInnerBevel)
+
+float radiusAt(float2 p, float4 radii) {
+    if (p.x >= 0.0) {
+        return (p.y <= 0.0) ? radii.y : radii.z;
+    } else {
+        return (p.y <= 0.0) ? radii.x : radii.w;
+    }
+}
+
+float sdRoundedRect(float2 p, float2 halfSize, float r) {
+    float2 q = abs(p) - (halfSize - float2(r));
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+float2 gradSdRoundedRect(float2 p, float2 halfSize, float r) {
+    float2 q = abs(p) - (halfSize - float2(r));
+    if (q.x >= 0.0 || q.y >= 0.0) {
+        float2 m = max(q, 0.0);
+        float len = max(length(m), 1e-4);
+        return sign(p) * (m / len);
+    } else {
+        float gx = step(q.y, q.x);
+        return sign(p) * float2(gx, 1.0 - gx);
+    }
+}
+
+half4 main(float2 coord) {
+    float2 halfSize = size * 0.5;
+    float2 centered = coord - halfSize;
+    float r = radiusAt(centered, cornerRadii);
+    float sd = sdRoundedRect(centered, halfSize, r);
+    float dPx = max(-sd, 0.0);
+    float dDp = dPx * metrics.x;
+
+    float isDark = params.x;
+    float pressed = params.y;
+
+    // Deep interior fast path: beyond 28dp from border every rim exponential is < 0.07/255 (0 in 8-bit).
+    if (dDp > 28.0) {
+        if (pressed <= 0.001) {
+            return half4(0.0);
+        }
+        float sOnly = (isDark > 0.5) ? clamp(0.08 * pressed, 0.0, 1.0) : 0.0;
+        float mOnly = (isDark < 0.5) ? clamp(1.0 - 0.05 * pressed, 0.0, 1.0) : 1.0;
+        float premulOnly = mOnly * sOnly;
+        float alphaOnly = 1.0 - mOnly * (1.0 - sOnly);
+        return half4(half(premulOnly), half(premulOnly), half(premulOnly), half(alphaOnly));
+    }
+
+    float minHalf = min(halfSize.x, halfSize.y);
+    float2 n = gradSdRoundedRect(centered, halfSize, min(r * 1.25, minHalf));
+
+    // Specular rim + Dark press lift (matches RIM_SPEC_AGSL)
+    float vertLobe = pow(abs(n.y), 2.3);
+    float topBias = (n.y < 0.0) ? 1.03 : 0.97;
+    float specSharp = exp(-dDp / 0.74);
+    float specCaustic = 0.16 * exp(-dDp / 2.20);
+    float cornerAmbient = (isDark > 0.5 ? 0.020 : 0.028) * exp(-dDp / 0.55);
+    float spec = (isDark > 0.5 ? 0.248 : 0.255) * vertLobe * topBias * (specSharp + specCaustic) + cornerAmbient;
+    spec *= (1.0 + 0.45 * pressed);
+    if (isDark > 0.5 && pressed > 0.001) {
+        spec += 0.08 * pressed;
+    }
+    float s = clamp(spec, 0.0, 1.0);
+
+    // Hairline contour + optional Light inner bevel + Light press dim (matches RIM_HAIR_AGSL)
+    float includeInnerBevel = params.z;
+    float sideLobe = pow(abs(n.x), 1.5);
+    float outerDark = 0.0;
+    if (dPx < metrics.y) {
+        float boundaryHair = 1.0 - smoothstep(0.0, metrics.y, dPx);
+        float hairAlpha = 0.19 * sideLobe
+                        + (1.0 - isDark) * (0.112 + 0.045 * sideLobe + 0.038 * clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
+        outerDark = hairAlpha * boundaryHair;
+    }
+    float sideInner = (isDark > 0.5 ? 0.014 : 0.022) * sideLobe * exp(-dDp / 4.8);
+    float innerShade = 0.0;
+    if (includeInnerBevel > 0.5 && isDark < 0.5) {
+        float topWeight = 0.32 + 0.68 * clamp(-n.y * 0.5 + 0.5, 0.0, 1.0);
+        float innerBand = smoothstep(0.7, 2.8, dDp) * exp(-max(dDp - 2.8, 0.0) / 5.5);
+        innerShade = 0.025 * topWeight * innerBand;
+    }
+    float darkFactor = outerDark + sideInner + innerShade + ((isDark < 0.5) ? 0.05 * pressed : 0.0);
+    float m = clamp(1.0 - darkFactor, 0.0, 1.0);
+
+    // Exact premultiplied SrcOver output: out = m * s + C * m * (1 - s)
+    float premul = m * s;
+    float alpha = 1.0 - m * (1.0 - s);
+    return half4(half(premul), half(premul), half(premul), half(alpha));
 }
 """
 

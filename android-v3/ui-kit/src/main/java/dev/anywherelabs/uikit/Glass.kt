@@ -347,8 +347,8 @@ fun Modifier.glass(
 /**
  * Zero-FBO analytical Liquid Glass renderer for API 33+ surfaces over uniform canvases (`ModalSheet` buttons,
  * sheet close/back circles, phone `NewSessionScreen`, etc.): shares the exact same `IOSLiquidGlass` base tone,
- * 1.0× `RIM_SPEC_AGSL` (`BlendMode.Screen`), 1.0× `RIM_HAIR_AGSL` (`BlendMode.Multiply` + Light inner bevel),
- * and calibrated outer drop shadow as [downsampledLiquidGlass].
+ * single-pass 1.0× `RIM_COMBINED_AGSL` (`BlendMode.SrcOver` + Light inner bevel), and calibrated outer drop
+ * shadow as [downsampledLiquidGlass].
  */
 @androidx.annotation.RequiresApi(Build.VERSION_CODES.TIRAMISU)
 @Composable
@@ -361,10 +361,8 @@ private fun Modifier.staticLiquidGlass(
 ): Modifier {
     val baseFill = IOSLiquidGlass.staticBaseGlassColor(dark = dark, frost = frost, isSheet = isSheet)
     val shadowSpec = IOSLiquidGlass.outerShadow(dark, isSheet)
-    val rimSpecShader = remember { IOSLiquidGlass.newRimSpecShader() }
-    val rimHairShader = remember { IOSLiquidGlass.newRimHairShader() }
-    val rimSpecBrush = remember(rimSpecShader) { ShaderBrush(rimSpecShader) }
-    val rimHairBrush = remember(rimHairShader) { ShaderBrush(rimHairShader) }
+    val rimCombinedShader = remember { IOSLiquidGlass.newRimCombinedShader() }
+    val rimCombinedBrush = remember(rimCombinedShader) { ShaderBrush(rimCombinedShader) }
     val outlineCache = remember { ShadowPathCache() }
     var lastW by remember { mutableStateOf(-1f) }
     var lastH by remember { mutableStateOf(-1f) }
@@ -397,16 +395,8 @@ private fun Modifier.staticLiquidGlass(
                 lastDir != layoutDirection
             ) {
                 val radii = IOSLiquidGlass.resolveCornerRadiiPx(shape, size, layoutDirection, this)
-                IOSLiquidGlass.updateRimSpecShader(
-                    shader = rimSpecShader,
-                    size = size,
-                    cornerRadiiPx = radii,
-                    density = density,
-                    dark = dark,
-                    pressed = pressed,
-                )
-                IOSLiquidGlass.updateRimHairShader(
-                    shader = rimHairShader,
+                IOSLiquidGlass.updateRimCombinedShader(
+                    shader = rimCombinedShader,
                     size = size,
                     cornerRadiiPx = radii,
                     density = density,
@@ -424,8 +414,7 @@ private fun Modifier.staticLiquidGlass(
             }
             clipPath(clipPath) {
                 drawRect(baseFill)
-                drawRect(brush = rimSpecBrush, blendMode = BlendMode.Screen)
-                drawRect(brush = rimHairBrush, blendMode = BlendMode.Multiply)
+                drawRect(brush = rimCombinedBrush, blendMode = BlendMode.SrcOver)
             }
         }
 }
@@ -480,23 +469,26 @@ private fun Modifier.prominentLiquidGlass(
                 lastDir != layoutDirection
             ) {
                 val radii = IOSLiquidGlass.resolveCornerRadiiPx(shape, size, layoutDirection, this)
-                IOSLiquidGlass.updateRimSpecShader(
-                    shader = rimSpecShader,
-                    size = size,
-                    cornerRadiiPx = radii,
-                    density = density,
-                    dark = true,
-                    pressed = pressed,
-                )
-                IOSLiquidGlass.updateRimHairShader(
-                    shader = rimHairShader,
-                    size = size,
-                    cornerRadiiPx = radii,
-                    density = density,
-                    dark = false,
-                    pressed = pressed,
-                    includeLightInnerBevel = true,
-                )
+                if (!lightFill) {
+                    IOSLiquidGlass.updateRimSpecShader(
+                        shader = rimSpecShader,
+                        size = size,
+                        cornerRadiiPx = radii,
+                        density = density,
+                        dark = true,
+                        pressed = pressed,
+                    )
+                } else {
+                    IOSLiquidGlass.updateRimHairShader(
+                        shader = rimHairShader,
+                        size = size,
+                        cornerRadiiPx = radii,
+                        density = density,
+                        dark = false,
+                        pressed = pressed,
+                        includeLightInnerBevel = true,
+                    )
+                }
                 lastW = w
                 lastH = h
                 lastDensity = density
@@ -523,8 +515,8 @@ private fun Modifier.prominentLiquidGlass(
  *    reconstruction, soft-light bloom, vibrancy, and piecewise-50% tone at **0.50× linear scale (25% pixels!)**
  *    (or `0.75×` at ultra-clear `frost < 0.20`).
  * 2. Upsamples the cached `opticalLayer` via hardware bilinear filtering straight into the native 1.0× clipped shape.
- * 3. Renders razor-crisp **1.0× native-resolution** specular highlights (`BlendMode.Screen`) and `0.72dp`
- *    boundary hairline contours (`BlendMode.Multiply`) analytically with ZERO extra offscreen FBOs.
+ * 3. Renders razor-crisp **1.0× native-resolution** fused specular highlights + `0.72dp` boundary hairline
+ *    contours analytically in a single `BlendMode.SrcOver` pass with ZERO extra offscreen FBOs.
  * 4. Reuses the cached VRAM `opticalLayer` directly while `LocalBackdropFreeze.frozen` is true (drawer slide).
  */
 @androidx.annotation.RequiresApi(Build.VERSION_CODES.TIRAMISU)
@@ -553,10 +545,8 @@ private fun Modifier.downsampledLiquidGlass(
     val cache = remember { DownsampledGlassCache() }
     val refractShader = remember { IOSLiquidGlass.newRefractShader() }
     val postInteriorShader = remember { IOSLiquidGlass.newPostInteriorShader() }
-    val rimSpecShader = remember { IOSLiquidGlass.newRimSpecShader() }
-    val rimHairShader = remember { IOSLiquidGlass.newRimHairShader() }
-    val rimSpecBrush = remember(rimSpecShader) { ShaderBrush(rimSpecShader) }
-    val rimHairBrush = remember(rimHairShader) { ShaderBrush(rimHairShader) }
+    val rimCombinedShader = remember { IOSLiquidGlass.newRimCombinedShader() }
+    val rimCombinedBrush = remember(rimCombinedShader) { ShaderBrush(rimCombinedShader) }
     val pressedTint = UIKit.colors.glassPressed
     val initialFallbackTint = UIKit.colors.glassTintOpaque
 
@@ -636,42 +626,28 @@ private fun Modifier.downsampledLiquidGlass(
                     outlinePath = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawBehind)) },
                 )
                 opticalLayer.renderEffect = plan.renderEffect.asComposeRenderEffect()
-                IOSLiquidGlass.updateRimSpecShader(
-                    shader = rimSpecShader,
+                IOSLiquidGlass.updateRimCombinedShader(
+                    shader = rimCombinedShader,
                     size = size,
                     cornerRadiiPx = plan.cornerRadiiFullPx,
                     density = density,
                     dark = dark,
                     pressed = pressed,
-                )
-                IOSLiquidGlass.updateRimHairShader(
-                    shader = rimHairShader,
-                    size = size,
-                    cornerRadiiPx = plan.cornerRadiiFullPx,
-                    density = density,
-                    dark = dark,
-                    pressed = pressed,
+                    includeLightInnerBevel = false,
                 )
                 cache.rimPressed = pressed
                 cache.hasRecorded = false
             } else if (pressedChanged) {
                 val plan = cache.plan
                 if (plan != null) {
-                    IOSLiquidGlass.updateRimSpecShader(
-                        shader = rimSpecShader,
+                    IOSLiquidGlass.updateRimCombinedShader(
+                        shader = rimCombinedShader,
                         size = size,
                         cornerRadiiPx = plan.cornerRadiiFullPx,
                         density = density,
                         dark = dark,
                         pressed = pressed,
-                    )
-                    IOSLiquidGlass.updateRimHairShader(
-                        shader = rimHairShader,
-                        size = size,
-                        cornerRadiiPx = plan.cornerRadiiFullPx,
-                        density = density,
-                        dark = dark,
-                        pressed = pressed,
+                        includeLightInnerBevel = false,
                     )
                     cache.rimPressed = pressed
                 }
@@ -727,9 +703,8 @@ private fun Modifier.downsampledLiquidGlass(
                 if (pressed > 0.005f) {
                     drawRect(pressedTint.copy(alpha = pressedTint.alpha * pressed.coerceIn(0f, 1f)))
                 }
-                // Analytical 1.0x native-resolution specular rim (`Screen`) + jewel hairline contour (`Multiply`)!
-                drawRect(brush = rimSpecBrush, blendMode = BlendMode.Screen)
-                drawRect(brush = rimHairBrush, blendMode = BlendMode.Multiply)
+                // Single-pass analytical 1.0x native-resolution specular + hairline contour (`SrcOver`).
+                drawRect(brush = rimCombinedBrush, blendMode = BlendMode.SrcOver)
             }
         }
 }
