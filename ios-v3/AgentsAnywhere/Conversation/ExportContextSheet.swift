@@ -40,6 +40,7 @@ struct ExportContextSheet: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    .appToggleTint()
 
                     Toggle(isOn: $includeToolSummary) {
                         VStack(alignment: .leading, spacing: 2) {
@@ -50,6 +51,7 @@ struct ExportContextSheet: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    .appToggleTint()
                 }
 
                 Section {
@@ -104,8 +106,6 @@ struct ExportContextSheet: View {
                     .buttonStyle(.plain)
                 }
             }
-            .listStyle(.insetGrouped)
-            .webAlignedListStyle()
             .navigationTitle("导出上下文")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
