@@ -1,6 +1,7 @@
 package dev.anywherelabs.uikit
 
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -212,5 +213,50 @@ class SheetAndMenuPolicyTest {
         assertTrue(zeroAnchor.xPx >= 32f)
         assertTrue(zeroAnchor.yPx >= 84f + 32f)
         assertTrue(zeroAnchor.yPx + 360f <= 2400f - 800f - 32f + 1f)
+    }
+
+    @Test
+    fun sheetCornerButtonsAreConcentricWhenCornerFitsAndFallbackWhenSmall() {
+        val btnRadius = UIKitMetrics.toolbarButtonDiameter * 0.5f // 22dp
+
+        // Large rounded flagship phone (e.g. Pixel 9: 50.3dp): button center == exact (R, R).
+        val pixel9 = SheetCornerMetrics.compute(
+            topStartCornerRadius = 50.3.dp,
+            topEndCornerRadius = 50.3.dp,
+            isTabletCard = false,
+        )
+        assertEquals(50.3f, (pixel9.startInset + btnRadius).value, 1e-3f)
+        assertEquals(50.3f, (pixel9.endInset + btnRadius).value, 1e-3f)
+        assertEquals(50.3f, (pixel9.topInset + btnRadius).value, 1e-3f)
+        assertEquals(pixel9.topInset.value - 2f, pixel9.buttonRowTopInset.value, 1e-3f)
+        assertTrue(pixel9.startClearance > pixel9.startInset + UIKitMetrics.toolbarButtonDiameter)
+
+        // Standard 44dp phone sheet: button center == exact (44, 44), inset == 22dp.
+        val phone44 = SheetCornerMetrics.compute(
+            topStartCornerRadius = 44.dp,
+            topEndCornerRadius = 44.dp,
+            isTabletCard = false,
+        )
+        assertEquals(22f, phone44.startInset.value, 1e-3f)
+        assertEquals(22f, phone44.topInset.value, 1e-3f)
+
+        // Small corner phone (e.g. 24dp or 16dp — too small to fit 44dp concentrically): keeps 16dp baseline.
+        val smallPhone = SheetCornerMetrics.compute(
+            topStartCornerRadius = 24.dp,
+            topEndCornerRadius = 24.dp,
+            isTabletCard = false,
+        )
+        assertEquals(16f, smallPhone.startInset.value, 1e-3f)
+        assertEquals(16f, smallPhone.endInset.value, 1e-3f)
+        assertEquals(16f, smallPhone.topInset.value, 1e-3f)
+
+        // Small corner tablet card (28dp): keeps 14dp baseline; large corner tablet (40dp): concentric at 18dp.
+        val smallTablet = SheetCornerMetrics.compute(28.dp, 28.dp, isTabletCard = true)
+        assertEquals(14f, smallTablet.startInset.value, 1e-3f)
+        assertEquals(14f, smallTablet.topInset.value, 1e-3f)
+
+        val largeTablet = SheetCornerMetrics.compute(40.dp, 40.dp, isTabletCard = true)
+        assertEquals(40f, (largeTablet.startInset + btnRadius).value, 1e-3f)
+        assertEquals(40f, (largeTablet.topInset + btnRadius).value, 1e-3f)
     }
 }

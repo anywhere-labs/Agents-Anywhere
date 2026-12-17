@@ -100,6 +100,7 @@ import dev.anywherelabs.uikit.GlassToolbarAction
 import dev.anywherelabs.uikit.GlassToolbarGroup
 import dev.anywherelabs.uikit.LocalDark
 import dev.anywherelabs.uikit.LocalGlassMode
+import dev.anywherelabs.uikit.LocalSheetCornerMetrics
 import dev.anywherelabs.uikit.LocalSheetNotifyDismissing
 import dev.anywherelabs.uikit.LocalWebBackdrop
 import dev.anywherelabs.uikit.MenuItem
@@ -1160,9 +1161,11 @@ fun ConversationPanelSheet(
         } else {
             0f
         }
+        val sheetCorners = LocalSheetCornerMetrics.current
         val terminalBarHeightDpState = remember { mutableFloatStateOf(0f) }
-        var controlsClearanceDp by remember { mutableFloatStateOf(116f) }
-        val panelTopDp = 16f
+        val panelTopDp = sheetCorners.topInset.value
+        val panelEndDp = sheetCorners.endInset
+        var controlsClearanceDp by remember(panelEndDp) { mutableFloatStateOf((104f + panelEndDp.value).coerceAtLeast(116f)) }
         val panelTabHeightDp = UIKitMetrics.toolbarButtonDiameter.value // 44dp matching [+ ×] pill height
 
         LaunchedEffect(
@@ -1171,6 +1174,7 @@ fun ConversationPanelSheet(
             restingBottomSafe,
             isTabletFloatingCard,
             showTerminalExtraKeys,
+            panelTopDp,
             state.chatDetail,
             state.subagentDetail,
             state.sendWhileRunning,
@@ -1201,7 +1205,7 @@ fun ConversationPanelSheet(
                 }
             }
         }
-        LaunchedEffect(controlsClearanceDp, sheetBridge.isReady) {
+        LaunchedEffect(panelTopDp, controlsClearanceDp, sheetBridge.isReady) {
             if (sheetBridge.isReady) {
                 sheetBridge.setPanelHeaderMetrics(
                     topDp = panelTopDp,
@@ -1229,14 +1233,15 @@ fun ConversationPanelSheet(
                     suppressWebViewImeInsets = showTerminalExtraKeys,
                 )
 
-                // Top-right floating Liquid Glass [+ ×] pill aligned pixel-for-pixel with Web's panel tab strip.
+                // Top-right floating Liquid Glass [+ ×] pill concentric with the top-right sheet corner
+                // and aligned pixel-for-pixel with Web's panel tab strip.
                 Box(
                     Modifier
                         .align(Alignment.TopEnd)
-                        .padding(top = panelTopDp.dp, end = 12.dp)
+                        .padding(top = sheetCorners.topInset, end = panelEndDp)
                         .onGloballyPositioned { coords ->
                             val wDp = with(density) { coords.size.width.toDp().value }
-                            controlsClearanceDp = (wDp + 24f).coerceAtLeast(108f)
+                            controlsClearanceDp = (wDp + panelEndDp.value + 12f).coerceAtLeast(108f)
                         }
                         .claimTouches(),
                 ) {

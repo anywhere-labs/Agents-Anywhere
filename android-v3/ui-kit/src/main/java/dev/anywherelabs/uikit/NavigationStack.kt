@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Stable
@@ -197,23 +198,36 @@ fun <T> SheetNavigationStack(
         }
 
         if (trailingContent != null || showCloseButton) {
-            val topInset = sheetHeaderTopInset()
+            val corners = LocalSheetCornerMetrics.current
             val notifyDismissing = LocalSheetNotifyDismissing.current
+            val hitBoxEdgeOffset = ((48.dp - UIKitMetrics.toolbarButtonDiameter) * 0.5f).coerceAtLeast(0.dp)
             CompositionLocalProvider(
                 LocalWebBackdrop provides (navContentBackdrop ?: LocalWebBackdrop.current),
                 LocalBackdropFreeze provides sheetFreeze,
             ) {
-                Box(
-                    Modifier
-                        .align(Alignment.TopEnd)
-                        .zIndex(100f)
-                        .padding(top = topInset, end = 16.dp)
-                        .height(48.dp),
-                    contentAlignment = Alignment.CenterEnd,
-                ) {
-                    if (trailingContent != null) {
+                if (trailingContent != null) {
+                    Box(
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .zIndex(100f)
+                            .padding(top = corners.buttonRowTopInset, end = corners.endInset)
+                            .height(48.dp),
+                        contentAlignment = Alignment.CenterEnd,
+                    ) {
                         trailingContent()
-                    } else {
+                    }
+                } else {
+                    Box(
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .zIndex(100f)
+                            .padding(
+                                top = corners.buttonRowTopInset,
+                                end = (corners.endInset - hitBoxEdgeOffset).coerceAtLeast(0.dp),
+                            )
+                            .size(48.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
                         GlassCircleButton(
                             symbol = "X",
                             label = LocalUIKitStrings.current.close,

@@ -74,6 +74,7 @@ import dev.anywherelabs.uikit.GlassCircleButton
 import dev.anywherelabs.uikit.GlassToolbarAction
 import dev.anywherelabs.uikit.GlassToolbarGroup
 import dev.anywherelabs.uikit.LocalDark
+import dev.anywherelabs.uikit.LocalSheetCornerMetrics
 import dev.anywherelabs.uikit.LocalSheetNotifyDismissing
 import dev.anywherelabs.uikit.LocalGlassMode
 import dev.anywherelabs.uikit.LocalWebBackdrop
@@ -655,14 +656,19 @@ private fun InAppAuthBrowserSheet(
             runCatching { URI(currentUrl).host?.takeIf { it.isNotBlank() } }.getOrNull() ?: "浏览器授权"
         }
         val isHttps = currentUrl.startsWith("https://", ignoreCase = true)
-        val grabberTop = UIKitMetrics.sheetGrabberTop + UIKitMetrics.sheetGrabberHeight + 4.dp
+        val sheetCorners = LocalSheetCornerMetrics.current
 
         Column(Modifier.fillMaxSize()) {
             // Native Liquid Glass Sheet Browser Bar: `[×]` | `[🔒 host]` | `[↻ | ↗]`
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(top = grabberTop, start = 16.dp, end = 16.dp, bottom = 8.dp),
+                    .padding(
+                        top = sheetCorners.topInset,
+                        start = sheetCorners.startInset,
+                        end = sheetCorners.endInset,
+                        bottom = 8.dp,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {

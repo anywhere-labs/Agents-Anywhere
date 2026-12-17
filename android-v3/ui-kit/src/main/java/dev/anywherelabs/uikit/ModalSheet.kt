@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.clickable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -139,6 +140,65 @@ internal class SheetHeaderDragController(
 
 internal val LocalSheetHeaderDrag = staticCompositionLocalOf<SheetHeaderDragController?> { null }
 internal val LocalSheetIsTabletCard = staticCompositionLocalOf { false }
+
+/**
+ * Concentric top-corner button layout metrics derived directly from a [ModalSheet]'s active
+ * system-matched corner radii (`topStart`, `topEnd`):
+ * - When a corner radius `R` is large enough (`R - buttonRadius >= fallbackInset`), the `44dp`
+ *   leading/trailing circular or capsule action button center sits at exact `(R, R)`, strictly
+ *   concentric with the sheet's continuous corner arc.
+ * - When a corner radius is too small to fit the button concentrically (`R - buttonRadius < fallbackInset`),
+ *   margins fall back cleanly to the resting baseline (`16dp` on phone, `14dp` on tablet).
+ */
+@Immutable
+data class SheetCornerMetrics(
+    val topStartCornerRadius: Dp,
+    val topEndCornerRadius: Dp,
+    val startInset: Dp,
+    val endInset: Dp,
+    val topInset: Dp,
+    val buttonRowTopInset: Dp,
+    val startClearance: Dp,
+    val endClearance: Dp,
+) {
+    companion object {
+        val DefaultPhone: SheetCornerMetrics = compute(
+            topStartCornerRadius = 38.dp,
+            topEndCornerRadius = 38.dp,
+            isTabletCard = false,
+        )
+
+        fun compute(
+            topStartCornerRadius: Dp,
+            topEndCornerRadius: Dp,
+            isTabletCard: Boolean,
+            buttonDiameter: Dp = UIKitMetrics.toolbarButtonDiameter,
+        ): SheetCornerMetrics {
+            val buttonRadius = buttonDiameter * 0.5f
+            val minSideInset = if (isTabletCard) 14.dp else 16.dp
+            val minTopInset = if (isTabletCard) 14.dp else 16.dp
+            val startInset = (topStartCornerRadius - buttonRadius).coerceAtLeast(minSideInset)
+            val endInset = (topEndCornerRadius - buttonRadius).coerceAtLeast(minSideInset)
+            val dominantCorner = maxOf(topStartCornerRadius, topEndCornerRadius)
+            val topInset = (dominantCorner - buttonRadius).coerceAtLeast(minTopInset)
+            val rowExtraHalf = ((48.dp - buttonDiameter) * 0.5f).coerceAtLeast(0.dp)
+            val buttonRowTopInset = (topInset - rowExtraHalf).coerceAtLeast(0.dp)
+            val titleGap = 12.dp
+            return SheetCornerMetrics(
+                topStartCornerRadius = topStartCornerRadius,
+                topEndCornerRadius = topEndCornerRadius,
+                startInset = startInset,
+                endInset = endInset,
+                topInset = topInset,
+                buttonRowTopInset = buttonRowTopInset,
+                startClearance = startInset + buttonDiameter + titleGap,
+                endClearance = endInset + buttonDiameter + titleGap,
+            )
+        }
+    }
+}
+
+val LocalSheetCornerMetrics = staticCompositionLocalOf { SheetCornerMetrics.DefaultPhone }
 /**
  * Immediate overlay-level dismiss notifier invoked by `[×]` close buttons alongside their caller
  * `onClose`/`onDismiss` callback so in-flight drag/settle coroutines are cancelled on frame 0 and
@@ -401,6 +461,13 @@ private fun ModalSheetOverlay(
         if (isTabletCard) {
             val systemCardRadii = rememberSystemSheetCornerRadii(isTabletCard = true)
             val cardShape = remember(systemCardRadii) { systemCardRadii.toShape() }
+            val tabletCornerMetrics = remember(systemCardRadii) {
+                SheetCornerMetrics.compute(
+                    topStartCornerRadius = systemCardRadii.topStart,
+                    topEndCornerRadius = systemCardRadii.topEnd,
+                    isTabletCard = true,
+                )
+            }
             val isWideSheet = tabletWide || !allowsMedium
             val safeW = (maxWidth - 64.dp).coerceAtLeast(360.dp)
             val safeH = (maxHeight - statusTopDp - navBottomDp - 32.dp).coerceAtLeast(360.dp)
@@ -677,6 +744,7 @@ private fun ModalSheetOverlay(
                     LocalNestedGlass provides false,
                     LocalSheetHeaderDrag provides tabletHeaderDrag,
                     LocalSheetIsTabletCard provides true,
+                    LocalSheetCornerMetrics provides tabletCornerMetrics,
                     LocalSheetNotifyDismissing provides latestNotifyTabletDismissing,
                 ) {
                     Column(Modifier.fillMaxSize()) { content() }
@@ -924,6 +992,13 @@ private fun ModalSheetOverlay(
         )
         val systemPhoneRadii = rememberSystemSheetCornerRadii(isTabletCard = false)
         val shape = remember(systemPhoneRadii) { systemPhoneRadii.toTopOnlyShape() }
+        val phoneCornerMetrics = remember(systemPhoneRadii) {
+            SheetCornerMetrics.compute(
+                topStartCornerRadius = systemPhoneRadii.topStart,
+                topEndCornerRadius = systemPhoneRadii.topEnd,
+                isTabletCard = false,
+            )
+        }
         Column(
             Modifier
                 .align(Alignment.BottomCenter)
@@ -1020,17 +1095,18 @@ private fun ModalSheetOverlay(
                             LocalNestedGlass provides false,
                             LocalSheetHeaderDrag provides headerDragController,
                             LocalSheetIsTabletCard provides false,
+                            LocalSheetCornerMetrics provides phoneCornerMetrics,
                             LocalSheetNotifyDismissing provides latestNotifyPhoneDismissing,
                         ) {
                             Column(Modifier.fillMaxWidth().weight(1f)) { content() }
                         }
                     }
-                    // Centered grabber drag strip leaves 72dp on both sides 100% clear for `[<]` and `[×]`.
+                    // Centered grabber drag strip leaves corner action zones 100% clear for `[<]` and `[×]`.
                     Box(
                         Modifier
                             .align(Alignment.TopCenter)
                             .fillMaxWidth()
-                            .padding(horizontal = 72.dp)
+                            .padding(start = phoneCornerMetrics.startClearance, end = phoneCornerMetrics.endClearance)
                             .height(UIKitMetrics.sheetGrabberTop + UIKitMetrics.sheetGrabberHeight + 4.dp)
                             .draggable(drag, Orientation.Vertical, onDragStopped = { latestPhoneSettle(it) }),
                         contentAlignment = Alignment.TopCenter,
@@ -1052,6 +1128,7 @@ private fun ModalSheetOverlay(
                         LocalNestedGlass provides false,
                         LocalSheetHeaderDrag provides headerDragController,
                         LocalSheetIsTabletCard provides false,
+                        LocalSheetCornerMetrics provides phoneCornerMetrics,
                         LocalSheetNotifyDismissing provides latestNotifyPhoneDismissing,
                     ) {
                         Column(Modifier.fillMaxSize()) { content() }
@@ -1079,24 +1156,24 @@ private fun ModalSheetOverlay(
 }
 
 @Composable
-internal fun sheetHeaderTopInset(): Dp =
-    if (LocalSheetIsTabletCard.current) 12.dp else UIKitMetrics.sheetGrabberTop + UIKitMetrics.sheetGrabberHeight + 4.dp
+internal fun sheetHeaderTopInset(): Dp = LocalSheetCornerMetrics.current.buttonRowTopInset
 
-/** The sheet's navigation bar (1:1 iOS `SheetCloseToolbar`): trailing close (`xmark`) or leading back (`chevron.backward`), centered headline title. */
+/** The sheet's navigation bar (1:1 iOS `SheetCloseToolbar`): trailing close (`xmark`) or leading back (`chevron.backward`), centered headline title, concentric with sheet corners. */
 @Composable
 fun SheetHeader(title: String, back: Boolean = false, onLeading: () -> Unit) {
     val strings = LocalUIKitStrings.current
-    val topInset = sheetHeaderTopInset()
+    val corners = LocalSheetCornerMetrics.current
     val headerDrag = LocalSheetHeaderDrag.current
     val notifyDismissing = LocalSheetNotifyDismissing.current
-    Box(Modifier.fillMaxWidth().padding(top = topInset).height(UIKitMetrics.sheetHeaderHeight - 15.dp)) {
+    val hitBoxEdgeOffset = ((48.dp - UIKitMetrics.toolbarButtonDiameter) * 0.5f).coerceAtLeast(0.dp)
+    Box(Modifier.fillMaxWidth().padding(top = corners.buttonRowTopInset).height(48.dp)) {
         // Center title strip owns vertical sheet drag; buttons sit cleanly outside it.
         Box(
             Modifier
-                .align(Alignment.TopCenter)
+                .align(Alignment.Center)
                 .fillMaxWidth()
-                .padding(horizontal = 72.dp)
-                .height(UIKitMetrics.toolbarButtonDiameter)
+                .padding(start = corners.startClearance, end = corners.endClearance)
+                .height(48.dp)
                 .sheetHeaderDrag(headerDrag),
             contentAlignment = Alignment.Center,
         ) {
@@ -1105,9 +1182,9 @@ fun SheetHeader(title: String, back: Boolean = false, onLeading: () -> Unit) {
         if (back) {
             Box(
                 Modifier
-                    .align(Alignment.TopStart)
+                    .align(Alignment.CenterStart)
                     .zIndex(100f)
-                    .padding(start = 14.dp)
+                    .padding(start = (corners.startInset - hitBoxEdgeOffset).coerceAtLeast(0.dp))
                     .size(48.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1121,9 +1198,9 @@ fun SheetHeader(title: String, back: Boolean = false, onLeading: () -> Unit) {
         } else {
             Box(
                 Modifier
-                    .align(Alignment.TopEnd)
+                    .align(Alignment.CenterEnd)
                     .zIndex(100f)
-                    .padding(end = 14.dp)
+                    .padding(end = (corners.endInset - hitBoxEdgeOffset).coerceAtLeast(0.dp))
                     .size(48.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1142,23 +1219,25 @@ fun SheetHeader(title: String, back: Boolean = false, onLeading: () -> Unit) {
 }
 
 /**
- * Large-title sheet header: optional trailing 44dp Liquid Glass `[×]` button at top-right
- * (omitted when pinned by [SheetNavigationStack]), followed by left-aligned 34sp Bold title.
+ * Large-title sheet header: optional trailing 44dp Liquid Glass `[×]` button concentric with the
+ * top-right sheet corner (omitted when pinned by [SheetNavigationStack]), followed by left-aligned
+ * 34sp Bold title.
  */
 @Composable
 fun SheetLargeTitleHeader(title: String, showCloseButton: Boolean = true, onClose: () -> Unit = {}) {
     val c = UIKit.colors
     val strings = LocalUIKitStrings.current
-    val topInset = sheetHeaderTopInset()
+    val corners = LocalSheetCornerMetrics.current
     val headerDrag = LocalSheetHeaderDrag.current
     val notifyDismissing = LocalSheetNotifyDismissing.current
-    Column(Modifier.fillMaxWidth().padding(top = topInset)) {
+    val hitBoxEdgeOffset = ((48.dp - UIKitMetrics.toolbarButtonDiameter) * 0.5f).coerceAtLeast(0.dp)
+    Column(Modifier.fillMaxWidth().padding(top = corners.buttonRowTopInset)) {
         Box(Modifier.fillMaxWidth().height(48.dp)) {
             Box(
                 Modifier
                     .align(Alignment.CenterStart)
                     .fillMaxWidth()
-                    .padding(end = 72.dp)
+                    .padding(end = corners.endClearance)
                     .height(48.dp)
                     .sheetHeaderDrag(headerDrag),
             )
@@ -1167,7 +1246,7 @@ fun SheetLargeTitleHeader(title: String, showCloseButton: Boolean = true, onClos
                     Modifier
                         .align(Alignment.CenterEnd)
                         .zIndex(100f)
-                        .padding(end = 14.dp)
+                        .padding(end = (corners.endInset - hitBoxEdgeOffset).coerceAtLeast(0.dp))
                         .size(48.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -1197,7 +1276,7 @@ fun SheetLargeTitleHeader(title: String, showCloseButton: Boolean = true, onClos
     }
 }
 
-/** Inline pushed subpage header bar inside [SheetNavigationStack] (leading `44dp` `[<]`, centered `17sp` title, space reserved on right for pinned `[×]` or custom trailing toolbar actions). */
+/** Inline pushed subpage header bar inside [SheetNavigationStack] (leading `44dp` `[<]` concentric with top-left sheet corner, centered `17sp` title, clearance for pinned `[×]` or trailing toolbar actions). */
 @Composable
 fun SheetSubpageHeader(
     title: String,
@@ -1207,15 +1286,18 @@ fun SheetSubpageHeader(
 ) {
     val c = UIKit.colors
     val strings = LocalUIKitStrings.current
-    val topInset = sheetHeaderTopInset()
+    val corners = LocalSheetCornerMetrics.current
     val headerDrag = LocalSheetHeaderDrag.current
+    val hitBoxEdgeOffset = ((48.dp - UIKitMetrics.toolbarButtonDiameter) * 0.5f).coerceAtLeast(0.dp)
+    val extraEndShift = (corners.endInset - 16.dp).coerceAtLeast(0.dp)
+    val effectiveTrailingClearance = maxOf(trailingClearance + extraEndShift, corners.endClearance)
     val asymmetric = trailingClearance > 72.dp
-    Box(Modifier.fillMaxWidth().padding(top = topInset).height(48.dp)) {
+    Box(Modifier.fillMaxWidth().padding(top = corners.buttonRowTopInset).height(48.dp)) {
         Box(
             Modifier
                 .align(Alignment.Center)
                 .fillMaxWidth()
-                .padding(start = 72.dp, end = trailingClearance)
+                .padding(start = corners.startClearance, end = effectiveTrailingClearance)
                 .height(48.dp)
                 .sheetHeaderDrag(headerDrag),
             contentAlignment = if (asymmetric) Alignment.CenterStart else Alignment.Center,
@@ -1231,28 +1313,36 @@ fun SheetSubpageHeader(
                 UIKitText(title, font = UIKitFonts.headline, color = c.label, maxLines = 1)
             }
         }
-        GlassCircleButton(
-            symbol = "BackChevron",
-            label = strings.back,
-            iconSize = UIKitMetrics.sheetBackIcon,
-            modifier = Modifier.align(Alignment.CenterStart).offset(x = 16.dp),
-            onClick = onBack,
-        )
+        Box(
+            Modifier
+                .align(Alignment.CenterStart)
+                .zIndex(100f)
+                .padding(start = (corners.startInset - hitBoxEdgeOffset).coerceAtLeast(0.dp))
+                .size(48.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            GlassCircleButton(
+                symbol = "BackChevron",
+                label = strings.back,
+                iconSize = UIKitMetrics.sheetBackIcon,
+                onClick = onBack,
+            )
+        }
     }
 }
 
-/** Inline root header bar inside [SheetNavigationStack] (centered `17sp` title, space reserved on right for pinned `[×]`). */
+/** Inline root header bar inside [SheetNavigationStack] (centered `17sp` title, concentric clearance for pinned `[×]`). */
 @Composable
 fun SheetInlineRootHeader(title: String) {
     val c = UIKit.colors
-    val topInset = sheetHeaderTopInset()
+    val corners = LocalSheetCornerMetrics.current
     val headerDrag = LocalSheetHeaderDrag.current
-    Box(Modifier.fillMaxWidth().padding(top = topInset).height(48.dp)) {
+    Box(Modifier.fillMaxWidth().padding(top = corners.buttonRowTopInset).height(48.dp)) {
         Box(
             Modifier
                 .align(Alignment.Center)
                 .fillMaxWidth()
-                .padding(horizontal = 72.dp)
+                .padding(start = corners.startClearance, end = corners.endClearance)
                 .height(48.dp)
                 .sheetHeaderDrag(headerDrag),
             contentAlignment = Alignment.Center,
