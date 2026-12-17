@@ -235,21 +235,32 @@ private fun ManualLoginSheet(
     visible: Boolean,
     onDismiss: () -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
     var browserSheetUrl by remember(visible) { mutableStateOf<String?>(null) }
     val stack = remember(visible) { mutableStateListOf<ManualStep>(ManualStep.Chooser) }
     val step = stack.lastOrNull() ?: ManualStep.Chooser
 
+    val handleManualDismiss: () -> Unit = {
+        if (step == ManualStep.Success) {
+            scope.launch {
+                state.enterSignedInWorkspace()
+                onDismiss()
+            }
+        } else {
+            onDismiss()
+        }
+    }
+
     // 1:1 iOS `SignInView.swift`: Chooser starts compact (`[.medium, .large]`), pushed steps expand to full-height only.
     AASheet(
         visible = visible,
-        onDismiss = onDismiss,
+        onDismiss = handleManualDismiss,
         allowsLarge = true,
         allowsMedium = step == ManualStep.Chooser,
         initialLarge = step != ManualStep.Chooser,
     ) {
         val c = AA.colors
         val haptics = LocalHapticFeedback.current
-        val scope = rememberCoroutineScope()
 
         var serverInput by remember(visible) { mutableStateOf("") }
         var email by remember(visible) { mutableStateOf("") }
@@ -334,7 +345,7 @@ private fun ManualLoginSheet(
         AASheetNavStack(
             currentPage = step,
             depth = stack.size - 1,
-            onClose = onDismiss,
+            onClose = handleManualDismiss,
             modifier = Modifier.fillMaxWidth().weight(1f),
         ) { cur ->
             val title = when (cur) {
@@ -342,10 +353,12 @@ private fun ManualLoginSheet(
                 ManualStep.SelfHosted -> "自托管服务器"
                 is ManualStep.Credentials -> "登录账号"
                 is ManualStep.DeviceFlowBrowser -> "在浏览器中确认"
-                ManualStep.Success -> "登录成功"
+                ManualStep.Success -> ""
             }
-            if (cur == ManualStep.Chooser || cur == ManualStep.Success) {
+            if (cur == ManualStep.Chooser) {
                 SheetInlineRootHeader(title = title)
+            } else if (cur == ManualStep.Success) {
+                SheetInlineRootHeader(title = "")
             } else {
                 SheetSubpageHeader(title = title, onBack = ::pop)
             }
@@ -401,7 +414,7 @@ private fun ManualLoginSheet(
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
                             AAText(
-                                "输入自托管服务的访问地址，支持直接填写主域名（自动探测 `/api/control`）。",
+                                "输入自托管服务的访问地址，支持直接填写主域名。",
                                 font = AAFonts.subheadline,
                                 color = c.secondaryLabel,
                             )

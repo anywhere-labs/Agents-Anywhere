@@ -1069,16 +1069,26 @@ fun GlassButton(
 
 /** The toolbar / sheet circle buttons (44 dp glass circles). */
 @Composable
-fun GlassCircleButton(symbol: String, label: String, size: Dp = AAMetrics.toolbarButtonDiameter, iconSize: Dp = AAMetrics.toolbarIcon,
-                      modifier: Modifier = Modifier, onClick: () -> Unit) {
+fun GlassCircleButton(
+    symbol: String,
+    label: String,
+    size: Dp = AAMetrics.toolbarButtonDiameter,
+    iconSize: Dp = AAMetrics.toolbarIcon,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
     val interaction = remember { MutableInteractionSource() }
     var immediateDown by remember { mutableStateOf(false) }
     val interactionPressed by interaction.collectIsPressedAsState()
-    val pressed = immediateDown || interactionPressed
+    val pressed = enabled && (immediateDown || interactionPressed)
     Box(
-        modifier.size(size)
+        modifier
+            .size(size)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.42f }
             .pressable(
                 Press.Scale,
+                enabled = enabled,
                 label = label,
                 interaction = interaction,
                 onPressedChange = { immediateDown = it },
