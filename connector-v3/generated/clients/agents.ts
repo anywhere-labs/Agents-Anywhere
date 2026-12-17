@@ -961,6 +961,7 @@ export interface AgentsServiceUpdateSettingsRequest {
   agy_app_data_dir?: "antigravity-cli" | "antigravity" | null;
   auto_title?: boolean | null;
   proxy?: ProxySettingsInput | null;
+  validate_command?: boolean;
 }
 
 export interface AgentSettingsResultAgentSettings {
@@ -4857,6 +4858,7 @@ export class AgentsClient {
     agy_app_data_dir?: "antigravity-cli" | "antigravity" | null,
     auto_title?: boolean | null,
     proxy?: ProxySettingsInput | null,
+    validate_command?: boolean,
     options?: Omit<CallOptions, "instance">,
   ): Promise<AgentSettingsResult> {
     return this.rpc.unary<AgentsServiceUpdateSettingsRequest, AgentSettingsResult>(
@@ -4874,6 +4876,7 @@ export class AgentsClient {
         agy_app_data_dir: agy_app_data_dir,
         auto_title: auto_title,
         proxy: proxy,
+        validate_command: validate_command,
       },
       { idempotent: true, ...options, instance: this.#instance, responseSchema: AgentSettingsResultSchema },
     );

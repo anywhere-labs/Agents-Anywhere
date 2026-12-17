@@ -265,17 +265,30 @@ function parseCursorStatus(res: ExecCommandResult): Pick<AgentAuthStatus, "statu
 function parseMinimaxStatus(res: ExecCommandResult): Pick<AgentAuthStatus, "status" | "account_label" | "auth_method" | "error"> {
   const text = stripAnsi(`${res.stdout}\n${res.stderr}`).trim();
   const lines = text.split(/\r?\n/u).map((l) => l.trim()).filter(Boolean);
+  const footerNotLoggedIn = lines.some((l) =>
+    /^(?:status\s*:\s*)?(?:not logged in|logged out|unauthenticated)\b/iu.test(l) ||
+    /\b(?:not logged in|logged out|unauthenticated)\b/iu.test(l) && !l.startsWith("*"),
+  );
   const active = lines.find((l) => l.startsWith("*"));
   if (active) {
     const clean = active.replace(/^\*\s*/u, "");
     const parts = clean.split(/\t+|\s{2,}/u).map((p) => p.trim()).filter(Boolean);
     const source = parts[0] ?? "minimax";
     const statusText = parts.slice(1).join(" ").toLowerCase();
-    if (statusText.includes("no key") || statusText.includes("not logged") || statusText.includes("inactive")) {
+    if (
+      statusText.includes("no key") ||
+      statusText.includes("not logged") ||
+      statusText.includes("unauthenticated") ||
+      statusText.includes("inactive") ||
+      (footerNotLoggedIn && !statusText.includes("logged in") && !statusText.includes("active") && !statusText.includes("configured"))
+    ) {
       return { status: "unauthenticated", account_label: null, auth_method: null, error: null };
     }
     const label = source === "minimax_oauth" ? "MiniMax OAuth" : source === "minimax_api" ? "MiniMax API Key" : source;
     return { status: "authenticated", account_label: label, auth_method: source, error: null };
+  }
+  if (footerNotLoggedIn) {
+    return { status: "unauthenticated", account_label: null, auth_method: null, error: null };
   }
   if (res.exitCode === 0 && lines.length > 0) {
     return { status: "unauthenticated", account_label: null, auth_method: null, error: null };
@@ -539,13 +552,43 @@ async function detectNativeCodexCredential(
   const codexHome = nonEmptyString(env.CODEX_HOME) ?? path.join(homeDir, ".codex");
   const raw = await readTextFile(path.join(codexHome, "auth.json"));
   const json = raw ? parseJsonObject(raw) : undefined;
-  if (!json) return false;
-  if (nonEmptyString(json.OPENAI_API_KEY)) return true;
-  const tokens =
-    typeof json.tokens === "object" && json.tokens !== null && !Array.isArray(json.tokens)
-      ? (json.tokens as Record<string, unknown>)
-      : undefined;
-  return Boolean(nonEmptyString(tokens?.access_token) || nonEmptyString(tokens?.refresh_token));
+  if (json) {
+    if (nonEmptyString(json.OPENAI_API_KEY)) return true;
+    const tokens =
+      typeof json.tokens === "object" && json.tokens !== null && !Array.isArray(json.tokens)
+        ? (json.tokens as Record<string, unknown>)
+        : undefined;
+    if (Boolean(nonEmptyString(tokens?.access_token) || nonEmptyString(tokens?.refresh_token))) {
+      return true;
+    }
+  }
+  // Also recognize BYOK credentials configured in `~/.codex/config.toml` (e.g. `experimental_bearer_token`
+  // or `env_key` under the active `[model_providers.<provider>]` section).
+  const rawToml = await readTextFile(path.join(codexHome, "config.toml"));
+  if (rawToml) {
+    const providerMatch = /^\s*model_provider\s*=\s*["']([^"']+)["']/mu.exec(rawToml);
+    const activeProviderKey = providerMatch?.[1]?.trim();
+    if (activeProviderKey) {
+      const targetHeader = `[model_providers.${activeProviderKey}]`;
+      let inSection = false;
+      for (const rawLine of rawToml.split(/\r?\n/u)) {
+        const line = rawLine.trim();
+        if (line.startsWith("[")) {
+          inSection = line === targetHeader;
+          continue;
+        }
+        if (!inSection) continue;
+        if (/^experimental_bearer_token\s*=\s*["'][^"']+["']/u.test(line)) {
+          return true;
+        }
+        const envKeyMatch = /^env_key\s*=\s*["']([^"']+)["']/u.exec(line);
+        if (envKeyMatch?.[1] && nonEmptyString(env[envKeyMatch[1].trim()])) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 export async function readAgentAuthStatus(options: ReadAgentAuthStatusOptions): Promise<AgentAuthStatus> {
@@ -656,9 +699,6 @@ export async function readAgentAuthStatus(options: ReadAgentAuthStatusOptions): 
     if (nonEmptyString(env.CODEBUDDY_API_KEY)) {
       return finish({ status: "authenticated", account_label: "API Key", auth_method: "api_key", error: null });
     }
-    if (runtimeAuth?.status === "authenticated" && runtimeAuth.account_label) {
-      return finish({ status: "authenticated", account_label: runtimeAuth.account_label, auth_method: "codebuddy", error: null });
-    }
     const serverCmd = catalogAgent?.serverPrograms?.length
       ? resolveCompanionExecutable(catalogAgent.serverPrograms, {
           program: prog,
@@ -667,6 +707,8 @@ export async function readAgentAuthStatus(options: ReadAgentAuthStatusOptions): 
         })
       : undefined;
     const probeTarget = serverCmd ?? (options.probeCodeBuddyAuthStatus ? catalogAgent?.serverPrograms?.[0] : undefined);
+    // Prefer authoritative live ACP `auth/status` probe (or running runtimeAuth) so all CodeBuddy status
+    // surfaces stay consistent instead of disagreeing between runtime descriptor and cold probe.
     if (probeTarget) {
       const probeFn = options.probeCodeBuddyAuthStatus ?? defaultProbeCodeBuddyAuthStatus;
       const result = await probeFn({
@@ -675,7 +717,13 @@ export async function readAgentAuthStatus(options: ReadAgentAuthStatusOptions): 
         timeoutMs: STATUS_TIMEOUT_MS,
         ...(options.signal ? { signal: options.signal } : {}),
       });
-      return finish(parseCodeBuddyAcpAuthStatus(result));
+      const parsed = parseCodeBuddyAcpAuthStatus(result);
+      if (parsed.status !== "unknown") {
+        return finish(parsed);
+      }
+    }
+    if (runtimeAuth?.status === "authenticated" && runtimeAuth.account_label) {
+      return finish({ status: "authenticated", account_label: runtimeAuth.account_label, auth_method: "codebuddy", error: null });
     }
     if (runtimeAuth?.status === "unauthenticated") {
       return finish({ status: "unauthenticated", account_label: null, auth_method: null, error: null });
@@ -690,6 +738,36 @@ export async function readAgentAuthStatus(options: ReadAgentAuthStatusOptions): 
     const keys = json ? Object.keys(json).filter((k) => k.trim() !== "") : [];
     if (keys.length > 0) {
       return finish({ status: "authenticated", account_label: formatProviderNames(keys), auth_method: "auth.json", error: null });
+    }
+    // Also recognize API-key providers configured directly in `opencode.json` (e.g. BYOK / native model config).
+    const xdgConfig = nonEmptyString(env.XDG_CONFIG_HOME) ?? path.join(homeDir, ".config");
+    const rawCfg = await readTextFile(path.join(xdgConfig, "opencode", "opencode.json"));
+    const cfgJson = rawCfg ? parseJsonObject(rawCfg) : undefined;
+    const cfgProviders =
+      cfgJson && typeof cfgJson.provider === "object" && cfgJson.provider !== null && !Array.isArray(cfgJson.provider)
+        ? (cfgJson.provider as Record<string, unknown>)
+        : undefined;
+    if (cfgProviders) {
+      const configuredKeys: string[] = [];
+      for (const [provKey, rawProv] of Object.entries(cfgProviders)) {
+        if (!provKey.trim() || typeof rawProv !== "object" || rawProv === null || Array.isArray(rawProv)) continue;
+        const prov = rawProv as Record<string, unknown>;
+        const opts =
+          typeof prov.options === "object" && prov.options !== null && !Array.isArray(prov.options)
+            ? (prov.options as Record<string, unknown>)
+            : undefined;
+        if (nonEmptyString(opts?.apiKey)) {
+          configuredKeys.push(provKey.trim());
+        }
+      }
+      if (configuredKeys.length > 0) {
+        return finish({
+          status: "authenticated",
+          account_label: formatProviderNames(configuredKeys),
+          auth_method: "opencode.json",
+          error: null,
+        });
+      }
     }
     if (firstNonEmptyEnv(env, AGENT_API_KEY_ENV_NAMES.opencode!)) {
       return finish({ status: "authenticated", account_label: "API Key", auth_method: "api_key", error: null });
@@ -891,6 +969,21 @@ export async function readAgentAuthStatus(options: ReadAgentAuthStatusOptions): 
       return finish({ status: "unauthenticated", account_label: null, auth_method: "oauth_expired", error: null });
     }
     return finish({ status: "unauthenticated", account_label: null, auth_method: null, error: null });
+  }
+
+  if (agentId === "dsh") {
+    if (runtimeAuth?.status === "authenticated" && runtimeAuth.account_label) {
+      return finish({ status: "authenticated", account_label: runtimeAuth.account_label, auth_method: "dsh", error: null });
+    }
+    if (runtimeAuth?.status === "unauthenticated") {
+      return finish({ status: "unauthenticated", account_label: null, auth_method: null, error: null });
+    }
+    const dshDir = nonEmptyString(env.DSH_HOME) ?? path.join(homeDir, ".dsh");
+    const credsText = (await readTextFile(path.join(dshDir, "credentials"))) ?? (await readTextFile(path.join(dshDir, "credentials.yaml"))) ?? "";
+    if (credsText.includes("deepseek-account-platform/") || credsText.includes("tokens-anywhere/account")) {
+      return finish({ status: "authenticated", account_label: "DeepSeek Harness", auth_method: "dsh", error: null });
+    }
+    return finish({ status: "unknown", account_label: null, auth_method: null, error: null });
   }
 
   if (agentId === "workbuddy") {

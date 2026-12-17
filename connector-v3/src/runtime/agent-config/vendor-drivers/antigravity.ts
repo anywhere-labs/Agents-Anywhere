@@ -62,15 +62,15 @@ export const antigravityDriver: NativeAgentDriver = {
 
     let mode: AgentConfigMode = "unconfigured";
     let warning: string | null = null;
-    if (isProxy) {
-      mode = "external_proxy";
-      warning = `Antigravity gateway points to local proxy ${rawUrl}.`;
-    } else if (
+    if (
       managed &&
       rawUrl &&
       normalizeBaseUrl(rawUrl) === normalizeBaseUrl(managed.baseUrl)
     ) {
       mode = "aa_profile";
+    } else if (isProxy) {
+      mode = "external_proxy";
+      warning = `Antigravity gateway points to local proxy ${rawUrl}.`;
     } else if (rawUrl || rawKey) {
       mode = "custom_external";
     } else if (hasGoogleAuth) {
@@ -87,7 +87,7 @@ export const antigravityDriver: NativeAgentDriver = {
       key_fingerprint: keyFingerprint(rawKey),
       default_model: models[0]?.id ?? null,
       models,
-      proxy_url: isProxy ? rawUrl : null,
+      proxy_url: mode === "external_proxy" ? rawUrl : null,
       warning,
     });
   },

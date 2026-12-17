@@ -30,7 +30,8 @@ export function kimiConfigPathOf(ctx: DriverContext): string {
   const kimiShortPath = path.join(ctx.homeDir, ".kimi", "config.toml");
   if (existsSync(kimiCodePath)) return kimiCodePath;
   if (existsSync(kimiShortPath)) return kimiShortPath;
-  return kimiShortPath;
+  // Modern Kimi Code CLI defaults to `~/.kimi-code/config.toml` (legacy Python CLI used `~/.kimi`).
+  return kimiCodePath;
 }
 
 export function formatFromKimiType(kimiType: string | undefined): ProviderApiFormat {
@@ -87,13 +88,14 @@ export const kimiDriver: NativeAgentDriver = {
 
     const isProxy = isLocalhostProxyUrl(rawUrl);
     const managed = ctx.managedState;
+    const isAaManaged = ALL_AA_MANAGED_KEYS.has(activeProviderKey) && Boolean(managed);
     let mode: AgentConfigMode = "unconfigured";
     let warning: string | null = null;
-    if (isProxy) {
+    if (isAaManaged) {
+      mode = "aa_profile";
+    } else if (isProxy) {
       mode = "external_proxy";
       warning = `Kimi Code provider "${activeProviderKey}" points to local proxy ${rawUrl}.`;
-    } else if (ALL_AA_MANAGED_KEYS.has(activeProviderKey) && managed) {
-      mode = "aa_profile";
     } else if (rawUrl || rawKey) {
       mode = "custom_external";
     } else if (defaultModelRef) {
@@ -110,7 +112,7 @@ export const kimiDriver: NativeAgentDriver = {
       key_fingerprint: keyFingerprint(rawKey),
       default_model: activeModelId,
       models,
-      proxy_url: isProxy ? rawUrl : null,
+      proxy_url: mode === "external_proxy" ? rawUrl : null,
       warning,
     });
   },

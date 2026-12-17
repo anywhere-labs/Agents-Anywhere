@@ -396,8 +396,9 @@ public struct AgentsServiceUpdateSettingsRequest: Codable, Sendable, Hashable {
     public var agyAppDataDir: String?
     public var autoTitle: Bool?
     public var proxy: ProxySettingsInput?
+    public var validateCommand: Bool?
 
-    public init(agentID: String, name: String? = nil, command: String? = nil, args: [String]? = nil, envSet: [String: String]? = nil, envRemove: [String]? = nil, restartIfRunning: Bool? = nil, scratchDirs: [String]? = nil, agyAppDataDir: String? = nil, autoTitle: Bool? = nil, proxy: ProxySettingsInput? = nil) {
+    public init(agentID: String, name: String? = nil, command: String? = nil, args: [String]? = nil, envSet: [String: String]? = nil, envRemove: [String]? = nil, restartIfRunning: Bool? = nil, scratchDirs: [String]? = nil, agyAppDataDir: String? = nil, autoTitle: Bool? = nil, proxy: ProxySettingsInput? = nil, validateCommand: Bool? = nil) {
         self.agentID = agentID
         self.name = name
         self.command = command
@@ -409,6 +410,7 @@ public struct AgentsServiceUpdateSettingsRequest: Codable, Sendable, Hashable {
         self.agyAppDataDir = agyAppDataDir
         self.autoTitle = autoTitle
         self.proxy = proxy
+        self.validateCommand = validateCommand
     }
 
     enum CodingKeys: String, CodingKey {
@@ -423,6 +425,7 @@ public struct AgentsServiceUpdateSettingsRequest: Codable, Sendable, Hashable {
         case agyAppDataDir = "agy_app_data_dir"
         case autoTitle = "auto_title"
         case proxy
+        case validateCommand = "validate_command"
     }
 }
 
@@ -2535,10 +2538,10 @@ public struct AgentsClient: Sendable {
     }
 
     /// Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir / auto_title use null to clear to defaults. env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true.
-    public func updateSettings(agentID: String, name: String? = nil, command: String? = nil, args: [String]? = nil, envSet: [String: String]? = nil, envRemove: [String]? = nil, restartIfRunning: Bool? = nil, scratchDirs: [String]? = nil, agyAppDataDir: String? = nil, autoTitle: Bool? = nil, proxy: ProxySettingsInput? = nil, options: CallOptions = CallOptions()) async throws -> AgentSettingsResult {
+    public func updateSettings(agentID: String, name: String? = nil, command: String? = nil, args: [String]? = nil, envSet: [String: String]? = nil, envRemove: [String]? = nil, restartIfRunning: Bool? = nil, scratchDirs: [String]? = nil, agyAppDataDir: String? = nil, autoTitle: Bool? = nil, proxy: ProxySettingsInput? = nil, validateCommand: Bool? = nil, options: CallOptions = CallOptions()) async throws -> AgentSettingsResult {
         var options = CallOptions(idempotent: true).merged(with: options)
         options.instance = boundInstance
-        return try await rpc.unary(Self.serviceName, "update_settings", AgentsServiceUpdateSettingsRequest(agentID: agentID, name: name, command: command, args: args, envSet: envSet, envRemove: envRemove, restartIfRunning: restartIfRunning, scratchDirs: scratchDirs, agyAppDataDir: agyAppDataDir, autoTitle: autoTitle, proxy: proxy), as: AgentSettingsResult.self, options: options)
+        return try await rpc.unary(Self.serviceName, "update_settings", AgentsServiceUpdateSettingsRequest(agentID: agentID, name: name, command: command, args: args, envSet: envSet, envRemove: envRemove, restartIfRunning: restartIfRunning, scratchDirs: scratchDirs, agyAppDataDir: agyAppDataDir, autoTitle: autoTitle, proxy: proxy, validateCommand: validateCommand), as: AgentSettingsResult.self, options: options)
     }
 
     /// Add a custom agent that speaks ACP (adapted to AAP) or native AAP over stdio. The agent_id becomes part of composite session ids, so it must be new, without ':'. It starts disabled unless enabled is true.

@@ -968,6 +968,10 @@ export class DeviceTunnelManager {
     return agentsApi.installAgent(this.rpcHost, device, id, method)
   }
 
+  setAgentProgram(device: TunnelDeviceRef, id: string, command: string) {
+    return agentsApi.setAgentProgram(this.rpcHost, device, id, command)
+  }
+
   checkAgentUpdates(device: TunnelDeviceRef, options?: { agentId?: string; force?: boolean }) {
     return agentsApi.checkAgentUpdates(this.rpcHost, device, options)
   }

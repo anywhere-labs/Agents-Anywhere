@@ -78,11 +78,11 @@ export const piDriver: NativeAgentDriver = {
     const managed = ctx.managedState;
     let mode: AgentConfigMode = "unconfigured";
     let warning: string | null = null;
-    if (isProxy) {
+    if (ALL_AA_MANAGED_KEYS.has(defaultProvider) && managed) {
+      mode = "aa_profile";
+    } else if (isProxy) {
       mode = "external_proxy";
       warning = `Pi provider "${defaultProvider}" points to local proxy ${rawUrl}.`;
-    } else if (ALL_AA_MANAGED_KEYS.has(defaultProvider) && managed) {
-      mode = "aa_profile";
     } else if (rawUrl || rawKey) {
       mode = "custom_external";
     } else if (defaultProvider || existsSync(path.join(dir, "auth.json"))) {
@@ -99,7 +99,7 @@ export const piDriver: NativeAgentDriver = {
       key_fingerprint: keyFingerprint(rawKey),
       default_model: defaultModel,
       models,
-      proxy_url: isProxy ? rawUrl : null,
+      proxy_url: mode === "external_proxy" ? rawUrl : null,
       warning,
     });
   },

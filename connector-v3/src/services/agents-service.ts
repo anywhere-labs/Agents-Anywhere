@@ -31,6 +31,7 @@ import {
   findCatalogAgent,
   findProgram,
   installMethods,
+  probeAgentVersion,
   verifyInstalledAgentBinary,
   type AgentInstallMethod,
   type AgentPlatform,
@@ -838,6 +839,14 @@ function invalid(message: string, reason: string): MeshCallError {
   return new MeshCallError("invalid_argument", message, { retryable: false, details: { reason } });
 }
 
+function isAbsoluteOrHomeProgramPath(raw: string): boolean {
+  if (raw.startsWith("/")) return true;
+  if (raw === "~" || raw.startsWith("~/") || raw.startsWith("~\\")) return true;
+  if (/^[A-Za-z]:[\\/]/u.test(raw)) return true;
+  if (raw.startsWith("\\\\")) return true;
+  return false;
+}
+
 /**
  * Waits for `promise` while letting the caller stop waiting when `signal` aborts — without cancelling `promise`.
  * Used so detached background fetches (such as subscription usage lookups) finish and populate the device cache
@@ -1232,6 +1241,7 @@ export class AgentsService {
       agy_app_data_dir: AgyAppDataDirSchema.nullable().optional(),
       auto_title: z.boolean().nullable().optional(),
       proxy: ProxySettingsInputSchema.nullable().optional(),
+      validate_command: z.boolean().optional(),
     },
     output: AgentSettingsResultSchema,
   })
@@ -1247,11 +1257,26 @@ export class AgentsService {
     agy_app_data_dir: AgyAppDataDir | null | undefined,
     auto_title: boolean | null | undefined,
     proxy: z.infer<typeof ProxySettingsInputSchema> | null | undefined,
+    validate_command: boolean | undefined,
     ctx: RpcContext,
   ) {
     this.assertAllowed(ctx);
     this.requireKnown(agent_id);
     const custom = this.customAgent(agent_id);
+    let normalizedCommand: string | null | undefined = command;
+    if (validate_command === true && typeof command === "string") {
+      const trimmed = command.trim();
+      if (!trimmed || !isAbsoluteOrHomeProgramPath(trimmed)) {
+        throw invalid("Enter a full path starting with /, ~, or a Windows drive letter", "program_relative");
+      }
+      const nodePlat: NodeJS.Platform =
+        this.platform === "windows" ? "win32" : this.platform === "macos" ? "darwin" : "linux";
+      const resolved = findProgram([trimmed], { env: inheritedEnv(), platform: nodePlat });
+      if (!resolved) {
+        throw invalid(`No runnable program found at ${trimmed}`, "program_not_found");
+      }
+      normalizedCommand = resolved;
+    }
     if (!agentSupportsArgs(this.catalog, agent_id, custom) && args !== undefined && args !== null && args.length > 0) {
       throw invalid(`${agent_id} does not support custom CLI arguments`, "args_unsupported");
     }
@@ -1303,12 +1328,12 @@ export class AgentsService {
         return next;
       };
       if (custom) {
-        if (command === null) throw invalid("a custom agent needs a command", "command_required");
+        if (normalizedCommand === null) throw invalid("a custom agent needs a command", "command_required");
         this.stateDb.upsertCustomAgent({
           agentId: custom.agentId,
           name: name ?? custom.name,
           protocol: custom.protocol,
-          command: command ?? custom.command,
+          command: normalizedCommand ?? custom.command,
           args: args === undefined ? custom.args : (args ?? []),
           env: touchesEnv ? mergeEnv(custom.env) : custom.env,
           scratchDirs: normalizedScratchDirs === undefined ? custom.scratchDirs : (normalizedScratchDirs ?? []),
@@ -1321,7 +1346,7 @@ export class AgentsService {
       } else {
         const existing = this.stateDb.getAgentConfig(agent_id);
         this.stateDb.upsertAgentConfig(agent_id, {
-          ...(command !== undefined ? { command } : {}),
+          ...(normalizedCommand !== undefined ? { command: normalizedCommand } : {}),
           ...(args !== undefined ? { args } : {}),
           ...(touchesEnv ? { env: mergeEnv(existing?.env) } : {}),
           ...(normalizedScratchDirs !== undefined ? { scratchDirs: normalizedScratchDirs } : {}),
@@ -1329,6 +1354,14 @@ export class AgentsService {
           ...(auto_title !== undefined ? { autoTitle: auto_title } : {}),
           ...(normalizedProxy !== undefined ? { proxy: normalizedProxy } : {}),
         });
+      }
+      if (normalizedCommand !== undefined) {
+        clearBadExecutableCache();
+        this.cacheDb.invalidateAgentsScan();
+        this.invalidateAgentUpdate(agent_id);
+        if (validate_command === true) {
+          await this.hub.scan(true).catch(() => undefined);
+        }
       }
       if (normalizedScratchDirs !== undefined) {
         this.hub.pruneAutoScratchProjects();
@@ -1514,11 +1547,16 @@ export class AgentsService {
     const promise = Promise.resolve()
       .then(async () => {
         const proxyEnv = await this.buildServiceProxyEnv();
+        const program = this.stateDb.getAgentConfig(agentId)?.command ?? scanEntry?.program ?? null;
+        let installedVersion = scanEntry?.version ?? null;
+        if (!installedVersion && scanEntry?.installed && program) {
+          installedVersion = await probeAgentVersion(program, proxyEnv).catch(() => null);
+        }
         return this.updateChecker({
           agent: catalogAgent,
           agentId,
-          installedVersion: scanEntry?.version ?? null,
-          program: this.stateDb.getAgentConfig(agentId)?.command ?? scanEntry?.program ?? null,
+          installedVersion,
+          program,
           availableMethods: scanEntry?.install_methods ?? [],
           platform: this.platform,
           ...(Object.keys(proxyEnv).length > 0 ? { env: proxyEnv } : {}),

@@ -81,16 +81,16 @@ export const codexDriver: NativeAgentDriver = {
 
     let mode: AgentConfigMode = "unconfigured";
     let warning: string | null = null;
-    if (isProxy) {
-      mode = "external_proxy";
-      warning = `Codex points to local proxy ${rawUrl}. Apply a direct Profile or restore original settings.`;
-    } else if (
+    if (
       (providerKey === AA_CODEX_PROVIDER_KEY || providerKey === "custom") &&
       managed &&
       rawUrl &&
       normalizeBaseUrl(rawUrl) === normalizeBaseUrl(managed.baseUrl)
     ) {
       mode = "aa_profile";
+    } else if (isProxy) {
+      mode = "external_proxy";
+      warning = `Codex points to local proxy ${rawUrl}. Apply a direct Profile or restore original settings.`;
     } else if (rawUrl || (authApiKey && !hasOAuth)) {
       mode = "custom_external";
     } else if (hasOAuth) {
@@ -112,7 +112,7 @@ export const codexDriver: NativeAgentDriver = {
           : defaultModel
             ? [{ id: defaultModel }]
             : [],
-      proxy_url: isProxy ? rawUrl : null,
+      proxy_url: mode === "external_proxy" ? rawUrl : null,
       warning,
     });
   },

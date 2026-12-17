@@ -78,7 +78,8 @@ type LatestVersionSource =
   | { kind: "npm"; npmPackage: string }
   | { kind: "antigravity_manifest"; baseUrl: string }
   | { kind: "github_atom"; owner: string; repo: string }
-  | { kind: "cli_check_then_github_atom"; args: readonly string[]; owner: string; repo: string };
+  | { kind: "cli_check_then_github_atom"; args: readonly string[]; owner: string; repo: string }
+  | { kind: "cursor_install_script"; url: string };
 
 const CLAUDE_GCS_LATEST_URL =
   "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/latest";
@@ -103,6 +104,7 @@ const AGENT_UPDATE_SOURCES: Readonly<Record<string, LatestVersionSource>> = {
   amp: { kind: "npm", npmPackage: "@sourcegraph/amp" },
   auggie: { kind: "npm", npmPackage: "@augmentcode/auggie" },
   copilot: { kind: "npm", npmPackage: "@github/copilot" },
+  cursor: { kind: "cursor_install_script", url: "https://cursor.com/install?win32=true" },
   opencode: { kind: "npm", npmPackage: "@opencode/cli" },
   qwen: { kind: "npm", npmPackage: "@qwen-code/qwen-code" },
   kimi: { kind: "npm", npmPackage: "@moonshot-ai/kimi-code" },
@@ -580,6 +582,7 @@ export function resolveAgentUpdatePlan(options: ResolveAgentUpdatePlanOptions): 
   if (
     (agent.id === "claude" ||
       agent.id === "codex" ||
+      agent.id === "cursor" ||
       agent.id === "qoder" ||
       agent.id === "codebuddy" ||
       agent.id === "omp") &&
@@ -888,6 +891,16 @@ async function fetchLatestVersionForAgent(
       if (!latest) throw new Error(`No semver release found for ${source.owner}/${source.repo}`);
       return latest;
     }
+    case "cursor_install_script": {
+      const scriptText = await fetchText(source.url, fetchImpl, "text/plain, */*", signal);
+      const match =
+        /\$version\s*=\s*['"]([0-9]{4}\.[0-9]{1,2}\.[0-9]{1,2}-[0-9A-Za-z._-]+)['"]/u.exec(scriptText) ??
+        /Installing Cursor CLI\s+([0-9]{4}\.[0-9]{1,2}\.[0-9]{1,2}-[0-9A-Za-z._-]+)/u.exec(scriptText) ??
+        /\b([0-9]{4}\.[0-9]{1,2}\.[0-9]{1,2}-[0-9a-f]{6,12})\b/u.exec(scriptText);
+      const ver = match?.[1] ? extractAgentSemver(match[1]) : null;
+      if (!ver) throw new Error("Unable to parse latest Cursor CLI version from install script");
+      return ver;
+    }
   }
 }
 
@@ -968,7 +981,16 @@ export async function checkAgentUpdate(options: CheckAgentUpdateOptions): Promis
     }
 
     const cmp = compareAgentVersions(currentVersion, latestVersion);
-    const updateAvailable = cmp === -1;
+    // Cursor uses date + short git hash (e.g. `2026.12.15-99da7c2`). Treat a different hash on the same
+    // date (when latest !== current and date is not older) as an available update rather than lexicographic hash order.
+    let updateAvailable = cmp === -1;
+    if (agentId === "cursor" && currentVersion !== latestVersion) {
+      const pa = parseSemver(currentVersion);
+      const pb = parseSemver(latestVersion);
+      if (pa && pb && pa.major === pb.major && pa.minor === pb.minor && pa.patch === pb.patch) {
+        updateAvailable = true;
+      }
+    }
     return {
       agent_id: agentId,
       supported: true,

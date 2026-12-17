@@ -8,7 +8,14 @@ import {
   resolveWindowsSpawnCommand,
 } from "@anywhere-labs/aap/adapters";
 
-function expandFolder(folder: string, env: NodeJS.ProcessEnv): string | undefined {
+function envHomeDir(env: NodeJS.ProcessEnv, isWindows: boolean): string {
+  const fromEnv = isWindows
+    ? (env.USERPROFILE?.trim() || env.HOME?.trim())
+    : (env.HOME?.trim() || env.USERPROFILE?.trim());
+  return fromEnv || os.homedir();
+}
+
+function expandFolder(folder: string, env: NodeJS.ProcessEnv, isWindows: boolean): string | undefined {
   let missing = false;
   const named = folder.replace(/%([^%]+)%/gu, (_m, name: string) => {
     const value = env[name];
@@ -16,7 +23,7 @@ function expandFolder(folder: string, env: NodeJS.ProcessEnv): string | undefine
     return value ?? "";
   });
   if (missing) return undefined;
-  return named.replace(/^~(?=$|[\\/])/u, () => os.homedir());
+  return named.replace(/^~(?=$|[\\/])/u, () => envHomeDir(env, isWindows));
 }
 
 function isProgram(file: string, isWindows: boolean): boolean {
@@ -78,7 +85,7 @@ export function findExecutable(
 
   const dirs = [
     ...pathVar.split(pathSep).filter(Boolean),
-    ...(options.folders ?? []).map((f) => expandFolder(f, env)).filter((f): f is string => f !== undefined),
+    ...(options.folders ?? []).map((f) => expandFolder(f, env, isWindows)).filter((f): f is string => f !== undefined),
   ];
 
   for (const name of names) {
@@ -90,7 +97,7 @@ export function findExecutable(
     const exts = isWindows ? (hasKnownWinExt ? [""] : [...pathExts, ""]) : [""];
 
     if (name.includes("/") || (isWindows && name.includes("\\"))) {
-      const direct = name.replace(/^~(?=$|[\\/])/u, () => os.homedir());
+      const direct = name.replace(/^~(?=$|[\\/])/u, () => envHomeDir(env, isWindows));
       const resolved = path.resolve(direct);
       for (const ext of exts) {
         const candidate = ext && !resolved.toLowerCase().endsWith(ext) ? `${resolved}${ext}` : resolved;
@@ -170,7 +177,7 @@ export async function findExecutableAsync(
 
   const dirs = [
     ...pathVar.split(pathSep).filter(Boolean),
-    ...(options.folders ?? []).map((f) => expandFolder(f, env)).filter((f): f is string => f !== undefined),
+    ...(options.folders ?? []).map((f) => expandFolder(f, env, isWindows)).filter((f): f is string => f !== undefined),
   ];
 
   const readDirCached = (dir: string): Promise<string[] | null> => {
@@ -189,7 +196,7 @@ export async function findExecutableAsync(
     const exts = isWindows ? (hasKnownWinExt ? [""] : [...pathExts, ""]) : [""];
 
     if (name.includes("/") || (isWindows && name.includes("\\"))) {
-      const direct = name.replace(/^~(?=$|[\\/])/u, () => os.homedir());
+      const direct = name.replace(/^~(?=$|[\\/])/u, () => envHomeDir(env, isWindows));
       const resolved = path.resolve(direct);
       for (const ext of exts) {
         const candidate = ext && !resolved.toLowerCase().endsWith(ext) ? `${resolved}${ext}` : resolved;

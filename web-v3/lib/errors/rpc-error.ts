@@ -59,11 +59,18 @@ export function inspectRpcError(err: unknown): InspectedRpcError {
     }
   }
   const obj = asRecord(err)
+  const details = asRecord(obj?.details)
   const rawCode = typeof obj?.code === "string" ? obj.code : undefined
-  const rawReason = typeof obj?.reason === "string" ? obj.reason : undefined
+  const rawReason =
+    typeof obj?.reason === "string"
+      ? obj.reason
+      : typeof details?.reason === "string"
+        ? details.reason
+        : undefined
   return {
     ...(rawCode ? { code: rawCode } : {}),
     ...(rawReason ? { reason: rawReason } : {}),
+    ...(details ? { details } : {}),
     message: err instanceof Error ? err.message : typeof obj?.message === "string" ? obj.message : String(err),
     retryable: false,
   }

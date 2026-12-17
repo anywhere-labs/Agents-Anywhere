@@ -87,11 +87,11 @@ export const qwenDriver: NativeAgentDriver = {
     const hasOAuth = existsSync(path.join(dir, "oauth_creds.json"));
     let mode: AgentConfigMode = "unconfigured";
     let warning: string | null = null;
-    if (isProxy) {
+    if (hasAaEntry && managed) {
+      mode = "aa_profile";
+    } else if (isProxy) {
       mode = "external_proxy";
       warning = `Qwen Code model provider points to local proxy ${rawUrl}.`;
-    } else if (hasAaEntry && managed) {
-      mode = "aa_profile";
     } else if (rawUrl || rawKey) {
       mode = "custom_external";
     } else if (hasOAuth) {
@@ -108,7 +108,7 @@ export const qwenDriver: NativeAgentDriver = {
       key_fingerprint: keyFingerprint(rawKey),
       default_model: defaultModel,
       models,
-      proxy_url: isProxy ? rawUrl : null,
+      proxy_url: mode === "external_proxy" ? rawUrl : null,
       warning,
     });
   },

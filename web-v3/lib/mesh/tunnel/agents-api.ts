@@ -1,5 +1,6 @@
 // Agent lifecycle, sign-in, provider/native config, and subscription usage RPC facade (`aa.v3.Agents`).
 
+import { inspectRpcError } from "@/lib/errors/rpc-error"
 import {
   AgentsClient,
   type AgentConfigInspection,
@@ -117,6 +118,64 @@ export async function installAgent(
       result,
       entry: found ? mapGeneratedAgentToEntry(found) : null,
     }
+  })
+}
+
+export async function setAgentProgram(
+  host: TunnelRpcHost,
+  device: TunnelDeviceRef,
+  id: string,
+  command: string
+): Promise<AgentEntry> {
+  const trimmed = command.trim()
+  return host.withRefresh(device, async (mesh) => {
+    const client = new AgentsClient(mesh, device.id)
+    let settings: GeneratedAgentSettings | undefined
+    try {
+      const res = await client.update_settings(
+        id,
+        undefined,
+        trimmed,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true
+      )
+      settings = res.settings
+    } catch (err) {
+      const info = inspectRpcError(err)
+      // Backward compatibility: older Connectors that predate `validate_command` may reject unknown
+      // optional fields with `invalid_argument` (without our validation reason codes); retry once without it.
+      const isValidationRejection =
+        info.reason === "program_relative" || info.reason === "program_not_found"
+      if (info.code === "invalid_argument" && !isValidationRejection) {
+        const res = await client.update_settings(
+          id,
+          undefined,
+          trimmed,
+          undefined,
+          undefined,
+          undefined,
+          false,
+          undefined,
+          undefined,
+          undefined,
+          undefined
+        )
+        settings = res.settings
+      } else {
+        throw err
+      }
+    }
+    const list = await client.refresh_scan({ timeoutMs: 30_000 })
+    const found = list.agents.find((a) => a.agent_id === id)
+    if (!found) throw new Error(`Agent ${id} not found`)
+    return mapGeneratedAgentToEntry(found, settings)
   })
 }
 

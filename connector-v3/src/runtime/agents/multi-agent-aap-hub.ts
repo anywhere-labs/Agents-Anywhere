@@ -775,11 +775,17 @@ export class MultiAgentAapHub implements AapHandler {
     if (!forceRefresh && this.scanInFlight) {
       return this.scanInFlight;
     }
+    const commandOverrides = new Map<string, string>();
+    for (const agent of this.catalog) {
+      const cmd = this.stateDb.getAgentConfig(agent.id)?.command?.trim();
+      if (cmd) commandOverrides.set(agent.id, cmd);
+    }
     const run = scanAgents({
       catalog: this.catalog,
       customAgents: this.customAgents(),
       cacheDb: this.cacheDb,
       forceRefresh,
+      ...(commandOverrides.size > 0 ? { commandOverrides } : {}),
       ...(this.env ? { env: this.env } : {}),
       ...(this.probeBinary ? { probeBinary: this.probeBinary } : {}),
       ...(this.probeTool ? { probeTool: this.probeTool } : {}),

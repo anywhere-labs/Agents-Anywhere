@@ -1000,3 +1000,114 @@ test("Windows GUI PE executables (Subsystem=2) are detected and skip --version p
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("Cursor install-script update check, Goose Windows PowerShell installer/updater, Amp Windows npm installer, and on-demand version probe in check_updates", async () => {
+  const cursor = findCatalogAgent(AGENT_CATALOG, "cursor")!;
+  const goose = findCatalogAgent(AGENT_CATALOG, "goose")!;
+  const amp = findCatalogAgent(AGENT_CATALOG, "amp")!;
+
+  // 1. Goose has Windows PowerShell installer + ~/.local/bin folder and resolvable Windows update plan
+  assert.ok(goose.folders?.includes("~/.local/bin"));
+  const gooseWinPlan = resolveAgentUpdatePlan({
+    agent: goose,
+    program: "C:\\Users\\dev\\.local\\bin\\goose.exe",
+    platform: "windows",
+    availableMethods: [],
+    realpathFn: (p) => p,
+  });
+  assert.equal(gooseWinPlan?.method, "script");
+  assert.match(gooseWinPlan?.command ?? "", /goose-x86_64-pc-windows-msvc\.zip/i);
+
+  // 2. Amp exposes npm(@sourcegraph/amp) on Windows
+  assert.ok(amp.install.some((m) => m.id === "npm" && m.command.includes("@sourcegraph/amp")));
+
+  // 3. Cursor checkAgentUpdate parses cursor.com/install?win32=true, flags same-date hash changes, and resolves native updater
+  const fakeScript = `$version = '2026.12.17-deadbee'\nWrite-Host "Installing Cursor CLI 2026.12.17-deadbee"\n`;
+  const cursorUpd = await checkAgentUpdate({
+    agent: cursor,
+    agentId: "cursor",
+    installedVersion: "2026.12.17-1234567",
+    program: "C:\\Users\\dev\\AppData\\Local\\cursor-agent\\cursor-agent.cmd",
+    availableMethods: [],
+    platform: "windows",
+    fetchImpl: (async () => new Response(fakeScript, { status: 200 })) as typeof fetch,
+  });
+  assert.equal(cursorUpd.status, "update_available");
+  assert.equal(cursorUpd.latest_version, "2026.12.17-deadbee");
+  assert.equal(cursorUpd.can_update, true);
+  assert.equal(cursorUpd.update_method, "native");
+
+  const cursorSame = await checkAgentUpdate({
+    agent: cursor,
+    agentId: "cursor",
+    installedVersion: "2026.12.17-deadbee",
+    program: "C:\\Users\\dev\\AppData\\Local\\cursor-agent\\cursor-agent.cmd",
+    availableMethods: [],
+    platform: "windows",
+    fetchImpl: (async () => new Response(fakeScript, { status: 200 })) as typeof fetch,
+  });
+  assert.equal(cursorSame.status, "up_to_date");
+  assert.equal(cursorSame.update_available, false);
+
+  // 4. AgentsService.check_updates probes version on-demand when cached scan had version: null
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-ondemand-ver-"));
+  const fakeProg = path.join(dir, "fake-kilo");
+  fs.writeFileSync(fakeProg, "#!/bin/sh\necho 1.2.3\n", "utf8");
+  fs.chmodSync(fakeProg, 0o755);
+  const stateDb = new StateDb(dir);
+  const cacheDb = new CacheDb(dir);
+  try {
+    const seenInstalledVersions: Array<string | null> = [];
+    const fakeHub = {
+      noteActivity() {},
+      isKnownAgent: (id: string) => id === "kilo",
+      lastScanEntries: () => [
+        {
+          agent_id: "kilo",
+          name: "Kilo Code",
+          kind: "builtin" as const,
+          protocol: "acp" as const,
+          installed: true,
+          program: fakeProg,
+          missing: null,
+          version: null,
+          website: null,
+          login: null,
+          install_methods: [],
+        },
+      ],
+      scan: async () => fakeHub.lastScanEntries(),
+    } as unknown as MultiAgentAapHub;
+    const svc = new AgentsService({
+      hub: fakeHub,
+      stateDb,
+      cacheDb,
+      catalog: AGENT_CATALOG,
+      platform: "macos",
+      updateChecker: async (opts) => {
+        seenInstalledVersions.push(opts.installedVersion);
+        return {
+          agent_id: opts.agentId,
+          supported: true,
+          status: "up_to_date",
+          current_version: opts.installedVersion,
+          latest_version: "1.2.3",
+          update_available: false,
+          can_update: true,
+          update_method: "npm",
+          update_command: "npm install -g @kilocode/cli@latest",
+          checked_at: new Date().toISOString(),
+          cached: false,
+          error: null,
+        };
+      },
+    });
+    const res = await svc.check_updates("kilo", true, fakeCtx());
+    assert.equal(res.updates[0]?.status, "up_to_date");
+    assert.equal(seenInstalledVersions[0], "1.2.3");
+  } finally {
+    cacheDb.close();
+    stateDb.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
