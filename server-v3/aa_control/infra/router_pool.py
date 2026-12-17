@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import Mapping
+import hashlib
+import json
+from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -43,6 +45,7 @@ from aa_control.core.models import (
     RouterTokenEntry,
 )
 from aa_control.core.utc import unix_ms_to_iso
+from aa_control.infra.router_token_cache import RouterTokenCache, RouterTokenKind
 
 CONTROL_SERVICE_NAME = "aa.v3.Control"
 DEVICE_ADMIN_SERVICE_NAME = "aa.v3.DeviceAdmin"
@@ -111,6 +114,8 @@ class RouterPoolPort(Protocol):
         ttl_seconds: int,
     ) -> list[RouterTokenEntry]: ...
 
+    async def revoke_principal_tokens(self, principal: str) -> int: ...
+
     async def open_tunnel(
         self,
         *,
@@ -153,9 +158,40 @@ _DEFAULT_ROUTER_RPC_TIMEOUT_SECONDS = 10.0
 _REGISTRY_LIST_TIMEOUT_SECONDS = 8.0
 _OPEN_TUNNEL_TIMEOUT_SECONDS = 12.0
 _REVOKE_TUNNEL_TIMEOUT_SECONDS = 5.0
+_REVOKE_TOKEN_TIMEOUT_SECONDS = 5.0
 _LIST_TUNNELS_TIMEOUT_SECONDS = 3.0
 _SERVE_DRAIN_TIMEOUT_SECONDS = 5.0
 _OFFLINE_REASONS = frozenset({"instance_unknown", "instance_offline", "instance_draining", "instance_lost"})
+
+
+def _hash_router_scopes(scopes: list[RouterScope]) -> str:
+    canonical = sorted(
+        (
+            scope.service,
+            sorted(scope.methods) if scope.methods else [],
+            bool(getattr(scope, "register_service", False)),
+            sorted(scope.instance_ids) if scope.instance_ids is not None else None,
+        )
+        for scope in scopes
+    )
+    payload = json.dumps(canonical, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _is_token_expired_or_unknown_error(exc: BaseException) -> bool:
+    if not isinstance(exc, MeshCallError):
+        return False
+    details = exc.details if isinstance(exc.details, dict) else {}
+    reason = details.get("reason")
+    if reason == "token_expired":
+        return True
+    if exc.code in {"method_not_found", "unimplemented"}:
+        return True
+    if exc.code == "invalid_argument":
+        msg = str(exc).lower()
+        if any(marker in msg for marker in ("token", "expired", "unknown", "revoked")):
+            return True
+    return False
 
 
 def _is_device_offline_rpc_error(exc: BaseException) -> bool:
@@ -186,13 +222,41 @@ class MeshCallRouterPool:
     automatically discovers healthy sibling cluster edges via ``meshcall.router.v1.Endpoints/list``.
     """
 
-    def __init__(self, endpoints: tuple[RouterEndpoint, ...]) -> None:
+    def __init__(
+        self,
+        endpoints: tuple[RouterEndpoint, ...],
+        *,
+        token_cache: RouterTokenCache | None = None,
+    ) -> None:
         self._endpoints = endpoints
+        self._token_cache = token_cache
         self._meshes: dict[str, Mesh] = {}
         self._server_tasks: dict[str, asyncio.Task[None]] = {}
         self._servers: dict[str, Any] = {}
         self._serving_ready: dict[str, bool] = {}
         self._rr_index = 0
+        self._token_locks: dict[str, tuple[asyncio.Lock, int]] = {}
+
+    @contextlib.asynccontextmanager
+    async def _token_lock(self, key: str) -> AsyncIterator[None]:
+        entry = self._token_locks.get(key)
+        if entry is None:
+            lock = asyncio.Lock()
+            self._token_locks[key] = (lock, 1)
+        else:
+            lock, count = entry
+            self._token_locks[key] = (lock, count + 1)
+        try:
+            async with lock:
+                yield
+        finally:
+            cur = self._token_locks.get(key)
+            if cur is not None:
+                cur_lock, cur_count = cur
+                if cur_count <= 1:
+                    self._token_locks.pop(key, None)
+                else:
+                    self._token_locks[key] = (cur_lock, cur_count - 1)
 
     @property
     def router_ids(self) -> tuple[str, ...]:
@@ -337,20 +401,92 @@ class MeshCallRouterPool:
             groups[key].append(ep)
         return [groups[k] for k in order]
 
-    async def issue_client_tokens(
+    async def _issue_or_renew_group(
         self,
         *,
+        kind: RouterTokenKind,
         principal: str,
+        group: list[RouterEndpoint],
+        scopes: list[RouterScope],
+        scopes_digest: str,
         ttl_seconds: int,
-    ) -> list[RouterTokenEntry]:
-        if not self._endpoints:
-            raise UpstreamUnavailableError("no MeshCall router configured")
-        scopes = [RouterScope(service=CONTROL_SERVICE_NAME, methods=["*"])]
-
-        async def _issue_group(group: list[RouterEndpoint]) -> RouterTokenEntry:
+    ) -> RouterTokenEntry:
+        group_key = group[0].cluster_id or group[0].public_url
+        lock_key = f"{kind}:{principal}:{group_key}:{scopes_digest}"
+        async with self._token_lock(lock_key):
             start = self._rr_index % len(group)
             self._rr_index += 1
             ordered = group[start:] + group[:start]
+
+            if self._token_cache is not None:
+                cached = await self._token_cache.get(
+                    kind=kind,
+                    principal=principal,
+                    group_key=group_key,
+                    scopes_digest=scopes_digest,
+                )
+                if cached is not None:
+                    renew_exc: Exception | None = None
+                    stale = False
+                    tried_renew = False
+                    for ep in ordered:
+                        mesh = self._meshes.get(ep.id)
+                        if mesh is None:
+                            continue
+                        renew_fn = getattr(mesh.auth, "renew_token", None)
+                        if renew_fn is None:
+                            stale = True
+                            break
+                        tried_renew = True
+                        try:
+                            renewed = await asyncio.wait_for(
+                                renew_fn(cached.token_id, ttl_seconds=ttl_seconds),
+                                timeout=_DEFAULT_ROUTER_RPC_TIMEOUT_SECONDS,
+                            )
+                            entry = cached.to_entry(
+                                router_id=ep.id,
+                                router_url=ep.public_url,
+                                expires_at=unix_ms_to_iso(renewed.expires_at_unix_ms),
+                            )
+                            await self._token_cache.put(
+                                kind=kind,
+                                principal=principal,
+                                group_key=group_key,
+                                scopes_digest=scopes_digest,
+                                entry=entry,
+                                ttl_seconds=ttl_seconds,
+                            )
+                            return entry
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as exc:  # noqa: BLE001
+                            if _is_token_expired_or_unknown_error(exc):
+                                logger.debug(
+                                    "cached {} router token {} expired/unknown on {}; issuing fresh token",
+                                    kind,
+                                    cached.token_id,
+                                    ep.id,
+                                )
+                                stale = True
+                                break
+                            logger.warning(
+                                "failed to renew {} router token on {}: {}",
+                                kind,
+                                ep.id,
+                                exc,
+                            )
+                            renew_exc = exc
+                    if stale:
+                        await self._token_cache.delete(
+                            kind=kind,
+                            principal=principal,
+                            group_key=group_key,
+                            scopes_digest=scopes_digest,
+                            token_id=cached.token_id,
+                        )
+                    elif tried_renew and renew_exc is not None:
+                        raise renew_exc
+
             last_exc: Exception | None = None
             for ep in ordered:
                 mesh = self._meshes.get(ep.id)
@@ -365,24 +501,55 @@ class MeshCallRouterPool:
                         ),
                         timeout=_DEFAULT_ROUTER_RPC_TIMEOUT_SECONDS,
                     )
-                    return RouterTokenEntry(
+                    entry = RouterTokenEntry(
                         router_id=ep.id,
                         router_url=ep.public_url,
                         token=issued.token,
                         token_id=issued.token_id,
                         expires_at=unix_ms_to_iso(issued.expires_at_unix_ms),
                     )
+                    if self._token_cache is not None:
+                        await self._token_cache.put(
+                            kind=kind,
+                            principal=principal,
+                            group_key=group_key,
+                            scopes_digest=scopes_digest,
+                            entry=entry,
+                            ttl_seconds=ttl_seconds,
+                        )
+                    return entry
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001
-                    logger.warning("failed to issue client router token on {}: {}", ep.id, exc)
+                    logger.warning("failed to issue {} router token on {}: {}", kind, ep.id, exc)
                     last_exc = exc
             assert last_exc is not None
             raise last_exc
 
+    async def issue_client_tokens(
+        self,
+        *,
+        principal: str,
+        ttl_seconds: int,
+    ) -> list[RouterTokenEntry]:
+        if not self._endpoints:
+            raise UpstreamUnavailableError("no MeshCall router configured")
+        scopes = [RouterScope(service=CONTROL_SERVICE_NAME, methods=["*"])]
+        scopes_digest = _hash_router_scopes(scopes)
+
         groups = self._endpoint_cluster_groups()
         results = await asyncio.gather(
-            *(_issue_group(group) for group in groups),
+            *(
+                self._issue_or_renew_group(
+                    kind="client",
+                    principal=principal,
+                    group=group,
+                    scopes=scopes,
+                    scopes_digest=scopes_digest,
+                    ttl_seconds=ttl_seconds,
+                )
+                for group in groups
+            ),
             return_exceptions=True,
         )
         entries: list[RouterTokenEntry] = []
@@ -417,43 +584,21 @@ class MeshCallRouterPool:
             RouterScope(service=DEVICE_ADMIN_SERVICE_NAME, register=True, instance_ids=[device_id]),
             RouterScope(service=CONTROL_SERVICE_NAME, methods=["presence", "notify_push"]),
         ]
-
-        async def _issue_group(group: list[RouterEndpoint]) -> RouterTokenEntry:
-            start = self._rr_index % len(group)
-            self._rr_index += 1
-            ordered = group[start:] + group[:start]
-            last_exc: Exception | None = None
-            for ep in ordered:
-                mesh = self._meshes.get(ep.id)
-                if mesh is None:
-                    continue
-                try:
-                    issued = await asyncio.wait_for(
-                        mesh.auth.issue_token(
-                            scopes=scopes,
-                            ttl_seconds=ttl_seconds,
-                            principal=principal,
-                        ),
-                        timeout=_DEFAULT_ROUTER_RPC_TIMEOUT_SECONDS,
-                    )
-                    return RouterTokenEntry(
-                        router_id=ep.id,
-                        router_url=ep.public_url,
-                        token=issued.token,
-                        token_id=issued.token_id,
-                        expires_at=unix_ms_to_iso(issued.expires_at_unix_ms),
-                    )
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("failed to issue device router token on {}: {}", ep.id, exc)
-                    last_exc = exc
-            assert last_exc is not None
-            raise last_exc
+        scopes_digest = _hash_router_scopes(scopes)
 
         groups = self._endpoint_cluster_groups()
         results = await asyncio.gather(
-            *(_issue_group(group) for group in groups),
+            *(
+                self._issue_or_renew_group(
+                    kind="device",
+                    principal=principal,
+                    group=group,
+                    scopes=scopes,
+                    scopes_digest=scopes_digest,
+                    ttl_seconds=ttl_seconds,
+                )
+                for group in groups
+            ),
             return_exceptions=True,
         )
         entries: list[RouterTokenEntry] = []
@@ -470,6 +615,47 @@ class MeshCallRouterPool:
                 f"failed to issue device router token on all routers ({'; '.join(errors)})"
             )
         return entries
+
+    async def revoke_principal_tokens(self, principal: str) -> int:
+        """Purge cached tokens for ``principal`` and revoke them on all router groups."""
+        if self._token_cache is None:
+            return 0
+        token_ids = await self._token_cache.pop_principal_tokens(principal)
+        if not token_ids:
+            return 0
+        groups = self._endpoint_cluster_groups()
+        revoked_count = 0
+
+        async def _revoke_in_group(group: list[RouterEndpoint], token_id: str) -> bool:
+            for ep in group:
+                mesh = self._meshes.get(ep.id)
+                if mesh is None:
+                    continue
+                revoke_fn = getattr(mesh.auth, "revoke_token", None)
+                if revoke_fn is None:
+                    return False
+                try:
+                    return bool(
+                        await asyncio.wait_for(
+                            revoke_fn(token_id),
+                            timeout=_REVOKE_TOKEN_TIMEOUT_SECONDS,
+                        )
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("failed revoking router token={} on router={}: {}", token_id, ep.id, exc)
+                    continue
+            return False
+
+        for token_id in token_ids:
+            group_results = await asyncio.gather(
+                *(_revoke_in_group(group, token_id) for group in groups),
+                return_exceptions=False,
+            )
+            if any(group_results):
+                revoked_count += 1
+        return revoked_count
 
     def _ordered_endpoints(self, preferred_router_ids: tuple[str, ...] = ()) -> list[RouterEndpoint]:
         if not self._endpoints:
