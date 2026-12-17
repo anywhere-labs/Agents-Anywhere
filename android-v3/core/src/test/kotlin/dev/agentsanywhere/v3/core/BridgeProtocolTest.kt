@@ -199,6 +199,79 @@ class BridgeProtocolTest {
         assertTrue(js.contains("\\u2029"))
     }
 
+    @Test
+    fun outboundQueueCoalescesConsecutiveItemUpsertsPreservesBoundariesAndPatchesPendingThemeBottom() {
+        val q = BridgeOutboundQueue()
+        q.markReady()
+
+        fun upsert(turnId: String, itemId: String, text: String) = NativeToWebMessage.AapEvent(
+            deviceId = "dev-1",
+            sessionId = "s-1",
+            event = buildJsonObject {
+                put("type", "item_upsert")
+                put("turn_id", turnId)
+                put("item", buildJsonObject { put("id", itemId); put("text", text) })
+            },
+        )
+
+        // Rapid cumulative bursts for two items coalesce in place while preserving relative order.
+        q.enqueue(upsert("t1", "m1", "Hello"))
+        q.enqueue(upsert("t1", "m2", "Tool 1"))
+        q.enqueue(upsert("t1", "m1", "Hello world"))
+        q.enqueue(upsert("t1", "m1", "Hello world!"))
+        // Non-item_upsert boundary stops coalescing across lifecycle transitions.
+        q.enqueue(
+            NativeToWebMessage.AapEvent(
+                deviceId = "dev-1",
+                sessionId = "s-1",
+                event = buildJsonObject { put("type", "turn_done"); put("turn_id", "t1") },
+            ),
+        )
+        q.enqueue(upsert("t1", "m1", "Final after boundary"))
+
+        val flushed = assertNotNull(q.flushIfReady())
+        assertEquals("batch", flushed["type"].str)
+        val messages = flushed["messages"].asArr!!
+        assertEquals(4, messages.size)
+        assertEquals("Hello world!", messages[0].asObj?.get("event").asObj?.get("item").asObj?.get("text").str)
+        assertEquals("Tool 1", messages[1].asObj?.get("event").asObj?.get("item").asObj?.get("text").str)
+        assertEquals("turn_done", messages[2].asObj?.get("event").asObj?.get("type").str)
+        assertEquals("Final after boundary", messages[3].asObj?.get("event").asObj?.get("item").asObj?.get("text").str)
+
+        // Queued `chrome.theme` bottom inset is patched atomically when IME updates `--aa-inset-bottom`.
+        q.enqueue(
+            NativeToWebMessage.ChromeTheme(
+                BridgeTheme(scheme = "dark", insets = BridgeInsets(top = 64.0, bottom = 94.0)),
+            ),
+        )
+        q.patchPendingChromeThemeBottom(440.0)
+        val themeEnv = assertNotNull(q.flushIfReady())
+        assertEquals(440.0, BridgeOutboundQueue.envelopeChromeThemeBottomDp(themeEnv))
+        assertEquals(64.0, themeEnv["insets"].asObj?.get("top").double)
+
+        // Older prepend detector distinguishes real turn prepends from empty error-recovery slices.
+        val nonEmptyOlder = NativeToWebMessage.AapOlder(
+            "dev-1",
+            "s-1",
+            buildJsonObject {
+                put("epoch", "e1")
+                put("turns", kotlinx.serialization.json.JsonArray(listOf(buildJsonObject { put("id", "t0") })))
+                put("has_more", true)
+            },
+        ).toJsonObject()
+        val emptyFallbackOlder = NativeToWebMessage.AapOlder(
+            "dev-1",
+            "s-1",
+            buildJsonObject {
+                put("epoch", "e1")
+                put("turns", kotlinx.serialization.json.JsonArray(emptyList()))
+                put("has_more", true)
+            },
+        ).toJsonObject()
+        assertTrue(BridgeOutboundQueue.envelopeContainsOlderPrepend(nonEmptyOlder))
+        assertFalse(BridgeOutboundQueue.envelopeContainsOlderPrepend(emptyFallbackOlder))
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun transportDispatcherEnforcesServiceAllowlistAndRelativeHttpPaths() = runTest {

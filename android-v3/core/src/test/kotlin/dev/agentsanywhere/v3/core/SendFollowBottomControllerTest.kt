@@ -18,10 +18,11 @@ class SendFollowBottomControllerTest {
         assertTrue(ctrl.isCollapseForecastActive(1_000L))
         assertTrue(ctrl.shouldSuppressScrollToBottomButton(1_000L))
 
-        // While keyboard + multiline composer are still dismissing (measured 420dp),
-        // forecast collapses WebView bottom inset directly to resting 96dp in one pass.
+        // While the soft keyboard is physically visible / gliding closed (`imeVisible = true`),
+        // keep the real measured height (`420dp`) so WebViewImeGlideEngine glides down from the
+        // true IME baseline without dropping chat content behind the keyboard.
         assertEquals(
-            96f,
+            420f,
             ctrl.effectiveBottomInsetDp(
                 measuredChromeDp = 420f,
                 restingCollapsedChromeDp = 96f,
@@ -30,6 +31,19 @@ class SendFollowBottomControllerTest {
             ),
         )
         assertTrue(ctrl.isCollapseForecastActive(1_050L))
+
+        // Once the keyboard has dismissed (`imeVisible = false`) while a multiline Composer is still
+        // finishing its collapse (`168dp`), forecast directly to resting `96dp` in one pass.
+        assertEquals(
+            96f,
+            ctrl.effectiveBottomInsetDp(
+                measuredChromeDp = 168f,
+                restingCollapsedChromeDp = 96f,
+                imeVisible = false,
+                nowMs = 1_200L,
+            ),
+        )
+        assertTrue(ctrl.isCollapseForecastActive(1_200L))
 
         // Once keyboard has dismissed and composer settled back to resting 96dp, forecast clears
         // while the 2.2s content-growth follow window stays active for streaming bubbles.

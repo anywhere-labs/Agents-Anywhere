@@ -310,4 +310,55 @@ class ScrollStabilityPolicyTest {
         assertTrue(settled.pinToBottom)
         assertEquals(467f, engine.committedCssBottomDp, 1e-3f)
     }
+
+    @Test
+    fun shortConversationNeverInflatesAppliedLiftAndDoesNotJumpOnClose() {
+        val d = 3.0f
+        val engine = WebViewImeGlideEngine(initialBottomDp = 92f)
+        engine.reset(92f, d)
+
+        // Short thread (`scrollY == 0` throughout because content fits above keyboard):
+        // opening +338dp (1014px) keyboard yields `actualGainPx == 0`, so `appliedLiftPx` stays 0!
+        engine.onImeAnimationStart(true, 92f * d, 430f, currentScrollYPx = 0, atBottom = true, density = d)
+        engine.onLiveBottomPxChanged(260f * d, currentScrollYPx = 0, atBottom = true, density = d)
+        engine.onImeAnimationEnd(430f * d, currentScrollYPx = 0, atBottom = true, density = d)
+        assertEquals("Short thread with 0 scroll gain must NOT accumulate phantom lift", 0f, engine.appliedLiftPx, 1e-3f)
+
+        // Closing keyboard later (even if content grew slightly) must not retract phantom ~900px lift.
+        engine.onImeAnimationStart(false, 430f * d, 92f, currentScrollYPx = 120, atBottom = true, density = d)
+        val closeMid = engine.onLiveBottomPxChanged(200f * d, currentScrollYPx = 120, atBottom = true, density = d)!!
+        assertNull("With 0 applied lift, close must not yank short thread upward", closeMid.scrollToYPx)
+
+        // Semi-short thread: keyboard could only lift by 150px out of 1014px expected.
+        engine.reset(92f, d)
+        engine.onImeAnimationStart(true, 92f * d, 430f, currentScrollYPx = 0, atBottom = true, density = d)
+        engine.onLiveBottomPxChanged(430f * d, currentScrollYPx = 150, atBottom = true, density = d)
+        engine.onImeAnimationEnd(430f * d, currentScrollYPx = 150, atBottom = true, density = d)
+        assertEquals(150f, engine.appliedLiftPx, 1e-3f)
+
+        // Closing retracts at most 150px back to 0 (never negative or over-retracted).
+        engine.onImeAnimationStart(false, 430f * d, 92f, currentScrollYPx = 150, atBottom = true, density = d)
+        val semiCloseMid = engine.onLiveBottomPxChanged(200f * d, currentScrollYPx = 150, atBottom = true, density = d)!!
+        assertEquals(0, semiCloseMid.scrollToYPx)
+    }
+
+    @Test
+    fun forcePinToBottomOnSendLandsAtBottomEvenWhenReaderStartedInHistory() {
+        val d = 2.625f
+        val engine = WebViewImeGlideEngine(initialBottomDp = 92f)
+        engine.reset(92f, d)
+
+        // Reader opened keyboard while scrolled up (`atBottom = false`, `appliedLiftPx = 0`), then
+        // tapped Send (`forcePinToBottom = true`) while keyboard dismissed.
+        engine.onImeAnimationStart(false, 430f * d, 92f, currentScrollYPx = 4000, atBottom = false, density = d)
+        val closeEnd = engine.onImeAnimationEnd(
+            finalBottomPx = 92f * d,
+            currentScrollYPx = 4000,
+            atBottom = false,
+            density = d,
+            forcePinToBottom = true,
+        )
+        assertTrue("Sending a message MUST pin to bottom when keyboard settles", closeEnd.pinToBottom)
+        assertEquals(92f, closeEnd.setCssBottomDp!!, 1e-3f)
+    }
 }

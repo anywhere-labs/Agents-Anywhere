@@ -170,7 +170,17 @@ fun ConversationScreen(
     val pendingImeEndRef = remember { arrayOfNulls<Runnable>(1) }
     var isTodoExpanded by remember(sessionId, state.debugTodoExpanded) { mutableStateOf(state.debugTodoExpanded) }
 
-    fun currentPersistentBottomDp(): Float {
+    val latestHostView = remember { mutableStateOf(hostView) }
+    latestHostView.value = hostView
+
+    fun isLiveImeVisible(): Boolean {
+        if (imeGlideEngine.isImeAnimating) return true
+        val insets = ViewCompat.getRootWindowInsets(latestHostView.value) ?: return false
+        return insets.isVisible(WindowInsetsCompat.Type.ime()) ||
+            insets.getInsets(WindowInsetsCompat.Type.ime()).bottom > 0
+    }
+
+    fun currentPersistentBottomDp(imeVisibleOverride: Boolean? = null): Float {
         val measured = ConversationBottomInsetPolicy.effectiveBottomInsetDp(
             dockedColumnHeightDp = dockedChromeDpState.floatValue,
             floatingPopoverHeightDp = composerPopoverDpState.floatValue,
@@ -180,7 +190,7 @@ fun ConversationScreen(
         return bridge.effectiveConversationBottomInsetDp(
             measuredChromeDp = measured,
             restingCollapsedChromeDp = forecastFloor,
-            imeVisible = false,
+            imeVisible = imeVisibleOverride ?: isLiveImeVisible(),
         )
     }
 
@@ -222,14 +232,20 @@ fun ConversationScreen(
             cancelDeferredShrink()
             val r = Runnable {
                 pendingDeferredShrinkRef[0] = null
+                val imeVisibleNow = isLiveImeVisible()
+                val forcePin = bridge.isSendFollowActive && !imeVisibleNow
                 val settled = imeGlideEngine.onDeferredSettle(
-                    finalBottomPx = currentPersistentBottomDp() * densityScale,
+                    finalBottomPx = currentPersistentBottomDp(imeVisibleOverride = imeVisibleNow) * densityScale,
                     currentScrollYPx = bridge.currentScrollYPx(),
                     atBottom = bridge.atBottom,
                     density = densityScale,
+                    forcePinToBottom = forcePin,
                 )
                 if (settled != null) {
                     bridge.applyImeGlideAction(settled)
+                }
+                if (forcePin && bridge.isReady) {
+                    bridge.send(NativeToWebMessage.Scroll("bottom"))
                 }
             }
             pendingDeferredShrinkRef[0] = r
@@ -266,6 +282,7 @@ fun ConversationScreen(
         bridge.onUserTouchDrag = { imeGlideEngine.onUserTouchedOrLeftBottom() }
         onDispose {
             bridge.onUserTouchDrag = null
+            bridge.imeTransitionActive = false
             cancelDeferredShrink()
             cancelPendingLayoutSync()
             cancelImeWatchdog()
@@ -286,27 +303,34 @@ fun ConversationScreen(
     val latestRestingSafeDp = remember { mutableFloatStateOf(restingBottomSafe.value) }
     val latestDensityScale = remember { mutableFloatStateOf(densityScale) }
     val latestIsCompactPortrait = remember { mutableStateOf(isCompactPortrait) }
-    val latestHostView = remember { mutableStateOf(hostView) }
     latestRestingSafeDp.floatValue = restingBottomSafe.value
     latestDensityScale.floatValue = densityScale
     latestIsCompactPortrait.value = isCompactPortrait
-    latestHostView.value = hostView
 
     fun armImeWatchdog() {
         cancelImeWatchdog()
         val r = Runnable {
             pendingImeWatchdogRef[0] = null
             if (!imeGlideEngine.isImeAnimating) return@Runnable
+            bridge.imeTransitionActive = false
             val d = latestDensityScale.floatValue
-            val finalDp = currentPersistentBottomDp()
+            val rootImePx = ViewCompat.getRootWindowInsets(latestHostView.value)
+                ?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
+            val finalImeVisible = rootImePx > 0
+            val forcePin = bridge.isSendFollowActive && !finalImeVisible
+            val finalDp = currentPersistentBottomDp(imeVisibleOverride = finalImeVisible)
             dispatchGlideAction(
                 imeGlideEngine.onImeAnimationEnd(
                     finalBottomPx = finalDp * d,
                     currentScrollYPx = bridge.currentScrollYPx(),
                     atBottom = bridge.atBottom,
                     density = d,
+                    forcePinToBottom = forcePin,
                 ),
             )
+            if (forcePin && bridge.isReady) {
+                bridge.send(NativeToWebMessage.Scroll("bottom"))
+            }
         }
         pendingImeWatchdogRef[0] = r
         mainHandler.postDelayed(r, 900L)
@@ -350,7 +374,10 @@ fun ConversationScreen(
                 // so Frame-0 pre-expand covers BOTH keyboard + Composer morph in one CSS update.
                 val predictedBarDp = if (opening) maxOf(barDp, 112f) else barDp
                 val predictedTotalBottomDp = targetPadDp + predictedBarDp
-                val curBottomPx = currentPersistentBottomDp() * d
+                // When closing, pass `imeVisibleOverride = true` so the starting baseline reflects
+                // the true open-keyboard height (never prematurely collapsed to resting floor by send forecast).
+                val curBottomPx = currentPersistentBottomDp(imeVisibleOverride = !opening) * d
+                bridge.imeTransitionActive = true
                 armImeWatchdog()
                 dispatchGlideAction(
                     imeGlideEngine.onImeAnimationStart(
@@ -380,7 +407,7 @@ fun ConversationScreen(
                     isCompactPortraitPhone = latestIsCompactPortrait.value,
                 )
                 val barDp = currentBarContentDp()
-                val measuredTotalDp = currentPersistentBottomDp()
+                val measuredTotalDp = currentPersistentBottomDp(imeVisibleOverride = liveImePx > 0)
                 val liveTotalDp = if (currentOpening) {
                     maxOf(measuredTotalDp, livePadDp + barDp)
                 } else {
@@ -408,18 +435,25 @@ fun ConversationScreen(
                 // Wait 1 frame so Compose finishes placing final resting/expanded docked bar height.
                 val endRunnable = Runnable {
                     pendingImeEndRef[0] = null
+                    bridge.imeTransitionActive = false
                     val liveRootIme = ViewCompat.getRootWindowInsets(latestHostView.value)
                         ?.getInsets(WindowInsetsCompat.Type.ime())?.bottom
                     if (liveRootIme != null) startImePx = liveRootIme
-                    val finalDp = currentPersistentBottomDp()
+                    val finalImeVisible = (liveRootIme ?: 0) > 0
+                    val forcePin = bridge.isSendFollowActive && !finalImeVisible
+                    val finalDp = currentPersistentBottomDp(imeVisibleOverride = finalImeVisible)
                     dispatchGlideAction(
                         imeGlideEngine.onImeAnimationEnd(
                             finalBottomPx = finalDp * d,
                             currentScrollYPx = bridge.currentScrollYPx(),
                             atBottom = bridge.atBottom,
                             density = d,
+                            forcePinToBottom = forcePin,
                         ),
                     )
+                    if (forcePin && bridge.isReady) {
+                        bridge.send(NativeToWebMessage.Scroll("bottom"))
+                    }
                 }
                 pendingImeEndRef[0] = endRunnable
                 mainHandler.post(endRunnable)
@@ -433,10 +467,13 @@ fun ConversationScreen(
 
     // Reset glide engine cleanly on session switch.
     LaunchedEffect(deviceId, sessionId, restingBottomInsetFloorDp) {
+        bridge.imeTransitionActive = false
         imeGlideEngine.reset(currentPersistentBottomDp(), densityScale)
     }
     LaunchedEffect(bridge.sendCollapseForecastActive) {
-        if (bridge.sendCollapseForecastActive) {
+        // When the soft keyboard is dismissing, `imeAnimationCallback` owns the closing glide;
+        // only trigger a non-IME layout collapse sync when no soft keyboard is on screen.
+        if (bridge.sendCollapseForecastActive && !isLiveImeVisible()) {
             scheduleLayoutSync()
         }
     }
@@ -454,10 +491,12 @@ fun ConversationScreen(
         reduceMotion,
         bridge.isReady,
     ) {
+        // Always feed `imeGlideEngine.committedCssBottomDp` so static theme/pref updates never
+        // overwrite an in-flight pre-expanded or deferred-shrink `--aa-inset-bottom`.
         bridge.setTheme(
             dark = dark,
             topDp = headerHeight.value,
-            bottomDp = currentPersistentBottomDp(),
+            bottomDp = imeGlideEngine.committedCssBottomDp,
             fontScale = dev.agentsanywhere.v3.bridge.NativeWebViewBridge.bodyAnchoredWebFontScale(
                 systemFontScale = config.fontScale,
                 multiplier = state.chatFontScaleMultiplier,
