@@ -18,6 +18,7 @@ from aa_control.core.push import (
     DEFAULT_NORMAL_TITLES,
     ENCRYPTED_PUSH_TITLE,
     GENERIC_ENCRYPTED_ALERTS,
+    LIVE_ACTIVITY_ONLY_EVENTS,
     resolve_device_color_id,
     validate_mobile_push_token,
     validate_web_push_subscription,
@@ -254,26 +255,39 @@ class PushService:
                 return PushNotificationAck(queued=0, content_stripped=is_encrypted)
 
         device_color = resolve_device_color_id(device.id, device.color)
+        is_live_activity_only = req.event_type in LIVE_ACTIVITY_ONLY_EVENTS
         if is_encrypted:
-            # Strictly strip all content, agent, and session identifiers for encrypted devices.
+            # Strictly strip all content, agent, session, and todo identifiers for encrypted devices.
             title = ENCRYPTED_PUSH_TITLE
             body: str | None = GENERIC_ENCRYPTED_ALERTS[req.event_type]
             session_id: str | None = None
             agent_id: str | None = None
+            detail: str | None = None
+            req_todo_done: int | None = None
+            req_todo_total: int | None = None
             content_stripped = True
         else:
             title = (req.title or "").strip() or DEFAULT_NORMAL_TITLES[req.event_type]
             body = (req.body or "").strip() or None
             session_id = req.session_id
             agent_id = (req.agent_id or "").strip() or None
+            detail = (req.detail or "").strip() or None
+            req_todo_done = req.todo_done
+            req_todo_total = req.todo_total
             content_stripped = False
 
-        if self._dedup_window_seconds > 0:
-            dedup_parts = (
-                f"{device.user_id}:{device.id}:{req.event_type}"
-                if is_encrypted
-                else f"{device.user_id}:{device.id}:{req.event_type}:{session_id or ''}:{title}:{body or ''}"
-            )
+        # Skip dedup for `interrupted` (idempotent because matching Live Activity records are deleted immediately).
+        # For `progress`, include todo counters & detail in the dedup key so sequential steps are never dropped.
+        if self._dedup_window_seconds > 0 and req.event_type != "interrupted":
+            if is_encrypted:
+                dedup_parts = f"{device.user_id}:{device.id}:{req.event_type}"
+            elif req.event_type == "progress":
+                dedup_parts = (
+                    f"{device.user_id}:{device.id}:{req.event_type}:{session_id or ''}:"
+                    f"{req_todo_done}:{req_todo_total}:{detail or ''}"
+                )
+            else:
+                dedup_parts = f"{device.user_id}:{device.id}:{req.event_type}:{session_id or ''}:{title}:{body or ''}"
             dedup_key = hashlib.sha256(dedup_parts.encode("utf-8")).hexdigest()[:24]
             claimed = await self._redis.claim_push_dedup(
                 dedup_key,
@@ -282,29 +296,31 @@ class PushService:
             if not claimed:
                 return PushNotificationAck(queued=0, content_stripped=content_stripped)
 
-        clients = await self._repo.list_push_clients_for_user(device.user_id)
         queued = 0
-        for client in clients:
-            if not client.push_token:
-                continue
-            job = {
-                "job_id": f"push_{secrets.token_hex(10)}",
-                "client_id": client.id,
-                "platform": client.platform,
-                "push_token": client.push_token,
-                "device_id": device.id,
-                "event_type": req.event_type,
-                "encrypted_device": is_encrypted,
-                "title": title,
-                "body": body,
-                "session_id": session_id,
-                "agent_id": agent_id,
-                "device_color": device_color,
-                "attempt": 0,
-                "created_at": utc_now_iso(),
-            }
-            await self._redis.enqueue_push_job(job)
-            queued += 1
+        # Live Activity-only events (`progress`, `interrupted`) never fan out to alert banners.
+        if not is_live_activity_only:
+            clients = await self._repo.list_push_clients_for_user(device.user_id)
+            for client in clients:
+                if not client.push_token:
+                    continue
+                job = {
+                    "job_id": f"push_{secrets.token_hex(10)}",
+                    "client_id": client.id,
+                    "platform": client.platform,
+                    "push_token": client.push_token,
+                    "device_id": device.id,
+                    "event_type": req.event_type,
+                    "encrypted_device": is_encrypted,
+                    "title": title,
+                    "body": body,
+                    "session_id": session_id,
+                    "agent_id": agent_id,
+                    "device_color": device_color,
+                    "attempt": 0,
+                    "created_at": utc_now_iso(),
+                }
+                await self._redis.enqueue_push_job(job)
+                queued += 1
 
         live_activities = await self._redis.list_live_activities(
             user_id=device.user_id,
@@ -315,7 +331,39 @@ class PushService:
             la_token = str(la.get("push_token") or "").strip()
             if not la_token:
                 continue
+            la_activity_id = str(la.get("activity_id") or "")
             la_encrypted = is_encrypted or bool(la.get("encrypted"))
+
+            if la_encrypted:
+                la_todo_done = 0
+                la_todo_total = 0
+                la_detail: str | None = None
+            else:
+                stored_done = max(0, int(la.get("todo_done") or 0))
+                stored_total = max(0, int(la.get("todo_total") or 0))
+                if req_todo_total is not None:
+                    la_todo_total = max(0, req_todo_total)
+                    raw_done = req_todo_done if req_todo_done is not None else stored_done
+                    la_todo_done = max(0, min(raw_done, la_todo_total)) if la_todo_total > 0 else 0
+                elif req_todo_done is not None:
+                    la_todo_done = max(0, req_todo_done)
+                    la_todo_total = max(stored_total, la_todo_done)
+                else:
+                    la_todo_done = stored_done
+                    la_todo_total = stored_total
+                la_detail = detail
+
+                if req.event_type == "progress" and la_activity_id:
+                    updated_record = dict(la)
+                    updated_record["todo_done"] = la_todo_done
+                    updated_record["todo_total"] = la_todo_total
+                    updated_record["updated_at"] = utc_now_iso()
+                    await self._redis.upsert_live_activity(
+                        user_id=device.user_id,
+                        activity_id=la_activity_id,
+                        record=updated_record,
+                    )
+
             la_job = {
                 "job_id": f"push_la_{secrets.token_hex(10)}",
                 "client_id": str(la.get("client_id") or ""),
@@ -329,13 +377,14 @@ class PushService:
                 "session_id": None if la_encrypted else session_id,
                 "live_activity": {
                     "user_id": device.user_id,
-                    "activity_id": str(la.get("activity_id") or ""),
+                    "activity_id": la_activity_id,
                     "device_name": str(device.name or la.get("device_name") or ""),
                     "encrypted": la_encrypted,
                     "title": None if la_encrypted else la.get("title"),
+                    "detail": la_detail,
                     "started_at_epoch": float(la.get("started_at_epoch") or 0.0),
-                    "todo_done": 0 if la_encrypted else int(la.get("todo_done") or 0),
-                    "todo_total": 0 if la_encrypted else int(la.get("todo_total") or 0),
+                    "todo_done": la_todo_done,
+                    "todo_total": la_todo_total,
                     "apns_environment": str(la.get("apns_environment") or "production"),
                 },
                 "attempt": 0,
@@ -343,5 +392,11 @@ class PushService:
             }
             await self._redis.enqueue_push_job(la_job)
             queued += 1
+
+            if req.event_type == "interrupted" and la_activity_id:
+                await self._redis.delete_live_activity(
+                    user_id=device.user_id,
+                    activity_id=la_activity_id,
+                )
 
         return PushNotificationAck(queued=queued, content_stripped=content_stripped)

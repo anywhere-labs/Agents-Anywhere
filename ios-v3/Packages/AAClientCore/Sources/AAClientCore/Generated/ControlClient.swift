@@ -767,8 +767,11 @@ public struct ControlRpcServiceNotifyPushRequest: Codable, Sendable, Hashable {
     public var title: String?
     public var body: String?
     public var actorRole: String?
+    public var todoDone: Int?
+    public var todoTotal: Int?
+    public var detail: String?
 
-    public init(deviceID: String, eventType: String, sessionID: String? = nil, agentID: String? = nil, title: String? = nil, body: String? = nil, actorRole: String? = nil) {
+    public init(deviceID: String, eventType: String, sessionID: String? = nil, agentID: String? = nil, title: String? = nil, body: String? = nil, actorRole: String? = nil, todoDone: Int? = nil, todoTotal: Int? = nil, detail: String? = nil) {
         self.deviceID = deviceID
         self.eventType = eventType
         self.sessionID = sessionID
@@ -776,6 +779,9 @@ public struct ControlRpcServiceNotifyPushRequest: Codable, Sendable, Hashable {
         self.title = title
         self.body = body
         self.actorRole = actorRole
+        self.todoDone = todoDone
+        self.todoTotal = todoTotal
+        self.detail = detail
     }
 
     enum CodingKeys: String, CodingKey {
@@ -786,6 +792,9 @@ public struct ControlRpcServiceNotifyPushRequest: Codable, Sendable, Hashable {
         case title
         case body
         case actorRole = "actor_role"
+        case todoDone = "todo_done"
+        case todoTotal = "todo_total"
+        case detail
     }
 }
 
@@ -907,7 +916,7 @@ public struct ControlClient: Sendable {
     }
 
     /// Enqueue a push notification for the device owner (strips content for encrypted devices).
-    public func notifyPush(deviceID: String, eventType: String, sessionID: String? = nil, agentID: String? = nil, title: String? = nil, body: String? = nil, actorRole: String? = nil, options: CallOptions = CallOptions()) async throws -> PushNotificationAck {
-        return try await rpc.unary(Self.serviceName, "notify_push", ControlRpcServiceNotifyPushRequest(deviceID: deviceID, eventType: eventType, sessionID: sessionID, agentID: agentID, title: title, body: body, actorRole: actorRole), as: PushNotificationAck.self, options: options)
+    public func notifyPush(deviceID: String, eventType: String, sessionID: String? = nil, agentID: String? = nil, title: String? = nil, body: String? = nil, actorRole: String? = nil, todoDone: Int? = nil, todoTotal: Int? = nil, detail: String? = nil, options: CallOptions = CallOptions()) async throws -> PushNotificationAck {
+        return try await rpc.unary(Self.serviceName, "notify_push", ControlRpcServiceNotifyPushRequest(deviceID: deviceID, eventType: eventType, sessionID: sessionID, agentID: agentID, title: title, body: body, actorRole: actorRole, todoDone: todoDone, todoTotal: todoTotal, detail: detail), as: PushNotificationAck.self, options: options)
     }
 }

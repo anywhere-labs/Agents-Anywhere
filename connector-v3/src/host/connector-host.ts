@@ -54,6 +54,12 @@ import {
   type MultiAgentAapHubOptions,
   type SessionNotificationEvent,
 } from "../runtime/agents/multi-agent-aap-hub.js";
+import {
+  buildNotifyPushPayload,
+  isInvalidArgumentPushError,
+  isLiveActivityOnlyEvent,
+  stripExtendedNotifyPushFields,
+} from "./push-notify.js";
 import { getCurrentCaller, type CallerIdentity } from "../common/caller.js";
 import {
   AAP_MESHCALL_AGENTS_SERVICE,
@@ -395,6 +401,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   #pushCooldowns = new Map<string, number>();
   #pushMethodMissingLogged = false;
   #pushServerRejectsActorRole = false;
+  #pushServerRejectsLiveActivityEvents = false;
 
   #connection: Connection = "offline";
   #lastError: string | null = null;
@@ -2311,9 +2318,14 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     const mesh = this.#remoteMesh;
     if (!binding || !mesh || !this.remoteConnected) return;
 
+    const isLiveActivityEvent = isLiveActivityOnlyEvent(event.eventType);
+    if (isLiveActivityEvent && this.#pushServerRejectsLiveActivityEvents) return;
+    // Encrypted-mode redline: never leak Todo progress timing or metadata off an encrypted device.
+    if (binding.mode === "encrypted" && event.eventType === "progress") return;
+
     const now = Date.now();
     const cooldownMs = this.options.notifyPushCooldownMs ?? DEFAULT_NOTIFY_PUSH_COOLDOWN_MS;
-    if (cooldownMs > 0) {
+    if (cooldownMs > 0 && !isLiveActivityEvent) {
       const key = `${event.sessionId}:${event.eventType}`;
       const prev = this.#pushCooldowns.get(key);
       if (prev !== undefined && now - prev < cooldownMs) return;
@@ -2325,27 +2337,14 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       }
     }
 
-    const deviceName = this.#activeDeviceName();
-    const includeActorRole = event.actorRole !== undefined && !this.#pushServerRejectsActorRole;
-    const payload: Record<string, unknown> =
-      binding.mode === "encrypted"
-        ? {
-            // Encrypted-mode redline: never send session_id, title, or body off the device.
-            // `actor_role` ("owner" | "collaborator") carries no message/session content and lets
-            // the control plane honor the owner's collaborator notification preference.
-            device_id: binding.deviceId,
-            event_type: event.eventType,
-            ...(includeActorRole ? { actor_role: event.actorRole } : {}),
-          }
-        : {
-            device_id: binding.deviceId,
-            event_type: event.eventType,
-            session_id: event.sessionId,
-            ...(event.agentId ? { agent_id: event.agentId } : {}),
-            ...(includeActorRole ? { actor_role: event.actorRole } : {}),
-            title: formatSessionPushTitle(event),
-            body: `${event.agentName} · ${deviceName}`.slice(0, 512),
-          };
+    const payload = buildNotifyPushPayload({
+      deviceId: binding.deviceId,
+      mode: binding.mode,
+      deviceName: this.#activeDeviceName(),
+      event,
+      includeActorRole: !this.#pushServerRejectsActorRole,
+      includeProgressFields: !this.#pushServerRejectsLiveActivityEvents,
+    });
 
     if (event.eventType === "approval") {
       this.#presence?.reportNow();
@@ -2361,17 +2360,22 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         }
         return;
       }
-      if (
-        payload.actor_role !== undefined &&
-        (error instanceof InvalidArgumentError || (error instanceof MeshCallError && error.code === "invalid_argument"))
-      ) {
-        this.#pushServerRejectsActorRole = true;
+      if (isInvalidArgumentPushError(error) && isLiveActivityEvent) {
+        this.#pushServerRejectsLiveActivityEvents = true;
         this.#log(
           "info",
-          `control plane rejected actor_role on ${CONTROL_SERVICE}/notify_push; retrying without it for backward compatibility`,
+          `control plane rejected ${event.eventType} on ${CONTROL_SERVICE}/notify_push; disabling Live Activity progress/interrupt pushes for this connection`,
         );
-        const { actor_role: _drop, ...legacyPayload } = payload;
-        void _drop;
+        return;
+      }
+      const { legacyPayload, droppedActorRole, droppedProgressFields } = stripExtendedNotifyPushFields(payload);
+      if (isInvalidArgumentPushError(error) && (droppedActorRole || droppedProgressFields)) {
+        if (droppedActorRole) this.#pushServerRejectsActorRole = true;
+        if (droppedProgressFields) this.#pushServerRejectsLiveActivityEvents = true;
+        this.#log(
+          "info",
+          `control plane rejected extended fields on ${CONTROL_SERVICE}/notify_push; retrying without them for backward compatibility`,
+        );
         try {
           await mesh.unary(CONTROL_SERVICE, "notify_push", legacyPayload, { timeoutMs: NOTIFY_PUSH_TIMEOUT_MS });
           return;
@@ -2403,6 +2407,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     this.#remoteMode = null;
     this.#routerToken = null;
     this.#pushServerRejectsActorRole = false;
+    this.#pushServerRejectsLiveActivityEvents = false;
     await presence?.stop().catch(() => undefined);
     await serving?.close({ drain: false }).catch(() => undefined);
     await mesh?.close().catch(() => undefined);
@@ -3133,17 +3138,6 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       release_url: null,
     };
   }
-}
-
-function formatSessionPushTitle(event: SessionNotificationEvent): string {
-  const cleanTitle = event.title.trim().replace(/\s+/gu, " ").slice(0, 120);
-  const prefix =
-    event.eventType === "approval"
-      ? "等待审批"
-      : event.eventType === "error"
-        ? "运行出错"
-        : "回复已完成";
-  return cleanTitle ? `${prefix} · ${cleanTitle}`.slice(0, 160) : prefix;
 }
 
 function isRevokedDeviceCredentialsError(err: unknown): boolean {
