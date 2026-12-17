@@ -310,6 +310,23 @@ public struct AAPSession: Codable, Sendable, Hashable, Identifiable {
         return raw
     }
 
+    /// Optional additive checklist/todo progress overlays projected by future Connector releases
+    /// (`ext["aa/todo_done"]`, `ext["aa/todo_total"]`, `ext["aa/todo_detail"]`). Safely `nil` on older Connectors.
+    public var todoDone: Int? {
+        ext?["aa/todo_done"]?.intValue.map { max(0, Int($0)) }
+    }
+
+    public var todoTotal: Int? {
+        ext?["aa/todo_total"]?.intValue.map { max(0, Int($0)) }
+    }
+
+    public var todoDetail: String? {
+        guard let raw = ext?["aa/todo_detail"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty
+        else { return nil }
+        return raw
+    }
+
     public func capabilityAvailable(_ key: String) -> Bool {
         capabilities[key]?.isAvailable ?? false
     }

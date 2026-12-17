@@ -1415,6 +1415,12 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 enabled: self.model.liveActivitiesEnabled
             )
             let nowPinned = self.model.liveActivity.isPinned(deviceID: deviceID, sessionID: sessionID)
+            if !nowPinned
+                || self.conversationModel?.isStreaming == true
+                || self.conversationModel?.isWaitingInteraction == true
+            {
+                self.model.syncLiveActivity()
+            }
             self.overlays.presentToast(
                 message: nowPinned ? "已固定到灵动岛" : "已取消固定灵动岛",
                 tone: "info"

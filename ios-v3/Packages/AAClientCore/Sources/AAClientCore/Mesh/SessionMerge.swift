@@ -28,6 +28,9 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
     public var lastActorRole: String?
     public var lastActorUserID: String?
     public var lastInterruptedAt: String?
+    public var todoDone: Int?
+    public var todoTotal: Int?
+    public var todoDetail: String?
     public var updatedAt: String
 
     /// True when the conversation is explicitly hidden by the user (`archived`) or internally suppressed (`hidden`).
@@ -42,6 +45,9 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
         case lastActorRole = "last_actor_role"
         case lastActorUserID = "last_actor_user_id"
         case lastInterruptedAt = "last_interrupted_at"
+        case todoDone = "todo_done"
+        case todoTotal = "todo_total"
+        case todoDetail = "todo_detail"
         case updatedAt = "updated_at"
     }
 
@@ -60,6 +66,9 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
         lastActorRole: String? = nil,
         lastActorUserID: String? = nil,
         lastInterruptedAt: String? = nil,
+        todoDone: Int? = nil,
+        todoTotal: Int? = nil,
+        todoDetail: String? = nil,
         updatedAt: String
     ) {
         self.id = id
@@ -76,6 +85,9 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
         self.lastActorRole = lastActorRole
         self.lastActorUserID = lastActorUserID
         self.lastInterruptedAt = lastInterruptedAt
+        self.todoDone = todoDone
+        self.todoTotal = todoTotal
+        self.todoDetail = todoDetail
         self.updatedAt = updatedAt
     }
 
@@ -95,6 +107,9 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
         lastActorRole = try c.decodeIfPresent(String.self, forKey: .lastActorRole)
         lastActorUserID = try c.decodeIfPresent(String.self, forKey: .lastActorUserID)
         lastInterruptedAt = try c.decodeIfPresent(String.self, forKey: .lastInterruptedAt)
+        todoDone = try c.decodeIfPresent(Int.self, forKey: .todoDone)
+        todoTotal = try c.decodeIfPresent(Int.self, forKey: .todoTotal)
+        todoDetail = try c.decodeIfPresent(String.self, forKey: .todoDetail)
         updatedAt = try c.decode(String.self, forKey: .updatedAt)
     }
 
@@ -134,6 +149,9 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
             lastActorRole: aapSession.lastActorRole,
             lastActorUserID: aapSession.lastActorUserID,
             lastInterruptedAt: aapSession.lastInterruptedAt,
+            todoDone: aapSession.todoDone,
+            todoTotal: aapSession.todoTotal,
+            todoDetail: aapSession.todoDetail,
             updatedAt: aapSession.updatedAt
         )
     }
