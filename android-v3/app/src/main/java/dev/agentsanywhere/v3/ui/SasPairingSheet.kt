@@ -27,19 +27,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.SasPairingUiState
-import dev.agentsanywhere.v3.design.AA
-import dev.agentsanywhere.v3.design.AAFont
-import dev.agentsanywhere.v3.design.AAFonts
-import dev.agentsanywhere.v3.design.AAMetrics
-import dev.agentsanywhere.v3.design.AASheet
-import dev.agentsanywhere.v3.design.AASpinner
-import dev.agentsanywhere.v3.design.AASymbol
-import dev.agentsanywhere.v3.design.AAText
-import dev.agentsanywhere.v3.design.GlassButton
-import dev.agentsanywhere.v3.design.Press
-import dev.agentsanywhere.v3.design.SheetHeader
-import dev.agentsanywhere.v3.design.continuousRect
-import dev.agentsanywhere.v3.design.pressable
+import dev.anywherelabs.uikit.UIKit
+import dev.anywherelabs.uikit.UIKitFont
+import dev.anywherelabs.uikit.UIKitFonts
+import dev.anywherelabs.uikit.UIKitMetrics
+import dev.anywherelabs.uikit.ModalSheet
+import dev.anywherelabs.uikit.UIKitSpinner
+import dev.anywherelabs.uikit.UIKitSymbol
+import dev.anywherelabs.uikit.UIKitText
+import dev.anywherelabs.uikit.GlassButton
+import dev.anywherelabs.uikit.Press
+import dev.anywherelabs.uikit.SheetHeader
+import dev.anywherelabs.uikit.continuousRect
+import dev.anywherelabs.uikit.pressable
 
 /**
  * 1:1 Android counterpart to iOS `SASPairingView.swift`:
@@ -49,9 +49,9 @@ import dev.agentsanywhere.v3.design.pressable
  */
 @Composable
 fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
-    AASheet(visible = pairing != null, onDismiss = { state.dismissSasPairing() }, allowsLarge = true) {
-        val current = pairing ?: return@AASheet
-        val c = AA.colors
+    ModalSheet(visible = pairing != null, onDismiss = { state.dismissSasPairing() }, allowsLarge = true) {
+        val current = pairing ?: return@ModalSheet
+        val c = UIKit.colors
 
         val deviceName = when (current) {
             is SasPairingUiState.Ready -> current.deviceName
@@ -76,21 +76,21 @@ fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                AASymbol("ShieldCheck", size = 34.dp, tint = c.green)
+                UIKitSymbol("ShieldCheck", size = 34.dp, tint = c.green)
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    AAText(
+                    UIKitText(
                         "与「$deviceName」建立端到端加密",
-                        font = AAFonts.headline,
+                        font = UIKitFonts.headline,
                         weight = 700,
                         color = c.label,
                         align = TextAlign.Center,
                     )
-                    AAText(
+                    UIKitText(
                         "核对两台屏幕上的 8 位安全码，确认一致后即可建立端到端加密连接。",
-                        font = AAFonts.footnote,
+                        font = UIKitFonts.footnote,
                         color = c.secondaryLabel,
                         align = TextAlign.Center,
                     )
@@ -110,8 +110,8 @@ fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
                             verticalAlignment = Alignment.Top,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            AASymbol("ShieldAlert", size = 16.dp, tint = c.orange, modifier = Modifier.padding(top = 2.dp))
-                            AAText(noticeText, font = AAFonts.footnote, color = c.label, modifier = Modifier.weight(1f))
+                            UIKitSymbol("ShieldAlert", size = 16.dp, tint = c.orange, modifier = Modifier.padding(top = 2.dp))
+                            UIKitText(noticeText, font = UIKitFonts.footnote, color = c.label, modifier = Modifier.weight(1f))
                         }
                     }
                     GlassButton(
@@ -129,10 +129,10 @@ fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        AASpinner(20.dp)
-                        AAText(
+                        UIKitSpinner(20.dp)
+                        UIKitText(
                             "已向「${current.deviceName}」发起配对请求，请在电脑桌面端或终端确认响应…",
-                            font = AAFonts.subheadline,
+                            font = UIKitFonts.subheadline,
                             color = c.secondaryLabel,
                             align = TextAlign.Center,
                         )
@@ -147,20 +147,20 @@ fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            AAText(
+                            UIKitText(
                                 formatted,
-                                font = AAFont(size = 28f, lineHeight = 34f, weight = 600),
+                                font = UIKitFont(size = 28f, lineHeight = 34f, weight = 600),
                                 color = c.secondaryLabel,
                                 mono = true,
                             )
-                            AASpinner(20.dp)
-                            AAText(
+                            UIKitSpinner(20.dp)
+                            UIKitText(
                                 if (current.remoteStatus == "approved") {
                                     "双方已确认，正在建立端到端加密连接…"
                                 } else {
                                     "你已确认安全码，正在等待「${current.deviceName}」点击确认…"
                                 },
-                                font = AAFonts.subheadline,
+                                font = UIKitFonts.subheadline,
                                 color = c.secondaryLabel,
                                 align = TextAlign.Center,
                             )
@@ -171,27 +171,27 @@ fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            AAText(
+                            UIKitText(
                                 if (current.remoteStatus == "approved") {
                                     "目标设备已确认，核对一致后点击下方按钮即可完成连接"
                                 } else {
                                     "请确认电脑与手机显示的 8 位安全码完全一致"
                                 },
-                                font = AAFonts.footnote,
+                                font = UIKitFonts.footnote,
                                 color = if (current.remoteStatus == "approved") c.green else c.secondaryLabel,
                                 align = TextAlign.Center,
                             )
                             Box(
                                 Modifier
                                     .fillMaxWidth()
-                                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                                    .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                                     .background(c.sheetCard)
                                     .padding(vertical = 14.dp, horizontal = 16.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                AAText(
+                                UIKitText(
                                     formatted,
-                                    font = AAFont(size = 32f, lineHeight = 38f, weight = 700),
+                                    font = UIKitFont(size = 32f, lineHeight = 38f, weight = 700),
                                     color = c.label,
                                     mono = true,
                                     letterSpacing = 3.sp,
@@ -210,21 +210,21 @@ fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
-                                    AAText(
+                                    UIKitText(
                                         if (showFingerprint) "收起安全指纹" else "查看安全指纹",
-                                        font = AAFonts.caption,
+                                        font = UIKitFonts.caption,
                                         color = c.secondaryLabel,
                                     )
-                                    AASymbol(
+                                    UIKitSymbol(
                                         if (showFingerprint) "ChevronUp" else "ChevronDown",
                                         size = 13.dp,
                                         tint = c.secondaryLabel,
                                     )
                                 }
                                 AnimatedVisibility(visible = showFingerprint) {
-                                    AAText(
+                                    UIKitText(
                                         current.challenge.fingerprint,
-                                        font = AAFonts.caption2,
+                                        font = UIKitFonts.caption2,
                                         color = c.secondaryLabel,
                                         mono = true,
                                         align = TextAlign.Center,
@@ -266,8 +266,8 @@ fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            AASymbol("CircleCheck", size = 20.dp, tint = c.green)
-                            AAText("端到端加密连接已建立", font = AAFonts.headline, color = c.green)
+                            UIKitSymbol("CircleCheck", size = 20.dp, tint = c.green)
+                            UIKitText("端到端加密连接已建立", font = UIKitFonts.headline, color = c.green)
                         }
                         GlassButton(
                             title = "进入设备",
@@ -289,9 +289,9 @@ fun SasPairingSheet(state: AppState, pairing: SasPairingUiState?) {
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        AAText(
+                        UIKitText(
                             current.message,
-                            font = AAFonts.subheadline,
+                            font = UIKitFonts.subheadline,
                             color = c.red,
                             align = TextAlign.Center,
                         )

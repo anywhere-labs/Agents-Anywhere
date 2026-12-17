@@ -20,9 +20,7 @@ import com.kyant.backdrop.backdrops.LayerBackdrop
 import dev.anywherelabs.uikit.BottomSafeAreaPolicy as UIKitBottomSafeAreaPolicy
 import dev.anywherelabs.uikit.ContinuousCapsule as UIKitContinuousCapsule
 import dev.anywherelabs.uikit.GlassButton as UIKitGlassButton
-import dev.anywherelabs.uikit.GlassCapsule as UIKitGlassCapsule
 import dev.anywherelabs.uikit.GlassCircleButton as UIKitGlassCircleButton
-import dev.anywherelabs.uikit.GlassSwitch as UIKitGlassSwitch
 import dev.anywherelabs.uikit.GlassToolbarAction as UIKitGlassToolbarAction
 import dev.anywherelabs.uikit.GlassToolbarGroup as UIKitGlassToolbarGroup
 import dev.anywherelabs.uikit.LocalBackdropFreeze as UIKitLocalBackdropFreeze
@@ -40,26 +38,19 @@ import dev.anywherelabs.uikit.LocalSheetPortal as UIKitLocalSheetPortal
 import dev.anywherelabs.uikit.LocalSpinnersActive as UIKitLocalSpinnersActive
 import dev.anywherelabs.uikit.LocalWebBackdrop as UIKitLocalWebBackdrop
 import dev.anywherelabs.uikit.MenuHost as UIKitMenuHost
-import dev.anywherelabs.uikit.ModalPortal as UIKitModalPortal
 import dev.anywherelabs.uikit.ModalPortalHost as UIKitModalPortalHost
 import dev.anywherelabs.uikit.ModalSheet as UIKitModalSheet
-import dev.anywherelabs.uikit.RegisterGlassOverlay as UIKitRegisterGlassOverlay
 import dev.anywherelabs.uikit.SheetHeader as UIKitSheetHeader
 import dev.anywherelabs.uikit.SheetInlineRootHeader as UIKitSheetInlineRootHeader
-import dev.anywherelabs.uikit.SheetLargeTitleHeader as UIKitSheetLargeTitleHeader
 import dev.anywherelabs.uikit.SheetNavigationStack as UIKitSheetNavigationStack
 import dev.anywherelabs.uikit.SheetPortalHost as UIKitSheetPortalHost
 import dev.anywherelabs.uikit.SheetSubpageHeader as UIKitSheetSubpageHeader
 import dev.anywherelabs.uikit.UIKit
-import dev.anywherelabs.uikit.UIKitColors
-import dev.anywherelabs.uikit.UIKitDarkColors
 import dev.anywherelabs.uikit.UIKitFont
 import dev.anywherelabs.uikit.UIKitFonts
 import dev.anywherelabs.uikit.UIKitHairline
-import dev.anywherelabs.uikit.UIKitLightColors
 import dev.anywherelabs.uikit.UIKitMetrics
 import dev.anywherelabs.uikit.UIKitMotion
-import dev.anywherelabs.uikit.UIKitMotionSpec
 import dev.anywherelabs.uikit.UIKitSpinner
 import dev.anywherelabs.uikit.UIKitSymbol
 import dev.anywherelabs.uikit.UIKitText
@@ -67,7 +58,6 @@ import dev.anywherelabs.uikit.claimTouches as uikitClaimTouches
 import dev.anywherelabs.uikit.continuousRect as uikitContinuousRect
 import dev.anywherelabs.uikit.glass as uikitGlass
 import dev.anywherelabs.uikit.imeAwareBottomPadding as uikitImeAwareBottomPadding
-import dev.anywherelabs.uikit.iosDropShadow as uikitIosDropShadow
 import dev.anywherelabs.uikit.iosSpring as uikitIosSpring
 import dev.anywherelabs.uikit.pressable as uikitPressable
 import dev.anywherelabs.uikit.rememberRestingBottomSafeInset as uikitRememberRestingBottomSafeInset
@@ -82,9 +72,7 @@ typealias AA = UIKit
 typealias AAFonts = UIKitFonts
 typealias AAMetrics = UIKitMetrics
 typealias AAMotion = UIKitMotion
-typealias GlassKind = dev.anywherelabs.uikit.GlassKind
 typealias GlassMode = dev.anywherelabs.uikit.GlassMode
-typealias GlassSettings = dev.anywherelabs.uikit.GlassSettings
 typealias BackdropFreezeState = dev.anywherelabs.uikit.BackdropFreezeState
 typealias OverlayCount = dev.anywherelabs.uikit.OverlayCount
 typealias GlassOverlayCount = dev.anywherelabs.uikit.GlassOverlayCount
@@ -95,8 +83,6 @@ typealias MenuRequest = dev.anywherelabs.uikit.MenuRequest
 typealias Press = dev.anywherelabs.uikit.Press
 typealias BottomSafeAreaPolicy = UIKitBottomSafeAreaPolicy
 
-val AALightColors: UIKitColors get() = UIKitLightColors
-val AADarkColors: UIKitColors get() = UIKitDarkColors
 val ContinuousCapsule: Shape get() = UIKitContinuousCapsule
 
 val LocalDark get() = UIKitLocalDark
@@ -173,26 +159,14 @@ fun AAHairline(
 ) = UIKitHairline(modifier, indent, endIndent, color)
 
 @Composable
-fun RegisterGlassOverlay() = UIKitRegisterGlassOverlay()
-
-@Composable
 fun Modifier.glass(
     shape: Shape,
-    kind: GlassKind = GlassKind.Regular,
+    kind: dev.anywherelabs.uikit.GlassKind = dev.anywherelabs.uikit.GlassKind.Regular,
     pressed: Float = 0f,
     exportTo: LayerBackdrop? = null,
     blurSize: (() -> Size)? = null,
     fillOverride: Color? = null,
 ): Modifier = uikitGlass(shape, kind, pressed, exportTo, blurSize, fillOverride)
-
-@Composable
-fun Modifier.iosDropShadow(
-    shape: Shape,
-    radius: Dp,
-    offsetY: Dp,
-    color: Color,
-    punchOutInterior: Boolean = true,
-): Modifier = uikitIosDropShadow(shape, radius, offsetY, color, punchOutInterior)
 
 @Composable
 fun GlassButton(
@@ -234,19 +208,8 @@ fun GlassToolbarAction(
 ) = UIKitGlassToolbarAction(symbol, label, interaction, iconSize, enabled, modifier, onClick)
 
 @Composable
-fun GlassCapsule(modifier: Modifier = Modifier, minHeight: Dp, horizontal: Dp, vertical: Dp = 0.dp, content: @Composable () -> Unit) =
-    UIKitGlassCapsule(modifier, minHeight, horizontal, vertical, content)
-
-@Composable
-fun AASwitch(checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) =
-    UIKitGlassSwitch(checked, enabled, onChange)
-
-@Composable
 fun AAMenuHost(request: MenuRequest?, onDismiss: () -> Unit, dismissOnAction: Boolean = true) =
     UIKitMenuHost(request, onDismiss, dismissOnAction)
-
-@Composable
-fun AAModalPortal(content: @Composable () -> Unit) = UIKitModalPortal(content)
 
 @Composable
 fun AAModalPortalHost(portal: AAModalPortalState) = UIKitModalPortalHost(portal)
@@ -284,10 +247,6 @@ fun AASheet(
 @Composable
 fun SheetHeader(title: String, back: Boolean = false, onLeading: () -> Unit) =
     UIKitSheetHeader(title, back, onLeading)
-
-@Composable
-fun SheetLargeTitleHeader(title: String, showCloseButton: Boolean = true, onClose: () -> Unit = {}) =
-    UIKitSheetLargeTitleHeader(title, showCloseButton, onClose)
 
 @Composable
 fun SheetSubpageHeader(title: String, onBack: () -> Unit, subtitle: String? = null, trailingClearance: Dp = 72.dp) =

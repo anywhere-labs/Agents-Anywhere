@@ -74,33 +74,33 @@ import dev.agentsanywhere.v3.ActiveNativeOverlay
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.ComplexWebSheetState
 import dev.agentsanywhere.v3.ToastBanner
-import dev.agentsanywhere.v3.design.AA
-import dev.agentsanywhere.v3.design.AAFonts
-import dev.agentsanywhere.v3.design.AAMenuHost
-import dev.agentsanywhere.v3.design.AAMetrics
-import dev.agentsanywhere.v3.design.AAModalPortal
-import dev.agentsanywhere.v3.design.AAMotion
-import dev.agentsanywhere.v3.design.AASheet
-import dev.agentsanywhere.v3.design.AASpinner
-import dev.agentsanywhere.v3.design.AASymbol
-import dev.agentsanywhere.v3.design.AAText
+import dev.anywherelabs.uikit.UIKit
+import dev.anywherelabs.uikit.UIKitFonts
+import dev.anywherelabs.uikit.MenuHost
+import dev.anywherelabs.uikit.UIKitMetrics
+import dev.anywherelabs.uikit.ModalPortal
+import dev.anywherelabs.uikit.UIKitMotion
+import dev.anywherelabs.uikit.ModalSheet
+import dev.anywherelabs.uikit.UIKitSpinner
+import dev.anywherelabs.uikit.UIKitSymbol
+import dev.anywherelabs.uikit.UIKitText
 import dev.agentsanywhere.v3.design.AATheme
-import dev.agentsanywhere.v3.design.GlassCapsule
-import dev.agentsanywhere.v3.design.GlassCircleButton
-import dev.agentsanywhere.v3.design.GlassKind
-import dev.agentsanywhere.v3.design.LocalDark
-import dev.agentsanywhere.v3.design.LocalWebBackdrop
-import dev.agentsanywhere.v3.design.MenuItem
-import dev.agentsanywhere.v3.design.MenuRequest
-import dev.agentsanywhere.v3.design.Press
-import dev.agentsanywhere.v3.design.RegisterGlassOverlay
-import dev.agentsanywhere.v3.design.SheetHeader
-import dev.agentsanywhere.v3.design.ContinuousCapsule
-import dev.agentsanywhere.v3.design.continuousRect
-import dev.agentsanywhere.v3.design.glass
-import dev.agentsanywhere.v3.design.iosDropShadow
-import dev.agentsanywhere.v3.design.iosSpring
-import dev.agentsanywhere.v3.design.pressable
+import dev.anywherelabs.uikit.GlassCapsule
+import dev.anywherelabs.uikit.GlassCircleButton
+import dev.anywherelabs.uikit.GlassKind
+import dev.anywherelabs.uikit.LocalDark
+import dev.anywherelabs.uikit.LocalWebBackdrop
+import dev.anywherelabs.uikit.MenuItem
+import dev.anywherelabs.uikit.MenuRequest
+import dev.anywherelabs.uikit.Press
+import dev.anywherelabs.uikit.RegisterGlassOverlay
+import dev.anywherelabs.uikit.SheetHeader
+import dev.anywherelabs.uikit.ContinuousCapsule
+import dev.anywherelabs.uikit.continuousRect
+import dev.anywherelabs.uikit.glass
+import dev.anywherelabs.uikit.iosDropShadow
+import dev.anywherelabs.uikit.iosSpring
+import dev.anywherelabs.uikit.pressable
 import dev.agentsanywhere.v3.platform.FileIntentLauncher
 import dev.anywherelabs.uikit.AlertButtonRole
 import dev.anywherelabs.uikit.GlassAlertActionButton
@@ -133,7 +133,15 @@ fun NativeOverlaysHost(state: AppState) {
     // 2. Simple native overlays (confirm / menu / prompt / image viewer)
     when (val ov = state.activeOverlay) {
         null -> Unit
-        is ActiveNativeOverlay.Confirm -> NativeConfirmDialog(ov, state::resolveConfirmOverlay)
+        is ActiveNativeOverlay.Confirm -> GlassConfirmDialog(
+            title = ov.title,
+            message = ov.message,
+            confirmLabel = ov.confirmLabel,
+            cancelLabel = ov.cancelLabel ?: "取消",
+            destructive = ov.destructive,
+            onDismiss = { state.resolveConfirmOverlay(false) },
+            onConfirm = { state.resolveConfirmOverlay(true) },
+        )
         is ActiveNativeOverlay.Menu -> NativeMenuSheet(ov, state::resolveMenuOverlay)
         is ActiveNativeOverlay.Prompt -> NativePromptDialog(ov, state::resolvePromptOverlay)
         is ActiveNativeOverlay.ImageViewer -> NativeImageViewer(state, ov) { state.activeOverlay = null }
@@ -192,8 +200,8 @@ fun NativeOverlaysHost(state: AppState) {
 
 @Composable
 private fun ComplexWebFormSheet(state: AppState, sheet: ComplexWebSheetState?) {
-    AASheet(visible = sheet != null, onDismiss = { state.closeComplexWebSheet() }, allowsLarge = true, initialLarge = true) {
-        val current = sheet ?: return@AASheet
+    ModalSheet(visible = sheet != null, onDismiss = { state.closeComplexWebSheet() }, allowsLarge = true, initialLarge = true) {
+        val current = sheet ?: return@ModalSheet
         val sheetBridge = remember(current.kind) { state.acquireSheetBridge() }
         val dark = LocalDark.current
         val config = LocalConfiguration.current
@@ -225,22 +233,6 @@ private fun ComplexWebFormSheet(state: AppState, sheet: ComplexWebSheetState?) {
 }
 
 @Composable
-private fun NativeConfirmDialog(
-    ov: ActiveNativeOverlay.Confirm,
-    onResolve: (Boolean) -> Unit,
-) {
-    GlassConfirmDialog(
-        title = ov.title,
-        message = ov.message,
-        confirmLabel = ov.confirmLabel,
-        cancelLabel = ov.cancelLabel ?: "取消",
-        destructive = ov.destructive,
-        onDismiss = { onResolve(false) },
-        onConfirm = { onResolve(true) },
-    )
-}
-
-@Composable
 private fun NativeE2eeActionDialog(
     title: String,
     message: String,
@@ -251,17 +243,17 @@ private fun NativeE2eeActionDialog(
     onCancel: () -> Unit,
     onConfirm: () -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val confirmRole = if (destructive) AlertButtonRole.Destructive else AlertButtonRole.Primary
     GlassAlertDialog(maxWidth = 360.dp, dismissEnabled = !pending, onDismiss = onCancel) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            AASymbol("ShieldAlert", size = 19.dp, tint = if (destructive) c.orange else c.label)
-            AAText(title, font = AAFonts.headline, color = c.label, modifier = Modifier.weight(1f))
+            UIKitSymbol("ShieldAlert", size = 19.dp, tint = if (destructive) c.orange else c.label)
+            UIKitText(title, font = UIKitFonts.headline, color = c.label, modifier = Modifier.weight(1f))
         }
-        AAText(message, font = AAFonts.subheadline, color = c.secondaryLabel)
+        UIKitText(message, font = UIKitFonts.subheadline, color = c.secondaryLabel)
         Spacer(Modifier.height(4.dp))
         if (confirmLabel.length > 6 || cancelLabel.length > 6) {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -335,11 +327,11 @@ private fun NativeMenuSheet(
         }
         // `dismissOnAction = false` prevents `onDismiss` (`onResolve(null)`) from firing before
         // `item.action()` (`onResolve(opt.id)`) and prematurely cancelling the WebView `ui.menu` promise.
-        AAMenuHost(request = req, onDismiss = { onResolve(null) }, dismissOnAction = false)
+        MenuHost(request = req, onDismiss = { onResolve(null) }, dismissOnAction = false)
         return
     }
 
-    AASheet(visible = true, onDismiss = { onResolve(null) }, allowsLarge = false) {
+    ModalSheet(visible = true, onDismiss = { onResolve(null) }, allowsLarge = false) {
         SheetHeader(title = ov.title ?: "操作") { onResolve(null) }
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -351,19 +343,19 @@ private fun NativeMenuSheet(
                         .fillMaxWidth()
                         .height(48.dp)
                         .clip(continuousRect(14.dp))
-                        .background(AA.colors.sheetCard)
+                        .background(UIKit.colors.sheetCard)
                         .pressable(Press.Dim, enabled = opt.disabled != true) { onResolve(opt.id) }
                         .padding(horizontal = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    AAText(
+                    UIKitText(
                         opt.label,
-                        font = AAFonts.body,
-                        color = if (opt.destructive == true) AA.colors.red else AA.colors.label,
+                        font = UIKitFonts.body,
+                        color = if (opt.destructive == true) UIKit.colors.red else UIKit.colors.label,
                     )
                     opt.symbol?.let {
-                        AASymbol(it, size = 19.dp, tint = if (opt.destructive == true) AA.colors.red else AA.colors.secondaryLabel)
+                        UIKitSymbol(it, size = 19.dp, tint = if (opt.destructive == true) UIKit.colors.red else UIKit.colors.secondaryLabel)
                     }
                 }
             }
@@ -380,11 +372,11 @@ fun NativeRenameDialog(
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     var input by remember(title, initialValue) { mutableStateOf(initialValue) }
 
     GlassAlertDialog(maxWidth = 360.dp, onDismiss = onDismiss) {
-        AAText(title, font = AAFonts.headline, color = c.label)
+        UIKitText(title, font = UIKitFonts.headline, color = c.label)
         GlassAlertTextField(
             value = input,
             placeholder = placeholder,
@@ -414,13 +406,13 @@ private fun NativePromptDialog(
     ov: ActiveNativeOverlay.Prompt,
     onResolve: (String?) -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     var input by remember(ov.reqId) { mutableStateOf(ov.initialValue.orEmpty()) }
 
     GlassAlertDialog(maxWidth = 360.dp, onDismiss = { onResolve(null) }) {
-        AAText(ov.title, font = AAFonts.headline, color = c.label)
+        UIKitText(ov.title, font = UIKitFonts.headline, color = c.label)
         ov.message?.takeIf { it.isNotBlank() }?.let {
-            AAText(it, font = AAFonts.footnote, color = c.secondaryLabel)
+            UIKitText(it, font = UIKitFonts.footnote, color = c.secondaryLabel)
         }
         GlassAlertTextField(
             value = input,

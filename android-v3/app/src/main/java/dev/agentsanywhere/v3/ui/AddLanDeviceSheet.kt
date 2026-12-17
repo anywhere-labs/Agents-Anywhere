@@ -71,28 +71,27 @@ import dev.agentsanywhere.v3.core.lan.LanPairingStartOutcome
 import dev.agentsanywhere.v3.core.lan.LanPairingUriPayload
 import dev.agentsanywhere.v3.core.lan.LanPeerRecord
 import dev.agentsanywhere.v3.core.security.SasPairingChallenge
-import dev.agentsanywhere.v3.design.AA
-import dev.agentsanywhere.v3.design.AAFont
-import dev.agentsanywhere.v3.design.AAFonts
-import dev.agentsanywhere.v3.design.AAHairline
-import dev.agentsanywhere.v3.design.AAMetrics
-import dev.agentsanywhere.v3.design.AASheet
-import dev.agentsanywhere.v3.design.AASheetNavStack
-import dev.agentsanywhere.v3.design.AASpinner
-import dev.agentsanywhere.v3.design.AASymbol
-import dev.agentsanywhere.v3.design.AAText
+import dev.anywherelabs.uikit.UIKit
+import dev.anywherelabs.uikit.UIKitFont
+import dev.anywherelabs.uikit.UIKitFonts
+import dev.anywherelabs.uikit.UIKitHairline
+import dev.anywherelabs.uikit.UIKitMetrics
+import dev.anywherelabs.uikit.ModalSheet
+import dev.anywherelabs.uikit.UIKitSpinner
+import dev.anywherelabs.uikit.UIKitSymbol
+import dev.anywherelabs.uikit.UIKitText
 import dev.agentsanywhere.v3.design.AATheme
-import dev.agentsanywhere.v3.design.GlassButton
-import dev.agentsanywhere.v3.design.GlassCapsule
-import dev.agentsanywhere.v3.design.LocalDark
-import dev.agentsanywhere.v3.design.Press
-import dev.agentsanywhere.v3.design.SheetInlineRootHeader
-import dev.agentsanywhere.v3.design.SheetLargeTitleHeader
-import dev.agentsanywhere.v3.design.SheetSubpageHeader
-import dev.agentsanywhere.v3.design.ContinuousCapsule
-import dev.agentsanywhere.v3.design.continuousRect
-import dev.agentsanywhere.v3.design.pressable
-import dev.agentsanywhere.v3.design.style
+import dev.anywherelabs.uikit.GlassButton
+import dev.anywherelabs.uikit.GlassCapsule
+import dev.anywherelabs.uikit.LocalDark
+import dev.anywherelabs.uikit.Press
+import dev.anywherelabs.uikit.SheetInlineRootHeader
+import dev.anywherelabs.uikit.SheetLargeTitleHeader
+import dev.anywherelabs.uikit.SheetSubpageHeader
+import dev.anywherelabs.uikit.ContinuousCapsule
+import dev.anywherelabs.uikit.continuousRect
+import dev.anywherelabs.uikit.pressable
+import dev.anywherelabs.uikit.style
 import dev.agentsanywhere.v3.platform.LanNsdDiscovery
 import dev.anywherelabs.uikit.NavigationStackState
 import dev.anywherelabs.uikit.SheetNavigationStack
@@ -142,7 +141,7 @@ private sealed interface LanPairingPhase {
  *   nearby computers (with Anti-Detour greying out) and an optional compact quick-enter card when
  *   opened from `SignInScreen` with previously paired LAN devices.
  * - Fixed bottom 2-button dock: primary「扫码添加设备」and secondary「手动添加」, pushing subpages
- *   with native iOS-style horizontal slide transitions via [AASheetNavStack].
+ *   with native iOS-style horizontal slide transitions via [SheetNavigationStack].
  * - Pushed「手动添加」page provides「地址」+「端口」(default `17420`, also accepting full `IP:端口`
  *   or `aa-lan://v1?...` links),「连接并核对安全码」, and a standalone「粘贴配对链接」button below「或」.
  */
@@ -171,7 +170,7 @@ fun AddLanDeviceSheet(
     var pairingPhase by remember(visible) { mutableStateOf<LanPairingPhase>(LanPairingPhase.Probing("正在连接…")) }
     val isConnectedPhase = currentPage == LanConnectPage.Pairing && pairingPhase is LanPairingPhase.Connected
 
-    AASheet(
+    ModalSheet(
         visible = visible,
         onDismiss = onDismiss,
         allowsLarge = true,
@@ -179,7 +178,7 @@ fun AddLanDeviceSheet(
         initialLarge = true,
         dismissible = !isConnectedPhase,
     ) {
-        val c = AA.colors
+        val c = UIKit.colors
         val dark = LocalDark.current
         val context = LocalContext.current
         val haptics = LocalHapticFeedback.current
@@ -680,7 +679,7 @@ private fun LanNearbyRootContent(
     onOpenScanner: () -> Unit,
     onOpenManual: () -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val existingPeers = state.lanDirectPeers
 
     Column(
@@ -723,7 +722,7 @@ private fun LanNearbyRootContent(
                                 .background(c.groupedFill),
                             contentAlignment = Alignment.Center,
                         ) {
-                            AASymbol("Wifi", size = 16.dp, tint = c.label)
+                            UIKitSymbol("Wifi", size = 16.dp, tint = c.label)
                         }
                         Box(
                             Modifier
@@ -737,16 +736,16 @@ private fun LanNearbyRootContent(
                         )
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        AAText(
+                        UIKitText(
                             "已连接「${existingHost.name}」",
-                            font = AAFonts.subheadline,
+                            font = UIKitFonts.subheadline,
                             weight = 600,
                             color = c.label,
                             maxLines = 1,
                         )
-                        AAText(
+                        UIKitText(
                             "可直接进入工作台继续使用",
-                            font = AAFonts.caption,
+                            font = UIKitFonts.caption,
                             color = c.secondaryLabel,
                             maxLines = 1,
                         )
@@ -755,7 +754,7 @@ private fun LanNearbyRootContent(
                         title = "进入",
                         prominent = true,
                         height = 34.dp,
-                        font = AAFonts.footnote,
+                        font = UIKitFonts.footnote,
                         onClick = onQuickEnterExisting,
                     )
                 }
@@ -767,14 +766,14 @@ private fun LanNearbyRootContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                AAText(
+                UIKitText(
                     "附近的设备",
-                    font = AAFonts.headline,
+                    font = UIKitFonts.headline,
                     weight = 600,
                     color = c.label,
                 )
                 if (scanning) {
-                    AASpinner(13.dp)
+                    UIKitSpinner(13.dp)
                 }
                 Spacer(Modifier.weight(1f))
                 GlassCapsule(
@@ -786,8 +785,8 @@ private fun LanNearbyRootContent(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        AASymbol("RefreshCw", size = 13.dp, tint = c.secondaryLabel)
-                        AAText("重新扫描", font = AAFonts.footnote, weight = 500, color = c.secondaryLabel)
+                        UIKitSymbol("RefreshCw", size = 13.dp, tint = c.secondaryLabel)
+                        UIKitText("重新扫描", font = UIKitFonts.footnote, weight = 500, color = c.secondaryLabel)
                     }
                 }
             }
@@ -802,8 +801,8 @@ private fun LanNearbyRootContent(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.Top,
                 ) {
-                    AASymbol("TriangleAlert", size = 16.dp, tint = c.orange)
-                    AAText(err, font = AAFonts.footnote, color = c.secondaryLabel, modifier = Modifier.weight(1f))
+                    UIKitSymbol("TriangleAlert", size = 16.dp, tint = c.orange)
+                    UIKitText(err, font = UIKitFonts.footnote, color = c.secondaryLabel, modifier = Modifier.weight(1f))
                 }
             }
 
@@ -819,20 +818,20 @@ private fun LanNearbyRootContent(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     if (scanning) {
-                        AASpinner(22.dp)
+                        UIKitSpinner(22.dp)
                     } else {
-                        AASymbol("Wifi", size = 28.dp, tint = c.secondaryLabel)
+                        UIKitSymbol("Wifi", size = 28.dp, tint = c.secondaryLabel)
                     }
-                    AAText(
+                    UIKitText(
                         if (scanning) "正在扫描局域网内的设备…" else "暂未发现附近的设备",
-                        font = AAFonts.subheadline,
+                        font = UIKitFonts.subheadline,
                         weight = 500,
                         color = c.label,
                         align = TextAlign.Center,
                     )
-                    AAText(
+                    UIKitText(
                         "离线模式下也可使用，需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）。在电脑端的「设备设置 › 本地直连」开启「允许局域网连接」后会自动出现；也可点下方扫码或手动添加。",
-                        font = AAFonts.footnote,
+                        font = UIKitFonts.footnote,
                         color = c.secondaryLabel,
                         align = TextAlign.Center,
                     )
@@ -885,16 +884,16 @@ private fun LanNearbyRootContent(
                                 )
                             }
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                AAText(
+                                UIKitText(
                                     svc.displayName,
-                                    font = AAFonts.body,
+                                    font = UIKitFonts.body,
                                     weight = 500,
                                     color = if (blocked) c.secondaryLabel else c.label,
                                     maxLines = 1,
                                 )
-                                AAText(
+                                UIKitText(
                                     subtitle,
-                                    font = AAFonts.footnote,
+                                    font = UIKitFonts.footnote,
                                     color = c.secondaryLabel,
                                     mono = true,
                                     maxLines = 1,
@@ -907,10 +906,10 @@ private fun LanNearbyRootContent(
                                         .background(c.groupedFill)
                                         .padding(horizontal = 9.dp, vertical = 4.dp),
                                 ) {
-                                    AAText("已在设备列表中", font = AAFonts.caption, weight = 500, color = c.secondaryLabel)
+                                    UIKitText("已在设备列表中", font = UIKitFonts.caption, weight = 500, color = c.secondaryLabel)
                                 }
                             } else {
-                                AASymbol("ChevronRight", size = 15.dp, tint = c.secondaryLabel)
+                                UIKitSymbol("ChevronRight", size = 15.dp, tint = c.secondaryLabel)
                             }
                         }
                     }
@@ -971,7 +970,7 @@ private fun LanScannerSubpageContent(
     onCameraError: (String) -> Unit,
     onPasteFromClipboard: () -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     Column(
         Modifier
             .fillMaxSize()
@@ -984,9 +983,9 @@ private fun LanScannerSubpageContent(
             Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            AAText(
+            UIKitText(
                 "在电脑端打开「设备设置 › 本地直连」并开启「允许局域网连接」，扫描屏幕上的配对二维码即可直连并建立端到端加密。",
-                font = AAFonts.subheadline,
+                font = UIKitFonts.subheadline,
                 color = c.secondaryLabel,
             )
 
@@ -1018,7 +1017,7 @@ private fun LanScannerSubpageContent(
                                 horizontal = 14.dp,
                                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
                             ) {
-                                AAText("需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）", font = AAFonts.caption, color = AA.colors.label)
+                                UIKitText("需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）", font = UIKitFonts.caption, color = UIKit.colors.label)
                             }
                         }
                     }
@@ -1028,16 +1027,16 @@ private fun LanScannerSubpageContent(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        AASymbol("ScanQrCode", size = 40.dp, tint = c.label.copy(alpha = 0.85f))
-                        AAText(
+                        UIKitSymbol("ScanQrCode", size = 40.dp, tint = c.label.copy(alpha = 0.85f))
+                        UIKitText(
                             "开启相机以扫描电脑端配对二维码",
-                            font = AAFonts.subheadline,
+                            font = UIKitFonts.subheadline,
                             color = c.label,
                             align = TextAlign.Center,
                         )
-                        AAText(
+                        UIKitText(
                             "需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）。",
-                            font = AAFonts.caption,
+                            font = UIKitFonts.caption,
                             color = c.secondaryLabel,
                             align = TextAlign.Center,
                         )
@@ -1045,7 +1044,7 @@ private fun LanScannerSubpageContent(
                         GlassButton(
                             title = "授权使用相机",
                             prominent = true,
-                            height = AAMetrics.glassButtonHeight,
+                            height = UIKitMetrics.glassButtonHeight,
                             onClick = onRequestCamera,
                         )
                     }
@@ -1060,7 +1059,7 @@ private fun LanScannerSubpageContent(
             )
 
             scannerError?.let { err ->
-                AAText(err, font = AAFonts.footnote, color = c.red, align = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                UIKitText(err, font = UIKitFonts.footnote, color = c.red, align = TextAlign.Center, modifier = Modifier.fillMaxWidth())
             }
         }
         Spacer(Modifier.height(12.dp))
@@ -1079,7 +1078,7 @@ private fun LanManualSubpageContent(
     onSubmitManual: () -> Unit,
     onPastePairingLink: () -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val canConnect = addressInput.trim().isNotEmpty()
 
     Column(
@@ -1095,9 +1094,9 @@ private fun LanManualSubpageContent(
             Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            AAText(
+            UIKitText(
                 "输入电脑地址与端口，离线模式下也可使用，需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）；首次连接需在电脑上核对 8 位安全码。",
-                font = AAFonts.subheadline,
+                font = UIKitFonts.subheadline,
                 color = c.secondaryLabel,
             )
 
@@ -1105,9 +1104,9 @@ private fun LanManualSubpageContent(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                    .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                     .background(c.sheetCard)
-                    .border(0.75.dp, c.separator, continuousRect(AAMetrics.sheetCardCornerRadius)),
+                    .border(0.75.dp, c.separator, continuousRect(UIKitMetrics.sheetCardCornerRadius)),
             ) {
                 Row(
                     Modifier
@@ -1116,18 +1115,18 @@ private fun LanManualSubpageContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    AAText(
+                    UIKitText(
                         "地址",
-                        font = AAFonts.body,
+                        font = UIKitFonts.body,
                         weight = 500,
                         color = c.label,
                         modifier = Modifier.width(44.dp),
                     )
                     Box(Modifier.weight(1f)) {
                         if (addressInput.isEmpty()) {
-                            AAText(
+                            UIKitText(
                                 "192.168.1.42 或 100.88.1.9",
-                                font = AAFonts.body,
+                                font = UIKitFonts.body,
                                 color = c.tertiaryLabel,
                                 mono = true,
                                 maxLines = 1,
@@ -1137,7 +1136,7 @@ private fun LanManualSubpageContent(
                             value = addressInput,
                             onValueChange = onAddressChange,
                             singleLine = true,
-                            textStyle = AAFonts.body.style(color = c.label, mono = true),
+                            textStyle = UIKitFonts.body.style(color = c.label, mono = true),
                             cursorBrush = SolidColor(c.label),
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Uri,
@@ -1147,7 +1146,7 @@ private fun LanManualSubpageContent(
                         )
                     }
                 }
-                AAHairline(indent = 16.dp)
+                UIKitHairline(indent = 16.dp)
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -1155,18 +1154,18 @@ private fun LanManualSubpageContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    AAText(
+                    UIKitText(
                         "端口",
-                        font = AAFonts.body,
+                        font = UIKitFonts.body,
                         weight = 500,
                         color = c.label,
                         modifier = Modifier.width(44.dp),
                     )
                     Box(Modifier.weight(1f)) {
                         if (portInput.isEmpty()) {
-                            AAText(
+                            UIKitText(
                                 LanConstants.DEFAULT_PORT.toString(),
-                                font = AAFonts.body,
+                                font = UIKitFonts.body,
                                 color = c.tertiaryLabel,
                                 mono = true,
                             )
@@ -1175,7 +1174,7 @@ private fun LanManualSubpageContent(
                             value = portInput,
                             onValueChange = onPortChange,
                             singleLine = true,
-                            textStyle = AAFonts.body.style(color = c.label, mono = true),
+                            textStyle = UIKitFonts.body.style(color = c.label, mono = true),
                             cursorBrush = SolidColor(c.label),
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Number,
@@ -1191,9 +1190,9 @@ private fun LanManualSubpageContent(
             }
 
             errorMessage?.let { err ->
-                AAText(
+                UIKitText(
                     err,
-                    font = AAFonts.footnote,
+                    font = UIKitFonts.footnote,
                     color = c.red,
                     modifier = Modifier.padding(horizontal = 4.dp),
                 )
@@ -1215,7 +1214,7 @@ private fun LanManualSubpageContent(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Box(Modifier.weight(1f).height(0.75.dp).background(c.separator))
-                AAText("或", font = AAFonts.footnote, color = c.secondaryLabel)
+                UIKitText("或", font = UIKitFonts.footnote, color = c.secondaryLabel)
                 Box(Modifier.weight(1f).height(0.75.dp).background(c.separator))
             }
 
@@ -1234,10 +1233,10 @@ private fun LanManualSubpageContent(
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                AAText("支持的地址格式", font = AAFonts.caption, weight = 600, color = c.secondaryLabel)
-                AAText(
+                UIKitText("支持的地址格式", font = UIKitFonts.caption, weight = 600, color = c.secondaryLabel)
+                UIKitText(
                     "• 物理局域网：192.168.1.42（默认端口 17420）\n• Tailscale / ZeroTier / WireGuard：100.88.1.9 或 mac.tail123.ts.net\n• IPv6：[fd00::1]，或直接在地址栏粘贴 IP:端口 或 aa-lan://v1?… 配对链接",
-                    font = AAFonts.caption,
+                    font = UIKitFonts.caption,
                     color = c.secondaryLabel,
                 )
             }
@@ -1254,7 +1253,7 @@ private fun LanConfirmUriSubpageContent(
     onConfirmConnect: (displayName: String) -> Unit,
     onCancel: () -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val primaryAddress = payload.endpoints.firstOrNull()?.key
     val displayName = payload.deviceName?.trim()?.takeIf { it.isNotEmpty() }
         ?: primaryAddress
@@ -1273,9 +1272,9 @@ private fun LanConfirmUriSubpageContent(
             Modifier.widthIn(max = 460.dp).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            AAText(
+            UIKitText(
                 "要与「$displayName」建立局域网连接吗？",
-                font = AAFonts.title3,
+                font = UIKitFonts.title3,
                 color = c.secondaryLabel,
             )
 
@@ -1289,7 +1288,7 @@ private fun LanConfirmUriSubpageContent(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    AAText("目标电脑", font = AAFonts.subheadline, weight = 600, color = c.secondaryLabel)
+                    UIKitText("目标电脑", font = UIKitFonts.subheadline, weight = 600, color = c.secondaryLabel)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1305,9 +1304,9 @@ private fun LanConfirmUriSubpageContent(
                             dotOffsetX = 2.dp,
                             dotOffsetY = 1.5.dp,
                         )
-                        AAText(
+                        UIKitText(
                             displayName,
-                            font = AAFonts.body,
+                            font = UIKitFonts.body,
                             weight = 600,
                             color = c.label,
                             maxLines = 1,
@@ -1316,25 +1315,25 @@ private fun LanConfirmUriSubpageContent(
                 }
 
                 if (primaryAddress != null) {
-                    AAHairline()
+                    UIKitHairline()
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        AAText("连接地址", font = AAFonts.subheadline, weight = 600, color = c.secondaryLabel)
+                        UIKitText("连接地址", font = UIKitFonts.subheadline, weight = 600, color = c.secondaryLabel)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            AAText(
+                            UIKitText(
                                 primaryAddress,
-                                font = AAFonts.subheadline,
+                                font = UIKitFonts.subheadline,
                                 color = c.label,
                                 mono = true,
                                 maxLines = 1,
                                 modifier = Modifier.weight(1f, fill = false),
                             )
                             if (extraAddressCount > 0) {
-                                AAText(
+                                UIKitText(
                                     "等 ${payload.endpoints.size} 个地址",
-                                    font = AAFonts.caption,
+                                    font = UIKitFonts.caption,
                                     color = c.secondaryLabel,
                                     maxLines = 1,
                                 )
@@ -1343,10 +1342,10 @@ private fun LanConfirmUriSubpageContent(
                     }
                 }
 
-                AAHairline()
+                UIKitHairline()
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    AAText("保护方式", font = AAFonts.subheadline, weight = 600, color = c.secondaryLabel)
-                    AAText("局域网直连 · 端到端加密", font = AAFonts.subheadline, color = c.label)
+                    UIKitText("保护方式", font = UIKitFonts.subheadline, weight = 600, color = c.secondaryLabel)
+                    UIKitText("局域网直连 · 端到端加密", font = UIKitFonts.subheadline, color = c.label)
                 }
             }
 
@@ -1369,9 +1368,9 @@ private fun LanConfirmUriSubpageContent(
                 )
             }
 
-            AAText(
+            UIKitText(
                 "离线模式下也可使用，需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）；无需登录云端账号，之后随时可在设置中断开连接。",
-                font = AAFonts.footnote,
+                font = UIKitFonts.footnote,
                 color = c.secondaryLabel,
             )
         }
@@ -1393,7 +1392,7 @@ private fun LanPairingSubpageContent(
     onRejectSas: () -> Unit,
     onRetryFailed: (blocked: Boolean) -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     Column(
         Modifier
             .fillMaxSize()
@@ -1409,11 +1408,11 @@ private fun LanPairingSubpageContent(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    AASpinner(28.dp)
-                    AAText(phase.label, font = AAFonts.headline, color = c.label, align = TextAlign.Center)
-                    AAText(
+                    UIKitSpinner(28.dp)
+                    UIKitText(phase.label, font = UIKitFonts.headline, color = c.label, align = TextAlign.Center)
+                    UIKitText(
                         "正在确认目标电脑可达并核验设备身份…",
-                        font = AAFonts.subheadline,
+                        font = UIKitFonts.subheadline,
                         color = c.secondaryLabel,
                         align = TextAlign.Center,
                     )
@@ -1426,25 +1425,25 @@ private fun LanPairingSubpageContent(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    AASymbol("ShieldCheck", size = 40.dp, tint = c.green)
-                    AAText(
+                    UIKitSymbol("ShieldCheck", size = 40.dp, tint = c.green)
+                    UIKitText(
                         "请在「${phase.deviceName}」上允许配对",
-                        font = AAFonts.title3,
+                        font = UIKitFonts.title3,
                         weight = 700,
                         color = c.label,
                         align = TextAlign.Center,
                     )
-                    AAText(
+                    UIKitText(
                         "电脑屏幕上会弹出配对提示，点击「允许配对」后会显示 8 位安全码。",
-                        font = AAFonts.subheadline,
+                        font = UIKitFonts.subheadline,
                         color = c.secondaryLabel,
                         align = TextAlign.Center,
                     )
                     GlassCapsule(minHeight = 30.dp, horizontal = 12.dp) {
-                        AAText(phase.endpoint.displayBadgeLabel(), font = AAFonts.caption, color = c.secondaryLabel, mono = true)
+                        UIKitText(phase.endpoint.displayBadgeLabel(), font = UIKitFonts.caption, color = c.secondaryLabel, mono = true)
                     }
                     Spacer(Modifier.height(4.dp))
-                    AASpinner(22.dp)
+                    UIKitSpinner(22.dp)
                     GlassButton(
                         title = "取消",
                         height = 42.dp,
@@ -1460,36 +1459,36 @@ private fun LanPairingSubpageContent(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    AASymbol("ShieldCheck", size = 38.dp, tint = c.green)
-                    AAText(
+                    UIKitSymbol("ShieldCheck", size = 38.dp, tint = c.green)
+                    UIKitText(
                         "核对「${phase.deviceName}」的安全码",
-                        font = AAFonts.title3,
+                        font = UIKitFonts.title3,
                         weight = 700,
                         color = c.label,
                         align = TextAlign.Center,
                     )
-                    AAText(
+                    UIKitText(
                         if (phase.remoteApproved) {
                             "电脑端已确认，核对一致后点击下方按钮即可完成连接。"
                         } else {
                             "请确认电脑与手机显示的 8 位安全码完全一致，并在电脑端点击确认。"
                         },
-                        font = AAFonts.subheadline,
+                        font = UIKitFonts.subheadline,
                         color = if (phase.remoteApproved) c.green else c.secondaryLabel,
                         align = TextAlign.Center,
                     )
                     Box(
                         Modifier
                             .fillMaxWidth()
-                            .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                            .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                             .background(c.sheetCard)
-                            .border(0.75.dp, c.separator, continuousRect(AAMetrics.sheetCardCornerRadius))
+                            .border(0.75.dp, c.separator, continuousRect(UIKitMetrics.sheetCardCornerRadius))
                             .padding(vertical = 18.dp, horizontal = 16.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        AAText(
+                        UIKitText(
                             formatted,
-                            font = AAFont(size = 36f, lineHeight = 42f, weight = 700),
+                            font = UIKitFont(size = 36f, lineHeight = 42f, weight = 700),
                             color = c.label,
                             mono = true,
                         )
@@ -1509,21 +1508,21 @@ private fun LanPairingSubpageContent(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            AAText(
+                            UIKitText(
                                 if (showFingerprint) "收起安全指纹" else "查看安全指纹",
-                                font = AAFonts.caption,
+                                font = UIKitFonts.caption,
                                 color = c.secondaryLabel,
                             )
-                            AASymbol(
+                            UIKitSymbol(
                                 if (showFingerprint) "ChevronUp" else "ChevronDown",
                                 size = 13.dp,
                                 tint = c.secondaryLabel,
                             )
                         }
                         AnimatedVisibility(visible = showFingerprint) {
-                            AAText(
+                            UIKitText(
                                 phase.challenge.fingerprint,
-                                font = AAFonts.caption2,
+                                font = UIKitFonts.caption2,
                                 color = c.secondaryLabel,
                                 mono = true,
                                 align = TextAlign.Center,
@@ -1537,10 +1536,10 @@ private fun LanPairingSubpageContent(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.padding(vertical = 8.dp),
                         ) {
-                            AASpinner(18.dp)
-                            AAText(
+                            UIKitSpinner(18.dp)
+                            UIKitText(
                                 if (phase.remoteApproved) "正在建立端到端加密连接…" else "已确认，等待电脑端点击确认…",
-                                font = AAFonts.subheadline,
+                                font = UIKitFonts.subheadline,
                                 color = c.secondaryLabel,
                             )
                         }
@@ -1585,21 +1584,21 @@ private fun LanPairingSubpageContent(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    AASymbol(
+                    UIKitSymbol(
                         if (phase.blocked) "ShieldAlert" else "WifiOff",
                         size = 40.dp,
                         tint = if (phase.blocked) c.orange else c.red,
                     )
-                    AAText(
+                    UIKitText(
                         phase.title,
-                        font = AAFonts.title3,
+                        font = UIKitFonts.title3,
                         weight = 700,
                         color = c.label,
                         align = TextAlign.Center,
                     )
-                    AAText(
+                    UIKitText(
                         phase.message,
-                        font = AAFonts.subheadline,
+                        font = UIKitFonts.subheadline,
                         color = c.secondaryLabel,
                         align = TextAlign.Center,
                     )

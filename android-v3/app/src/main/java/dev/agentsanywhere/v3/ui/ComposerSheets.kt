@@ -64,29 +64,34 @@ import dev.agentsanywhere.v3.core.generated.FsEntry
 import dev.agentsanywhere.v3.core.generated.SubscriptionUsageResponse
 import dev.agentsanywhere.v3.core.sync.SubscriptionUsageEntry
 import dev.agentsanywhere.v3.core.sync.SubscriptionUsageStore
-import dev.agentsanywhere.v3.design.AA
-import dev.agentsanywhere.v3.design.AAFonts
-import dev.agentsanywhere.v3.design.AAHairline
-import dev.agentsanywhere.v3.design.AAMetrics
-import dev.agentsanywhere.v3.design.AASheet
-import dev.agentsanywhere.v3.design.AASheetNavStack
-import dev.agentsanywhere.v3.design.AASpinner
-import dev.agentsanywhere.v3.design.AASwitch
-import dev.agentsanywhere.v3.design.AASymbol
-import dev.agentsanywhere.v3.design.AAText
-import dev.agentsanywhere.v3.design.ContinuousCapsule
-import dev.agentsanywhere.v3.design.GlassButton
-import dev.agentsanywhere.v3.design.LocalDark
-import dev.agentsanywhere.v3.design.Press
-import dev.agentsanywhere.v3.design.SheetHeader
-import dev.agentsanywhere.v3.design.SheetInlineRootHeader
-import dev.agentsanywhere.v3.design.SheetSubpageHeader
-import dev.agentsanywhere.v3.design.continuousRect
-import dev.agentsanywhere.v3.design.iosDropShadow
-import dev.agentsanywhere.v3.design.pressable
-import dev.agentsanywhere.v3.design.style
+import dev.anywherelabs.uikit.UIKit
+import dev.anywherelabs.uikit.UIKitFonts
+import dev.anywherelabs.uikit.UIKitHairline
+import dev.anywherelabs.uikit.UIKitMetrics
+import dev.anywherelabs.uikit.ModalSheet
+import dev.anywherelabs.uikit.SheetNavigationStack
+import dev.anywherelabs.uikit.UIKitSpinner
+import dev.anywherelabs.uikit.GlassSwitch
+import dev.anywherelabs.uikit.UIKitSymbol
+import dev.anywherelabs.uikit.UIKitText
+import dev.anywherelabs.uikit.ContinuousCapsule
+import dev.anywherelabs.uikit.GlassButton
+import dev.anywherelabs.uikit.LocalDark
+import dev.anywherelabs.uikit.Press
+import dev.anywherelabs.uikit.SheetHeader
+import dev.anywherelabs.uikit.SheetInlineRootHeader
+import dev.anywherelabs.uikit.SheetSubpageHeader
+import dev.anywherelabs.uikit.continuousRect
+import dev.anywherelabs.uikit.iosDropShadow
+import dev.anywherelabs.uikit.pressable
+import dev.anywherelabs.uikit.style
 import dev.anywherelabs.uikit.GlassProgressBar
 import dev.anywherelabs.uikit.GlassSearchField
+import dev.anywherelabs.uikit.GroupedActionRow
+import dev.anywherelabs.uikit.GroupedDivider
+import dev.anywherelabs.uikit.GroupedNavigationRow
+import dev.anywherelabs.uikit.GroupedSection
+import dev.anywherelabs.uikit.GroupedValueRow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -209,14 +214,14 @@ fun ModelAndThinkingSheet(
         else -> "选项"
     }
 
-    AASheet(visible = visible, onDismiss = onDismiss, allowsLarge = true) {
-        val c = AA.colors
+    ModalSheet(visible = visible, onDismiss = onDismiss, allowsLarge = true) {
+        val c = UIKit.colors
         val dark = LocalDark.current
         val hairline = if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.07f)
 
         BackHandler(enabled = subpage != OptionsSubpage.Root) { subpage = OptionsSubpage.Root }
 
-        AASheetNavStack(
+        SheetNavigationStack(
             currentPage = subpage,
             depth = if (subpage == OptionsSubpage.Root) 0 else 1,
             onClose = onDismiss,
@@ -269,7 +274,7 @@ fun ModelAndThinkingSheet(
                                 Column(
                                     Modifier
                                         .fillMaxWidth()
-                                        .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                                        .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                                         .background(c.sheetCard),
                                 ) {
                                     var rowCount = 0
@@ -277,9 +282,9 @@ fun ModelAndThinkingSheet(
                                         val cleanLabel = ComposerSelectionPartition.cleanModelName(
                                             ComposerSelectionPartition.displayLabel(model),
                                         )
-                                        OptionsNavRow(
+                                        GroupedNavigationRow(
                                             symbol = "Sparkles",
-                                            iconTint = c.secondaryLabel,
+                                            symbolTint = c.secondaryLabel,
                                             title = model.label.ifBlank { "模型" },
                                             value = cleanLabel,
                                             enabled = model.disabled != true,
@@ -291,7 +296,7 @@ fun ModelAndThinkingSheet(
                                     }
 
                                     partition.thought?.let { thought ->
-                                        if (rowCount > 0) AAHairline(indent = 50.dp, color = hairline)
+                                        if (rowCount > 0) UIKitHairline(indent = 50.dp, color = hairline)
                                         EffortSliderRow(
                                             thought = thought,
                                             onChange = { next ->
@@ -302,16 +307,16 @@ fun ModelAndThinkingSheet(
                                     }
 
                                     partition.mode?.let { mode ->
-                                        if (rowCount > 0) AAHairline(indent = 50.dp, color = hairline)
+                                        if (rowCount > 0) UIKitHairline(indent = 50.dp, color = hairline)
                                         val cur = ComposerSelectionPartition.currentStringValue(mode)
                                         val level = ComposerModeLevel.resolve(cur)
                                         val curLabel = ComposerSelectionPartition.displayLabel(mode)
-                                        OptionsNavRow(
+                                        GroupedNavigationRow(
                                             symbol = level.symbolName,
-                                            iconTint = if (level.isElevatedWarning) c.orange else c.secondaryLabel,
+                                            symbolTint = if (level.isElevatedWarning) c.orange else c.secondaryLabel,
                                             title = mode.label.ifBlank { "权限" },
                                             value = curLabel,
-                                            valueTint = if (level.isElevatedWarning) c.orange else c.secondaryLabel,
+                                            valueColor = if (level.isElevatedWarning) c.orange else c.secondaryLabel,
                                             enabled = mode.disabled != true && !mode.options.isNullOrEmpty(),
                                             onClick = { subpage = OptionsSubpage.PermissionList(mode) },
                                         )
@@ -324,7 +329,7 @@ fun ModelAndThinkingSheet(
                                 Column(
                                     Modifier
                                         .fillMaxWidth()
-                                        .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                                        .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                                         .background(c.sheetCard)
                                         .padding(horizontal = 16.dp, vertical = 14.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -350,7 +355,7 @@ fun ModelAndThinkingSheet(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                                         ) {
-                                            AASymbol(
+                                            UIKitSymbol(
                                                 "ChevronDown",
                                                 size = 15.dp,
                                                 tint = c.secondaryLabel,
@@ -358,10 +363,10 @@ fun ModelAndThinkingSheet(
                                                     .width(22.dp)
                                                     .graphicsLayer { rotationZ = if (usageExpanded) 0f else -90f },
                                             )
-                                            AAText("订阅用量", font = AAFonts.body, color = c.label)
+                                            UIKitText("订阅用量", font = UIKitFonts.body, color = c.label)
                                             val plan = usageEntry.usage?.plan?.takeIf { it.isNotBlank() }
                                             if (usageExpanded && plan != null) {
-                                                AAText("· $plan", font = AAFonts.subheadline, color = c.secondaryLabel, maxLines = 1)
+                                                UIKitText("· $plan", font = UIKitFonts.subheadline, color = c.secondaryLabel, maxLines = 1)
                                             }
                                         }
                                         if (usageExpanded) {
@@ -369,9 +374,9 @@ fun ModelAndThinkingSheet(
                                             if (validUsage != null) {
                                                 val queriedAtMs = validUsage.queriedAt.toLong()
                                                 val refNow = maxOf(usageClockMs, queriedAtMs, usageEntry.fetchedAt, usageEntry.liveAt)
-                                                AAText(
+                                                UIKitText(
                                                     SubscriptionUsageStore.formatUsageAgeZh(queriedAtMs, refNow),
-                                                    font = AAFonts.caption,
+                                                    font = UIKitFonts.caption,
                                                     color = c.secondaryLabel,
                                                     mono = true,
                                                     maxLines = 1,
@@ -390,9 +395,9 @@ fun ModelAndThinkingSheet(
                                                 contentAlignment = Alignment.Center,
                                             ) {
                                                 if (usageEntry.loading) {
-                                                    AASpinner(14.dp)
+                                                    UIKitSpinner(14.dp)
                                                 } else {
-                                                    AASymbol("RefreshCw", size = 15.dp, tint = c.secondaryLabel)
+                                                    UIKitSymbol("RefreshCw", size = 15.dp, tint = c.secondaryLabel)
                                                 }
                                             }
                                         }
@@ -413,16 +418,16 @@ fun ModelAndThinkingSheet(
                                 Column(
                                     Modifier
                                         .fillMaxWidth()
-                                        .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                                        .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                                         .background(c.sheetCard)
                                         .padding(horizontal = 16.dp, vertical = 14.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        AAText("上下文用量", font = AAFonts.body, color = c.label)
-                                        AAText(
+                                        UIKitText("上下文用量", font = UIKitFonts.body, color = c.label)
+                                        UIKitText(
                                             "${used / 1000}k / ${limit / 1000}k ($pct%)",
-                                            font = AAFonts.subheadline,
+                                            font = UIKitFonts.subheadline,
                                             color = if (pct >= 85) c.red else c.secondaryLabel,
                                             mono = true,
                                         )
@@ -447,9 +452,9 @@ fun ModelAndThinkingSheet(
                             // Section 4: Extra Options (`partition.rest`)
                             if (partition.rest.isNotEmpty()) {
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    AAText(
+                                    UIKitText(
                                         "选项",
-                                        font = AAFonts.footnote,
+                                        font = UIKitFonts.footnote,
                                         color = c.secondaryLabel,
                                         modifier = Modifier.padding(horizontal = 12.dp),
                                     )
@@ -461,7 +466,7 @@ fun ModelAndThinkingSheet(
                                     ) {
                                         partition.rest.forEachIndexed { idx, sel ->
                                             if (idx > 0) {
-                                                AAHairline(indent = 16.dp, color = hairline)
+                                                UIKitHairline(indent = 16.dp, color = hairline)
                                             }
                                             ExtraOptionRow(
                                                 sel = sel,
@@ -484,7 +489,7 @@ fun ModelAndThinkingSheet(
                                         .background(c.sheetCard)
                                         .padding(16.dp),
                                 ) {
-                                    AAText("当前 Agent 暂无可调整的选项", font = AAFonts.subheadline, color = c.secondaryLabel)
+                                    UIKitText("当前 Agent 暂无可调整的选项", font = UIKitFonts.subheadline, color = c.secondaryLabel)
                                 }
                             }
                         }
@@ -532,41 +537,12 @@ fun ModelAndThinkingSheet(
 }
 
 @Composable
-private fun OptionsNavRow(
-    symbol: String,
-    iconTint: Color,
-    title: String,
-    value: String,
-    valueTint: Color = AA.colors.secondaryLabel,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-) {
-    val c = AA.colors
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .alpha(if (enabled) 1f else 0.45f)
-            .pressable(Press.Dim, enabled = enabled, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) {
-            AASymbol(symbol, size = 18.dp, tint = iconTint)
-        }
-        AAText(title, font = AAFonts.body, color = c.label, maxLines = 1, modifier = Modifier.weight(1f))
-        AAText(value, font = AAFonts.subheadline, color = valueTint, maxLines = 1)
-        AASymbol("ChevronRight", size = 14.dp, tint = c.tertiaryLabel)
-    }
-}
-
-@Composable
 private fun ModelSelectionListSections(
     selection: AapSelection,
     hairline: Color,
     onPick: (String) -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val haptics = LocalHapticFeedback.current
     val groups = remember(selection.options) { ComposerSelectionPartition.groupedOptions(selection) }
     val current = ComposerSelectionPartition.currentStringValue(selection)
@@ -575,9 +551,9 @@ private fun ModelSelectionListSections(
     groups.forEach { (groupName, opts) ->
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (showGroupHeaders && !groupName.isNullOrBlank()) {
-                AAText(
+                UIKitText(
                     groupName,
-                    font = AAFonts.footnote,
+                    font = UIKitFonts.footnote,
                     color = c.secondaryLabel,
                     modifier = Modifier.padding(horizontal = 12.dp),
                 )
@@ -589,7 +565,7 @@ private fun ModelSelectionListSections(
                     .background(c.sheetCard),
             ) {
                 opts.forEachIndexed { idx, opt ->
-                    if (idx > 0) AAHairline(indent = 16.dp, color = hairline)
+                    if (idx > 0) UIKitHairline(indent = 16.dp, color = hairline)
                     val selected = opt.value == current
                     Row(
                         Modifier
@@ -605,19 +581,19 @@ private fun ModelSelectionListSections(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            AAText(
+                            UIKitText(
                                 ComposerSelectionPartition.cleanModelName(opt.label),
-                                font = AAFonts.body,
+                                font = UIKitFonts.body,
                                 weight = if (selected) 600 else 400,
                                 color = c.label,
                                 maxLines = 2,
                             )
                             opt.description?.takeIf { it.isNotBlank() }?.let { desc ->
-                                AAText(desc, font = AAFonts.caption, color = c.secondaryLabel, maxLines = 2)
+                                UIKitText(desc, font = UIKitFonts.caption, color = c.secondaryLabel, maxLines = 2)
                             }
                         }
                         if (selected) {
-                            AASymbol("Check", size = 16.dp, tint = c.label)
+                            UIKitSymbol("Check", size = 16.dp, tint = c.label)
                         }
                     }
                 }
@@ -632,7 +608,7 @@ private fun PermissionSelectionListCard(
     hairline: Color,
     onPick: (String) -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val haptics = LocalHapticFeedback.current
     val current = ComposerSelectionPartition.currentStringValue(selection)
     val options = selection.options.orEmpty()
@@ -645,7 +621,7 @@ private fun PermissionSelectionListCard(
                 .background(c.sheetCard),
         ) {
             options.forEachIndexed { idx, opt ->
-                if (idx > 0) AAHairline(indent = 50.dp, color = hairline)
+                if (idx > 0) UIKitHairline(indent = 50.dp, color = hairline)
                 val selected = opt.value == current
                 val level = ComposerModeLevel.resolve(opt.value)
                 Row(
@@ -662,34 +638,34 @@ private fun PermissionSelectionListCard(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) {
-                        AASymbol(
+                        UIKitSymbol(
                             level.symbolName,
                             size = 18.dp,
                             tint = if (level.isElevatedWarning) c.orange else c.secondaryLabel,
                         )
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        AAText(
+                        UIKitText(
                             opt.label,
-                            font = AAFonts.body,
+                            font = UIKitFonts.body,
                             weight = if (selected) 600 else 400,
                             color = c.label,
                             maxLines = 2,
                         )
                         opt.description?.takeIf { it.isNotBlank() }?.let { desc ->
-                            AAText(desc, font = AAFonts.caption, color = c.secondaryLabel)
+                            UIKitText(desc, font = UIKitFonts.caption, color = c.secondaryLabel)
                         }
                     }
                     if (selected) {
-                        AASymbol("Check", size = 16.dp, tint = c.label)
+                        UIKitSymbol("Check", size = 16.dp, tint = c.label)
                     }
                 }
             }
         }
         if (selection.disabled == true && !selection.disabledReason.isNullOrBlank()) {
-            AAText(
+            UIKitText(
                 selection.disabledReason.orEmpty(),
-                font = AAFonts.footnote,
+                font = UIKitFonts.footnote,
                 color = c.secondaryLabel,
                 modifier = Modifier.padding(horizontal = 12.dp),
             )
@@ -703,7 +679,7 @@ private fun MultiSelectionListCard(
     hairline: Color,
     onToggle: (List<String>) -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val haptics = LocalHapticFeedback.current
     val options = selection.options.orEmpty()
     val selected = (selection.values ?: listOfNotNull(selection.stringValue)).toSet()
@@ -730,12 +706,12 @@ private fun MultiSelectionListCard(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    AAText(opt.label, font = AAFonts.body, weight = if (checked) 600 else 400, color = c.label, maxLines = 2)
+                    UIKitText(opt.label, font = UIKitFonts.body, weight = if (checked) 600 else 400, color = c.label, maxLines = 2)
                     opt.description?.takeIf { it.isNotBlank() }?.let { desc ->
-                        AAText(desc, font = AAFonts.caption, color = c.secondaryLabel, maxLines = 2)
+                        UIKitText(desc, font = UIKitFonts.caption, color = c.secondaryLabel, maxLines = 2)
                     }
                 }
-                if (checked) AASymbol("Check", size = 16.dp, tint = c.label)
+                if (checked) UIKitSymbol("Check", size = 16.dp, tint = c.label)
             }
         }
     }
@@ -748,7 +724,7 @@ private fun ExtraOptionRow(
     onOpenSingle: () -> Unit,
     onOpenMulti: () -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val switchPair = remember(sel) { ComposerSelectionPartition.switchPair(sel) }
     when {
         sel.kind == "toggle" -> {
@@ -759,8 +735,8 @@ private fun ExtraOptionRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                AAText(sel.label, font = AAFonts.body, color = c.label, modifier = Modifier.weight(1f))
-                AASwitch(
+                UIKitText(sel.label, font = UIKitFonts.body, color = c.label, modifier = Modifier.weight(1f))
+                GlassSwitch(
                     checked = sel.boolValue == true,
                     enabled = sel.disabled != true,
                     onChange = { onUpdate(AapSelectionUpdate.Toggle(it)) },
@@ -776,8 +752,8 @@ private fun ExtraOptionRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                AAText(sel.label, font = AAFonts.body, color = c.label, modifier = Modifier.weight(1f))
-                AASwitch(
+                UIKitText(sel.label, font = UIKitFonts.body, color = c.label, modifier = Modifier.weight(1f))
+                GlassSwitch(
                     checked = isOn,
                     enabled = sel.disabled != true,
                     onChange = { onUpdate(AapSelectionUpdate.Text(if (it) switchPair.first else switchPair.second)) },
@@ -792,9 +768,9 @@ private fun ExtraOptionRow(
                 1 -> options.firstOrNull { it.value == selected.first() }?.label ?: selected.first()
                 else -> "${selected.size}"
             }
-            OptionsNavRow(
+            GroupedNavigationRow(
                 symbol = "SlidersHorizontal",
-                iconTint = c.secondaryLabel,
+                symbolTint = c.secondaryLabel,
                 title = sel.label,
                 value = summary,
                 enabled = sel.disabled != true && options.isNotEmpty(),
@@ -804,9 +780,9 @@ private fun ExtraOptionRow(
         else -> {
             val options = sel.options.orEmpty()
             val summary = ComposerSelectionPartition.cleanModelName(ComposerSelectionPartition.displayLabel(sel))
-            OptionsNavRow(
+            GroupedNavigationRow(
                 symbol = "SlidersHorizontal",
-                iconTint = c.secondaryLabel,
+                symbolTint = c.secondaryLabel,
                 title = sel.label,
                 value = summary,
                 enabled = sel.disabled != true && options.isNotEmpty(),
@@ -822,7 +798,7 @@ private fun EffortSliderRow(
     thought: AapSelection,
     onChange: (String) -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val options = thought.options.orEmpty()
     val current = ComposerSelectionPartition.currentStringValue(thought)
     val activeLabel = ComposerSelectionPartition.displayLabel(thought)
@@ -839,10 +815,10 @@ private fun EffortSliderRow(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) {
-                AASymbol("Zap", size = 18.dp, tint = c.secondaryLabel)
+                UIKitSymbol("Zap", size = 18.dp, tint = c.secondaryLabel)
             }
-            AAText(thought.label.ifBlank { "思考" }, font = AAFonts.body, color = c.label, modifier = Modifier.weight(1f))
-            AAText(activeLabel, font = AAFonts.subheadline, color = c.secondaryLabel, maxLines = 1)
+            UIKitText(thought.label.ifBlank { "思考" }, font = UIKitFonts.body, color = c.label, modifier = Modifier.weight(1f))
+            UIKitText(activeLabel, font = UIKitFonts.subheadline, color = c.secondaryLabel, maxLines = 1)
         }
 
         if (options.isNotEmpty()) {
@@ -863,7 +839,7 @@ private fun WebAlignedEffortSlider(
     disabled: Boolean,
     onChange: (String) -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val dark = LocalDark.current
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
@@ -989,8 +965,8 @@ private fun WebAlignedEffortSlider(
 
         if (options.size >= 2) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                AAText(options.first().label, font = AAFonts.caption2, color = c.secondaryLabel)
-                AAText(options.last().label, font = AAFonts.caption2, color = c.secondaryLabel)
+                UIKitText(options.first().label, font = UIKitFonts.caption2, color = c.secondaryLabel)
+                UIKitText(options.last().label, font = UIKitFonts.caption2, color = c.secondaryLabel)
             }
         }
     }
@@ -1000,13 +976,13 @@ private fun WebAlignedEffortSlider(
 private fun SubscriptionUsageBody(
     entry: SubscriptionUsageEntry,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val resp = entry.response
     val u = resp?.usage
 
     when {
         u == null && entry.error != null -> {
-            AAText("无法获取用量：${entry.error}", font = AAFonts.footnote, color = c.secondaryLabel)
+            UIKitText("无法获取用量：${entry.error}", font = UIKitFonts.footnote, color = c.secondaryLabel)
         }
         u == null -> {
             Row(
@@ -1014,18 +990,18 @@ private fun SubscriptionUsageBody(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                AASpinner(15.dp)
-                AAText("正在获取订阅用量…", font = AAFonts.footnote, color = c.secondaryLabel)
+                UIKitSpinner(15.dp)
+                UIKitText("正在获取订阅用量…", font = UIKitFonts.footnote, color = c.secondaryLabel)
             }
         }
-        u.status == "signed_out" -> AAText("未登录订阅账号。", font = AAFonts.footnote, color = c.secondaryLabel)
-        u.status == "expired" -> AAText("登录已过期。", font = AAFonts.footnote, color = c.secondaryLabel)
-        u.status == "refresh_pending" -> AAText("凭据已过期，下次使用后自动刷新。", font = AAFonts.footnote, color = c.secondaryLabel)
-        u.status == "error" -> AAText("无法获取用量：${u.error.orEmpty()}", font = AAFonts.footnote, color = c.secondaryLabel)
+        u.status == "signed_out" -> UIKitText("未登录订阅账号。", font = UIKitFonts.footnote, color = c.secondaryLabel)
+        u.status == "expired" -> UIKitText("登录已过期。", font = UIKitFonts.footnote, color = c.secondaryLabel)
+        u.status == "refresh_pending" -> UIKitText("凭据已过期，下次使用后自动刷新。", font = UIKitFonts.footnote, color = c.secondaryLabel)
+        u.status == "error" -> UIKitText("无法获取用量：${u.error.orEmpty()}", font = UIKitFonts.footnote, color = c.secondaryLabel)
         u.windows.isEmpty() -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            AAText("当前套餐无用量限制。", font = AAFonts.footnote, color = c.secondaryLabel)
+            UIKitText("当前套餐无用量限制。", font = UIKitFonts.footnote, color = c.secondaryLabel)
             if (entry.error != null) {
-                AAText("无法获取用量：${entry.error}", font = AAFonts.caption2, color = c.secondaryLabel)
+                UIKitText("无法获取用量：${entry.error}", font = UIKitFonts.caption2, color = c.secondaryLabel)
             }
         }
         else -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1035,15 +1011,15 @@ private fun SubscriptionUsageBody(
                 val resetLabel = formatUsageResetLabel(win.resetsAt)
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        AAText(
+                        UIKitText(
                             usageWindowDisplayName(win.name),
-                            font = AAFonts.subheadline,
+                            font = UIKitFonts.subheadline,
                             color = c.label,
                             modifier = Modifier.weight(1f),
                         )
-                        AAText(
+                        UIKitText(
                             if (resetLabel != null) "已用 $pct% · $resetLabel" else "已用 $pct%",
-                            font = AAFonts.caption,
+                            font = UIKitFonts.caption,
                             color = if (pct >= 90) c.red else c.secondaryLabel,
                             tabularNums = true,
                         )
@@ -1056,9 +1032,9 @@ private fun SubscriptionUsageBody(
                 }
             }
             if (entry.error != null) {
-                AAText(
+                UIKitText(
                     "无法获取用量：${entry.error}",
-                    font = AAFonts.caption2,
+                    font = UIKitFonts.caption2,
                     color = c.secondaryLabel,
                     maxLines = 2,
                 )
@@ -1105,8 +1081,8 @@ fun DeviceFilePickerSheet(
     onPickFile: (path: String, filename: String, sizeBytes: Long) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AASheet(visible = visible, onDismiss = onDismiss, allowsLarge = true, allowsMedium = true, initialLarge = false) {
-        val c = AA.colors
+    ModalSheet(visible = visible, onDismiss = onDismiss, allowsLarge = true, allowsMedium = true, initialLarge = false) {
+        val c = UIKit.colors
         val dark = LocalDark.current
         val haptics = LocalHapticFeedback.current
         val hairline = if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.07f)
@@ -1184,8 +1160,8 @@ fun DeviceFilePickerSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                AASymbol("Folder", size = 14.dp, tint = c.secondaryLabel)
-                AAText(currentPath, font = AAFonts.caption, color = c.secondaryLabel, mono = true, maxLines = 1)
+                UIKitSymbol("Folder", size = 14.dp, tint = c.secondaryLabel)
+                UIKitText(currentPath, font = UIKitFonts.caption, color = c.secondaryLabel, mono = true, maxLines = 1)
             }
             GlassSearchField(
                 value = searchText,
@@ -1208,25 +1184,25 @@ fun DeviceFilePickerSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    AASpinner(16.dp)
-                    AAText("正在读取设备文件…", font = AAFonts.footnote, color = c.secondaryLabel)
+                    UIKitSpinner(16.dp)
+                    UIKitText("正在读取设备文件…", font = UIKitFonts.footnote, color = c.secondaryLabel)
                 }
                 errorMessage != null && displayedEntries.isEmpty() -> Column(
                     Modifier
                         .fillMaxWidth()
-                        .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                        .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                         .background(c.sheetCard)
                         .padding(18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    AAText(if (isSearchActive) "搜索文件失败" else "无法读取目录", font = AAFonts.body, weight = 600, color = c.label)
-                    AAText(errorMessage.orEmpty(), font = AAFonts.footnote, color = c.secondaryLabel, align = TextAlign.Center)
+                    UIKitText(if (isSearchActive) "搜索文件失败" else "无法读取目录", font = UIKitFonts.body, weight = 600, color = c.label)
+                    UIKitText(errorMessage.orEmpty(), font = UIKitFonts.footnote, color = c.secondaryLabel, align = TextAlign.Center)
                     GlassButton(
                         title = "重试",
                         symbol = "RefreshCw",
                         height = 40.dp,
-                        font = AAFonts.footnote,
+                        font = UIKitFonts.footnote,
                         onClick = { reloadNonce += 1 },
                     )
                 }
@@ -1251,28 +1227,28 @@ fun DeviceFilePickerSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                AASymbol("ArrowLeft", size = 15.dp, tint = c.secondaryLabel)
-                                AAText("返回上一级", font = AAFonts.subheadline, color = c.label)
+                                UIKitSymbol("ArrowLeft", size = 15.dp, tint = c.secondaryLabel)
+                                UIKitText("返回上一级", font = UIKitFonts.subheadline, color = c.label)
                             }
                             rowIdx++
                         }
 
                         if (displayedEntries.isEmpty()) {
-                            if (rowIdx > 0) AAHairline(indent = 16.dp, color = hairline)
-                            AAText(
+                            if (rowIdx > 0) UIKitHairline(indent = 16.dp, color = hairline)
+                            UIKitText(
                                 when {
                                     isSearching -> "正在搜索…"
                                     isSearchActive -> "未找到匹配的文件"
                                     else -> "此目录下没有文件"
                                 },
-                                font = AAFonts.footnote,
+                                font = UIKitFonts.footnote,
                                 color = c.secondaryLabel,
                                 modifier = Modifier.padding(16.dp),
                             )
                         } else {
                             displayedEntries.forEach { entry ->
                                 if (rowIdx > 0) {
-                                    AAHairline(indent = 48.dp, color = hairline)
+                                    UIKitHairline(indent = 48.dp, color = hairline)
                                 }
                                 Row(
                                     Modifier
@@ -1292,22 +1268,22 @@ fun DeviceFilePickerSheet(
                                     horizontalArrangement = Arrangement.spacedBy(11.dp),
                                 ) {
                                     Box(Modifier.width(20.dp), contentAlignment = Alignment.Center) {
-                                        AASymbol(
+                                        UIKitSymbol(
                                             if (entry.isDir) "Folder" else fileSymbolForName(entry.name),
                                             size = 17.dp,
                                             tint = c.secondaryLabel,
                                         )
                                     }
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        AAText(entry.name, font = AAFonts.subheadline, color = c.label, maxLines = 1)
+                                        UIKitText(entry.name, font = UIKitFonts.subheadline, color = c.label, maxLines = 1)
                                         if (isSearchActive) {
-                                            AAText(entry.path, font = AAFonts.caption2, color = c.secondaryLabel, mono = true, maxLines = 1)
+                                            UIKitText(entry.path, font = UIKitFonts.caption2, color = c.secondaryLabel, mono = true, maxLines = 1)
                                         }
                                     }
                                     if (entry.isDir) {
-                                        AASymbol("ChevronRight", size = 14.dp, tint = c.tertiaryLabel)
+                                        UIKitSymbol("ChevronRight", size = 14.dp, tint = c.tertiaryLabel)
                                     } else if (entry.sizeBytes > 0L) {
-                                        AAText(formatFileSize(entry.sizeBytes), font = AAFonts.caption2, color = c.secondaryLabel, mono = true)
+                                        UIKitText(formatFileSize(entry.sizeBytes), font = UIKitFonts.caption2, color = c.secondaryLabel, mono = true)
                                     }
                                 }
                                 rowIdx++
@@ -1330,9 +1306,9 @@ fun DraftAttachmentPreviewSheet(
     onDismiss: () -> Unit,
 ) {
     val att = attachment
-    AASheet(visible = att != null, onDismiss = onDismiss, allowsLarge = true) {
-        if (att == null) return@AASheet
-        val c = AA.colors
+    ModalSheet(visible = att != null, onDismiss = onDismiss, allowsLarge = true) {
+        if (att == null) return@ModalSheet
+        val c = UIKit.colors
         val dark = LocalDark.current
         val haptics = LocalHapticFeedback.current
         val hairline = if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.07f)
@@ -1397,88 +1373,59 @@ fun DraftAttachmentPreviewSheet(
                             .horizontalScroll(rememberScrollState())
                             .padding(4.dp),
                     ) {
-                        AAText(textPreview, font = AAFonts.caption, color = c.label, mono = true)
+                        UIKitText(textPreview, font = UIKitFonts.caption, color = c.label, mono = true)
                     }
                     else -> Column(
                         Modifier.fillMaxWidth().padding(vertical = 18.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        AASymbol(
+                        UIKitSymbol(
                             if (isWorkspaceRef) "Folder" else fileSymbolForName(att.filename),
                             size = 32.dp,
                             tint = c.secondaryLabel,
                         )
-                        AAText(att.filename, font = AAFonts.headline, color = c.label, align = TextAlign.Center)
+                        UIKitText(att.filename, font = UIKitFonts.headline, color = c.label, align = TextAlign.Center)
                         att.workspacePath?.let { path ->
-                            AAText(path, font = AAFonts.caption, color = c.secondaryLabel, mono = true, align = TextAlign.Center)
+                            UIKitText(path, font = UIKitFonts.caption, color = c.secondaryLabel, mono = true, align = TextAlign.Center)
                         }
                     }
                 }
             }
 
             // Metadata Card (`附件信息`)
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                AAText("附件信息", font = AAFonts.footnote, color = c.secondaryLabel, modifier = Modifier.padding(horizontal = 12.dp))
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(continuousRect(20.dp))
-                        .background(c.sheetCard),
-                ) {
-                    AttachmentInfoRow("来源", if (isWorkspaceRef) "设备工作区引用" else "本地上传")
-                    Box(Modifier.fillMaxWidth().padding(start = 16.dp).height(0.5.dp).background(hairline))
-                    AttachmentInfoRow("大小", if (att.sizeBytes > 0L) formatFileSize(att.sizeBytes) else "—")
-                    if (!isWorkspaceRef) {
-                        Box(Modifier.fillMaxWidth().padding(start = 16.dp).height(0.5.dp).background(hairline))
-                        AttachmentInfoRow(
-                            "传输方式",
-                            if (viaCloudDrive) "大于 10 MiB，经云盘中转" else "10 MiB 以内，经设备隧道直传",
-                        )
-                    }
-                    att.workspacePath?.let { path ->
-                        Box(Modifier.fillMaxWidth().padding(start = 16.dp).height(0.5.dp).background(hairline))
-                        AttachmentInfoRow("路径", path, mono = true)
-                    }
+            GroupedSection(header = "附件信息") {
+                GroupedValueRow("来源", if (isWorkspaceRef) "设备工作区引用" else "本地上传")
+                GroupedDivider(indent = 18.dp)
+                GroupedValueRow("大小", if (att.sizeBytes > 0L) formatFileSize(att.sizeBytes) else "—")
+                if (!isWorkspaceRef) {
+                    GroupedDivider(indent = 18.dp)
+                    GroupedValueRow(
+                        "传输方式",
+                        if (viaCloudDrive) "大于 10 MiB，经云盘中转" else "10 MiB 以内，经设备隧道直传",
+                    )
+                }
+                att.workspacePath?.let { path ->
+                    GroupedDivider(indent = 18.dp)
+                    GroupedValueRow("路径", path, mono = true)
                 }
             }
 
             // Destructive remove card
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(continuousRect(20.dp))
-                    .background(c.sheetCard)
-                    .pressable(Press.Dim) {
+            GroupedSection {
+                GroupedActionRow(
+                    title = "移除此附件",
+                    symbol = "Trash2",
+                    destructive = true,
+                    onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onRemove()
                         onDismiss()
-                    }
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                AASymbol("Trash2", size = 18.dp, tint = c.red)
-                AAText("移除此附件", font = AAFonts.body, color = c.red)
+                    },
+                )
             }
             Spacer(Modifier.height(16.dp))
         }
-    }
-}
-
-@Composable
-private fun AttachmentInfoRow(label: String, value: String, mono: Boolean = false) {
-    val c = AA.colors
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        AAText(label, font = AAFonts.body, color = c.label)
-        Spacer(Modifier.weight(1f))
-        AAText(value, font = AAFonts.subheadline, color = c.secondaryLabel, mono = mono, align = TextAlign.End)
     }
 }
 
