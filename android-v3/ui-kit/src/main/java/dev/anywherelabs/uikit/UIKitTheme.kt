@@ -120,18 +120,24 @@ fun UIKitTheme(
     symbolResolver: SymbolResolver? = null,
     strings: UIKitStrings? = null,
     reducedMotion: Boolean? = null,
+    /** Enables iOS-style rubber-band overscroll across Compose lists (automatically disabled under Reduced Motion). */
+    rubberBandOverscroll: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val inheritedFontResolver = LocalUiFontFamilyResolver.current
     val inheritedSymbolResolver = LocalSymbolResolver.current
     val inheritedStrings = LocalUIKitStrings.current
     val systemReducedMotion = rememberSystemReducedMotion()
+    val effectiveReducedMotion = reducedMotion ?: systemReducedMotion
+    val overscrollFactory = rememberUIKitRubberBandOverscrollFactory(
+        enabled = rubberBandOverscroll && !effectiveReducedMotion,
+    )
     CompositionLocalProvider(
         LocalUIKitColors provides colors,
         LocalDark provides dark,
         LocalContentColor provides colors.label,
-        LocalOverscrollFactory provides null,
-        LocalReducedMotion provides (reducedMotion ?: systemReducedMotion),
+        LocalOverscrollFactory provides overscrollFactory,
+        LocalReducedMotion provides effectiveReducedMotion,
         LocalUiFontFamilyResolver provides (fontResolver ?: inheritedFontResolver),
         LocalSymbolResolver provides (symbolResolver ?: inheritedSymbolResolver),
         LocalUIKitStrings provides (strings ?: inheritedStrings),

@@ -233,6 +233,8 @@ object UIKitMotion {
     val navStackSpring = navPushSpring
     val menuOpenSpring = UIKitMotionSpec(response = 0.23f, dampingRatio = 0.84f)
     val menuCloseSpring = UIKitMotionSpec(response = 0.16f, dampingRatio = 1.0f)
+    /** Overdamped scroll overscroll bounce spring (iOS 27.2 scroll.csv: 0.68% RMSE, 120.7→1pt in ~526ms). */
+    val overscrollBounceSpring = UIKitMotionSpec(response = 0.278f, dampingRatio = 1.40f)
     val toast = UIKitMotionSpec(smooth = 0.20f, visibleSeconds = 2.0f)
     /** Crossfade duration used when Reduced Motion is active. */
     const val reducedMotionFadeMs: Int = 140

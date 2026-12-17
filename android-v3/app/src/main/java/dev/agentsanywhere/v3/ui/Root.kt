@@ -160,7 +160,7 @@ fun Root(
         glassOverlays.value > 0
     val activeOverlayBackdrop = if (recordRootForOverlays) rootOverlayBackdrop else null
 
-    AATheme(dark) {
+    AATheme(dark, rubberBandOverscroll = app.glass.overscrollBounce) {
         CompositionLocalProvider(
             LocalGlassMode provides app.glass.mode,
             LocalGlassFrost provides app.glass.frost,

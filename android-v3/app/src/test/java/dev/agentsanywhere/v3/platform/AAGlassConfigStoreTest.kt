@@ -22,6 +22,7 @@ class AAGlassConfigStoreTest {
         assertEquals(0.5f, loaded.frost, 1e-5f)
         assertTrue(loaded.sheetGlass)
         assertTrue(loaded.softEdge)
+        assertTrue(loaded.overscrollBounce)
     }
 
     @Test
@@ -41,6 +42,7 @@ class AAGlassConfigStoreTest {
         assertEquals(0.78f, loaded.frost, 1e-5f)
         assertFalse(loaded.sheetGlass)
         assertFalse(loaded.softEdge)
+        assertTrue(loaded.overscrollBounce)
     }
 
     @Test
@@ -65,6 +67,7 @@ class AAGlassConfigStoreTest {
             frost = 0.25f,
             sheetGlass = false,
             softEdge = true,
+            overscrollBounce = false,
         )
         store.save(updated)
 
@@ -73,6 +76,7 @@ class AAGlassConfigStoreTest {
         assertEquals(0.25f, prefs.data["frost"] as Float, 1e-5f)
         assertEquals(false, prefs.data["sheetGlass"])
         assertEquals(true, prefs.data["softEdge"])
+        assertEquals(false, prefs.data["overscrollBounce"])
         assertEquals(updated, store.load())
     }
 

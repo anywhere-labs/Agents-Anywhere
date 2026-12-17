@@ -34,6 +34,7 @@ data class GlassConfig(
     val frost: Float = DEFAULT_FROST,
     val sheetGlass: Boolean = true,
     val softEdge: Boolean = true,
+    val overscrollBounce: Boolean = true,
 ) {
     fun normalized(): GlassConfig = copy(
         frost = frost.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: DEFAULT_FROST,
@@ -109,6 +110,11 @@ class GlassSettings(
     var softEdgeOverride by mutableStateOf<Boolean?>(null)
     val softEdge: Boolean get() = softEdgeOverride ?: softEdgeSaved
 
+    /** Opt-in iOS-style rubber-band overscroll resistance for Compose scroll containers. */
+    private var overscrollBounceSaved by mutableStateOf(initial.overscrollBounce)
+    var overscrollBounceOverride by mutableStateOf<Boolean?>(null)
+    val overscrollBounce: Boolean get() = overscrollBounceOverride ?: overscrollBounceSaved
+
     var powerSave by mutableStateOf(power?.isPowerSaveMode == true); private set
 
     /** Optional runtime override (`"blur"` / `"tint"` / `"off"`), e.g. from debug launch extras. */
@@ -163,6 +169,7 @@ class GlassSettings(
         frost = frostSaved,
         sheetGlass = sheetGlassSaved,
         softEdge = softEdgeSaved,
+        overscrollBounce = overscrollBounceSaved,
     )
 
     private fun persist() {
@@ -184,6 +191,12 @@ class GlassSettings(
     fun updateSoftEdge(value: Boolean) {
         softEdgeOverride = null
         softEdgeSaved = value
+        persist()
+    }
+
+    fun updateOverscrollBounce(value: Boolean) {
+        overscrollBounceOverride = null
+        overscrollBounceSaved = value
         persist()
     }
 

@@ -1111,6 +1111,7 @@ private fun SettingsGeneralPage(
         "normal" -> "标准"
         else -> "详细"
     }
+    val haptics = LocalHapticFeedback.current
     val sendRunningLabel = if (state.sendWhileRunning == "steer") "插话引导" else "排队发送"
 
     Column(
@@ -1126,6 +1127,20 @@ private fun SettingsGeneralPage(
             GroupedNavigationRow("液态玻璃", "Sparkles", value = glassSummary, onClick = { onNavigate(SettingsPage.LiquidGlass) })
             GroupedDivider()
             GroupedNavigationRow("聊天字体大小", "ALargeSmall", value = fontSizeLabel, onClick = { onNavigate(SettingsPage.ChatFontSize) })
+            GroupedDivider(indent = 18.dp)
+            GroupedToggleRow(
+                title = "列表弹性回弹",
+                subtitle = if (glass.overscrollBounce) {
+                    "列表滑到边缘时提供弹性阻力与回弹"
+                } else {
+                    "已关闭，列表到达边界时直接停住"
+                },
+                checked = glass.overscrollBounce,
+                onCheckedChange = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    glass.updateOverscrollBounce(it)
+                },
+            )
         }
 
         GroupedSection(header = "对话与工作台") {

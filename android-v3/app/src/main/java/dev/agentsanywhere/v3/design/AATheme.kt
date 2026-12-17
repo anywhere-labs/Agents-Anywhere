@@ -138,7 +138,11 @@ fun initUiFonts(context: Context) {
 }
 
 @Composable
-fun AATheme(dark: Boolean, content: @Composable () -> Unit) {
+fun AATheme(
+    dark: Boolean,
+    rubberBandOverscroll: Boolean = false,
+    content: @Composable () -> Unit,
+) {
     val context = LocalContext.current
     if (AAUiFontFamily === FontFamily.Default) {
         initUiFonts(context)
@@ -148,6 +152,7 @@ fun AATheme(dark: Boolean, content: @Composable () -> Unit) {
         fontResolver = AAFontResolver,
         symbolResolver = AASymbolResolver,
         strings = AAUIKitStrings,
+        rubberBandOverscroll = rubberBandOverscroll,
         content = content,
     )
 }
