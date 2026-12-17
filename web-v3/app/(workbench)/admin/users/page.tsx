@@ -5,6 +5,7 @@ import {
   BanIcon,
   CheckCircle2Icon,
   EyeIcon,
+  MoreHorizontalIcon,
   PlusIcon,
   RefreshCwIcon,
   ShieldIcon,
@@ -35,6 +36,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import {
   createAdminUser,
@@ -214,7 +222,7 @@ export default function AdminUsersPage() {
         <button
           type="button"
           onClick={() => setInspectUserId(u.id)}
-          className="group flex min-w-0 max-w-[240px] items-center gap-2.5 text-left outline-none"
+          className="group flex min-w-0 max-w-[200px] items-center gap-2.5 text-left outline-none"
         >
           <UserAvatar user={u} className="size-7 text-xs" />
           <div className="min-w-0 flex-1">
@@ -270,18 +278,18 @@ export default function AdminUsersPage() {
     {
       id: "lastActive",
       header: t("admin.users.colLastActive"),
-      className: "tabular-nums",
+      className: "tabular-nums whitespace-nowrap",
       cell: (u) => <span className="text-xs text-muted-foreground">{formatIsoShort(u.last_active_at)}</span>,
     },
     {
       id: "actions",
       header: t("admin.users.colActions"),
-      className: "text-right",
+      className: "text-right whitespace-nowrap",
       cell: (u) => {
         const isSelf = u.id === myUserId
         const isBusy = busyId === u.id
         return (
-          <div className="flex items-center justify-end gap-1.5">
+          <div className="flex items-center justify-end gap-1">
             <Button
               size="xs"
               variant="ghost"
@@ -290,32 +298,35 @@ export default function AdminUsersPage() {
               <EyeIcon className="size-3.5" />
               {t("admin.users.inspect")}
             </Button>
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={isSelf || isBusy}
-              onClick={() => void handleToggleRole(u)}
-            >
-              {u.role === "admin" ? t("admin.users.demote") : t("admin.users.promote")}
-            </Button>
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={isSelf || isBusy}
-              onClick={() => void handleToggleDisabled(u)}
-            >
-              {u.disabled ? t("admin.users.enable") : t("admin.users.disable")}
-            </Button>
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              className="text-destructive hover:text-destructive"
-              aria-label={t("common.delete")}
-              disabled={isSelf || isBusy}
-              onClick={() => setDeleteTarget(u)}
-            >
-              <Trash2Icon className="size-3.5" />
-            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    size="icon-xs"
+                    variant="ghost"
+                    aria-label={t("admin.users.colActions")}
+                    disabled={isSelf || isBusy}
+                  />
+                }
+              >
+                <MoreHorizontalIcon className="size-4" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onClick={() => void handleToggleRole(u)}>
+                  <ShieldIcon className="size-3.5" />
+                  {u.role === "admin" ? t("admin.users.demote") : t("admin.users.promote")}
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => void handleToggleDisabled(u)}>
+                  {u.disabled ? <CheckCircle2Icon className="size-3.5" /> : <BanIcon className="size-3.5" />}
+                  {u.disabled ? t("admin.users.enable") : t("admin.users.disable")}
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem variant="destructive" onClick={() => setDeleteTarget(u)}>
+                  <Trash2Icon className="size-3.5" />
+                  {t("common.delete")}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         )
       },

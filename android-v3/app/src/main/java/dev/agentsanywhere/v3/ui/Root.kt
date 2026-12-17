@@ -193,6 +193,8 @@ fun Root(
                         !state.newConversationOpen &&
                         !state.addLanDeviceSheetOpen &&
                         state.sasPairingSheet == null &&
+                        state.shareAcceptToken == null &&
+                        state.renameSessionPrompt == null &&
                         state.activeNormalFallbackDevice == null &&
                         state.unpairConfirmDeviceId == null &&
                         state.activeMenu == null &&

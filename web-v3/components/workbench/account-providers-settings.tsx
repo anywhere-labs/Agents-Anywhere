@@ -525,7 +525,7 @@ export function AccountProvidersSettings({
       {activeAccount && encryptionEnabled && !encryptionUnlocked && (
         <div
           role="status"
-          className="flex flex-col gap-2 rounded-2xl border border-warning/35 bg-warning/10 px-3.5 py-2.5 text-xs text-warning sm:flex-row sm:items-center sm:justify-between sm:gap-2.5"
+          className="flex flex-col gap-2 rounded-2xl bg-warning/10 px-4 py-3 text-xs text-warning sm:flex-row sm:items-center sm:justify-between sm:gap-2.5"
         >
           <span className="flex min-w-0 flex-1 items-start gap-2 sm:items-center">
             <LockIcon className="mt-0.5 size-3.5 shrink-0 sm:mt-0" aria-hidden="true" />
@@ -553,20 +553,30 @@ export function AccountProvidersSettings({
       {providersSyncError && (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm"
+          className="space-y-2 rounded-2xl bg-destructive/10 px-4 py-3 text-xs"
         >
-          <span className="min-w-0 flex-1 break-words text-destructive">
-            {t("providers.syncFailed", { error: providersSyncError })}
-          </span>
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            disabled={providersSyncing}
-            onClick={() => void syncProvidersNow()}
-          >
-            {t("wb.retry")}
-          </Button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="min-w-0 flex-1 text-destructive">
+              {t("providers.syncFailedSummary")}
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              disabled={providersSyncing}
+              onClick={() => void syncProvidersNow()}
+            >
+              {t("wb.retry")}
+            </Button>
+          </div>
+          <details className="text-muted-foreground">
+            <summary className="cursor-pointer select-none hover:text-foreground">
+              {t("providers.syncFailedDetails")}
+            </summary>
+            <p className="mt-1.5 break-words font-mono text-xs text-muted-foreground">
+              {providersSyncError}
+            </p>
+          </details>
         </div>
       )}
 
@@ -574,7 +584,7 @@ export function AccountProvidersSettings({
         <div
           role="status"
           data-slot="providers-proxy-warning"
-          className="flex flex-col gap-2 rounded-2xl border border-warning/35 bg-warning/10 px-3.5 py-2.5 text-xs text-warning sm:flex-row sm:items-center sm:justify-between sm:gap-3"
+          className="flex flex-col gap-2 rounded-2xl bg-warning/10 px-4 py-3 text-xs text-warning sm:flex-row sm:items-center sm:justify-between sm:gap-3"
         >
           <span className="flex min-w-0 flex-1 items-start gap-2 sm:items-center">
             <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0 sm:mt-0" aria-hidden="true" />
@@ -608,7 +618,7 @@ export function AccountProvidersSettings({
             <div
               key={idx}
               aria-hidden="true"
-              className="space-y-3 rounded-2xl border border-border bg-card p-4"
+              className="space-y-3 rounded-2xl bg-card p-4"
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="space-y-2">
@@ -631,13 +641,13 @@ export function AccountProvidersSettings({
         /* Empty state: 2-option starter grid (Tokens Anywhere template + Custom Configuration) */
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {canConnectTokens && (
-            <article className="flex flex-col justify-between gap-4 rounded-2xl border border-border bg-card p-4">
+            <article className="flex flex-col justify-between gap-4 rounded-2xl bg-card p-4">
               <div className="space-y-2">
                 <div className="flex min-h-6 items-center pb-0.5">
                   <BrandWordmark
                     name={t("providers.addTokensTemplateTitle")}
                     size="sm"
-                    className="text-[22px] text-foreground"
+                    className="text-xl text-foreground"
                   />
                 </div>
                 <p className="whitespace-pre-line text-xs leading-relaxed text-muted-foreground">
@@ -657,7 +667,7 @@ export function AccountProvidersSettings({
             </article>
           )}
 
-          <article className="flex flex-col justify-between gap-4 rounded-2xl border border-border bg-card p-4">
+          <article className="flex flex-col justify-between gap-4 rounded-2xl bg-card p-4">
             <div className="space-y-2">
               <div className="flex min-h-6 items-center">
                 <h4 className="truncate text-sm font-semibold text-foreground">
@@ -740,8 +750,8 @@ export function AccountProvidersSettings({
                 key={profile.id}
                 data-slot="profile-card"
                 className={cn(
-                  "rounded-2xl border bg-card p-4 transition-colors hover:border-foreground/20",
-                  outdatedCount > 0 ? "border-warning/45" : "border-border"
+                  "rounded-2xl bg-card p-4 transition-colors",
+                  outdatedCount > 0 && "ring-1 ring-warning/40"
                 )}
               >
                 {/* Row 1: Identity on left, Edit + primary Apply on right */}
@@ -753,18 +763,18 @@ export function AccountProvidersSettings({
                           <BrandWordmark
                             name={profile.name}
                             size="sm"
-                            className="text-[22px] text-foreground"
+                            className="text-xl text-foreground"
                           />
                         </h4>
                       ) : (
-                        <h4 className="min-w-0 truncate text-[15px] font-semibold tracking-tight text-foreground">
+                        <h4 className="min-w-0 truncate text-sm font-semibold tracking-tight text-foreground">
                           {profile.name}
                         </h4>
                       )}
                       {outdatedCount > 0 ? (
                         <Badge
                           variant="warning"
-                          className="h-5 shrink-0 px-2 text-[11px] font-normal tabular-nums"
+                          className="h-5 shrink-0 px-2 text-xs font-normal tabular-nums"
                         >
                           {t("providers.cardNeedsUpdate", { count: outdatedCount })}
                         </Badge>
@@ -776,7 +786,7 @@ export function AccountProvidersSettings({
                       ) : pendingSync ? (
                         <Badge
                           variant="outline"
-                          className="h-5 shrink-0 px-2 text-[11px] font-normal text-muted-foreground"
+                          className="h-5 shrink-0 px-2 text-xs font-normal text-muted-foreground"
                         >
                           {t("providers.syncBadgePending")}
                         </Badge>
@@ -817,7 +827,7 @@ export function AccountProvidersSettings({
                       {eps.map((ep) => (
                         <span
                           key={ep.format}
-                          className="rounded-md border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground"
+                          className="rounded-md bg-secondary px-2 py-0.5 text-xs font-medium text-muted-foreground"
                         >
                           {formatShortLabel(ep.format)}
                         </span>
@@ -865,7 +875,7 @@ export function AccountProvidersSettings({
       {/* Unified quiet sync & native-config footer */}
       <div
         data-slot="providers-sync-strip"
-        className="space-y-1.5 rounded-2xl border border-border/60 bg-card/50 px-4 py-3 text-xs text-muted-foreground"
+        className="space-y-1.5 rounded-2xl bg-card px-4 py-3 text-xs text-muted-foreground"
       >
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
           <span className="flex min-w-0 items-center gap-2">

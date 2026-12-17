@@ -7,7 +7,7 @@ from typing import Any
 
 from loguru import logger
 
-from aa_control.core.auth import generate_opaque_token, hash_secret_digest
+from aa_control.core.auth import format_device_principal, generate_opaque_token, hash_secret_digest
 from aa_control.core.entitlements import EntitlementSet
 from aa_control.core.errors import (
     DeviceOfflineError,
@@ -465,6 +465,12 @@ class DeviceService:
                     )
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("DeviceAdmin/force_logout failed for device={} err={}", row.id, exc)
+            revoke_tokens = getattr(self._routers, "revoke_principal_tokens", None)
+            if revoke_tokens is not None:
+                try:
+                    await revoke_tokens(format_device_principal(row.id))
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("revoke_principal_tokens failed for device={} err={}", row.id, exc)
             remove_event = WatchDevicesEvent(type="remove", device_id=row.id)
             await self._redis.publish_device_event(user_id, remove_event)
             for gid in guest_ids:

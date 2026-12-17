@@ -668,6 +668,7 @@ struct ModelAndThinkingSheet: View {
                 get: { sel.boolValue ?? false },
                 set: { onSelectOption(sel.id, .bool($0)) }
             ))
+            .appToggleTint()
             .disabled(sel.disabled == true)
         } else if let pair = ComposerSelectionPartition.switchPair(for: sel) {
             let isOn = ComposerSelectionPartition.currentStringValue(for: sel) == pair.on
@@ -675,6 +676,7 @@ struct ModelAndThinkingSheet: View {
                 get: { isOn },
                 set: { onSelectOption(sel.id, .string($0 ? pair.on : pair.off)) }
             ))
+            .appToggleTint()
             .disabled(sel.disabled == true)
         } else if sel.kind == "multi" {
             let options = sel.options ?? []

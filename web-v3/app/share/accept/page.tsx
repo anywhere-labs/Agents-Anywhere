@@ -46,8 +46,10 @@ import { tryDirectOidcRedirect } from "@/lib/auth/oidc"
 import { APP_CONFIG } from "@/lib/config"
 import type { MessageKey } from "@/lib/i18n"
 import { buildSignInHref } from "@/lib/oauth/consent"
+import { isDesktopApp } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { DevicePlatform, ShareInvitePreviewResponse } from "@/lib/types/v3"
+import { cn } from "@/lib/utils"
 import { deviceHref } from "@/lib/workbench/tree"
 
 type ShareAcceptView =
@@ -298,6 +300,7 @@ function ShareAcceptPageInner() {
       {view.kind === "confirm" && (() => {
         const { preview } = view
         const encrypted = preview.device_mode_hint === "encrypted"
+        const showGreenLock = encrypted && isDesktopApp()
         const permissions = [
           t("sharing.acceptPerm1"),
           t("sharing.acceptPerm2"),
@@ -317,18 +320,24 @@ function ShareAcceptPageInner() {
             {/* Device summary card */}
             <div className="mt-6 flex w-full items-center justify-between gap-3 rounded-card bg-card px-5 py-4 text-left text-sm">
               <div className="flex min-w-0 items-center gap-3">
-                <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-secondary text-foreground">
-                  <LaptopIcon className="size-4" />
-                </div>
+                <LaptopIcon className="size-4.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 <div className="min-w-0">
-                  <p className="truncate font-medium text-foreground">{preview.device_name}</p>
-                  <p className="truncate text-xs text-muted-foreground">
-                    {formatPlatform(preview.device_platform)} ·{" "}
+                  <p className="truncate font-medium text-foreground">
+                    {formatPlatform(preview.device_platform)}
+                  </p>
+                  <p className="flex items-center gap-1.5 truncate text-xs text-muted-foreground">
+                    <span
+                      className={cn(
+                        "size-1.5 shrink-0 rounded-full",
+                        preview.device_presence === "online" ? "bg-success" : "bg-muted-foreground/50"
+                      )}
+                      aria-hidden="true"
+                    />
                     {preview.device_presence === "online" ? t("devices.online") : t("devices.offline")}
                   </p>
                 </div>
               </div>
-              <Badge variant={encrypted ? "success" : "secondary"}>
+              <Badge variant={showGreenLock ? "success" : "secondary"}>
                 {encrypted ? <LockIcon className="size-3" /> : <ShieldCheckIcon className="size-3" />}
                 {encrypted ? t("devices.modeEncrypted") : t("devices.modeNormal")}
               </Badge>
@@ -350,7 +359,13 @@ function ShareAcceptPageInner() {
               </ul>
               {preview.requires_host_pairing && (
                 <div className="mt-3 flex items-start gap-2 rounded-xl bg-background px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">
-                  <LockIcon className="mt-0.5 size-3.5 shrink-0 text-success" aria-hidden="true" />
+                  <LockIcon
+                    className={cn(
+                      "mt-0.5 size-3.5 shrink-0",
+                      showGreenLock ? "text-success" : "text-muted-foreground"
+                    )}
+                    aria-hidden="true"
+                  />
                   <span>{t("sharing.acceptEncryptedNotice")}</span>
                 </div>
               )}
@@ -376,7 +391,7 @@ function ShareAcceptPageInner() {
               type="button"
               variant="ghost"
               size="lg"
-              className="mt-2 w-full"
+              className="mt-2 w-full text-foreground-secondary hover:text-foreground"
               disabled={accepting}
               nativeButton={false}
               render={<Link href="/" />}

@@ -61,7 +61,6 @@ function endpointKindBadge(
     return {
       label: t("lan.endpointKindVpn"),
       variant: "secondary",
-      className: "bg-series-1/15 text-series-1",
     }
   }
   if (kind === "custom") return { label: t("lan.endpointKindCustom"), variant: "secondary" }
@@ -104,7 +103,7 @@ function QrCodeBox({ uri, className }: { uri: string; className?: string }) {
   return (
     <div
       className={cn(
-        "flex size-52 shrink-0 items-center justify-center rounded-2xl bg-white p-3 shadow-xs ring-1 ring-border/60",
+        "flex size-52 shrink-0 items-center justify-center rounded-2xl bg-white p-3 ring-1 ring-border/60",
         className
       )}
     >
@@ -144,14 +143,14 @@ function EndpointChipList({
             type="button"
             onClick={() => onCopyAddress(address)}
             title={address}
-            className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-lg bg-muted/60 px-2 py-1 text-xs ring-1 ring-border/50 transition-colors hover:bg-muted"
+            className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-lg bg-muted/60 px-2 py-1 text-xs transition-colors hover:bg-muted"
           >
-            <Badge variant={badge.variant} className={cn("shrink-0 px-1.5 py-0 text-[10px]", badge.className)}>
+            <Badge variant={badge.variant} className={cn("shrink-0 px-1.5 py-0 text-xs", badge.className)}>
               {badge.label}
             </Badge>
-            <span className="truncate font-mono text-[11px] text-foreground tabular-nums">{address}</span>
+            <span className="truncate font-mono text-xs text-foreground tabular-nums">{address}</span>
             {copied ? (
-              <CheckIcon className="size-3 shrink-0 text-emerald-500" aria-hidden="true" />
+              <CheckIcon className="size-3 shrink-0 text-success" aria-hidden="true" />
             ) : (
               <CopyIcon className="size-3 shrink-0 text-muted-foreground/70" aria-hidden="true" />
             )}
@@ -298,10 +297,8 @@ function LanPairingQrDialog({
         </DialogHeader>
 
         {pairedDevice ? (
-          <div className="flex flex-col items-center gap-3 rounded-2xl bg-muted/50 px-5 py-6 text-center">
-            <div className="flex size-11 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-500">
-              <CheckCircle2Icon className="size-6" />
-            </div>
+          <div className="flex flex-col items-center gap-3 rounded-2xl bg-card px-5 py-6 text-center">
+            <CheckCircle2Icon className="size-8 text-success" aria-hidden="true" />
             <div className="space-y-1">
               <p className="text-sm font-medium text-foreground">
                 {t("lan.qrPairedSuccessTitle", { name: pairedDevice.client_label })}
@@ -1076,7 +1073,7 @@ export function RemoteHostLanSettings({
                     />
                     <div className="min-w-0">
                       <p className="truncate text-sm font-medium text-foreground">{peer.name}</p>
-                      <p className="truncate font-mono text-[11px] text-muted-foreground tabular-nums">
+                      <p className="truncate font-mono text-xs text-muted-foreground tabular-nums">
                         {peer.active_endpoint ?? (peer.status === "online" ? t("devices.online") : t("devices.offline"))}
                       </p>
                     </div>

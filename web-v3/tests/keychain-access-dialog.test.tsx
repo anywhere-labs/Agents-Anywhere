@@ -22,7 +22,7 @@ describe("KeychainAccessDialog", () => {
     )
     expect(promptingHtml).toContain("访问系统加密钥匙链")
     expect(promptingHtml).toContain(
-      "我们为了保护你的凭证安全，将把你的密钥存储在系统的加密钥匙链中。请始终允许我们访问您的钥匙链。"
+      "我们为了保护你的凭证安全，将把你的密钥存储在系统的加密钥匙链中。请始终允许我们访问你的钥匙链。"
     )
     expect(promptingHtml).toContain("始终允许")
     expect(promptingHtml).toContain("知道了，继续")

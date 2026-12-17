@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -16,6 +17,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -505,10 +507,10 @@ fun Composer(
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         val items = mutableListOf<MenuItem>()
         if (canQueue) {
-            items.add(MenuItem("排队", "Clock") { submit("queue") })
+            items.add(MenuItem("排队发送", "Clock") { submit("queue") })
         }
         if (canSteer) {
-            items.add(MenuItem("立即引导", "Zap") { submit("steer") })
+            items.add(MenuItem("插话引导", "Zap") { submit("steer") })
         }
         items.add(
             MenuItem("停止运行", "CircleStop", destructive = true, divider = items.isNotEmpty()) {
@@ -804,7 +806,16 @@ fun Composer(
                     },
                     onSubmit = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        submit(if (running) "queue" else "auto")
+                        val delivery = if (running) {
+                            dev.agentsanywhere.v3.core.ui.ComposerDeliveryPolicy.defaultRunningDelivery(
+                                preference = state?.sendWhileRunning,
+                                canQueue = canQueue,
+                                canSteer = canSteer,
+                            )
+                        } else {
+                            "auto"
+                        }
+                        submit(delivery)
                     },
                     onOpenDeliveryMenu = {
                         if (running && canExecuteSend) {
@@ -1197,14 +1208,25 @@ private fun ComposerTrailingCluster(
                     )
                 }
             } else {
+                val sendInteraction = remember { MutableInteractionSource() }
+                val sendPressed by sendInteraction.collectIsPressedAsState()
+                val sendScale by animateFloatAsState(
+                    targetValue = if (sendPressed && canExecuteSend) 0.92f else 1f,
+                    animationSpec = AAMotion.liquidPress,
+                    label = "composerSendScale",
+                )
                 Box(
                     Modifier
                         .size(34.dp)
-                        .graphicsLayer { alpha = if (canExecuteSend) 1f else 0.38f }
+                        .graphicsLayer {
+                            alpha = if (canExecuteSend) 1f else 0.38f
+                            scaleX = sendScale
+                            scaleY = sendScale
+                        }
                         .clip(CircleShape)
                         .background(c.primaryControlBackground)
                         .combinedClickable(
-                            interactionSource = remember { MutableInteractionSource() },
+                            interactionSource = sendInteraction,
                             indication = null,
                             enabled = canExecuteSend,
                             onClick = onSubmit,

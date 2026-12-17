@@ -14,8 +14,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -28,6 +31,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
@@ -55,12 +59,15 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.ActiveNativeOverlay
@@ -77,6 +84,7 @@ import dev.agentsanywhere.v3.design.AASheet
 import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
+import dev.agentsanywhere.v3.design.AATheme
 import dev.agentsanywhere.v3.design.GlassCapsule
 import dev.agentsanywhere.v3.design.GlassCircleButton
 import dev.agentsanywhere.v3.design.GlassKind
@@ -144,7 +152,7 @@ fun NativeOverlaysHost(state: AppState) {
             val name = state.resolveDeviceName(devId)
             NativeE2eeActionDialog(
                 title = "取消配对「$name」？",
-                message = "取消配对后，将清除本机保存的端到端加密公钥与离线缓存，并断开当前连接。如需再次访问该设备，需要重新核对 8 位安全码。",
+                message = "取消配对后，这台手机将断开连接并清除离线缓存。你的电脑代码和历史对话不会受影响；如需再次访问，重新核对 8 位安全码即可。",
                 confirmLabel = "取消配对",
                 cancelLabel = "取消",
                 destructive = true,
@@ -199,6 +207,7 @@ internal fun AALiquidAlertDialog(
                 .clickable(remember { MutableInteractionSource() }, null) {
                     if (dismissEnabled) onDismiss()
                 }
+                .windowInsetsPadding(WindowInsets.ime)
                 .padding(24.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -392,33 +401,82 @@ private fun ComplexWebFormSheet(state: AppState, sheet: ComplexWebSheetState?) {
     }
 }
 
+/**
+ * Shared iOS 27 `UIAlertController` confirmation dialog built on [AALiquidAlertDialog] and
+ * [AAAlertActionButton], replacing ad-hoc opaque black `Dialog` boxes across Settings & Device Settings.
+ */
+@Composable
+internal fun AALiquidConfirmDialog(
+    title: String,
+    message: String? = null,
+    confirmLabel: String,
+    cancelLabel: String = "取消",
+    destructive: Boolean = false,
+    busy: Boolean = false,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val c = AA.colors
+    val confirmRole = if (destructive) AlertButtonRole.Destructive else AlertButtonRole.Primary
+    val effectiveConfirm = if (busy) "处理中…" else confirmLabel
+    AALiquidAlertDialog(maxWidth = 344.dp, dismissEnabled = !busy, onDismiss = onDismiss) {
+        AAText(title, font = AAFonts.headline, color = c.label)
+        message?.takeIf { it.isNotBlank() }?.let {
+            AAText(it, font = AAFonts.subheadline, color = c.secondaryLabel)
+        }
+        Spacer(Modifier.height(4.dp))
+        if (confirmLabel.length > 6 || cancelLabel.length > 6) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                AAAlertActionButton(
+                    title = effectiveConfirm,
+                    role = confirmRole,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !busy,
+                    onClick = onConfirm,
+                )
+                AAAlertActionButton(
+                    title = cancelLabel,
+                    role = AlertButtonRole.Cancel,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !busy,
+                    onClick = onDismiss,
+                )
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                AAAlertActionButton(
+                    title = cancelLabel,
+                    role = AlertButtonRole.Cancel,
+                    modifier = Modifier.weight(1f),
+                    enabled = !busy,
+                    onClick = onDismiss,
+                )
+                AAAlertActionButton(
+                    title = effectiveConfirm,
+                    role = confirmRole,
+                    modifier = Modifier.weight(1f),
+                    enabled = !busy,
+                    onClick = onConfirm,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun NativeConfirmDialog(
     ov: ActiveNativeOverlay.Confirm,
     onResolve: (Boolean) -> Unit,
 ) {
-    val c = AA.colors
-    AALiquidAlertDialog(maxWidth = 340.dp, onDismiss = { onResolve(false) }) {
-        AAText(ov.title, font = AAFonts.headline, color = c.label)
-        ov.message?.takeIf { it.isNotBlank() }?.let {
-            AAText(it, font = AAFonts.subheadline, color = c.secondaryLabel)
-        }
-        Spacer(Modifier.height(4.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            AAAlertActionButton(
-                title = ov.cancelLabel ?: "取消",
-                role = AlertButtonRole.Cancel,
-                modifier = Modifier.weight(1f),
-                onClick = { onResolve(false) },
-            )
-            AAAlertActionButton(
-                title = ov.confirmLabel,
-                role = if (ov.destructive) AlertButtonRole.Destructive else AlertButtonRole.Primary,
-                modifier = Modifier.weight(1f),
-                onClick = { onResolve(true) },
-            )
-        }
-    }
+    AALiquidConfirmDialog(
+        title = ov.title,
+        message = ov.message,
+        confirmLabel = ov.confirmLabel,
+        cancelLabel = ov.cancelLabel ?: "取消",
+        destructive = ov.destructive,
+        onDismiss = { onResolve(false) },
+        onConfirm = { onResolve(true) },
+    )
 }
 
 @Composable
@@ -627,166 +685,252 @@ private fun NativePromptDialog(
     }
 }
 
+internal object ImageViewerGestureMath {
+    fun clampPanOffset(
+        offset: Offset,
+        scale: Float,
+        containerSize: IntSize,
+    ): Offset {
+        if (scale <= 1.02f || containerSize.width <= 0 || containerSize.height <= 0) {
+            return Offset.Zero
+        }
+        val maxX = ((containerSize.width * (scale - 1f)) / 2f).coerceAtLeast(0f)
+        val maxY = ((containerSize.height * (scale - 1f)) / 2f).coerceAtLeast(0f)
+        return Offset(
+            x = offset.x.coerceIn(-maxX, maxX),
+            y = offset.y.coerceIn(-maxY, maxY),
+        )
+    }
+
+    fun shouldDismissOnVerticalRelease(
+        dragY: Float,
+        dismissThresholdPx: Float,
+    ): Boolean = abs(dragY) >= dismissThresholdPx
+
+    fun backdropAlphaForDrag(
+        dragY: Float,
+        fadeDistancePx: Float,
+        baseAlpha: Float = 0.96f,
+    ): Float {
+        if (fadeDistancePx <= 0f) return baseAlpha
+        val progress = (abs(dragY) / fadeDistancePx).coerceIn(0f, 1f)
+        return (baseAlpha * (1f - progress * 0.60f)).coerceIn(0.28f, baseAlpha)
+    }
+}
+
 @Composable
 private fun NativeImageViewer(
     state: AppState,
     ov: ActiveNativeOverlay.ImageViewer,
     onDismiss: () -> Unit,
 ) {
-    RegisterGlassOverlay()
-    BackHandler { onDismiss() }
-    val context = LocalContext.current
-    val viewerBackdrop = rememberLayerBackdrop()
-    var scale by remember(ov) { mutableFloatStateOf(1f) }
-    var offset by remember(ov) { mutableStateOf(Offset.Zero) }
-    var rawBytes by remember(ov) { mutableStateOf<ByteArray?>(null) }
-    var loading by remember(ov) { mutableStateOf(false) }
-    var errorMsg by remember(ov) { mutableStateOf<String?>(null) }
+    // Full-screen photo viewer always runs on a pure-black canvas regardless of system Light/Dark
+    // theme, so lock dark theme inside the viewer (matching iOS `ImageViewerViewController.swift`)
+    // to prevent harsh bright-white Liquid Glass buttons on black background in Light mode.
+    AATheme(dark = true) {
+        RegisterGlassOverlay()
+        BackHandler { onDismiss() }
+        val context = LocalContext.current
+        val density = LocalDensity.current
+        val scope = rememberCoroutineScope()
+        val viewerBackdrop = rememberLayerBackdrop()
+        var containerSize by remember { mutableStateOf(IntSize.Zero) }
+        var scale by remember(ov) { mutableFloatStateOf(1f) }
+        var offset by remember(ov) { mutableStateOf(Offset.Zero) }
+        val dismissOffsetY = remember(ov) { Animatable(0f) }
+        var rawBytes by remember(ov) { mutableStateOf<ByteArray?>(null) }
+        var loading by remember(ov) { mutableStateOf(false) }
+        var errorMsg by remember(ov) { mutableStateOf<String?>(null) }
 
-    val displayName = ov.title?.takeIf { it.isNotBlank() }
-        ?: ov.path?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
-        ?: "图片"
+        val dismissThresholdPx = with(density) { 110.dp.toPx() }
+        val fadeDistancePx = with(density) { 240.dp.toPx() }
 
-    LaunchedEffect(ov) {
-        errorMsg = null
-        val inlineB64 = ov.dataBase64?.takeIf { it.isNotBlank() }
-        if (inlineB64 != null) {
-            val pure = inlineB64.substringAfter("base64,", inlineB64)
-            rawBytes = withContext(Dispatchers.IO) {
-                runCatching { Base64.decode(pure, Base64.DEFAULT) }.getOrNull()
+        val displayName = ov.title?.takeIf { it.isNotBlank() }
+            ?: ov.path?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: "图片"
+
+        LaunchedEffect(ov) {
+            errorMsg = null
+            val inlineB64 = ov.dataBase64?.takeIf { it.isNotBlank() }
+            if (inlineB64 != null) {
+                val pure = inlineB64.substringAfter("base64,", inlineB64)
+                rawBytes = withContext(Dispatchers.IO) {
+                    runCatching { Base64.decode(pure, Base64.DEFAULT) }.getOrNull()
+                }
+                if (rawBytes == null) errorMsg = "无法解码图片内容"
+                return@LaunchedEffect
             }
-            if (rawBytes == null) errorMsg = "无法解码图片内容"
-            return@LaunchedEffect
-        }
-        val devId = ov.deviceId
-        val remotePath = ov.path
-        if (devId.isNullOrBlank() || remotePath.isNullOrBlank()) {
-            errorMsg = "无法加载图片：缺少图片数据或文件路径"
-            return@LaunchedEffect
-        }
-        loading = true
-        try {
-            rawBytes = withContext(Dispatchers.IO) { state.readRemoteDeviceFileBytes(devId, remotePath) }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (err: Throwable) {
-            errorMsg = err.message ?: "无法加载远程图片"
-        } finally {
-            loading = false
-        }
-    }
-
-    val scope = rememberCoroutineScope()
-    val bitmapState = produceState<ImageBitmap?>(initialValue = null, rawBytes) {
-        value = rawBytes?.let { bytes ->
-            withContext(Dispatchers.Default) {
-                runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+            val devId = ov.deviceId
+            val remotePath = ov.path
+            if (devId.isNullOrBlank() || remotePath.isNullOrBlank()) {
+                errorMsg = "无法加载图片，缺少图片数据或文件路径"
+                return@LaunchedEffect
+            }
+            loading = true
+            try {
+                rawBytes = withContext(Dispatchers.IO) { state.readRemoteDeviceFileBytes(devId, remotePath) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                errorMsg = "无法加载这张图片，请确认设备在线后重试"
+            } finally {
+                loading = false
             }
         }
-    }
-    val bitmap = bitmapState.value
 
-    Box(Modifier.fillMaxSize()) {
+        val bitmapState = produceState<ImageBitmap?>(initialValue = null, rawBytes) {
+            value = rawBytes?.let { bytes ->
+                withContext(Dispatchers.Default) {
+                    runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+                }
+            }
+        }
+        val bitmap = bitmapState.value
+        val backdropAlpha = ImageViewerGestureMath.backdropAlphaForDrag(
+            dragY = dismissOffsetY.value,
+            fadeDistancePx = fadeDistancePx,
+        )
+
         Box(
             Modifier
                 .fillMaxSize()
-                .layerBackdrop(viewerBackdrop)
-                .background(Color.Black.copy(alpha = 0.96f))
-                .pointerInput(ov) {
-                    detectTapGestures(
-                        onDoubleTap = {
-                            if (scale > 1.05f) {
-                                scale = 1f
-                                offset = Offset.Zero
-                            } else {
-                                scale = 2.5f
+                .onSizeChanged { containerSize = it },
+        ) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .layerBackdrop(viewerBackdrop)
+                    .background(Color.Black.copy(alpha = backdropAlpha))
+                    .pointerInput(ov) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                if (scale > 1.05f) {
+                                    scale = 1f
+                                    offset = Offset.Zero
+                                } else {
+                                    scale = 2.5f
+                                    offset = ImageViewerGestureMath.clampPanOffset(offset, 2.5f, containerSize)
+                                }
+                            },
+                        )
+                    }
+                    .pointerInput(ov, containerSize) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            var verticalDismissActive = false
+                            do {
+                                val event = awaitPointerEvent()
+                                val pressedCount = event.changes.count { it.pressed }
+                                if (pressedCount == 0) break
+                                val zoom = event.calculateZoom()
+                                val pan = event.calculatePan()
+                                if (zoom != 1f || scale > 1.02f || pressedCount > 1) {
+                                    verticalDismissActive = false
+                                    if (dismissOffsetY.value != 0f) {
+                                        scope.launch { dismissOffsetY.snapTo(0f) }
+                                    }
+                                    val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                                    if (nextScale <= 1.02f) {
+                                        scale = 1f
+                                        offset = Offset.Zero
+                                    } else {
+                                        scale = nextScale
+                                        offset = ImageViewerGestureMath.clampPanOffset(
+                                            offset = offset + pan,
+                                            scale = nextScale,
+                                            containerSize = containerSize,
+                                        )
+                                    }
+                                    event.changes.forEach { it.consume() }
+                                } else if (abs(pan.y) > abs(pan.x) || verticalDismissActive) {
+                                    verticalDismissActive = true
+                                    scope.launch { dismissOffsetY.snapTo(dismissOffsetY.value + pan.y) }
+                                    event.changes.forEach { it.consume() }
+                                }
+                            } while (event.changes.any { it.pressed })
+
+                            if (verticalDismissActive && scale <= 1.02f) {
+                                if (ImageViewerGestureMath.shouldDismissOnVerticalRelease(dismissOffsetY.value, dismissThresholdPx)) {
+                                    onDismiss()
+                                } else {
+                                    scope.launch { dismissOffsetY.animateTo(0f, iosSpring(0.25f, 0.85f)) }
+                                }
+                            }
+                        }
+                    },
+            ) {
+                when {
+                    loading -> Box(Modifier.align(Alignment.Center)) { AASpinner(24.dp, color = Color.White) }
+                    bitmap != null -> Image(
+                        bitmap = bitmap,
+                        contentDescription = displayName,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                                translationX = offset.x
+                                translationY = offset.y + dismissOffsetY.value
+                            },
+                    )
+                    else -> AAText(
+                        errorMsg ?: "无法解码图片内容",
+                        font = AAFonts.callout,
+                        color = Color.White.copy(alpha = 0.72f),
+                        align = TextAlign.Center,
+                        modifier = Modifier.align(Alignment.Center).padding(horizontal = 28.dp),
+                    )
+                }
+            }
+
+            // Top Liquid Glass Bar: `[×]` | centered title | `[Share]` (1:1 `ImageViewerViewController.swift:89`)
+            CompositionLocalProvider(LocalWebBackdrop provides viewerBackdrop) {
+                Row(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    GlassCircleButton(symbol = "X", label = "关闭", onClick = onDismiss)
+                    AAText(
+                        displayName,
+                        font = AAFonts.subheadline,
+                        weight = 600,
+                        color = Color.White,
+                        maxLines = 1,
+                        align = TextAlign.Center,
+                        modifier = Modifier.weight(1f),
+                    )
+                    GlassCircleButton(
+                        symbol = "square.and.arrow.up",
+                        label = "分享或保存",
+                        enabled = rawBytes != null && !loading,
+                        onClick = {
+                            val bytes = rawBytes ?: return@GlassCircleButton
+                            val ext = displayName.substringAfterLast('.', "png").lowercase()
+                            val mime = when (ext) {
+                                "jpg", "jpeg" -> "image/jpeg"
+                                "webp" -> "image/webp"
+                                "gif" -> "image/gif"
+                                else -> "image/png"
+                            }
+                            val safeName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "image.$ext" }
+                            scope.launch {
+                                // Must live under a root declared in `res/xml/file_paths.xml` (`cache/preview/`),
+                                // otherwise FileProvider refuses to build a content URI.
+                                val file = withContext(Dispatchers.IO) {
+                                    runCatching { FileIntentLauncher.writePreviewFile(context, safeName, bytes) }.getOrNull()
+                                }
+                                if (file == null || !FileIntentLauncher.shareFile(context, file, mime)) {
+                                    state.showToast("无法分享图片", "warning")
+                                }
                             }
                         },
                     )
                 }
-                .pointerInput(ov) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        val nextScale = (scale * zoom).coerceIn(1f, 5f)
-                        if (nextScale <= 1.02f) {
-                            scale = 1f
-                            offset = Offset.Zero
-                        } else {
-                            scale = nextScale
-                            offset += pan
-                        }
-                    }
-                },
-        ) {
-            when {
-                loading -> Box(Modifier.align(Alignment.Center)) { AASpinner(24.dp, color = Color.White) }
-                bitmap != null -> Image(
-                    bitmap = bitmap,
-                    contentDescription = displayName,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
-                            translationX = offset.x
-                            translationY = offset.y
-                        },
-                )
-                else -> AAText(
-                    errorMsg ?: "无法解码图片内容",
-                    font = AAFonts.callout,
-                    color = Color.White.copy(alpha = 0.72f),
-                    align = TextAlign.Center,
-                    modifier = Modifier.align(Alignment.Center).padding(horizontal = 28.dp),
-                )
-            }
-        }
-
-        // Top Liquid Glass Bar: `[×]` | centered title | `[Share]` (1:1 `ImageViewerViewController.swift:89`)
-        CompositionLocalProvider(LocalWebBackdrop provides viewerBackdrop) {
-            Row(
-                Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                GlassCircleButton(symbol = "X", label = "关闭", onClick = onDismiss)
-                AAText(
-                    displayName,
-                    font = AAFonts.subheadline,
-                    weight = 600,
-                    color = Color.White,
-                    maxLines = 1,
-                    align = TextAlign.Center,
-                    modifier = Modifier.weight(1f),
-                )
-                GlassCircleButton(
-                    symbol = "square.and.arrow.up",
-                    label = "分享或保存",
-                    onClick = {
-                        val bytes = rawBytes ?: return@GlassCircleButton
-                        val ext = displayName.substringAfterLast('.', "png").lowercase()
-                        val mime = when (ext) {
-                            "jpg", "jpeg" -> "image/jpeg"
-                            "webp" -> "image/webp"
-                            "gif" -> "image/gif"
-                            else -> "image/png"
-                        }
-                        val safeName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "image.$ext" }
-                        scope.launch {
-                            // Must live under a root declared in `res/xml/file_paths.xml` (`cache/preview/`),
-                            // otherwise FileProvider refuses to build a content URI.
-                            val file = withContext(Dispatchers.IO) {
-                                runCatching { FileIntentLauncher.writePreviewFile(context, safeName, bytes) }.getOrNull()
-                            }
-                            if (file == null || !FileIntentLauncher.shareFile(context, file, mime)) {
-                                state.showToast("无法分享图片", "warning")
-                            }
-                        }
-                    },
-                )
             }
         }
     }

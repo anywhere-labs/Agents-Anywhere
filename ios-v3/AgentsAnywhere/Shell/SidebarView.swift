@@ -2035,7 +2035,7 @@ private struct SidebarCreateProjectSheet: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            WebAlignedList {
                 Section("目标工作设备") {
                     ForEach(accessibleDevices, id: \.id) { dev in
                         InlineSelectionButton(
@@ -2069,8 +2069,6 @@ private struct SidebarCreateProjectSheet: View {
                     }
                 }
             }
-            .listStyle(.insetGrouped)
-            .webAlignedListStyle()
             .navigationTitle("添加项目")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

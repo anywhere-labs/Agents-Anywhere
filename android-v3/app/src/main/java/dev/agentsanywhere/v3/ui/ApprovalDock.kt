@@ -38,6 +38,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.core.aap.AapFormField
@@ -48,11 +51,14 @@ import dev.agentsanywhere.v3.core.composer.InteractionFormState
 import dev.agentsanywhere.v3.core.composer.InteractionPlanAPartition
 import dev.agentsanywhere.v3.core.composer.InteractionToolContext
 import dev.agentsanywhere.v3.core.composer.InteractionUrlFormatter
+import dev.agentsanywhere.v3.core.ui.InteractionLabelLocalizer
 import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFonts
+import dev.agentsanywhere.v3.design.AAHairline
 import dev.agentsanywhere.v3.design.AAMotion
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
+import dev.agentsanywhere.v3.design.ContinuousCapsule
 import dev.agentsanywhere.v3.design.GlassButton
 import dev.agentsanywhere.v3.design.LocalDark
 import dev.agentsanywhere.v3.design.OnGlass
@@ -65,6 +71,7 @@ import dev.agentsanywhere.v3.design.pressable
 import dev.agentsanywhere.v3.design.style
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 
 /**
  * 1:1 Android counterpart to iOS `ApprovalDock.swift` (Plan A thumb-arc ergonomics):
@@ -134,7 +141,7 @@ fun ApprovalDock(
         }
         val headerIconTint = when (interaction.role) {
             "question", "plan_approval" -> c.controlSecondaryLabel
-            "auth" -> Color(0xFF3987E5)
+            "auth" -> c.label
             else -> c.orange
         }
         val headerTitle = when (interaction.role) {
@@ -179,6 +186,7 @@ fun ApprovalDock(
                 Modifier
                     .fillMaxWidth()
                     .glass(continuousRect(cornerRadius), exportTo = cardBackdrop)
+                    .clip(continuousRect(cornerRadius))
                     .animateContentSize(iosSpring(AAMotion.panelSpring.response, AAMotion.panelSpring.dampingRatio)),
             ) {
                 // Header bar
@@ -201,7 +209,7 @@ fun ApprovalDock(
                     if (totalCount > 1) {
                         Box(
                             Modifier
-                                .clip(RoundedCornerShape(50))
+                                .clip(ContinuousCapsule)
                                 .background(softFill)
                                 .padding(horizontal = 8.dp, vertical = 2.dp),
                         ) {
@@ -210,7 +218,7 @@ fun ApprovalDock(
                     }
                 }
 
-                Box(Modifier.fillMaxWidth().height(0.5.dp).background(hairline))
+                AAHairline()
 
                 val formAction = partition.formAction
                 if (formAction != null) {
@@ -352,28 +360,70 @@ fun ApprovalDock(
                             }
                         }
 
-                        // `open_url` actions (e.g. external auth link)
+                        // `open_url` actions (e.g. external OAuth): 1:1 iOS `ApprovalDock.swift:728-768`
+                        // Prominent monochrome open-link capsule + decline / "我已完成授权" confirmation row.
                         for (urlAct in partition.openUrlActions) {
                             val targetUrl = urlAct.url ?: continue
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clip(continuousRect(14.dp))
-                                    .background(softFill)
-                                    .pressable(Press.Dim, enabled = enabled) { onOpenUrl(targetUrl) }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            val hostSubtitle = InteractionUrlFormatter.displayLabel(targetUrl)
+                            Column(
+                                Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                AASymbol("ExternalLink", size = 15.dp, tint = Color(0xFF3987E5))
-                                Column(Modifier.weight(1f)) {
-                                    AAText(urlAct.label, font = AAFonts.subheadline, weight = 500, color = c.label, maxLines = 1)
+                                OnGlass(cardBackdrop) {
+                                    GlassButton(
+                                        title = urlAct.label.ifBlank { "打开授权页面" },
+                                        symbol = "ExternalLink",
+                                        prominent = true,
+                                        enabled = enabled,
+                                        height = 44.dp,
+                                        font = AAFonts.subheadline,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onOpenUrl(targetUrl)
+                                        },
+                                    )
+                                }
+                                if (hostSubtitle.isNotBlank()) {
                                     AAText(
-                                        InteractionUrlFormatter.displayLabel(targetUrl),
+                                        hostSubtitle,
                                         font = AAFonts.caption,
                                         color = c.controlSecondaryLabel,
                                         maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 4.dp),
                                     )
+                                }
+                                OnGlass(cardBackdrop) {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        partition.bottomLeadingButton?.let { decline ->
+                                            GlassButton(
+                                                title = localizeInteractionActionLabel(decline.label),
+                                                destructive = decline.tone == "danger",
+                                                enabled = enabled,
+                                                height = 44.dp,
+                                                font = AAFonts.subheadline,
+                                                modifier = Modifier.weight(1f),
+                                                onClick = {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    onInteract(interaction.id, decline.id, null)
+                                                },
+                                            )
+                                        }
+                                        GlassButton(
+                                            title = urlAct.confirmLabel?.takeIf { it.isNotBlank() } ?: "我已完成授权",
+                                            enabled = enabled,
+                                            height = 44.dp,
+                                            font = AAFonts.subheadline,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                onInteract(interaction.id, urlAct.id, buildJsonObject {})
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -388,7 +438,7 @@ fun ApprovalDock(
                             ) {
                                 partition.secondaryButtons.forEachIndexed { idx, act ->
                                     if (idx > 0) {
-                                        Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(0.5.dp).background(hairline))
+                                        AAHairline(indent = 12.dp)
                                     }
                                     Row(
                                         Modifier
@@ -489,8 +539,9 @@ fun ApprovalDock(
                         }
                     }
 
-                    // Plan A: Concentric bottom thumb-arc button pair (Leading Decline + Trailing Prominent Allow)
-                    if (partition.bottomLeadingButton != null || partition.bottomTrailingPrimary != null) {
+                    // Plan A: Concentric bottom thumb-arc button pair (skip when `open_url` already renders its own decline + confirm row)
+                    val openUrlHandledBottom = partition.openUrlActions.any { it.url != null }
+                    if (!openUrlHandledBottom && (partition.bottomLeadingButton != null || partition.bottomTrailingPrimary != null)) {
                         OnGlass(cardBackdrop) {
                             Row(
                                 Modifier
@@ -618,7 +669,7 @@ private fun ApprovalFormBody(
             } else if (secondaryButtons.isNotEmpty()) {
                 val sec = secondaryButtons.first()
                 GlassButton(
-                    title = sec.label,
+                    title = localizeInteractionActionLabel(sec.label),
                     destructive = sec.tone == "danger",
                     enabled = enabled,
                     height = 44.dp,
@@ -847,47 +898,65 @@ private fun FormFieldInputView(
             }
             else -> {
                 val text = formState.textValues[field.id].orEmpty()
-                Box(
+                val isSecret = field.input.secret == true
+                var revealSecret by remember(field.id) { mutableStateOf(false) }
+                Row(
                     Modifier
                         .fillMaxWidth()
                         .clip(continuousRect(14.dp))
                         .background(softFill)
                         .padding(horizontal = 12.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (text.isEmpty()) {
-                        AAText(field.input.placeholder ?: "输入回答…", font = AAFonts.subheadline, color = c.tertiaryLabel)
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (text.isEmpty()) {
+                            AAText(
+                                field.input.placeholder ?: if (isSecret) "输入密钥或口令…" else "输入回答…",
+                                font = AAFonts.subheadline,
+                                color = c.tertiaryLabel,
+                            )
+                        }
+                        BasicTextField(
+                            value = text,
+                            onValueChange = { onStateChange(formState.copy(textValues = formState.textValues + (field.id to it))) },
+                            enabled = enabled,
+                            singleLine = isSecret,
+                            visualTransformation = if (isSecret && !revealSecret) PasswordVisualTransformation() else VisualTransformation.None,
+                            keyboardOptions = if (isSecret) {
+                                KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false)
+                            } else {
+                                KeyboardOptions.Default
+                            },
+                            textStyle = AAFonts.subheadline.style(color = c.label),
+                            cursorBrush = SolidColor(c.label),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
-                    BasicTextField(
-                        value = text,
-                        onValueChange = { onStateChange(formState.copy(textValues = formState.textValues + (field.id to it))) },
-                        enabled = enabled,
-                        textStyle = AAFonts.subheadline.style(color = c.label),
-                        cursorBrush = SolidColor(c.label),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    if (isSecret) {
+                        Box(
+                            Modifier
+                                .size(28.dp)
+                                .pressable(Press.Dim, label = if (revealSecret) "隐藏内容" else "显示内容") {
+                                    revealSecret = !revealSecret
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AASymbol(
+                                if (revealSecret) "EyeOff" else "Eye",
+                                size = 15.dp,
+                                tint = c.controlSecondaryLabel,
+                            )
+                        }
+                    }
                 }
             }
         }
     }
 }
 
-private fun localizeInteractionActionLabel(raw: String): String {
-    val trimmed = raw.trim()
-    return when {
-        trimmed.equals("Allow", ignoreCase = true) || trimmed.equals("Allow once", ignoreCase = true) -> "允许本次"
-        trimmed.equals("Deny", ignoreCase = true) || trimmed.equals("Reject", ignoreCase = true) -> "拒绝"
-        trimmed.equals("Always allow", ignoreCase = true) -> "始终允许"
-        trimmed.startsWith("Always allow in ", ignoreCase = true) ->
-            "始终允许在 ${trimmed.removePrefix("Always allow in ")} 中执行"
-        trimmed.startsWith("Always allow ", ignoreCase = true) ->
-            "始终允许 ${trimmed.removePrefix("Always allow ")}"
-        trimmed.startsWith("Allow and switch to ", ignoreCase = true) ->
-            "允许并切换至 ${trimmed.removePrefix("Allow and switch to ")}"
-        trimmed.equals("Keep planning", ignoreCase = true) -> "继续修改计划"
-        trimmed.equals("Decline", ignoreCase = true) -> "暂不回答"
-        else -> raw
-    }
-}
+private fun localizeInteractionActionLabel(raw: String): String =
+    InteractionLabelLocalizer.localizeActionLabel(raw)
 
 private fun localizeInteractionPlaceholder(actionId: String, raw: String): String {
     val trimmed = raw.trim()

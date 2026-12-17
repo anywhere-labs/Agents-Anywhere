@@ -444,6 +444,8 @@ export const enV3 = {
   "providers.syncBadgeLocked": "Locked",
   "providers.syncBadgePending": "Pending sync",
   "providers.syncFailed": "Sync failed: {error}",
+  "providers.syncFailedSummary": "Could not sync cloud model profiles right now. Try again shortly.",
+  "providers.syncFailedDetails": "Details",
   "providers.lockedNotice": "{count} encrypted gateway configuration(s) are locked. Unlock in Sync Encryption (PIN) to view and sync.",
   "providers.lockedNoticeZero": "Sync Encryption (PIN) is locked on this device. Unlock to sync updates.",
   "providers.unlockAction": "Unlock",

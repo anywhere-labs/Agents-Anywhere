@@ -216,6 +216,9 @@ fun Sidebar(state: AppState) {
     var showAllRecent by remember { mutableStateOf(false) }
     var showAllEncProjects by remember { mutableStateOf(false) }
     var showAllEncRecent by remember { mutableStateOf(false) }
+    var encPinnedExpanded by remember { mutableStateOf(true) }
+    var encProjectsExpanded by remember { mutableStateOf(true) }
+    var encRecentExpanded by remember { mutableStateOf(true) }
     var filterDeviceId by remember { mutableStateOf("all") }
     var filterAgentId by remember { mutableStateOf("all") }
     var filterMenuAnchor by remember { mutableStateOf(Rect.Zero) }
@@ -257,6 +260,9 @@ fun Sidebar(state: AppState) {
             retainedDrillDeviceId = currentId
             showAllEncProjects = false
             showAllEncRecent = false
+            encPinnedExpanded = true
+            encProjectsExpanded = true
+            encRecentExpanded = true
             if (needsMountFirst) {
                 // Commit Pane 2 offscreen at `+paneWidthPx` for 2 frames before starting the spring
                 // clock (1:1 iOS `openEncryptedDrill`) so LazyColumn composition, measurement, and
@@ -1244,8 +1250,13 @@ fun Sidebar(state: AppState) {
                         }
                         if (encSections.pinned.isNotEmpty() || encPinnedSessions.isNotEmpty()) {
                             item(key = "enc_sec_pinned") {
-                                SidebarCollapsibleHeader(title = "置顶", expanded = true, onToggle = {})
+                                SidebarCollapsibleHeader(
+                                    title = "置顶",
+                                    expanded = encPinnedExpanded,
+                                    onToggle = { encPinnedExpanded = !encPinnedExpanded },
+                                )
                             }
+                            if (encPinnedExpanded) {
                             for (proj in encSections.pinned) {
                                 val collapsed = proj.id in collapsedProjects
                                 item(key = "enc_pin_p_${proj.id}") {
@@ -1306,28 +1317,39 @@ fun Sidebar(state: AppState) {
                                     onMenu = { anchor -> openSessionContextMenu(s, anchor) },
                                 )
                             }
+                            }
                         }
 
-                        if (encSections.regular.isNotEmpty()) {
-                            item(key = "enc_sec_projects") {
-                                SidebarCollapsibleHeader(
-                                    title = "项目",
-                                    expanded = true,
-                                    onToggle = {},
-                                    trailing = {
-                                        Box(
-                                            Modifier
-                                                .size(28.dp)
-                                                .pressable(Press.Dim, label = "创建项目") {
-                                                    creatingProjectForDevice = dev.id
-                                                },
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            AASymbol("Plus", size = 15.dp, tint = c.secondaryLabel)
-                                        }
-                                    },
-                                )
-                            }
+                        item(key = "enc_sec_projects") {
+                            SidebarCollapsibleHeader(
+                                title = "项目",
+                                expanded = encProjectsExpanded,
+                                onToggle = { encProjectsExpanded = !encProjectsExpanded },
+                                trailing = {
+                                    Box(
+                                        Modifier
+                                            .size(28.dp)
+                                            .pressable(Press.Dim, label = "创建项目") {
+                                                creatingProjectForDevice = dev.id
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        AASymbol("Plus", size = 15.dp, tint = c.secondaryLabel)
+                                    }
+                                },
+                            )
+                        }
+                        if (encProjectsExpanded) {
+                            if (encSections.regular.isEmpty()) {
+                                item(key = "enc_proj_empty") {
+                                    AAText(
+                                        "还没有项目，点右上角「+」创建或直接开始新对话",
+                                        font = AAFonts.footnote,
+                                        color = c.secondaryLabel,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    )
+                                }
+                            } else {
                             val (visEncProjects, hiddenEncProjects) = partitionRegularProjects(
                                 encSections.regular,
                                 showAllEncProjects,
@@ -1391,12 +1413,18 @@ fun Sidebar(state: AppState) {
                                     )
                                 }
                             }
+                            }
                         }
 
                         if (encSections.recentTemporary.isNotEmpty()) {
                             item(key = "enc_sec_recent") {
-                                SidebarCollapsibleHeader(title = "最近", expanded = true, onToggle = {})
+                                SidebarCollapsibleHeader(
+                                    title = "最近",
+                                    expanded = encRecentExpanded,
+                                    onToggle = { encRecentExpanded = !encRecentExpanded },
+                                )
                             }
+                            if (encRecentExpanded) {
                             for (bucket in SessionTimeBucket.entries) {
                                 val list = groupedEncRecent[bucket].orEmpty()
                                 if (list.isEmpty()) continue
@@ -1429,6 +1457,7 @@ fun Sidebar(state: AppState) {
                                         onClick = { showAllEncRecent = !showAllEncRecent },
                                     )
                                 }
+                            }
                             }
                         }
                     }
@@ -2148,21 +2177,13 @@ private fun SidebarSessionRow(
             when {
                 session.state == "running" -> AASpinner(14.dp, color = c.secondaryLabel)
                 session.state == "waiting" || session.state == "waiting_interaction" -> {
-                    val pillBg = if (dark) Color(0xFF0A2E2A) else Color(0xFFE6F7F5)
-                    val pillFg = if (dark) Color(0xFF2DD4BF) else Color(0xFF0D9488)
-                    Box(
-                        Modifier
-                            .clip(ContinuousCapsule)
-                            .background(pillBg)
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                    ) {
-                        AAText("待回应", font = AAFonts.caption, weight = 500, color = pillFg, maxLines = 1)
-                    }
+                    // 1:1 iOS `SidebarView.swift:1897` & Web v3: compact 8dp semantic orange dot
+                    Box(Modifier.size(AAMetrics.sidebarUnreadDot).clip(CircleShape).background(c.orange))
                 }
                 session.state == "error" || session.state == "disconnected" ->
                     AASymbol("CircleAlert", size = 14.dp, tint = c.red)
                 unreadVisible ->
-                    Box(Modifier.size(7.dp).clip(CircleShape).background(c.green))
+                    Box(Modifier.size(AAMetrics.sidebarUnreadDot).clip(CircleShape).background(c.label))
             }
         } else if (!selected && showAge) {
             val rel = formatShortAgo(session.updatedAt)

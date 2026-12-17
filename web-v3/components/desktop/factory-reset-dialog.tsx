@@ -10,6 +10,7 @@ import { useEffect, useId, useState } from "react"
 import {
   AlertTriangleIcon,
   CheckCircle2Icon,
+  ChevronRightIcon,
   CircleIcon,
   DownloadIcon,
   LoaderCircleIcon,
@@ -246,10 +247,10 @@ export function FactoryResetDialog({
     >
       <DialogContent
         showCloseButton={!running}
-        className="max-h-[85dvh] overflow-y-auto sm:max-w-lg"
+        className="flex max-h-[85dvh] flex-col gap-0 overflow-hidden p-0 sm:max-w-lg"
       >
         {running ? (
-          <>
+          <div className="space-y-4 p-6">
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2">
                 <LoaderCircleIcon className="size-4 animate-spin text-destructive" />
@@ -290,10 +291,10 @@ export function FactoryResetDialog({
                 })}
               </ul>
             </div>
-          </>
+          </div>
         ) : (
           <>
-            <DialogHeader>
+            <DialogHeader className="shrink-0 px-6 pt-6 pb-4 pr-12">
               <DialogTitle className="flex items-center gap-2 text-destructive">
                 <AlertTriangleIcon className="size-4 shrink-0" />
                 {t("desktop.factoryResetTitle")}
@@ -301,9 +302,9 @@ export function FactoryResetDialog({
               <DialogDescription>{t("desktop.factoryResetDesc")}</DialogDescription>
             </DialogHeader>
 
-            <div className="space-y-4 py-1">
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-6 py-1">
               {errorMessage && (
-                <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive">
+                <div className="rounded-2xl bg-destructive/10 p-3.5 text-xs text-destructive">
                   <p className="font-medium">{t("desktop.factoryResetFailedTitle")}</p>
                   <p className="mt-1 break-words opacity-90">{errorMessage}</p>
                   <p className="mt-1 text-muted-foreground">{t("desktop.factoryResetFailedHint")}</p>
@@ -311,9 +312,9 @@ export function FactoryResetDialog({
               )}
 
               {/* What will be permanently deleted */}
-              <div className="rounded-xl border border-destructive/25 bg-destructive/5 p-3.5">
+              <div className="rounded-2xl bg-destructive/8 p-4">
                 <p className="flex items-center gap-1.5 text-xs font-semibold text-destructive">
-                  <Trash2Icon className="size-3.5" />
+                  <Trash2Icon className="size-3.5 shrink-0" />
                   {t("desktop.factoryResetWillDeleteTitle")}
                 </p>
                 <ul className="mt-2 list-disc space-y-1.5 pl-4 text-xs leading-relaxed text-foreground/90">
@@ -325,9 +326,9 @@ export function FactoryResetDialog({
               </div>
 
               {/* What will be preserved */}
-              <div className="rounded-xl border border-border bg-muted/40 p-3.5">
+              <div className="rounded-2xl bg-card p-4">
                 <p className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                  <ShieldCheckIcon className="size-3.5 text-success" />
+                  <ShieldCheckIcon className="size-3.5 shrink-0 text-success" />
                   {t("desktop.factoryResetWillKeepTitle")}
                 </p>
                 <ul className="mt-2 list-disc space-y-1.5 pl-4 text-xs leading-relaxed text-muted-foreground">
@@ -338,55 +339,61 @@ export function FactoryResetDialog({
                 </ul>
               </div>
 
-              {/* Optional non-secret backup export */}
-              <div className="rounded-xl border border-border bg-card p-3.5">
-                <p className="text-xs font-semibold text-foreground">
-                  {t("desktop.factoryResetBackupTitle")}
-                </p>
-                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                  {t("desktop.factoryResetBackupDesc")}
-                </p>
-                <div className="mt-3 flex items-start gap-2.5">
-                  <Checkbox
-                    id={riskCheckboxId}
-                    checked={backupAck}
-                    onCheckedChange={(checked) => setBackupAck(checked === true)}
-                    className="mt-0.5"
+              {/* Optional non-secret backup export (collapsed by default to keep confirmation within viewport) */}
+              <details className="aa-disclosure group rounded-2xl bg-card px-4 py-3">
+                <summary className="flex cursor-pointer list-none items-center gap-2 text-xs font-medium text-foreground select-none [&::-webkit-details-marker]:hidden">
+                  <ChevronRightIcon
+                    aria-hidden="true"
+                    className="size-3.5 shrink-0 text-muted-foreground transition-transform duration-150 group-open:rotate-90"
                   />
-                  <Label
-                    htmlFor={riskCheckboxId}
-                    className="cursor-pointer text-xs leading-relaxed font-normal text-foreground/90"
-                  >
-                    {t("desktop.factoryResetBackupRiskAck")}
-                  </Label>
-                </div>
-                <div className="mt-3 flex flex-wrap items-center gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={!backupAck || exporting}
-                    onClick={() => void handleExportBackup()}
-                  >
-                    {exporting ? (
-                      <LoaderCircleIcon className="size-3.5 animate-spin" />
-                    ) : (
-                      <DownloadIcon className="size-3.5" />
+                  <span>{t("desktop.factoryResetBackupTitle")}</span>
+                </summary>
+                <div className="mt-2.5 space-y-3 border-t border-border/60 pt-3">
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    {t("desktop.factoryResetBackupDesc")}
+                  </p>
+                  <div className="flex items-start gap-2.5">
+                    <Checkbox
+                      id={riskCheckboxId}
+                      checked={backupAck}
+                      onCheckedChange={(checked) => setBackupAck(checked === true)}
+                      className="mt-0.5"
+                    />
+                    <Label
+                      htmlFor={riskCheckboxId}
+                      className="cursor-pointer text-xs leading-relaxed font-normal text-foreground/90"
+                    >
+                      {t("desktop.factoryResetBackupRiskAck")}
+                    </Label>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={!backupAck || exporting}
+                      onClick={() => void handleExportBackup()}
+                    >
+                      {exporting ? (
+                        <LoaderCircleIcon className="size-3.5 animate-spin" />
+                      ) : (
+                        <DownloadIcon className="size-3.5" />
+                      )}
+                      {exporting
+                        ? t("desktop.factoryResetBackupExporting")
+                        : t("desktop.factoryResetBackupButton")}
+                    </Button>
+                    {exportedPath && (
+                      <span className="truncate font-mono text-xs text-success">
+                        {exportedPath}
+                      </span>
                     )}
-                    {exporting
-                      ? t("desktop.factoryResetBackupExporting")
-                      : t("desktop.factoryResetBackupButton")}
-                  </Button>
-                  {exportedPath && (
-                    <span className="truncate font-mono text-[11px] text-success">
-                      {exportedPath}
-                    </span>
-                  )}
+                  </div>
                 </div>
-              </div>
+              </details>
 
               {/* Secondary confirmation phrase */}
-              <div className="space-y-2">
+              <div className="space-y-2 pt-1 pb-2">
                 <Label htmlFor={confirmInputId} className="text-xs font-medium text-foreground">
                   {t("desktop.factoryResetConfirmPrompt", { phrase: expectedPhrase })}
                 </Label>
@@ -407,7 +414,7 @@ export function FactoryResetDialog({
               </div>
             </div>
 
-            <DialogFooter>
+            <DialogFooter className="shrink-0 border-t border-border/60 px-6 py-4">
               <Button variant="outline" onClick={() => onOpenChange(false)} disabled={exporting}>
                 {t("common.cancel")}
               </Button>
