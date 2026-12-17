@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -46,6 +47,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -60,8 +62,15 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -70,10 +79,15 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import androidx.compose.ui.util.lerp
 import androidx.compose.ui.zIndex
 import com.kyant.backdrop.backdrops.layerBackdrop
@@ -142,13 +156,132 @@ internal val LocalSheetHeaderDrag = staticCompositionLocalOf<SheetHeaderDragCont
 internal val LocalSheetIsTabletCard = staticCompositionLocalOf { false }
 
 /**
- * Concentric top-corner button layout metrics derived directly from a [ModalSheet]'s active
- * system-matched corner radii (`topStart`, `topEnd`):
- * - When a corner radius `R` is large enough (`R - buttonRadius >= fallbackInset`), the `44dp`
- *   leading/trailing circular or capsule action button center sits at exact `(R, R)`, strictly
- *   concentric with the sheet's continuous corner arc.
- * - When a corner radius is too small to fit the button concentrically (`R - buttonRadius < fallbackInset`),
- *   margins fall back cleanly to the resting baseline (`16dp` on phone, `14dp` on tablet).
+ * Pure GPU geometry for phone `.medium` detached floating sheets ↔ `.large` full-bleed sheets
+ * calibrated against iOS 27.2 (`swift-medium` / `swift-large` / `se/effective-medium`):
+ * - In `.medium` (`floatProgress = 1`): uniform scale `s = (W - 2g) / W` around bottom-center pivot
+ *   with `g = 8dp` gap on left, right, and bottom edges and rounded bottom corners concentric with
+ *   the physical display bezel (`max(displayBottomR - 8dp, 20dp)`).
+ * - In `.large` (`floatProgress = 0`): `g = 0`, `scale = 1.0`, bottom corners `0dp`, flush on 3 sides.
+ * - Continuously interpolates with finger drag between `.medium` and `.large`, while locking visual
+ *   float state via `panelH = maxOf(currentHeightPx, floorHeightPx)` during entry/exit slide-outs.
+ */
+@Immutable
+internal data class SheetFloatingGeometry(
+    val floatProgress: Float,
+    val floatingMarginPx: Float,
+    val scale: Float,
+    val bottomStartCornerDp: Dp,
+    val bottomEndCornerDp: Dp,
+    val translationYPx: Float,
+    val shadowOffsetYPx: Float,
+)
+
+internal object SheetFloatingPolicy {
+    fun compute(
+        currentHeightPx: Float,
+        floorHeightPx: Float,
+        mediumPx: Float,
+        largePx: Float,
+        availableWidthPx: Float,
+        effectiveAllowsMedium: Boolean,
+        allowsLarge: Boolean,
+        mediumMarginPx: Float,
+        mediumBottomStartDp: Dp,
+        mediumBottomEndDp: Dp,
+        largeShadowOffsetYPx: Float = 0f,
+    ): SheetFloatingGeometry {
+        val panelH = maxOf(currentHeightPx, floorHeightPx)
+        val floatProgress = when {
+            !effectiveAllowsMedium -> 0f
+            !allowsLarge -> 1f
+            largePx > mediumPx + 0.5f -> 1f - ((panelH - mediumPx) / (largePx - mediumPx)).coerceIn(0f, 1f)
+            else -> 1f
+        }
+        val gPx = (mediumMarginPx * floatProgress).coerceAtLeast(0f)
+        val safeW = availableWidthPx.coerceAtLeast(1f)
+        val scale = if (gPx > 0f) ((safeW - 2f * gPx) / safeW).coerceIn(0.85f, 1f) else 1f
+        val underFloor = maxOf(0f, floorHeightPx - currentHeightPx)
+        val dismissExtra = if (floorHeightPx > 0.5f && gPx > 0f) {
+            maxOf(0f, floorHeightPx * scale + gPx - floorHeightPx) * (underFloor / floorHeightPx)
+        } else {
+            0f
+        }
+        val translationYPx = underFloor + dismissExtra - gPx
+        return SheetFloatingGeometry(
+            floatProgress = floatProgress,
+            floatingMarginPx = gPx,
+            scale = scale,
+            bottomStartCornerDp = mediumBottomStartDp * floatProgress,
+            bottomEndCornerDp = mediumBottomEndDp * floatProgress,
+            translationYPx = translationYPx,
+            shadowOffsetYPx = lerp(largeShadowOffsetYPx, 0f, floatProgress),
+        )
+    }
+}
+
+private class DynamicSheetShapeCache(
+    val topStart: Dp,
+    val topEnd: Dp,
+    val mediumBottomEnd: Dp,
+    val mediumBottomStart: Dp,
+) {
+    val largeShape: Shape = continuousRect(topStart, topEnd, 0.dp, 0.dp)
+    val mediumShape: Shape = continuousRect(topStart, topEnd, mediumBottomEnd, mediumBottomStart)
+    private var lastProgress: Float = -1f
+    private var lastShape: Shape = largeShape
+
+    private var cachedOutlineShape: Shape? = null
+    private var cachedOutlineSize: Size = Size.Unspecified
+    private var cachedOutlineDir: LayoutDirection? = null
+    private var cachedOutline: Outline? = null
+
+    fun shapeFor(floatProgress: Float): Shape {
+        val p = floatProgress.coerceIn(0f, 1f)
+        if (p <= 0.001f) return largeShape
+        if (p >= 0.999f) return mediumShape
+        if (abs(p - lastProgress) < 0.001f) return lastShape
+        lastProgress = p
+        lastShape = continuousRect(
+            topStart = topStart,
+            topEnd = topEnd,
+            bottomEnd = mediumBottomEnd * p,
+            bottomStart = mediumBottomStart * p,
+        )
+        return lastShape
+    }
+
+    fun outlineFor(
+        shape: Shape,
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density,
+    ): Outline {
+        val existing = cachedOutline
+        if (existing != null &&
+            cachedOutlineShape === shape &&
+            cachedOutlineDir == layoutDirection &&
+            abs(cachedOutlineSize.width - size.width) < 0.25f &&
+            abs(cachedOutlineSize.height - size.height) < 0.25f
+        ) {
+            return existing
+        }
+        val built = shape.createOutline(size, layoutDirection, density)
+        cachedOutlineShape = shape
+        cachedOutlineSize = size
+        cachedOutlineDir = layoutDirection
+        cachedOutline = built
+        return built
+    }
+}
+
+/**
+ * Concentric top-corner button layout metrics calibrated to iOS 27.2:
+ * - Phone (`R = 38dp`, `D = 44dp`): `16dp` side/top margin (`buttonRowTopInset = 14dp`), exact
+ *   concentric button center `(38, 38)`.
+ * - Tablet floating card (`R = 32dp`, `D = 44dp`): `10dp` side/top margin (`buttonRowTopInset = 8dp`),
+ *   exact concentric button center `(32, 32)`.
+ * - When a custom corner radius is too small to fit the button concentrically (`R - buttonRadius < fallback`),
+ *   margins fall back cleanly to the resting baseline (`16dp` phone / `10dp` tablet).
  */
 @Immutable
 data class SheetCornerMetrics(
@@ -163,9 +296,15 @@ data class SheetCornerMetrics(
 ) {
     companion object {
         val DefaultPhone: SheetCornerMetrics = compute(
-            topStartCornerRadius = 38.dp,
-            topEndCornerRadius = 38.dp,
+            topStartCornerRadius = UIKitMetrics.sheetPhoneCornerRadius,
+            topEndCornerRadius = UIKitMetrics.sheetPhoneCornerRadius,
             isTabletCard = false,
+        )
+
+        val DefaultTablet: SheetCornerMetrics = compute(
+            topStartCornerRadius = UIKitMetrics.sheetTabletCornerRadius,
+            topEndCornerRadius = UIKitMetrics.sheetTabletCornerRadius,
+            isTabletCard = true,
         )
 
         fun compute(
@@ -175,8 +314,8 @@ data class SheetCornerMetrics(
             buttonDiameter: Dp = UIKitMetrics.toolbarButtonDiameter,
         ): SheetCornerMetrics {
             val buttonRadius = buttonDiameter * 0.5f
-            val minSideInset = if (isTabletCard) 14.dp else 16.dp
-            val minTopInset = if (isTabletCard) 14.dp else 16.dp
+            val minSideInset = if (isTabletCard) UIKitMetrics.sheetTabletButtonInset else UIKitMetrics.sheetPhoneButtonInset
+            val minTopInset = if (isTabletCard) UIKitMetrics.sheetTabletButtonInset else UIKitMetrics.sheetPhoneButtonInset
             val startInset = (topStartCornerRadius - buttonRadius).coerceAtLeast(minSideInset)
             val endInset = (topEndCornerRadius - buttonRadius).coerceAtLeast(minSideInset)
             val dominantCorner = maxOf(topStartCornerRadius, topEndCornerRadius)
@@ -991,7 +1130,17 @@ private fun ModalSheetOverlay(
                 },
         )
         val systemPhoneRadii = rememberSystemSheetCornerRadii(isTabletCard = false)
-        val shape = remember(systemPhoneRadii) { systemPhoneRadii.toTopOnlyShape() }
+        val screenWPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+        val mediumMarginPx = with(density) { UIKitMetrics.sheetMediumFloatingMargin.toPx() }
+        val largeShadowOffsetYPx = with(density) { (-3).dp.toPx() }
+        val shapeCache = remember(systemPhoneRadii) {
+            DynamicSheetShapeCache(
+                topStart = systemPhoneRadii.topStart,
+                topEnd = systemPhoneRadii.topEnd,
+                mediumBottomEnd = systemPhoneRadii.bottomEnd,
+                mediumBottomStart = systemPhoneRadii.bottomStart,
+            )
+        }
         val phoneCornerMetrics = remember(systemPhoneRadii) {
             SheetCornerMetrics.compute(
                 topStartCornerRadius = systemPhoneRadii.topStart,
@@ -999,14 +1148,66 @@ private fun ModalSheetOverlay(
                 isTabletCard = false,
             )
         }
+        fun currentFloating(): SheetFloatingGeometry {
+            val curH = (height.value + dragDeltaH).coerceIn(0f, maxOpenHeight)
+            val floorH = activeDetentFloor.coerceAtLeast(minOpenHeight)
+            return SheetFloatingPolicy.compute(
+                currentHeightPx = curH,
+                floorHeightPx = floorH,
+                mediumPx = medium,
+                largePx = large,
+                availableWidthPx = screenWPx,
+                effectiveAllowsMedium = effectiveAllowsMedium,
+                allowsLarge = allowsLarge,
+                mediumMarginPx = mediumMarginPx,
+                mediumBottomStartDp = systemPhoneRadii.bottomStart,
+                mediumBottomEndDp = systemPhoneRadii.bottomEnd,
+                largeShadowOffsetYPx = largeShadowOffsetYPx,
+            )
+        }
+
+        // Auto-expand a `.medium` floating sheet to `.large` when the soft keyboard newly opens
+        // inside the sheet (matching iOS UISheetPresentationController) so inputs sit flush above
+        // the IME at 1.0x scale with zero 8dp gap mismatch.
+        val imeInsets = WindowInsets.ime
+        val imeVisible by remember(imeInsets, density) {
+            derivedStateOf { imeInsets.getBottom(density) > 0 }
+        }
+        var prevImeVisible by remember { mutableStateOf(imeVisible) }
+        LaunchedEffect(imeVisible, phoneShouldBeOpen) {
+            val justOpened = imeVisible && !prevImeVisible
+            prevImeVisible = imeVisible
+            if (justOpened && phoneShouldBeOpen && effectiveAllowsMedium && allowsLarge) {
+                val curH = (height.value + dragDeltaH).coerceIn(0f, maxOpenHeight)
+                if (curH < large - 1f) {
+                    cancelPhoneSettle()
+                    phoneSettling = true
+                    phoneSettleJob = scope.launch {
+                        try {
+                            if (!latestPhoneOpen) return@launch
+                            latestOnDetentChanged?.invoke(true)
+                            height.snapTo(curH)
+                            dragDeltaH = 0f
+                            height.animateTo(large, presentSpec)
+                        } finally {
+                            phoneSettling = false
+                        }
+                    }
+                }
+            }
+        }
+
+        val sheetBg = if (opaqueCanvas) c.background else c.sheetBackgroundOpaque
         Column(
             Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .graphicsLayer {
-                    val curH = (height.value + dragDeltaH).coerceIn(0f, maxOpenHeight)
-                    val floorH = activeDetentFloor.coerceAtLeast(minOpenHeight)
-                    translationY = maxOf(0f, floorH - curH)
+                    val geom = currentFloating()
+                    transformOrigin = TransformOrigin(0.5f, 1f)
+                    scaleX = geom.scale
+                    scaleY = geom.scale
+                    translationY = geom.translationYPx
                     alpha = phoneFadeAlpha.value
                 }
                 .layout { measurable, constraints ->
@@ -1021,17 +1222,31 @@ private fun ModalSheetOverlay(
                     }
                 }
                 .iosDropShadow(
-                    shape = shape,
+                    shapeProvider = { shapeCache.shapeFor(currentFloating().floatProgress) },
                     radius = if (dark) 20.dp else 18.dp,
-                    offsetY = (-3).dp,
+                    offsetYPxProvider = { currentFloating().shadowOffsetYPx },
                     color = Color.Black.copy(alpha = if (dark) 0.36f else 0.14f),
                     punchOutInterior = false,
                 )
-                // 1:1 iOS `AppSheetPresentation.swift`: ALWAYS pure monochrome canvas (`#000000` / `#FFFFFF`) at both medium and large detents.
-                .background(if (opaqueCanvas) c.background else c.sheetBackgroundOpaque, shape)
-                .border(0.75.dp, rimColor, shape)
-                // Everything inside stays within the card (pages moving in from the side, scrolled rows).
-                .clip(shape)
+                // Everything inside stays clipped to the live 4-corner G2 continuous outline (dynamically
+                // interpolating bottom corners between `.medium` floating card and `.large` full bleed).
+                .graphicsLayer {
+                    shape = shapeCache.shapeFor(currentFloating().floatProgress)
+                    clip = true
+                }
+                // 1:1 iOS `AppSheetPresentation.swift`: pure monochrome canvas + continuous 0.75dp rim
+                // drawn strictly in the draw phase for zero per-frame recompositions during drag.
+                .drawWithContent {
+                    val activeShape = shapeCache.shapeFor(currentFloating().floatProgress)
+                    drawRect(sheetBg)
+                    drawContent()
+                    val borderPx = 0.75.dp.toPx()
+                    drawOutline(
+                        outline = shapeCache.outlineFor(activeShape, size, layoutDirection, this),
+                        color = rimColor,
+                        style = Stroke(width = borderPx * 2f),
+                    )
+                }
                 .nestedScroll(nested)
                 .pointerInput(Unit) {
                     awaitPointerEventScope {
@@ -1057,7 +1272,6 @@ private fun ModalSheetOverlay(
                     }
                 },
         ) {
-            val sheetBg = if (opaqueCanvas) c.background else c.sheetBackgroundOpaque
             val sheetCanvasBackdrop = if (showGrabberHeader && LocalGlassMode.current == GlassMode.Blur) {
                 rememberLayerBackdrop()
             } else {
@@ -1067,6 +1281,8 @@ private fun ModalSheetOverlay(
             SideEffect {
                 sheetFreeze.frozen = phoneEntryAnimating || phoneDismissing || abs(dragDeltaH) > 0.5f
             }
+            val navBottomPx = with(density) { navBottomDp.toPx() }
+            val minMediumBottomPadPx = with(density) { 12.dp.toPx() }
             Box(Modifier.fillMaxSize()) {
                 // Content NEVER wrapped in `.draggable(...)` so `[<]` and `[×]` receive instant 0ms
                 // press animations and never lose clicks to slight vertical finger jitter.
@@ -1086,7 +1302,25 @@ private fun ModalSheetOverlay(
                     Column(
                         Modifier
                             .fillMaxSize()
-                            .padding(bottom = navBottomDp),
+                            // In `.medium`, the card floats `8dp` above the bottom edge, so deduct the
+                            // active floating margin in the layout phase (zero recompositions) while
+                            // preserving gesture-bar & curved-bezel clearance.
+                            .layout { measurable, constraints ->
+                                val gPx = currentFloating().floatingMarginPx
+                                val bottomPadPx = if (gPx > 0f) {
+                                    (navBottomPx - gPx).coerceAtLeast(minMediumBottomPadPx).roundToInt()
+                                } else {
+                                    navBottomPx.roundToInt()
+                                }.coerceIn(0, constraints.maxHeight)
+                                val childConstraints = constraints.offset(vertical = -bottomPadPx)
+                                val placeable = measurable.measure(childConstraints)
+                                layout(
+                                    constraints.constrainWidth(placeable.width),
+                                    constraints.constrainHeight(placeable.height + bottomPadPx),
+                                ) {
+                                    placeable.place(0, 0)
+                                }
+                            },
                     ) {
                         CompositionLocalProvider(
                             LocalWebBackdrop provides sheetCanvasBackdrop,
@@ -1107,7 +1341,7 @@ private fun ModalSheetOverlay(
                             .align(Alignment.TopCenter)
                             .fillMaxWidth()
                             .padding(start = phoneCornerMetrics.startClearance, end = phoneCornerMetrics.endClearance)
-                            .height(UIKitMetrics.sheetGrabberTop + UIKitMetrics.sheetGrabberHeight + 4.dp)
+                            .height(22.dp)
                             .draggable(drag, Orientation.Vertical, onDragStopped = { latestPhoneSettle(it) }),
                         contentAlignment = Alignment.TopCenter,
                     ) {
@@ -1137,13 +1371,13 @@ private fun ModalSheetOverlay(
                         Modifier
                             .align(Alignment.TopCenter)
                             .width(140.dp)
-                            .height(26.dp)
+                            .height(UIKitMetrics.sheetPhoneButtonInset)
                             .draggable(drag, Orientation.Vertical, onDragStopped = { latestPhoneSettle(it) }),
                         contentAlignment = Alignment.TopCenter,
                     ) {
                         Box(
                             Modifier
-                                .padding(top = 6.dp)
+                                .padding(top = UIKitMetrics.sheetGrabberTop)
                                 .width(UIKitMetrics.sheetGrabberWidth)
                                 .height(UIKitMetrics.sheetGrabberHeight)
                                 .background(c.tertiaryLabel, ContinuousCapsule),
@@ -1271,7 +1505,8 @@ fun SheetLargeTitleHeader(title: String, showCloseButton: Boolean = true, onClos
             modifier = Modifier
                 .fillMaxWidth()
                 .sheetHeaderDrag(headerDrag)
-                .padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 10.dp),
+                // Phone: `buttonRowTopInset (14dp) + 48dp + 8dp = 70dp` matching iOS 27.2 large-title origin.
+                .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 4.dp),
         )
     }
 }
@@ -1289,9 +1524,13 @@ fun SheetSubpageHeader(
     val corners = LocalSheetCornerMetrics.current
     val headerDrag = LocalSheetHeaderDrag.current
     val hitBoxEdgeOffset = ((48.dp - UIKitMetrics.toolbarButtonDiameter) * 0.5f).coerceAtLeast(0.dp)
-    val extraEndShift = (corners.endInset - 16.dp).coerceAtLeast(0.dp)
-    val effectiveTrailingClearance = maxOf(trailingClearance + extraEndShift, corners.endClearance)
     val asymmetric = trailingClearance > 72.dp
+    val extraEndShift = (corners.endInset - 16.dp).coerceAtLeast(0.dp)
+    val effectiveTrailingClearance = if (asymmetric) {
+        maxOf(trailingClearance + extraEndShift, corners.endClearance)
+    } else {
+        corners.endClearance
+    }
     Box(Modifier.fillMaxWidth().padding(top = corners.buttonRowTopInset).height(48.dp)) {
         Box(
             Modifier

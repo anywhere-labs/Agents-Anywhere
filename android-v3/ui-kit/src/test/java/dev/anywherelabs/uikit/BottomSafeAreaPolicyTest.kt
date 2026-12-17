@@ -128,30 +128,19 @@ class BottomSafeAreaPolicyTest {
     }
 
     @Test
-    fun systemSheetCornerRadiiFollowDisplayCornersWithSafeFallback() {
-        // Flagship phone with 46dp top display corners -> sheet top corners match 46dp directly.
+    fun sheetTopCornersAreDecoupledFromBezelAndMediumBottomCornersTrackPhysicalBezel() {
+        // iOS 27.2 ground truth: sheet top corners are decoupled from physical display bezel corners
+        // (38dp on both rounded phones like iPhone 17 / Pixel 9 and square SE-class phones; 32dp on tablets).
         val flagshipPhone = BottomSafeAreaPolicy.resolveSheetCornerRadiiDp(
-            topLeftDp = 46f,
-            topRightDp = 46f,
-            bottomLeftDp = 46f,
-            bottomRightDp = 46f,
+            topLeftDp = 62f,
+            topRightDp = 62f,
+            bottomLeftDp = 62f,
+            bottomRightDp = 62f,
             isTabletCard = false,
         )
-        assertEquals(46f, flagshipPhone.first, 1e-4f)
-        assertEquals(46f, flagshipPhone.second, 1e-4f)
+        assertEquals(38f, flagshipPhone.first, 1e-4f)
+        assertEquals(38f, flagshipPhone.second, 1e-4f)
 
-        // OEM device reporting bottom corners only -> falls back cleanly to bottom radii.
-        val bottomOnlyPhone = BottomSafeAreaPolicy.resolveSheetCornerRadiiDp(
-            topLeftDp = 0f,
-            topRightDp = 0f,
-            bottomLeftDp = 40f,
-            bottomRightDp = 40f,
-            isTabletCard = false,
-        )
-        assertEquals(40f, bottomOnlyPhone.first, 1e-4f)
-        assertEquals(40f, bottomOnlyPhone.second, 1e-4f)
-
-        // Square emulator display (0dp corners) -> matches slide-over drawer 44dp phone / 28dp tablet fallback.
         val squarePhone = BottomSafeAreaPolicy.resolveSheetCornerRadiiDp(
             topLeftDp = 0f,
             topRightDp = 0f,
@@ -159,18 +148,18 @@ class BottomSafeAreaPolicyTest {
             bottomRightDp = 0f,
             isTabletCard = false,
         )
-        assertEquals(44f, squarePhone.first, 1e-4f)
-        assertEquals(44f, squarePhone.second, 1e-4f)
+        assertEquals(38f, squarePhone.first, 1e-4f)
+        assertEquals(38f, squarePhone.second, 1e-4f)
 
         val roundedTablet = BottomSafeAreaPolicy.resolveSheetCornerRadiiDp(
-            topLeftDp = 24f,
-            topRightDp = 24f,
-            bottomLeftDp = 24f,
-            bottomRightDp = 24f,
+            topLeftDp = 30f,
+            topRightDp = 30f,
+            bottomLeftDp = 30f,
+            bottomRightDp = 30f,
             isTabletCard = true,
         )
-        assertEquals(24f, roundedTablet.first, 1e-4f)
-        assertEquals(24f, roundedTablet.second, 1e-4f)
+        assertEquals(32f, roundedTablet.first, 1e-4f)
+        assertEquals(32f, roundedTablet.second, 1e-4f)
 
         val squareTablet = BottomSafeAreaPolicy.resolveSheetCornerRadiiDp(
             topLeftDp = 0f,
@@ -179,8 +168,40 @@ class BottomSafeAreaPolicyTest {
             bottomRightDp = 0f,
             isTabletCard = true,
         )
-        assertEquals(28f, squareTablet.first, 1e-4f)
-        assertEquals(28f, squareTablet.second, 1e-4f)
+        assertEquals(32f, squareTablet.first, 1e-4f)
+        assertEquals(32f, squareTablet.second, 1e-4f)
+
+        // Medium floating bottom corners follow physical bottom bezel minus 8dp (floor 20dp on square screens).
+        val iphone17MediumBottom = BottomSafeAreaPolicy.resolveMediumSheetBottomCornerRadiiDp(
+            bottomLeftDp = 62f,
+            bottomRightDp = 62f,
+        )
+        assertEquals(54f, iphone17MediumBottom.first, 1e-4f)
+        assertEquals(54f, iphone17MediumBottom.second, 1e-4f)
+
+        val pixel9MediumBottom = BottomSafeAreaPolicy.resolveMediumSheetBottomCornerRadiiDp(
+            bottomLeftDp = 50.29f,
+            bottomRightDp = 50.29f,
+        )
+        assertEquals(42.29f, pixel9MediumBottom.first, 1e-3f)
+        assertEquals(42.29f, pixel9MediumBottom.second, 1e-3f)
+
+        val seSquareMediumBottom = BottomSafeAreaPolicy.resolveMediumSheetBottomCornerRadiiDp(
+            bottomLeftDp = 0f,
+            bottomRightDp = 0f,
+        )
+        assertEquals(20f, seSquareMediumBottom.first, 1e-4f)
+        assertEquals(20f, seSquareMediumBottom.second, 1e-4f)
+
+        // OEM reporting top corners only falls back cleanly to top corners before subtracting 8dp.
+        val topOnlyMediumBottom = BottomSafeAreaPolicy.resolveMediumSheetBottomCornerRadiiDp(
+            bottomLeftDp = 0f,
+            bottomRightDp = 0f,
+            topLeftDp = 44f,
+            topRightDp = 44f,
+        )
+        assertEquals(36f, topOnlyMediumBottom.first, 1e-4f)
+        assertEquals(36f, topOnlyMediumBottom.second, 1e-4f)
     }
 
     @Test

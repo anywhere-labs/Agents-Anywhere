@@ -160,10 +160,22 @@ object UIKitMetrics {
     val sidebarCardCornerRadius: Dp = 44.dp
     const val sheetMediumFraction: Float = 0.52f
     val sheetLargeTopInset: Dp = 12.dp
-    val sheetGrabberWidth: Dp = 36.dp
-    val sheetGrabberHeight: Dp = 5.dp
+    /** Decoupled iOS 27.2 phone sheet top corner radius (independent of physical display bezel corners). */
+    val sheetPhoneCornerRadius: Dp = 38.dp
+    /** iPadOS floating formSheet corner radius (all 4 corners). */
+    val sheetTabletCornerRadius: Dp = 32.dp
+    /** Concentric phone sheet header button margin (`38dp - 44dp / 2 = 16dp`). */
+    val sheetPhoneButtonInset: Dp = 16.dp
+    /** Concentric tablet floating sheet header button margin (`32dp - 44dp / 2 = 10dp`). */
+    val sheetTabletButtonInset: Dp = 10.dp
+    /** Left, right, and bottom floating margin for phone `.medium` detached sheet cards. */
+    val sheetMediumFloatingMargin: Dp = 8.dp
+    /** Minimum bottom corner radius for phone `.medium` floating sheets on square displays (SE-class). */
+    val sheetMediumMinBottomCornerRadius: Dp = 20.dp
+    val sheetGrabberWidth: Dp = 60.dp
+    val sheetGrabberHeight: Dp = 4.dp
     val sheetGrabberTop: Dp = 6.dp
-    val sheetHeaderHeight: Dp = 66.dp
+    val sheetHeaderHeight: Dp = 70.dp
     val sheetContentPadding: Dp = 20.dp
     val sheetCardCornerRadius: Dp = 24.dp
     val menuWidth: Dp = 250.dp

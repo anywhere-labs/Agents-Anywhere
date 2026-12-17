@@ -216,47 +216,174 @@ class SheetAndMenuPolicyTest {
     }
 
     @Test
-    fun sheetCornerButtonsAreConcentricWhenCornerFitsAndFallbackWhenSmall() {
+    fun sheetCornerButtonsMatchIos27ConcentricGeometryAndFallbackWhenSmall() {
         val btnRadius = UIKitMetrics.toolbarButtonDiameter * 0.5f // 22dp
 
-        // Large rounded flagship phone (e.g. Pixel 9: 50.3dp): button center == exact (R, R).
-        val pixel9 = SheetCornerMetrics.compute(
-            topStartCornerRadius = 50.3.dp,
-            topEndCornerRadius = 50.3.dp,
-            isTabletCard = false,
-        )
-        assertEquals(50.3f, (pixel9.startInset + btnRadius).value, 1e-3f)
-        assertEquals(50.3f, (pixel9.endInset + btnRadius).value, 1e-3f)
-        assertEquals(50.3f, (pixel9.topInset + btnRadius).value, 1e-3f)
-        assertEquals(pixel9.topInset.value - 2f, pixel9.buttonRowTopInset.value, 1e-3f)
-        assertTrue(pixel9.startClearance > pixel9.startInset + UIKitMetrics.toolbarButtonDiameter)
+        // Default iOS 27.2 phone sheet (38dp top corner, 44dp button -> 16dp margin, 14dp row top, center (38, 38)).
+        val phone = SheetCornerMetrics.DefaultPhone
+        assertEquals(38f, phone.topStartCornerRadius.value, 1e-3f)
+        assertEquals(16f, phone.startInset.value, 1e-3f)
+        assertEquals(16f, phone.endInset.value, 1e-3f)
+        assertEquals(16f, phone.topInset.value, 1e-3f)
+        assertEquals(14f, phone.buttonRowTopInset.value, 1e-3f)
+        assertEquals(38f, (phone.startInset + btnRadius).value, 1e-3f)
+        assertEquals(38f, (phone.topInset + btnRadius).value, 1e-3f)
+        assertEquals(72f, phone.startClearance.value, 1e-3f)
 
-        // Standard 44dp phone sheet: button center == exact (44, 44), inset == 22dp.
-        val phone44 = SheetCornerMetrics.compute(
-            topStartCornerRadius = 44.dp,
-            topEndCornerRadius = 44.dp,
-            isTabletCard = false,
-        )
-        assertEquals(22f, phone44.startInset.value, 1e-3f)
-        assertEquals(22f, phone44.topInset.value, 1e-3f)
+        // Default iPadOS 27.2 floating formSheet (32dp corner, 44dp button -> 10dp margin, 8dp row top, center (32, 32)).
+        val tablet = SheetCornerMetrics.DefaultTablet
+        assertEquals(32f, tablet.topStartCornerRadius.value, 1e-3f)
+        assertEquals(10f, tablet.startInset.value, 1e-3f)
+        assertEquals(10f, tablet.endInset.value, 1e-3f)
+        assertEquals(10f, tablet.topInset.value, 1e-3f)
+        assertEquals(8f, tablet.buttonRowTopInset.value, 1e-3f)
+        assertEquals(32f, (tablet.startInset + btnRadius).value, 1e-3f)
+        assertEquals(32f, (tablet.topInset + btnRadius).value, 1e-3f)
+        assertEquals(66f, tablet.startClearance.value, 1e-3f)
 
-        // Small corner phone (e.g. 24dp or 16dp — too small to fit 44dp concentrically): keeps 16dp baseline.
-        val smallPhone = SheetCornerMetrics.compute(
-            topStartCornerRadius = 24.dp,
-            topEndCornerRadius = 24.dp,
-            isTabletCard = false,
-        )
+        // Grabber & header tokens match iOS 27.2 measurements (60x4 at top=6, header height 70).
+        assertEquals(60f, UIKitMetrics.sheetGrabberWidth.value, 1e-3f)
+        assertEquals(4f, UIKitMetrics.sheetGrabberHeight.value, 1e-3f)
+        assertEquals(6f, UIKitMetrics.sheetGrabberTop.value, 1e-3f)
+        assertEquals(70f, UIKitMetrics.sheetHeaderHeight.value, 1e-3f)
+
+        // Small custom corner phone (24dp) & tablet (20dp) fall back to 16dp / 10dp baseline cleanly.
+        val smallPhone = SheetCornerMetrics.compute(24.dp, 24.dp, isTabletCard = false)
         assertEquals(16f, smallPhone.startInset.value, 1e-3f)
-        assertEquals(16f, smallPhone.endInset.value, 1e-3f)
         assertEquals(16f, smallPhone.topInset.value, 1e-3f)
 
-        // Small corner tablet card (28dp): keeps 14dp baseline; large corner tablet (40dp): concentric at 18dp.
-        val smallTablet = SheetCornerMetrics.compute(28.dp, 28.dp, isTabletCard = true)
-        assertEquals(14f, smallTablet.startInset.value, 1e-3f)
-        assertEquals(14f, smallTablet.topInset.value, 1e-3f)
+        val smallTablet = SheetCornerMetrics.compute(20.dp, 20.dp, isTabletCard = true)
+        assertEquals(10f, smallTablet.startInset.value, 1e-3f)
+        assertEquals(10f, smallTablet.topInset.value, 1e-3f)
 
-        val largeTablet = SheetCornerMetrics.compute(40.dp, 40.dp, isTabletCard = true)
-        assertEquals(40f, (largeTablet.startInset + btnRadius).value, 1e-3f)
-        assertEquals(40f, (largeTablet.topInset + btnRadius).value, 1e-3f)
+        // Larger custom corner still tracks exact concentric center.
+        val largeCustom = SheetCornerMetrics.compute(46.dp, 46.dp, isTabletCard = false)
+        assertEquals(46f, (largeCustom.startInset + btnRadius).value, 1e-3f)
+        assertEquals(46f, (largeCustom.topInset + btnRadius).value, 1e-3f)
+    }
+
+    @Test
+    fun phoneMediumFloatingGeometryMatchesIos27ScaleMarginsAndContinuousDrag() {
+        // iPhone 17 dimensions at 3x: W = 402pt -> 1206px, g = 8pt -> 24px, bottomR = 54dp.
+        val wPx = 402f * 3f
+        val gPx = 8f * 3f
+        val mediumPx = 1409f
+        val largePx = 2436f
+        val mediumBottom = 54.dp
+
+        val atMedium = SheetFloatingPolicy.compute(
+            currentHeightPx = mediumPx,
+            floorHeightPx = mediumPx,
+            mediumPx = mediumPx,
+            largePx = largePx,
+            availableWidthPx = wPx,
+            effectiveAllowsMedium = true,
+            allowsLarge = true,
+            mediumMarginPx = gPx,
+            mediumBottomStartDp = mediumBottom,
+            mediumBottomEndDp = mediumBottom,
+            largeShadowOffsetYPx = -9f,
+        )
+        assertEquals(1f, atMedium.floatProgress, 1e-5f)
+        assertEquals(24f, atMedium.floatingMarginPx, 1e-4f)
+        assertEquals(386f / 402f, atMedium.scale, 1e-5f)
+        assertEquals(54f, atMedium.bottomStartCornerDp.value, 1e-4f)
+        assertEquals(54f, atMedium.bottomEndCornerDp.value, 1e-4f)
+        assertEquals(-24f, atMedium.translationYPx, 1e-4f)
+        assertEquals(0f, atMedium.shadowOffsetYPx, 1e-4f)
+
+        // Halfway between medium and large: continuous 50% interpolation on margin, scale, and bottom corners.
+        val midH = (mediumPx + largePx) * 0.5f
+        val atMid = SheetFloatingPolicy.compute(
+            currentHeightPx = midH,
+            floorHeightPx = mediumPx,
+            mediumPx = mediumPx,
+            largePx = largePx,
+            availableWidthPx = wPx,
+            effectiveAllowsMedium = true,
+            allowsLarge = true,
+            mediumMarginPx = gPx,
+            mediumBottomStartDp = mediumBottom,
+            mediumBottomEndDp = mediumBottom,
+            largeShadowOffsetYPx = -9f,
+        )
+        assertEquals(0.5f, atMid.floatProgress, 1e-4f)
+        assertEquals(12f, atMid.floatingMarginPx, 1e-4f)
+        assertEquals((wPx - 24f) / wPx, atMid.scale, 1e-5f)
+        assertEquals(27f, atMid.bottomStartCornerDp.value, 1e-3f)
+        assertEquals(-12f, atMid.translationYPx, 1e-4f)
+
+        // Full large detent: zero gap, 100% scale, 0dp bottom corners.
+        val atLarge = SheetFloatingPolicy.compute(
+            currentHeightPx = largePx,
+            floorHeightPx = mediumPx,
+            mediumPx = mediumPx,
+            largePx = largePx,
+            availableWidthPx = wPx,
+            effectiveAllowsMedium = true,
+            allowsLarge = true,
+            mediumMarginPx = gPx,
+            mediumBottomStartDp = mediumBottom,
+            mediumBottomEndDp = mediumBottom,
+            largeShadowOffsetYPx = -9f,
+        )
+        assertEquals(0f, atLarge.floatProgress, 1e-5f)
+        assertEquals(0f, atLarge.floatingMarginPx, 1e-5f)
+        assertEquals(1f, atLarge.scale, 1e-5f)
+        assertEquals(0f, atLarge.bottomStartCornerDp.value, 1e-5f)
+        assertEquals(0f, atLarge.translationYPx, 1e-5f)
+        assertEquals(-9f, atLarge.shadowOffsetYPx, 1e-4f)
+
+        // Programmatic dismiss from large locks floorHeightPx = largePx so it slides out full-width without shrinking.
+        val dismissingFromLarge = SheetFloatingPolicy.compute(
+            currentHeightPx = mediumPx * 0.8f,
+            floorHeightPx = largePx,
+            mediumPx = mediumPx,
+            largePx = largePx,
+            availableWidthPx = wPx,
+            effectiveAllowsMedium = true,
+            allowsLarge = true,
+            mediumMarginPx = gPx,
+            mediumBottomStartDp = mediumBottom,
+            mediumBottomEndDp = mediumBottom,
+        )
+        assertEquals(0f, dismissingFromLarge.floatProgress, 1e-5f)
+        assertEquals(1f, dismissingFromLarge.scale, 1e-5f)
+        assertEquals(0f, dismissingFromLarge.bottomStartCornerDp.value, 1e-5f)
+
+        // Large-only sheet never floats or scales.
+        val largeOnly = SheetFloatingPolicy.compute(
+            currentHeightPx = mediumPx,
+            floorHeightPx = largePx,
+            mediumPx = mediumPx,
+            largePx = largePx,
+            availableWidthPx = wPx,
+            effectiveAllowsMedium = false,
+            allowsLarge = true,
+            mediumMarginPx = gPx,
+            mediumBottomStartDp = mediumBottom,
+            mediumBottomEndDp = mediumBottom,
+        )
+        assertEquals(0f, largeOnly.floatProgress, 1e-5f)
+        assertEquals(1f, largeOnly.scale, 1e-5f)
+
+        // Dismissing all the way to curH=0 from medium guarantees visible top clears bottom edge even on short windows.
+        val shortWindowClosed = SheetFloatingPolicy.compute(
+            currentHeightPx = 0f,
+            floorHeightPx = 220f,
+            mediumPx = 220f,
+            largePx = 460f,
+            availableWidthPx = 600f,
+            effectiveAllowsMedium = true,
+            allowsLarge = true,
+            mediumMarginPx = 16f,
+            mediumBottomStartDp = 20.dp,
+            mediumBottomEndDp = 20.dp,
+        )
+        val visibleTopOffsetBelowBottom = shortWindowClosed.translationYPx - shortWindowClosed.scale * 220f
+        assertTrue(
+            "Closed medium sheet must fully clear bottom edge even on short windows: $visibleTopOffsetBelowBottom",
+            visibleTopOffsetBelowBottom >= -0.01f,
+        )
     }
 }

@@ -93,6 +93,7 @@ import dev.anywherelabs.uikit.ModalPortalHost
 import dev.anywherelabs.uikit.ModalPortalState
 import dev.anywherelabs.uikit.ModalSheet
 import dev.anywherelabs.uikit.OverlayCount
+import dev.anywherelabs.uikit.SheetInlineRootHeader
 import dev.anywherelabs.uikit.SheetLargeTitleHeader
 import dev.anywherelabs.uikit.SheetNavigationStack
 import dev.anywherelabs.uikit.SheetPortalHost
@@ -293,6 +294,9 @@ private fun SampleShell(
     var notes by remember { mutableStateOf("") }
     var selectedDensity by remember { mutableStateOf("Standard") }
     var sheetVisible by remember { mutableStateOf(initialOpen == "sheet") }
+    var mediumSheetVisible by remember { mutableStateOf(initialOpen == "medium_sheet" || initialOpen == "medium_subpage") }
+    var mediumSheetIsLarge by remember { mutableStateOf(false) }
+    var mediumSheetNote by remember { mutableStateOf("") }
     var confirmVisible by remember { mutableStateOf(initialOpen == "alert") }
     var menuRequest by remember { mutableStateOf<MenuRequest?>(null) }
     var menuAnchor by remember { mutableStateOf(Rect.Zero) }
@@ -455,8 +459,18 @@ private fun SampleShell(
                                 GroupedNavigationRow(
                                     title = "Modal Sheet + Nav Stack",
                                     symbol = if (customHostBrand) "BrandStar" else "Check",
-                                    value = "Push / Pop",
+                                    value = "Large",
                                     onClick = { sheetVisible = true },
+                                )
+                                GroupedDivider(indent = 56.dp)
+                                GroupedNavigationRow(
+                                    title = "Floating Sheet (Medium ↔ Large)",
+                                    symbol = "ChevronDown",
+                                    value = "Detents",
+                                    onClick = {
+                                        mediumSheetIsLarge = false
+                                        mediumSheetVisible = true
+                                    },
                                 )
                                 GroupedDivider(indent = 56.dp)
                                 GroupedNavigationRow(
@@ -699,6 +713,74 @@ private fun SampleShell(
                                 )
                             },
                         )
+                    }
+                }
+            }
+        }
+
+        // Phone floating `.medium` <-> `.large` detent sheet for verifying 8dp 3-side margin,
+        // uniform GPU scaling, concentric 38dp top / bezel-hugging bottom corners, and drag continuity.
+        ModalSheet(
+            visible = mediumSheetVisible,
+            onDismiss = { mediumSheetVisible = false },
+            allowsLarge = true,
+            allowsMedium = true,
+            initialLarge = false,
+            onDetentChanged = { mediumSheetIsLarge = it },
+        ) {
+            val stack = rememberNavigationStack(SampleSheetPage.Root)
+            LaunchedEffect(mediumSheetVisible, initialOpen) {
+                if (mediumSheetVisible) {
+                    if (initialOpen == "medium_subpage") {
+                        stack.reset(SampleSheetPage.Root, SampleSheetPage.Detail)
+                    } else {
+                        stack.reset(SampleSheetPage.Root)
+                    }
+                    mediumSheetIsLarge = false
+                }
+            }
+            SheetNavigationStack(stack = stack, onClose = { mediumSheetVisible = false }) { page ->
+                when (page) {
+                    SampleSheetPage.Root -> {
+                        SheetInlineRootHeader(title = if (mediumSheetIsLarge) "Expanded Sheet" else "Floating Sheet")
+                        InsetGroupedList(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                            GroupedSection(
+                                header = "iOS 27.2 Detent Geometry",
+                                footer = "Drag the grabber or list upward to morph smoothly from 8dp floating card to 100% full height, and drag back down to detach.",
+                            ) {
+                                GroupedValueRow("Detent", if (mediumSheetIsLarge) "Large · 100%" else "Medium · 8dp inset")
+                                GroupedDivider(indent = 18.dp)
+                                GroupedNavigationRow(
+                                    title = "Push Subpage ([<] & [×])",
+                                    value = "38/44/16",
+                                    onClick = { stack.push(SampleSheetPage.Detail) },
+                                )
+                            }
+                            GlassTextField(
+                                label = "IME Auto-Expand Test",
+                                value = mediumSheetNote,
+                                onValueChange = { mediumSheetNote = it },
+                                placeholder = "Focus to expand medium sheet to large",
+                            )
+                            GroupedSection(header = "Scroll & Drag Continuity") {
+                                repeat(10) { index ->
+                                    if (index > 0) GroupedDivider(indent = 18.dp)
+                                    GroupedValueRow("Floating Row ${index + 1}", "Scaled GPU layer")
+                                }
+                            }
+                        }
+                    }
+                    SampleSheetPage.Detail, SampleSheetPage.ConfirmFlow -> {
+                        SheetSubpageHeader(title = "账户", onBack = { stack.pop() })
+                        InsetGroupedList(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                            GroupedSection(header = "Concentric Header") {
+                                GroupedValueRow("Top Corner", "38dp continuous")
+                                GroupedDivider(indent = 18.dp)
+                                GroupedValueRow("Button / Inset", "44dp · 16dp")
+                                GroupedDivider(indent = 18.dp)
+                                GroupedValueRow("Grabber", "60×4dp @ top 6dp")
+                            }
+                        }
                     }
                 }
             }

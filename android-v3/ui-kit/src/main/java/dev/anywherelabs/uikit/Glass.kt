@@ -868,6 +868,31 @@ fun Modifier.iosDropShadow(
     punchOutInterior: Boolean = true,
 ): Modifier {
     if (color.alpha <= 0.001f || radius <= 0.dp) return this
+    val density = LocalDensity.current
+    val offsetYPx = with(density) { offsetY.toPx() }
+    return iosDropShadow(
+        shapeProvider = { shape },
+        radius = radius,
+        offsetYPxProvider = { offsetYPx },
+        color = color,
+        punchOutInterior = punchOutInterior,
+    )
+}
+
+/**
+ * Draw-phase dynamic variant of [iosDropShadow] that reads [shapeProvider] and [offsetYPxProvider]
+ * strictly inside `drawBehind` so animated outlines (e.g. phone `.medium` ↔ `.large` sheets) render
+ * at 120Hz with zero per-frame recompositions.
+ */
+@Composable
+internal fun Modifier.iosDropShadow(
+    shapeProvider: () -> Shape,
+    radius: Dp,
+    offsetYPxProvider: () -> Float,
+    color: Color,
+    punchOutInterior: Boolean = true,
+): Modifier {
+    if (color.alpha <= 0.001f || radius <= 0.dp) return this
     val cache = remember { ShadowPathCache() }
     val frameworkPaint = remember {
         android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
@@ -879,7 +904,8 @@ fun Modifier.iosDropShadow(
         if (!radiusPx.isFinite() || radiusPx <= 0.5f || !size.width.isFinite() || !size.height.isFinite() || size.width <= 0f || size.height <= 0f) {
             return@drawBehind
         }
-        val offsetYPx = offsetY.toPx()
+        val shape = shapeProvider()
+        val offsetYPx = offsetYPxProvider()
         val path = cache.getOrBuild(size, shape, layoutDirection, this)
         val androidPath = path.asAndroidPath()
         frameworkPaint.color = color.toArgb()

@@ -129,7 +129,7 @@ class MyGlassConfigStore(private val prefs: SharedPreferences) : GlassConfigStor
 ## 公共 API 与内部实现边界
 
 - **对外暴露**：语义组件、布局模板、主题与注入接口（`UIKitTheme`、`UIKitColors`、`UIKitStrings`、`UiFontFamilyResolver`、`SymbolResolver`、`GlassConfigStore`）、安全区策略与手势数学。
-- **收敛为 `internal`**：AGSL 光学参数与着色器构造（`IOSLiquidGlass` 除 `prewarmShadersAsync()` 外全部内部化）、`SheetPortalEntry` / `ModalPortalEntry`、`SheetDismissPolicy`、`MenuPlacementPolicy`、`SidebarDrawerGesturePolicy`、`IOSSoftEdge`、`UIKitBuiltinIcons` 与 `rememberSystemSheetCornerRadii`。
+- **收敛为 `internal`**：AGSL 光学参数与着色器构造（`IOSLiquidGlass` 除 `prewarmShadersAsync()` 外全部内部化）、`SheetPortalEntry` / `ModalPortalEntry`、`SheetDismissPolicy`、`SheetFloatingPolicy`、`MenuPlacementPolicy`、`SidebarDrawerGesturePolicy`、`IOSSoftEdge`、`UIKitBuiltinIcons` 与 `rememberSystemSheetCornerRadii`。
 
 ## 液态玻璃渲染与分级降级
 

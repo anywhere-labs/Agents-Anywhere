@@ -106,42 +106,49 @@ object BottomSafeAreaPolicy {
     }
 
     /**
-     * Resolves system-matched sheet corner radii (in dp) from physical display `RoundedCorner` radii,
-     * aligned 1:1 with the compact slide-over drawer card (`rememberDisplayCornerRadii`):
-     * - Phone bottom sheets: follow the physical screen's top corners (falling back to bottom corners
-     *   if an OEM leaves top corners 0) clamped to `16..60dp`, defaulting to `fallbackPhoneDp`
-     *   (`UIKitMetrics.sidebarCardCornerRadius = 44dp`, identical to the slide-over drawer) on square displays.
-     * - Tablet floating cards: follow the physical display corner radius clamped to `16..44dp`,
-     *   defaulting to `fallbackTabletDp` (`28dp`) on square displays.
+     * Resolves design-calibrated top/card corner radii (in dp) for [ModalSheet], decoupled from
+     * physical display top bezel radii to match iOS 27.2:
+     * - Phone sheets: always `38dp` top corners (`[UIKitMetrics.sheetPhoneCornerRadius]`), keeping
+     *   `44dp` header action buttons concentrically inset at `16dp` regardless of screen bezel radius.
+     * - Tablet floating cards: always `32dp` on all 4 corners (`[UIKitMetrics.sheetTabletCornerRadius]`),
+     *   keeping `44dp` header action buttons concentrically inset at `10dp`.
      */
     fun resolveSheetCornerRadiiDp(
-        topLeftDp: Float,
-        topRightDp: Float,
+        @Suppress("UNUSED_PARAMETER") topLeftDp: Float = 0f,
+        @Suppress("UNUSED_PARAMETER") topRightDp: Float = 0f,
+        @Suppress("UNUSED_PARAMETER") bottomLeftDp: Float = 0f,
+        @Suppress("UNUSED_PARAMETER") bottomRightDp: Float = 0f,
+        isTabletCard: Boolean,
+        fallbackPhoneDp: Float = UIKitMetrics.sheetPhoneCornerRadius.value,
+        fallbackTabletDp: Float = UIKitMetrics.sheetTabletCornerRadius.value,
+    ): Pair<Float, Float> = if (isTabletCard) {
+        fallbackTabletDp to fallbackTabletDp
+    } else {
+        fallbackPhoneDp to fallbackPhoneDp
+    }
+
+    /**
+     * Resolves phone `.medium` detached floating sheet bottom corner radii (in dp, pre-scale local
+     * coordinates) from physical bottom display corners:
+     * - Rounded displays follow `(displayBottomCorner - floatingMarginDp)` clamped to
+     *   `[minCornerDp, maxCornerDp]` (e.g. iPhone 17 `62 - 8 = 54dp`, Pixel 9 `50.3 - 8 = 42.3dp`),
+     *   hugging the hardware bezel concentrically across the `8dp` gap.
+     * - Square displays (`0dp` hardware corners, e.g. SE-class) fall back to `minCornerDp` (`20dp`).
+     */
+    fun resolveMediumSheetBottomCornerRadiiDp(
         bottomLeftDp: Float,
         bottomRightDp: Float,
-        isTabletCard: Boolean,
-        fallbackPhoneDp: Float = 44f,
-        fallbackTabletDp: Float = 28f,
+        topLeftDp: Float = 0f,
+        topRightDp: Float = 0f,
+        floatingMarginDp: Float = UIKitMetrics.sheetMediumFloatingMargin.value,
+        minCornerDp: Float = UIKitMetrics.sheetMediumMinBottomCornerRadius.value,
+        maxCornerDp: Float = 56f,
     ): Pair<Float, Float> {
-        val rawStart = when {
-            topLeftDp > 0f -> topLeftDp
-            bottomLeftDp > 0f -> bottomLeftDp
-            else -> 0f
-        }
-        val rawEnd = when {
-            topRightDp > 0f -> topRightDp
-            bottomRightDp > 0f -> bottomRightDp
-            else -> 0f
-        }
-        return if (isTabletCard) {
-            val uniform = maxOf(rawStart, rawEnd)
-            val resolved = if (uniform > 0f) uniform.coerceIn(16f, 44f) else fallbackTabletDp
-            resolved to resolved
-        } else {
-            val start = if (rawStart > 0f) rawStart.coerceIn(16f, 60f) else fallbackPhoneDp
-            val end = if (rawEnd > 0f) rawEnd.coerceIn(16f, 60f) else fallbackPhoneDp
-            start to end
-        }
+        val rawLeft = if (bottomLeftDp > 0f) bottomLeftDp else topLeftDp
+        val rawRight = if (bottomRightDp > 0f) bottomRightDp else topRightDp
+        fun resolve(raw: Float): Float =
+            if (raw > 0f) (raw - floatingMarginDp).coerceIn(minCornerDp, maxCornerDp) else minCornerDp
+        return resolve(rawLeft) to resolve(rawRight)
     }
 }
 
@@ -249,10 +256,11 @@ fun rememberDisplayCornerRadii(
 }
 
 /**
- * System-corner-aligned radii for [ModalSheet] (both phone bottom sheets and tablet floating cards),
- * sharing the exact same hardware display `RoundedCorner` (+ OEM dimen) source & fallback (`44dp`
- * on phone, `28dp` on tablet) as the slide-over [AdaptiveSplitShell] card,
- * rendered with smooth G2 continuous squircle corners ([continuousRect]).
+ * Corner radii for [ModalSheet] calibrated to iOS 27.2:
+ * - Tablet floating cards: `32dp` G2 continuous corners on all 4 corners.
+ * - Phone sheets: `38dp` G2 continuous top corners (decoupled from physical display bezel corners)
+ *   paired with `.medium` floating bottom corners concentric with the physical bottom bezel
+ *   (`(displayBottomR - 8dp).coerceIn(20dp, 56dp)`, interpolated to `0dp` at `.large`).
  */
 @Composable
 internal fun rememberSystemSheetCornerRadii(isTabletCard: Boolean): DisplayCornerRadii {
@@ -262,22 +270,31 @@ internal fun rememberSystemSheetCornerRadii(isTabletCard: Boolean): DisplayCorne
     val insetsEpoch = WindowInsets.statusBars.getTop(density) + WindowInsets.navigationBars.getBottom(density)
     val hasRootInsets = view.rootWindowInsets != null
     return remember(view, density, config, insetsEpoch, hasRootInsets, isTabletCard) {
-        val raw = readRawDisplayCornersDp(view, density)
-        val (startDp, endDp) = BottomSafeAreaPolicy.resolveSheetCornerRadiiDp(
-            topLeftDp = raw.topLeft,
-            topRightDp = raw.topRight,
-            bottomLeftDp = raw.bottomLeft,
-            bottomRightDp = raw.bottomRight,
+        val (topStartDp, topEndDp) = BottomSafeAreaPolicy.resolveSheetCornerRadiiDp(
             isTabletCard = isTabletCard,
-            fallbackPhoneDp = UIKitMetrics.sidebarCardCornerRadius.value,
-            fallbackTabletDp = 28f,
         )
-        DisplayCornerRadii(
-            topStart = startDp.dp,
-            topEnd = endDp.dp,
-            bottomEnd = if (isTabletCard) endDp.dp else 0.dp,
-            bottomStart = if (isTabletCard) startDp.dp else 0.dp,
-        )
+        if (isTabletCard) {
+            DisplayCornerRadii(
+                topStart = topStartDp.dp,
+                topEnd = topEndDp.dp,
+                bottomEnd = topEndDp.dp,
+                bottomStart = topStartDp.dp,
+            )
+        } else {
+            val raw = readRawDisplayCornersDp(view, density)
+            val (bottomStartDp, bottomEndDp) = BottomSafeAreaPolicy.resolveMediumSheetBottomCornerRadiiDp(
+                bottomLeftDp = raw.bottomLeft,
+                bottomRightDp = raw.bottomRight,
+                topLeftDp = raw.topLeft,
+                topRightDp = raw.topRight,
+            )
+            DisplayCornerRadii(
+                topStart = topStartDp.dp,
+                topEnd = topEndDp.dp,
+                bottomEnd = bottomEndDp.dp,
+                bottomStart = bottomStartDp.dp,
+            )
+        }
     }
 }
 
