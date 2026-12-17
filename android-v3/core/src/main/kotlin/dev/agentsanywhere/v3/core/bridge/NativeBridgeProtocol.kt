@@ -1,3 +1,17 @@
+/*
+ * Typed `aa.native/3` bidirectional JSON wire protocol (`WebToNativeMessage` / `NativeToWebMessage`,
+ * `v: 3`, `snake_case`) shared between `web-v3/lib/mobile-embed/` and `android-v3` (`docs/v3/mobile-bridge-v3.md`).
+ *
+ * Invariants:
+ * - Forward tolerance: unknown message `type` values (e.g. newer `web-embed` sending new chrome/nav
+ *   hints to an older native shell) decode safely to `Unknown` / ignore without throwing.
+ * - Wire parity: every `type` string and payload field name must stay 1:1 with `web-v3` and iOS
+ *   `NativeWebBridge.swift`, covered by `BridgeProtocolTest.kt`.
+ *
+ * Gotchas:
+ * - Adding a new message variant requires updating `web-v3/lib/mobile-embed/`, iOS `AAClientCore`,
+ *   `docs/v3/mobile-bridge-v3.md`, and adding an unknown-message backward-compat unit test.
+ */
 package dev.agentsanywhere.v3.core.bridge
 
 import dev.agentsanywhere.v3.core.AAJson

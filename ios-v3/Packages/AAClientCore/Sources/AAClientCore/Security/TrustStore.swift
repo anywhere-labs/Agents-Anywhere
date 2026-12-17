@@ -1,3 +1,16 @@
+// Thread-safe Keychain-backed store (`TrustStore`) for pinned E2EE device public keys
+// (`DeviceTrustRecord`) and lock-badge classification (`LockBadge`).
+//
+// Invariants:
+// - Anti-downgrade & anti-key-swap: once a device ID is pinned (`requireE2EE = true`), it can
+//   never silently fall back to plaintext or accept a different public key without explicit user
+//   unpinning; signed iOS builds always use `verified_app`.
+// - `syncDeviceNameHints` updates display names without mutating pinned keys in one atomic write.
+//
+// Gotchas:
+// - `@unchecked Sendable` relies on internal lock discipline around every `SecretStore` access—
+//   never expose mutable references to the backing dictionary.
+
 import Foundation
 
 /// Trust tier matching `web-v3/lib/types/v3.ts`.

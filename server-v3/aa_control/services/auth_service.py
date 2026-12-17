@@ -1,3 +1,19 @@
+"""Authentication domain service for `local` and `oidc` modes, JWT/refresh token lifecycle,
+RFC 8628 Device Flow, Web-to-Mobile QR login handoff, and MeshCall Router token issuance.
+
+Invariants:
+- Refresh token rotation is single-use CAS: `revoke_refresh_token` must succeed before a
+  new session is minted, preventing replay across multi-worker deployments.
+- In `oidc` mode, `refresh` re-checks upstream ban/profile/entitlements via
+  `sync_oidc_user_status`.
+- Router device tokens are hard-gated on the device declaring a valid security mode
+  (`normal` | `encrypted`).
+
+Gotchas:
+- `refresh` and `logout` must work in BOTH `local` and `oidc` modes because Device Flow
+  issues server-managed refresh tokens in either mode.
+"""
+
 from __future__ import annotations
 
 import asyncio

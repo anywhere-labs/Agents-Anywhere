@@ -1,3 +1,16 @@
+// First-party Swift MeshCall clients (`AAPAgentsClient`, `AAPSessionsClient`) for `aap.v1.Agents`
+// and `aap.v1.Sessions` over a device tunnel.
+//
+// Invariants:
+// - Lossless bridge passthrough: timeline/snapshot/watch/slot methods expose `*Raw` (`JSONValue`)
+//   payloads so raw AAP v0.1 frames cross `aa.native/3` to the WebView without dropping unknown
+//   fields from newer Connectors.
+// - `withOptions` returns a fresh value-type client without mutating shared instances.
+//
+// Gotchas:
+// - Request structs use snake_case wire names matching `@anywhere-labs/aap`; new optional fields
+//   should omit `nil` so older Connectors do not reject unexpected keys.
+
 import Foundation
 import MeshCall
 

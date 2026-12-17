@@ -1,3 +1,16 @@
+/*
+ * Pure device-list reconciliation, name/color preference sync, and share/agent metadata mappers
+ * shared between `AppState` and `:core` unit tests (`android-v3` counterpart of `web-v3` `device-sync.ts`).
+ *
+ * Invariants:
+ * - Keeps structural/visual equality checks stable across periodic device presence heartbeats so
+ *   Compose screens do not recompose unnecessarily on volatile timestamps.
+ * - Preserves locally pinned E2EE trust hints without letting remote metadata downgrade `requireE2ee`.
+ *
+ * Gotchas:
+ * - Any new UI-visible field added to device records must be reflected in reconciliation helpers
+ *   so live `watch_devices` updates propagate to the sidebar and device settings sheets.
+ */
 package dev.agentsanywhere.v3.core.sync
 
 import dev.agentsanywhere.v3.core.auth.DeviceShareInviteView

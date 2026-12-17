@@ -1,3 +1,17 @@
+/**
+ * Enforces a permanent 100% zoom lock (factor `1.0`, level `0`, visual zoom limits `1..1`) on
+ * Desktop `WebContents` so native workbench geometry and pixel alignment never drift.
+ *
+ * Invariants:
+ * - Re-applies zoom reset on creation, `dom-ready`, `did-finish-load`, and `zoom-changed` to
+ *   override any persisted Chromium zoom preference.
+ * - `isZoomShortcutInput` blocks Cmd/Ctrl `+`/`=`/`-`/`_`/`0` while explicitly ignoring
+ *   Alt-modified chords so European AltGr keyboard layouts continue typing symbols normally.
+ *
+ * Gotchas:
+ * - `reset()` wraps calls in `try/catch` because late lifecycle events can fire on a destroying
+ *   `WebContents`.
+ */
 import type { Input, WebContents } from "electron";
 
 const ZOOM_KEYS = new Set(["+", "=", "-", "_", "0"]);

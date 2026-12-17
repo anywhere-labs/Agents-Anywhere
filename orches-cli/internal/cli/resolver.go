@@ -1,3 +1,16 @@
+// Zero-RPC-first target resolver (`smartResolver`) for devices (ID, name, unique prefix, saved
+// default, single-online fallback) and sessions (implicit last, `sN` handle, 1-based list index,
+// cached exact ID, prefix/title, and live `list_sessions` fallback).
+//
+// Invariants:
+//   - Deterministic 7-step session resolution order ensures stable handle addressing across turns.
+//   - Write operations (`isWrite = true`) refuse ambiguous prefix/title matches (`ambiguousSessionError`)
+//     and return actionable candidate lists instead of guessing.
+//
+// Gotchas:
+//   - Keep `looksLikePath` conservative so device names containing dots or hyphens are never
+//     mistaken for relative filesystem paths.
+
 package cli
 
 import (

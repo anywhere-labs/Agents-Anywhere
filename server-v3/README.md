@@ -49,7 +49,9 @@ MESHCALL_STRICT=1 uv run pytest -q
 | `aa_control/rpc/` | MeshCall v0.5 `aa.v3.Control` service (18 methods: device fleet, tunnel tickets, SAS pairing relay, session digests, presence, push) |
 | `aa_control/services/` | Domain business logic (auth/OIDC, tunnel scope & collaborator ACL, Drive presigned URLs & `/d/<code>` short links, Orches sync, previews, push dispatch) |
 | `aa_control/core/` | `config.py` (181 settings / ~170 `AA_*` env vars), security/JWT, entitlements, error codes, shared types |
-| `aa_control/infra/` | Async SQLAlchemy/PostgreSQL, Redis presence/digest bus, S3/RustFS client, APNs/JPush/WebPush senders, MeshCall router client |
+| `aa_control/infra/db/repos/` | Domain-split async SQLAlchemy repositories (`users`, `devices`, `shares`, `mcp`, `drive`, `drive_fs`, `assistant`, `providers`, `previews`, `system` + `rows.py`) behind thin `repositories.py` facade, plus `admin_repository.py` |
+| `aa_control/infra/push/` | Platform push & Live Activity senders (`apns`, `jpush`, `webpush`, `dispatcher`, `worker`, `payload` with encrypted constant-only rebuild) |
+| `aa_control/infra/` | `redis_store.py` (atomic Lua presence/digest/device-flow/push bus), `router_pool.py` (MeshCall router cluster pool), `object_store.py` (S3/RustFS), `oidc.py`, `tokens_client.py` |
 | `migrations/versions/` | Linear Expand-First Alembic migrations `v3_1.py` through `v3_11.py` |
 | `generated/` | Auto-exported `aa-v3-control.meshcall.json` and `openapi.json` (checked by `scripts/export_contracts.py --check`) |
 

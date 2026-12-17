@@ -23,6 +23,20 @@
   - 退出确认（[quit-flow.ts](src/main/quit-flow.ts)）：托盘、菜单或 `Cmd+Q` 退出前弹窗提醒本机将离线并提示可直接关闭窗口留在托盘；系统关机/注销、更新重启与冲突弹窗「退出」自动跳过确认。
 - **契约自动生成**：`generated/local-admin.ts` 直接由 `../connector-v3/generated/aa-v3-connector.meshcall.json` 通过 `meshcall generate` 生成，并由 `yarn contracts:check` 校验防漂移。
 
+## 源码目录地图
+
+| 路径 | 职责 |
+| --- | --- |
+| `src/main/main.ts` | Electron 生命周期、窗口/托盘与 IPC 注册入口 |
+| `src/main/connector-supervisor.ts`、`shell-env.ts`、`network-proxy.ts` | Connector 三态托管/附着、登录 Shell 环境变量采集（剥离 `ELECTRON_RUN_AS_NODE`）与代理同步 |
+| `src/main/app-protocol.ts`、`fallback-page.ts` | `app://aa/` 静态协议、控制面反代与诊断回退页 |
+| `src/main/secure-store.ts`、`deep-link.ts`、`factory-reset.ts` | OS Keychain 密文存储、Deep Link 路由白名单与恢复出厂设置 |
+| `src/main/update-{service,download,version}.ts`、`release-notes.ts` | 双轨自动更新、官方/自建源信任分级与代码签名 Fail-Closed |
+| `src/main/machine-state.ts`、`machine-state-lock.ts`、`cli-installer.ts` | 本机发现文件原子写入、跨语言回环锁与 CLI 安装器 |
+| `src/main/{window-chrome,window-zoom,splash-overlay,quit-flow,startup-launch,context-menu,file-open,side-browser,notifications}.ts` | 原生窗口材质、100% 缩放锁定、退出确认、内置侧边浏览器、原生右键菜单与通知 |
+| `src/preload/preload.cts`、`src/shared/bridge.ts`、`generated/local-admin.ts` | 沙箱 `window.aaDesktop` 桥接、共享 IPC 契约与生成的 `LocalAdminClient` |
+| `scripts/` | 打包、多证书/多 Team ID 签名槽位（`signing-config.mjs`）与本机 macOS 签名公证脚本（`release-mac-local.mjs`） |
+
 ## 构建、校验与运行
 
 环境要求：Node.js `>= 22.5.0`，Corepack / Yarn 4，并先构建 sibling `../connector-v3`。

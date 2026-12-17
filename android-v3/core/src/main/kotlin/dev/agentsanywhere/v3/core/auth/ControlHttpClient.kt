@@ -1,3 +1,18 @@
+/*
+ * Typed HTTP client for `server-v3` REST endpoints (local/OIDC/QR auth, Drive quota, MCP grants,
+ * push & LiveUpdate registration, device sharing) plus the authenticated `aa.native/3` WebView
+ * relative-path proxy.
+ *
+ * Invariants:
+ * - Origin isolation: WebView proxy requests strictly validate relative paths (rejecting absolute
+ *   URLs, protocol-relative `//`, and `..` traversal) and strip caller-supplied auth/cookie headers
+ *   before injecting the native Bearer token.
+ * - Uses `AAJson` (`ignoreUnknownKeys = true`) so newer server fields never break older clients.
+ *
+ * Gotchas:
+ * - Keep new response properties nullable with default `null` to preserve rolling-upgrade safety
+ *   against older `server-v3` instances.
+ */
 package dev.agentsanywhere.v3.core.auth
 
 import dev.agentsanywhere.v3.core.AAJson

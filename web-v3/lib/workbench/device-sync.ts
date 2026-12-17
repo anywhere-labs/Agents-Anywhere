@@ -1,3 +1,17 @@
+/**
+ * Pure device state transition classifier, name/color preference reconciliation, and
+ * structural-sharing list/upsert reconcilers for `watch_devices` and `list_projects`.
+ *
+ * Invariants:
+ * - `deviceRecordVisuallyEqual` intentionally ignores volatile heartbeat fields (`last_seen_at`,
+ *   `summary`) so 20s heartbeats keep `DeviceRecord` object identity stable and avoid re-renders.
+ * - `reconcileDeviceColorPreferences` clears local overrides when server explicitly sets `null`
+ *   and ignores `undefined`; `resolveEmbedDeviceName` never prioritizes `.local` hostnames.
+ *
+ * Gotchas:
+ * - Adding any UI-visible field to `DeviceRecord` requires updating `deviceRecordVisuallyEqual`
+ *   or the UI will silently skip re-rendering updates to that field.
+ */
 import type { ClientDeviceTrustRecord, DeviceRecord, ProjectRecordView } from "@/lib/types/v3"
 
 export interface DeviceUpsertTransition {

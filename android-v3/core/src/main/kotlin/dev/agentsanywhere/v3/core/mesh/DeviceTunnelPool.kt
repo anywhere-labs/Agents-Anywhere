@@ -1,3 +1,20 @@
+/*
+ * Connection pool & route multiplexer for cloud tunnels (normal + Noise_IK E2EE), direct LAN
+ * Noise_IK tunnels, and 1-hop relayed `LanRelayedMeshCallRpc` views (zero duplicate sockets).
+ *
+ * Invariants:
+ * - Anti-downgrade: locally pinned (`requireE2ee`) or `"encrypted"`-hinted devices are ONLY reached
+ *   over `Noise_IK_25519_AESGCM_SHA256` with the pinned `device_pub`; `isClientRevokedError` never
+ *   silently clears a pin when `mode_hint == "normal"` (downgrade) or on mismatched public key.
+ * - Single-flight open: concurrent callers coalesce behind a per-device `CompletableDeferred`
+ *   guarded by a monotonic `generation` counter outside caller cancellation scope so cancelling
+ *   caller #1 never aborts caller #2's handshake; proactive renewal opens new before closing old.
+ *
+ * Gotchas:
+ * - Never retry app-level `client_revoked` / `client_not_paired` / `agent_auth_required`.
+ * - Invalidating a relayed view (`<hostTunnelId>:relay:<peerId>`) delegates to the jump-host tunnel;
+ *   `DeviceBusinessServices` allowlist gates WebView `rpc.unary` / `rpc.stream.open`.
+ */
 package dev.agentsanywhere.v3.core.mesh
 
 import dev.agentsanywhere.v3.core.aap.AapAgentsClient

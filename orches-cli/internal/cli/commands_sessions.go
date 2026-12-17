@@ -1,3 +1,18 @@
+// Session lifecycle subcommands (`sessions list|read|wait|create|send|stop|approve`) with
+// implicit last-session targeting, stable handle persistence, idempotent writes, and wait slicing.
+//
+// Invariants:
+//   - `wait` slices long waits into `<= maxWaitSliceSec` (55s) calls matching `server-v3`'s
+//     `MAX_WAIT_TIMEOUT_SECONDS`.
+//   - `send --wait` records `latest_turn_seq` BEFORE sending so `wait_session` waits for the
+//     newly created turn rather than returning immediately on the previous turn.
+//   - Write failures attach the exact generated idempotency key (`withRetryKeyHint`) so agents
+//     can retry safely without duplicating prompts.
+//
+// Gotchas:
+//   - `cmdSessionsSend` disambiguates 1-arg prose vs `<session> <text>` vs `<device> <session> <text>`
+//     using cached devices so short handles (`s1`) are not misparsed as device names.
+
 package cli
 
 import (

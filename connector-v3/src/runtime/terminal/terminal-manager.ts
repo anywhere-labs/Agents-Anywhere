@@ -1,3 +1,19 @@
+/**
+ * Interactive PTY (`node-pty`) and pipe-fallback shell manager backed by `@xterm/headless` +
+ * `@xterm/addon-serialize` for lossless reconnect snapshots, bounded scrollback logs, and
+ * multi-viewer / single-controller streaming attachments (`aa.v3.Terminals`).
+ *
+ * Invariants:
+ * - Single-controller generation lock: `mayDrive` rejects stale generations or non-controllers;
+ *   attaching with `mode="control"` never steals control from an active or in-grace controller.
+ * - Agent-owned terminals (`owner === "agent"`) always reject interactive user control (`agent_owned`).
+ * - `resumeSeq` replays delta chunks when within the backlog window and falls back to a serialized
+ *   screen snapshot + tail chunks otherwise.
+ *
+ * Gotchas:
+ * - Unix PTY teardown must clean up process groups (`disposeAll` snapshots process trees to avoid
+ *   orphaned children); `maxTerminals` and `maxBacklogBytes` bounds must hold even on spawn failure.
+ */
 import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";

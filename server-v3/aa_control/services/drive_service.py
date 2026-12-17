@@ -1,3 +1,19 @@
+"""Cloud Drive domain service: presigned S3 upload/download orchestration, virtual folder
+namespace, per-user quota/retention enforcement, short share links (max 10 active per file),
+and account-wide transfer progress tracking.
+
+Invariants:
+- Zero-plaintext-metadata for `account_dek` and `ephemeral_key` encryption modes: omits
+  plaintext `filename`/`mime_type`, validates `encryption_nonce`, and forces S3
+  `Content-Type` to `application/octet-stream`.
+- Quota checks sum `used_bytes + reserved_bytes + req.size_bytes` before issuing SigV4
+  presigned PUT URLs (which sign exact `Content-Length`).
+
+Gotchas:
+- Upload destination paths resolve on `create_upload` and settle again on completion to
+  handle concurrent renames; expired pending uploads must release reserved quota.
+"""
+
 from __future__ import annotations
 
 import secrets

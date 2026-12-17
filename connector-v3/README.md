@@ -83,14 +83,15 @@ anywhere-cli local-token [--scopes s1,s2] [--tunnel]
 | --- | --- |
 | `src/host/` | `connector-host.ts`（总装配与生命周期）、`local-router-host.ts`（嵌入式本机 Router）、`cloud-client.ts`（控制面 HTTP + RFC 8628 Device Flow） |
 | `src/services/` | MeshCall 服务定义与 Zod 契约（`LocalAdmin`、`DeviceAdmin`、`Agents`、`Device`、`Terminals`、`Logs`、`Previews`） |
-| `src/runtime/agents/` | `multi-agent-aap-hub.ts`（19 款内置 Agent 发现/安装/更新/复合会话 ID）、原生 AAP 驱动与 ACP 适配 |
-| `src/runtime/agent-config/` | 原生模型网关直写引擎（13 款 Agent 配置文件原子写入与首次接管前无损备份） |
+| `src/runtime/agents/` | `multi-agent-aap-hub.ts`（19 款内置 Agent 发现/安装/更新/复合会话 ID）、`stream-coalescer.ts`（50ms 节流）、`timeline-budget.ts`、`compact-diff.ts`、原生 AAP / ACP 适配与 `workbuddy/`（7 文件 WorkBuddy IPC/JSONL 适配器） |
+| `src/runtime/agent-config/` | 原生模型网关直写引擎（`engine.ts`、`backup-store.ts`、`vendor-models.ts`）与 `vendor-drivers/`（15 文件，13 款可写 + 7 款只读 Agent 配置文件驱动） |
 | `src/runtime/lan/` | `LanMesh` 单端口网关、mDNS 发现、Happy Eyeballs、ECDH+HMAC 隧道证明与严格单跳中转 |
 | `src/runtime/mcp/` | 本机回环 MCP HTTP（`127.0.0.1:18940`）与 `anywhere-cli mcp serve` stdio 桥接 |
 | `src/runtime/{device,terminal,preview}/` | 文件系统/Git/附件/云盘直传、PTY 与 `@xterm/headless` 快照、FRP 端口预览 |
 | `src/security/` | `device-gate.ts`（E2EE / 协作者 ACL 门禁）、`sas-pairing.ts`（Commit-Reveal 8 位安全码） |
-| `src/storage/` | `node:sqlite` 双库分离：`state.db`（真相/Sidecar，`0600`）与 `cache/cache.db`（可重建缓存） |
-| `src/cli/` | `anywhere-cli` 子命令与 `--json` 输出封装 |
+| `src/storage/` | `node:sqlite` 双库分离：`state.db`（真相/Sidecar，`0600`）与 `cache/cache.db`（可重建缓存），以及单写者锁 `lock.ts` |
+| `src/common/` & `src/contracts/` | `child-env.ts`（剥离 `ELECTRON_RUN_AS_NODE`）、`executable.ts`（Windows `.cmd`/`.ps1` 解包）、`crockford`、`fractional-index`、`idempotency-cache`、`network-proxy`、`paths` 与 `timeline-types.ts` |
+| `src/cli/` | `anywhere-cli` 子命令（在线走本机 RPC / 离线 `offline-ops.ts`）、`--json` 输出封装与 TS `orches` 回退 / Skill 同步 |
 
 ## 相关文档
 

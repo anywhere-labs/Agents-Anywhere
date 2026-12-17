@@ -6,8 +6,8 @@ Current main line / 当前主线：**Agents Anywhere v3**（`v3.0.0-beta.10`，�
 
 | Language / 语言 | Documentation Hub / 文档目录 |
 | --- | --- |
-| **简体中文（`zh-CN`）** | **[中文开发者文档总目录 →](zh-CN/README.md)** · [全栈架构](zh-CN/architecture.md) · [协议与契约](zh-CN/protocols-and-contracts.md) · [开发与排坑](zh-CN/development.md) · [环境变量与端口](zh-CN/env-and-ports.md) · [Orches 与 MCP](zh-CN/orches-and-mcp.md) |
-| **English (`en`)** | **[English Developer Docs Hub →](en/README.md)** · [Architecture](en/architecture.md) · [Protocols & Contracts](en/protocols-and-contracts.md) · [Development](en/development.md) · [Env Vars & Ports](en/env-and-ports.md) · [Orches & MCP](en/orches-and-mcp.md) |
+| **简体中文（`zh-CN`）** | **[中文开发者文档总目录 →](zh-CN/README.md)** · [全栈架构](zh-CN/architecture.md) · [微观设计决策](zh-CN/design-decisions.md) · [协议与契约](zh-CN/protocols-and-contracts.md) · [开发与排坑](zh-CN/development.md) · [环境变量与端口](zh-CN/env-and-ports.md) · [Orches 与 MCP](zh-CN/orches-and-mcp.md) |
+| **English (`en`)** | **[English Developer Docs Hub →](en/README.md)** · [Architecture](en/architecture.md) · [Design Decisions](en/design-decisions.md) · [Protocols & Contracts](en/protocols-and-contracts.md) · [Development](en/development.md) · [Env Vars & Ports](en/env-and-ports.md) · [Orches & MCP](en/orches-and-mcp.md) |
 
 ## Block-Aligned Bilingual Proofreading / 双语按块校对
 

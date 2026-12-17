@@ -1,3 +1,17 @@
+/*
+ * In-memory lock-free cached + Android Keystore (`AES-256-GCM`) backed store for pinned E2EE
+ * device public keys (`DeviceTrustRecord`) and lock-badge classification.
+ *
+ * Invariants:
+ * - Anti-downgrade & anti-key-swap: once a device ID is pinned (`requireE2ee = true`), it can
+ *   never silently downgrade to plaintext or accept a rotated public key without explicit user
+ *   confirmation and unpinning.
+ * - Never allow `TrustStore` material to enter `WebView` or JS context (`allowBackup="false"`).
+ *
+ * Gotchas:
+ * - Uses `AAJsonWithDefaults` (`ignoreUnknownKeys = true`) so persisted trust records stay
+ *   forward- and backward-compatible across app upgrades.
+ */
 package dev.agentsanywhere.v3.core.security
 
 import dev.agentsanywhere.v3.core.AAJsonWithDefaults

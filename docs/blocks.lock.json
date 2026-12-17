@@ -97,6 +97,102 @@
         "sha256": "a8e5adbd50ec27d6"
       }
     },
+    "decisions.backward-compat": {
+      "zh-CN": {
+        "file": "docs/zh-CN/design-decisions.md",
+        "line": 174,
+        "sha256": "a246e96448dd2693"
+      },
+      "en": {
+        "file": "docs/en/design-decisions.md",
+        "line": 174,
+        "sha256": "6af0db78eb69173e"
+      }
+    },
+    "decisions.desktop-security": {
+      "zh-CN": {
+        "file": "docs/zh-CN/design-decisions.md",
+        "line": 121,
+        "sha256": "a5a9cd123d0c46a3"
+      },
+      "en": {
+        "file": "docs/en/design-decisions.md",
+        "line": 121,
+        "sha256": "78e0b3445c9b2af1"
+      }
+    },
+    "decisions.e2ee-zero-plaintext": {
+      "zh-CN": {
+        "file": "docs/zh-CN/design-decisions.md",
+        "line": 64,
+        "sha256": "656a768a64afa41a"
+      },
+      "en": {
+        "file": "docs/en/design-decisions.md",
+        "line": 64,
+        "sha256": "d86bae8c60f155ab"
+      }
+    },
+    "decisions.header": {
+      "zh-CN": {
+        "file": "docs/zh-CN/design-decisions.md",
+        "line": 1,
+        "sha256": "c9f154fcdfcc9e6d"
+      },
+      "en": {
+        "file": "docs/en/design-decisions.md",
+        "line": 1,
+        "sha256": "463330dc1653e06c"
+      }
+    },
+    "decisions.mobile-bridge-webview": {
+      "zh-CN": {
+        "file": "docs/zh-CN/design-decisions.md",
+        "line": 150,
+        "sha256": "fe11fed09a208ed3"
+      },
+      "en": {
+        "file": "docs/en/design-decisions.md",
+        "line": 150,
+        "sha256": "7aec218b1541fd42"
+      }
+    },
+    "decisions.native-agent-config": {
+      "zh-CN": {
+        "file": "docs/zh-CN/design-decisions.md",
+        "line": 36,
+        "sha256": "7adf181ead517b2f"
+      },
+      "en": {
+        "file": "docs/en/design-decisions.md",
+        "line": 36,
+        "sha256": "7a33d9efb03b2de3"
+      }
+    },
+    "decisions.sqlite-and-lock": {
+      "zh-CN": {
+        "file": "docs/zh-CN/design-decisions.md",
+        "line": 9,
+        "sha256": "a2889f08b5b6d6ba"
+      },
+      "en": {
+        "file": "docs/en/design-decisions.md",
+        "line": 9,
+        "sha256": "ae74cf5f06a0b8aa"
+      }
+    },
+    "decisions.streaming-stability": {
+      "zh-CN": {
+        "file": "docs/zh-CN/design-decisions.md",
+        "line": 92,
+        "sha256": "7584ebd1410ec537"
+      },
+      "en": {
+        "file": "docs/en/design-decisions.md",
+        "line": 92,
+        "sha256": "0b5ee7ae69b5ab0f"
+      }
+    },
     "dev.checks-matrix": {
       "zh-CN": {
         "file": "docs/zh-CN/development.md",
@@ -317,24 +413,24 @@
       "zh-CN": {
         "file": "docs/zh-CN/README.md",
         "line": 9,
-        "sha256": "5c369370bb30779b"
+        "sha256": "a95566382a23b190"
       },
       "en": {
         "file": "docs/en/README.md",
         "line": 9,
-        "sha256": "8745870753922c51"
+        "sha256": "14845c4f405ec891"
       }
     },
     "docs-index.subprojects": {
       "zh-CN": {
         "file": "docs/zh-CN/README.md",
         "line": 22,
-        "sha256": "d3a272ada93c5815"
+        "sha256": "523d32c1e966747a"
       },
       "en": {
         "file": "docs/en/README.md",
         "line": 22,
-        "sha256": "fbd92de1c7439713"
+        "sha256": "3777c92bbf273588"
       }
     },
     "env.connector-desktop-web": {

@@ -1,3 +1,18 @@
+/**
+ * Pure OS window chrome & backdrop material resolver and live `BrowserWindow` applier for
+ * light/dark canvas colors, Windows transparent `titleBarOverlay` (`56px`), macOS `under-window`
+ * vibrancy, and Windows 11 Mica/Acrylic backdrops.
+ *
+ * Invariants:
+ * - When native translucency is `active`, `backgroundColor` MUST be `#00000000` so Chromium does
+ *   not paint an opaque layer over vibrancy/Mica.
+ * - Windows translucency requires Windows 11 22H2+ (`build >= 22621`); `applyWindowBackdrop`
+ *   falls back from `acrylic` to `mica` if DWM/GPU rejects Acrylic.
+ *
+ * Gotchas:
+ * - Kept Electron-import-free so unit tests run directly in Node; Windows `titleBarOverlay.color`
+ *   uses transparent RGBA so scrolling content and top blur stay visible behind window buttons.
+ */
 import type { DesktopSidebarTranslucencyMaterial } from "../shared/bridge.js"
 
 export interface WindowChromeColors {

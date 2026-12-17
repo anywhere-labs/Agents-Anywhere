@@ -2,6 +2,20 @@
 
 `desktop-v3/` 是 Agents Anywhere v3 的 Electron 桌面宿主壳（Electron `>= 35`，当前 `45.5.0`、TypeScript、Node `>= 22.5`、Yarn 4），负责托管或附着本机 `connector-v3`、通过 `app://aa/`（`verified_app` 绿锁）承载 `web-v3` 静态导出并反代控制面 HTTP、通过 OS Keychain 保护端侧密钥，以及承接系统托盘、通知、Deep Link 与自动更新。
 
+## 目录职责地图
+
+| 路径 | 职责与边界 |
+| --- | --- |
+| `src/main/main.ts` | 应用生命周期、BrowserWindow/托盘管理、来源校验后的 IPC 注册与顶层装配。 |
+| `src/main/connector-supervisor.ts`、`shell-env.ts` | `managed` / `attached` / `conflict` 三态 Connector 托管、登录 Shell 环境采集与 `ELECTRON_RUN_AS_NODE` 剥离。 |
+| `src/main/app-protocol.ts`、`fallback-page.ts` | `app://aa/` 静态协议、Next.js `_` 占位符路由解析、控制面反代（剥离 Origin/Cookie）与未构建诊断页。 |
+| `src/main/secure-store.ts`、`keychain-notice.ts`、`deep-link.ts`、`factory-reset.ts` | OS Keychain（`safeStorage` + `0600`，拒绝对 Linux `basic_text` 明文回退）、Deep Link 白名单与恢复出厂设置。 |
+| `src/main/update-{service,download,version}.ts`、`release-notes.ts` | 双轨自动更新、官方/自建更新源信任分级、签名校验 Fail-Closed 与发布说明渲染。 |
+| `src/main/machine-state.ts`、`machine-state-lock.ts`、`cli-installer.ts` | `desktop-v3.json` / `connector-runtime.json` 原子发现写入、跨语言回环 TCP 租约锁与 `orches`/`anywhere-cli` 一键安装。 |
+| `src/main/{window-chrome,window-bounds,window-zoom,splash-overlay,quit-flow,startup-launch,context-menu,file-open,side-browser,notifications,network-proxy}.ts` | 窗口材质（Vibrancy/Mica/Acrylic）、缩放锁定 100%、启动页、退出确认、右键菜单、内置侧边浏览器与系统代理。 |
+| `src/preload/preload.cts` & `src/shared/bridge.ts` | CommonJS 沙箱预加载 `window.aaDesktop` 桥接与前后端共享 IPC 契约类型。 |
+| `generated/local-admin.ts` & `scripts/` | 自动生成的 `LocalAdminClient`（严禁手改），以及 `signing-config.mjs`（多证书/Team ID 槽位）、`dist-desktop.mjs`、`release-mac-local.mjs`。 |
+
 ## 好例子与反例（先看邻居再动手）
 
 新增桌面宿主能力或拆分逻辑时，**照好例子组织模块，禁止继续往反例大文件里堆叠**：

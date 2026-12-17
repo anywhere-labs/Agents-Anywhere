@@ -1,5 +1,22 @@
 "use client"
 
+/**
+ * Client-side live notification policy, 15s manual-interrupt noise suppression, shared-activity
+ * filtering, cross-platform badge sync (Electron Dock, PWA Badging API, `document.title`), and
+ * OS/Web Notification + Web Audio chime dispatch.
+ *
+ * Invariants:
+ * - Manual Stop/Interrupt suppresses the resulting idle completion chime/toast for 15s
+ *   (`MANUAL_INTERRUPT_SUPPRESS_WINDOW_MS = 15_000`).
+ * - When our Web Audio chime plays, native/browser notifications set `silent: true` to avoid
+ *   double audio; missing `lastActorRole`/`lastActorUserId` from older Connectors (<= beta.7)
+ *   on owned devices treats `isSharedActivitySession` as `false` for backward compatibility.
+ *
+ * Gotchas:
+ * - `formatDocumentTitleWithBadge` strips prior `(\d+\+?) ` prefixes so counts never stack;
+ *   Desktop skips mutating `document.title`; unit tests must call `resetInterruptedTrackersForTests()`.
+ */
+
 import { getDesktopBridge } from "@/lib/platform/desktop"
 import type { SessionState } from "@/lib/types/v3"
 import { renderNotificationIconDataUrl } from "./notification-icon"

@@ -1,3 +1,21 @@
+"""`@service("aa.v3.Control")` MeshCall RPC adapter translating Router principals
+(`user:<uid>/client:<cid>` vs `device:<did>`), marshaling calls onto the FastAPI app event
+loop, and mapping `ControlError` to structured `MeshCallError` codes.
+
+Invariants:
+- `_translate_error` maps `DeviceOfflineError` to `"device_offline"` (NEVER `"unavailable"`)
+  so routine calls to offline devices cannot trip `meshcall-router`'s circuit breaker on
+  `aa.v3.Control`.
+- `mark_shutting_down()` prevents graceful worker shutdown from flapping devices offline.
+- `_stream_on_app_loop` uses a bounded 128-item drop-oldest queue and cancels the app-loop
+  pump on consumer disconnect.
+
+Gotchas:
+- MeshCall's serving worker may run on a separate event loop from FastAPI/SQLAlchemy/Redis:
+  every DB or Redis call MUST marshal via `_on_app_loop` / `_stream_on_app_loop`.
+- Changing any RPC signature requires `MESHCALL_STRICT=1 uv run python scripts/export_contracts.py`.
+"""
+
 import asyncio
 import contextlib
 import secrets

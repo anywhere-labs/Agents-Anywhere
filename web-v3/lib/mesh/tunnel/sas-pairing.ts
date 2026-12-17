@@ -1,4 +1,19 @@
-// 4-Stage Commit-Reveal + 8-char Crockford Base32 SAS Cross-Device Pairing (spec §1.9).
+/**
+ * Client-side 4-stage Commit-Reveal + 8-char Crockford Base32 SAS cross-device pairing flow
+ * (`startSasPairing` -> `pollSasPairingStatus` -> `completeSasPairing`) over control plane
+ * plus live `Noise_IK` E2EE tunnel verification (`contracts/aa-v3/sas-vectors.json`).
+ *
+ * Invariants:
+ * - Anti-downgrade & anti-key-swap: rejects mismatched `device_id`, invalid 32-byte `d_pub`,
+ *   any `d_pub` differing from an existing local pin (`device_pub_mismatch`), and any non-
+ *   `mtun_e2e.` tunnel credential (`e2e_required_locally`).
+ * - Atomic pin rollback: `completeSasPairing` rolls back the newly stored `vault` trust record
+ *   if the live `Noise_IK` handshake + `Device/info` verification fails or is superseded.
+ *
+ * Gotchas:
+ * - `pendingPairings.delete(pairingId)` runs immediately upon entering `pending_reveal` to
+ *   enforce single-use `nonce_c` reveal; remote `status === "approved"` is advisory only.
+ */
 
 import { Mesh, Router } from "meshcall/web"
 

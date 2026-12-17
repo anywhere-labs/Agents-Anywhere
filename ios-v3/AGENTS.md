@@ -2,6 +2,19 @@
 
 `ios-v3/` 是原生 Swift 6 / SwiftUI + UIKit 客户端（最低部署目标 iOS / iPadOS 26.0+、原生 Liquid Glass 材质），由可独立 `swift test` 的纯核心包 `Packages/AAClientCore/` 与原生应用壳层 `AgentsAnywhere/`（含 `NotificationServiceExtension`、`LiveActivityExtension`）构成，底层接入 `server-v3`、`connector-v3`、AAP v0.1、`Noise_IK` E2EE、LAN 直连与 `web-v3` 移动端嵌入包（`aa.native/3`）。
 
+## 目录职责地图
+
+| 路径 | 职责与边界 |
+| --- | --- |
+| `Packages/AAClientCore/Sources/AAClientCore/Generated/` | 由 `scripts/sync-contracts.sh` 生成的 6 个强类型 MeshCall Swift 客户端（严禁手改）。 |
+| `.../AAClientCore/{Auth,Security,Sharing}/` | `ControlHTTPClient`（严格相对路径代理防令牌外泄）、`AuthSession`（401 单飞刷新）、Keychain `SecretStore`、`TrustStore`（防降级钉扎）、`SASPairing` 与共享协作者模型。 |
+| `.../AAClientCore/{Mesh,AAP,LAN}/` | `DeviceTunnelPool`（7 服务单隧道 + `Noise_IK` 防降级）、`SessionMerge`、`AttachmentTransfer`、AAP 原始帧透传与 7 文件 LAN 直连/探测/单跳中转模块。 |
+| `.../AAClientCore/{Bridge,Composer,Push,Cache,Updates}/` | `aa.native/3` 协议与手势/底部安全区滚动规划、`ComposerMentions` / `ImageCompatibility`（HDR/HEIC/RAW 归一化）、推送策略与灵动岛模型、本地缓存与 App Store 合规更新检测。 |
+| `AgentsAnywhere/App/` | 应用入口、`AppModel` / `AppModel+LAN`、`LiveActivityCoordinator`、`LocalNotificationDispatcher` 与 `JPushAdapter`。 |
+| `AgentsAnywhere/{Shell,Conversation,Terminal,Views,LAN,Components}/` | 侧滑抽屉/iPad 分栏（`ShellViewController`）、原生侧栏、对话栏/Composer/ApprovalDock、终端双向流、设置/登录/配对视图、Bonjour 发现与共享 Liquid Glass 原语。 |
+| `AgentsAnywhere/Web/` | `WebViewPool.swift`（含 `NativeWebViewHost` 与 Jetsam 恢复）、`StaticBundleSchemeHandler.swift`（`aa-app://app/` + 严格 CSP）与 `NativeOverlayCoordinator.swift`（QuickLook / 10 MB 分段下载 / Toast）。 |
+| `LiveActivityExtension/` & `NotificationServiceExtension/` | 灵动岛 Widget Extension 与推送通知服务扩展（与主 App 保持三目标版本一致）。 |
+
 ## 好例子与反例（先看邻居再动手）
 
 新增能力或拆分大文件时，**优先照好例子把纯逻辑下沉到 `AAClientCore`，禁止继续向反例大文件里堆代码**：

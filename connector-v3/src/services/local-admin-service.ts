@@ -1,3 +1,20 @@
+/**
+ * `aa.v3.LocalAdmin` MeshCall RPC schema & validation facade delegating local host administration
+ * to `LocalAdminController` (`ConnectorHost`): auth/Device Flow/handoff, online/offline & security
+ * mode switching, MCP policy, proxy settings, SAS pairing approvals, LAN peers, and Desktop updates.
+ *
+ * Invariants:
+ * - Surface isolation: mounted ONLY on `LocalMesh` (`127.0.0.1`) for `local_admin` callers;
+ *   never exposed on `RemoteMesh` or `LanMesh`.
+ * - Secret isolation: `LocalAdminAuthStatusSchema` must never include access/refresh tokens;
+ *   token retrieval is isolated to explicit `get_access_token`.
+ * - `allow_cloud_mcp` is always `false` while offline or in `encrypted` mode; `setMcpPolicy`
+ *   requires at least one of `allow_local_mcp` or `allow_cloud_mcp`.
+ *
+ * Gotchas:
+ * - Updating schemas here also affects `desktop-v3/generated/local-admin.ts` (`yarn contracts:generate`)
+ *   and `orches-cli/internal/mcp/local_admin.go`.
+ */
 import {
   InvalidArgumentError,
   MeshCallError,

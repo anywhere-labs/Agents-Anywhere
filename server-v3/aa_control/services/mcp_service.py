@@ -1,3 +1,19 @@
+"""Cloud Streamable HTTP MCP service (`/mcp`), OAuth client registration/consent/grants,
+and tool routing (`devices`, `projects`, `sessions`, `files`, `drive`, `shell`, `terminals`).
+
+Invariants:
+- Encrypted devices are strictly excluded from Cloud MCP grants, device listings, and calls.
+- `approvals:answer` scope is never pre-selected by default on the OAuth consent screen.
+- Audit logs are strictly metadata-only: never log prompts, message content, or tool outputs.
+- Write tools deduplicate via in-flight + Redis TTL (`MCP_IDEMPOTENCY_TTL_SECONDS = 900`)
+  idempotency keys; `wait_session` caps each call at `MAX_WAIT_TIMEOUT_SECONDS = 55`.
+
+Gotchas:
+- Preserve backward compatibility across `SUPPORTED_MCP_PROTOCOL_VERSIONS`.
+- Re-authorizing `(user, client_id)` revokes earlier grants so periodic `orches` refreshes
+  do not accumulate unbounded grant records.
+"""
+
 from __future__ import annotations
 
 import asyncio

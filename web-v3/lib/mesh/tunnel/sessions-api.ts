@@ -1,4 +1,18 @@
-// First-party AAP v0.1 (`aap.v1.Agents` + `aap.v1.Sessions`) RPC facade over `TunnelRpcHost`.
+/**
+ * Stateless first-party AAP v0.1 (`aap.v1.Agents` + `aap.v1.Sessions`) RPC facade over
+ * `TunnelRpcHost`, bridging session calls and watch streams into `web-v3` timeline state.
+ *
+ * Invariants:
+ * - `stopSession` arms `markSessionInterrupted` BEFORE the RPC returns (and `sendMessage` clears
+ *   it) so rapid `running -> idle` transitions never emit false completion notifications.
+ * - History pagination validates `isCurrent()` and `slice.epoch === epoch` (ignoring
+ *   `epoch_mismatch`) so stale responses never corrupt a switched or rewound session.
+ * - Queued sends record `queueIdByClientMsgId` on `host.sessionBridges` for optimistic matching.
+ *
+ * Gotchas:
+ * - Older connectors lacking slot RPCs must degrade cleanly via `isUnsupportedSlotsMethodError`;
+ *   history page sizes stay clamped (`HISTORY_PAGE_MAX_TURNS = 10`, cap `25`).
+ */
 
 import { buildAapContentParts } from "@/lib/aap/parts"
 import {

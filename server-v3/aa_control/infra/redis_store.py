@@ -1,3 +1,21 @@
+"""Redis persistence and Pub/Sub hub (`RedisPubSubHub`, `RedisControlStore`) for device
+presence, normal-mode session digests, RFC 8628 device flow, QR mobile login, preview auth
+codes, push queues/dedup, Live Activity tokens, analytics cache, and MCP idempotency.
+
+Invariants:
+- Multi-key and read-modify-write state transitions (device-flow claim/consume, QR login
+  bind/approve/consume, stream-ID-guarded presence clear, delayed-to-ready push drain,
+  single-use preview auth codes) run via atomic Lua scripts compatible with Redis 6+ and
+  `fakeredis`.
+- Clearing presence checks `stream_id` so a closing old stream never wipes a fresh reconnect.
+- Normal-mode digests live under per-device keys (`aa:v3:digest:device:`) so switching a
+  device to `encrypted` atomically purges digests for owner and all collaborators.
+
+Gotchas:
+- `RedisPubSubHub` tears down idle PubSub connections completely to avoid retaining stale
+  channel subscriptions across reconnects; never persist digests for `encrypted` devices.
+"""
+
 from __future__ import annotations
 
 import asyncio

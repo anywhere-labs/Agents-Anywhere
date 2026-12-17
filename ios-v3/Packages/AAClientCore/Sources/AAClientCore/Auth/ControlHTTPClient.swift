@@ -1,3 +1,18 @@
+// Typed `URLSession` HTTP client for `server-v3` REST endpoints (auth/OIDC/device flow/QR login,
+// Drive quota, MCP grants, push & Live Activity tokens, device sharing) plus the authenticated
+// `aa.native/3` WebView relative-path proxy (`proxyRequest`).
+//
+// Invariants:
+// - Origin isolation: `endpointURL` strictly validates relative paths (rejects scheme/host,
+//   protocol-relative `//`, and `..` traversal) so WebView `proxyRequest` can never exfiltrate
+//   Bearer tokens off-origin.
+// - Header scrubbing: `proxyRequest` strips caller-supplied `Authorization`/`Host`/`Cookie` before
+//   injecting the native access token.
+//
+// Gotchas:
+// - Keep newly added response fields optional (`decodeIfPresent`) for mixed-version servers;
+//   `readyzPushConfig` provides a fallback when older servers omit `/push/config`.
+
 import Foundation
 
 public enum ControlHTTPError: Error, LocalizedError, Sendable, Hashable {

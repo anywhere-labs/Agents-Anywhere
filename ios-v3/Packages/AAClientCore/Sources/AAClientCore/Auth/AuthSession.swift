@@ -1,3 +1,17 @@
+// `AuthSession` actor owning the authenticated account session, Keychain persistence
+// (`SecretStore`), single-flight access-token refresh, and authenticated WebView proxy retry.
+//
+// Invariants:
+// - Never sign out on transient network/connectivity errors—ONLY a definitive HTTP 401 from
+//   `/auth/refresh` clears persisted credentials.
+// - `validAccessToken` coalesces concurrent refresh calls into one in-flight round-trip so callers
+//   never race single-use refresh token rotation on `server-v3`; `authenticatedProxyRequest`
+//   retries once on 401 after forced refresh.
+//
+// Gotchas:
+// - `applyTokenResponse` must update both in-memory state and Keychain before returning so no
+//   subsequent call ever reuses a rotated-out refresh token.
+
 import Foundation
 
 public struct PersistedAccountSession: Codable, Sendable, Hashable {
