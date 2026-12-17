@@ -6,7 +6,7 @@
 //   - the store keeps a window of items (store.trimHead): far above the reader, whole turns are let go and come back as
 //     older pages (`loadOlder`), as the protocol's "the snapshot is the last ~100 items" already implies;
 //   - under memory pressure (host message `memoryPressure`) both get tighter.
-import { createContext, memo, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createContext, memo, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type * as React from 'react'
 import type { TimelineStore } from '@/lib/timeline/store'
 import { TIMELINE_HARD_CAP, TIMELINE_MIN_TURNS, WINDOW } from '@/lib/timeline/store'
@@ -29,6 +29,7 @@ export const threadMemory = {
   heights: new Map<string, number>(),
   opened: new Map<string, boolean>(),
   userFold: new Map<string, { long: boolean; collapsedMaxPx: number }>(),
+  userSingleLine: new Map<string, boolean>(),
   listeners: new Set<() => void>(),
   /** Invalidate cached turn/block heights & user-fold measurements when container width changes meaningfully (e.g. side panel toggle or orientation change). */
   syncContainerWidth(widthPx: number) {
@@ -37,6 +38,7 @@ export const threadMemory = {
     if (this.widthBucket !== 0 && this.widthBucket !== nextBucket) {
       this.heights.clear()
       this.userFold.clear()
+      this.userSingleLine.clear()
     }
     this.widthBucket = nextBucket
   },
@@ -66,16 +68,68 @@ export const threadMemory = {
       if (oldest !== undefined) this.userFold.delete(oldest)
     }
   },
+  setUserSingleLine(key: string, value: boolean) {
+    if (this.userSingleLine.has(key)) this.userSingleLine.delete(key)
+    this.userSingleLine.set(key, value)
+    if (this.userSingleLine.size > MAX_OPENED_ENTRIES) {
+      const oldest = this.userSingleLine.keys().next().value
+      if (oldest !== undefined) this.userSingleLine.delete(oldest)
+    }
+  },
   reset() {
     this.widthBucket = 0
     this.heights.clear()
     this.opened.clear()
     this.userFold.clear()
+    this.userSingleLine.clear()
   },
   setLevel(level: PressureLevel) {
     this.level = level
     for (const fn of this.listeners) fn()
   },
+}
+
+// Single shared viewport-width epoch so mobile embed bubbles (which skip per-bubble ResizeObserver
+// during scroll for 120Hz performance) still reflow single-line pill <-> multi-line cleanly on
+// iPad split-view, foldable unfold, or orientation changes.
+let viewportWidthEpoch = 0
+let lastViewportWidthBucket = 0
+const viewportWidthListeners = new Set<() => void>()
+let detachViewportResize: (() => void) | null = null
+
+function subscribeViewportWidth(listener: () => void): () => void {
+  viewportWidthListeners.add(listener)
+  if (typeof window !== 'undefined' && !detachViewportResize) {
+    lastViewportWidthBucket = Math.round(window.innerWidth / 8)
+    const onResize = () => {
+      const nextBucket = Math.round(window.innerWidth / 8)
+      if (nextBucket === lastViewportWidthBucket) return
+      lastViewportWidthBucket = nextBucket
+      threadMemory.syncContainerWidth(window.innerWidth)
+      threadMemory.userSingleLine.clear()
+      viewportWidthEpoch += 1
+      for (const fn of viewportWidthListeners) fn()
+    }
+    window.addEventListener('resize', onResize, { passive: true })
+    detachViewportResize = () => {
+      window.removeEventListener('resize', onResize)
+      detachViewportResize = null
+    }
+  }
+  return () => {
+    viewportWidthListeners.delete(listener)
+    if (viewportWidthListeners.size === 0 && detachViewportResize) {
+      detachViewportResize()
+    }
+  }
+}
+
+function getViewportWidthEpoch(): number {
+  return viewportWidthEpoch
+}
+
+export function useViewportWidthEpoch(): number {
+  return useSyncExternalStore(subscribeViewportWidth, getViewportWidthEpoch, getViewportWidthEpoch)
 }
 
 /** The element that scrolls the thread (the web's Message Scroller viewport); null: the document (the renderer). */

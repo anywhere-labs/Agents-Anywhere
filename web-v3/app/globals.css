@@ -516,6 +516,13 @@
   ) {
     corner-shape: round;
   }
+
+  /* Higher specificity than `:where([class*="rounded-"])` so dynamically toggling
+     `rounded-full` <-> `rounded-3xl` on single-line user message pills never lags or
+     inherits `superellipse(1.35)` during scroll/re-paint in Chromium. */
+  [data-user-bubble-shape="pill"] {
+    corner-shape: round;
+  }
 }
 
 /* Page switches are intentionally instant (no ViewTransition slide/fade animation). */
@@ -1593,10 +1600,9 @@ html[data-mobile-embed="true"] [data-slot="dialog-content"]:not([data-phone-full
   ) !important;
 }
 
-/* Softer iOS-native corner radius on user message bubbles matching the 24pt Liquid Glass composer. */
-html[data-mobile-embed="true"] [data-slot="bubble"][data-align="end"] [data-slot="bubble-content"] {
-  border-radius: 20px;
-}
+/* User message bubble radii (single-line pill `rounded-full` + multi-line `rounded-3xl` with
+   `corner-shape: superellipse(1.35)`) are owned directly by `thread.tsx` across all platforms
+   so mobile embed matches the 24pt Liquid Glass composer without overriding pill/collaborator shapes. */
 
 /* Compositor-only left-to-right metallic shimmer sweep for mobile WebView embed:
    `tw-shimmer` animates `background-position` with `background-clip: text`, which is non-compositable
