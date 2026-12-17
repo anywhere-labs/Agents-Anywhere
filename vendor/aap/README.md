@@ -11,13 +11,14 @@ change behavior there, then re-vendor. Do not edit the tarballs by hand.
 
 | Tarball | Built from | Source directory |
 | --- | --- | --- |
-| `anywhere-labs-aap-0.1.0.tgz` | `909ff3dafcbe4f33005cec1d38285844a5fd6ca0` | `packages/aap-ts` |
-| `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `909ff3dafcbe4f33005cec1d38285844a5fd6ca0` | `adapters/acp` |
-| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `909ff3dafcbe4f33005cec1d38285844a5fd6ca0` | `adapters/agy` |
-| `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `909ff3dafcbe4f33005cec1d38285844a5fd6ca0` | `adapters/claude` |
-| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `909ff3dafcbe4f33005cec1d38285844a5fd6ca0` | `adapters/codex` |
-| `anywhere-labs-aap-adapter-pi-0.1.0.tgz` | `909ff3dafcbe4f33005cec1d38285844a5fd6ca0` | `adapters/pi` |
+| `anywhere-labs-aap-0.1.0.tgz` | `0940eeffed033ac8656a7623409154a2bde5cab1` | `packages/aap-ts` |
+| `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `0940eeffed033ac8656a7623409154a2bde5cab1` | `adapters/acp` |
+| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `0940eeffed033ac8656a7623409154a2bde5cab1` | `adapters/agy` |
+| `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `0940eeffed033ac8656a7623409154a2bde5cab1` | `adapters/claude` |
+| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `0940eeffed033ac8656a7623409154a2bde5cab1` | `adapters/codex` |
+| `anywhere-labs-aap-adapter-pi-0.1.0.tgz` | `0940eeffed033ac8656a7623409154a2bde5cab1` | `adapters/pi` |
 
+`0940eef` (PR `#22`) fixes `aap-adapter-codex` `thread/list` to send `modelProviders: []` (with legacy fallback) and raises the refresh cap to 2000 so threads across all Codex model providers are listed; reads Codex's own configured/active providers via `modelProvider/list` (with `config/read` fallback), locks sessions whose recorded `modelProvider` is not configured (`capabilities.send.reason = "model_provider_not_configured"` + optional `ext["codex/*"]` provider metadata while preserving read-only `thread/read` history), and adds the `continue_with_provider` session action that forks history onto a chosen active Codex provider via `thread/fork` and returns `created_session`.
 `909ff3d` (PR `#21`) fixes Windows `npm.cmd` / `npx.cmd` shim resolution in `resolveWindowsCmdShimToJs` (skipping `NPM_PREFIX_JS` / `npm-prefix.js` via a two-pass `SET` + `%*` resolver), maps JSON-RPC `-32602` to `invalid_argument`, adds Windows `cwd` normalization + native `cwd` preservation + cold-start/`fork` `-32002` recovery in `aap-adapter-acp` (Qoder), adds `replayFrom: { type: "start" }` hydration + `auth/status` startup/prompt/empty-reply guards + idempotent `cancelQueued` (CodeBuddy), propagates `_meta["qwen.workflowMode"].available === false` onto `Selection.disabled` with non-500 rejection (Qwen), and handles small-session Pi `compact` cleanly with a benign `{ notice }` and closed standalone turn.
 `5c9e5d3` (PR `#20`) fixes ACP v1 `session/set_config_option` to include `type: "id"` for select-style config options (fixing CodeBuddy CLI `-32602` errors when switching models, issue `#1163`) and advertises & handles reverse `fs/read_text_file` requests in `AcpAgentAdapter` (fixing ACP v1 attachment reading such as Doubao / CodeBuddy, issue `#1083`).
 `8142d04` (on top of `f17d165` and `fa9a088`) guards `PiAgentAdapter.detectPiVersion()` `execFile` with `try/catch` (alongside `fa9a088`'s Windows `.cmd` shim unwrapping and `windowsHide` preload that fix Windows `spawn EINVAL` on `pi.cmd`), fixes `ClaudeAgentAdapter` marking denied-tool interruptions cleanly as `interrupted` (suppressing Claude CLI's raw `[ede_diagnostic]` `result_type=user` / `stop_reason=tool_use` error bubble), and updates `ClaudeAgentAdapter` / `PiAgentAdapter` `text_input` handlers to accept both spec `string` and `{ text: string }` payloads.
@@ -51,12 +52,12 @@ primary agy acp worker dies", and `24cbd62` "feat(agy): add native AAP v0.1 adap
 SHA-256 of the files:
 
 ```
-89d665cebe9887c92cb67df869d0071d5fd890561dd7b4ec8f1bb749c76e7f7a  anywhere-labs-aap-0.1.0.tgz
-6136da14b313aea5ad49838cd0522f226ed9080886b56f17959f8d75e3d17cda  anywhere-labs-aap-adapter-acp-0.1.0.tgz
-02d842a367ec3e2413c93b712072001d5fc687adabadf0ae1c0e9a2fc97b35e4  anywhere-labs-aap-adapter-agy-0.1.0.tgz
-d7dd2584631e57e5bf6b8dc0bdce225f4e0532e95064d4c25209280a333342ac  anywhere-labs-aap-adapter-claude-0.1.0.tgz
-22727ee278fc76b570b56e9fa90c579ac60a4d8bbf55338dd32caa3180f818c1  anywhere-labs-aap-adapter-codex-0.1.0.tgz
-5a12b21d0c4e1357c9635302b304275ce037eb2db65fd0c1306a5a75bd8937a5  anywhere-labs-aap-adapter-pi-0.1.0.tgz
+988c606d60753189aa8bd67f52774cd25961d13e55819ba707f4e57658c25da5  anywhere-labs-aap-0.1.0.tgz
+ac9384d6ed4481fbfe7aa804cc13165161df1b1a5ef3403dfaef6f4465c8173b  anywhere-labs-aap-adapter-acp-0.1.0.tgz
+caead8885f34911d2d06664e9e2bb19ba85fece6afd4b5ad1f4fd2d8dbdde789  anywhere-labs-aap-adapter-agy-0.1.0.tgz
+37365c2087db0cbe65deacef1d1636ae2e2a4a8fa753adef115a67ed058f2179  anywhere-labs-aap-adapter-claude-0.1.0.tgz
+209e3ad4866d3ae9c16325397f54bec7301fb9d6ae2d250dd35d572cdc79da59  anywhere-labs-aap-adapter-codex-0.1.0.tgz
+22dfde15f0292ab2528cfd1b2daf0d22d57fe0a160ef69afd1efe45e08182fe8  anywhere-labs-aap-adapter-pi-0.1.0.tgz
 ```
 
 ## Check that the tarballs match the source

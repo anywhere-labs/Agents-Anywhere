@@ -21,6 +21,7 @@
 ### 会话创建与消息交付
 - 控制面支持可选的离线 Ed25519 无状态 JWT 签发模式（通过 `AA_CONTROL_ROUTER_JWT_PRIVATE_KEY` 等环境变量启用，配套支持 `jwt_issuers` 的新版 `meshcall-router`）：签发设备与客户端路由令牌零 RPC、零 Router 令牌槽位占用、抗 Router 重启，删除设备时通过 `revoke_principal` 立即踢断并拦截已吊销令牌，未配置私钥时自动沿用续期复用模式并保持全端客户端零改动兼容。（[#1208](https://github.com/anywhere-labs/Agents-Anywhere/pull/1208)）
 - 修复控制面重复签发而不复用 Router 临时令牌导致在线设备或客户端频繁重连时触发路由令牌容量上限的问题：同一设备与客户端现通过续期复用令牌并在删除设备时立即吊销，默认令牌有效期调整为 30 分钟，同时将 `docker/v3` 默认 `MESHCALL_ROUTER_MAX_TOKENS` 提升至 `262144`。（[#1206](https://github.com/anywhere-labs/Agents-Anywhere/pull/1206)）
+- 修复重新启用 Agent、刷新外部新建对话或切换配置后，对话在手动排序模式下全部沉到每个项目最底部的问题：新发现与重新发现的对话现按最后活跃时间插入对应的位置，并在升级后自动修复历史上已沉底的排序记录而不影响已有置顶与手动顺序。（[#1205](https://github.com/anywhere-labs/Agents-Anywhere/pull/1205)）
 - 全面修复 Windows 与多款内置 Agent 的安装、探测、登录态与模型网关兼容问题：受管 npm 一键安装与更新现始终使用内置可控 Node 与隔离 npm 运行时（不再依赖系统 Node / npm，同时修复 Windows 包装脚本误判导致安装假成功找不到程序的问题）；补齐 Goose 的 Windows 一键安装与更新、Amp 的 npm 安装与 Cursor CLI 版本检测及原生更新；限制并发版本探测并放宽 Windows 探测超时，检查更新缺少版本时按需补测；修复 Qoder 在 Windows 下重启冷启动水合与分叉失败、CodeBuddy 重启历史为空及未登录静默空回复、Qwen Code 不可用工作流切换与 Pi 小会话压缩报 500 错误；修复 Kimi Code 模型网关默认配置路径、MiniMax Code 恢复误判以及本机地址（如 `127.0.0.1`）模型网关配置误标为外部代理导致 Codex / OpenCode 误报未登录的问题，并修正 MiniMax、CodeBuddy 与 DSH 的登录状态检测。（[#1195](https://github.com/anywhere-labs/Agents-Anywhere/pull/1195)）
 - 修复 CodeBuddy 等 ACP v1 Agent 切换模型时因配置项缺少 `type` 字段报 `-32602` 错误的问题，并补齐 ACP v1 的 `fs/read_text_file` 反向文件读取能力，修复挂附件时 Agent 无法读取本地文件的问题。（[#1176](https://github.com/anywhere-labs/Agents-Anywhere/pull/1176)）
 - 修复 Windows 上扫描 Agent 版本时对 Electron / 桌面 GUI 类 `.exe`（如 `DSH NEXT.exe`）执行 `--version` 触发单实例激活、把最小化窗口拉回前台抢焦点的问题：探测前解析 PE 子系统头，对 Windows GUI 可执行文件自动跳过 `--version` 启动探测。
@@ -142,6 +143,7 @@
 
 ### Codex 与 Claude
 
+- 修复 Codex 对话列表只显示当前激活供应商下的对话、缺少其他供应商历史对话的问题：现列出 Codex 全部供应商的未归档历史对话；当某条历史对话绑定的供应商当前未在 Codex 中配置时，与 Codex 桌面版一致保持只读浏览并锁定输入框，同时在 Web、Desktop、iOS 与 Android 提供交互选择 Codex 当前已启用的供应商基于原历史创建续聊。（[#1205](https://github.com/anywhere-labs/Agents-Anywhere/pull/1205)）
 - 修复为 Codex 应用模型网关配置后原有 ChatGPT 登录状态消失的问题：本机已有 Codex 登录态时写入配置不再使其退出登录，请求仍使用所选模型配置的密钥，未登录设备则仍可免登录直接使用。
 - Codex 新对话首轮成功后默认额外调用一次当前模型生成标题，保留手动命名，可在工作设备的「Codex › 通用」中关闭「自动生成对话标题」。（[#1074](https://github.com/anywhere-labs/Agents-Anywhere/pull/1074)）
 - 修复 Codex 压缩完成后仍显示「正在压缩上下文」的问题，即使当前任务还在继续，提示也会及时变为「已压缩上下文」。（[#1073](https://github.com/anywhere-labs/Agents-Anywhere/pull/1073)）

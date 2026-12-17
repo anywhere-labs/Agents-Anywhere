@@ -1042,6 +1042,17 @@ fun ConversationScreen(
                                     state.showToast("已复制命令")
                                 },
                             )
+                        } else if (session?.isProviderUnavailable == true && session.providerLock != null) {
+                            ProviderLockedBar(
+                                agentLabel = agentLabel,
+                                lock = session.providerLock!!,
+                                continuing = state.isContinuingWithProvider,
+                                enabled = !isOffline && !isDeviceDowngraded && !isUnpairedEncrypted,
+                                onOpenMenu = { req -> state.activeMenu = req },
+                                onContinue = { providerId, providerName ->
+                                    state.continueActiveSessionWithProvider(providerId, providerName)
+                                },
+                            )
                         } else {
                             Composer(
                                 agentLabel = agentLabel,

@@ -1332,7 +1332,8 @@ export class MultiAgentAapHub implements AapHandler {
         : (previous?.selections ?? []);
     const lockedReadOnly =
       observed.capabilities?.send?.available === false &&
-      observed.capabilities.send.reason === "locked_by_other_writer";
+      (observed.capabilities.send.reason === "locked_by_other_writer" ||
+        observed.capabilities.send.reason === "model_provider_not_configured");
     const nextCommands =
       !lockedReadOnly && observed.commands.length > 0 ? [...observed.commands] : (previous?.commands ?? []);
     const digest = JSON.stringify({ selections: nextSelections, commands: nextCommands });
@@ -2588,7 +2589,7 @@ export class MultiAgentAapHub implements AapHandler {
       const res = await handler.forkSession({ ...params, session_id: childId }, ctx);
       rt.aligned.add(res.session.id);
       rt.childSessions.set(res.session.id, res.session);
-      this.persistChildSession(rt.id, res.session);
+      this.persistChildSession(rt.id, res.session, false, { insertAt: "start" });
       this.recordSessionActor(this.composite(rt.id, res.session.id));
       this.broadcastSession(rt.id, res.session);
       return { session: this.mapSession(rt.id, res.session) };
@@ -2613,8 +2614,11 @@ export class MultiAgentAapHub implements AapHandler {
         this.removeSessionLocal(rt.id, childId);
       }
       if (res.created_session) {
+        rt.aligned.add(res.created_session.id);
         rt.childSessions.set(res.created_session.id, res.created_session);
-        this.persistChildSession(rt.id, res.created_session);
+        this.persistChildSession(rt.id, res.created_session, false, { insertAt: "start" });
+        this.recordSessionActor(this.composite(rt.id, res.created_session.id));
+        this.broadcastSession(rt.id, res.created_session);
       }
       if (res.session) {
         rt.childSessions.set(res.session.id, res.session);

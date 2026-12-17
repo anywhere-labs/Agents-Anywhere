@@ -473,11 +473,31 @@ test("StateDb inserts new sessions at start in manual mode, normalizes empty/old
 
   assert.deepEqual(
     db.listSessionsMeta({ cwd: "/tmp/proj", sortMode: "manual" }).map((s) => s.id),
-    [pinned.id, created.id, older.id, newerExisting.id],
+    [pinned.id, created.id, newerExisting.id, older.id],
   );
   assert.deepEqual(
     db.listSessionsMeta({ cwd: "/tmp/proj", sortMode: "recent" }).map((s) => s.id),
     [pinned.id, created.id, newerExisting.id, older.id],
+  );
+
+  // Newly discovered/re-enabled agent sessions insert chronologically by updated_at instead of sinking to the bottom.
+  const midDiscovered = db.upsertSessionMeta({
+    nativeSessionId: "codex-mid",
+    agentId: "codex",
+    cwd: "/tmp/proj",
+    title: "Mid Discovered",
+    updatedAt: "2026-12-02T12:00:00.000Z",
+  });
+  const newestDiscovered = db.upsertSessionMeta({
+    nativeSessionId: "codex-newest",
+    agentId: "codex",
+    cwd: "/tmp/proj",
+    title: "Newest External",
+    updatedAt: "2026-12-09T00:00:00.000Z",
+  });
+  assert.deepEqual(
+    db.listSessionsMeta({ cwd: "/tmp/proj", sortMode: "manual" }).map((s) => s.id),
+    [pinned.id, newestDiscovered.id, created.id, newerExisting.id, midDiscovered.id, older.id],
   );
 
   // Identical updated_at ties are broken deterministically by id ASC.
@@ -499,4 +519,56 @@ test("StateDb inserts new sessions at start in manual mode, normalizes empty/old
     db.listSessionsMeta({ cwd: "/tmp/ties", sortMode: "recent" }).map((s) => s.id),
     [tieA.id, tieZ.id],
   );
+});
+
+test("StateDb startup migration repairs degenerated zzzzzzzz... tail sort_keys while preserving manual rows", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "aa-v3-tail-repair-"));
+  const dbPath = path.join(dir, "state.db");
+  const db1 = new StateDb(dbPath);
+  const manualFirst = db1.upsertSessionMeta({
+    nativeSessionId: "manual-top",
+    agentId: "claude",
+    cwd: "/tmp/repair-proj",
+    title: "Manually kept at top",
+    updatedAt: "2026-12-10T00:00:00.000Z",
+  });
+  const dec12 = db1.upsertSessionMeta({
+    nativeSessionId: "normal-dec12",
+    agentId: "claude",
+    cwd: "/tmp/repair-proj",
+    title: "Normal Dec 12",
+    updatedAt: "2026-12-12T00:00:00.000Z",
+  });
+  // Manually drag manualFirst ahead of dec12.
+  db1.reorderSession(manualFirst.id, null, dec12.id);
+  const sunkRecent = db1.upsertSessionMeta({
+    nativeSessionId: "codex-sunk-recent",
+    agentId: "codex",
+    cwd: "/tmp/repair-proj",
+    title: "Sunk Dec 17",
+    updatedAt: "2026-12-17T08:00:00.000Z",
+  });
+  const sunkOld = db1.upsertSessionMeta({
+    nativeSessionId: "codex-sunk-old",
+    agentId: "codex",
+    cwd: "/tmp/repair-proj",
+    title: "Sunk Dec 01",
+    updatedAt: "2026-12-01T08:00:00.000Z",
+  });
+  // Simulate pre-fix state.db: degenerated 90-char 'zzzz...' tail keys and migration not yet run.
+  const rawDb = (db1 as unknown as { db: { prepare: (sql: string) => { run: (...args: unknown[]) => void } } }).db;
+  rawDb.prepare("UPDATE sessions_meta SET sort_key = ? WHERE id = ?").run("z".repeat(90), sunkRecent.id);
+  rawDb.prepare("UPDATE sessions_meta SET sort_key = ? WHERE id = ?").run("z".repeat(91), sunkOld.id);
+  rawDb.prepare("DELETE FROM kv WHERE key = ?").run("migration:repair_tail_sort_keys_v1");
+  db1.close();
+
+  const db2 = new StateDb(dbPath);
+  const ids = db2.listSessionsMeta({ cwd: "/tmp/repair-proj", sortMode: "manual" }).map((s) => s.id);
+  // sunkRecent rescued to the top (Dec 17), manualFirst stays ahead of dec12, sunkOld stays at the bottom (Dec 01).
+  assert.deepEqual(ids, [sunkRecent.id, manualFirst.id, dec12.id, sunkOld.id]);
+  for (const s of db2.listSessionsMeta({ cwd: "/tmp/repair-proj", sortMode: "manual" })) {
+    assert.ok(!s.sort_key.startsWith("zzzzzzzz"), `expected repaired sort_key for ${s.id}, got ${s.sort_key}`);
+  }
+  db2.close();
+  rmSync(dir, { recursive: true, force: true });
 });

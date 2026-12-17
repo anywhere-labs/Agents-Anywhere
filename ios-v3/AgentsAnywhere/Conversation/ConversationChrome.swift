@@ -945,6 +945,26 @@ struct ConversationChromeOverlay: View {
                         insertion: .move(edge: .bottom).combined(with: .opacity),
                         removal: .opacity
                     ))
+                } else if conversation.isProviderUnavailable, let lock = conversation.providerLock {
+                    ProviderLockedBar(
+                        agentLabel: agentLabel,
+                        lock: lock,
+                        continuing: conversation.isContinuingWithProvider,
+                        enabled: deviceOnline && deviceAccessible && !conversation.isStaleOffline,
+                        onContinue: { providerID, providerName in
+                            Task {
+                                await conversation.continueWithProvider(
+                                    providerID: providerID,
+                                    providerName: providerName
+                                )
+                            }
+                        }
+                    )
+                    .chromeRegion("composer")
+                    .transition(.asymmetric(
+                        insertion: .move(edge: .bottom).combined(with: .opacity),
+                        removal: .opacity
+                    ))
                 } else {
                     ChatComposer(
                         draft: conversation.draft,

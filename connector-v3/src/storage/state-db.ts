@@ -2,7 +2,13 @@ import { randomBytes, randomUUID } from "node:crypto";
 import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
-import { midpoint } from "../common/fractional-index.js";
+import { generateInitialSortKeys, midpoint } from "../common/fractional-index.js";
+import {
+  REPAIR_TAIL_SORT_KEYS_MIGRATION,
+  computeChronologicalSessionSortKey,
+  normalizeSessionPartitionSortKeys,
+  repairDegenerateTailSessionSortKeys,
+} from "./session-sort-keys.js";
 import { DEFAULT_PROXY_CONFIG, normalizeProxyConfig, type ProxyConfig } from "../common/network-proxy.js";
 import { generateX25519KeypairSync } from "../runtime/lan/crypto.js";
 import {
@@ -505,6 +511,12 @@ export class StateDb {
       this.transaction(() => {
         this.normalizeStoredWindowsPaths();
         this.setKv(WINDOWS_PROJECT_PATHS_MIGRATION, true);
+      });
+    }
+    if (!this.getKv<boolean>(REPAIR_TAIL_SORT_KEYS_MIGRATION)) {
+      this.transaction(() => {
+        repairDegenerateTailSessionSortKeys(this.db);
+        this.setKv(REPAIR_TAIL_SORT_KEYS_MIGRATION, true);
       });
     }
   }
@@ -1131,11 +1143,10 @@ export class StateDb {
     const rows = this.db
       .prepare("SELECT id FROM projects WHERE pinned = ? ORDER BY updated_at DESC, id ASC")
       .all(pinned ? 1 : 0) as SqlRow[];
+    const keys = generateInitialSortKeys(rows.length);
     const stmt = this.db.prepare("UPDATE projects SET sort_key = ? WHERE id = ?");
-    let last: string | null = null;
-    for (const row of rows) {
-      last = midpoint(last, null);
-      stmt.run(last, String(row.id));
+    for (let i = 0; i < rows.length; i += 1) {
+      stmt.run(keys[i]!, String(rows[i]!.id));
     }
   }
 
@@ -1276,8 +1287,13 @@ export class StateDb {
     updatedAt?: string;
     selections?: Record<string, unknown>;
     forkedFrom?: string | null;
-    /** Where to assign `sort_key` for brand-new rows: `"start"` for newly created sessions, `"end"` (default) for bulk/historical discovery. */
-    insertAt?: "start" | "end";
+    /**
+     * Where to assign `sort_key` for brand-new rows:
+     * - `"start"` for newly created/forked sessions;
+     * - `"chronological"` (default) places discovered/restored sessions by `updated_at DESC` within `(pinned, cwd)`;
+     * - `"end"` explicitly appends after the last existing row.
+     */
+    insertAt?: "start" | "chronological" | "end";
   }): WorkbenchSessionMeta {
     const normalizedCwd = normalizeProjectCwd(input.cwd);
     const existing =
@@ -1346,14 +1362,16 @@ export class StateDb {
 
     const id = input.id ?? `${input.agentId}:${input.nativeSessionId}`;
     const pinned = input.pinned ?? false;
-    const sortKey =
-      input.insertAt === "start"
-        ? midpoint(null, this.firstSessionSortKey(pinned))
-        : midpoint(this.lastSessionSortKey(pinned), null);
     const incomingCreated = nonEmptyIso(input.createdAt);
     const incomingUpdated = nonEmptyIso(input.updatedAt);
     const updatedAt = incomingUpdated ?? incomingCreated ?? now;
     const createdAt = incomingCreated && incomingCreated <= updatedAt ? incomingCreated : updatedAt;
+    const sortKey =
+      input.insertAt === "start"
+        ? midpoint(null, this.firstSessionSortKey(pinned))
+        : input.insertAt === "end"
+          ? midpoint(this.lastSessionSortKey(pinned), null)
+          : computeChronologicalSessionSortKey(this.db, pinned, normalizedCwd, updatedAt);
     const selections = input.selections ?? {};
     const unread = input.unread ?? false;
     this.db
@@ -1492,21 +1510,7 @@ export class StateDb {
   }
 
   private normalizeSessionPartitionSortKeys(pinned: boolean, cwd?: string): void {
-    const rows = (
-      cwd
-        ? this.db
-            .prepare("SELECT id FROM sessions_meta WHERE pinned = ? AND cwd = ? ORDER BY updated_at DESC, id ASC")
-            .all(pinned ? 1 : 0, cwd)
-        : this.db
-            .prepare("SELECT id FROM sessions_meta WHERE pinned = ? ORDER BY updated_at DESC, id ASC")
-            .all(pinned ? 1 : 0)
-    ) as SqlRow[];
-    const stmt = this.db.prepare("UPDATE sessions_meta SET sort_key = ? WHERE id = ?");
-    let last: string | null = null;
-    for (const row of rows) {
-      last = midpoint(last, null);
-      stmt.run(last, String(row.id));
-    }
+    normalizeSessionPartitionSortKeys(this.db, pinned, cwd);
   }
 
   reorderSession(

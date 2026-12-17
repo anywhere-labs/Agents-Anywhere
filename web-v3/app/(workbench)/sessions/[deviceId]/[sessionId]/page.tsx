@@ -28,7 +28,7 @@ import { ContextMeter } from "@/components/conversation/context-meter"
 import { ConversationHeader } from "@/components/conversation/conversation-header"
 import { ExportContextDialog } from "@/components/conversation/export-context-dialog"
 import { ThreadEnvContext, type ThreadEnv } from "@/components/conversation/env"
-import { LockedSessionBar } from "@/components/conversation/locked-session-bar"
+import { LockedSessionBar, ProviderLockedSessionBar } from "@/components/conversation/locked-session-bar"
 import { QueueRows } from "@/components/conversation/queue-rows"
 import { SidePanel, type PanelTabSpec, type PanelViewKind } from "@/components/conversation/side-panel"
 import { ConversationFloatingBottomRow } from "@/components/conversation/todo-pill"
@@ -70,7 +70,9 @@ import type { PanelWidthSpec } from "@/hooks/use-panel-width"
 import { formatCommandInvocationText } from "@/lib/aap/parts"
 import {
   isLockedByOtherWriterError,
+  isProviderUnavailableError,
   isSessionLockedByOtherWriter,
+  isSessionProviderUnavailable,
   LOCKED_SESSION_POLL_INTERVAL_MS,
 } from "@/lib/aap/session-lock"
 import {
@@ -803,7 +805,8 @@ export default function SessionWorkspacePage() {
   const offline = device?.presence === "offline"
   const transportReadOnly = !device || offline || Boolean(connectError)
   const lockedByOtherWriter = isSessionLockedByOtherWriter(session?.capabilities)
-  const readOnly = transportReadOnly || lockedByOtherWriter
+  const providerUnavailable = isSessionProviderUnavailable(session?.capabilities)
+  const readOnly = transportReadOnly || lockedByOtherWriter || providerUnavailable
   const pinned = Boolean(summary?.pinned) || prefs.pins.includes(`${deviceId}:${sessionId}`)
 
   // Older pages load as the reader nears the top (v2: within 96 px).
@@ -1029,6 +1032,10 @@ export default function SessionWorkspacePage() {
     (err: unknown) => {
       if (isLockedByOtherWriterError(err)) {
         toast.error(t("conv.lockedByOtherError", { agent: agentName || "Agent" }))
+        return
+      }
+      if (isProviderUnavailableError(err)) {
+        toast.error(t("conv.providerLockedError", { agent: agentName || "Agent" }))
         return
       }
       const infoErr = inspectRpcError(err)
@@ -1336,6 +1343,36 @@ export default function SessionWorkspacePage() {
   const takeoverInflightRef = useRef<Promise<void> | null>(null)
   const [retryingTakeoverSessionId, setRetryingTakeoverSessionId] = useState<string | null>(null)
   const retryingTakeover = retryingTakeoverSessionId === sessionId
+  const [continuingProviderSessionId, setContinuingProviderSessionId] = useState<string | null>(null)
+  const continuingWithProvider = continuingProviderSessionId === sessionId
+
+  const continueWithProvider = useCallback(
+    async (providerId: string, providerName: string) => {
+      if (!tunnelManager || !tunnelDevice || transportReadOnly || continuingProviderSessionId === sessionId) return
+      const targetSessionId = sessionId
+      setContinuingProviderSessionId(targetSessionId)
+      try {
+        const res = await tunnelManager.runSessionAction(
+          tunnelDevice,
+          targetSessionId,
+          "continue_with_provider",
+          providerId
+        )
+        if (activeSessionRef.current !== targetSessionId) return
+        if (res.created_session) {
+          toast.success(t("conv.continuedWithProvider", { provider: providerName }))
+          void refreshSessions(deviceId)
+          router.push(sessionHref(deviceId, res.created_session.id))
+        }
+      } catch (err) {
+        if (activeSessionRef.current !== targetSessionId) return
+        showError(err)
+      } finally {
+        setContinuingProviderSessionId((prev) => (prev === targetSessionId ? null : prev))
+      }
+    },
+    [continuingProviderSessionId, deviceId, refreshSessions, router, sessionId, showError, t, transportReadOnly, tunnelDevice, tunnelManager]
+  )
 
   const pollLockedSession = useCallback(
     async (manual: boolean) => {
@@ -2218,7 +2255,7 @@ export default function SessionWorkspacePage() {
       openSubagent: (subagentId, title) => {
         panelOpenRef.current.openSubagent(subagentId, title)
       },
-      sendFollowup: lockedByOtherWriter
+      sendFollowup: lockedByOtherWriter || providerUnavailable
         ? undefined
         : (prompt) => {
             setInject({ text: prompt, nonce: Date.now() })
@@ -2277,7 +2314,7 @@ export default function SessionWorkspacePage() {
           : undefined,
       isLocalDevice: Boolean(device?.is_local || isLocalDevice(deviceId)),
     }),
-    [call, canFork, canRewind, clientIdentity?.clientId, copy, currentAuthorPlatform, cwd, device?.is_local, deviceId, forkAt, imageRefreshEpoch, isLocalDevice, lockedByOtherWriter, myId, myName, myPub, router, runRewind, sessionId, sessionMetaAgent, sessionMetaCwd, sessionMetaId, sessionMetaTitle, sharedDevice, store, t, tunnelDevice, tunnelManager]
+    [call, canFork, canRewind, clientIdentity?.clientId, copy, currentAuthorPlatform, cwd, device?.is_local, deviceId, forkAt, imageRefreshEpoch, isLocalDevice, lockedByOtherWriter, myId, myName, myPub, providerUnavailable, router, runRewind, sessionId, sessionMetaAgent, sessionMetaCwd, sessionMetaId, sessionMetaTitle, sharedDevice, store, t, tunnelDevice, tunnelManager]
   )
 
   // Lazy on-demand slash command catalog: `watchSession` subscribes with `include_commands: false` so initial
@@ -2530,6 +2567,7 @@ export default function SessionWorkspacePage() {
     !offline &&
     !connectError &&
     !lockedByOtherWriter &&
+    !providerUnavailable &&
     !timelineMeta.has_more
   const drop = useDropZone((files) => drafts.add(files), !readOnly)
 
@@ -2698,7 +2736,7 @@ export default function SessionWorkspacePage() {
                           <p className="py-24 text-center text-sm text-muted-foreground">
                             {offline
                               ? t("conv.offlineEmpty")
-                              : lockedByOtherWriter
+                              : lockedByOtherWriter || providerUnavailable
                                 ? t("conv.lockedEmpty")
                                 : t("common.loading")}
                           </p>
@@ -2740,6 +2778,21 @@ export default function SessionWorkspacePage() {
                           checking={retryingTakeover}
                           disabled={transportReadOnly}
                           onRetry={() => void pollLockedSession(true)}
+                        />
+                      )
+                    }
+                    if (providerUnavailable) {
+                      return (
+                        <ProviderLockedSessionBar
+                          agent={agentName || "Agent"}
+                          threadProvider={session?.provider_lock?.thread_provider}
+                          activeProvider={session?.provider_lock?.active_provider}
+                          availableProviders={session?.provider_lock?.available_providers ?? []}
+                          continuing={continuingWithProvider}
+                          disabled={transportReadOnly}
+                          onContinue={(providerId, providerName) =>
+                            void continueWithProvider(providerId, providerName)
+                          }
                         />
                       )
                     }

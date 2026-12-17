@@ -310,6 +310,40 @@ public struct AAPSession: Codable, Sendable, Hashable, Identifiable {
         return raw
     }
 
+    /// True when the session's recorded model provider is not configured in the agent (e.g. Codex).
+    public var isProviderUnavailable: Bool {
+        guard let sendCap = capabilities["send"] else { return false }
+        return sendCap.supported && !sendCap.available && sendCap.reason == "model_provider_not_configured"
+    }
+
+    /// Optional Codex provider-lock metadata projected via `ext["codex/*"]` (nil on older Connectors or unlocked sessions).
+    public var providerLock: AAPProviderLock? {
+        let rawThread = ext?["codex/thread_model_provider"]?.stringValue?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let threadProvider = (rawThread?.isEmpty == false) ? rawThread : nil
+        guard isProviderUnavailable || threadProvider != nil else { return nil }
+        let rawActive = ext?["codex/active_model_provider"]?.stringValue?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let activeProvider = (rawActive?.isEmpty == false) ? rawActive : nil
+        var seen = Set<String>()
+        var options: [AAPProviderOption] = []
+        for item in ext?["codex/available_model_providers"]?.arrayValue ?? [] {
+            guard let obj = item.objectValue,
+                  let rawID = obj["id"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !rawID.isEmpty,
+                  seen.insert(rawID).inserted
+            else { continue }
+            let rawName = obj["name"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = (rawName?.isEmpty == false) ? rawName! : rawID
+            options.append(AAPProviderOption(id: rawID, name: name))
+        }
+        return AAPProviderLock(
+            threadProvider: threadProvider,
+            activeProvider: activeProvider,
+            availableProviders: options
+        )
+    }
+
     /// Optional additive checklist/todo progress overlays projected by future Connector releases
     /// (`ext["aa/todo_done"]`, `ext["aa/todo_total"]`, `ext["aa/todo_detail"]`). Safely `nil` on older Connectors.
     public var todoDone: Int? {
@@ -329,6 +363,32 @@ public struct AAPSession: Codable, Sendable, Hashable, Identifiable {
 
     public func capabilityAvailable(_ key: String) -> Bool {
         capabilities[key]?.isAvailable ?? false
+    }
+}
+
+public struct AAPProviderOption: Codable, Sendable, Hashable, Identifiable {
+    public let id: String
+    public let name: String
+
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+}
+
+public struct AAPProviderLock: Sendable, Hashable {
+    public let threadProvider: String?
+    public let activeProvider: String?
+    public let availableProviders: [AAPProviderOption]
+
+    public init(
+        threadProvider: String?,
+        activeProvider: String?,
+        availableProviders: [AAPProviderOption]
+    ) {
+        self.threadProvider = threadProvider
+        self.activeProvider = activeProvider
+        self.availableProviders = availableProviders
     }
 }
 
