@@ -22,6 +22,8 @@ import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.runtimeShaderEffect
 import com.kyant.backdrop.shadow.Shadow
 import com.kyant.shapes.RoundedRectangularShape
+import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -795,6 +797,41 @@ object IOSLiquidGlass {
         return u * u * (3f - 2f * u)
     }
 
+    /**
+     * Pure Kotlin mirror of the AGSL continuous-corner SDF (`sdRoundedRect` in all 6 shaders):
+     * aligns the shader zero-level-set with Kyant `RoundedCornerStyle.Continuous` (G2 cubics)
+     * across straight-to-arc shoulder transitions (`~0.05dp` on capsules/cards, `~0.11dp` on
+     * `r=50dp` sheets vs `0.39–0.82dp` for circular arc SDF) using 7 vectorized float2 ALU ops.
+     */
+    internal fun sdContinuousRoundedRect(
+        px: Float,
+        py: Float,
+        halfW: Float,
+        halfH: Float,
+        r: Float,
+    ): Float {
+        val qx = abs(px) - (halfW - r)
+        val qy = abs(py) - (halfH - r)
+        val mx = max(qx, 0f)
+        val my = max(qy, 0f)
+        var sd = hypot(mx.toDouble(), my.toDouble()).toFloat() + min(max(qx, qy), 0f) - r
+        if (r > 0.5f) {
+            val invR = 1f / r
+            val qrx = qx * invR
+            val qry = qy * invR
+            val extX = sqrt(((halfW - r) * (1.5f * invR)).coerceIn(0f, 1f))
+            val extY = sqrt(((halfH - r) * (1.5f * invR)).coerceIn(0f, 1f))
+            val tx = (qrx - 0.14f) * 2.0833333f
+            val ty = (qry - 0.14f) * 2.0833333f
+            val bx0 = (1f - tx * tx).coerceAtLeast(0f)
+            val by0 = (1f - ty * ty).coerceAtLeast(0f)
+            val bx = bx0 * bx0
+            val by = by0 * by0
+            sd += r * 0.0155f * (bx * extX * qry.coerceIn(0f, 1f) + by * extY * qrx.coerceIn(0f, 1f))
+        }
+        return sd
+    }
+
     // Stage 1 AGSL: Pure Bevel Lens Warp (+ optional 5-tap bilinear micro-soften folded in, 0 extra FBOs)
     private const val REFRACT_AGSL = """
 uniform shader content;
@@ -814,7 +851,17 @@ float radiusAt(float2 p, float4 radii) {
 
 float sdRoundedRect(float2 p, float2 halfSize, float r) {
     float2 q = abs(p) - (halfSize - float2(r));
-    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+    float sd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+    if (r > 0.5) {
+        float invR = 1.0 / r;
+        float2 qr = q * invR;
+        float2 ext = sqrt(clamp((halfSize - float2(r)) * (1.5 * invR), 0.0, 1.0));
+        float2 t = (qr - float2(0.14)) * 2.0833333;
+        float2 b = max(float2(0.0), float2(1.0) - t * t);
+        b *= b;
+        sd += r * 0.0155 * dot(b * ext, clamp(qr.yx, 0.0, 1.0));
+    }
+    return sd;
 }
 
 float2 gradSdRoundedRect(float2 p, float2 halfSize, float r) {
@@ -899,7 +946,17 @@ float radiusAt(float2 p, float4 radii) {
 
 float sdRoundedRect(float2 p, float2 halfSize, float r) {
     float2 q = abs(p) - (halfSize - float2(r));
-    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+    float sd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+    if (r > 0.5) {
+        float invR = 1.0 / r;
+        float2 qr = q * invR;
+        float2 ext = sqrt(clamp((halfSize - float2(r)) * (1.5 * invR), 0.0, 1.0));
+        float2 t = (qr - float2(0.14)) * 2.0833333;
+        float2 b = max(float2(0.0), float2(1.0) - t * t);
+        b *= b;
+        sd += r * 0.0155 * dot(b * ext, clamp(qr.yx, 0.0, 1.0));
+    }
+    return sd;
 }
 
 float2 gradSdRoundedRect(float2 p, float2 halfSize, float r) {
@@ -1017,7 +1074,17 @@ float radiusAt(float2 p, float4 radii) {
 
 float sdRoundedRect(float2 p, float2 halfSize, float r) {
     float2 q = abs(p) - (halfSize - float2(r));
-    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+    float sd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+    if (r > 0.5) {
+        float invR = 1.0 / r;
+        float2 qr = q * invR;
+        float2 ext = sqrt(clamp((halfSize - float2(r)) * (1.5 * invR), 0.0, 1.0));
+        float2 t = (qr - float2(0.14)) * 2.0833333;
+        float2 b = max(float2(0.0), float2(1.0) - t * t);
+        b *= b;
+        sd += r * 0.0155 * dot(b * ext, clamp(qr.yx, 0.0, 1.0));
+    }
+    return sd;
 }
 
 float2 gradSdRoundedRect(float2 p, float2 halfSize, float r) {
@@ -1116,7 +1183,17 @@ float radiusAt(float2 p, float4 radii) {
 
 float sdRoundedRect(float2 p, float2 halfSize, float r) {
     float2 q = abs(p) - (halfSize - float2(r));
-    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+    float sd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+    if (r > 0.5) {
+        float invR = 1.0 / r;
+        float2 qr = q * invR;
+        float2 ext = sqrt(clamp((halfSize - float2(r)) * (1.5 * invR), 0.0, 1.0));
+        float2 t = (qr - float2(0.14)) * 2.0833333;
+        float2 b = max(float2(0.0), float2(1.0) - t * t);
+        b *= b;
+        sd += r * 0.0155 * dot(b * ext, clamp(qr.yx, 0.0, 1.0));
+    }
+    return sd;
 }
 
 float2 gradSdRoundedRect(float2 p, float2 halfSize, float r) {
@@ -1214,7 +1291,17 @@ float radiusAt(float2 p, float4 radii) {
 
 float sdRoundedRect(float2 p, float2 halfSize, float r) {
     float2 q = abs(p) - (halfSize - float2(r));
-    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+    float sd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+    if (r > 0.5) {
+        float invR = 1.0 / r;
+        float2 qr = q * invR;
+        float2 ext = sqrt(clamp((halfSize - float2(r)) * (1.5 * invR), 0.0, 1.0));
+        float2 t = (qr - float2(0.14)) * 2.0833333;
+        float2 b = max(float2(0.0), float2(1.0) - t * t);
+        b *= b;
+        sd += r * 0.0155 * dot(b * ext, clamp(qr.yx, 0.0, 1.0));
+    }
+    return sd;
 }
 
 float2 gradSdRoundedRect(float2 p, float2 halfSize, float r) {
@@ -1274,7 +1361,17 @@ float radiusAt(float2 p, float4 radii) {
 
 float sdRoundedRect(float2 p, float2 halfSize, float r) {
     float2 q = abs(p) - (halfSize - float2(r));
-    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+    float sd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+    if (r > 0.5) {
+        float invR = 1.0 / r;
+        float2 qr = q * invR;
+        float2 ext = sqrt(clamp((halfSize - float2(r)) * (1.5 * invR), 0.0, 1.0));
+        float2 t = (qr - float2(0.14)) * 2.0833333;
+        float2 b = max(float2(0.0), float2(1.0) - t * t);
+        b *= b;
+        sd += r * 0.0155 * dot(b * ext, clamp(qr.yx, 0.0, 1.0));
+    }
+    return sd;
 }
 
 float2 gradSdRoundedRect(float2 p, float2 halfSize, float r) {
