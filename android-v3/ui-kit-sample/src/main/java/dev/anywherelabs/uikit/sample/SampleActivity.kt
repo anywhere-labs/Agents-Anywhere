@@ -1,5 +1,6 @@
 package dev.anywherelabs.uikit.sample
 
+import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -120,27 +121,57 @@ import kotlin.math.roundToInt
  *   Liquid Glass dialogs/menus/toasts, adaptive split drawer, and host customization
  *   (custom colors, font resolver, symbol resolver, and localized strings).
  */
+private data class SampleLaunchArgs(
+    val theme: String? = null,
+    val customBrand: Boolean = false,
+    val open: String? = null,
+    val benchMode: String? = null,
+    val frost: Float = GlassSettings.DEFAULT_FROST,
+    val pressed: Boolean = false,
+    val animate: Boolean = true,
+    val shiftPx: Float = 0f,
+) {
+    companion object {
+        fun parse(intent: Intent?): SampleLaunchArgs {
+            if (intent == null) return SampleLaunchArgs()
+            val frostRaw = intent.getFloatExtra("frost", GlassSettings.DEFAULT_FROST)
+            val shiftRaw = intent.getFloatExtra("shift", 0f)
+            return SampleLaunchArgs(
+                theme = intent.getStringExtra("theme"),
+                customBrand = intent.getStringExtra("brand") == "custom",
+                open = intent.getStringExtra("open"),
+                benchMode = intent.getStringExtra("mode")?.trim()?.takeIf { it.isNotEmpty() },
+                frost = if (frostRaw.isFinite()) frostRaw.coerceIn(0f, 1f) else GlassSettings.DEFAULT_FROST,
+                pressed = intent.getBooleanExtra("pressed", false),
+                animate = intent.getBooleanExtra("animate", true),
+                shiftPx = if (shiftRaw.isFinite()) shiftRaw else 0f,
+            )
+        }
+    }
+}
+
 class SampleActivity : ComponentActivity() {
+    private var launchArgs by mutableStateOf(SampleLaunchArgs())
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         IOSLiquidGlass.prewarmShadersAsync()
         val glass = GlassSettings(this, InMemoryGlassConfigStore(GlassConfig()))
-        val launchTheme = intent?.getStringExtra("theme")
-        val launchBrand = intent?.getStringExtra("brand") == "custom"
-        val launchOpen = intent?.getStringExtra("open")
+        launchArgs = SampleLaunchArgs.parse(intent)
 
         setContent {
+            val args = launchArgs
             val systemDark = isSystemInDarkTheme()
-            var dark by remember {
+            var dark by remember(args.theme) {
                 mutableStateOf(
-                    when (launchTheme) {
+                    when (args.theme) {
                         "dark" -> true
                         "light" -> false
                         else -> systemDark
                     },
                 )
             }
-            var customHostBrand by remember { mutableStateOf(launchBrand) }
+            var customHostBrand by remember(args.customBrand) { mutableStateOf(args.customBrand) }
 
             LaunchedEffect(dark) {
                 val style = if (dark) {
@@ -191,16 +222,33 @@ class SampleActivity : ComponentActivity() {
                 symbolResolver = hostSymbols,
                 strings = hostStrings,
             ) {
-                SampleShell(
-                    dark = dark,
-                    onDarkChange = { dark = it },
-                    customHostBrand = customHostBrand,
-                    onCustomHostBrandChange = { customHostBrand = it },
-                    glass = glass,
-                    initialOpen = launchOpen,
-                )
+                if (args.benchMode != null) {
+                    GlassBenchScreen(
+                        mode = args.benchMode,
+                        dark = dark,
+                        frost = args.frost,
+                        pressed = args.pressed,
+                        animate = args.animate,
+                        shiftPx = args.shiftPx,
+                    )
+                } else {
+                    SampleShell(
+                        dark = dark,
+                        onDarkChange = { dark = it },
+                        customHostBrand = customHostBrand,
+                        onCustomHostBrandChange = { customHostBrand = it },
+                        glass = glass,
+                        initialOpen = args.open,
+                    )
+                }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        launchArgs = SampleLaunchArgs.parse(intent)
     }
 }
 
