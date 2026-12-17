@@ -26,7 +26,6 @@ import dev.anywherelabs.uikit.GlassSwitch as UIKitGlassSwitch
 import dev.anywherelabs.uikit.GlassToolbarAction as UIKitGlassToolbarAction
 import dev.anywherelabs.uikit.GlassToolbarGroup as UIKitGlassToolbarGroup
 import dev.anywherelabs.uikit.LocalBackdropFreeze as UIKitLocalBackdropFreeze
-import dev.anywherelabs.uikit.LocalContentColor as UIKitLocalContentColor
 import dev.anywherelabs.uikit.LocalDark as UIKitLocalDark
 import dev.anywherelabs.uikit.LocalGlassFrost as UIKitLocalGlassFrost
 import dev.anywherelabs.uikit.LocalGlassMode as UIKitLocalGlassMode
@@ -39,15 +38,12 @@ import dev.anywherelabs.uikit.LocalOverlayCount as UIKitLocalOverlayCount
 import dev.anywherelabs.uikit.LocalSheetNotifyDismissing as UIKitLocalSheetNotifyDismissing
 import dev.anywherelabs.uikit.LocalSheetPortal as UIKitLocalSheetPortal
 import dev.anywherelabs.uikit.LocalSpinnersActive as UIKitLocalSpinnersActive
-import dev.anywherelabs.uikit.LocalUIKitColors
 import dev.anywherelabs.uikit.LocalWebBackdrop as UIKitLocalWebBackdrop
 import dev.anywherelabs.uikit.MenuHost as UIKitMenuHost
 import dev.anywherelabs.uikit.ModalPortal as UIKitModalPortal
 import dev.anywherelabs.uikit.ModalPortalHost as UIKitModalPortalHost
 import dev.anywherelabs.uikit.ModalSheet as UIKitModalSheet
-import dev.anywherelabs.uikit.OnGlass as UIKitOnGlass
 import dev.anywherelabs.uikit.RegisterGlassOverlay as UIKitRegisterGlassOverlay
-import dev.anywherelabs.uikit.RegisterOverlay as UIKitRegisterOverlay
 import dev.anywherelabs.uikit.SheetHeader as UIKitSheetHeader
 import dev.anywherelabs.uikit.SheetInlineRootHeader as UIKitSheetInlineRootHeader
 import dev.anywherelabs.uikit.SheetLargeTitleHeader as UIKitSheetLargeTitleHeader
@@ -73,8 +69,6 @@ import dev.anywherelabs.uikit.glass as uikitGlass
 import dev.anywherelabs.uikit.imeAwareBottomPadding as uikitImeAwareBottomPadding
 import dev.anywherelabs.uikit.iosDropShadow as uikitIosDropShadow
 import dev.anywherelabs.uikit.iosSpring as uikitIosSpring
-import dev.anywherelabs.uikit.liquidPress as uikitLiquidPress
-import dev.anywherelabs.uikit.liquidScale as uikitLiquidScale
 import dev.anywherelabs.uikit.pressable as uikitPressable
 import dev.anywherelabs.uikit.rememberRestingBottomSafeInset as uikitRememberRestingBottomSafeInset
 import dev.anywherelabs.uikit.style as uikitStyle
@@ -83,9 +77,7 @@ import dev.anywherelabs.uikit.style as uikitStyle
  * Thin compatibility bridge exposing `:ui-kit` (`dev.anywherelabs.uikit`) under the legacy
  * `dev.agentsanywhere.v3.design` package while screens migrate incrementally to direct `:ui-kit` imports.
  */
-typealias AAColors = UIKitColors
 typealias AAFont = UIKitFont
-typealias AAMotionSpec = UIKitMotionSpec
 typealias AA = UIKit
 typealias AAFonts = UIKitFonts
 typealias AAMetrics = UIKitMetrics
@@ -102,15 +94,12 @@ typealias MenuItem = dev.anywherelabs.uikit.MenuItem
 typealias MenuRequest = dev.anywherelabs.uikit.MenuRequest
 typealias Press = dev.anywherelabs.uikit.Press
 typealias BottomSafeAreaPolicy = UIKitBottomSafeAreaPolicy
-typealias DisplayCornerRadii = dev.anywherelabs.uikit.DisplayCornerRadii
 
 val AALightColors: UIKitColors get() = UIKitLightColors
 val AADarkColors: UIKitColors get() = UIKitDarkColors
 val ContinuousCapsule: Shape get() = UIKitContinuousCapsule
 
-val LocalAAColors get() = LocalUIKitColors
 val LocalDark get() = UIKitLocalDark
-val LocalContentColor get() = UIKitLocalContentColor
 val LocalSpinnersActive get() = UIKitLocalSpinnersActive
 val LocalWebBackdrop get() = UIKitLocalWebBackdrop
 val LocalNestedGlass get() = UIKitLocalNestedGlass
@@ -140,10 +129,6 @@ fun <T> iosSpring(response: Float, dampingRatio: Float = 1f, visibilityThreshold
     uikitIosSpring(response, dampingRatio, visibilityThreshold)
 
 fun Modifier.claimTouches(): Modifier = uikitClaimTouches()
-fun GraphicsLayerScope.liquidScale(p: Float) = uikitLiquidScale(p)
-
-@Composable
-fun Modifier.liquidPress(enabled: Boolean = true): Modifier = uikitLiquidPress(enabled)
 
 @Composable
 fun Modifier.pressable(
@@ -161,7 +146,7 @@ fun AAText(
     text: String,
     modifier: Modifier = Modifier,
     font: AAFont = UIKitFonts.body,
-    color: Color = UIKitLocalContentColor.current,
+    color: Color = dev.anywherelabs.uikit.LocalContentColor.current,
     weight: Int? = null,
     mono: Boolean = false,
     tabularNums: Boolean = false,
@@ -172,7 +157,7 @@ fun AAText(
 ) = UIKitText(text, modifier, font, color, weight, mono, tabularNums, maxLines, align, letterSpacing, top)
 
 @Composable
-fun AASymbol(name: String, modifier: Modifier = Modifier, size: Dp = UIKitMetrics.iconDefault, tint: Color = UIKitLocalContentColor.current) =
+fun AASymbol(name: String, modifier: Modifier = Modifier, size: Dp = UIKitMetrics.iconDefault, tint: Color = dev.anywherelabs.uikit.LocalContentColor.current) =
     UIKitSymbol(name, modifier, size, tint)
 
 @Composable
@@ -186,12 +171,6 @@ fun AAHairline(
     endIndent: Dp = 0.dp,
     color: Color = if (UIKitLocalDark.current) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.07f),
 ) = UIKitHairline(modifier, indent, endIndent, color)
-
-@Composable
-fun OnGlass(backdrop: LayerBackdrop, content: @Composable () -> Unit) = UIKitOnGlass(backdrop, content)
-
-@Composable
-fun RegisterOverlay() = UIKitRegisterOverlay()
 
 @Composable
 fun RegisterGlassOverlay() = UIKitRegisterGlassOverlay()

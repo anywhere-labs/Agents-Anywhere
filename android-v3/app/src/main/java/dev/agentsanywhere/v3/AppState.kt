@@ -67,7 +67,7 @@ import dev.agentsanywhere.v3.core.composer.QueuedMessageRecall
 import dev.agentsanywhere.v3.core.composer.RecalledQueuedDraft
 import dev.agentsanywhere.v3.core.composer.SessionExportArtifact
 import dev.agentsanywhere.v3.core.composer.SessionExportBuilder
-import dev.agentsanywhere.v3.design.MenuRequest
+import dev.anywherelabs.uikit.MenuRequest
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.merge.DeviceSessionSlicePayload
 import dev.agentsanywhere.v3.core.merge.HiddenDeviceItems

@@ -104,25 +104,25 @@ import dev.agentsanywhere.v3.core.composer.ComposerSegment
 import dev.agentsanywhere.v3.core.composer.ComposerSelectionPartition
 import dev.agentsanywhere.v3.core.composer.RecalledQueuedDraft
 import dev.agentsanywhere.v3.core.composer.SlashCommandMatcher
-import dev.agentsanywhere.v3.design.AA
-import dev.agentsanywhere.v3.design.AAFonts
-import dev.agentsanywhere.v3.design.AAMotion
-import dev.agentsanywhere.v3.design.AASpinner
-import dev.agentsanywhere.v3.design.AASymbol
-import dev.agentsanywhere.v3.design.AAText
-import dev.agentsanywhere.v3.design.GlassKind
+import dev.anywherelabs.uikit.UIKit
+import dev.anywherelabs.uikit.UIKitFonts
+import dev.anywherelabs.uikit.UIKitMotion
+import dev.anywherelabs.uikit.UIKitSpinner
+import dev.anywherelabs.uikit.UIKitSymbol
+import dev.anywherelabs.uikit.UIKitText
+import dev.anywherelabs.uikit.GlassKind
 import dev.anywherelabs.uikit.ContinuousCapsule
-import dev.agentsanywhere.v3.design.LocalDark
-import dev.agentsanywhere.v3.design.MenuItem
-import dev.agentsanywhere.v3.design.MenuRequest
-import dev.agentsanywhere.v3.design.Press
-import dev.agentsanywhere.v3.design.claimTouches
-import dev.agentsanywhere.v3.design.continuousRect
-import dev.agentsanywhere.v3.design.glass
-import dev.agentsanywhere.v3.design.iosSpring
-import dev.agentsanywhere.v3.design.pressable
+import dev.anywherelabs.uikit.LocalDark
+import dev.anywherelabs.uikit.MenuItem
+import dev.anywherelabs.uikit.MenuRequest
+import dev.anywherelabs.uikit.Press
+import dev.anywherelabs.uikit.claimTouches
+import dev.anywherelabs.uikit.continuousRect
+import dev.anywherelabs.uikit.glass
+import dev.anywherelabs.uikit.iosSpring
+import dev.anywherelabs.uikit.pressable
 import dev.agentsanywhere.v3.design.resolveUiFontFamily
-import dev.agentsanywhere.v3.design.style
+import dev.anywherelabs.uikit.style
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -179,7 +179,7 @@ fun Composer(
     onFloatingPopoverHeightDp: ((Float) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val dark = LocalDark.current
     val ctx = LocalContext.current
     val density = LocalDensity.current
@@ -570,8 +570,8 @@ fun Composer(
             // Floating `@` Resource Mention Popover (5 kinds: session / project / agent / device / file)
             AnimatedVisibility(
                 visible = activeAtTrigger != null && state != null,
-                enter = fadeIn(AAMotion.iosTween(160)) + slideInVertically(iosSpring(0.24f, 0.94f)) { it / 3 },
-                exit = fadeOut(AAMotion.iosTween(120)) + slideOutVertically(AAMotion.iosTween(120)) { it / 3 },
+                enter = fadeIn(UIKitMotion.iosTween(160)) + slideInVertically(iosSpring(0.24f, 0.94f)) { it / 3 },
+                exit = fadeOut(UIKitMotion.iosTween(120)) + slideOutVertically(UIKitMotion.iosTween(120)) { it / 3 },
             ) {
                 val trigger = activeAtTrigger
                 if (trigger != null && state != null) {
@@ -618,7 +618,7 @@ fun Composer(
                             .glass(CircleShape, GlassKind.Regular),
                         contentAlignment = Alignment.Center,
                     ) {
-                        AASymbol("Plus", size = 21.dp, tint = c.label.copy(alpha = 0.90f))
+                        UIKitSymbol("Plus", size = 21.dp, tint = c.label.copy(alpha = 0.90f))
                     }
                 }
             }
@@ -748,7 +748,7 @@ fun Composer(
                                 if (slashMenuForced) slashMenuForced = false
                             },
                             enabled = !disabled,
-                            textStyle = AAFonts.body.style(color = c.label),
+                            textStyle = UIKitFonts.body.style(color = c.label),
                             cursorBrush = SolidColor(c.label),
                             visualTransformation = mentionVisualTransformation,
                             modifier = Modifier
@@ -895,11 +895,11 @@ private fun ComposerSlashPopover(
     commands: List<AapCommand>,
     onPickCommand: (AapCommand) -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     AnimatedVisibility(
         visible = commands.isNotEmpty(),
-        enter = fadeIn(AAMotion.iosTween(160)) + slideInVertically(iosSpring(0.24f, 0.94f)) { it / 3 },
-        exit = fadeOut(AAMotion.iosTween(120)) + slideOutVertically(AAMotion.iosTween(120)) { it / 3 },
+        enter = fadeIn(UIKitMotion.iosTween(160)) + slideInVertically(iosSpring(0.24f, 0.94f)) { it / 3 },
+        exit = fadeOut(UIKitMotion.iosTween(120)) + slideOutVertically(UIKitMotion.iosTween(120)) { it / 3 },
     ) {
         Column(
             Modifier
@@ -920,11 +920,11 @@ private fun ComposerSlashPopover(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    AAText("/${cmd.name}", font = AAFonts.subheadline, weight = 600, color = c.label, mono = true)
+                    UIKitText("/${cmd.name}", font = UIKitFonts.subheadline, weight = 600, color = c.label, mono = true)
                     (cmd.description ?: cmd.title)?.let { desc ->
-                        AAText(
+                        UIKitText(
                             desc,
-                            font = AAFonts.footnote,
+                            font = UIKitFonts.footnote,
                             color = c.controlSecondaryLabel,
                             align = TextAlign.End,
                             maxLines = 1,
@@ -952,7 +952,7 @@ private fun ComposerExpandedToolbarRow(
     onContextRingPositioned: (Rect) -> Unit,
     onOpenContextRingMenu: (Float) -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val dark = LocalDark.current
     Row(
         Modifier
@@ -981,7 +981,7 @@ private fun ComposerExpandedToolbarRow(
                 },
             contentAlignment = Alignment.Center,
         ) {
-            AASymbol("Plus", size = 18.dp, tint = c.label.copy(alpha = 0.88f))
+            UIKitSymbol("Plus", size = 18.dp, tint = c.label.copy(alpha = 0.88f))
         }
 
         // Middle Controls: Concentric shared-arc `[ (Permission) Model Thought ⌄ ]` + ContextRing
@@ -1018,7 +1018,7 @@ private fun ComposerExpandedToolbarRow(
                                     .background(circleFill),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                AASymbol(
+                                UIKitSymbol(
                                     level.symbolName,
                                     size = 16.dp,
                                     tint = if (level.isElevatedWarning) c.orange else c.label.copy(alpha = 0.82f),
@@ -1029,18 +1029,18 @@ private fun ComposerExpandedToolbarRow(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
-                                AAText(
+                                UIKitText(
                                     parts.first,
-                                    font = AAFonts.callout,
+                                    font = UIKitFonts.callout,
                                     weight = 500,
                                     color = c.label,
                                     maxLines = 1,
                                     modifier = Modifier.weight(1f, fill = false),
                                 )
                                 parts.second?.takeIf { it.isNotBlank() }?.let { thought ->
-                                    AAText(thought, font = AAFonts.callout, color = c.controlSecondaryLabel, maxLines = 1)
+                                    UIKitText(thought, font = UIKitFonts.callout, color = c.controlSecondaryLabel, maxLines = 1)
                                 }
-                                AASymbol("ChevronDown", size = 12.dp, tint = c.controlSecondaryLabel)
+                                UIKitSymbol("ChevronDown", size = 12.dp, tint = c.controlSecondaryLabel)
                             }
                         }
                     }
@@ -1056,18 +1056,18 @@ private fun ComposerExpandedToolbarRow(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            AAText(
+                            UIKitText(
                                 parts.first,
-                                font = AAFonts.callout,
+                                font = UIKitFonts.callout,
                                 weight = 500,
                                 color = c.label,
                                 maxLines = 1,
                                 modifier = Modifier.weight(1f, fill = false),
                             )
                             parts.second?.takeIf { it.isNotBlank() }?.let { thought ->
-                                AAText(thought, font = AAFonts.callout, color = c.controlSecondaryLabel, maxLines = 1)
+                                UIKitText(thought, font = UIKitFonts.callout, color = c.controlSecondaryLabel, maxLines = 1)
                             }
-                            AASymbol("ChevronDown", size = 12.dp, tint = c.controlSecondaryLabel)
+                            UIKitSymbol("ChevronDown", size = 12.dp, tint = c.controlSecondaryLabel)
                         }
                     }
 
@@ -1083,7 +1083,7 @@ private fun ComposerExpandedToolbarRow(
                                 .pressable(Press.Scale, enabled = optionsEnabled, label = mode.label, onClick = onOpenOptionsSheet),
                             contentAlignment = Alignment.Center,
                         ) {
-                            AASymbol(
+                            UIKitSymbol(
                                 level.symbolName,
                                 size = 16.dp,
                                 tint = if (level.isElevatedWarning) c.orange else c.label.copy(alpha = 0.82f),
@@ -1092,9 +1092,9 @@ private fun ComposerExpandedToolbarRow(
                     }
 
                     else -> {
-                        AAText(
+                        UIKitText(
                             agentLabel,
-                            font = AAFonts.subheadline,
+                            font = UIKitFonts.subheadline,
                             color = c.controlSecondaryLabel,
                             maxLines = 1,
                             modifier = Modifier.padding(start = 4.dp),
@@ -1134,7 +1134,7 @@ private fun ComposerTrailingCluster(
     onOpenDeliveryMenu: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     Row(
         modifier
             .layout { measurable, constraints ->
@@ -1164,7 +1164,7 @@ private fun ComposerTrailingCluster(
                             .pressable(Press.Dim, enabled = !sending, label = mode.label, onClick = onOpenOptionsSheet),
                         contentAlignment = Alignment.Center,
                     ) {
-                        AASymbol(
+                        UIKitSymbol(
                             level.symbolName,
                             size = 17.dp,
                             tint = if (level.isElevatedWarning) c.orange else c.controlSecondaryLabel,
@@ -1189,7 +1189,7 @@ private fun ComposerTrailingCluster(
                         .background(c.primaryControlBackground),
                     contentAlignment = Alignment.Center,
                 ) {
-                    AASpinner(15.dp, color = c.primaryControlForeground)
+                    UIKitSpinner(15.dp, color = c.primaryControlForeground)
                 }
             } else if (showStopButton) {
                 Box(
@@ -1212,7 +1212,7 @@ private fun ComposerTrailingCluster(
                 val sendPressed by sendInteraction.collectIsPressedAsState()
                 val sendScale by animateFloatAsState(
                     targetValue = if (sendPressed && canExecuteSend) 0.92f else 1f,
-                    animationSpec = AAMotion.liquidPress,
+                    animationSpec = UIKitMotion.liquidPress,
                     label = "composerSendScale",
                 )
                 Box(
@@ -1234,7 +1234,7 @@ private fun ComposerTrailingCluster(
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    AASymbol("ArrowUp", size = 18.dp, tint = c.primaryControlForeground)
+                    UIKitSymbol("ArrowUp", size = 18.dp, tint = c.primaryControlForeground)
                 }
             }
         }
@@ -1247,7 +1247,7 @@ private fun DraftAttachmentChip(
     onPreview: () -> Unit,
     onRemove: () -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val dark = LocalDark.current
     val isWorkspaceRef = !attachment.workspacePath.isNullOrBlank()
     val isImage = attachment.mimeType?.startsWith("image/") == true
@@ -1298,7 +1298,7 @@ private fun DraftAttachmentChip(
                         .background(c.groupedFill),
                     contentAlignment = Alignment.Center,
                 ) {
-                    AASymbol(
+                    UIKitSymbol(
                         if (isWorkspaceRef) "Folder" else fileSymbolForName(attachment.filename),
                         size = 15.dp,
                         tint = c.controlSecondaryLabel,
@@ -1306,9 +1306,9 @@ private fun DraftAttachmentChip(
                 }
             }
             Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                AAText(
+                UIKitText(
                     attachment.filename,
-                    font = AAFonts.caption,
+                    font = UIKitFonts.caption,
                     weight = 500,
                     color = c.label,
                     maxLines = 1,
@@ -1319,11 +1319,11 @@ private fun DraftAttachmentChip(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     if (viaCloudDrive) {
-                        AASymbol("Cloud", size = 10.dp, tint = c.controlSecondaryLabel)
+                        UIKitSymbol("Cloud", size = 10.dp, tint = c.controlSecondaryLabel)
                     }
-                    AAText(
+                    UIKitText(
                         if (attachment.sizeBytes > 0L) formatFileSize(attachment.sizeBytes) else if (isWorkspaceRef) "工作区引用" else "附件",
-                        font = AAFonts.caption2,
+                        font = UIKitFonts.caption2,
                         color = c.controlSecondaryLabel,
                         maxLines = 1,
                     )
@@ -1338,7 +1338,7 @@ private fun DraftAttachmentChip(
                 .pressable(Press.Dim, label = "移除附件 ${attachment.filename}", onClick = onRemove),
             contentAlignment = Alignment.Center,
         ) {
-            AASymbol("X", size = 12.dp, tint = c.controlSecondaryLabel)
+            UIKitSymbol("X", size = 12.dp, tint = c.controlSecondaryLabel)
         }
     }
 }
@@ -1349,7 +1349,7 @@ private fun ContextRingButton(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     // 1:1 iOS `ContextRing.swift`: 16pt diameter, 1.8pt stroke, 0.28 secondary track, orange > 0.8 else primary
     val ringColor = if (fraction > 0.8f) c.orange else c.label
     Box(
@@ -1474,9 +1474,9 @@ private fun AdaptiveComposerPlaceholder(
     modifier: Modifier = Modifier,
 ) {
     if (disabled) {
-        AAText(
+        UIKitText(
             text = disabledPlaceholder,
-            font = AAFonts.body,
+            font = UIKitFonts.body,
             color = color,
             maxLines = 1,
             modifier = modifier,
@@ -1486,8 +1486,8 @@ private fun AdaptiveComposerPlaceholder(
     val textMeasurer = rememberTextMeasurer(cacheSize = 16)
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
-    val uiFontFamily = resolveUiFontFamily(AAFonts.body.weight)
-    val measureStyle = remember(uiFontFamily) { AAFonts.body.style() }
+    val uiFontFamily = resolveUiFontFamily(UIKitFonts.body.weight)
+    val measureStyle = remember(uiFontFamily) { UIKitFonts.body.style() }
     val measuredWidths = remember(candidates, measureStyle, density.density, density.fontScale, layoutDirection) {
         FloatArray(candidates.size) { idx ->
             if (idx == candidates.lastIndex) {
@@ -1515,9 +1515,9 @@ private fun AdaptiveComposerPlaceholder(
                 measuredWidths[idx] + 1f
             }
         }
-        AAText(
+        UIKitText(
             text = resolvedText,
-            font = AAFonts.body,
+            font = UIKitFonts.body,
             color = color,
             maxLines = 1,
         )

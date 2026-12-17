@@ -34,22 +34,22 @@ import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.core.bridge.NativeToWebMessage
-import dev.agentsanywhere.v3.design.AA
+import dev.anywherelabs.uikit.UIKit
 import dev.agentsanywhere.v3.design.AABrandMetrics
-import dev.agentsanywhere.v3.design.AAFonts
-import dev.agentsanywhere.v3.design.AAMetrics
-import dev.agentsanywhere.v3.design.AASymbol
-import dev.agentsanywhere.v3.design.AAText
-import dev.agentsanywhere.v3.design.GlassCircleButton
-import dev.agentsanywhere.v3.design.GlassMode
-import dev.agentsanywhere.v3.design.GlassToolbarAction
-import dev.agentsanywhere.v3.design.GlassToolbarGroup
-import dev.agentsanywhere.v3.design.LocalDark
-import dev.agentsanywhere.v3.design.LocalGlassMode
-import dev.agentsanywhere.v3.design.LocalWebBackdrop
-import dev.agentsanywhere.v3.design.claimTouches
-import dev.agentsanywhere.v3.design.imeAwareBottomPadding
-import dev.agentsanywhere.v3.design.rememberRestingBottomSafeInset
+import dev.anywherelabs.uikit.UIKitFonts
+import dev.anywherelabs.uikit.UIKitMetrics
+import dev.anywherelabs.uikit.UIKitSymbol
+import dev.anywherelabs.uikit.UIKitText
+import dev.anywherelabs.uikit.GlassCircleButton
+import dev.anywherelabs.uikit.GlassMode
+import dev.anywherelabs.uikit.GlassToolbarAction
+import dev.anywherelabs.uikit.GlassToolbarGroup
+import dev.anywherelabs.uikit.LocalDark
+import dev.anywherelabs.uikit.LocalGlassMode
+import dev.anywherelabs.uikit.LocalWebBackdrop
+import dev.anywherelabs.uikit.claimTouches
+import dev.anywherelabs.uikit.imeAwareBottomPadding
+import dev.anywherelabs.uikit.rememberRestingBottomSafeInset
 import dev.anywherelabs.uikit.TopEdge
 import dev.anywherelabs.uikit.rememberSoftEdgeBackdrop
 import kotlinx.coroutines.flow.collectLatest
@@ -77,7 +77,7 @@ fun EmbeddedWebPage(
     trailingToolbar: (@Composable () -> Unit)? = null,
     topBanner: (@Composable () -> Unit)? = null,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val dark = LocalDark.current
     val context = LocalContext.current
     val config = LocalConfiguration.current
@@ -89,7 +89,7 @@ fun EmbeddedWebPage(
     val restingBottomSafe = rememberRestingBottomSafeInset()
     val hasTerminalBar = ownerKey.startsWith("device:") && state.mainHasActiveTerminals
     val terminalBarHeightDpState = remember { mutableFloatStateOf(0f) }
-    val headerHeight = statusTop + AAMetrics.toolbarHeight + 12.dp
+    val headerHeight = statusTop + UIKitMetrics.toolbarHeight + 12.dp
     val hasTopBanner = topBanner != null
     val contentTopInset = headerHeight + if (hasTopBanner) 46.dp else 0.dp
 
@@ -140,7 +140,7 @@ fun EmbeddedWebPage(
                 val topBarBackdrop = rememberSoftEdgeBackdrop(backdrop)
                 Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
                     TopEdge(
-                        start = headerHeight + AAMetrics.topEdgeBelowHeader,
+                        start = headerHeight + UIKitMetrics.topEdgeBelowHeader,
                         safeInset = statusTop,
                         compositeBackdrop = topBarBackdrop,
                     )
@@ -151,10 +151,10 @@ fun EmbeddedWebPage(
                                 Modifier
                                     .fillMaxWidth()
                                     .windowInsetsPadding(WindowInsets.statusBars)
-                                    .padding(horizontal = AAMetrics.toolbarHorizontalInset, vertical = 6.dp)
+                                    .padding(horizontal = UIKitMetrics.toolbarHorizontalInset, vertical = 6.dp)
                                     .claimTouches(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(AAMetrics.toolbarTitleGap),
+                                horizontalArrangement = Arrangement.spacedBy(UIKitMetrics.toolbarTitleGap),
                             ) {
                                 if (bridge.canGoBack) {
                                     GlassCircleButton(
@@ -179,13 +179,13 @@ fun EmbeddedWebPage(
                                             if (deviceDotColor != null) {
                                                 Box(Modifier.size(8.dp).clip(CircleShape).background(deviceDotColor))
                                             }
-                                            AAText(title, font = AAFonts.headline, color = c.label, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+                                            UIKitText(title, font = UIKitFonts.headline, color = c.label, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
                                             if (showGreenLock) {
-                                                AASymbol("Lock", size = AABrandMetrics.toolbarStatusIcon, tint = c.green)
+                                                UIKitSymbol("Lock", size = AABrandMetrics.toolbarStatusIcon, tint = c.green)
                                             }
                                         }
                                         if (!subtitle.isNullOrBlank()) {
-                                            AAText(subtitle, font = AAFonts.caption, color = c.controlSecondaryLabel, maxLines = 1)
+                                            UIKitText(subtitle, font = UIKitFonts.caption, color = c.controlSecondaryLabel, maxLines = 1)
                                         }
                                     }
                                 } else {

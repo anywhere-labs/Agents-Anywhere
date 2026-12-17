@@ -33,19 +33,19 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import dev.agentsanywhere.v3.design.AA
-import dev.agentsanywhere.v3.design.AAFonts
-import dev.agentsanywhere.v3.design.AASymbol
-import dev.agentsanywhere.v3.design.AAText
+import dev.anywherelabs.uikit.UIKit
+import dev.anywherelabs.uikit.UIKitFonts
+import dev.anywherelabs.uikit.UIKitSymbol
+import dev.anywherelabs.uikit.UIKitText
 import dev.agentsanywhere.v3.design.AATheme
-import dev.agentsanywhere.v3.design.GlassButton
-import dev.agentsanywhere.v3.design.GlassMode
-import dev.agentsanywhere.v3.design.LocalGlassFrost
-import dev.agentsanywhere.v3.design.LocalGlassMode
-import dev.agentsanywhere.v3.design.LocalWebBackdrop
-import dev.agentsanywhere.v3.design.OnGlass
-import dev.agentsanywhere.v3.design.continuousRect
-import dev.agentsanywhere.v3.design.glass
+import dev.anywherelabs.uikit.GlassButton
+import dev.anywherelabs.uikit.GlassMode
+import dev.anywherelabs.uikit.LocalGlassFrost
+import dev.anywherelabs.uikit.LocalGlassMode
+import dev.anywherelabs.uikit.LocalWebBackdrop
+import dev.anywherelabs.uikit.OnGlass
+import dev.anywherelabs.uikit.continuousRect
+import dev.anywherelabs.uikit.glass
 
 /**
  * Debug-only 1:1 optical calibration stage mirroring the iOS 27.2 `GlassProbe` 900x600pt layout
@@ -364,12 +364,12 @@ private fun Plate5Backdrop(dark: Boolean) {
                     .background(bubbleBg)
                     .padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
-                AAText("Reverse-engineer iOS 27 Liquid Glass optics and replicate it in Android AGSL.", font = AAFonts.callout, color = fg)
+                UIKitText("Reverse-engineer iOS 27 Liquid Glass optics and replicate it in Android AGSL.", font = UIKitFonts.callout, color = fg)
             }
         }
-        AAText(
+        UIKitText(
             "Measuring Fresnel rim speculars, bevel refraction, chromatic dispersion, and Gaussian PSF across calibration plates:",
-            font = AAFonts.callout,
+            font = UIKitFonts.callout,
             color = fg,
         )
         Column(
@@ -380,21 +380,21 @@ private fun Plate5Backdrop(dark: Boolean) {
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            AAText("half4 main(float2 coord) {", font = AAFonts.footnote, color = Color(0xFFAF52DE), mono = true)
-            AAText("    float sd = sdSquircle(p, halfSize, radius);", font = AAFonts.footnote, color = Color(0xFF007AFF), mono = true)
-            AAText("    float2 disp = grad * bevelProfile(-sd / rimW);", font = AAFonts.footnote, color = Color(0xFF34C759), mono = true)
-            AAText("    half3 rgb = sampleDispersed(content, coord + disp);", font = AAFonts.footnote, color = Color(0xFFFF9500), mono = true)
-            AAText("    return composeLiquidGlass(rgb, sd, normal, avgLuma);", font = AAFonts.footnote, color = Color(0xFFFF2D55), mono = true)
-            AAText("}", font = AAFonts.footnote, color = Color(0xFFAF52DE), mono = true)
+            UIKitText("half4 main(float2 coord) {", font = UIKitFonts.footnote, color = Color(0xFFAF52DE), mono = true)
+            UIKitText("    float sd = sdSquircle(p, halfSize, radius);", font = UIKitFonts.footnote, color = Color(0xFF007AFF), mono = true)
+            UIKitText("    float2 disp = grad * bevelProfile(-sd / rimW);", font = UIKitFonts.footnote, color = Color(0xFF34C759), mono = true)
+            UIKitText("    half3 rgb = sampleDispersed(content, coord + disp);", font = UIKitFonts.footnote, color = Color(0xFFFF9500), mono = true)
+            UIKitText("    return composeLiquidGlass(rgb, sd, normal, avgLuma);", font = UIKitFonts.footnote, color = Color(0xFFFF2D55), mono = true)
+            UIKitText("}", font = UIKitFonts.footnote, color = Color(0xFFAF52DE), mono = true)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             for (col in listOf(Color(0xFFFF3B30), Color(0xFFFF9500), Color(0xFF34C759), Color(0xFF007AFF), Color(0xFFAF52DE))) {
                 Box(Modifier.weight(1f).height(58.dp).clip(continuousRect(10.dp)).background(col))
             }
         }
-        AAText(
+        UIKitText(
             "Floating toolbar buttons, composer capsule, and approval dock refract colored blocks, code lines, and prose along beveled rims while maintaining crisp foreground legibility.",
-            font = AAFonts.callout,
+            font = UIKitFonts.callout,
             color = fg,
         )
     }
@@ -402,19 +402,19 @@ private fun Plate5Backdrop(dark: Boolean) {
 
 @Composable
 private fun Plate5Glass() {
-    val c = AA.colors
+    val c = UIKit.colors
     val cap = RoundedCornerShape(50)
     val rect = continuousRect(24.dp)
     Box(Modifier.offset(28.dp, 22.dp).size(44.dp).glass(CircleShape), contentAlignment = Alignment.Center) {
-        AASymbol("PanelLeft", size = 20.dp, tint = c.label)
+        UIKitSymbol("PanelLeft", size = 20.dp, tint = c.label)
     }
     Row(
         Modifier.offset(776.dp, 22.dp).size(96.dp, 44.dp).glass(cap),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { AASymbol("Search", size = 18.dp, tint = c.label) }
-        Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { AASymbol("Ellipsis", size = 18.dp, tint = c.label) }
+        Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { UIKitSymbol("Search", size = 18.dp, tint = c.label) }
+        Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { UIKitSymbol("Ellipsis", size = 18.dp, tint = c.label) }
     }
     val dockBackdrop = rememberLayerBackdrop()
     Column(
@@ -426,10 +426,10 @@ private fun Plate5Glass() {
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            AASymbol("SquareTerminal", size = 16.dp, tint = c.orange)
-            AAText("Run terminal command", font = AAFonts.subheadline, weight = 600, color = c.label)
+            UIKitSymbol("SquareTerminal", size = 16.dp, tint = c.orange)
+            UIKitText("Run terminal command", font = UIKitFonts.subheadline, weight = 600, color = c.label)
         }
-        AAText("swiftc -sdk iphonesimulator GlassProbeApp.swift", font = AAFonts.footnote, color = c.secondaryLabel, mono = true, maxLines = 1)
+        UIKitText("swiftc -sdk iphonesimulator GlassProbeApp.swift", font = UIKitFonts.footnote, color = c.secondaryLabel, mono = true, maxLines = 1)
         Spacer(Modifier.weight(1f))
         OnGlass(dockBackdrop) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -439,7 +439,7 @@ private fun Plate5Glass() {
         }
     }
     Box(Modifier.offset(224.dp, 508.dp).size(48.dp).glass(CircleShape), contentAlignment = Alignment.Center) {
-        AASymbol("Plus", size = 20.dp, tint = c.label)
+        UIKitSymbol("Plus", size = 20.dp, tint = c.label)
     }
     Row(
         Modifier
@@ -449,6 +449,6 @@ private fun Plate5Glass() {
             .padding(horizontal = 18.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AAText("Message Claude...", font = AAFonts.callout, color = c.secondaryLabel)
+        UIKitText("Message Claude...", font = UIKitFonts.callout, color = c.secondaryLabel)
     }
 }
