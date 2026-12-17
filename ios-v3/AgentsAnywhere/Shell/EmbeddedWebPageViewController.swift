@@ -769,10 +769,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 if let sv = self.webView?.scrollView, sv.isDecelerating || sv.isDragging {
                     sv.setContentOffset(sv.contentOffset, animated: false)
                 }
-                if self.webHost.dynamicBottomInset > 0, self.webHost.isWithinDirectSmoothScrollRange {
-                    self.webHost.scrollToBottomIncludingDynamicInset(animated: true)
-                }
-                self.webHost.send(.scroll(to: "bottom"))
+                self.webHost.scrollToBottom(forSend: false)
             },
             onOpenURL: { [weak self] url in
                 self?.overlays.presentSafari(urlString: url.absoluteString)
@@ -1023,23 +1020,29 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                     expectExpandedComposer: false
                 )
                 let directSmooth = self.webHost.isWithinDirectSmoothScrollRange
-                self.webHost.applyDynamicBottomInset(
-                    targetDynamic,
-                    duration: 0.25,
-                    curveOptions: .curveEaseOut,
-                    allowOffsetFollow: true,
-                    forceScrollToBottom: directSmooth
-                )
-                if !directSmooth {
-                    self.webHost.send(.scroll(to: "bottom"))
+                if directSmooth {
+                    self.webHost.applyDynamicBottomInset(
+                        targetDynamic,
+                        duration: 0.25,
+                        curveOptions: .curveEaseOut,
+                        allowOffsetFollow: true,
+                        forceScrollToBottom: true,
+                        onSettled: { [weak self] in
+                            self?.webHost.handoffSendFollowToJSIfActive()
+                        }
+                    )
                 } else {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) { [weak self] in
-                        guard let self, self.webHost.isFollowingSendToBottom else { return }
-                        self.webHost.send(.scroll(to: "bottom"))
-                    }
+                    self.webHost.applyDynamicBottomInset(
+                        targetDynamic,
+                        duration: 0.25,
+                        curveOptions: .curveEaseOut,
+                        allowOffsetFollow: true,
+                        forceScrollToBottom: false
+                    )
+                    self.webHost.scrollToBottom(forSend: true)
                 }
             } else if !self.webHost.isWithinDirectSmoothScrollRange {
-                self.webHost.send(.scroll(to: "bottom"))
+                self.webHost.scrollToBottom(forSend: true)
             }
 
             let succeeded = await conv.send(
@@ -1778,7 +1781,9 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             keyboardOverlap: Double(currentKeyboardOverlap),
             composerExpanded: metrics.composerExpanded,
             isDraftEmptySingleLine: isDraftEmptySingleLine,
-            hasUpperDockOrBlocking: hasUpperDockOrBlocking
+            hasUpperDockOrBlocking: hasUpperDockOrBlocking,
+            hasBlockingInteraction: metrics.hasBlockingInteraction,
+            blockingDockHeight: metrics.blockingDockHeight.map { Double($0) }
         )
         if collapsedChanged {
             scheduleInsetOnlySync(delayNanoseconds: 60_000_000)
@@ -1793,7 +1798,8 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         observeBottomBarBaselinesIfNeeded()
         let conv = conversationModel
         let metrics = bottomBarMetrics
-        let hasBlocking = metrics?.hasBlockingInteraction ?? false
+        let measuredHasBlocking = metrics?.hasBlockingInteraction ?? false
+        let hasBlocking = (conv?.hasBlockingInteraction ?? false) || measuredHasBlocking
         let hasUpperDockOrBlocking =
             hasBlocking ||
             !(conv?.interactions.isEmpty ?? true) ||
@@ -1806,7 +1812,9 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             measuredComposerExpanded: metrics?.composerExpanded ?? (conv?.draft.isExpanded ?? false),
             hasUpperDockOrBlocking: hasUpperDockOrBlocking,
             hasBlockingInteraction: hasBlocking,
-            expectExpandedComposer: expectExpandedComposer
+            expectExpandedComposer: expectExpandedComposer,
+            measuredHasBlockingInteraction: measuredHasBlocking,
+            measuredBlockingDockHeight: metrics?.blockingDockHeight.map { Double($0) }
         )
         return CGFloat(dynamic)
     }
@@ -1855,12 +1863,20 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         }
 
         let animating = duration > 0
+        let isKeyboardSpring = curveRaw == 7
         isKeyboardAnimating = animating
-        webHost.isKeyboardTransitioning = animating
+        if animating {
+            webHost.beginKeyboardTransition()
+        } else {
+            webHost.endKeyboardTransitionFlagOnly()
+        }
         insetSyncTask?.cancel()
 
         if animating {
-            let watchdogDelayMs = Int(((duration + 0.25) * 1000).rounded())
+            let watchdogDelayMs = DynamicBottomInsetScrollPlanner.recommendedKeyboardWatchdogMs(
+                duration: duration,
+                isKeyboardSpring: isKeyboardSpring
+            )
             keyboardAnimatingWatchdogTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(watchdogDelayMs))
                 guard let self, !Task.isCancelled, self.isKeyboardAnimating else { return }
@@ -1887,7 +1903,8 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             duration: duration,
             curveOptions: curveOptions,
             allowOffsetFollow: true,
-            forceScrollToBottom: forceScrollToBottom
+            forceScrollToBottom: forceScrollToBottom,
+            isKeyboardSpring: isKeyboardSpring
         )
     }
 
@@ -1903,16 +1920,24 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             return
         }
         // Reconcile any residual difference between predicted and actual settled bar height.
+        // When a residual animation is needed, run `refreshEndButtonAfterKeyboardTransition()` inside
+        // its completion callback so it never races or cancels the reconciliation on the same frame.
         let settledDynamic = computeConversationDynamicBottomInset(keyboardOverlap: currentKeyboardOverlap)
         if abs(settledDynamic - webHost.dynamicBottomInset) >= 2 {
+            let forceBottom = webHost.isFollowingSendToBottom && webHost.isWithinDirectSmoothScrollRange
             webHost.applyDynamicBottomInset(
                 settledDynamic,
                 duration: 0.14,
                 curveOptions: .curveEaseOut,
-                allowOffsetFollow: true
+                allowOffsetFollow: true,
+                forceScrollToBottom: forceBottom,
+                onSettled: { [weak self] in
+                    self?.webHost.refreshEndButtonAfterKeyboardTransition()
+                }
             )
+        } else {
+            webHost.refreshEndButtonAfterKeyboardTransition()
         }
-        webHost.refreshEndButtonAfterKeyboardTransition()
     }
 
     private func syncConversationDynamicBottomInset(
