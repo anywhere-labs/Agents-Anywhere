@@ -110,17 +110,18 @@ enum AppTheme {
         border(scheme)
     }
 
-    /// Unified ON track tint for native `Toggle` switches so the Liquid Glass thumb stays pure white
-    /// with crisp ON/OFF contrast in both Dark and Light modes (overrides ancestor `.tint(.primary)`).
-    static let toggleTint = Color(uiColor: .systemGreen)
+    /// Unified monochrome ON track tint for native `Toggle` switches, staying 1:1 aligned with
+    /// Web `Switch` and Android `AASwitch` (foreground-colored track: white in dark / black in light,
+    /// paired with background-colored thumb via `UISwitch.appearance()`).
+    static let toggleTint = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black })
 
     /// Semantic positive / connected / update-available accent color (`#199E70`).
     static let statusPositive = Color(red: 0x19 / 255.0, green: 0x9E / 255.0, blue: 0x70 / 255.0)
 }
 
 extension View {
-    /// Applies `AppTheme.toggleTint` to a `Toggle`, preventing root `.tint(.primary)` from inverting
-    /// the switch thumb in dark mode.
+    /// Applies the unified monochrome `AppTheme.toggleTint` to a `Toggle`, eliminating scattered
+    /// per-view `UIColor` closures while keeping 1:1 parity with Web `Switch` and Android `AASwitch`.
     func appToggleTint() -> some View {
         tint(AppTheme.toggleTint)
     }
