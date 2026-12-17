@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/releases/3.0.0-beta.10.md"><img src="https://img.shields.io/badge/release-v3.0.0--beta.10-222222?style=flat" alt="Release v3.0.0-beta.10"></a>
+  <a href="docs/releases/3.0.0-beta.11.md"><img src="https://img.shields.io/badge/release-v3.0.0--beta.11-222222?style=flat" alt="Release v3.0.0-beta.11"></a>
   <a href="https://www.npmjs.com/package/anywhere-cli"><img src="https://img.shields.io/badge/npm-anywhere--cli-222222?style=flat" alt="npm anywhere-cli"></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-Apache--2.0-222222?style=flat" alt="Apache-2.0"></a>
   <a href="docker/README.en.md"><img src="https://img.shields.io/badge/self--hosted-Docker-222222?style=flat" alt="Self-host with Docker"></a>
@@ -142,7 +142,7 @@ anywhere-cli serve          # Connect this host to your workbench; see connector
 - **Linux / headless servers**: Node.js ≥ 22.5; install with `npm install -g anywhere-cli@beta` and connect via `anywhere-cli serve`.
 - **iOS / iPadOS**: Native SwiftUI Liquid Glass app tailored for iPhone, iPad, and **iPhone Duo** foldables (with Live Activities & push notifications), iOS / iPadOS 26+; try v3 builds on TestFlight.
 - **Android**: Native Jetpack Compose app for phones, tablets, and foldables (Android 10+ / API 29+), with in-app update checking and verified direct-APK upgrades.
-- **Release tracks & v2 archive**: `main` tracks v3; the latest pre-release is [v3.0.0-beta.10](docs/releases/3.0.0-beta.10.md) (see [CHANGELOG.md](CHANGELOG.md)). Legacy v2.x source and docs have been archived under `_deprecated/v2/`; historical release notes remain in [2.2.0](docs/releases/2.2.0.md), [2.0.3](docs/releases/2.0.3.md), and the [upgrade guide](docs/upgrading.md).
+- **Release tracks & v2 archive**: `main` tracks v3; the latest pre-release is [v3.0.0-beta.11](docs/releases/3.0.0-beta.11.md) (see [CHANGELOG.md](CHANGELOG.md)). Legacy v2.x source and docs have been archived under `_deprecated/v2/`; historical release notes remain in [2.2.0](docs/releases/2.2.0.md), [2.0.3](docs/releases/2.0.3.md), and the [upgrade guide](docs/upgrading.md).
 
 </details>
 <!-- /aa:block -->

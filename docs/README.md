@@ -1,6 +1,6 @@
 # Agents Anywhere Documentation / 文档总入口
 
-Current main line / 当前主线：**Agents Anywhere v3**（`v3.0.0-beta.10`，见 [发布说明](releases/3.0.0-beta.10.md) 与 [CHANGELOG.md](../CHANGELOG.md)）。
+Current main line / 当前主线：**Agents Anywhere v3**（`v3.0.0-beta.11`，见 [发布说明](releases/3.0.0-beta.11.md) 与 [CHANGELOG.md](../CHANGELOG.md)）。
 
 仓库文档默认面向**有一定经验的开发者与 AI 编程工具**，提供完整中英双语版本，并通过 `scripts/docs-blocks.mjs` 实现跨文件、跨语言的**按块（Block）精准校对**。面向最终用户的通俗说明内置于客户端「帮助中心」（`/help`，遵循 `apple-ux-writing` 规范）。
 
