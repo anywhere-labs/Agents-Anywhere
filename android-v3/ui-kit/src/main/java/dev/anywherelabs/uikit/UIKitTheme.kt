@@ -43,6 +43,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
+import android.provider.Settings
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.PlatformTextStyle
@@ -70,6 +72,23 @@ val LocalContentColor = staticCompositionLocalOf { Color.Black }
 
 /** Set to `false` inside offscreen / sliding drawers to pause all spinners without recomposing subtrees. */
 val LocalSpinnersActive = compositionLocalOf { true }
+
+/**
+ * When `true`, large positional flights (navigation push/pop slides, modal sheet travel)
+ * fall back to a short crossfade ([UIKitMotion.reducedMotionFadeMs]). Defaults to reading
+ * Android's `Settings.Global.ANIMATOR_DURATION_SCALE == 0f` and can be overridden via [UIKitTheme].
+ */
+val LocalReducedMotion = compositionLocalOf { false }
+
+@Composable
+internal fun rememberSystemReducedMotion(): Boolean {
+    val context = LocalContext.current
+    return remember(context) {
+        runCatching {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+        }.getOrDefault(false)
+    }
+}
 
 /** Injectable font resolver so host apps can supply custom variable fonts (e.g. MiSans VF) without coupling `:ui-kit`. */
 val LocalUiFontFamilyResolver = staticCompositionLocalOf {
@@ -99,16 +118,19 @@ fun UIKitTheme(
     fontResolver: UiFontFamilyResolver? = null,
     symbolResolver: SymbolResolver? = null,
     strings: UIKitStrings? = null,
+    reducedMotion: Boolean? = null,
     content: @Composable () -> Unit,
 ) {
     val inheritedFontResolver = LocalUiFontFamilyResolver.current
     val inheritedSymbolResolver = LocalSymbolResolver.current
     val inheritedStrings = LocalUIKitStrings.current
+    val systemReducedMotion = rememberSystemReducedMotion()
     CompositionLocalProvider(
         LocalUIKitColors provides colors,
         LocalDark provides dark,
         LocalContentColor provides colors.label,
         LocalOverscrollFactory provides null,
+        LocalReducedMotion provides (reducedMotion ?: systemReducedMotion),
         LocalUiFontFamilyResolver provides (fontResolver ?: inheritedFontResolver),
         LocalSymbolResolver provides (symbolResolver ?: inheritedSymbolResolver),
         LocalUIKitStrings provides (strings ?: inheritedStrings),

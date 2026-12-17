@@ -41,7 +41,6 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -390,7 +389,10 @@ private fun ModalSheetOverlay(
         val isLandscapeCompact = maxHeight < 500.dp
         val statusTopDp = with(density) { WindowInsets.statusBars.getTop(density).toDp() }
         val navBottomDp = rememberRestingBottomSafeInset()
-        val spec = iosSpring<Float>(UIKitMotion.sheetSpring.response, UIKitMotion.sheetSpring.dampingRatio, 0.5f)
+        val reducedMotion = LocalReducedMotion.current
+        val presentSpec = iosSpring<Float>(UIKitMotion.sheetPresentSpring.response, UIKitMotion.sheetPresentSpring.dampingRatio, 0.5f)
+        val dismissSpec = iosSpring<Float>(UIKitMotion.sheetDismissSpring.response, UIKitMotion.sheetDismissSpring.dampingRatio, 0.5f)
+        val reducedFadeSpec = UIKitMotion.iosTween<Float>(UIKitMotion.reducedMotionFadeMs)
 
         val latestDismissible by rememberUpdatedState(dismissible)
         // 1:1 iPadOS `UIModalPresentationPageSheet` (`AppSheetPresentation.swift` on tablets):
@@ -413,7 +415,8 @@ private fun ModalSheetOverlay(
 
             // Separate synchronous `dragDeltaY` from spring `animOffsetY` so pointer/nested-scroll
             // moves NEVER launch racing `snapTo()` coroutines that could cancel the exit `animateTo()`.
-            val animOffsetY = remember { Animatable(offscreenY) }
+            val animOffsetY = remember { Animatable(if (reducedMotion) 0f else offscreenY) }
+            val tabletFadeAlpha = remember { Animatable(if (reducedMotion) 0f else 1f) }
             var dragDeltaY by remember { mutableFloatStateOf(0f) }
             var dismissing by remember { mutableStateOf(false) }
             var settlingBack by remember { mutableStateOf(false) }
@@ -456,10 +459,17 @@ private fun ModalSheetOverlay(
                     pendingExitVelocity = 0f
                     entryAnimating = true
                     try {
-                        val startY = (animOffsetY.value + dragDeltaY).coerceAtMost(offscreenY)
-                        animOffsetY.snapTo(startY)
-                        dragDeltaY = 0f
-                        animOffsetY.animateTo(0f, spec)
+                        if (reducedMotion) {
+                            animOffsetY.snapTo(0f)
+                            dragDeltaY = 0f
+                            tabletFadeAlpha.animateTo(1f, reducedFadeSpec)
+                        } else {
+                            tabletFadeAlpha.snapTo(1f)
+                            val startY = (animOffsetY.value + dragDeltaY).coerceAtMost(offscreenY)
+                            animOffsetY.snapTo(startY)
+                            dragDeltaY = 0f
+                            animOffsetY.animateTo(0f, presentSpec)
+                        }
                     } finally {
                         entryAnimating = false
                     }
@@ -471,8 +481,14 @@ private fun ModalSheetOverlay(
                     animOffsetY.snapTo(startY)
                     dragDeltaY = 0f
                     try {
-                        withTimeoutOrNull(900L) {
-                            animOffsetY.animateTo(offscreenY, spec, initialVelocity = v)
+                        if (reducedMotion && abs(startY) < 1f && v == 0f) {
+                            withTimeoutOrNull(400L) {
+                                tabletFadeAlpha.animateTo(0f, reducedFadeSpec)
+                            }
+                        } else {
+                            withTimeoutOrNull(1200L) {
+                                animOffsetY.animateTo(offscreenY, dismissSpec, initialVelocity = v)
+                            }
                         }
                     } finally {
                         if (!latestShouldBeOpen) {
@@ -519,7 +535,7 @@ private fun ModalSheetOverlay(
                             val startY = animOffsetY.value + dragDeltaY
                             animOffsetY.snapTo(startY)
                             dragDeltaY = 0f
-                            animOffsetY.animateTo(0f, spec, initialVelocity = velocityPxPerSec)
+                            animOffsetY.animateTo(0f, presentSpec, initialVelocity = velocityPxPerSec)
                         } finally {
                             settlingBack = false
                         }
@@ -578,7 +594,7 @@ private fun ModalSheetOverlay(
                     .graphicsLayer {
                         val cur = animOffsetY.value + dragDeltaY
                         val p = (1f - (cur / offscreenY)).coerceIn(0f, 1f)
-                        alpha = p * 0.85f
+                        alpha = p * 0.85f * tabletFadeAlpha.value
                     }
                     .background(c.sheetScrim)
                     .clickable(remember { MutableInteractionSource() }, null) {
@@ -601,7 +617,10 @@ private fun ModalSheetOverlay(
                     .padding(top = statusTopDp + 16.dp, bottom = navBottomDp + 16.dp)
                     .width(cardWidth)
                     .height(cardHeight)
-                    .graphicsLayer { translationY = animOffsetY.value + dragDeltaY }
+                    .graphicsLayer {
+                        translationY = animOffsetY.value + dragDeltaY
+                        alpha = tabletFadeAlpha.value
+                    }
                     .iosDropShadow(
                         shape = cardShape,
                         radius = if (dark) 26.dp else 24.dp,
@@ -674,8 +693,10 @@ private fun ModalSheetOverlay(
         val minOpenHeight = if (effectiveAllowsMedium) medium else large
         val maxOpenHeight = if (allowsLarge || !effectiveAllowsMedium) large else medium * 1.04f
         val targetOpenHeight = if (initialLarge || !effectiveAllowsMedium) large else medium
-        val height = remember { Animatable(0f) }
+        val height = remember { Animatable(if (reducedMotion) targetOpenHeight else 0f) }
+        val phoneFadeAlpha = remember { Animatable(if (reducedMotion) 0f else 1f) }
         var dragDeltaH by remember { mutableFloatStateOf(0f) }
+        var pendingPhoneExitVelocity by remember { mutableFloatStateOf(0f) }
         var phoneDismissing by remember { mutableStateOf(false) }
         var phoneSettling by remember { mutableStateOf(false) }
         var phoneEntryAnimating by remember { mutableStateOf(false) }
@@ -720,26 +741,43 @@ private fun ModalSheetOverlay(
         LaunchedEffect(phoneShouldBeOpen, effectiveAllowsMedium) {
             cancelPhoneSettle()
             if (phoneShouldBeOpen) {
+                pendingPhoneExitVelocity = 0f
                 phoneEntryAnimating = true
                 try {
-                    val startH = (height.value + dragDeltaH).coerceIn(0f, maxOpenHeight)
-                    height.snapTo(startH)
-                    dragDeltaH = 0f
-                    height.animateTo(targetOpenHeight, spec)
-                    activeDetentFloor = minOpenHeight
+                    if (reducedMotion) {
+                        height.snapTo(targetOpenHeight)
+                        dragDeltaH = 0f
+                        activeDetentFloor = minOpenHeight
+                        phoneFadeAlpha.animateTo(1f, reducedFadeSpec)
+                    } else {
+                        phoneFadeAlpha.snapTo(1f)
+                        val startH = (height.value + dragDeltaH).coerceIn(0f, maxOpenHeight)
+                        height.snapTo(startH)
+                        dragDeltaH = 0f
+                        height.animateTo(targetOpenHeight, presentSpec)
+                        activeDetentFloor = minOpenHeight
+                    }
                 } finally {
                     phoneEntryAnimating = false
                 }
             } else {
                 phoneEntryAnimating = false
                 val startH = (height.value + dragDeltaH).coerceIn(0f, maxOpenHeight)
+                val exitV = pendingPhoneExitVelocity
+                pendingPhoneExitVelocity = 0f
                 // Keep current visual height locked while sliding down so exit is 100% pure GPU translate!
                 activeDetentFloor = maxOf(startH, minOpenHeight)
                 height.snapTo(startH)
                 dragDeltaH = 0f
                 try {
-                    withTimeoutOrNull(900L) {
-                        height.animateTo(0f, spec)
+                    if (reducedMotion && abs(startH - targetOpenHeight) < 1f && exitV == 0f) {
+                        withTimeoutOrNull(400L) {
+                            phoneFadeAlpha.animateTo(0f, reducedFadeSpec)
+                        }
+                    } else {
+                        withTimeoutOrNull(1200L) {
+                            height.animateTo(0f, dismissSpec, initialVelocity = -exitV)
+                        }
                     }
                 } finally {
                     if (!latestPhoneOpen) {
@@ -770,6 +808,7 @@ private fun ModalSheetOverlay(
                 rawTarget
             }
             if (target == 0f) {
+                pendingPhoneExitVelocity = velocity.coerceAtLeast(0f)
                 requestPhoneDismiss()
             } else {
                 cancelPhoneSettle()
@@ -783,7 +822,7 @@ private fun ModalSheetOverlay(
                         val startH = (height.value + dragDeltaH).coerceIn(0f, maxOpenHeight)
                         height.snapTo(startH)
                         dragDeltaH = 0f
-                        height.animateTo(target, spec, -velocity)
+                        height.animateTo(target, presentSpec, -velocity)
                     } finally {
                         phoneSettling = false
                     }
@@ -876,7 +915,7 @@ private fun ModalSheetOverlay(
                     } else {
                         1f
                     }
-                    alpha = progress * lerp(0.60f, 1f, toLarge)
+                    alpha = progress * lerp(0.60f, 1f, toLarge) * phoneFadeAlpha.value
                 }
                 .background(c.sheetScrim)
                 .clickable(remember { MutableInteractionSource() }, null) {
@@ -893,6 +932,7 @@ private fun ModalSheetOverlay(
                     val curH = (height.value + dragDeltaH).coerceIn(0f, maxOpenHeight)
                     val floorH = activeDetentFloor.coerceAtLeast(minOpenHeight)
                     translationY = maxOf(0f, floorH - curH)
+                    alpha = phoneFadeAlpha.value
                 }
                 .layout { measurable, constraints ->
                     val curH = (height.value + dragDeltaH).coerceIn(0f, maxOpenHeight)
@@ -1000,7 +1040,7 @@ private fun ModalSheetOverlay(
                                 .padding(top = UIKitMetrics.sheetGrabberTop)
                                 .width(UIKitMetrics.sheetGrabberWidth)
                                 .height(UIKitMetrics.sheetGrabberHeight)
-                                .background(c.tertiaryLabel, RoundedCornerShape(50)),
+                                .background(c.tertiaryLabel, ContinuousCapsule),
                         )
                     }
                 } else {
@@ -1029,7 +1069,7 @@ private fun ModalSheetOverlay(
                                 .padding(top = 6.dp)
                                 .width(UIKitMetrics.sheetGrabberWidth)
                                 .height(UIKitMetrics.sheetGrabberHeight)
-                                .background(c.tertiaryLabel, RoundedCornerShape(50)),
+                                .background(c.tertiaryLabel, ContinuousCapsule),
                         )
                     }
                 }

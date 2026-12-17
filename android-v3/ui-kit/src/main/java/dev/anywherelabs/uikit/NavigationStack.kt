@@ -136,12 +136,19 @@ fun <T> SheetNavigationStack(
     pageContent: @Composable (T) -> Unit,
 ) {
     val c = UIKit.colors
-    val slideSpring = iosSpring<IntOffset>(
-        response = UIKitMotion.navStackSpring.response,
-        dampingRatio = UIKitMotion.navStackSpring.dampingRatio,
+    val reducedMotion = LocalReducedMotion.current
+    val pushSpring = iosSpring<IntOffset>(
+        response = UIKitMotion.navPushSpring.response,
+        dampingRatio = UIKitMotion.navPushSpring.dampingRatio,
+        visibilityThreshold = IntOffset(1, 1),
+    )
+    val popSpring = iosSpring<IntOffset>(
+        response = UIKitMotion.navPopSpring.response,
+        dampingRatio = UIKitMotion.navPopSpring.dampingRatio,
         visibilityThreshold = IntOffset(1, 1),
     )
     val fadeSpec = UIKitMotion.iosTween<Float>(200)
+    val reducedFadeSpec = UIKitMotion.iosTween<Float>(UIKitMotion.reducedMotionFadeMs)
 
     val navContentBackdrop = if (LocalGlassMode.current == GlassMode.Blur) rememberLayerBackdrop() else null
     val sheetFreeze = LocalBackdropFreeze.current
@@ -153,25 +160,33 @@ fun <T> SheetNavigationStack(
                 .fillMaxSize()
                 .let { if (navContentBackdrop != null) it.layerBackdrop(navContentBackdrop) else it },
             transitionSpec = {
-                val pushing = targetState.first >= initialState.first
-                if (pushing) {
-                    val enter = slideInHorizontally(animationSpec = slideSpring) { fullWidth -> fullWidth }
-                    val exit = slideOutHorizontally(animationSpec = slideSpring) { fullWidth -> -(fullWidth * 0.30f).roundToInt() } +
-                        fadeOut(animationSpec = fadeSpec, targetAlpha = 0.72f)
+                if (reducedMotion) {
                     ContentTransform(
-                        targetContentEnter = enter,
-                        initialContentExit = exit,
+                        targetContentEnter = fadeIn(animationSpec = reducedFadeSpec),
+                        initialContentExit = fadeOut(animationSpec = reducedFadeSpec),
                         targetContentZIndex = targetState.first.toFloat(),
                     )
                 } else {
-                    val enter = slideInHorizontally(animationSpec = slideSpring) { fullWidth -> -(fullWidth * 0.30f).roundToInt() } +
-                        fadeIn(animationSpec = fadeSpec, initialAlpha = 0.72f)
-                    val exit = slideOutHorizontally(animationSpec = slideSpring) { fullWidth -> fullWidth }
-                    ContentTransform(
-                        targetContentEnter = enter,
-                        initialContentExit = exit,
-                        targetContentZIndex = targetState.first.toFloat(),
-                    )
+                    val pushing = targetState.first >= initialState.first
+                    if (pushing) {
+                        val enter = slideInHorizontally(animationSpec = pushSpring) { fullWidth -> fullWidth }
+                        val exit = slideOutHorizontally(animationSpec = pushSpring) { fullWidth -> -(fullWidth * 0.30f).roundToInt() } +
+                            fadeOut(animationSpec = fadeSpec, targetAlpha = 0.72f)
+                        ContentTransform(
+                            targetContentEnter = enter,
+                            initialContentExit = exit,
+                            targetContentZIndex = targetState.first.toFloat(),
+                        )
+                    } else {
+                        val enter = slideInHorizontally(animationSpec = popSpring) { fullWidth -> -(fullWidth * 0.30f).roundToInt() } +
+                            fadeIn(animationSpec = fadeSpec, initialAlpha = 0.72f)
+                        val exit = slideOutHorizontally(animationSpec = popSpring) { fullWidth -> fullWidth }
+                        ContentTransform(
+                            targetContentEnter = enter,
+                            initialContentExit = exit,
+                            targetContentZIndex = targetState.first.toFloat(),
+                        )
+                    }
                 }
             },
             label = "sheetNavStack",

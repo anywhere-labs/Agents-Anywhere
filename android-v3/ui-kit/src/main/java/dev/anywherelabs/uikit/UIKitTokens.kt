@@ -207,9 +207,21 @@ object UIKitMotion {
     val liquidPress: SpringSpec<Float> = spring(dampingRatio = 0.62f, stiffness = 780.0f)
     val switchThumb: SpringSpec<Float> = spring(dampingRatio = 0.80f, stiffness = 860.0f)
     val drawerSpring = UIKitMotionSpec(response = 0.28f, dampingRatio = 0.92f, projectionSeconds = 0.18f, threshold = 0.45f)
-    val sheetSpring = UIKitMotionSpec(response = 0.30f, dampingRatio = 0.92f)
-    val navStackSpring = UIKitMotionSpec(response = 0.26f, dampingRatio = 0.96f)
+    /** Calibrated against iOS 27.2 sheet presentation curve (t50 ≈ 98ms, t90 ≈ 220ms). */
+    val sheetPresentSpring = UIKitMotionSpec(response = 0.3835f, dampingRatio = 0.9396f)
+    /** Calibrated against iOS 27.2 sheet dismissal curve (t50 ≈ 100ms, t90 ≈ 221ms). */
+    val sheetDismissSpring = UIKitMotionSpec(response = 0.3935f, dampingRatio = 0.9237f)
+    /** Default sheet spring (aliases [sheetPresentSpring]). */
+    val sheetSpring = sheetPresentSpring
+    /** Calibrated against iOS 27.2 navigation push curve (critically damped, zero overshoot). */
+    val navPushSpring = UIKitMotionSpec(response = 0.2342f, dampingRatio = 1.0f)
+    /** Calibrated against iOS 27.2 navigation pop curve (critically damped, zero overshoot). */
+    val navPopSpring = UIKitMotionSpec(response = 0.2517f, dampingRatio = 1.0f)
+    /** Default navigation stack spring (aliases [navPushSpring]). */
+    val navStackSpring = navPushSpring
     val menuOpenSpring = UIKitMotionSpec(response = 0.23f, dampingRatio = 0.84f)
     val menuCloseSpring = UIKitMotionSpec(response = 0.16f, dampingRatio = 1.0f)
     val toast = UIKitMotionSpec(smooth = 0.20f, visibleSeconds = 2.0f)
+    /** Crossfade duration used when Reduced Motion is active. */
+    const val reducedMotionFadeMs: Int = 140
 }
