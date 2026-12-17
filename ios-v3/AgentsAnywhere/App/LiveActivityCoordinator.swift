@@ -26,6 +26,14 @@ final class LiveActivityCoordinator {
         let state: SessionActivityState
     }
 
+    private struct CachedSessionProgress {
+        var todoDone: Int
+        var todoTotal: Int
+        var activeDetail: String?
+        var waitingDetail: String?
+        var updatedAtEpoch: Double
+    }
+
     @ObservationIgnored private let auth: AuthSession
     @ObservationIgnored private var activeActivityID: String?
     @ObservationIgnored private var activeContext: SessionActivityStaticContext?
@@ -34,6 +42,7 @@ final class LiveActivityCoordinator {
     @ObservationIgnored private var retainedEndedSessionKey: String?
     @ObservationIgnored private var activeTokenTask: Task<Void, Never>?
     @ObservationIgnored private var activeStateTask: Task<Void, Never>?
+    @ObservationIgnored private var activityUpdatesTask: Task<Void, Never>?
     @ObservationIgnored private var pendingThrottledUpdate: Task<Void, Never>?
     @ObservationIgnored private var transitionTask: Task<Void, Never>?
     @ObservationIgnored private var pendingDesiredRequest: PendingActivityRequest?
@@ -43,7 +52,11 @@ final class LiveActivityCoordinator {
     @ObservationIgnored private var lastServerPayloadSignature: String?
     @ObservationIgnored private var lastUpdateSentAt: Date = .distantPast
     @ObservationIgnored private var turnStartEpochs: [String: Double] = [:]
+    @ObservationIgnored private var lastOpenedEpochs: [String: Double] = [:]
+    @ObservationIgnored private var cachedProgressByKey: [String: CachedSessionProgress] = [:]
     @ObservationIgnored private var isAppForeground: Bool = true
+
+    private static let maxTrackedOpenedSessions = 64
 
     private(set) var activeSessionKey: String?
     private(set) var pinnedSessionKey: String?
@@ -60,6 +73,7 @@ final class LiveActivityCoordinator {
     init(auth: AuthSession) {
         self.auth = auth
         adoptExistingActivitiesIfNeeded()
+        observeSystemActivityUpdates()
     }
 
     func isPinned(deviceID: String, sessionID: String) -> Bool {
@@ -71,6 +85,10 @@ final class LiveActivityCoordinator {
         if foreground {
             reconcileWithSystemActivities()
             if case .conversation(let deviceID, let sessionID) = destination {
+                let key = "\(deviceID):\(sessionID)"
+                if lastOpenedEpochs[key] == nil {
+                    recordOpened(deviceID: deviceID, sessionID: sessionID)
+                }
                 dismissIfViewingCompleted(deviceID: deviceID, sessionID: sessionID)
             }
             if pendingDesiredRequest != nil {
@@ -81,7 +99,24 @@ final class LiveActivityCoordinator {
 
     func handleEnteredDestination(_ destination: MainDestination) {
         if case .conversation(let deviceID, let sessionID) = destination {
+            recordOpened(deviceID: deviceID, sessionID: sessionID)
             dismissIfViewingCompleted(deviceID: deviceID, sessionID: sessionID)
+        }
+    }
+
+    private func recordOpened(deviceID: String, sessionID: String, at epoch: Double = Date().timeIntervalSince1970) {
+        guard !deviceID.isEmpty, !sessionID.isEmpty else { return }
+        let key = "\(deviceID):\(sessionID)"
+        lastOpenedEpochs[key] = epoch
+        if lastOpenedEpochs.count > Self.maxTrackedOpenedSessions {
+            let overflow = lastOpenedEpochs.count - Self.maxTrackedOpenedSessions
+            let oldestKeys = lastOpenedEpochs
+                .sorted { $0.value < $1.value }
+                .prefix(overflow)
+                .map(\.key)
+            for oldKey in oldestKeys {
+                lastOpenedEpochs.removeValue(forKey: oldKey)
+            }
         }
     }
 
@@ -114,13 +149,17 @@ final class LiveActivityCoordinator {
         let key = "\(deviceID):\(sessionID)"
         if pinnedSessionKey == key {
             pinnedSessionKey = nil
-            if activeSessionKey == key {
+            // If only this single session is on the island (e.g., manually pinned while idle),
+            // dismiss immediately; if other active sessions exist, caller's `syncLiveActivity()`
+            // will seamlessly re-rank and update in-place without tearing down the island.
+            if activeSessionKey == key, (activeState?.sessions.count ?? 0) <= 1 {
                 endActiveActivity(immediate: true)
             }
             return
         }
         guard enabled, isSupportedBySystem else { return }
         pinnedSessionKey = key
+        recordOpened(deviceID: deviceID, sessionID: sessionID)
         isDemoActivity = false
 
         let phase = resolvePhase(conversation: conversation, summary: summary) ?? .running
@@ -165,6 +204,11 @@ final class LiveActivityCoordinator {
         reconcileWithSystemActivities()
 
         let now = Date().timeIntervalSince1970
+        let devicesByID = Dictionary(devices.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let summariesByKey = Dictionary(
+            mergedSessions.map { ("\($0.deviceID):\($0.sessionID)", $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
         let sharedDeviceIDs = Set(devices.filter(\.isShared).map(\.id))
         var candidates: [LiveActivityCandidate] = []
         var seenKeys = Set<String>()
@@ -172,17 +216,26 @@ final class LiveActivityCoordinator {
         if let conv = observedConversation {
             let key = "\(conv.deviceID):\(conv.sessionID)"
             seenKeys.insert(key)
+            if lastOpenedEpochs[key] == nil {
+                recordOpened(deviceID: conv.deviceID, sessionID: conv.sessionID, at: now)
+            }
+            let encrypted = (devicesByID[conv.deviceID]?.modeHint == "encrypted")
             if let phase = resolvePhase(conversation: conv, summary: nil) {
                 if turnStartEpochs[key] == nil && !phase.isTerminal {
                     turnStartEpochs[key] = now
                 }
+                cacheObservedProgress(key: key, conversation: conv, phase: phase, encrypted: encrypted, now: now)
                 candidates.append(LiveActivityCandidate(
                     deviceID: conv.deviceID,
                     sessionID: conv.sessionID,
                     phase: phase,
                     updatedAtEpoch: now,
-                    isForegroundObserved: true
+                    isForegroundObserved: true,
+                    lastOpenedAtEpoch: lastOpenedEpochs[key],
+                    encrypted: encrypted
                 ))
+            } else {
+                cachedProgressByKey.removeValue(forKey: key)
             }
         }
 
@@ -201,6 +254,7 @@ final class LiveActivityCoordinator {
             guard let phase = phaseFromSummaryState(item.state) else { continue }
             seenKeys.insert(key)
             let updatedAt = parseISOEpoch(item.updatedAt) ?? now
+            let encrypted = (devicesByID[item.deviceID]?.modeHint == "encrypted")
             if turnStartEpochs[key] == nil && !phase.isTerminal {
                 turnStartEpochs[key] = updatedAt
             }
@@ -209,36 +263,72 @@ final class LiveActivityCoordinator {
                 sessionID: item.sessionID,
                 phase: phase,
                 updatedAtEpoch: updatedAt,
-                isForegroundObserved: false
+                isForegroundObserved: false,
+                lastOpenedAtEpoch: lastOpenedEpochs[key],
+                encrypted: encrypted
             ))
         }
 
-        if let primary = LiveActivityArbitrator.selectPrimary(from: candidates, pinnedKey: pinnedSessionKey) {
-            let dev = devices.first(where: { $0.id == primary.deviceID })
-            let conv: ConversationModel? = (observedConversation?.deviceID == primary.deviceID && observedConversation?.sessionID == primary.sessionID)
-                ? observedConversation
-                : nil
-            let summary = mergedSessions.first(where: { $0.deviceID == primary.deviceID && $0.sessionID == primary.sessionID })
-            let startedAt = turnStartEpochs[primary.key] ?? now
-            turnStartEpochs[primary.key] = startedAt
+        let activeCandidateKeys = Set(candidates.map(\.key))
+        // Prune stale per-turn caches for conversations that are no longer active.
+        for key in Array(cachedProgressByKey.keys) where !activeCandidateKeys.contains(key) {
+            cachedProgressByKey.removeValue(forKey: key)
+        }
+        if let pinnedKey = pinnedSessionKey, !activeCandidateKeys.contains(pinnedKey) {
+            if let summary = summariesByKey[pinnedKey], phaseFromSummaryState(summary.state) == nil {
+                pinnedSessionKey = nil
+            }
+        }
 
-            let (context, state) = buildPayload(
-                deviceID: primary.deviceID,
-                sessionID: primary.sessionID,
-                device: dev,
-                conversation: conv,
-                summary: summary,
-                phase: primary.phase,
-                startedAt: startedAt,
-                updatedAt: now
-            )
-            let phaseChanged = activeState?.phase != state.phase || activeSessionKey != primary.key
-            startOrUpdate(key: primary.key, context: context, state: state, immediate: phaseChanged)
+        let selection = LiveActivityArbitrator.selectOrdered(
+            from: candidates,
+            pinnedKey: pinnedSessionKey,
+            maxCount: LiveActivityArbitrator.maxVisibleSessions
+        )
+
+        if let primary = selection.primary {
+            let items: [LiveActivitySessionItem] = selection.ordered.enumerated().map { idx, candidate in
+                let dev = devicesByID[candidate.deviceID]
+                let conv: ConversationModel? = (
+                    observedConversation?.deviceID == candidate.deviceID
+                        && observedConversation?.sessionID == candidate.sessionID
+                ) ? observedConversation : nil
+                let summary = summariesByKey[candidate.key]
+                let startedAt = turnStartEpochs[candidate.key] ?? now
+                turnStartEpochs[candidate.key] = startedAt
+                return buildSessionItem(
+                    deviceID: candidate.deviceID,
+                    sessionID: candidate.sessionID,
+                    device: dev,
+                    conversation: conv,
+                    summary: summary,
+                    phase: candidate.phase,
+                    startedAt: startedAt,
+                    includeDetail: idx == 0
+                )
+            }
+
+            if let (context, state) = LiveActivityPrivacy.buildMultiSession(
+                items: items,
+                totalActiveCount: selection.totalActiveCount,
+                updatedAtEpoch: now
+            ) {
+                let rowSetChanged = activeState?.sessions.map(\.id) != state.sessions.map(\.id)
+                let rowPhasesChanged = activeState?.sessions.map(\.phase) != state.sessions.map(\.phase)
+                let overflowChanged = activeState?.totalActiveCount != state.totalActiveCount
+                let immediate = activeState?.phase != state.phase
+                    || activeSessionKey != primary.key
+                    || rowSetChanged
+                    || rowPhasesChanged
+                    || overflowChanged
+                startOrUpdate(key: primary.key, context: context, state: state, immediate: immediate)
+            }
             return
         }
 
         // No active/waiting candidate remains. Cancel any queued start request that is now stale.
         pendingDesiredRequest = nil
+        cachedProgressByKey.removeAll()
 
         if case .conversation(let curDev, let curSess) = currentDestination, isAppForeground {
             dismissIfViewingCompleted(deviceID: curDev, sessionID: curSess)
@@ -339,86 +429,204 @@ final class LiveActivityCoordinator {
         isDemoActivity = true
 
         let now = Date().timeIntervalSince1970
-        let encrypted = (mode == "encrypted")
-        let phase: LiveActivityPhase
-        let title: String
-        let detail: String?
-        let done: Int
-        let total: Int
-        let agentID: String?
-        let agentName: String?
-        let deviceName: String
-        let deviceColor: String
+        let context: SessionActivityStaticContext
+        let state: SessionActivityState
 
         switch mode {
-        case "waiting":
-            phase = .waitingApproval
-            title = "修复生产数据库连接池泄漏"
-            detail = "请求执行终端命令 · 轻点前往审批"
-            done = 0
-            total = 0
-            agentID = "claude"
-            agentName = "Claude Code"
-            deviceName = "Dev Server"
-            deviceColor = "emerald"
-        case "completed":
-            phase = .completed
-            title = "重构 iOS 桥接性能优化与待办清单"
-            detail = "全部 5 项步骤已完成 · 轻点查看回复"
-            done = 5
-            total = 5
-            agentID = "antigravity"
-            agentName = "Antigravity"
-            deviceName = "Mac Studio"
-            deviceColor = "blue"
-        case "encrypted":
-            phase = .running
-            title = "已加密"
-            detail = nil
-            done = 0
-            total = 0
-            agentID = nil
-            agentName = nil
-            deviceName = "Mac Studio"
-            deviceColor = "violet"
-        case "timer":
-            phase = .running
-            title = "我们得做 ios app 了，现在应该是一些很简单的壳子"
-            detail = nil
-            done = 0
-            total = 0
-            agentID = "antigravity"
-            agentName = "Antigravity"
-            deviceName = "mac"
-            deviceColor = "crimson"
-        default:
-            phase = .running
-            title = "重构 iOS 桥接性能优化与待办清单"
-            detail = "正在执行：联调灵动岛与服务端推送"
-            done = 3
-            total = 5
-            agentID = "antigravity"
-            agentName = "Antigravity"
-            deviceName = "Mac Studio"
-            deviceColor = "crimson"
-        }
+        case "multi":
+            let items: [LiveActivitySessionItem] = [
+                LiveActivityPrivacy.buildSessionItem(
+                    deviceID: "demo-mac-studio",
+                    deviceName: "Mac Studio",
+                    deviceColor: "crimson",
+                    sessionID: "demo-session-1",
+                    agentID: "antigravity",
+                    agentName: "Antigravity",
+                    encrypted: false,
+                    phase: .running,
+                    rawTitle: "重构 iOS 桥接性能优化",
+                    rawDetail: nil,
+                    todoDone: 3,
+                    todoTotal: 5,
+                    startedAtEpoch: now - 134,
+                    includeDetail: false
+                ),
+                LiveActivityPrivacy.buildSessionItem(
+                    deviceID: "demo-dev-server",
+                    deviceName: "Dev Server",
+                    deviceColor: "emerald",
+                    sessionID: "demo-session-2",
+                    agentID: "claude",
+                    agentName: "Claude Code",
+                    encrypted: false,
+                    phase: .waitingApproval,
+                    rawTitle: "修复生产数据库连接池泄漏",
+                    rawDetail: nil,
+                    todoDone: 0,
+                    todoTotal: 0,
+                    startedAtEpoch: now - 82,
+                    includeDetail: false
+                ),
+                LiveActivityPrivacy.buildSessionItem(
+                    deviceID: "demo-mbp",
+                    deviceName: "MacBook Pro",
+                    deviceColor: "blue",
+                    sessionID: "demo-session-3",
+                    agentID: "codex",
+                    agentName: "Codex",
+                    encrypted: false,
+                    phase: .running,
+                    rawTitle: "补齐协议测试并更新脚本",
+                    rawDetail: nil,
+                    todoDone: 1,
+                    todoTotal: 4,
+                    startedAtEpoch: now - 45,
+                    includeDetail: false
+                ),
+            ]
+            let built = LiveActivityPrivacy.buildMultiSession(items: items, totalActiveCount: 5, updatedAtEpoch: now)!
+            context = built.context
+            state = built.state
 
-        let (context, state) = LiveActivityPrivacy.buildSanitized(
-            deviceID: "demo-device",
-            deviceName: deviceName,
-            deviceColor: deviceColor,
-            sessionID: "demo-session",
-            agentID: agentID,
-            agentName: agentName,
-            encrypted: encrypted,
-            phase: phase,
-            rawTitle: title,
-            rawDetail: detail,
-            todoDone: done,
-            todoTotal: total,
-            startedAtEpoch: now - 134,
-            updatedAtEpoch: now
-        )
+        case "multi_mixed":
+            let items: [LiveActivitySessionItem] = [
+                LiveActivityPrivacy.buildSessionItem(
+                    deviceID: "demo-mac-studio",
+                    deviceName: "Mac Studio",
+                    deviceColor: "crimson",
+                    sessionID: "demo-session-1",
+                    agentID: "antigravity",
+                    agentName: "Antigravity",
+                    encrypted: false,
+                    phase: .running,
+                    rawTitle: "排查远程桌面编码延迟",
+                    rawDetail: nil,
+                    todoDone: 4,
+                    todoTotal: 5,
+                    startedAtEpoch: now - 150,
+                    includeDetail: false
+                ),
+                LiveActivityPrivacy.buildSessionItem(
+                    deviceID: "demo-dev-server",
+                    deviceName: "Dev Server",
+                    deviceColor: "emerald",
+                    sessionID: "demo-session-2",
+                    agentID: "claude",
+                    agentName: "Claude Code",
+                    encrypted: false,
+                    phase: .running,
+                    rawTitle: "分析服务端日志并定位超时",
+                    rawDetail: nil,
+                    todoDone: 0,
+                    todoTotal: 0,
+                    startedAtEpoch: now - 60,
+                    includeDetail: false
+                ),
+                LiveActivityPrivacy.buildSessionItem(
+                    deviceID: "demo-encrypted-mac",
+                    deviceName: "Mac Studio",
+                    deviceColor: "violet",
+                    sessionID: "demo-session-3",
+                    agentID: nil,
+                    agentName: nil,
+                    encrypted: true,
+                    phase: .running,
+                    rawTitle: nil,
+                    rawDetail: nil,
+                    todoDone: 0,
+                    todoTotal: 0,
+                    startedAtEpoch: now - 25,
+                    includeDetail: false
+                ),
+            ]
+            let built = LiveActivityPrivacy.buildMultiSession(items: items, totalActiveCount: 3, updatedAtEpoch: now)!
+            context = built.context
+            state = built.state
+
+        default:
+            let encrypted = (mode == "encrypted")
+            let phase: LiveActivityPhase
+            let title: String
+            let detail: String?
+            let done: Int
+            let total: Int
+            let agentID: String?
+            let agentName: String?
+            let deviceName: String
+            let deviceColor: String
+
+            switch mode {
+            case "waiting":
+                phase = .waitingApproval
+                title = "修复生产数据库连接池泄漏"
+                detail = "请求执行终端命令 · 轻点前往审批"
+                done = 0
+                total = 0
+                agentID = "claude"
+                agentName = "Claude Code"
+                deviceName = "Dev Server"
+                deviceColor = "emerald"
+            case "completed":
+                phase = .completed
+                title = "重构 iOS 桥接性能优化与待办清单"
+                detail = "全部 5 项步骤已完成 · 轻点查看回复"
+                done = 5
+                total = 5
+                agentID = "antigravity"
+                agentName = "Antigravity"
+                deviceName = "Mac Studio"
+                deviceColor = "blue"
+            case "encrypted":
+                phase = .running
+                title = "已加密"
+                detail = nil
+                done = 0
+                total = 0
+                agentID = nil
+                agentName = nil
+                deviceName = "Mac Studio"
+                deviceColor = "violet"
+            case "timer":
+                phase = .running
+                title = "我们得做 ios app 了，现在应该是一些很简单的壳子"
+                detail = nil
+                done = 0
+                total = 0
+                agentID = "antigravity"
+                agentName = "Antigravity"
+                deviceName = "mac"
+                deviceColor = "crimson"
+            default:
+                phase = .running
+                title = "重构 iOS 桥接性能优化与待办清单"
+                detail = "正在执行：联调灵动岛与服务端推送"
+                done = 3
+                total = 5
+                agentID = "antigravity"
+                agentName = "Antigravity"
+                deviceName = "Mac Studio"
+                deviceColor = "crimson"
+            }
+
+            let built = LiveActivityPrivacy.buildSanitized(
+                deviceID: "demo-device",
+                deviceName: deviceName,
+                deviceColor: deviceColor,
+                sessionID: "demo-session",
+                agentID: agentID,
+                agentName: agentName,
+                encrypted: encrypted,
+                phase: phase,
+                rawTitle: title,
+                rawDetail: detail,
+                todoDone: done,
+                todoTotal: total,
+                startedAtEpoch: now - 134,
+                updatedAtEpoch: now
+            )
+            context = built.context
+            state = built.state
+        }
         let attributes = SessionActivityAttributes(context: context)
         let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(600))
 
@@ -471,24 +679,91 @@ final class LiveActivityCoordinator {
         if let keptID, let attrs = keptAttrs {
             activeActivityID = keptID
             activeState = keptState
-            activeContext = SessionActivityStaticContext(
-                deviceID: attrs.deviceID,
-                deviceName: attrs.deviceName,
-                deviceColor: attrs.deviceColor,
-                sessionID: attrs.sessionID,
-                agentID: attrs.agentID,
-                agentName: attrs.agentName,
-                encrypted: attrs.encrypted,
-                startedAtEpoch: attrs.startedAtEpoch
-            )
-            if let sid = attrs.sessionID {
-                activeSessionKey = "\(attrs.deviceID):\(sid)"
+            if let primary = keptState?.sessions.first {
+                activeContext = SessionActivityStaticContext(
+                    deviceID: primary.deviceID,
+                    deviceName: primary.deviceName,
+                    deviceColor: primary.deviceColor,
+                    sessionID: primary.sessionID,
+                    agentID: primary.agentID,
+                    agentName: primary.agentName,
+                    encrypted: primary.encrypted,
+                    startedAtEpoch: primary.startedAtEpoch
+                )
+                activeSessionKey = primary.sessionID.map { "\(primary.deviceID):\($0)" } ?? "\(primary.deviceID):*"
             } else {
-                activeSessionKey = "\(attrs.deviceID):*"
+                activeContext = attrs.staticContext
+                if let sid = attrs.sessionID {
+                    activeSessionKey = "\(attrs.deviceID):\(sid)"
+                } else {
+                    activeSessionKey = "\(attrs.deviceID):*"
+                }
             }
             observePushTokens(activityID: keptID)
             observeActivityState(activityID: keptID)
         }
+    }
+
+    /// Observes Activities spawned externally (e.g., future `server-v3` APNs Push-to-Start `event: "start"`)
+    /// so we automatically attach `pushTokenUpdates` / `activityStateUpdates` and enforce single-Activity invariants.
+    private func observeSystemActivityUpdates() {
+        activityUpdatesTask?.cancel()
+        activityUpdatesTask = Task { [weak self] in
+            for await activity in Activity<SessionActivityAttributes>.activityUpdates {
+                if Task.isCancelled { break }
+                let id = activity.id
+                let attrs = activity.attributes
+                let state = activity.content.state
+                let activityState = activity.activityState
+                await MainActor.run {
+                    self?.handleExternalActivityAppeared(
+                        id: id,
+                        attributes: attrs,
+                        state: state,
+                        activityState: activityState
+                    )
+                }
+            }
+        }
+    }
+
+    private func handleExternalActivityAppeared(
+        id: String,
+        attributes: SessionActivityAttributes,
+        state: SessionActivityState,
+        activityState: ActivityState
+    ) {
+        guard !isDemoActivity,
+              activityState == .active,
+              !state.phase.isTerminal,
+              activeActivityID != id,
+              !pendingEndingIDs.contains(id)
+        else { return }
+
+        if let previousID = activeActivityID {
+            clearActiveTracking()
+            enqueueImmediateDismissal(ids: [previousID])
+        }
+        activeActivityID = id
+        activeState = state
+        if let primary = state.sessions.first {
+            activeContext = SessionActivityStaticContext(
+                deviceID: primary.deviceID,
+                deviceName: primary.deviceName,
+                deviceColor: primary.deviceColor,
+                sessionID: primary.sessionID,
+                agentID: primary.agentID,
+                agentName: primary.agentName,
+                encrypted: primary.encrypted,
+                startedAtEpoch: primary.startedAtEpoch
+            )
+            activeSessionKey = primary.sessionID.map { "\(primary.deviceID):\($0)" } ?? "\(primary.deviceID):*"
+        } else {
+            activeContext = attributes.staticContext
+            activeSessionKey = attributes.sessionID.map { "\(attributes.deviceID):\($0)" } ?? "\(attributes.deviceID):*"
+        }
+        observePushTokens(activityID: id)
+        observeActivityState(activityID: id)
     }
 
     /// Reconciles local tracked IDs against ActivityKit's live list so activities ended while suspended
@@ -579,7 +854,13 @@ final class LiveActivityCoordinator {
         switch plan {
         case .updateInPlace(let activityID):
             pendingDesiredRequest = nil
-            scheduleStateUpdate(activityID: activityID, context: context, state: state, immediate: immediate)
+            scheduleStateUpdate(
+                activityID: activityID,
+                key: key,
+                context: context,
+                state: state,
+                immediate: immediate
+            )
 
         case .replaceAndRequest(let idsToEnd):
             if activeActivityID != nil {
@@ -693,11 +974,18 @@ final class LiveActivityCoordinator {
 
     private func scheduleStateUpdate(
         activityID: String,
+        key: String,
         context: SessionActivityStaticContext,
         state: SessionActivityState,
         immediate: Bool
     ) {
-        if let activeState, activeState.hasSameVisibleContent(as: state) { return }
+        if activeSessionKey == key,
+           let activeState,
+           activeState.hasSameVisibleContent(as: state)
+        {
+            return
+        }
+        activeSessionKey = key
         activeContext = context
         activeState = state
 
@@ -897,7 +1185,7 @@ final class LiveActivityCoordinator {
         context: SessionActivityStaticContext,
         state: SessionActivityState
     ) async {
-        let signature = "\(activityID)|\(pushToken)|\(context.deviceName)|\(context.deviceColor ?? "")|\(state.title)|\(state.todoDone)/\(state.todoTotal)"
+        let signature = "\(activityID)|\(pushToken)|\(context.deviceID)|\(context.sessionID ?? "")|\(context.encrypted)|\(context.deviceName)|\(context.deviceColor ?? "")|\(state.title)|\(state.todoDone)/\(state.todoTotal)|\(state.sessions.count)/\(state.totalActiveCount)"
         if lastServerPayloadSignature == signature { return }
         do {
             let clientID = try await auth.clientID()
@@ -963,7 +1251,65 @@ final class LiveActivityCoordinator {
         }
     }
 
-    private func buildPayload(
+    private func cacheObservedProgress(
+        key: String,
+        conversation: ConversationModel,
+        phase: LiveActivityPhase,
+        encrypted: Bool,
+        now: Double
+    ) {
+        guard !encrypted else {
+            cachedProgressByKey.removeValue(forKey: key)
+            return
+        }
+        let progress = conversation.checklistProgress
+        let rawDone = progress?.done ?? 0
+        let rawTotal = progress?.total ?? 0
+        let hasActiveTodos = (phase == .running && rawTotal > 0 && rawDone < rawTotal)
+        let activeDetail: String? = hasActiveTodos ? extractRunningTodoDetail(from: conversation, progress: progress) : nil
+        let waitingDetail: String? = {
+            guard phase == .waitingApproval, let interaction = conversation.primaryBlockingInteraction else { return nil }
+            let raw = interaction.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            return raw.isEmpty ? nil : "\(raw) · 轻点前往审批"
+        }()
+
+        if hasActiveTodos || waitingDetail != nil {
+            cachedProgressByKey[key] = CachedSessionProgress(
+                todoDone: hasActiveTodos ? rawDone : 0,
+                todoTotal: hasActiveTodos ? rawTotal : 0,
+                activeDetail: activeDetail,
+                waitingDetail: waitingDetail,
+                updatedAtEpoch: now
+            )
+        } else if phase == .running {
+            // Clear stale todo counts once all todos finish (`done >= total`) or no checklist is active.
+            cachedProgressByKey.removeValue(forKey: key)
+        }
+    }
+
+    private func extractRunningTodoDetail(
+        from conversation: ConversationModel,
+        progress: AAPChecklistProgress?
+    ) -> String? {
+        if let entries = conversation.todoEntries,
+           let current = entries.first(where: { $0.status == "in_progress" }) ?? entries.first(where: { $0.status == "pending" })
+        {
+            return "正在执行：\(current.text)"
+        }
+        if let active = progress?.activeText, !active.isEmpty {
+            return "正在执行：\(active)"
+        }
+        if let summaryText = conversation.primaryChecklistSlot?.summary?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !summaryText.isEmpty,
+           !Self.isBareFractionSummary(summaryText)
+        {
+            return summaryText
+        }
+        return "正在执行任务…"
+    }
+
+    private func buildSessionItem(
         deviceID: String,
         sessionID: String,
         device: ListDevicesResponseDeviceRecord?,
@@ -971,56 +1317,70 @@ final class LiveActivityCoordinator {
         summary: MergedSessionItem?,
         phase: LiveActivityPhase,
         startedAt: Double,
-        updatedAt: Double
-    ) -> (context: SessionActivityStaticContext, state: SessionActivityState) {
+        includeDetail: Bool
+    ) -> LiveActivitySessionItem {
         let encrypted = (device?.modeHint == "encrypted")
         let deviceName = device?.name ?? "工作设备"
         let deviceColor = device?.color
         let agentID = conversation?.session?.agent.id ?? summary?.agent
         let agentName = agentID.map { SessionAgentIcon.displayName(for: $0, fallback: conversation?.session?.agent.title) }
         let title = conversation?.session?.title ?? summary?.title
+        let key = "\(deviceID):\(sessionID)"
+        let cached = encrypted ? nil : cachedProgressByKey[key]
 
-        let progress = conversation?.checklistProgress
-        let rawDone = progress?.done ?? 0
-        let rawTotal = progress?.total ?? 0
+        // Prefer live observed conversation -> forward-compatible summary ext todo overlay -> cached turn progress.
+        let (rawDone, rawTotal): (Int, Int) = {
+            if encrypted { return (0, 0) }
+            if let progress = conversation?.checklistProgress {
+                return (progress.done, progress.total ?? 0)
+            }
+            if let summaryTotal = summary?.todoTotal, summaryTotal > 0 {
+                return (summary?.todoDone ?? 0, summaryTotal)
+            }
+            if let cached, cached.todoTotal > 0 {
+                return (cached.todoDone, cached.todoTotal)
+            }
+            return (0, 0)
+        }()
+
         let hasActiveTodos = (phase == .running && rawTotal > 0 && rawDone < rawTotal)
         let todoDone = hasActiveTodos ? rawDone : 0
         let todoTotal = hasActiveTodos ? rawTotal : 0
 
         let detail: String? = {
-            if encrypted {
-                return nil
-            }
-            if phase == .waitingApproval, let interaction = conversation?.primaryBlockingInteraction {
-                let raw = interaction.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !raw.isEmpty {
-                    return "\(raw) · 轻点前往审批"
+            guard includeDetail, !encrypted else { return nil }
+            if phase == .waitingApproval {
+                if let interaction = conversation?.primaryBlockingInteraction {
+                    let raw = interaction.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !raw.isEmpty {
+                        return "\(raw) · 轻点前往审批"
+                    }
+                    return "Agent 等待你的确认 · 轻点前往审批"
+                }
+                if let cachedWaiting = cached?.waitingDetail {
+                    return cachedWaiting
                 }
                 return "Agent 等待你的确认 · 轻点前往审批"
             }
             if phase == .running {
-                if !hasActiveTodos {
-                    return nil
+                if !hasActiveTodos { return nil }
+                if let conv = conversation {
+                    return extractRunningTodoDetail(from: conv, progress: conv.checklistProgress)
                 }
-                if let entries = conversation?.todoEntries,
-                   let current = entries.first(where: { $0.status == "in_progress" }) ?? entries.first(where: { $0.status == "pending" }) {
-                    return "正在执行：\(current.text)"
+                if let summaryDetail = summary?.todoDetail?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !summaryDetail.isEmpty
+                {
+                    return summaryDetail
                 }
-                if let active = progress?.activeText, !active.isEmpty {
-                    return "正在执行：\(active)"
-                }
-                if let summaryText = conversation?.primaryChecklistSlot?.summary?
-                    .trimmingCharacters(in: .whitespacesAndNewlines),
-                   !summaryText.isEmpty,
-                   !Self.isBareFractionSummary(summaryText) {
-                    return summaryText
+                if let cachedDetail = cached?.activeDetail {
+                    return cachedDetail
                 }
                 return "正在执行任务…"
             }
             return nil
         }()
 
-        return LiveActivityPrivacy.buildSanitized(
+        return LiveActivityPrivacy.buildSessionItem(
             deviceID: deviceID,
             deviceName: deviceName,
             deviceColor: deviceColor,
@@ -1034,8 +1394,31 @@ final class LiveActivityCoordinator {
             todoDone: todoDone,
             todoTotal: todoTotal,
             startedAtEpoch: startedAt,
-            updatedAtEpoch: updatedAt
+            includeDetail: includeDetail
         )
+    }
+
+    private func buildPayload(
+        deviceID: String,
+        sessionID: String,
+        device: ListDevicesResponseDeviceRecord?,
+        conversation: ConversationModel?,
+        summary: MergedSessionItem?,
+        phase: LiveActivityPhase,
+        startedAt: Double,
+        updatedAt: Double
+    ) -> (context: SessionActivityStaticContext, state: SessionActivityState) {
+        let item = buildSessionItem(
+            deviceID: deviceID,
+            sessionID: sessionID,
+            device: device,
+            conversation: conversation,
+            summary: summary,
+            phase: phase,
+            startedAt: startedAt,
+            includeDetail: true
+        )
+        return LiveActivityPrivacy.buildMultiSession(items: [item], totalActiveCount: 1, updatedAtEpoch: updatedAt)!
     }
 
     private static func isBareFractionSummary(_ text: String) -> Bool {

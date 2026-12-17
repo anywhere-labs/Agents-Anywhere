@@ -1,7 +1,7 @@
 // Shared Live Activity (Dynamic Island + Lock Screen) models, E2EE redaction policy,
-// priority arbitration, and deep-link routing shared across `AgentsAnywhere` and
-// `AgentsAnywhereLiveActivity` (WidgetKit extension), aligned 1:1 with `server-v3`'s
-// APNs `apns-push-type: liveactivity` `aps.content-state` JSON schema.
+// priority arbitration, multi-session snapshot helpers, and deep-link routing shared across
+// `AgentsAnywhere` and `AgentsAnywhereLiveActivity` (WidgetKit extension), aligned 1:1 with
+// `server-v3`'s APNs `apns-push-type: liveactivity` `aps.content-state` JSON schema.
 
 import Foundation
 #if canImport(ActivityKit) && os(iOS)
@@ -19,8 +19,162 @@ public enum LiveActivityPhase: String, Codable, Hashable, Sendable {
     }
 }
 
+/// One active session entry inside `SessionActivityState.sessions` (max 3 visible rows; index 0 is primary).
+/// Strictly enforces the E2EE redline in both `init` and `init(from:)`: encrypted rows NEVER carry
+/// `sessionID`, `agentID`, `agentName`, `detail`, or `todoDone/todoTotal`, and always display `"已加密"`.
+public struct LiveActivitySessionItem: Codable, Hashable, Sendable, Identifiable {
+    public var deviceID: String
+    public var deviceName: String
+    public var deviceColor: String?
+    public var sessionID: String?
+    public var agentID: String?
+    public var agentName: String?
+    public var title: String
+    public var detail: String?
+    public var phase: LiveActivityPhase
+    public var todoDone: Int
+    public var todoTotal: Int
+    public var startedAtEpoch: Double
+    public var encrypted: Bool
+
+    public var id: String {
+        if !encrypted, let sessionID, !sessionID.isEmpty {
+            return "\(deviceID):\(sessionID)"
+        }
+        return "\(deviceID):encrypted"
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case deviceID = "device_id"
+        case deviceName = "device_name"
+        case deviceColor = "device_color"
+        case sessionID = "session_id"
+        case agentID = "agent_id"
+        case agentName = "agent_name"
+        case title
+        case detail
+        case phase
+        case todoDone = "todo_done"
+        case todoTotal = "todo_total"
+        case startedAtEpoch = "started_at_epoch"
+        case encrypted
+    }
+
+    public init(
+        deviceID: String,
+        deviceName: String,
+        deviceColor: String? = nil,
+        sessionID: String? = nil,
+        agentID: String? = nil,
+        agentName: String? = nil,
+        title: String,
+        detail: String? = nil,
+        phase: LiveActivityPhase = .running,
+        todoDone: Int = 0,
+        todoTotal: Int = 0,
+        startedAtEpoch: Double = 0,
+        encrypted: Bool = false
+    ) {
+        self.deviceID = deviceID
+        self.deviceName = deviceName
+        self.deviceColor = deviceColor
+        self.encrypted = encrypted
+        self.phase = phase
+        self.startedAtEpoch = startedAtEpoch
+        if encrypted {
+            self.sessionID = nil
+            self.agentID = nil
+            self.agentName = nil
+            self.title = "已加密"
+            self.detail = nil
+            self.todoDone = 0
+            self.todoTotal = 0
+        } else {
+            self.sessionID = sessionID
+            self.agentID = agentID
+            self.agentName = agentName
+            self.title = title
+            self.detail = detail
+            self.todoDone = max(0, todoDone)
+            self.todoTotal = max(0, todoTotal)
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let deviceID = (try? c.decodeIfPresent(String.self, forKey: .deviceID)) ?? ""
+        let deviceName = (try? c.decodeIfPresent(String.self, forKey: .deviceName)) ?? ""
+        let deviceColor = try? c.decodeIfPresent(String.self, forKey: .deviceColor)
+        let encrypted = (try? c.decodeIfPresent(Bool.self, forKey: .encrypted)) ?? false
+        let phaseRaw = (try? c.decodeIfPresent(String.self, forKey: .phase)) ?? LiveActivityPhase.running.rawValue
+        let phase = LiveActivityPhase(rawValue: phaseRaw) ?? .running
+        let startedAtEpoch = (try? c.decodeIfPresent(Double.self, forKey: .startedAtEpoch)) ?? 0
+
+        if encrypted {
+            self.init(
+                deviceID: deviceID,
+                deviceName: deviceName,
+                deviceColor: deviceColor,
+                sessionID: nil,
+                agentID: nil,
+                agentName: nil,
+                title: "已加密",
+                detail: nil,
+                phase: phase,
+                todoDone: 0,
+                todoTotal: 0,
+                startedAtEpoch: startedAtEpoch,
+                encrypted: true
+            )
+        } else {
+            self.init(
+                deviceID: deviceID,
+                deviceName: deviceName,
+                deviceColor: deviceColor,
+                sessionID: try? c.decodeIfPresent(String.self, forKey: .sessionID),
+                agentID: try? c.decodeIfPresent(String.self, forKey: .agentID),
+                agentName: try? c.decodeIfPresent(String.self, forKey: .agentName),
+                title: (try? c.decodeIfPresent(String.self, forKey: .title)) ?? "",
+                detail: try? c.decodeIfPresent(String.self, forKey: .detail),
+                phase: phase,
+                todoDone: max(0, (try? c.decodeIfPresent(Int.self, forKey: .todoDone)) ?? 0),
+                todoTotal: max(0, (try? c.decodeIfPresent(Int.self, forKey: .todoTotal)) ?? 0),
+                startedAtEpoch: startedAtEpoch,
+                encrypted: false
+            )
+        }
+    }
+
+    /// Only show active todo progress while running with unfinished steps (`done < total`).
+    public var hasTodoProgress: Bool {
+        !encrypted && phase == .running && todoTotal > 0 && todoDone < todoTotal
+    }
+
+    public var todoFraction: Double {
+        guard todoTotal > 0 else { return 0 }
+        return min(1.0, max(0.0, Double(todoDone) / Double(todoTotal)))
+    }
+
+    public var deepLinkURL: URL? {
+        LiveActivityDeepLink.url(deviceID: deviceID, sessionID: sessionID, encrypted: encrypted)
+    }
+
+    public var subtitleText: String {
+        let trimmedDevice = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if encrypted {
+            return trimmedDevice
+        }
+        let parts = [agentName, trimmedDevice]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return parts.joined(separator: " · ")
+    }
+}
+
 /// Dynamic `ContentState` updated locally via ActivityKit and remotely via APNs `liveactivity`.
 /// Uses snake_case JSON keys matching `server-v3/aa_control/infra/push/payload.py` 1:1.
+/// Additive `sessions` & `total_active_count` fields decode via `decodeIfPresent`, keeping 100%
+/// backward compatibility with existing single-session `server-v3` APNs payloads.
 public struct SessionActivityState: Codable, Hashable, Sendable {
     public var phase: LiveActivityPhase
     public var title: String
@@ -30,6 +184,11 @@ public struct SessionActivityState: Codable, Hashable, Sendable {
     public var startedAtEpoch: Double
     public var updatedAtEpoch: Double
     public var encrypted: Bool
+    /// Ordered visible sessions (up to `LiveActivityArbitrator.maxVisibleSessions`, index 0 = primary).
+    /// Empty when decoded from legacy single-session `server-v3` APNs updates.
+    public var sessions: [LiveActivitySessionItem]
+    /// Total active/waiting sessions across the sidebar (may exceed 3). `0` when omitted by legacy payloads.
+    public var totalActiveCount: Int
 
     enum CodingKeys: String, CodingKey {
         case phase
@@ -40,6 +199,8 @@ public struct SessionActivityState: Codable, Hashable, Sendable {
         case startedAtEpoch = "started_at_epoch"
         case updatedAtEpoch = "updated_at_epoch"
         case encrypted
+        case sessions
+        case totalActiveCount = "total_active_count"
     }
 
     public init(
@@ -50,7 +211,9 @@ public struct SessionActivityState: Codable, Hashable, Sendable {
         todoTotal: Int = 0,
         startedAtEpoch: Double = 0,
         updatedAtEpoch: Double = 0,
-        encrypted: Bool = false
+        encrypted: Bool = false,
+        sessions: [LiveActivitySessionItem] = [],
+        totalActiveCount: Int = 0
     ) {
         self.phase = phase
         self.title = title
@@ -60,6 +223,8 @@ public struct SessionActivityState: Codable, Hashable, Sendable {
         self.startedAtEpoch = startedAtEpoch
         self.updatedAtEpoch = updatedAtEpoch
         self.encrypted = encrypted
+        self.sessions = Array(sessions.prefix(LiveActivityArbitrator.maxVisibleSessions))
+        self.totalActiveCount = max(0, totalActiveCount)
     }
 
     public init(from decoder: Decoder) throws {
@@ -73,6 +238,9 @@ public struct SessionActivityState: Codable, Hashable, Sendable {
         self.startedAtEpoch = (try? c.decodeIfPresent(Double.self, forKey: .startedAtEpoch)) ?? 0
         self.updatedAtEpoch = (try? c.decodeIfPresent(Double.self, forKey: .updatedAtEpoch)) ?? 0
         self.encrypted = (try? c.decodeIfPresent(Bool.self, forKey: .encrypted)) ?? false
+        let decodedSessions = (try? c.decodeIfPresent([LiveActivitySessionItem].self, forKey: .sessions)) ?? []
+        self.sessions = Array(decodedSessions.prefix(LiveActivityArbitrator.maxVisibleSessions))
+        self.totalActiveCount = max(0, (try? c.decodeIfPresent(Int.self, forKey: .totalActiveCount)) ?? 0)
     }
 
     /// Only show active todo progress while running with unfinished steps (`done < total`).
@@ -86,6 +254,56 @@ public struct SessionActivityState: Codable, Hashable, Sendable {
         return min(1.0, max(0.0, Double(todoDone) / Double(todoTotal)))
     }
 
+    /// Resolves the ordered list of sessions (1..3 items) for WidgetKit rendering.
+    /// Falls back cleanly to `fallback` static attributes + top-level state when `sessions` is empty
+    /// (e.g., legacy single-session `server-v3` APNs updates).
+    public func resolvedSessions(fallback: SessionActivityStaticContext) -> [LiveActivitySessionItem] {
+        if !sessions.isEmpty {
+            return Array(sessions.prefix(LiveActivityArbitrator.maxVisibleSessions))
+        }
+        let effectiveEncrypted = fallback.encrypted || encrypted
+        let effectiveStart = startedAtEpoch > 0 ? startedAtEpoch : fallback.startedAtEpoch
+        return [
+            LiveActivitySessionItem(
+                deviceID: fallback.deviceID,
+                deviceName: fallback.deviceName,
+                deviceColor: fallback.deviceColor,
+                sessionID: effectiveEncrypted ? nil : fallback.sessionID,
+                agentID: effectiveEncrypted ? nil : fallback.agentID,
+                agentName: effectiveEncrypted ? nil : fallback.agentName,
+                title: effectiveEncrypted ? "已加密" : title,
+                detail: effectiveEncrypted ? nil : detail,
+                phase: phase,
+                todoDone: effectiveEncrypted ? 0 : todoDone,
+                todoTotal: effectiveEncrypted ? 0 : todoTotal,
+                startedAtEpoch: effectiveStart,
+                encrypted: effectiveEncrypted
+            )
+        ]
+    }
+
+    /// Primary session rendered in Compact Dynamic Island, Minimal island, and 1-session views.
+    public func primarySession(fallback: SessionActivityStaticContext) -> LiveActivitySessionItem {
+        resolvedSessions(fallback: fallback)[0]
+    }
+
+    /// Number of additional active sessions beyond the visible 3 rows (`"另有 N 个对话运行中"`).
+    public func overflowSessionCount(fallback: SessionActivityStaticContext) -> Int {
+        let visible = resolvedSessions(fallback: fallback)
+        let effectiveTotal = max(totalActiveCount, visible.count)
+        return max(0, effectiveTotal - visible.count)
+    }
+
+    /// Outer Dynamic Island `keylineTint` phase: lights amber whenever ANY visible row awaits approval,
+    /// otherwise reflects the primary session's phase.
+    public func effectiveKeylinePhase(fallback: SessionActivityStaticContext) -> LiveActivityPhase {
+        let visible = resolvedSessions(fallback: fallback)
+        if visible.contains(where: { $0.phase == .waitingApproval }) || phase == .waitingApproval {
+            return .waitingApproval
+        }
+        return visible.first?.phase ?? phase
+    }
+
     /// Compares all user-visible fields while deliberately ignoring `updatedAtEpoch`.
     /// Prevents `LiveActivityCoordinator` from firing redundant `Activity.update(...)` calls
     /// every 1.5s when only the timestamp advanced during streaming.
@@ -97,6 +315,8 @@ public struct SessionActivityState: Codable, Hashable, Sendable {
             && todoTotal == other.todoTotal
             && startedAtEpoch == other.startedAtEpoch
             && encrypted == other.encrypted
+            && sessions == other.sessions
+            && totalActiveCount == other.totalActiveCount
     }
 }
 
@@ -151,6 +371,28 @@ public struct SessionActivityAttributes: ActivityAttributes, Hashable, Sendable 
     public let encrypted: Bool
     public let startedAtEpoch: Double
 
+    enum CodingKeys: String, CodingKey {
+        case deviceID = "device_id"
+        case deviceName = "device_name"
+        case deviceColor = "device_color"
+        case sessionID = "session_id"
+        case agentID = "agent_id"
+        case agentName = "agent_name"
+        case encrypted
+        case startedAtEpoch = "started_at_epoch"
+    }
+
+    private enum LegacyCodingKeys: String, CodingKey {
+        case deviceID
+        case deviceName
+        case deviceColor
+        case sessionID
+        case agentID
+        case agentName
+        case encrypted
+        case startedAtEpoch
+    }
+
     public init(context: SessionActivityStaticContext) {
         self.deviceID = context.deviceID
         self.deviceName = context.deviceName
@@ -160,6 +402,64 @@ public struct SessionActivityAttributes: ActivityAttributes, Hashable, Sendable 
         self.agentName = context.agentName
         self.encrypted = context.encrypted
         self.startedAtEpoch = context.startedAtEpoch
+    }
+
+    /// Defensively decodes both snake_case (future `server-v3` APNs Push-to-Start `event: "start"`)
+    /// and legacy camelCase (persisted ActivityKit records from earlier builds), enforcing the E2EE redline.
+    public init(from decoder: Decoder) throws {
+        let snake = try decoder.container(keyedBy: CodingKeys.self)
+        let legacy = try decoder.container(keyedBy: LegacyCodingKeys.self)
+
+        let encrypted =
+            (try? snake.decodeIfPresent(Bool.self, forKey: .encrypted))
+            ?? (try? legacy.decodeIfPresent(Bool.self, forKey: .encrypted))
+            ?? false
+        let deviceID =
+            (try? snake.decodeIfPresent(String.self, forKey: .deviceID))
+            ?? (try? legacy.decodeIfPresent(String.self, forKey: .deviceID))
+            ?? ""
+        let deviceName =
+            (try? snake.decodeIfPresent(String.self, forKey: .deviceName))
+            ?? (try? legacy.decodeIfPresent(String.self, forKey: .deviceName))
+            ?? "工作设备"
+        let deviceColor =
+            (try? snake.decodeIfPresent(String.self, forKey: .deviceColor))
+            ?? (try? legacy.decodeIfPresent(String.self, forKey: .deviceColor))
+        let startedAtEpoch =
+            (try? snake.decodeIfPresent(Double.self, forKey: .startedAtEpoch))
+            ?? (try? legacy.decodeIfPresent(Double.self, forKey: .startedAtEpoch))
+            ?? 0
+        let rawSessionID =
+            (try? snake.decodeIfPresent(String.self, forKey: .sessionID))
+            ?? (try? legacy.decodeIfPresent(String.self, forKey: .sessionID))
+        let rawAgentID =
+            (try? snake.decodeIfPresent(String.self, forKey: .agentID))
+            ?? (try? legacy.decodeIfPresent(String.self, forKey: .agentID))
+        let rawAgentName =
+            (try? snake.decodeIfPresent(String.self, forKey: .agentName))
+            ?? (try? legacy.decodeIfPresent(String.self, forKey: .agentName))
+
+        self.deviceID = deviceID
+        self.deviceName = deviceName
+        self.deviceColor = deviceColor
+        self.encrypted = encrypted
+        self.startedAtEpoch = startedAtEpoch
+        self.sessionID = encrypted ? nil : rawSessionID
+        self.agentID = encrypted ? nil : rawAgentID
+        self.agentName = encrypted ? nil : rawAgentName
+    }
+
+    public var staticContext: SessionActivityStaticContext {
+        SessionActivityStaticContext(
+            deviceID: deviceID,
+            deviceName: deviceName,
+            deviceColor: deviceColor,
+            sessionID: sessionID,
+            agentID: agentID,
+            agentName: agentName,
+            encrypted: encrypted,
+            startedAtEpoch: startedAtEpoch
+        )
     }
 
     public var deepLinkURL: URL? {
@@ -172,6 +472,9 @@ public struct SessionActivityAttributes: ActivityAttributes, Hashable, Sendable 
 
 public enum LiveActivityPrivacy {
     public static let maxTitleLength = 80
+    /// Multi-session rows are always single-line (`lineLimit(1)`), so 48 characters already exceeds
+    /// the widest iPhone display while keeping worst-case 3-row CJK APNs payloads safely under 2 KB.
+    public static let maxMultiSessionTitleLength = 48
     public static let maxDetailLength = 100
     /// Default retention window after a turn completes or errors (Decision 3A: 5 minutes).
     public static let postCompletionRetentionSeconds: TimeInterval = 300
@@ -186,9 +489,9 @@ public enum LiveActivityPrivacy {
         return String(cleaned[..<idx]) + "…"
     }
 
-    /// Builds a strictly sanitized `(context, state)` pair that enforces the E2EE redline
-    /// identically for both local ActivityKit updates and server APNs registration.
-    public static func buildSanitized(
+    /// Builds one sanitized `LiveActivitySessionItem` enforcing the strict E2EE redline.
+    /// Pass `includeDetail: false` for secondary rows (index >= 1) to keep ActivityKit / APNs payloads lean.
+    public static func buildSessionItem(
         deviceID: String,
         deviceName: String,
         deviceColor: String?,
@@ -202,39 +505,32 @@ public enum LiveActivityPrivacy {
         todoDone: Int,
         todoTotal: Int,
         startedAtEpoch: Double,
-        updatedAtEpoch: Double
-    ) -> (context: SessionActivityStaticContext, state: SessionActivityState) {
+        includeDetail: Bool = true
+    ) -> LiveActivitySessionItem {
         let safeDeviceName = truncate(deviceName.isEmpty ? "工作设备" : deviceName, limit: 40)
-        let context = SessionActivityStaticContext(
-            deviceID: deviceID,
-            deviceName: safeDeviceName,
-            deviceColor: deviceColor,
-            sessionID: sessionID,
-            agentID: agentID,
-            agentName: agentName,
-            encrypted: encrypted,
-            startedAtEpoch: startedAtEpoch
-        )
-
         if encrypted {
-            // Minimal, quiet encrypted display: strictly "已加密" with no verbose privacy slogans or empty placeholders.
-            let state = SessionActivityState(
-                phase: phase,
+            return LiveActivitySessionItem(
+                deviceID: deviceID,
+                deviceName: safeDeviceName,
+                deviceColor: deviceColor,
+                sessionID: nil,
+                agentID: nil,
+                agentName: nil,
                 title: "已加密",
                 detail: nil,
+                phase: phase,
                 todoDone: 0,
                 todoTotal: 0,
                 startedAtEpoch: startedAtEpoch,
-                updatedAtEpoch: updatedAtEpoch,
                 encrypted: true
             )
-            return (context, state)
         }
 
         let trimmedTitle = (rawTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let displayTitle = truncate(trimmedTitle.isEmpty ? "正在处理对话" : trimmedTitle, limit: maxTitleLength)
         let keepActiveTodos = (phase == .running && todoTotal > 0 && todoDone < todoTotal)
         let detailValue: String? = {
+            guard includeDetail else { return nil }
             if let raw = rawDetail?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
                 // Avoid duplicating the top-right "正在运行" status pill in the bottom detail row.
                 if phase == .running && (raw == "正在运行" || raw == "正在运行…" || raw == "正在运行...") {
@@ -254,15 +550,107 @@ public enum LiveActivityPrivacy {
             }
         }()
 
-        let state = SessionActivityState(
-            phase: phase,
+        return LiveActivitySessionItem(
+            deviceID: deviceID,
+            deviceName: safeDeviceName,
+            deviceColor: deviceColor,
+            sessionID: sessionID,
+            agentID: agentID,
+            agentName: agentName.map { truncate($0, limit: 32) },
             title: displayTitle,
             detail: detailValue,
+            phase: phase,
             todoDone: keepActiveTodos ? max(0, todoDone) : 0,
             todoTotal: keepActiveTodos ? max(0, todoTotal) : 0,
             startedAtEpoch: startedAtEpoch,
-            updatedAtEpoch: updatedAtEpoch,
             encrypted: false
+        )
+    }
+
+    /// Builds a strictly sanitized single-session `(context, state)` pair that enforces the E2EE redline
+    /// identically for both local ActivityKit updates and server APNs registration.
+    public static func buildSanitized(
+        deviceID: String,
+        deviceName: String,
+        deviceColor: String?,
+        sessionID: String,
+        agentID: String?,
+        agentName: String?,
+        encrypted: Bool,
+        phase: LiveActivityPhase,
+        rawTitle: String?,
+        rawDetail: String?,
+        todoDone: Int,
+        todoTotal: Int,
+        startedAtEpoch: Double,
+        updatedAtEpoch: Double
+    ) -> (context: SessionActivityStaticContext, state: SessionActivityState) {
+        let item = buildSessionItem(
+            deviceID: deviceID,
+            deviceName: deviceName,
+            deviceColor: deviceColor,
+            sessionID: sessionID,
+            agentID: agentID,
+            agentName: agentName,
+            encrypted: encrypted,
+            phase: phase,
+            rawTitle: rawTitle,
+            rawDetail: rawDetail,
+            todoDone: todoDone,
+            todoTotal: todoTotal,
+            startedAtEpoch: startedAtEpoch,
+            includeDetail: true
+        )
+        return buildMultiSession(items: [item], totalActiveCount: 1, updatedAtEpoch: updatedAtEpoch)!
+    }
+
+    /// Builds a sanitized multi-session `(context, state)` pair from 1..3 ordered `LiveActivitySessionItem`s
+    /// (index 0 is the primary session mirrored into top-level `state` and `context` for 100% legacy parity).
+    public static func buildMultiSession(
+        items: [LiveActivitySessionItem],
+        totalActiveCount: Int,
+        updatedAtEpoch: Double
+    ) -> (context: SessionActivityStaticContext, state: SessionActivityState)? {
+        let capped = Array(items.prefix(LiveActivityArbitrator.maxVisibleSessions))
+        guard !capped.isEmpty else { return nil }
+        let isMultiRow = capped.count > 1
+
+        // Single-session mode preserves `detail` (for Lock Screen & Expanded single-session cards).
+        // Multi-session mode renders compact single-line rows without `detail`, so stripping `detail`
+        // and tightening row titles to 48 chars keeps worst-case 3-row CJK payloads well below 2 KB
+        // (leaving ample headroom inside Apple's 4,096-byte APNs Push-to-Start / Update limit).
+        let normalizedItems: [LiveActivitySessionItem] = capped.map { item in
+            guard isMultiRow else { return item }
+            var compact = item
+            compact.detail = nil
+            if !compact.encrypted {
+                compact.title = truncate(compact.title, limit: maxMultiSessionTitleLength)
+            }
+            return compact
+        }
+        let primary = normalizedItems[0]
+
+        let context = SessionActivityStaticContext(
+            deviceID: primary.deviceID,
+            deviceName: primary.deviceName,
+            deviceColor: primary.deviceColor,
+            sessionID: primary.sessionID,
+            agentID: primary.agentID,
+            agentName: primary.agentName,
+            encrypted: primary.encrypted,
+            startedAtEpoch: primary.startedAtEpoch
+        )
+        let state = SessionActivityState(
+            phase: primary.phase,
+            title: primary.title,
+            detail: primary.detail,
+            todoDone: primary.todoDone,
+            todoTotal: primary.todoTotal,
+            startedAtEpoch: primary.startedAtEpoch,
+            updatedAtEpoch: updatedAtEpoch,
+            encrypted: primary.encrypted,
+            sessions: normalizedItems,
+            totalActiveCount: max(totalActiveCount, normalizedItems.count)
         )
         return (context, state)
     }
@@ -322,7 +710,7 @@ public enum LiveActivityDeepLink {
     }
 }
 
-// MARK: - Priority Arbitration (Max 1 Island: Manual Pin > Waiting Approval > Active Running)
+// MARK: - Priority Arbitration (Primary: Manual Pin > Recently Opened Active > Waiting Approval > Recent Active)
 
 public struct LiveActivityCandidate: Hashable, Sendable {
     public let deviceID: String
@@ -330,57 +718,208 @@ public struct LiveActivityCandidate: Hashable, Sendable {
     public let phase: LiveActivityPhase
     public let updatedAtEpoch: Double
     public let isForegroundObserved: Bool
+    /// Timestamp when the user last opened/viewed this conversation on this device (`nil` if never opened).
+    public let lastOpenedAtEpoch: Double?
+    public let encrypted: Bool
 
     public init(
         deviceID: String,
         sessionID: String,
         phase: LiveActivityPhase,
         updatedAtEpoch: Double,
-        isForegroundObserved: Bool = false
+        isForegroundObserved: Bool = false,
+        lastOpenedAtEpoch: Double? = nil,
+        encrypted: Bool = false
     ) {
         self.deviceID = deviceID
         self.sessionID = sessionID
         self.phase = phase
         self.updatedAtEpoch = updatedAtEpoch
         self.isForegroundObserved = isForegroundObserved
+        self.lastOpenedAtEpoch = lastOpenedAtEpoch
+        self.encrypted = encrypted
     }
 
     public var key: String { "\(deviceID):\(sessionID)" }
 }
 
+public struct LiveActivitySelectionResult: Equatable, Sendable {
+    /// Up to `maxCount` ordered candidates (`ordered.first` is the Compact primary session).
+    public let ordered: [LiveActivityCandidate]
+    /// Total deduplicated active/waiting candidates before slicing to `maxCount`.
+    public let totalActiveCount: Int
+
+    public init(ordered: [LiveActivityCandidate], totalActiveCount: Int) {
+        self.ordered = ordered
+        self.totalActiveCount = totalActiveCount
+    }
+
+    public var primary: LiveActivityCandidate? { ordered.first }
+}
+
 public enum LiveActivityArbitrator {
-    /// Selects the single highest-priority candidate for the main Dynamic Island:
-    /// 1. User-pinned conversation (if still active/waiting or in post-completion window)
-    /// 2. Any `waiting_approval` conversation (most recent first)
-    /// 3. Currently observed running conversation (`isForegroundObserved == true`)
-    /// 4. Most recently updated running conversation
+    public static let maxVisibleSessions = 3
+
+    /// Selects up to `maxCount` ordered candidates for multi-session Dynamic Island & Lock Screen:
+    ///
+    /// **Primary (index 0 — Compact island & Expanded row 1)**:
+    /// 1. Manually pinned session (`pinnedKey`), if present in `candidates`
+    /// 2. Most recently opened session that is still active/waiting (`lastOpenedAtEpoch != nil` or `isForegroundObserved`)
+    /// 3. Fallback when no recently opened session is active: `waitingApproval` first, then most recently updated running session
+    ///
+    /// **Remaining rows (index 1 ..< `maxCount`)**:
+    /// - Other active/waiting sessions ordered by `waitingApproval` first, then most recently updated (`updatedAtEpoch` desc).
+    ///
+    /// **Encrypted privacy deduplication**:
+    /// - Multiple active sessions on the same `encrypted == true` device collapse into one representative
+    ///   (keeping highest priority: pinned > waitingApproval > most recently opened > most recently updated)
+    ///   so encrypted devices never leak session count or duplicate identical `"已加密"` rows.
+    public static func selectOrdered(
+        from candidates: [LiveActivityCandidate],
+        pinnedKey: String?,
+        maxCount: Int = maxVisibleSessions
+    ) -> LiveActivitySelectionResult {
+        guard maxCount > 0 else {
+            return LiveActivitySelectionResult(ordered: [], totalActiveCount: 0)
+        }
+
+        let pinnedCandidate = pinnedKey.flatMap { pk in candidates.first(where: { $0.key == pk }) }
+        var eligible = candidates.filter { !$0.phase.isTerminal }
+        if let pinnedCandidate, !eligible.contains(where: { $0.key == pinnedCandidate.key }) {
+            eligible.append(pinnedCandidate)
+        }
+        guard !eligible.isEmpty else {
+            return LiveActivitySelectionResult(ordered: [], totalActiveCount: 0)
+        }
+
+        let deduped = deduplicateEncryptedByDevice(eligible, pinnedKey: pinnedKey)
+        guard !deduped.isEmpty else {
+            return LiveActivitySelectionResult(ordered: [], totalActiveCount: 0)
+        }
+
+        let primary = pickPrimary(from: deduped, pinnedKey: pinnedKey)
+        let rest = deduped
+            .filter { $0.key != primary.key && !$0.phase.isTerminal }
+            .sorted { lhs, rhs in
+                secondarySortBefore(lhs, rhs)
+            }
+
+        let ordered = [primary] + Array(rest.prefix(max(0, maxCount - 1)))
+        let activeCount = deduped.filter { !$0.phase.isTerminal }.count
+        return LiveActivitySelectionResult(
+            ordered: ordered,
+            totalActiveCount: max(activeCount, ordered.count)
+        )
+    }
+
+    /// Selects the single highest-priority candidate (equivalent to `selectOrdered(...).primary`).
     public static func selectPrimary(
         from candidates: [LiveActivityCandidate],
         pinnedKey: String?
     ) -> LiveActivityCandidate? {
-        if let pinnedKey,
-           let pinned = candidates.first(where: { $0.key == pinnedKey }) {
+        selectOrdered(from: candidates, pinnedKey: pinnedKey, maxCount: 1).primary
+    }
+
+    private static func pickPrimary(
+        from candidates: [LiveActivityCandidate],
+        pinnedKey: String?
+    ) -> LiveActivityCandidate {
+        if let pinnedKey, let pinned = candidates.first(where: { $0.key == pinnedKey }) {
             return pinned
         }
-        let active = candidates.filter { !$0.phase.isTerminal }
-        guard !active.isEmpty else { return nil }
-        return active.max { lhs, rhs in
-            let lScore = priorityRank(lhs)
-            let rScore = priorityRank(rhs)
-            if lScore != rScore { return lScore < rScore }
-            return lhs.updatedAtEpoch < rhs.updatedAtEpoch
+
+        // Tier 2: Most recently opened active/waiting conversation.
+        let openedActive = candidates.filter {
+            !$0.phase.isTerminal && ($0.lastOpenedAtEpoch != nil || $0.isForegroundObserved)
+        }
+        if let bestOpened = openedActive.max(by: { lhs, rhs in
+            let lOpened = effectiveOpenedEpoch(lhs)
+            let rOpened = effectiveOpenedEpoch(rhs)
+            if lOpened != rOpened { return lOpened < rOpened }
+            if lhs.isForegroundObserved != rhs.isForegroundObserved {
+                return !lhs.isForegroundObserved && rhs.isForegroundObserved
+            }
+            let lPhase = phaseScore(lhs.phase)
+            let rPhase = phaseScore(rhs.phase)
+            if lPhase != rPhase { return lPhase < rPhase }
+            if lhs.updatedAtEpoch != rhs.updatedAtEpoch { return lhs.updatedAtEpoch < rhs.updatedAtEpoch }
+            return lhs.key > rhs.key
+        }) {
+            return bestOpened
+        }
+
+        // Tier 3: Fallback when no recently opened conversation is active — waitingApproval first, then most recent.
+        return candidates.sorted { secondarySortBefore($0, $1) }[0]
+    }
+
+    private static func deduplicateEncryptedByDevice(
+        _ candidates: [LiveActivityCandidate],
+        pinnedKey: String?
+    ) -> [LiveActivityCandidate] {
+        var result: [LiveActivityCandidate] = []
+        var encryptedByDevice: [String: LiveActivityCandidate] = [:]
+
+        for candidate in candidates {
+            if !candidate.encrypted {
+                result.append(candidate)
+                continue
+            }
+            if let existing = encryptedByDevice[candidate.deviceID] {
+                if encryptedRepresentativeBeats(candidate, existing, pinnedKey: pinnedKey) {
+                    encryptedByDevice[candidate.deviceID] = candidate
+                }
+            } else {
+                encryptedByDevice[candidate.deviceID] = candidate
+            }
+        }
+        result.append(contentsOf: encryptedByDevice.values)
+        return result
+    }
+
+    private static func encryptedRepresentativeBeats(
+        _ lhs: LiveActivityCandidate,
+        _ rhs: LiveActivityCandidate,
+        pinnedKey: String?
+    ) -> Bool {
+        let lPinned = (pinnedKey == lhs.key)
+        let rPinned = (pinnedKey == rhs.key)
+        if lPinned != rPinned { return lPinned }
+
+        let lPhase = phaseScore(lhs.phase)
+        let rPhase = phaseScore(rhs.phase)
+        if lPhase != rPhase { return lPhase > rPhase }
+
+        let lOpened = effectiveOpenedEpoch(lhs)
+        let rOpened = effectiveOpenedEpoch(rhs)
+        if lOpened != rOpened { return lOpened > rOpened }
+
+        return lhs.updatedAtEpoch > rhs.updatedAtEpoch
+    }
+
+    private static func effectiveOpenedEpoch(_ candidate: LiveActivityCandidate) -> Double {
+        if let opened = candidate.lastOpenedAtEpoch {
+            return opened
+        }
+        return candidate.isForegroundObserved ? candidate.updatedAtEpoch : -Double.greatestFiniteMagnitude
+    }
+
+    private static func phaseScore(_ phase: LiveActivityPhase) -> Int {
+        switch phase {
+        case .waitingApproval: return 300
+        case .running: return 200
+        case .completed, .error: return 100
         }
     }
 
-    private static func priorityRank(_ candidate: LiveActivityCandidate) -> Int {
-        switch candidate.phase {
-        case .waitingApproval:
-            return 300 + (candidate.isForegroundObserved ? 10 : 0)
-        case .running:
-            return 200 + (candidate.isForegroundObserved ? 10 : 0)
-        case .completed, .error:
-            return 100
-        }
+    private static func secondarySortBefore(_ lhs: LiveActivityCandidate, _ rhs: LiveActivityCandidate) -> Bool {
+        let lPhase = phaseScore(lhs.phase)
+        let rPhase = phaseScore(rhs.phase)
+        if lPhase != rPhase { return lPhase > rPhase }
+        if lhs.updatedAtEpoch != rhs.updatedAtEpoch { return lhs.updatedAtEpoch > rhs.updatedAtEpoch }
+        let lOpened = effectiveOpenedEpoch(lhs)
+        let rOpened = effectiveOpenedEpoch(rhs)
+        if lOpened != rOpened { return lOpened > rOpened }
+        return lhs.key < rhs.key
     }
 }
 
@@ -409,11 +948,11 @@ public struct LiveActivityTrackedSnapshot: Equatable, Sendable {
 }
 
 public enum LiveActivityStartOrUpdatePlan: Equatable, Sendable {
-    /// Update the existing live `.active` Activity in-place.
+    /// Update the existing live `.active` Activity in-place (supports switching primary or updating multi-session rows without recreate).
     case updateInPlace(activityID: String)
     /// Dismiss any dead/retained/mismatched Activity IDs and request a fresh foreground Activity.
     case replaceAndRequest(idsToEnd: [String])
-    /// Replacement or new request is required, but app is backgrounded (`Activity.request` is foreground-only).
+    /// Starting a new Activity is required, but app is backgrounded (`Activity.request` is foreground-only).
     case deferUntilForeground(idsToEnd: [String])
 }
 
@@ -425,7 +964,10 @@ public enum LiveActivityLifecyclePlanner {
     /// 1. NEVER calls `act.update` on a non-`.active` Activity (e.g., ended by APNs `event: "end"`,
     ///    dismissed by user, or previously passed to `act.end(..., dismissalPolicy: .after(...))`).
     /// 2. NEVER reuses an Activity whose tracked state is already terminal (`completed`/`error`).
-    /// 3. Always includes any lingering `retainedEndedActivityID` in `idsToEnd` when starting a new turn.
+    /// 3. When an `.active` non-terminal Activity exists, updates it in-place even when switching primary
+    ///    session or adding/removing secondary rows (because `SessionLiveActivityWidget` renders from
+    ///    `state.sessions`), avoiding unnecessary Activity teardown/recreate in both foreground and background.
+    /// 4. Always includes any lingering `retainedEndedActivityID` in `idsToEnd` when starting a new turn.
     public static func planStartOrUpdate(
         tracked: LiveActivityTrackedSnapshot,
         targetKey: String,
@@ -434,31 +976,10 @@ public enum LiveActivityLifecyclePlanner {
         isAppForeground: Bool
     ) -> LiveActivityStartOrUpdatePlan {
         if let currentID = tracked.activeActivityID,
-           let currentCtx = tracked.activeContext,
            isSystemActivityActive,
            tracked.activeState?.phase.isTerminal != true
         {
-            let staticMatches =
-                tracked.activeSessionKey == targetKey &&
-                currentCtx.deviceID == targetContext.deviceID &&
-                currentCtx.deviceName == targetContext.deviceName &&
-                currentCtx.deviceColor == targetContext.deviceColor &&
-                currentCtx.sessionID == targetContext.sessionID &&
-                currentCtx.encrypted == targetContext.encrypted &&
-                currentCtx.agentID == targetContext.agentID
-            if staticMatches {
-                return .updateInPlace(activityID: currentID)
-            }
-
-            let appearanceOnlyChange =
-                tracked.activeSessionKey == targetKey &&
-                currentCtx.deviceID == targetContext.deviceID &&
-                currentCtx.sessionID == targetContext.sessionID &&
-                currentCtx.encrypted == targetContext.encrypted &&
-                currentCtx.agentID == targetContext.agentID
-            if appearanceOnlyChange && !isAppForeground {
-                return .updateInPlace(activityID: currentID)
-            }
+            return .updateInPlace(activityID: currentID)
         }
 
         var idsToEnd: [String] = []
