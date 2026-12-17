@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -62,35 +63,37 @@ import dev.agentsanywhere.v3.core.lan.LanDeviceMeta
 import dev.agentsanywhere.v3.core.merge.SidebarProjectInput
 import dev.agentsanywhere.v3.core.sync.DeviceSync
 import dev.agentsanywhere.v3.core.ui.UiErrorFormatter
-import dev.agentsanywhere.v3.design.AA
-import dev.agentsanywhere.v3.design.AAFont
-import dev.agentsanywhere.v3.design.AAFonts
-import dev.agentsanywhere.v3.design.AAHairline
-import dev.agentsanywhere.v3.design.AAMetrics
-import dev.agentsanywhere.v3.design.AAMotion
-import dev.agentsanywhere.v3.design.imeAwareBottomPadding
-import dev.agentsanywhere.v3.design.style
-import dev.agentsanywhere.v3.design.AASheet
-import dev.agentsanywhere.v3.design.AASpinner
-import dev.agentsanywhere.v3.design.AASymbol
-import dev.agentsanywhere.v3.design.AAText
+import dev.anywherelabs.uikit.UIKit
+import dev.anywherelabs.uikit.UIKitFont
+import dev.anywherelabs.uikit.UIKitFonts
+import dev.anywherelabs.uikit.UIKitHairline
+import dev.anywherelabs.uikit.UIKitMetrics
+import dev.anywherelabs.uikit.UIKitMotion
+import dev.anywherelabs.uikit.imeAwareBottomPadding
+import dev.anywherelabs.uikit.style
+import dev.anywherelabs.uikit.ModalSheet
+import dev.anywherelabs.uikit.UIKitSpinner
+import dev.anywherelabs.uikit.UIKitSymbol
+import dev.anywherelabs.uikit.UIKitText
 import dev.agentsanywhere.v3.design.AAWordmark
 import dev.agentsanywhere.v3.design.AccountAvatar
-import dev.agentsanywhere.v3.design.GlassButton
-import dev.agentsanywhere.v3.design.GlassCircleButton
-import dev.agentsanywhere.v3.design.GlassMode
-import dev.agentsanywhere.v3.design.LocalGlassMode
-import dev.agentsanywhere.v3.design.LocalWebBackdrop
-import dev.agentsanywhere.v3.design.Press
-import dev.agentsanywhere.v3.design.glass
+import dev.anywherelabs.uikit.GlassButton
+import dev.anywherelabs.uikit.GlassCircleButton
+import dev.anywherelabs.uikit.GroupedDivider
+import dev.anywherelabs.uikit.GroupedSection
+import dev.anywherelabs.uikit.GlassMode
+import dev.anywherelabs.uikit.LocalGlassMode
+import dev.anywherelabs.uikit.LocalWebBackdrop
+import dev.anywherelabs.uikit.Press
+import dev.anywherelabs.uikit.glass
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import dev.agentsanywhere.v3.design.SheetHeader
-import dev.agentsanywhere.v3.design.claimTouches
-import dev.agentsanywhere.v3.design.ContinuousCapsule
-import dev.agentsanywhere.v3.design.continuousRect
-import dev.agentsanywhere.v3.design.iosSpring
-import dev.agentsanywhere.v3.design.pressable
+import dev.anywherelabs.uikit.SheetHeader
+import dev.anywherelabs.uikit.claimTouches
+import dev.anywherelabs.uikit.ContinuousCapsule
+import dev.anywherelabs.uikit.continuousRect
+import dev.anywherelabs.uikit.iosSpring
+import dev.anywherelabs.uikit.pressable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonPrimitive
@@ -154,7 +157,7 @@ fun NewSessionScreen(
     onPickPhotos: () -> Unit,
     onPickFiles: () -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val config = LocalConfiguration.current
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -426,7 +429,7 @@ fun NewSessionScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
                 .padding(
-                    top = if (!useCenteredComposer) (AAMetrics.toolbarHeight + 12.dp) else 0.dp,
+                    top = if (!useCenteredComposer) (UIKitMetrics.toolbarHeight + 12.dp) else 0.dp,
                     bottom = if (useCenteredComposer) 28.dp else 0.dp,
                 )
                 .let { mod ->
@@ -452,16 +455,16 @@ fun NewSessionScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.padding(horizontal = 8.dp),
                 ) {
-                    AAText(
+                    UIKitText(
                         "新对话",
-                        font = AAFont(28f, 34f, 600),
+                        font = UIKitFont(28f, 34f, 600),
                         color = c.label,
                         letterSpacing = (-0.4).sp,
                         align = TextAlign.Center,
                     )
-                    AAText(
+                    UIKitText(
                         "选好设备、Agent 和工作目录，然后写下第一条消息。",
-                        font = AAFonts.subheadline,
+                        font = UIKitFonts.subheadline,
                         color = c.secondaryLabel,
                         align = TextAlign.Center,
                     )
@@ -483,7 +486,7 @@ fun NewSessionScreen(
                         },
                         leading = {
                             when {
-                                isDevicesBootstrapping -> AASpinner(14.dp)
+                                isDevicesBootstrapping -> UIKitSpinner(14.dp)
                                 selectedDevice != null -> DeviceStatusBadge(
                                     device = selectedDevice,
                                     isPaired = state.isDevicePaired(selectedDevice.id),
@@ -491,7 +494,7 @@ fun NewSessionScreen(
                                     isLanDevice = state.isLanDevice(selectedDevice.id),
                                     isCloudRelayed = state.isCloudRelayedLanDevice(selectedDevice.id),
                                 )
-                                else -> AASymbol("Laptop", size = 15.dp, tint = c.secondaryLabel)
+                                else -> UIKitSymbol("Laptop", size = 15.dp, tint = c.secondaryLabel)
                             }
                         },
                     )
@@ -507,13 +510,13 @@ fun NewSessionScreen(
                         },
                         leading = {
                             when {
-                                isLoadingAgents -> AASpinner(14.dp)
-                                selectedAgentId.isNotEmpty() -> AASymbol(
+                                isLoadingAgents -> UIKitSpinner(14.dp)
+                                selectedAgentId.isNotEmpty() -> UIKitSymbol(
                                     agentSymbolName(selectedAgentId),
                                     size = 15.dp,
                                     tint = c.label,
                                 )
-                                else -> AASymbol("Bot", size = 15.dp, tint = c.secondaryLabel)
+                                else -> UIKitSymbol("Bot", size = 15.dp, tint = c.secondaryLabel)
                             }
                         },
                     )
@@ -534,7 +537,7 @@ fun NewSessionScreen(
                                 directoryChoice is NewSessionDirectoryChoice.Home -> "House"
                                 else -> "Folder"
                             }
-                            AASymbol(dirIcon, size = 14.dp, tint = c.secondaryLabel)
+                            UIKitSymbol(dirIcon, size = 14.dp, tint = c.secondaryLabel)
                         },
                     )
                 }
@@ -561,14 +564,14 @@ fun NewSessionScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.padding(horizontal = 12.dp),
                             ) {
-                                AAText("没有已连接的设备", font = AAFonts.subheadline, weight = 500, color = c.label)
-                                AAText(
+                                UIKitText("没有已连接的设备", font = UIKitFonts.subheadline, weight = 500, color = c.label)
+                                UIKitText(
                                     state.devicesError ?: if (state.isSignedInCloud) {
                                         "在电脑上打开 Agents Anywhere 桌面客户端并登录同一账号即可自动连接。"
                                     } else {
                                         "离线模式下也可使用，需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网），扫码或输入地址即可连接工作电脑。"
                                     },
-                                    font = AAFonts.footnote,
+                                    font = UIKitFonts.footnote,
                                     color = c.secondaryLabel,
                                     align = TextAlign.Center,
                                 )
@@ -583,14 +586,14 @@ fun NewSessionScreen(
                                             symbol = "Wifi",
                                             prominent = true,
                                             height = 38.dp,
-                                            font = AAFonts.footnote,
+                                            font = UIKitFonts.footnote,
                                             onClick = { state.openAddLanDeviceSheet(fromSignIn = true) },
                                         )
                                     }
                                     GlassButton(
                                         title = "刷新设备",
                                         height = 38.dp,
-                                        font = AAFonts.footnote,
+                                        font = UIKitFonts.footnote,
                                         onClick = { state.refreshNow() },
                                     )
                                 }
@@ -600,9 +603,9 @@ fun NewSessionScreen(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier.padding(horizontal = 12.dp),
                             ) {
-                                AAText(
+                                UIKitText(
                                     "「${selectedDeviceName ?: selectedDevice.id}」目前使用标准保护，但本机仍要求端到端加密连接。",
-                                    font = AAFonts.footnote,
+                                    font = UIKitFonts.footnote,
                                     color = c.secondaryLabel,
                                     align = TextAlign.Center,
                                 )
@@ -617,8 +620,8 @@ fun NewSessionScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    AASymbol("ShieldAlert", size = 14.dp, tint = c.orange)
-                                    AAText("以标准保护重新连接", font = AAFonts.footnote, weight = 600, color = c.orange)
+                                    UIKitSymbol("ShieldAlert", size = 14.dp, tint = c.orange)
+                                    UIKitText("以标准保护重新连接", font = UIKitFonts.footnote, weight = 600, color = c.orange)
                                 }
                             }
                             needsPairNotice -> Column(
@@ -626,9 +629,9 @@ fun NewSessionScreen(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 val dev = selectedDevice
-                                AAText(
+                                UIKitText(
                                     "这台设备开启了端到端加密，核对 8 位安全码后即可建立安全直连。",
-                                    font = AAFonts.footnote,
+                                    font = UIKitFonts.footnote,
                                     color = c.secondaryLabel,
                                     align = TextAlign.Center,
                                 )
@@ -637,24 +640,24 @@ fun NewSessionScreen(
                                     symbol = "ShieldCheck",
                                     prominent = true,
                                     height = 38.dp,
-                                    font = AAFonts.footnote,
+                                    font = UIKitFonts.footnote,
                                     onClick = {
                                         state.sasPairingSheet = SasPairingUiState.Ready(dev.id, selectedDeviceName ?: dev.id)
                                     },
                                 )
                             }
                             offlineNotice -> {
-                                AAText("这台设备离线，需要在线才能开始对话。", font = AAFonts.footnote, color = c.secondaryLabel, align = TextAlign.Center)
+                                UIKitText("这台设备离线，需要在线才能开始对话。", font = UIKitFonts.footnote, color = c.secondaryLabel, align = TextAlign.Center)
                             }
                             inventoryErrorNotice -> Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 val dev = selectedDevice
-                                AAText(inventoryErrors[dev.id]!!, font = AAFonts.footnote, color = c.secondaryLabel, align = TextAlign.Center)
-                                AAText(
+                                UIKitText(inventoryErrors[dev.id]!!, font = UIKitFonts.footnote, color = c.secondaryLabel, align = TextAlign.Center)
+                                UIKitText(
                                     "重试",
-                                    font = AAFonts.footnote,
+                                    font = UIKitFonts.footnote,
                                     weight = 500,
                                     color = c.label,
                                     modifier = Modifier.pressable(Press.Dim) { loadInventoryFor(dev.id) },
@@ -665,9 +668,9 @@ fun NewSessionScreen(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 val dev = selectedDevice
-                                AAText(
+                                UIKitText(
                                     "这台设备没有上报可用的 Agent — 前往设备页安装或开启 Agent 后即可开始。",
-                                    font = AAFonts.footnote,
+                                    font = UIKitFonts.footnote,
                                     color = c.secondaryLabel,
                                     align = TextAlign.Center,
                                 )
@@ -678,7 +681,7 @@ fun NewSessionScreen(
                                         .pressable(Press.Dim) { state.openDevice(dev.id) }
                                         .padding(horizontal = 14.dp, vertical = 7.dp),
                                 ) {
-                                    AAText("前往 ${selectedDeviceName ?: dev.id} 管理 Agent", font = AAFonts.footnote, weight = 500, color = c.label)
+                                    UIKitText("前往 ${selectedDeviceName ?: dev.id} 管理 Agent", font = UIKitFonts.footnote, weight = 500, color = c.label)
                                 }
                             }
                         }
@@ -686,7 +689,7 @@ fun NewSessionScreen(
                 }
 
                 errorMessage?.let {
-                    AAText(it, font = AAFonts.footnote, color = c.red, align = TextAlign.Center)
+                    UIKitText(it, font = UIKitFonts.footnote, color = c.red, align = TextAlign.Center)
                 }
 
                 if (useCenteredComposer) {
@@ -721,7 +724,7 @@ fun NewSessionScreen(
                         onOpenDrawer = onOpenDrawer,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = AAMetrics.toolbarHorizontalInset, vertical = 6.dp),
+                            .padding(horizontal = UIKitMetrics.toolbarHorizontalInset, vertical = 6.dp),
                     )
                     Box(Modifier.weight(1f).fillMaxWidth()) {
                         renderHeroBody()
@@ -750,7 +753,7 @@ fun NewSessionScreen(
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
                         .windowInsetsPadding(WindowInsets.statusBars)
-                        .padding(horizontal = AAMetrics.toolbarHorizontalInset, vertical = 6.dp),
+                        .padding(horizontal = UIKitMetrics.toolbarHorizontalInset, vertical = 6.dp),
                 )
                 Box(
                     Modifier
@@ -850,7 +853,7 @@ private fun NewSessionTopBar(
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(AAMetrics.toolbarTitleGap),
+        horizontalArrangement = Arrangement.spacedBy(UIKitMetrics.toolbarTitleGap),
     ) {
         GlassCircleButton(
             symbol = "TextAlignStart",
@@ -873,7 +876,7 @@ private fun WebCapsuleChip(
     onClick: () -> Unit,
     leading: @Composable () -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     Row(
         Modifier
             .height(36.dp)
@@ -886,19 +889,19 @@ private fun WebCapsuleChip(
         horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         leading()
-        AAText(title, font = AAFont(14f, 18f, 400), color = c.label, maxLines = 1, modifier = Modifier.widthIn(max = 180.dp))
-        AASymbol("ChevronDown", size = 12.dp, tint = c.label.copy(alpha = 0.60f))
+        UIKitText(title, font = UIKitFont(14f, 18f, 400), color = c.label, maxLines = 1, modifier = Modifier.widthIn(max = 180.dp))
+        UIKitSymbol("ChevronDown", size = 12.dp, tint = c.label.copy(alpha = 0.60f))
     }
 }
 
 @Composable
 private fun HomeAccountToolbarButton(state: AppState) {
-    val c = AA.colors
+    val c = UIKit.colors
     val haptics = LocalHapticFeedback.current
     val signedInUser = (state.authState as? AuthState.SignedIn)?.user
     Box(
         Modifier
-            .size(AAMetrics.toolbarButtonDiameter)
+            .size(UIKitMetrics.toolbarButtonDiameter)
             .pressable(Press.Scale, label = if (signedInUser != null) "账号与设置" else "设置") {
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 state.settingsOpen = true
@@ -913,7 +916,7 @@ private fun HomeAccountToolbarButton(state: AppState) {
                 avatarUrl = state.currentUserAvatarUrl,
             )
         } else {
-            AASymbol("Settings", size = 20.dp, tint = c.label)
+            UIKitSymbol("Settings", size = 20.dp, tint = c.label)
         }
     }
 }
@@ -948,8 +951,8 @@ private fun NewSessionDeviceSheet(
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AASheet(visible = visible, onDismiss = onDismiss, allowsLarge = true) {
-        val c = AA.colors
+    ModalSheet(visible = visible, onDismiss = onDismiss, allowsLarge = true) {
+        val c = UIKit.colors
         val online = devices.filter { it.presence == "online" }
         val offline = devices.filter { it.presence != "online" }
 
@@ -964,23 +967,23 @@ private fun NewSessionDeviceSheet(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             if (online.isNotEmpty()) {
-                PickerGroupCard(header = if (offline.isNotEmpty()) "在线设备" else null) {
+                GroupedSection(header = if (offline.isNotEmpty()) "在线设备" else null, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
                     online.forEachIndexed { idx, dev ->
-                        if (idx > 0) PickerDivider()
+                        if (idx > 0) GroupedDivider(indent = 30.dp)
                         DevicePickerRow(dev, dev.id == selectedDeviceId, state) { onSelect(dev.id) }
                     }
                 }
             }
             if (offline.isNotEmpty()) {
-                PickerGroupCard(header = if (online.isEmpty()) "设备" else "离线设备") {
+                GroupedSection(header = if (online.isEmpty()) "设备" else "离线设备", contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
                     offline.forEachIndexed { idx, dev ->
-                        if (idx > 0) PickerDivider()
+                        if (idx > 0) GroupedDivider(indent = 30.dp)
                         DevicePickerRow(dev, dev.id == selectedDeviceId, state) { onSelect(dev.id) }
                     }
                 }
             }
             if (devices.isEmpty()) {
-                AAText("暂无已连接设备", font = AAFonts.subheadline, color = c.secondaryLabel, modifier = Modifier.padding(12.dp))
+                UIKitText("暂无已连接设备", font = UIKitFonts.subheadline, color = c.secondaryLabel, modifier = Modifier.padding(12.dp))
             }
             Spacer(Modifier.height(16.dp))
         }
@@ -994,7 +997,7 @@ private fun DevicePickerRow(
     state: AppState,
     onClick: () -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val online = device.presence == "online"
     val paired = state.isDevicePaired(device.id)
     val shared = state.isSharedDevice(device)
@@ -1029,39 +1032,39 @@ private fun DevicePickerRow(
             isCloudRelayed = isCloudRelayed,
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            AAText(
+            UIKitText(
                 state.resolveDeviceName(device.id),
-                font = AAFonts.body,
+                font = UIKitFonts.body,
                 weight = if (selected) 600 else 400,
                 color = if (online) c.label else c.secondaryLabel,
                 maxLines = 1,
             )
             when {
                 lanMeta is LanDeviceMeta.Relayed -> {
-                    AAText(
+                    UIKitText(
                         "经由「${lanMeta.entry.relayHostName}」中转连接",
-                        font = AAFonts.caption,
+                        font = UIKitFonts.caption,
                         color = c.secondaryLabel,
                         maxLines = 1,
                     )
                 }
                 lanMeta is LanDeviceMeta.Direct -> {
                     val ep = lanMeta.runtime.activeEndpoint?.displayBadgeLabel() ?: "内网直连"
-                    AAText(ep, font = AAFonts.caption, color = c.secondaryLabel, maxLines = 1)
+                    UIKitText(ep, font = UIKitFonts.caption, color = c.secondaryLabel, maxLines = 1)
                 }
                 shared -> {
-                    AAText(
+                    UIKitText(
                         if (ownerHint != null) "由 $ownerHint 共享" else "共享设备",
-                        font = AAFonts.caption,
+                        font = UIKitFonts.caption,
                         color = c.secondaryLabel,
                         maxLines = 1,
                     )
                 }
             }
         }
-        AAText(statusText, font = AAFonts.subheadline, color = if (isWarning) c.orange else c.secondaryLabel)
+        UIKitText(statusText, font = UIKitFonts.subheadline, color = if (isWarning) c.orange else c.secondaryLabel)
         if (selected) {
-            AASymbol("Check", size = 16.dp, tint = c.label)
+            UIKitSymbol("Check", size = 16.dp, tint = c.label)
         }
     }
 }
@@ -1075,8 +1078,8 @@ private fun NewSessionAgentSheet(
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AASheet(visible = visible, onDismiss = onDismiss, allowsLarge = true) {
-        val c = AA.colors
+    ModalSheet(visible = visible, onDismiss = onDismiss, allowsLarge = true) {
+        val c = UIKit.colors
         SheetHeader(title = "选择 Agent") { onDismiss() }
 
         Column(
@@ -1087,9 +1090,9 @@ private fun NewSessionAgentSheet(
                 .padding(horizontal = 20.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            PickerGroupCard(header = deviceName?.takeIf { it.isNotBlank() }) {
+            GroupedSection(header = deviceName?.takeIf { it.isNotBlank() }, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
                 agents.forEachIndexed { idx, agent ->
-                    if (idx > 0) PickerDivider()
+                    if (idx > 0) GroupedDivider(indent = 30.dp)
                     val selected = agent.id == selectedAgentId
                     val (meta, warning) = when {
                         !agent.errorMessage.isNullOrBlank() -> agent.errorMessage!! to true
@@ -1108,20 +1111,20 @@ private fun NewSessionAgentSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        AASymbol(agentSymbolName(agent.id), size = 20.dp, tint = c.label)
-                        AAText(
+                        UIKitSymbol(agentSymbolName(agent.id), size = 20.dp, tint = c.label)
+                        UIKitText(
                             agentDisplayName(agent.id, agent.title),
-                            font = AAFonts.body,
+                            font = UIKitFonts.body,
                             weight = if (selected) 600 else 400,
                             color = c.label,
                             maxLines = 1,
                             modifier = Modifier.weight(1f),
                         )
                         if (meta != null) {
-                            AAText(meta, font = AAFonts.subheadline, color = if (warning) c.orange else c.secondaryLabel, maxLines = 1)
+                            UIKitText(meta, font = UIKitFonts.subheadline, color = if (warning) c.orange else c.secondaryLabel, maxLines = 1)
                         }
                         if (selected) {
-                            AASymbol("Check", size = 16.dp, tint = c.label)
+                            UIKitSymbol("Check", size = 16.dp, tint = c.label)
                         }
                     }
                 }
@@ -1142,8 +1145,8 @@ private fun NewSessionDirectorySheet(
     onCustomPath: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AASheet(visible = visible, onDismiss = onDismiss, allowsLarge = true) {
-        val c = AA.colors
+    ModalSheet(visible = visible, onDismiss = onDismiss, allowsLarge = true) {
+        val c = UIKit.colors
         SheetHeader(title = "选择工作目录") { onDismiss() }
 
         Column(
@@ -1154,7 +1157,7 @@ private fun NewSessionDirectorySheet(
                 .padding(horizontal = 20.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            PickerGroupCard {
+            GroupedSection(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
                 DirectoryChoiceRow(
                     symbol = "MessageSquareText",
                     title = "不选择项目",
@@ -1162,7 +1165,7 @@ private fun NewSessionDirectorySheet(
                     monoTrailing = false,
                     selected = currentChoice == NewSessionDirectoryChoice.NoProject,
                 ) { onSelect(NewSessionDirectoryChoice.NoProject) }
-                PickerDivider()
+                GroupedDivider(indent = 30.dp)
                 DirectoryChoiceRow(
                     symbol = "House",
                     title = "主目录",
@@ -1173,9 +1176,9 @@ private fun NewSessionDirectorySheet(
             }
 
             if (recentProjects.isNotEmpty()) {
-                PickerGroupCard(header = "最近项目") {
+                GroupedSection(header = "最近项目", contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
                     recentProjects.forEachIndexed { idx, proj ->
-                        if (idx > 0) PickerDivider()
+                        if (idx > 0) GroupedDivider(indent = 30.dp)
                         val selected = currentChoice == NewSessionDirectoryChoice.Path(proj.cwd)
                         Row(
                             Modifier
@@ -1185,18 +1188,18 @@ private fun NewSessionDirectorySheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            AASymbol("Folder", size = 18.dp, tint = c.secondaryLabel)
+                            UIKitSymbol("Folder", size = 18.dp, tint = c.secondaryLabel)
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                AAText(proj.name, font = AAFonts.body, weight = if (selected) 600 else 400, color = c.label, maxLines = 1)
-                                AAText(abbreviateHomePath(proj.cwd), font = AAFonts.caption, color = c.secondaryLabel, mono = true, maxLines = 1)
+                                UIKitText(proj.name, font = UIKitFonts.body, weight = if (selected) 600 else 400, color = c.label, maxLines = 1)
+                                UIKitText(abbreviateHomePath(proj.cwd), font = UIKitFonts.caption, color = c.secondaryLabel, mono = true, maxLines = 1)
                             }
-                            if (selected) AASymbol("Check", size = 16.dp, tint = c.label)
+                            if (selected) UIKitSymbol("Check", size = 16.dp, tint = c.label)
                         }
                     }
                 }
             }
 
-            PickerGroupCard {
+            GroupedSection(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -1206,11 +1209,11 @@ private fun NewSessionDirectorySheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    AASymbol("Folder", size = 18.dp, tint = c.secondaryLabel)
-                    AAText("浏览文件夹…", font = AAFonts.body, color = c.label, modifier = Modifier.weight(1f))
-                    AASymbol("ChevronRight", size = 14.dp, tint = c.secondaryLabel)
+                    UIKitSymbol("Folder", size = 18.dp, tint = c.secondaryLabel)
+                    UIKitText("浏览文件夹…", font = UIKitFonts.body, color = c.label, modifier = Modifier.weight(1f))
+                    UIKitSymbol("ChevronRight", size = 14.dp, tint = c.secondaryLabel)
                 }
-                PickerDivider()
+                GroupedDivider(indent = 30.dp)
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -1219,9 +1222,9 @@ private fun NewSessionDirectorySheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    AASymbol("SquareTerminal", size = 18.dp, tint = c.secondaryLabel)
-                    AAText("输入路径…", font = AAFonts.body, color = c.label, modifier = Modifier.weight(1f))
-                    AASymbol("ChevronRight", size = 14.dp, tint = c.secondaryLabel)
+                    UIKitSymbol("SquareTerminal", size = 18.dp, tint = c.secondaryLabel)
+                    UIKitText("输入路径…", font = UIKitFonts.body, color = c.label, modifier = Modifier.weight(1f))
+                    UIKitSymbol("ChevronRight", size = 14.dp, tint = c.secondaryLabel)
                 }
             }
             Spacer(Modifier.height(16.dp))
@@ -1238,7 +1241,7 @@ private fun DirectoryChoiceRow(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     Row(
         Modifier
             .fillMaxWidth()
@@ -1247,10 +1250,10 @@ private fun DirectoryChoiceRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        AASymbol(symbol, size = 18.dp, tint = c.secondaryLabel)
-        AAText(title, font = AAFonts.body, weight = if (selected) 600 else 400, color = c.label, modifier = Modifier.weight(1f))
-        AAText(trailing, font = AAFonts.subheadline, color = c.secondaryLabel, mono = monoTrailing)
-        if (selected) AASymbol("Check", size = 16.dp, tint = c.label)
+        UIKitSymbol(symbol, size = 18.dp, tint = c.secondaryLabel)
+        UIKitText(title, font = UIKitFonts.body, weight = if (selected) 600 else 400, color = c.label, modifier = Modifier.weight(1f))
+        UIKitText(trailing, font = UIKitFonts.subheadline, color = c.secondaryLabel, mono = monoTrailing)
+        if (selected) UIKitSymbol("Check", size = 16.dp, tint = c.label)
     }
 }
 
@@ -1264,8 +1267,8 @@ private fun DeviceDirectoryBrowserSheet(
     onSelectPath: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AASheet(visible = visible, onDismiss = onDismiss, allowsLarge = true, initialLarge = true) {
-        val c = AA.colors
+    ModalSheet(visible = visible, onDismiss = onDismiss, allowsLarge = true, initialLarge = true) {
+        val c = UIKit.colors
         val scope = rememberCoroutineScope()
         var currentPath by remember(visible, deviceId, initialPath) { mutableStateOf(initialPath.ifBlank { "~" }) }
         var resolvedPath by remember(visible, deviceId) { mutableStateOf(initialPath.ifBlank { "~" }) }
@@ -1369,10 +1372,10 @@ private fun DeviceDirectoryBrowserSheet(
                             .background(c.groupedFill),
                         contentAlignment = Alignment.Center,
                     ) {
-                        AASymbol("ArrowLeft", size = 14.dp, tint = c.label)
+                        UIKitSymbol("ArrowLeft", size = 14.dp, tint = c.label)
                     }
                 }
-                AAText(abbreviateHomePath(resolvedPath), font = AAFonts.caption, color = c.label, mono = true, maxLines = 1, modifier = Modifier.weight(1f))
+                UIKitText(abbreviateHomePath(resolvedPath), font = UIKitFonts.caption, color = c.label, mono = true, maxLines = 1, modifier = Modifier.weight(1f))
                 if (!atDrivesRoot && !loading) {
                     Box(
                         Modifier
@@ -1386,13 +1389,13 @@ private fun DeviceDirectoryBrowserSheet(
                             .background(if (showCreateFolder) c.primaryControlBackground else c.groupedFill),
                         contentAlignment = Alignment.Center,
                     ) {
-                        AASymbol("FolderPlus", size = 14.dp, tint = if (showCreateFolder) c.primaryControlForeground else c.label)
+                        UIKitSymbol("FolderPlus", size = 14.dp, tint = if (showCreateFolder) c.primaryControlForeground else c.label)
                     }
                 }
             }
 
             if (showCreateFolder) {
-                PickerGroupCard {
+                GroupedSection(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
                     Column(
                         Modifier
                             .fillMaxWidth()
@@ -1404,10 +1407,10 @@ private fun DeviceDirectoryBrowserSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            AASymbol("FolderPlus", size = 18.dp, tint = c.secondaryLabel)
+                            UIKitSymbol("FolderPlus", size = 18.dp, tint = c.secondaryLabel)
                             Box(Modifier.weight(1f)) {
                                 if (newFolderName.isEmpty()) {
-                                    AAText("输入文件夹名称", font = AAFonts.body, color = c.tertiaryLabel)
+                                    UIKitText("输入文件夹名称", font = UIKitFonts.body, color = c.tertiaryLabel)
                                 }
                                 BasicTextField(
                                     value = newFolderName,
@@ -1417,7 +1420,7 @@ private fun DeviceDirectoryBrowserSheet(
                                     },
                                     enabled = !creatingFolder,
                                     singleLine = true,
-                                    textStyle = AAFonts.body.style(color = c.label),
+                                    textStyle = UIKitFonts.body.style(color = c.label),
                                     cursorBrush = SolidColor(c.label),
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                                     keyboardActions = KeyboardActions(onDone = { submitCreateFolder() }),
@@ -1425,20 +1428,20 @@ private fun DeviceDirectoryBrowserSheet(
                                 )
                             }
                             if (creatingFolder) {
-                                AASpinner(16.dp)
+                                UIKitSpinner(16.dp)
                             } else {
                                 GlassButton(
                                     title = "创建",
                                     prominent = true,
                                     enabled = newFolderName.isNotBlank(),
                                     height = 34.dp,
-                                    font = AAFonts.footnote,
+                                    font = UIKitFonts.footnote,
                                     onClick = { submitCreateFolder() },
                                 )
                             }
                         }
                         if (createError != null) {
-                            AAText(createError!!, font = AAFonts.caption, color = c.red)
+                            UIKitText(createError!!, font = UIKitFonts.caption, color = c.red)
                         }
                     }
                 }
@@ -1446,25 +1449,25 @@ private fun DeviceDirectoryBrowserSheet(
 
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {
-                    loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { AASpinner(20.dp) }
+                    loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { UIKitSpinner(20.dp) }
                     loadError != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.padding(horizontal = 16.dp),
                         ) {
-                            AAText(loadError!!, font = AAFonts.footnote, color = c.red, align = TextAlign.Center)
+                            UIKitText(loadError!!, font = UIKitFonts.footnote, color = c.red, align = TextAlign.Center)
                             GlassButton(
                                 title = "重试",
                                 symbol = "RefreshCw",
                                 height = 40.dp,
-                                font = AAFonts.footnote,
+                                font = UIKitFonts.footnote,
                                 onClick = { reloadNonce += 1 },
                             )
                         }
                     }
                     entries.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        AAText("此目录下没有子文件夹", font = AAFonts.subheadline, color = c.secondaryLabel)
+                        UIKitText("此目录下没有子文件夹", font = UIKitFonts.subheadline, color = c.secondaryLabel)
                     }
                     else -> Column(
                         Modifier
@@ -1472,9 +1475,9 @@ private fun DeviceDirectoryBrowserSheet(
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        PickerGroupCard {
+                        GroupedSection(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
                             entries.forEachIndexed { idx, entry ->
-                                if (idx > 0) PickerDivider()
+                                if (idx > 0) GroupedDivider(indent = 30.dp)
                                 Row(
                                     Modifier
                                         .fillMaxWidth()
@@ -1483,9 +1486,9 @@ private fun DeviceDirectoryBrowserSheet(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    AASymbol("Folder", size = 18.dp, tint = c.secondaryLabel)
-                                    AAText(entry.name, font = AAFonts.body, color = c.label, maxLines = 1, modifier = Modifier.weight(1f))
-                                    AASymbol("ChevronRight", size = 14.dp, tint = c.tertiaryLabel)
+                                    UIKitSymbol("Folder", size = 18.dp, tint = c.secondaryLabel)
+                                    UIKitText(entry.name, font = UIKitFonts.body, color = c.label, maxLines = 1, modifier = Modifier.weight(1f))
+                                    UIKitSymbol("ChevronRight", size = 14.dp, tint = c.tertiaryLabel)
                                 }
                             }
                         }
@@ -1514,29 +1517,6 @@ private fun joinChildDirPath(parentPath: String, name: String): String {
     }
     if (parentPath == "/") return "/$name"
     return "${parentPath.trimEnd('/')}/$name"
-}
-
-@Composable
-private fun PickerGroupCard(header: String? = null, content: @Composable () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (header != null) {
-            AAText(header, font = AAFonts.footnote, weight = 600, color = AA.colors.secondaryLabel, modifier = Modifier.padding(horizontal = 8.dp))
-        }
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
-                .background(AA.colors.sheetCard)
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-        ) {
-            content()
-        }
-    }
-}
-
-@Composable
-private fun PickerDivider(indent: androidx.compose.ui.unit.Dp = 30.dp) {
-    AAHairline(indent = indent)
 }
 
 internal fun agentSymbolName(agentId: String): String =

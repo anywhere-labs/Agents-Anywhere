@@ -60,6 +60,7 @@ fun GroupedSection(
     header: String? = null,
     footer: String? = null,
     cornerRadius: Dp = UIKitMetrics.sheetCardCornerRadius,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = UIKit.colors
@@ -77,7 +78,8 @@ fun GroupedSection(
             Modifier
                 .fillMaxWidth()
                 .clip(continuousRect(cornerRadius))
-                .background(c.sheetCard),
+                .background(c.sheetCard)
+                .padding(contentPadding),
             content = content,
         )
         if (!footer.isNullOrBlank()) {

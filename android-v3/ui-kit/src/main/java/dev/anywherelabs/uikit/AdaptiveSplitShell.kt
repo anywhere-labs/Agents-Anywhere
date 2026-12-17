@@ -65,7 +65,7 @@ data class SidebarSurface(
 val LocalSidebarSurface = staticCompositionLocalOf<SidebarSurface?> { null }
 
 /**
- * Pure fling/settle decision for the phone slide-over drawer (unit-tested in `:app:testDebugUnitTest`):
+ * Pure fling/settle decision for the phone slide-over drawer (unit-tested in `:ui-kit:testDebugUnitTest`):
  * - Any brisk swipe exceeding [flingThresholdPxPerSec] commits immediately in the swipe direction
  *   even if the finger only travelled a short distance (never bounces back on fast flicks).
  * - Slow drags project momentum smoothly with gentle directional forgiveness (`38%` to open, `62%` to stay open).
