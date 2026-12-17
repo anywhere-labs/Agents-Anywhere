@@ -323,7 +323,7 @@ export function PairDeviceDialog({
           </div>
         ) : !challenge ? (
           <div className="min-w-0 space-y-4">
-            <div className="space-y-3 rounded-2xl bg-background px-5 py-7 text-center">
+            <div className="space-y-3 rounded-2xl bg-card px-5 py-7 text-center">
               <LoaderCircleIcon className="mx-auto size-7 animate-spin text-muted-foreground" />
               <div className="space-y-1">
                 <p className="text-sm font-medium text-foreground">
@@ -352,7 +352,7 @@ export function PairDeviceDialog({
             </div>
 
             {pairingId && (
-              <div className="rounded-xl bg-background px-3.5 py-2.5 text-xs">
+              <div className="rounded-2xl bg-card px-3.5 py-2.5 text-xs">
                 <button
                   type="button"
                   onClick={() => setShowCliHelp((v) => !v)}
@@ -368,7 +368,7 @@ export function PairDeviceDialog({
                   <div className="mt-2 space-y-2.5 border-t border-border pt-2.5">
                     <div className="space-y-1">
                       <p className="text-muted-foreground">{t("devices.sasCliInteractiveHint")}</p>
-                      <div className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-card px-2.5 py-1.5 font-mono text-foreground">
+                      <div className="flex items-center justify-between gap-2 rounded-lg bg-muted/70 px-2.5 py-1.5 font-mono text-foreground">
                         <code className="min-w-0 truncate select-all">anywhere-cli pair</code>
                         <CopyButton
                           value="anywhere-cli pair"
@@ -381,7 +381,7 @@ export function PairDeviceDialog({
                     </div>
                     <div className="space-y-1">
                       <p className="text-muted-foreground">{t("devices.sasCliNonInteractiveHint")}</p>
-                      <div className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-card px-2.5 py-1.5 font-mono text-muted-foreground">
+                      <div className="flex items-center justify-between gap-2 rounded-lg bg-muted/70 px-2.5 py-1.5 font-mono text-muted-foreground">
                         <code className="min-w-0 truncate select-all">anywhere-cli pair allow</code>
                         <CopyButton
                           value="anywhere-cli pair allow"
@@ -405,7 +405,7 @@ export function PairDeviceDialog({
           </div>
         ) : (
           <div className="min-w-0 space-y-4">
-            <div className="space-y-2.5 rounded-2xl bg-background px-5 py-6 text-center">
+            <div className="space-y-2.5 rounded-2xl bg-card px-5 py-6 text-center">
               <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
                 {t("devices.sasCodeLabel")}
               </p>
@@ -443,13 +443,13 @@ export function PairDeviceDialog({
                 <ChevronDownIcon className={`size-3.5 transition-transform ${showFingerprint ? "rotate-180" : ""}`} />
               </button>
               {showFingerprint && (
-                <p className="rounded-lg bg-background px-3 py-2 font-mono break-all text-muted-foreground">
+                <p className="rounded-lg bg-card px-3 py-2 font-mono break-all text-muted-foreground">
                   {challenge.fingerprint}
                 </p>
               )}
             </div>
 
-            <div className="rounded-xl bg-background px-3.5 py-2.5 text-xs">
+            <div className="rounded-2xl bg-card px-3.5 py-2.5 text-xs">
               <button
                 type="button"
                 onClick={() => setShowCliHelp((v) => !v)}
@@ -464,7 +464,7 @@ export function PairDeviceDialog({
               {showCliHelp && (
                 <div className="mt-2 space-y-1.5 border-t border-border pt-2.5">
                   <p className="text-muted-foreground">{t("devices.sasCliApproveHint")}</p>
-                  <div className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-card px-2.5 py-1.5 font-mono text-foreground">
+                  <div className="flex items-center justify-between gap-2 rounded-lg bg-muted/70 px-2.5 py-1.5 font-mono text-foreground">
                     <code className="min-w-0 break-all select-all">
                       anywhere-cli pair approve --code {challenge.sasCode}
                     </code>

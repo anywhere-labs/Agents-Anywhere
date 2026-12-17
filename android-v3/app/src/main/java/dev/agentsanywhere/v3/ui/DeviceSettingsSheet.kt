@@ -68,6 +68,7 @@ import dev.agentsanywhere.v3.design.GlassButton
 import dev.agentsanywhere.v3.design.LocalDark
 import dev.agentsanywhere.v3.design.LocalWebBackdrop
 import dev.agentsanywhere.v3.design.Press
+import dev.agentsanywhere.v3.design.SheetHeader
 import dev.agentsanywhere.v3.design.SheetLargeTitleHeader
 import dev.agentsanywhere.v3.design.SheetSubpageHeader
 import dev.agentsanywhere.v3.design.ContinuousCapsule
@@ -325,6 +326,16 @@ fun DeviceSettingsSheet(
 
                 lanMeta is LanDeviceMeta.Direct && section == DeviceSettingsSection.GENERAL -> {
                     LanDirectGeneralSection(
+                        state = state,
+                        meta = lanMeta,
+                        device = device,
+                        deviceName = deviceName,
+                        resolvedColor = resolvedColor,
+                    )
+                }
+
+                lanMeta is LanDeviceMeta.Relayed && section == DeviceSettingsSection.GENERAL -> {
+                    LanRelayedGeneralSection(
                         state = state,
                         meta = lanMeta,
                         device = device,
@@ -661,16 +672,16 @@ private fun CollaboratorGeneralSection(
     }
 
     if (leaveConfirmOpen) {
-        NativeConfirmDialog(
+        AALiquidConfirmDialog(
             title = "退出「$deviceName」的共享？",
-            message = "退出后你将无法再访问这台电脑，本端保存的加密配对记录也会一并清除。",
+            message = "退出后你将无法再访问这台电脑，本端保存的加密配对记录也会一并清除。不会影响电脑上的本地代码和历史对话。",
             confirmLabel = "退出共享",
             cancelLabel = "取消",
             destructive = true,
             busy = leaving,
             onDismiss = { if (!leaving) leaveConfirmOpen = false },
             onConfirm = {
-                if (leaving) return@NativeConfirmDialog
+                if (leaving) return@AALiquidConfirmDialog
                 leaving = true
                 scope.launch {
                     try {
@@ -828,7 +839,7 @@ private fun OwnerSharingSection(
 
     fun formatShareError(err: Throwable, fallback: String): String =
         if (err is ControlHttpException && err.isNotFound) {
-            "当前服务端暂未启用设备共享接口，请确认服务端已升级至支持设备共享的版本。"
+            "当前服务器暂不支持设备共享功能。"
         } else {
             err.message?.takeIf { it.isNotBlank() } ?: fallback
         }
@@ -1212,60 +1223,59 @@ private fun OwnerSharingSection(
     }
 
     // Secondary Modal: Create Share Link (expiry-only; reusable max_uses = 20)
-    if (createModalOpen) {
-        CreateShareLinkModal(
-            expiryHours = expiryHours,
-            creating = creating,
-            createdShareUrl = createdShareUrl,
-            onExpiryChange = { expiryHours = it },
-            onCreate = {
-                if (creating) return@CreateShareLinkModal
-                creating = true
-                scope.launch {
-                    try {
-                        val resp = state.createDeviceShareInvite(
-                            deviceId = deviceId,
-                            expiresInHours = expiryHours,
-                            maxUses = DeviceSync.REUSABLE_SHARE_INVITE_MAX_USES,
-                        )
-                        createdShareUrl = resp.shareUrl
-                        invites = listOf(resp.invite) + invites.filterNot { it.inviteId == resp.invite.inviteId }
-                        state.showToast("已生成分享链接。", "success")
-                    } catch (err: Throwable) {
-                        state.showToast(formatShareError(err, "生成分享链接失败"), "danger")
-                    } finally {
-                        creating = false
-                    }
+    CreateShareLinkSheet(
+        visible = createModalOpen,
+        expiryHours = expiryHours,
+        creating = creating,
+        createdShareUrl = createdShareUrl,
+        onExpiryChange = { expiryHours = it },
+        onCreate = {
+            if (creating) return@CreateShareLinkSheet
+            creating = true
+            scope.launch {
+                try {
+                    val resp = state.createDeviceShareInvite(
+                        deviceId = deviceId,
+                        expiresInHours = expiryHours,
+                        maxUses = DeviceSync.REUSABLE_SHARE_INVITE_MAX_USES,
+                    )
+                    createdShareUrl = resp.shareUrl
+                    invites = listOf(resp.invite) + invites.filterNot { it.inviteId == resp.invite.inviteId }
+                    state.showToast("已生成分享链接。", "success")
+                } catch (err: Throwable) {
+                    state.showToast(formatShareError(err, "生成分享链接失败"), "danger")
+                } finally {
+                    creating = false
                 }
-            },
-            onCopy = { url ->
-                state.copyToClipboard(url)
-                state.showToast("已复制邀请链接", "success")
-            },
-            onSystemShare = { url ->
-                val intent = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT, url)
-                }
-                runCatching { ctx.startActivity(Intent.createChooser(intent, "分享设备邀请链接")) }
-            },
-            onCreateAnother = { createdShareUrl = null },
-            onDismiss = { if (!creating) createModalOpen = false },
-        )
-    }
+            }
+        },
+        onCopy = { url ->
+            state.copyToClipboard(url)
+            state.showToast("已复制邀请链接", "success")
+        },
+        onSystemShare = { url ->
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, url)
+            }
+            runCatching { ctx.startActivity(Intent.createChooser(intent, "分享设备邀请链接")) }
+        },
+        onCreateAnother = { createdShareUrl = null },
+        onDismiss = { if (!creating) createModalOpen = false },
+    )
 
     // Disable-all confirmation dialog when turning OFF master switch with active collaborators/links
     if (disableConfirmOpen) {
-        NativeConfirmDialog(
+        AALiquidConfirmDialog(
             title = "关闭这台电脑的共享？",
-            message = "关闭后将立即断开并移除所有已加入的协作者，并撤销全部有效邀请链接。再次开启时需重新生成链接邀请。",
+            message = "关闭后将立即断开并移除所有已加入的协作者，并撤销全部有效邀请链接。你的本地代码和历史对话不会受影响，再次开启时重新生成链接即可。",
             confirmLabel = "关闭共享",
             cancelLabel = "取消",
             destructive = true,
             busy = disabling,
             onDismiss = { if (!disabling) disableConfirmOpen = false },
             onConfirm = {
-                if (disabling) return@NativeConfirmDialog
+                if (disabling) return@AALiquidConfirmDialog
                 disabling = true
                 scope.launch {
                     try {
@@ -1299,16 +1309,16 @@ private fun OwnerSharingSection(
 
     removingMember?.let { member ->
         val display = member.guestDisplayName.ifBlank { member.guestEmail ?: member.guestUserId }
-        NativeConfirmDialog(
+        AALiquidConfirmDialog(
             title = "移除协作者「$display」？",
-            message = "移除后，对方将立即断开连接并无法再访问这台电脑上的对话、文件和终端。",
+            message = "移除后，对方将立即断开连接并无法再访问这台电脑上的对话、文件和终端。你的本地代码和历史对话不会受影响。",
             confirmLabel = "移除协作者",
             cancelLabel = "取消",
             destructive = true,
             busy = removingBusy,
             onDismiss = { if (!removingBusy) removingMember = null },
             onConfirm = {
-                if (removingBusy) return@NativeConfirmDialog
+                if (removingBusy) return@AALiquidConfirmDialog
                 removingBusy = true
                 scope.launch {
                     try {
@@ -1333,7 +1343,8 @@ private fun OwnerSharingSection(
 }
 
 @Composable
-private fun CreateShareLinkModal(
+private fun CreateShareLinkSheet(
+    visible: Boolean,
     expiryHours: Int,
     creating: Boolean,
     createdShareUrl: String?,
@@ -1344,64 +1355,63 @@ private fun CreateShareLinkModal(
     onCreateAnother: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val c = AA.colors
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+    AASheet(
+        visible = visible,
+        onDismiss = onDismiss,
+        allowsMedium = true,
+        allowsLarge = false,
+        dismissible = !creating,
+    ) {
+        val c = AA.colors
+        SheetHeader(title = "生成分享链接") { if (!creating) onDismiss() }
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(continuousRect(24.dp))
-                .background(c.sheetBackgroundOpaque)
-                .padding(22.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = AAMetrics.sheetContentPadding, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                AAText("生成分享链接", font = AAFonts.headline, color = c.label)
-                AAText(
-                    "链接仅控制何时失效，有效期内可多次接受；成员加入后不会随链接过期而自动失效。",
-                    font = AAFonts.footnote,
-                    color = c.secondaryLabel,
-                )
-            }
+            AAText(
+                "链接仅控制何时失效，有效期内可多次接受；成员加入后不会随链接过期而自动失效。",
+                font = AAFonts.footnote,
+                color = c.secondaryLabel,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
 
             if (createdShareUrl != null) {
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .clip(continuousRect(16.dp))
-                        .background(c.green.copy(alpha = 0.10f))
-                        .border(1.dp, c.green.copy(alpha = 0.28f), continuousRect(16.dp))
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                        .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                        .background(c.sheetCard)
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    AAText("邀请链接（请仅发给可信任的人）", font = AAFonts.caption, weight = 600, color = c.green)
-                    AAText(createdShareUrl, font = AAFonts.caption, color = c.label, mono = true, maxLines = 4)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            Modifier
-                                .weight(1f)
-                                .height(36.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(c.background)
-                                .pressable(Press.Dim) { onCopy(createdShareUrl) },
-                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            AASymbol("Copy", size = 14.dp, tint = c.label)
-                            AAText("复制链接", font = AAFonts.footnote, weight = 600, color = c.label)
-                        }
-                        Row(
-                            Modifier
-                                .weight(1f)
-                                .height(36.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(c.background)
-                                .pressable(Press.Dim) { onSystemShare(createdShareUrl) },
-                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            AASymbol("Share2", size = 14.dp, tint = c.label)
-                            AAText("分享", font = AAFonts.footnote, weight = 600, color = c.label)
-                        }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        AASymbol("CircleCheck", size = 15.dp, tint = c.green)
+                        AAText("邀请链接已生成（请仅发给可信任的人）", font = AAFonts.footnote, weight = 600, color = c.label)
+                    }
+                    AAText(createdShareUrl, font = AAFonts.caption, color = c.secondaryLabel, mono = true, maxLines = 4)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        GlassButton(
+                            title = "复制链接",
+                            symbol = "Copy",
+                            height = 42.dp,
+                            font = AAFonts.footnote,
+                            modifier = Modifier.weight(1f),
+                            onClick = { onCopy(createdShareUrl) },
+                        )
+                        GlassButton(
+                            title = "分享",
+                            symbol = "Share2",
+                            height = 42.dp,
+                            font = AAFonts.footnote,
+                            modifier = Modifier.weight(1f),
+                            onClick = { onSystemShare(createdShareUrl) },
+                        )
                     }
                 }
 
@@ -1409,21 +1419,20 @@ private fun CreateShareLinkModal(
                     "请仅将链接发给可信任的人。随时可在此撤销链接或移除协作者。",
                     font = AAFonts.caption,
                     color = c.secondaryLabel,
+                    modifier = Modifier.padding(horizontal = 4.dp),
                 )
 
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     GlassButton(
                         title = "完成",
                         prominent = true,
-                        height = 44.dp,
-                        font = AAFonts.subheadline,
+                        height = AAMetrics.glassButtonHeight,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = onDismiss,
                     )
                     GlassButton(
                         title = "再生成一个",
-                        height = 44.dp,
-                        font = AAFonts.subheadline,
+                        height = AAMetrics.glassButtonHeight,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = onCreateAnother,
                     )
@@ -1432,9 +1441,9 @@ private fun CreateShareLinkModal(
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .clip(continuousRect(16.dp))
+                        .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
                         .background(c.sheetCard)
-                        .padding(14.dp),
+                        .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     AAText("链接有效期", font = AAFonts.caption, weight = 500, color = c.secondaryLabel)
@@ -1454,6 +1463,7 @@ private fun CreateShareLinkModal(
                     "请仅将链接发给可信任的人。随时可在此撤销链接或移除协作者。",
                     font = AAFonts.caption,
                     color = c.secondaryLabel,
+                    modifier = Modifier.padding(horizontal = 4.dp),
                 )
 
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1463,21 +1473,20 @@ private fun CreateShareLinkModal(
                         prominent = true,
                         loading = creating,
                         enabled = !creating,
-                        height = 44.dp,
-                        font = AAFonts.subheadline,
+                        height = AAMetrics.glassButtonHeight,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = onCreate,
                     )
                     GlassButton(
                         title = "取消",
                         enabled = !creating,
-                        height = 44.dp,
-                        font = AAFonts.subheadline,
+                        height = AAMetrics.glassButtonHeight,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = onDismiss,
                     )
                 }
             }
+            Spacer(Modifier.height(12.dp))
         }
     }
 }
@@ -1659,54 +1668,6 @@ private fun OptionChipPill(
 }
 
 @Composable
-private fun NativeConfirmDialog(
-    title: String,
-    message: String,
-    confirmLabel: String,
-    cancelLabel: String,
-    destructive: Boolean,
-    busy: Boolean,
-    onDismiss: () -> Unit,
-    onConfirm: () -> Unit,
-) {
-    val c = AA.colors
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(continuousRect(24.dp))
-                .background(c.sheetBackgroundOpaque)
-                .padding(22.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            AAText(title, font = AAFonts.headline, color = c.label)
-            AAText(message, font = AAFonts.subheadline, color = c.secondaryLabel)
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                GlassButton(
-                    title = confirmLabel,
-                    prominent = true,
-                    destructive = destructive,
-                    loading = busy,
-                    enabled = !busy,
-                    height = 44.dp,
-                    font = AAFonts.subheadline,
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = onConfirm,
-                )
-                GlassButton(
-                    title = cancelLabel,
-                    enabled = !busy,
-                    height = 44.dp,
-                    font = AAFonts.subheadline,
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = onDismiss,
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun HiddenNoticeCard(symbol: String, text: String) {
     val c = AA.colors
     Row(
@@ -1870,21 +1831,24 @@ private fun LanRelayedConnectionSection(
             }
         }
 
-        // Primary one-tap jump straight into host's Local Direct settings (Spec §7.3)
+        // Primary actions: only offer host's Local Direct settings jump when relayed via cloud host
+        // (direct LAN hosts expose General + Hidden only, no separate Local Direct settings section).
         Column(
             Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            GlassButton(
-                title = "前往「${entry.relayHostName}」的本地直连设置",
-                symbol = "Wifi",
-                prominent = true,
-                height = 46.dp,
-                modifier = Modifier.fillMaxWidth(),
-                onClick = {
-                    state.openDeviceSettings(entry.relayHostDeviceId, DeviceSettingsSection.LAN_CONNECTION)
-                },
-            )
+            if (entry.viaCloud) {
+                GlassButton(
+                    title = "前往「${entry.relayHostName}」的本地直连设置",
+                    symbol = "Wifi",
+                    prominent = true,
+                    height = 46.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        state.openDeviceSettings(entry.relayHostDeviceId, DeviceSettingsSection.LAN_CONNECTION)
+                    },
+                )
+            }
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1907,6 +1871,124 @@ private fun LanRelayedConnectionSection(
                     },
                 )
             }
+        }
+
+        Spacer(Modifier.height(16.dp))
+    }
+}
+
+// ── LAN Relayed General Settings (1:1 iOS `LanDeviceGeneralView` for relayed peers) ──
+
+@Composable
+private fun LanRelayedGeneralSection(
+    state: AppState,
+    meta: LanDeviceMeta.Relayed,
+    device: ListDevicesResponseDeviceRecord?,
+    deviceName: String,
+    resolvedColor: String?,
+) {
+    val c = AA.colors
+    val dark = LocalDark.current
+    val scope = rememberCoroutineScope()
+    val entry = meta.entry
+    val deviceId = entry.peerDeviceId
+    val online = device?.presence == "online"
+    val effectiveSwatch = NotificationDeviceColor.resolve(deviceId, resolvedColor)
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = AAMetrics.sheetContentPadding, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            AAText("设备信息", font = AAFonts.subheadline, weight = 500, color = c.secondaryLabel, modifier = Modifier.padding(horizontal = 4.dp))
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                    .background(c.sheetCard),
+            ) {
+                DeviceInfoKeyValueRow("名称", deviceName)
+                AAHairline(indent = 18.dp)
+                DeviceInfoKeyValueRow("状态", if (online) "在线" else "离线")
+                AAHairline(indent = 18.dp)
+                DeviceInfoKeyValueRow("中转主机", entry.relayHostName)
+                AAHairline(indent = 18.dp)
+                DeviceInfoKeyValueRow("连接方式", if (entry.viaCloud) "账号中转" else "局域网中转")
+                entry.platform?.takeIf { it.isNotBlank() }?.let { plat ->
+                    AAHairline(indent = 18.dp)
+                    DeviceInfoKeyValueRow("系统平台", formatDevicePlatform(plat))
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            AAText("设备标识色", font = AAFonts.subheadline, weight = 500, color = c.secondaryLabel, modifier = Modifier.padding(horizontal = 4.dp))
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                    .background(c.sheetCard)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                val rows = NotificationDeviceColor.paletteOrder.chunked(8)
+                for (rowColors in rows) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        for (swatch in rowColors) {
+                            val selected = effectiveSwatch == swatch
+                            val fill = Color(swatch.uiArgb(dark))
+                            Box(
+                                Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .then(
+                                        if (selected) Modifier.border(2.dp, c.label, CircleShape).padding(3.dp)
+                                        else Modifier.padding(3.dp),
+                                    )
+                                    .clip(CircleShape)
+                                    .background(fill)
+                                    .pressable(Press.Dim, enabled = online, label = swatch.wire) {
+                                        scope.launch {
+                                            runCatching {
+                                                state.updateDeviceAppearance(deviceId, hasColor = true, color = swatch.wire)
+                                            }.onFailure {
+                                                state.showToast("更新标识色失败，请稍后重试", "danger")
+                                            }
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (selected) {
+                                    AASymbol("Check", size = 12.dp, tint = Color.White)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (!online) {
+                    AAText("设备当前离线，上线后即可修改标识色。", font = AAFonts.caption, color = c.secondaryLabel)
+                }
+            }
+        }
+
+        if (entry.viaCloud) {
+            GlassButton(
+                title = "前往「${entry.relayHostName}」的本地直连设置",
+                symbol = "Wifi",
+                prominent = true,
+                height = AAMetrics.glassButtonHeight,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    state.openDeviceSettings(entry.relayHostDeviceId, DeviceSettingsSection.LAN_CONNECTION)
+                },
+            )
         }
 
         Spacer(Modifier.height(16.dp))
@@ -2081,25 +2163,16 @@ private fun LanDirectGeneralSection(
             }
         }
 
-        // Disconnect action (1:1 iOS `LanDeviceGeneralView`)
+        // Disconnect action (1:1 iOS `LanDeviceGeneralView` — standalone GlassButton without redundant card wrapper)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
-                    .background(c.sheetCard)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                GlassButton(
-                    title = "断开连接",
-                    symbol = "WifiOff",
-                    destructive = true,
-                    height = 44.dp,
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = { disconnectConfirmOpen = true },
-                )
-            }
+            GlassButton(
+                title = "断开连接",
+                symbol = "WifiOff",
+                destructive = true,
+                height = AAMetrics.glassButtonHeight,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { disconnectConfirmOpen = true },
+            )
             AAText(
                 "将断开与这台电脑的局域网加密连接并清除本地连接状态，随后返回登录页。不会删除电脑上的项目和对话。",
                 font = AAFonts.footnote,
@@ -2112,7 +2185,7 @@ private fun LanDirectGeneralSection(
     }
 
     if (disconnectConfirmOpen) {
-        NativeConfirmDialog(
+        AALiquidConfirmDialog(
             title = "断开与「$deviceName」的连接？",
             message = "将断开与这台电脑的局域网加密连接并清除本地连接状态，随后返回登录页。不会删除电脑上的项目和对话。",
             confirmLabel = "断开连接",

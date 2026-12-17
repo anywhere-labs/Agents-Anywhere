@@ -656,7 +656,7 @@ export const zhCN: Messages = {
   "settings.signpost.statusEncrypted": "端到端加密",
   "settings.signpost.statusStandard": "标准保护",
   "settings.signpost.statusLocalOnly": "仅本机使用",
-  "settings.signpost.multiDeviceHint": "在侧栏选择对应设备后，点击右上角齿轮进入设备设置。",
+  "settings.signpost.multiDeviceHint": "前往任一电脑的设备页面，即可管理该电脑的设备设置。",
   "settings.signpost.generalToDeviceDesc": "这台电脑的远程访问、保护级别、休眠与默认目录在设备设置中管理。",
   "settings.signpost.syncPinToDeviceDesc": "想为某台电脑开启远程连接端到端加密？请前往该电脑的「设备设置 › 远程与加密」。",
   "settings.signpost.mcpToDeviceDesc": "每台电脑是否允许外部工具与 Orches CLI 控制，在各自设备的「外部控制」中独立开关。",

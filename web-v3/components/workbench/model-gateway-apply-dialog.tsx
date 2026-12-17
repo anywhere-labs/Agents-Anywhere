@@ -853,7 +853,7 @@ export function ModelGatewayApplyDialog({
               {profileActiveEndpoints.map((ep) => (
                 <span
                   key={ep.format}
-                  className="rounded-md border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground"
+                  className="rounded-md bg-secondary px-2 py-0.5 text-xs font-medium text-muted-foreground"
                 >
                   {formatShortLabel(ep.format)}
                 </span>
@@ -880,7 +880,7 @@ export function ModelGatewayApplyDialog({
           {hasOutdated && (
             <div
               role="status"
-              className="flex items-start gap-2.5 rounded-xl border border-warning/35 bg-warning/10 px-3.5 py-2.5 text-xs text-warning"
+              className="flex items-start gap-2.5 rounded-2xl bg-warning/10 px-4 py-3 text-xs text-warning"
             >
               <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
               <span className="leading-relaxed">
@@ -894,14 +894,14 @@ export function ModelGatewayApplyDialog({
           {loading ? (
             <div role="status" aria-busy="true" className="space-y-3">
               <p className="text-xs text-muted-foreground">{t("providers.matrixLoading")}</p>
-              <div aria-hidden="true" className="space-y-2.5 rounded-2xl border border-border bg-card p-4">
+              <div aria-hidden="true" className="space-y-2.5 rounded-2xl bg-card p-4">
                 <Skeleton className="h-4 w-40 rounded-full bg-foreground/10" />
                 <Skeleton className="h-9 w-full rounded-xl bg-foreground/10" />
                 <Skeleton className="h-9 w-full rounded-xl bg-foreground/10" />
               </div>
             </div>
           ) : sortedOnlineDevices.length === 0 && offlineDevices.length === 0 ? (
-            <div className="rounded-2xl border border-border bg-card px-4 py-6 text-center text-sm text-muted-foreground">
+            <div className="rounded-2xl bg-card px-4 py-6 text-center text-sm text-muted-foreground">
               {t("providers.matrixNoDevices")}
             </div>
           ) : (
@@ -912,19 +912,19 @@ export function ModelGatewayApplyDialog({
                 return (
                   <section
                     key={device.id}
-                    className="overflow-hidden rounded-2xl border border-border bg-card"
+                    className="overflow-hidden rounded-2xl bg-card"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 px-4 py-2.5">
                       <div className="flex min-w-0 items-center gap-2">
                         <LaptopIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                         <span className="truncate text-sm font-medium text-foreground">{device.name}</span>
                         {isLocal && (
-                          <Badge variant="secondary" className="h-4.5 px-1.5 text-[10px] font-normal">
+                          <Badge variant="secondary" className="h-5 px-2 text-xs font-normal">
                             {t("providers.matrixThisComputer")}
                           </Badge>
                         )}
                         {isLegacy && (
-                          <Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal text-muted-foreground">
+                          <Badge variant="outline" className="h-5 px-2 text-xs font-normal text-muted-foreground">
                             {t("gateway.syncStatusLegacy")}
                           </Badge>
                         )}
@@ -1020,12 +1020,12 @@ export function ModelGatewayApplyDialog({
                                           {agentDisplayName(config.agent_id)}
                                         </span>
                                         {config.mode === "official_auth" ? (
-                                          <Badge variant="secondary" className="h-4.5 gap-1 px-1.5 text-[10px] font-normal">
+                                          <Badge variant="secondary" className="h-5 gap-1 px-2 text-xs font-normal">
                                             <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
                                             {t("gateway.modeOfficialAuth")}
                                           </Badge>
                                         ) : config.mode === "aa_profile" ? (
-                                          <Badge variant="secondary" className="h-4.5 max-w-44 gap-1 px-1.5 text-[10px] font-normal">
+                                          <Badge variant="secondary" className="h-5 max-w-44 gap-1 px-2 text-xs font-normal">
                                             <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden="true" />
                                             <span className="truncate">
                                               {config.default_model
@@ -1039,16 +1039,16 @@ export function ModelGatewayApplyDialog({
                                           <Badge
                                             variant="warning"
                                             title={config.proxy_url ?? config.base_url ?? undefined}
-                                            className="h-4.5 px-1.5 text-[10px] font-normal"
+                                            className="h-5 px-2 text-xs font-normal"
                                           >
                                             {t("gateway.modeExternalProxy")}
                                           </Badge>
                                         ) : config.mode === "custom_external" ? (
-                                          <Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal text-muted-foreground">
+                                          <Badge variant="outline" className="h-5 px-2 text-xs font-normal text-muted-foreground">
                                             {t("gateway.modeCustomExternal")}
                                           </Badge>
                                         ) : (
-                                          <span className="text-[11px] text-muted-foreground">
+                                          <span className="text-xs text-muted-foreground">
                                             {t("gateway.modeUnconfigured")}
                                           </span>
                                         )}
@@ -1135,7 +1135,7 @@ export function ModelGatewayApplyDialog({
                                                 [row.rowKey]: !prev[row.rowKey],
                                               }))
                                             }
-                                            className="h-7 gap-1 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+                                            className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
                                           >
                                             <SlidersHorizontalIcon className="size-3" aria-hidden="true" />
                                             <span className="max-w-32 truncate">{vendorSummary}</span>
@@ -1194,24 +1194,24 @@ export function ModelGatewayApplyDialog({
                                       {agentDisplayName(row.agent.agent_id)}
                                     </span>
                                     {reason === "proxy" ? (
-                                      <Badge variant="warning" className="h-4.5 px-1.5 text-[10px] font-normal">
+                                      <Badge variant="warning" className="h-5 px-2 text-xs font-normal">
                                         {t("providers.matrixStatusProxyLocked")}
                                       </Badge>
                                     ) : row.drift?.outdated ? (
-                                      <Badge variant="warning" className="h-4.5 px-1.5 text-[10px] font-normal">
+                                      <Badge variant="warning" className="h-5 px-2 text-xs font-normal">
                                         {t("providers.matrixStatusOutdated")}
                                       </Badge>
                                     ) : row.binding?.is_current ? (
-                                      <Badge variant="secondary" className="h-4.5 gap-1 px-1.5 text-[10px] font-normal">
+                                      <Badge variant="secondary" className="h-5 gap-1 px-2 text-xs font-normal">
                                         <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
                                         {t("providers.matrixStatusActive")}
                                       </Badge>
                                     ) : row.binding ? (
-                                      <Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal text-muted-foreground">
+                                      <Badge variant="outline" className="h-5 px-2 text-xs font-normal text-muted-foreground">
                                         {t("providers.matrixStatusUpToDate")}
                                       </Badge>
                                     ) : (
-                                      <span className="text-[11px] text-muted-foreground">
+                                      <span className="text-xs text-muted-foreground">
                                         {t("providers.matrixStatusNotApplied")}
                                       </span>
                                     )}
@@ -1243,7 +1243,7 @@ export function ModelGatewayApplyDialog({
                                 ) : (
                                   <>
                                     {row.compatibleFormats.length === 1 ? (
-                                      <span className="rounded-full bg-secondary px-2 py-0.5 text-[11px] text-secondary-foreground">
+                                      <span className="rounded-full bg-secondary px-2 py-0.5 text-xs text-secondary-foreground">
                                         {formatShortLabel(chosenFormat)}
                                       </span>
                                     ) : (
@@ -1327,7 +1327,7 @@ export function ModelGatewayApplyDialog({
                             {secondaryAgents.map(({ agentId, reason, mode }) => (
                               <span
                                 key={agentId}
-                                className="inline-flex items-center gap-1.5 rounded-full border border-border/70 px-2.5 py-0.5 text-[11px] text-muted-foreground"
+                                className="inline-flex items-center gap-1.5 rounded-full bg-secondary px-2.5 py-0.5 text-xs text-muted-foreground"
                               >
                                 <AgentIcon agent={agentId} className="size-3 shrink-0" />
                                 <span>{agentDisplayName(agentId)}</span>
@@ -1358,12 +1358,12 @@ export function ModelGatewayApplyDialog({
                   {offlineDevices.map((device) => (
                     <div
                       key={device.id}
-                      className="space-y-1 rounded-2xl border border-border/60 bg-card/50 px-4 py-3 opacity-65"
+                      className="space-y-1 rounded-2xl bg-card/70 px-4 py-3 opacity-70"
                     >
                       <div className="flex min-w-0 flex-wrap items-center gap-2">
                         <LaptopIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                         <span className="min-w-0 break-words text-sm text-foreground">{device.name}</span>
-                        <Badge variant="outline" className="h-4.5 shrink-0 px-1.5 text-[10px] font-normal text-muted-foreground">
+                        <Badge variant="outline" className="h-5 shrink-0 px-2 text-xs font-normal text-muted-foreground">
                           {t("providers.matrixOfflineTag")}
                         </Badge>
                       </div>

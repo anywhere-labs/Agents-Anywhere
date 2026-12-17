@@ -67,8 +67,8 @@ function renderTextWithSearchMarks(
         className={cn(
           "rounded-[2px] px-0 text-foreground",
           isActive
-            ? "bg-amber-400/80 ring-1 ring-amber-500/80 dark:bg-amber-400/55 dark:text-foreground"
-            : "bg-amber-300/45 dark:bg-amber-400/25"
+            ? "bg-warning/45 ring-1 ring-warning/75 dark:bg-warning/40 dark:text-foreground"
+            : "bg-warning/20 dark:bg-warning/20"
         )}
       >
         {line.slice(start, end)}

@@ -110,7 +110,7 @@ export const zhCNV3: Record<keyof typeof enV3, string> = {
 
   // macOS 钥匙链读取前置说明弹窗
   "desktop.keychainNoticeTitle": "访问系统加密钥匙链",
-  "desktop.keychainNoticeBody": "我们为了保护你的凭证安全，将把你的密钥存储在系统的加密钥匙链中。请始终允许我们访问您的钥匙链。",
+  "desktop.keychainNoticeBody": "我们为了保护你的凭证安全，将把你的密钥存储在系统的加密钥匙链中。请始终允许我们访问你的钥匙链。",
   "desktop.keychainNoticeTip": "在接下来的系统弹窗中，建议点击「始终允许」，避免每次启动重复确认。",
   "desktop.keychainNoticeContinue": "知道了，继续",
   "desktop.keychainNoticeAuthorizing": "请在系统弹窗中选择「始终允许」…",
@@ -446,6 +446,8 @@ export const zhCNV3: Record<keyof typeof enV3, string> = {
   "providers.syncBadgeLocked": "已锁定",
   "providers.syncBadgePending": "待同步",
   "providers.syncFailed": "同步失败：{error}",
+  "providers.syncFailedSummary": "暂时无法同步云端模型配置，请稍后重试。",
+  "providers.syncFailedDetails": "查看详情",
   "providers.lockedNotice": "云端有 {count} 条已加密的模型网关配置，前往「同步加密（PIN）」解锁后即可查看与同步。",
   "providers.lockedNoticeZero": "已开启同步加密（PIN），解锁后即可同步更新到云端。",
   "providers.unlockAction": "解锁",

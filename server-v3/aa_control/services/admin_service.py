@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from loguru import logger
 
-from aa_control.core.auth import hash_password
+from aa_control.core.auth import format_device_principal, hash_password
 from aa_control.core.config import ControlSettings
 from aa_control.core.errors import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from aa_control.core.models import (
@@ -588,6 +588,12 @@ class AdminService:
                     )
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("DeviceAdmin/force_logout failed for device={} err={}", row.id, exc)
+            revoke_tokens = getattr(self._routers, "revoke_principal_tokens", None)
+            if revoke_tokens is not None:
+                try:
+                    await revoke_tokens(format_device_principal(row.id))
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("revoke_principal_tokens failed for device={} err={}", row.id, exc)
             await self._redis.publish_device_event(row.user_id, WatchDevicesEvent(type="remove", device_id=row.id))
             await self._repo.record_audit(
                 user_id=row.user_id,

@@ -590,7 +590,7 @@ export function ModelProfileEditor({
             {editorTitle}
           </span>
           {dirty && (
-            <Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal text-muted-foreground">
+            <Badge variant="outline" className="h-5 px-2 text-xs font-normal text-muted-foreground">
               {t("providers.editorUnsaved")}
             </Badge>
           )}
@@ -735,7 +735,7 @@ export function ModelProfileEditor({
                     label={
                       <span className="inline-flex items-center gap-2">
                         <span>{formatFullLabel(ep.format)}</span>
-                        <Badge variant="secondary" className="h-4.5 px-1.5 text-[10px] font-normal">
+                        <Badge variant="secondary" className="h-5 px-2 text-xs font-normal">
                           {formatShortLabel(ep.format)}
                         </Badge>
                       </span>
@@ -760,8 +760,8 @@ export function ModelProfileEditor({
                 <div
                   key={fmt}
                   className={cn(
-                    "rounded-2xl border bg-card transition-colors",
-                    draft.enabled ? "border-border" : "border-border/60 opacity-85"
+                    "rounded-2xl bg-card transition-colors",
+                    !draft.enabled && "opacity-75"
                   )}
                 >
                   <label className="flex cursor-pointer items-center justify-between gap-3 px-4 py-3">
@@ -774,7 +774,7 @@ export function ModelProfileEditor({
                         {formatFullLabel(fmt)}
                       </span>
                     </span>
-                    <span className="rounded-full bg-secondary px-2 py-0.5 text-[11px] text-secondary-foreground">
+                    <span className="rounded-full bg-secondary px-2 py-0.5 text-xs text-secondary-foreground">
                       {formatShortLabel(fmt)}
                     </span>
                   </label>
@@ -946,7 +946,7 @@ export function ModelProfileEditor({
               {probeError && (
                 <div
                   role="alert"
-                  className="flex items-start gap-2 rounded-xl border border-warning/35 bg-warning/10 px-3 py-2 text-xs text-warning"
+                  className="flex items-start gap-2 rounded-xl bg-warning/10 px-3 py-2 text-xs text-warning"
                 >
                   <AlertCircleIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
                   <span className="leading-relaxed">{probeError}</span>
@@ -1000,7 +1000,7 @@ export function ModelProfileEditor({
                             )}
                           />
                           <div className="flex flex-wrap items-center gap-1.5 px-1.5">
-                            <span className="truncate font-mono text-[11px] text-muted-foreground">
+                            <span className="truncate font-mono text-xs text-muted-foreground">
                               {entry.id}
                             </span>
                             {enabledFormats.length > 1 &&
@@ -1009,7 +1009,7 @@ export function ModelProfileEditor({
                               entry.formats.map((fmt) => (
                                 <span
                                   key={fmt}
-                                  className="rounded-full bg-secondary px-1.5 py-0 text-[10px] text-muted-foreground"
+                                  className="rounded-full bg-secondary px-2 py-0.5 text-xs text-muted-foreground"
                                 >
                                   {formatShortLabel(fmt)}
                                 </span>
@@ -1114,7 +1114,7 @@ export function ModelProfileEditor({
                         </div>
 
                         {enabledFormats.length > 1 && (
-                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs">
                             <span className="text-muted-foreground">
                               {t("providers.editorModelFormats")}:
                             </span>
@@ -1127,7 +1127,7 @@ export function ModelProfileEditor({
                                   aria-pressed={selected}
                                   onClick={() => toggleModelFormat(idx, fmt)}
                                   className={cn(
-                                    "rounded-full border px-2 py-0.5 text-[11px] transition-colors",
+                                    "rounded-full border px-2 py-0.5 text-xs transition-colors",
                                     selected
                                       ? "border-foreground/25 bg-secondary font-medium text-foreground"
                                       : "border-border/60 bg-transparent text-muted-foreground hover:text-foreground"
@@ -1196,20 +1196,20 @@ export function ModelProfileEditor({
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
-                    <span className="rounded-full bg-secondary px-2 py-0.5 text-[11px] text-secondary-foreground">
+                    <span className="rounded-full bg-secondary px-2 py-0.5 text-xs text-secondary-foreground">
                       {formatShortLabel(item.binding.source_format)}
                     </span>
                     {item.drift?.outdated ? (
-                      <Badge variant="warning" className="h-4.5 px-1.5 text-[10px] font-normal">
+                      <Badge variant="warning" className="h-5 px-2 text-xs font-normal">
                         {t("providers.editorAppliedOutdated")}
                       </Badge>
                     ) : item.binding.is_current ? (
-                      <Badge variant="secondary" className="h-4.5 gap-1 px-1.5 text-[10px] font-normal">
+                      <Badge variant="secondary" className="h-5 gap-1 px-2 text-xs font-normal">
                         <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
                         {t("providers.editorAppliedActive")}
                       </Badge>
                     ) : (
-                      <Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal text-muted-foreground">
+                      <Badge variant="outline" className="h-5 px-2 text-xs font-normal text-muted-foreground">
                         {t("providers.editorAppliedSaved")}
                       </Badge>
                     )}

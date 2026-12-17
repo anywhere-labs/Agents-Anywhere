@@ -2144,7 +2144,7 @@ class AppState(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (err: Throwable) {
-                    val msg = err.message ?: "无法连接到服务器"
+                    val msg = dev.agentsanywhere.v3.core.ui.UiErrorFormatter.formatUserMessage(err, "无法连接到服务器")
                     lastError = msg
                     devicesError = msg
                     delay((1_500L shl attempt.coerceAtMost(4)).coerceAtMost(20_000L))
@@ -2937,7 +2937,7 @@ class AppState(
                     refreshAllSessions()
                 }.onFailure { err ->
                     if (err is CancellationException) throw err
-                    devicesError = err.message ?: "刷新设备失败"
+                    devicesError = dev.agentsanywhere.v3.core.ui.UiErrorFormatter.formatUserMessage(err, "刷新设备失败")
                 }
             } else {
                 devicesLoaded = true
@@ -4634,9 +4634,10 @@ class AppState(
 
     fun dismissSasPairing() {
         sasPollJob?.cancel()
-        val current = sasPairingSheet
-        if (current is SasPairingUiState.WaitingAllow && current.pairingId.isNotEmpty()) {
-            sasCoordinator.cancel(current.pairingId)
+        when (val current = sasPairingSheet) {
+            is SasPairingUiState.WaitingAllow -> if (current.pairingId.isNotEmpty()) sasCoordinator.cancel(current.pairingId)
+            is SasPairingUiState.ConfirmCode -> if (current.challenge.pairingId.isNotEmpty()) sasCoordinator.cancel(current.challenge.pairingId)
+            else -> Unit
         }
         sasPairingSheet = null
     }
@@ -6364,7 +6365,7 @@ class AppState(
                     }
                 }
             }
-            "lan_only", "lan_add", "lan_empty", "lan_new_session", "lan_app_settings", "lan_device_direct", "lan_device_offline", "lan_device_relayed", "lan_settings_direct", "lan_settings_direct_root", "lan_settings_relayed" -> {
+            "lan_only", "lan_add", "lan_empty", "lan_new_session", "lan_app_settings", "lan_device_direct", "lan_device_offline", "lan_device_relayed", "lan_settings_direct", "lan_settings_direct_root", "lan_settings_relayed", "lan_settings_relayed_general" -> {
                 val demoDirect = LanPeerRecord(
                     peerDeviceId = "lan-mac-studio",
                     name = "Mac Studio · 办公室",
@@ -6458,6 +6459,10 @@ class AppState(
                         destination = PrimaryDestination.Device("lan-gpu-server")
                         deviceSettingsRequest = DeviceSettingsRequest("lan-gpu-server", DeviceSettingsSection.LAN_CONNECTION)
                     }
+                    "lan_settings_relayed_general" -> {
+                        destination = PrimaryDestination.Device("lan-gpu-server")
+                        deviceSettingsRequest = DeviceSettingsRequest("lan-gpu-server", DeviceSettingsSection.GENERAL)
+                    }
                 }
             }
             "e2ee_downgrade" -> {
@@ -6477,6 +6482,21 @@ class AppState(
                 manualNormalFallbackDeviceId = null
                 destination = PrimaryDestination.Conversation("dev-studio", "claude:s1")
                 trustStoreRevision += 1
+            }
+            "drawer_paired_enc" -> {
+                val demoTrust = TrustStore(dev.agentsanywhere.v3.core.security.InMemorySecureStore(), "demo")
+                val pub = dev.agentsanywhere.v3.core.security.Base64Url.encode(ByteArray(32) { (it + 7).toByte() })
+                demoTrust.save(
+                    dev.agentsanywhere.v3.core.security.DeviceTrustRecord(
+                        deviceId = "dev-studio",
+                        devicePub = pub,
+                        requireE2ee = true,
+                        deviceNameHint = "Mac Studio · 加密",
+                    ),
+                )
+                trustStore = demoTrust
+                trustStoreRevision += 1
+                drawerOpen = true
             }
             "e2ee_unpair" -> {
                 val demoTrust = TrustStore(dev.agentsanywhere.v3.core.security.InMemorySecureStore(), "demo")
@@ -6635,6 +6655,10 @@ class AppState(
                         createdAt = "2026-12-16T00:00:00Z",
                     ),
                 )
+            }
+            else -> buildDebugDemoExtraPatch(screen)?.let { patch ->
+                patch.overlay?.let { activeOverlay = it }
+                patch.interactions?.let { activeInteractions = it }
             }
         }
         replayCurrentRouteToMain()

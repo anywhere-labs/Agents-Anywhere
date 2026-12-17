@@ -78,6 +78,7 @@ fun ShareAcceptSheet(
 
         var uiState by remember(currentToken) { mutableStateOf<ShareAcceptUiState>(ShareAcceptUiState.Checking) }
         var accepting by remember(currentToken) { mutableStateOf(false) }
+        var confirmAccountSwitchToken by remember(currentToken) { mutableStateOf<String?>(null) }
 
         LaunchedEffect(currentToken, signedInUser?.id) {
             if (signedInUser == null) {
@@ -207,15 +208,23 @@ fun ShareAcceptSheet(
                                     AAText(email, font = AAFonts.caption, color = c.secondaryLabel, maxLines = 1)
                                 }
                             }
-                            AAText(
-                                "切换账号",
-                                font = AAFonts.subheadline,
-                                weight = 500,
-                                color = c.label,
-                                modifier = Modifier.pressable(Press.Dim, enabled = !accepting) {
-                                    state.switchAccountForShareInvite(cur.token)
-                                },
-                            )
+                            Box(
+                                Modifier
+                                    .clip(ContinuousCapsule)
+                                    .background(c.groupedFill)
+                                    .pressable(Press.Dim, enabled = !accepting, label = "切换账号") {
+                                        confirmAccountSwitchToken = cur.token
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AAText(
+                                    "切换账号",
+                                    font = AAFonts.footnote,
+                                    weight = 600,
+                                    color = c.label,
+                                )
+                            }
                         }
                     }
 
@@ -347,7 +356,7 @@ fun ShareAcceptSheet(
                                 prominent = true,
                                 height = 48.dp,
                                 modifier = Modifier.fillMaxWidth(),
-                                onClick = { state.switchAccountForShareInvite(currentToken) },
+                                onClick = { confirmAccountSwitchToken = currentToken },
                             )
                         }
                         GlassButton(
@@ -361,6 +370,20 @@ fun ShareAcceptSheet(
                 }
             }
             Spacer(Modifier.height(16.dp))
+        }
+
+        confirmAccountSwitchToken?.let { switchToken ->
+            AALiquidConfirmDialog(
+                title = "切换账号？",
+                message = "将退出当前账号并前往登录页，以便使用其他账号接受此共享邀请。你的电脑代码和历史对话不会受影响。",
+                confirmLabel = "退出并切换",
+                destructive = true,
+                onDismiss = { confirmAccountSwitchToken = null },
+                onConfirm = {
+                    confirmAccountSwitchToken = null
+                    state.switchAccountForShareInvite(switchToken)
+                },
+            )
         }
     }
 }
@@ -379,10 +402,10 @@ fun PasteShareInviteDialog(
 
     AALiquidAlertDialog(maxWidth = 360.dp, onDismiss = onDismiss) {
         AAText("接受设备共享邀请", font = AAFonts.headline, color = c.label)
-        AAText("粘贴对方发来的共享链接（/share/accept），即可核验并加入该设备。", font = AAFonts.subheadline, color = c.secondaryLabel)
+        AAText("粘贴对方发来的设备共享链接，即可核验并加入该设备。", font = AAFonts.subheadline, color = c.secondaryLabel)
         AAAlertTextField(
             value = rawLink,
-            placeholder = "https://.../share/accept#token=...",
+            placeholder = "粘贴共享邀请链接",
             onValueChange = {
                 rawLink = it
                 error = null
@@ -409,7 +432,7 @@ fun PasteShareInviteDialog(
                     if (parsed != null) {
                         onParsed(parsed.token, parsed.serverOrigin)
                     } else {
-                        error = "无法识别此链接，请确认已复制完整的 /share/accept 共享链接。"
+                        error = "无法识别此链接，请确认已复制完整的共享邀请链接。"
                     }
                 },
             )
@@ -459,7 +482,7 @@ private fun mapShareInviteError(err: Throwable): Pair<String, Boolean> {
             "share_invite_exhausted" -> "此邀请链接已达到使用上限，请向设备所有者重新获取。" to false
             "share_invite_not_found" -> "找不到此邀请链接，请检查链接是否完整。" to false
             else -> if (err.isNotFound) {
-                "找不到此邀请链接，请检查链接是否完整（或确认服务端已升级至支持设备共享的版本）。" to false
+                "找不到此邀请链接，请检查链接是否完整或向设备所有者重新获取。" to false
             } else {
                 (err.message.ifBlank { "无法使用此邀请链接。" }) to false
             }

@@ -19,12 +19,6 @@ extension View {
             )
         )
     }
-
-    /// Styles native SwiftUI `List` / `Form` sheets with Web v3's exact monochrome canvas
-    /// (`--background`: `#000000` / `#FFFFFF`) and grouped card surface (`--card`: `#141414` / `#F3F3F3`).
-    func webAlignedListStyle() -> some View {
-        modifier(WebAlignedListStyleModifier())
-    }
 }
 
 private struct AppSheetPresentationSizing: PresentationSizing {
@@ -89,18 +83,6 @@ private struct AppSheetPresentationModifier: ViewModifier {
                     }
                 }
             }
-    }
-}
-
-private struct WebAlignedListStyleModifier: ViewModifier {
-    @Environment(\.colorScheme) private var colorScheme
-
-    func body(content: Content) -> some View {
-        content
-            .scrollContentBackground(.hidden)
-            .background(AppTheme.appBackground(colorScheme))
-            .listRowBackground(AppTheme.cardFill(colorScheme))
-            .listRowSeparatorTint(AppTheme.border(colorScheme))
     }
 }
 

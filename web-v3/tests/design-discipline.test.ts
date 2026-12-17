@@ -118,4 +118,44 @@ describe("Anywhere UI design discipline", () => {
     }
     expect(offenders).toEqual([])
   })
+
+  it("forbids hardcoded Tailwind palette color classes in TSX (semantic tokens only)", () => {
+    expect(componentFiles.length).toBeGreaterThan(20)
+    const paletteRe =
+      /\b(?:bg|text|border|ring|from|to|via)-(?:emerald|green|amber|yellow|sky|blue|red|rose|indigo|purple|violet|pink|cyan|teal|lime|orange)-\d{2,3}\b/
+    const offenders: string[] = []
+    for (const file of componentFiles) {
+      readFileSync(file, "utf8")
+        .split("\n")
+        .forEach((line, index) => {
+          if (paletteRe.test(line)) {
+            offenders.push(`${path.relative(root, file)}:${index + 1}`)
+          }
+        })
+    }
+    expect(offenders).toEqual([])
+  })
+
+  it("keeps chart series borders out of non-chart UI and prevents BrandWordmark clipping", () => {
+    const borderSeriesOffenders: string[] = []
+    const wordmarkClipOffenders: string[] = []
+    for (const file of componentFiles) {
+      const source = readFileSync(file, "utf8")
+      const rel = path.relative(root, file)
+      if (!rel.startsWith(`components${path.sep}admin${path.sep}`) && /\bborder-series-\d\b/.test(source)) {
+        borderSeriesOffenders.push(rel)
+      }
+      if (/<[a-zA-Z]+[^>]*\b(?:truncate|overflow-hidden)\b[^>]*>\s*<BrandWordmark\b/.test(source)) {
+        wordmarkClipOffenders.push(rel)
+      }
+    }
+    expect(borderSeriesOffenders).toEqual([])
+    expect(wordmarkClipOffenders).toEqual([])
+  })
+
+  it("enforces the Web Grey Lock redline on /share/accept (green lock only inside Desktop app)", () => {
+    const shareAccept = readFileSync(path.join(root, "app/share/accept/page.tsx"), "utf8")
+    expect(shareAccept).toContain("isDesktopApp()")
+    expect(shareAccept).not.toContain('variant={encrypted ? "success" : "secondary"}')
+  })
 })

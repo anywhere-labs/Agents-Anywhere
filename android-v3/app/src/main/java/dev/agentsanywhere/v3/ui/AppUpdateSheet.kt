@@ -491,8 +491,16 @@ fun AppUpdateSheet(
                     )
                 }
             } else {
+                val hasPendingUpdate = !latestClean.isNullOrBlank() &&
+                    update.status in setOf(
+                        AppUpdateStatus.AVAILABLE,
+                        AppUpdateStatus.DOWNLOADING,
+                        AppUpdateStatus.VERIFYING,
+                        AppUpdateStatus.READY,
+                        AppUpdateStatus.INSTALLING,
+                    )
                 SecondaryActionPill(
-                    title = "暂不更新",
+                    title = if (hasPendingUpdate) "暂不更新" else "关闭",
                     enabled = update.status != AppUpdateStatus.INSTALLING,
                     textColor = c.label,
                     modifier = Modifier.fillMaxWidth(),
