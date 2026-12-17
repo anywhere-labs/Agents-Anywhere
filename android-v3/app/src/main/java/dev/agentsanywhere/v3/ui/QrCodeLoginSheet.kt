@@ -62,10 +62,12 @@ import dev.agentsanywhere.v3.design.AA
 import dev.agentsanywhere.v3.design.AAFont
 import dev.agentsanywhere.v3.design.AAFonts
 import dev.agentsanywhere.v3.design.AAHairline
+import dev.agentsanywhere.v3.design.AAMetrics
 import dev.agentsanywhere.v3.design.AASheet
 import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
+import dev.agentsanywhere.v3.design.AATheme
 import dev.agentsanywhere.v3.design.GlassButton
 import dev.agentsanywhere.v3.design.GlassCapsule
 import dev.agentsanywhere.v3.design.LocalDark
@@ -195,7 +197,7 @@ fun QrCodeLoginSheet(
                                 .fillMaxWidth()
                                 .height(340.dp)
                                 .clip(continuousRect(32.dp))
-                                .background(if (dark) Color(0xFF141416) else Color(0xFF1C1C1E)),
+                                .background(if (cameraGranted) Color.Black else c.sheetCard),
                             contentAlignment = Alignment.Center,
                         ) {
                             if (cameraGranted) {
@@ -206,41 +208,52 @@ fun QrCodeLoginSheet(
                                     },
                                     onCameraError = { err -> parseError = err },
                                 )
-                                // Subtle centered scan reticle
-                                Box(
-                                    Modifier
-                                        .size(212.dp)
-                                        .clip(continuousRect(24.dp))
-                                        .border(1.5.dp, Color.White.copy(alpha = 0.55f), continuousRect(24.dp)),
-                                )
+                                AATheme(dark = true) {
+                                    Box(Modifier.fillMaxSize()) {
+                                        // Subtle centered scan reticle
+                                        Box(
+                                            Modifier
+                                                .align(Alignment.Center)
+                                                .size(212.dp)
+                                                .clip(continuousRect(24.dp))
+                                                .border(1.5.dp, Color.White.copy(alpha = 0.55f), continuousRect(24.dp)),
+                                        )
+                                        GlassCapsule(
+                                            minHeight = 34.dp,
+                                            horizontal = 14.dp,
+                                            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
+                                        ) {
+                                            AAText("将取景框对准屏幕上的二维码", font = AAFonts.footnote, color = AA.colors.label)
+                                        }
+                                    }
+                                }
                             } else {
                                 Column(
                                     Modifier.padding(24.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    AASymbol("ScanQrCode", size = 40.dp, tint = Color.White.copy(alpha = 0.85f))
+                                    AASymbol("ScanQrCode", size = 40.dp, tint = c.label.copy(alpha = 0.85f))
                                     AAText(
                                         "开启相机以扫描登录二维码",
                                         font = AAFonts.subheadline,
-                                        color = Color.White,
+                                        color = c.label,
                                         align = TextAlign.Center,
                                     )
+                                    AAText(
+                                        "仅用于识别登录二维码，不会保存拍摄画面。",
+                                        font = AAFonts.caption,
+                                        color = c.secondaryLabel,
+                                        align = TextAlign.Center,
+                                    )
+                                    Spacer(Modifier.height(2.dp))
                                     GlassButton(
                                         title = "授权使用相机",
                                         prominent = true,
-                                        height = 42.dp,
+                                        height = AAMetrics.glassButtonHeight,
                                         onClick = { cameraPermLauncher.launch(Manifest.permission.CAMERA) },
                                     )
                                 }
-                            }
-
-                            GlassCapsule(
-                                minHeight = 34.dp,
-                                horizontal = 14.dp,
-                                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
-                            ) {
-                                AAText("将取景框对准网页上的二维码", font = AAFonts.footnote, color = c.label)
                             }
                         }
 

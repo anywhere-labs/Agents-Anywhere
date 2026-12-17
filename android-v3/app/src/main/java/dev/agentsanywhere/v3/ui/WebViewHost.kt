@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,6 +32,8 @@ import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
 import dev.agentsanywhere.v3.design.GlassButton
+import dev.agentsanywhere.v3.design.LocalNestedGlass
+import dev.agentsanywhere.v3.design.claimTouches
 import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.glass
 
@@ -135,7 +138,7 @@ fun WebViewHost(
                 }
             }
             is NativeWebViewBridge.Phase.Failed -> {
-                Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxSize().claimTouches().padding(24.dp), contentAlignment = Alignment.Center) {
                     Column(
                         Modifier
                             .widthIn(max = 340.dp)
@@ -144,15 +147,17 @@ fun WebViewHost(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        AASymbol("TriangleAlert", size = 28.dp, tint = AA.colors.orange)
-                        AAText("渲染器异常", font = AAFonts.headline)
-                        AAText(
-                            phase.message,
-                            font = AAFonts.subheadline,
-                            color = AA.colors.secondaryLabel,
-                            align = TextAlign.Center,
-                        )
-                        GlassButton("重试", onClick = { bridge.load() })
+                        CompositionLocalProvider(LocalNestedGlass provides true) {
+                            AASymbol("TriangleAlert", size = 28.dp, tint = AA.colors.orange)
+                            AAText("页面暂时无法显示", font = AAFonts.headline)
+                            AAText(
+                                phase.message,
+                                font = AAFonts.subheadline,
+                                color = AA.colors.secondaryLabel,
+                                align = TextAlign.Center,
+                            )
+                            GlassButton("重试", onClick = { bridge.load() })
+                        }
                     }
                 }
             }

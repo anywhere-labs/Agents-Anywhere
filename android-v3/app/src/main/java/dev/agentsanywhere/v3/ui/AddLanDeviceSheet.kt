@@ -81,6 +81,7 @@ import dev.agentsanywhere.v3.design.AASheetNavStack
 import dev.agentsanywhere.v3.design.AASpinner
 import dev.agentsanywhere.v3.design.AASymbol
 import dev.agentsanywhere.v3.design.AAText
+import dev.agentsanywhere.v3.design.AATheme
 import dev.agentsanywhere.v3.design.GlassButton
 import dev.agentsanywhere.v3.design.GlassCapsule
 import dev.agentsanywhere.v3.design.LocalDark
@@ -649,6 +650,12 @@ fun AddLanDeviceSheet(
                             state.enterPairedLanWorkspace(record.peerDeviceId)
                         },
                         onCancelWaiting = ::pop,
+                        onRejectSas = {
+                            pairingJob?.cancel()
+                            pairingJob = null
+                            pop()
+                            state.showToast("已拒绝此次配对连接", "info")
+                        },
                         onRetryFailed = { blocked ->
                             if (blocked) handleDismiss() else pop()
                         },
@@ -679,8 +686,7 @@ private fun LanNearbyRootContent(
 
     Column(
         Modifier
-            .fillMaxSize()
-            .navigationBarsPadding(),
+            .fillMaxSize(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         // Scrollable nearby scan area — flush with SheetLargeTitleHeader's 20.dp horizontal inset
@@ -971,7 +977,6 @@ private fun LanScannerSubpageContent(
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .navigationBarsPadding()
             .padding(horizontal = 20.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -991,7 +996,7 @@ private fun LanScannerSubpageContent(
                     .fillMaxWidth()
                     .height(320.dp)
                     .clip(continuousRect(28.dp))
-                    .background(if (dark) Color(0xFF141416) else Color(0xFF1C1C1E)),
+                    .background(if (cameraGranted) Color.Black else c.sheetCard),
                 contentAlignment = Alignment.Center,
             ) {
                 if (cameraGranted) {
@@ -1000,40 +1005,51 @@ private fun LanScannerSubpageContent(
                         onCodeDetected = onCodeDetected,
                         onCameraError = onCameraError,
                     )
-                    Box(
-                        Modifier
-                            .size(204.dp)
-                            .clip(continuousRect(24.dp))
-                            .border(1.5.dp, Color.White.copy(alpha = 0.55f), continuousRect(24.dp)),
-                    )
+                    AATheme(dark = true) {
+                        Box(Modifier.fillMaxSize()) {
+                            Box(
+                                Modifier
+                                    .align(Alignment.Center)
+                                    .size(204.dp)
+                                    .clip(continuousRect(24.dp))
+                                    .border(1.5.dp, Color.White.copy(alpha = 0.55f), continuousRect(24.dp)),
+                            )
+                            GlassCapsule(
+                                minHeight = 32.dp,
+                                horizontal = 14.dp,
+                                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
+                            ) {
+                                AAText("需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）", font = AAFonts.caption, color = AA.colors.label)
+                            }
+                        }
+                    }
                 } else {
                     Column(
                         Modifier.padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        AASymbol("ScanQrCode", size = 40.dp, tint = Color.White.copy(alpha = 0.85f))
+                        AASymbol("ScanQrCode", size = 40.dp, tint = c.label.copy(alpha = 0.85f))
                         AAText(
                             "开启相机以扫描电脑端配对二维码",
                             font = AAFonts.subheadline,
-                            color = Color.White,
+                            color = c.label,
                             align = TextAlign.Center,
                         )
+                        AAText(
+                            "需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）。",
+                            font = AAFonts.caption,
+                            color = c.secondaryLabel,
+                            align = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(2.dp))
                         GlassButton(
                             title = "授权使用相机",
                             prominent = true,
-                            height = 42.dp,
+                            height = AAMetrics.glassButtonHeight,
                             onClick = onRequestCamera,
                         )
                     }
-                }
-
-                GlassCapsule(
-                    minHeight = 32.dp,
-                    horizontal = 14.dp,
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
-                ) {
-                    AAText("需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）", font = AAFonts.caption, color = c.label)
                 }
             }
 
@@ -1071,7 +1087,6 @@ private fun LanManualSubpageContent(
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .navigationBarsPadding()
             .imePadding()
             .padding(horizontal = 20.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1252,7 +1267,6 @@ private fun LanConfirmUriSubpageContent(
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .navigationBarsPadding()
             .padding(horizontal = 22.dp, vertical = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -1377,6 +1391,7 @@ private fun LanPairingSubpageContent(
     onConfirmSas: (LanPairingPhase.ConfirmSas) -> Unit,
     onEnterWorkspace: (LanPeerRecord) -> Unit,
     onCancelWaiting: () -> Unit,
+    onRejectSas: () -> Unit,
     onRetryFailed: (blocked: Boolean) -> Unit,
 ) {
     val c = AA.colors
@@ -1384,7 +1399,6 @@ private fun LanPairingSubpageContent(
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .navigationBarsPadding()
             .padding(horizontal = 24.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -1532,13 +1546,24 @@ private fun LanPairingSubpageContent(
                             )
                         }
                     } else {
-                        GlassButton(
-                            title = "安全码一致，允许连接",
-                            symbol = "ShieldCheck",
-                            prominent = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = { onConfirmSas(phase) },
-                        )
+                        Column(
+                            Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            GlassButton(
+                                title = "安全码一致，允许连接",
+                                symbol = "ShieldCheck",
+                                prominent = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = { onConfirmSas(phase) },
+                            )
+                            GlassButton(
+                                title = "不一致，拒绝",
+                                destructive = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = onRejectSas,
+                            )
+                        }
                     }
                 }
             }
