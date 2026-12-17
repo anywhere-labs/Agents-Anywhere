@@ -411,6 +411,8 @@ struct ConversationBottomBarMetrics: Equatable {
     let barFrame: CGRect
     /// Persistent `ChatComposer` height excluding floating slash/mention popovers (`nil` when replaced by a blocking dock).
     let composerHeight: CGFloat?
+    /// Measured blocking `ApprovalDock` height when replacing `ChatComposer` (`nil` when composer is active).
+    let blockingDockHeight: CGFloat?
     let composerExpanded: Bool
     let hasBlockingInteraction: Bool
 }
@@ -544,12 +546,13 @@ struct ConversationChromeOverlay: View {
                     width: rawBar.width,
                     height: persistentHeight
                 )
-                let composerH: CGFloat? = hasBlocking
-                    ? nil
-                    : map["dock_primary"].map { max(0, $0.height - popoverExtra) }
+                let primarySlotH = map["dock_primary"].map { max(0, $0.height - popoverExtra) }
+                let composerH: CGFloat? = hasBlocking ? nil : primarySlotH
+                let blockingDockH: CGFloat? = hasBlocking ? primarySlotH : nil
                 return ConversationBottomBarMetrics(
                     barFrame: adjustedBar,
                     composerHeight: composerH,
+                    blockingDockHeight: blockingDockH,
                     composerExpanded: conversation.draft.isExpanded,
                     hasBlockingInteraction: hasBlocking
                 )
