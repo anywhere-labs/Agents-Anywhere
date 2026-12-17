@@ -33,7 +33,7 @@
   },
   "dependencies": {
     "electron-updater": "6.8.11",
-    "meshcall": "^0.5.1"
+    "meshcall": "^0.5.2"
   },
   "optionalDependencies": {
     "@corsair-dev/frpc-darwin-arm64": "0.1.117",
