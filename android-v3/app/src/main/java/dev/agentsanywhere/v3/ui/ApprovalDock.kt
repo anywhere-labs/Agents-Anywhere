@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -52,23 +51,23 @@ import dev.agentsanywhere.v3.core.composer.InteractionPlanAPartition
 import dev.agentsanywhere.v3.core.composer.InteractionToolContext
 import dev.agentsanywhere.v3.core.composer.InteractionUrlFormatter
 import dev.agentsanywhere.v3.core.ui.InteractionLabelLocalizer
-import dev.agentsanywhere.v3.design.AA
-import dev.agentsanywhere.v3.design.AAFonts
-import dev.agentsanywhere.v3.design.AAHairline
-import dev.agentsanywhere.v3.design.AAMotion
-import dev.agentsanywhere.v3.design.AASymbol
-import dev.agentsanywhere.v3.design.AAText
-import dev.agentsanywhere.v3.design.ContinuousCapsule
-import dev.agentsanywhere.v3.design.GlassButton
-import dev.agentsanywhere.v3.design.LocalDark
-import dev.agentsanywhere.v3.design.OnGlass
-import dev.agentsanywhere.v3.design.Press
-import dev.agentsanywhere.v3.design.claimTouches
-import dev.agentsanywhere.v3.design.continuousRect
-import dev.agentsanywhere.v3.design.glass
-import dev.agentsanywhere.v3.design.iosSpring
-import dev.agentsanywhere.v3.design.pressable
-import dev.agentsanywhere.v3.design.style
+import dev.anywherelabs.uikit.UIKit
+import dev.anywherelabs.uikit.UIKitFonts
+import dev.anywherelabs.uikit.UIKitHairline
+import dev.anywherelabs.uikit.UIKitMotion
+import dev.anywherelabs.uikit.UIKitSymbol
+import dev.anywherelabs.uikit.UIKitText
+import dev.anywherelabs.uikit.ContinuousCapsule
+import dev.anywherelabs.uikit.GlassButton
+import dev.anywherelabs.uikit.LocalDark
+import dev.anywherelabs.uikit.OnGlass
+import dev.anywherelabs.uikit.Press
+import dev.anywherelabs.uikit.claimTouches
+import dev.anywherelabs.uikit.continuousRect
+import dev.anywherelabs.uikit.glass
+import dev.anywherelabs.uikit.iosSpring
+import dev.anywherelabs.uikit.pressable
+import dev.anywherelabs.uikit.style
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -98,7 +97,7 @@ fun ApprovalDock(
     modifier: Modifier = Modifier,
 ) {
     key(interaction.id) {
-        val c = AA.colors
+        val c = UIKit.colors
         val dark = LocalDark.current
         val haptics = LocalHapticFeedback.current
         val cardBackdrop = rememberLayerBackdrop()
@@ -187,7 +186,7 @@ fun ApprovalDock(
                     .fillMaxWidth()
                     .glass(continuousRect(cornerRadius), exportTo = cardBackdrop)
                     .clip(continuousRect(cornerRadius))
-                    .animateContentSize(iosSpring(AAMotion.panelSpring.response, AAMotion.panelSpring.dampingRatio)),
+                    .animateContentSize(iosSpring(response = 0.24f, dampingRatio = 0.94f)),
             ) {
                 // Header bar
                 Row(
@@ -197,10 +196,10 @@ fun ApprovalDock(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    AASymbol(headerIconName, size = 16.dp, tint = headerIconTint)
-                    AAText(
+                    UIKitSymbol(headerIconName, size = 16.dp, tint = headerIconTint)
+                    UIKitText(
                         headerTitle,
-                        font = AAFonts.subheadline,
+                        font = UIKitFonts.subheadline,
                         weight = 600,
                         color = c.label,
                         maxLines = 1,
@@ -213,12 +212,12 @@ fun ApprovalDock(
                                 .background(softFill)
                                 .padding(horizontal = 8.dp, vertical = 2.dp),
                         ) {
-                            AAText("1/$totalCount", font = AAFonts.caption, color = c.controlSecondaryLabel)
+                            UIKitText("1/$totalCount", font = UIKitFonts.caption, color = c.controlSecondaryLabel)
                         }
                     }
                 }
 
-                AAHairline()
+                UIKitHairline()
 
                 val formAction = partition.formAction
                 if (formAction != null) {
@@ -278,9 +277,9 @@ fun ApprovalDock(
                                 ) {
                                     val isMultiLine = cmd.contains('\n')
                                     if (isMultiLine) {
-                                        AAText(
+                                        UIKitText(
                                             text = "$ $cmd",
-                                            font = AAFonts.footnote,
+                                            font = UIKitFonts.footnote,
                                             color = c.label,
                                             mono = true,
                                             maxLines = 4,
@@ -294,7 +293,7 @@ fun ApprovalDock(
                                         ) {
                                             BasicText(
                                                 text = "$ $cmd",
-                                                style = AAFonts.footnote.style(mono = true, color = c.label),
+                                                style = UIKitFonts.footnote.style(mono = true, color = c.label),
                                                 softWrap = false,
                                                 maxLines = 1,
                                             )
@@ -311,7 +310,7 @@ fun ApprovalDock(
                                             .background(softFill),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        AASymbol(
+                                        UIKitSymbol(
                                             if (copiedCmd) "Check" else "Copy",
                                             size = 13.dp,
                                             tint = if (copiedCmd) c.green else c.controlSecondaryLabel,
@@ -319,7 +318,7 @@ fun ApprovalDock(
                                     }
                                 }
                                 toolContext.cwd?.let { cwd ->
-                                    AAText(cwd, font = AAFonts.caption2, color = c.controlSecondaryLabel, mono = true, maxLines = 1)
+                                    UIKitText(cwd, font = UIKitFonts.caption2, color = c.controlSecondaryLabel, mono = true, maxLines = 1)
                                 }
                             }
                         }
@@ -328,9 +327,9 @@ fun ApprovalDock(
                         val bodyText = interaction.summary?.takeIf { it.isNotBlank() }
                             ?: toolContext.argumentsPreview
                         if (bodyText != null) {
-                            AAText(
+                            UIKitText(
                                 text = bodyText,
-                                font = AAFonts.footnote,
+                                font = UIKitFonts.footnote,
                                 color = c.controlSecondaryLabel,
                                 maxLines = 4,
                                 modifier = Modifier.padding(horizontal = 2.dp),
@@ -353,10 +352,10 @@ fun ApprovalDock(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    AASymbol("FileText", size = 15.dp, tint = c.label)
-                                    AAText("查看完整实现计划", font = AAFonts.subheadline, color = c.label)
+                                    UIKitSymbol("FileText", size = 15.dp, tint = c.label)
+                                    UIKitText("查看完整实现计划", font = UIKitFonts.subheadline, color = c.label)
                                 }
-                                AASymbol("ChevronRight", size = 14.dp, tint = c.controlSecondaryLabel)
+                                UIKitSymbol("ChevronRight", size = 14.dp, tint = c.controlSecondaryLabel)
                             }
                         }
 
@@ -376,7 +375,7 @@ fun ApprovalDock(
                                         prominent = true,
                                         enabled = enabled,
                                         height = 44.dp,
-                                        font = AAFonts.subheadline,
+                                        font = UIKitFonts.subheadline,
                                         modifier = Modifier.fillMaxWidth(),
                                         onClick = {
                                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -385,9 +384,9 @@ fun ApprovalDock(
                                     )
                                 }
                                 if (hostSubtitle.isNotBlank()) {
-                                    AAText(
+                                    UIKitText(
                                         hostSubtitle,
-                                        font = AAFonts.caption,
+                                        font = UIKitFonts.caption,
                                         color = c.controlSecondaryLabel,
                                         maxLines = 1,
                                         modifier = Modifier.padding(horizontal = 4.dp),
@@ -404,7 +403,7 @@ fun ApprovalDock(
                                                 destructive = decline.tone == "danger",
                                                 enabled = enabled,
                                                 height = 44.dp,
-                                                font = AAFonts.subheadline,
+                                                font = UIKitFonts.subheadline,
                                                 modifier = Modifier.weight(1f),
                                                 onClick = {
                                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -416,7 +415,7 @@ fun ApprovalDock(
                                             title = urlAct.confirmLabel?.takeIf { it.isNotBlank() } ?: "我已完成授权",
                                             enabled = enabled,
                                             height = 44.dp,
-                                            font = AAFonts.subheadline,
+                                            font = UIKitFonts.subheadline,
                                             modifier = Modifier.weight(1f),
                                             onClick = {
                                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -438,7 +437,7 @@ fun ApprovalDock(
                             ) {
                                 partition.secondaryButtons.forEachIndexed { idx, act ->
                                     if (idx > 0) {
-                                        AAHairline(indent = 12.dp)
+                                        UIKitHairline(indent = 12.dp)
                                     }
                                     Row(
                                         Modifier
@@ -452,14 +451,14 @@ fun ApprovalDock(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
-                                        AAText(
+                                        UIKitText(
                                             localizeInteractionActionLabel(act.label),
-                                            font = AAFonts.subheadline,
+                                            font = UIKitFonts.subheadline,
                                             color = if (act.tone == "danger") c.red else c.label,
                                             maxLines = 1,
                                             modifier = Modifier.weight(1f),
                                         )
-                                        AASymbol("ChevronRight", size = 14.dp, tint = c.tertiaryLabel)
+                                        UIKitSymbol("ChevronRight", size = 14.dp, tint = c.tertiaryLabel)
                                     }
                                 }
                             }
@@ -488,9 +487,9 @@ fun ApprovalDock(
                                     contentAlignment = Alignment.CenterStart,
                                 ) {
                                     if (currentVal.isEmpty()) {
-                                        AAText(
+                                        UIKitText(
                                             placeholderText,
-                                            font = AAFonts.subheadline,
+                                            font = UIKitFonts.subheadline,
                                             color = c.tertiaryLabel,
                                             maxLines = 1,
                                         )
@@ -500,7 +499,7 @@ fun ApprovalDock(
                                         onValueChange = { textInputs = textInputs + (txtAct.id to it) },
                                         enabled = enabled,
                                         singleLine = true,
-                                        textStyle = AAFonts.subheadline.style(color = c.label),
+                                        textStyle = UIKitFonts.subheadline.style(color = c.label),
                                         cursorBrush = SolidColor(c.label),
                                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                                         keyboardActions = KeyboardActions(
@@ -529,7 +528,7 @@ fun ApprovalDock(
                                         .background(if (hasText) c.primaryControlBackground else softFill),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    AASymbol(
+                                    UIKitSymbol(
                                         "ArrowUp",
                                         size = 14.dp,
                                         tint = if (hasText) c.primaryControlForeground else c.controlSecondaryLabel,
@@ -555,7 +554,7 @@ fun ApprovalDock(
                                         destructive = leading.tone == "danger",
                                         enabled = enabled,
                                         height = 44.dp,
-                                        font = AAFonts.subheadline,
+                                        font = UIKitFonts.subheadline,
                                         modifier = Modifier.weight(1f),
                                         onClick = {
                                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -570,7 +569,7 @@ fun ApprovalDock(
                                         destructive = trailing.tone == "danger",
                                         enabled = enabled,
                                         height = 44.dp,
-                                        font = AAFonts.subheadline,
+                                        font = UIKitFonts.subheadline,
                                         modifier = Modifier.weight(1f),
                                         onClick = {
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -601,7 +600,7 @@ private fun ApprovalFormBody(
     onSecondaryClick: (AapInteractionAction) -> Unit,
     onSubmit: (expectedStep: Int) -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val field = formState.activeField
 
     Column(
@@ -620,7 +619,7 @@ private fun ApprovalFormBody(
                         Modifier
                             .weight(1f)
                             .height(3.dp)
-                            .clip(RoundedCornerShape(50))
+                            .clip(ContinuousCapsule)
                             .background(
                                 when {
                                     active -> c.label
@@ -645,7 +644,7 @@ private fun ApprovalFormBody(
         }
 
         validationWarning?.let {
-            AAText(it, font = AAFonts.caption, color = c.red)
+            UIKitText(it, font = UIKitFonts.caption, color = c.red)
         }
     }
 
@@ -662,7 +661,7 @@ private fun ApprovalFormBody(
                     title = "上一步",
                     enabled = enabled,
                     height = 44.dp,
-                    font = AAFonts.subheadline,
+                    font = UIKitFonts.subheadline,
                     modifier = Modifier.weight(1f),
                     onClick = { onStateChange(formState.previousStep(formState.currentStep)) },
                 )
@@ -673,7 +672,7 @@ private fun ApprovalFormBody(
                     destructive = sec.tone == "danger",
                     enabled = enabled,
                     height = 44.dp,
-                    font = AAFonts.subheadline,
+                    font = UIKitFonts.subheadline,
                     modifier = Modifier.weight(1f),
                     onClick = { onSecondaryClick(sec) },
                 )
@@ -686,7 +685,7 @@ private fun ApprovalFormBody(
                         prominent = true,
                         enabled = enabled,
                         height = 44.dp,
-                        font = AAFonts.subheadline,
+                        font = UIKitFonts.subheadline,
                         modifier = Modifier.weight(1f),
                         onClick = { onSubmit(formState.currentStep) },
                     )
@@ -698,7 +697,7 @@ private fun ApprovalFormBody(
                         prominent = true,
                         enabled = enabled,
                         height = 44.dp,
-                        font = AAFonts.subheadline,
+                        font = UIKitFonts.subheadline,
                         modifier = Modifier.weight(1f),
                         onClick = { onStateChange(formState.advanceStep(formState.currentStep)) },
                     )
@@ -716,11 +715,11 @@ private fun FormFieldInputView(
     enabled: Boolean,
     onStateChange: (InteractionFormState) -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        AAText(field.label, font = AAFonts.subheadline, weight = 500, color = c.label)
+        UIKitText(field.label, font = UIKitFonts.subheadline, weight = 500, color = c.label)
         field.description?.takeIf { it.isNotBlank() }?.let {
-            AAText(it, font = AAFonts.caption, color = c.controlSecondaryLabel)
+            UIKitText(it, font = UIKitFonts.caption, color = c.controlSecondaryLabel)
         }
         when (field.input.type) {
             "single_select" -> {
@@ -754,12 +753,12 @@ private fun FormFieldInputView(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                AAText(opt.label, font = AAFonts.subheadline, color = c.label)
+                                UIKitText(opt.label, font = UIKitFonts.subheadline, color = c.label)
                                 opt.description?.takeIf { it.isNotBlank() }?.let { desc ->
-                                    AAText(desc, font = AAFonts.caption, color = c.controlSecondaryLabel)
+                                    UIKitText(desc, font = UIKitFonts.caption, color = c.controlSecondaryLabel)
                                 }
                             }
-                            if (selected) AASymbol("Check", size = 15.dp, tint = c.label)
+                            if (selected) UIKitSymbol("Check", size = 15.dp, tint = c.label)
                         }
                     }
                     if (field.input.allowCustom == true) {
@@ -788,8 +787,8 @@ private fun FormFieldInputView(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                AAText("其他（自定义输入）", font = AAFonts.subheadline, color = c.label, modifier = Modifier.weight(1f))
-                                if (customSelected) AASymbol("Check", size = 15.dp, tint = c.label)
+                                UIKitText("其他（自定义输入）", font = UIKitFonts.subheadline, color = c.label, modifier = Modifier.weight(1f))
+                                if (customSelected) UIKitSymbol("Check", size = 15.dp, tint = c.label)
                             }
                             if (customSelected) {
                                 Box(
@@ -800,9 +799,9 @@ private fun FormFieldInputView(
                                         .padding(horizontal = 10.dp, vertical = 8.dp),
                                 ) {
                                     if (customText.isEmpty()) {
-                                        AAText(
+                                        UIKitText(
                                             field.input.placeholder ?: "输入自定义回答…",
-                                            font = AAFonts.subheadline,
+                                            font = UIKitFonts.subheadline,
                                             color = c.tertiaryLabel,
                                         )
                                     }
@@ -817,7 +816,7 @@ private fun FormFieldInputView(
                                             )
                                         },
                                         enabled = enabled,
-                                        textStyle = AAFonts.subheadline.style(color = c.label),
+                                        textStyle = UIKitFonts.subheadline.style(color = c.label),
                                         cursorBrush = SolidColor(c.label),
                                         modifier = Modifier.fillMaxWidth(),
                                     )
@@ -853,11 +852,11 @@ private fun FormFieldInputView(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            AASymbol(if (selected) "SquareCheck" else "Square", size = 16.dp, tint = c.label)
+                            UIKitSymbol(if (selected) "SquareCheck" else "Square", size = 16.dp, tint = c.label)
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                AAText(opt.label, font = AAFonts.subheadline, color = c.label)
+                                UIKitText(opt.label, font = UIKitFonts.subheadline, color = c.label)
                                 opt.description?.takeIf { it.isNotBlank() }?.let { desc ->
-                                    AAText(desc, font = AAFonts.caption, color = c.controlSecondaryLabel)
+                                    UIKitText(desc, font = UIKitFonts.caption, color = c.controlSecondaryLabel)
                                 }
                             }
                         }
@@ -872,12 +871,12 @@ private fun FormFieldInputView(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            AASymbol(if (hasCustom) "SquareCheck" else "Square", size = 16.dp, tint = c.label)
+                            UIKitSymbol(if (hasCustom) "SquareCheck" else "Square", size = 16.dp, tint = c.label)
                             Box(Modifier.weight(1f)) {
                                 if (customText.isEmpty()) {
-                                    AAText(
+                                    UIKitText(
                                         field.input.placeholder ?: "补充其他选项…",
-                                        font = AAFonts.subheadline,
+                                        font = UIKitFonts.subheadline,
                                         color = c.tertiaryLabel,
                                     )
                                 }
@@ -887,7 +886,7 @@ private fun FormFieldInputView(
                                         onStateChange(formState.copy(customInputs = formState.customInputs + (field.id to it)))
                                     },
                                     enabled = enabled,
-                                    textStyle = AAFonts.subheadline.style(color = c.label),
+                                    textStyle = UIKitFonts.subheadline.style(color = c.label),
                                     cursorBrush = SolidColor(c.label),
                                     modifier = Modifier.fillMaxWidth(),
                                 )
@@ -911,9 +910,9 @@ private fun FormFieldInputView(
                 ) {
                     Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                         if (text.isEmpty()) {
-                            AAText(
+                            UIKitText(
                                 field.input.placeholder ?: if (isSecret) "输入密钥或口令…" else "输入回答…",
-                                font = AAFonts.subheadline,
+                                font = UIKitFonts.subheadline,
                                 color = c.tertiaryLabel,
                             )
                         }
@@ -928,7 +927,7 @@ private fun FormFieldInputView(
                             } else {
                                 KeyboardOptions.Default
                             },
-                            textStyle = AAFonts.subheadline.style(color = c.label),
+                            textStyle = UIKitFonts.subheadline.style(color = c.label),
                             cursorBrush = SolidColor(c.label),
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -942,7 +941,7 @@ private fun FormFieldInputView(
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
-                            AASymbol(
+                            UIKitSymbol(
                                 if (revealSecret) "EyeOff" else "Eye",
                                 size = 15.dp,
                                 tint = c.controlSecondaryLabel,

@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -52,24 +51,27 @@ import dev.agentsanywhere.v3.core.update.AppUpdateStatus
 import dev.agentsanywhere.v3.core.update.AppUpdateVersion
 import dev.agentsanywhere.v3.core.update.GitHubReleaseFeed
 import dev.agentsanywhere.v3.core.update.InstallChannel
-import dev.agentsanywhere.v3.design.AA
-import dev.agentsanywhere.v3.design.AAFont
-import dev.agentsanywhere.v3.design.AAFonts
-import dev.agentsanywhere.v3.design.AAHairline
-import dev.agentsanywhere.v3.design.AAMetrics
-import dev.agentsanywhere.v3.design.AASheet
-import dev.agentsanywhere.v3.design.AASpinner
-import dev.agentsanywhere.v3.design.AASymbol
-import dev.agentsanywhere.v3.design.AAText
-import dev.agentsanywhere.v3.design.GlassButton
-import dev.agentsanywhere.v3.design.LocalDark
-import dev.agentsanywhere.v3.design.Press
-import dev.agentsanywhere.v3.design.SheetHeader
-import dev.agentsanywhere.v3.design.continuousRect
-import dev.agentsanywhere.v3.design.iosSpring
-import dev.agentsanywhere.v3.design.pressable
+import dev.anywherelabs.uikit.UIKit
+import dev.anywherelabs.uikit.UIKitFont
+import dev.anywherelabs.uikit.UIKitFonts
+import dev.anywherelabs.uikit.UIKitHairline
+import dev.anywherelabs.uikit.UIKitMetrics
+import dev.anywherelabs.uikit.ModalSheet
+import dev.anywherelabs.uikit.UIKitSpinner
+import dev.anywherelabs.uikit.UIKitSymbol
+import dev.anywherelabs.uikit.UIKitText
+import dev.anywherelabs.uikit.GlassButton
+import dev.anywherelabs.uikit.LocalDark
+import dev.anywherelabs.uikit.Press
+import dev.anywherelabs.uikit.SheetHeader
+import dev.anywherelabs.uikit.continuousRect
+import dev.anywherelabs.uikit.iosSpring
+import dev.anywherelabs.uikit.pressable
+import dev.anywherelabs.uikit.ContinuousCapsule
+import dev.anywherelabs.uikit.GlassBadgePill
+import dev.anywherelabs.uikit.GlassProgressBar
 import dev.agentsanywhere.v3.design.resolveUiFontFamily
-import dev.agentsanywhere.v3.design.style
+import dev.anywherelabs.uikit.style
 import dev.agentsanywhere.v3.platform.AppUpdateManager
 import dev.agentsanywhere.v3.platform.SystemBrowserLauncher
 import java.time.Instant
@@ -79,10 +81,10 @@ import java.util.Locale
 
 private val RESIDUAL_HTML_TAG_REGEX = Regex("""<[^>]+>""")
 private val RELEASE_DATE_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.CHINA)
-private val NOTES_BODY_FONT = AAFont(size = 14f, lineHeight = 21f, weight = 400)
+private val NOTES_BODY_FONT = UIKitFont(size = 14f, lineHeight = 21f, weight = 400)
 
 /**
- * Native Liquid Glass software update sheet (`AASheet`):
+ * Native Liquid Glass software update sheet (`ModalSheet`):
  * - Displays version transition (`v当前 → v最新`) and channel badges (`预览版` / `商店渠道`),
  * - Renders sanitized Markdown release notes (`### ` headings, `• ` bullets, `**加粗**`, `` `行内代码` ``) with zero raw HTML,
  * - Shows smooth tabular-numeral download progress, speed & byte counters,
@@ -100,13 +102,13 @@ fun AppUpdateSheet(
         state.updateSheetOpen = false
     }
 
-    AASheet(
+    ModalSheet(
         visible = visible,
         onDismiss = onDismiss,
         allowsLarge = true,
         initialLarge = true,
     ) {
-        val c = AA.colors
+        val c = UIKit.colors
         val dark = LocalDark.current
         val context = LocalContext.current
         val haptics = LocalHapticFeedback.current
@@ -152,7 +154,7 @@ fun AppUpdateSheet(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                    .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                     .background(c.sheetCard)
                     .padding(horizontal = 20.dp, vertical = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -160,17 +162,17 @@ fun AppUpdateSheet(
             ) {
                 UpdateStatusBadge(update = update)
 
-                AAText(
+                UIKitText(
                     text = resolveSheetHeroTitle(update),
-                    font = AAFonts.title3,
+                    font = UIKitFonts.title3,
                     weight = 600,
                     color = c.label,
                     align = TextAlign.Center,
                 )
 
-                AAText(
+                UIKitText(
                     text = resolveSheetHeroSubtitle(update),
-                    font = AAFonts.subheadline,
+                    font = UIKitFonts.subheadline,
                     color = c.secondaryLabel,
                     align = TextAlign.Center,
                 )
@@ -179,24 +181,24 @@ fun AppUpdateSheet(
                 Row(
                     Modifier
                         .padding(top = 2.dp)
-                        .clip(RoundedCornerShape(50))
+                        .clip(ContinuousCapsule)
                         .background(c.groupedFill)
                         .padding(horizontal = 14.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    AAText(
+                    UIKitText(
                         text = "v$currentClean",
-                        font = AAFonts.footnote,
+                        font = UIKitFonts.footnote,
                         weight = 500,
                         color = c.secondaryLabel,
                         tabularNums = true,
                     )
                     if (!latestClean.isNullOrBlank()) {
-                        AASymbol("ArrowRight", size = 13.dp, tint = c.tertiaryLabel)
-                        AAText(
+                        UIKitSymbol("ArrowRight", size = 13.dp, tint = c.tertiaryLabel)
+                        UIKitText(
                             text = "v$latestClean",
-                            font = AAFonts.footnote,
+                            font = UIKitFonts.footnote,
                             weight = 600,
                             color = c.label,
                             tabularNums = true,
@@ -211,21 +213,21 @@ fun AppUpdateSheet(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         if (isPrerelease) {
-                            UpdateTagPill(
+                            GlassBadgePill(
                                 text = "预览版",
-                                textColor = c.orange,
-                                backgroundColor = c.orange.copy(alpha = if (dark) 0.18f else 0.12f),
+                                textColor = c.label,
+                                backgroundColor = c.groupedFill,
                             )
                         }
                         if (isStoreChannel) {
-                            UpdateTagPill(
+                            GlassBadgePill(
                                 text = if (storeLabel != null) "商店渠道 · $storeLabel" else "商店渠道",
                                 textColor = c.secondaryLabel,
                                 backgroundColor = c.groupedFill,
                             )
                         }
                         if (formattedDate != null) {
-                            UpdateTagPill(
+                            GlassBadgePill(
                                 text = formattedDate,
                                 textColor = c.secondaryLabel,
                                 backgroundColor = c.groupedFill,
@@ -252,31 +254,31 @@ fun AppUpdateSheet(
                     verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    AASymbol(
+                    UIKitSymbol(
                         "ShieldCheck",
                         size = 18.dp,
                         tint = c.orange,
                         modifier = Modifier.padding(top = 2.dp),
                     )
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        AAText(
+                        UIKitText(
                             text = "需要允许安装应用更新",
-                            font = AAFonts.subheadline,
+                            font = UIKitFonts.subheadline,
                             weight = 600,
                             color = c.label,
                         )
-                        AAText(
+                        UIKitText(
                             text = if (update.awaitingInstallPermission) {
                                 "在系统设置中开启「允许来自此来源的应用」后，返回此处即可自动继续安装。"
                             } else {
                                 "首次应用内更新前，需在系统设置中允许此应用安装更新包。"
                             },
-                            font = AAFonts.footnote,
+                            font = UIKitFonts.footnote,
                             color = c.secondaryLabel,
                         )
-                        AAText(
+                        UIKitText(
                             text = "打开系统安装权限设置",
-                            font = AAFonts.footnote,
+                            font = UIKitFonts.footnote,
                             weight = 600,
                             color = c.orange,
                             modifier = Modifier
@@ -302,15 +304,15 @@ fun AppUpdateSheet(
                     verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    AASymbol(
+                    UIKitSymbol(
                         "CircleAlert",
                         size = 17.dp,
                         tint = c.red,
                         modifier = Modifier.padding(top = 1.dp),
                     )
-                    AAText(
+                    UIKitText(
                         text = cleanError,
-                        font = AAFonts.footnote,
+                        font = UIKitFonts.footnote,
                         color = c.red,
                         modifier = Modifier.weight(1f),
                     )
@@ -327,9 +329,9 @@ fun AppUpdateSheet(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        AAText(
+                        UIKitText(
                             text = "更新内容",
-                            font = AAFonts.subheadline,
+                            font = UIKitFonts.subheadline,
                             weight = 500,
                             color = c.secondaryLabel,
                         )
@@ -345,8 +347,8 @@ fun AppUpdateSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
-                                AAText("发布页面", font = AAFonts.caption, color = c.secondaryLabel)
-                                AASymbol("ArrowUpRight", size = 12.dp, tint = c.tertiaryLabel)
+                                UIKitText("发布页面", font = UIKitFonts.caption, color = c.secondaryLabel)
+                                UIKitSymbol("ArrowUpRight", size = 12.dp, tint = c.tertiaryLabel)
                             }
                         }
                     }
@@ -354,7 +356,7 @@ fun AppUpdateSheet(
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                            .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                             .background(c.sheetCard)
                             .padding(horizontal = 18.dp, vertical = 16.dp),
                     ) {
@@ -367,7 +369,7 @@ fun AppUpdateSheet(
         }
 
         // Pinned action dock at sheet bottom
-        AAHairline()
+        UIKitHairline()
         Column(
             Modifier
                 .fillMaxWidth()
@@ -378,10 +380,11 @@ fun AppUpdateSheet(
             when {
                 !update.supportsInAppApkUpdate -> {
                     val storeActionLabel = formatStoreUpdateActionLabel(update.storeDisplayName)
-                    UpdateActionButton(
+                    GlassButton(
                         title = storeActionLabel,
                         symbol = "ArrowUpRight",
                         prominent = true,
+                        modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             state.openStoreUpdatePage(context)
@@ -390,10 +393,11 @@ fun AppUpdateSheet(
                 }
 
                 update.status == AppUpdateStatus.READY -> {
-                    UpdateActionButton(
+                    GlassButton(
                         title = "立即安装更新",
                         symbol = "RotateCcw",
                         prominent = true,
+                        modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             state.installAppUpdate(context)
@@ -402,31 +406,33 @@ fun AppUpdateSheet(
                 }
 
                 update.status == AppUpdateStatus.INSTALLING -> {
-                    UpdateActionButton(
+                    GlassButton(
                         title = "正在打开安装程序…",
                         prominent = true,
                         loading = true,
                         enabled = false,
+                        modifier = Modifier.fillMaxWidth(),
                         onClick = {},
                     )
                 }
 
                 update.status == AppUpdateStatus.VERIFYING -> {
-                    UpdateActionButton(
+                    GlassButton(
                         title = "正在校验安装包…",
                         prominent = true,
                         loading = true,
                         enabled = false,
+                        modifier = Modifier.fillMaxWidth(),
                         onClick = {},
                     )
                 }
 
                 update.status == AppUpdateStatus.DOWNLOADING -> {
-                    UpdateActionButton(
+                    GlassButton(
                         title = "停止下载",
                         symbol = "X",
                         prominent = false,
-                        outlined = true,
+                        modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             state.cancelAppUpdateDownload()
@@ -435,11 +441,12 @@ fun AppUpdateSheet(
                 }
 
                 !latestClean.isNullOrBlank() -> {
-                    UpdateActionButton(
+                    GlassButton(
                         title = "立即下载",
                         symbol = "ArrowDownToLine",
                         prominent = true,
                         enabled = !update.isBusy,
+                        modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             state.downloadAppUpdate()
@@ -448,12 +455,13 @@ fun AppUpdateSheet(
                 }
 
                 else -> {
-                    UpdateActionButton(
+                    GlassButton(
                         title = if (update.status == AppUpdateStatus.CHECKING) "正在检查更新…" else "检查更新",
                         symbol = if (update.status == AppUpdateStatus.CHECKING) null else "RefreshCw",
                         prominent = true,
                         loading = update.status == AppUpdateStatus.CHECKING,
                         enabled = !update.isBusy,
+                        modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             state.checkForAppUpdates(manual = true)
@@ -472,20 +480,22 @@ fun AppUpdateSheet(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    SecondaryActionPill(
+                    GlassButton(
                         title = "忽略此版本",
                         enabled = !update.isBusy,
-                        textColor = c.secondaryLabel,
+                        height = 44.dp,
+                        font = UIKitFonts.subheadline,
                         modifier = Modifier.weight(1f),
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             state.ignoreAppUpdate()
                         },
                     )
-                    SecondaryActionPill(
+                    GlassButton(
                         title = "暂不更新",
                         enabled = update.status != AppUpdateStatus.INSTALLING,
-                        textColor = c.label,
+                        height = 44.dp,
+                        font = UIKitFonts.subheadline,
                         modifier = Modifier.weight(1f),
                         onClick = onDismiss,
                     )
@@ -499,10 +509,11 @@ fun AppUpdateSheet(
                         AppUpdateStatus.READY,
                         AppUpdateStatus.INSTALLING,
                     )
-                SecondaryActionPill(
+                GlassButton(
                     title = if (hasPendingUpdate) "暂不更新" else "关闭",
                     enabled = update.status != AppUpdateStatus.INSTALLING,
-                    textColor = c.label,
+                    height = 44.dp,
+                    font = UIKitFonts.subheadline,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = onDismiss,
                 )
@@ -513,7 +524,7 @@ fun AppUpdateSheet(
 
 @Composable
 private fun UpdateStatusBadge(update: AppUpdateState) {
-    val c = AA.colors
+    val c = UIKit.colors
     val (bgColor, iconName, iconTint) = when {
         update.status == AppUpdateStatus.READY -> Triple(c.green.copy(alpha = 0.16f), "RotateCcw", c.green)
         update.status == AppUpdateStatus.ERROR -> Triple(c.orange.copy(alpha = 0.16f), "CircleAlert", c.orange)
@@ -529,9 +540,9 @@ private fun UpdateStatusBadge(update: AppUpdateState) {
         contentAlignment = Alignment.Center,
     ) {
         if (update.isBusy) {
-            AASpinner(size = 22.dp, color = c.label)
+            UIKitSpinner(size = 22.dp, color = c.label)
         } else {
-            AASymbol(iconName, size = 23.dp, tint = iconTint)
+            UIKitSymbol(iconName, size = 23.dp, tint = iconTint)
         }
     }
 }
@@ -541,7 +552,7 @@ internal fun UpdateDownloadProgressCard(
     update: AppUpdateState,
     compact: Boolean = false,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val targetFraction = when (update.status) {
         AppUpdateStatus.VERIFYING, AppUpdateStatus.INSTALLING, AppUpdateStatus.READY -> 1f
         else -> update.progressFraction ?: 0.06f
@@ -588,37 +599,26 @@ internal fun UpdateDownloadProgressCard(
         },
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(6.dp)
-                .clip(RoundedCornerShape(50))
-                .background(c.groupedFill),
-        ) {
-            Box(
-                Modifier
-                    .fillMaxWidth(animatedFraction)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(50))
-                    .background(if (update.status == AppUpdateStatus.READY) c.green else c.label),
-            )
-        }
+        GlassProgressBar(
+            progress = animatedFraction,
+            indicatorColor = if (update.status == AppUpdateStatus.READY) c.green else c.label,
+        )
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            AAText(
+            UIKitText(
                 text = leftSummary,
-                font = AAFonts.caption,
+                font = UIKitFonts.caption,
                 color = c.secondaryLabel,
                 tabularNums = true,
                 maxLines = 1,
             )
             if (rightSummary.isNotEmpty()) {
-                AAText(
+                UIKitText(
                     text = rightSummary,
-                    font = AAFonts.caption,
+                    font = UIKitFonts.caption,
                     weight = 500,
                     color = c.label,
                     tabularNums = true,
@@ -629,73 +629,6 @@ internal fun UpdateDownloadProgressCard(
     }
 }
 
-@Composable
-private fun UpdateTagPill(
-    text: String,
-    textColor: Color,
-    backgroundColor: Color,
-    tabularNums: Boolean = false,
-) {
-    Box(
-        Modifier
-            .clip(RoundedCornerShape(50))
-            .background(backgroundColor)
-            .padding(horizontal = 10.dp, vertical = 4.dp),
-    ) {
-        AAText(
-            text = text,
-            font = AAFonts.caption,
-            weight = 500,
-            color = textColor,
-            tabularNums = tabularNums,
-            maxLines = 1,
-        )
-    }
-}
-
-@Composable
-private fun UpdateActionButton(
-    title: String,
-    symbol: String? = null,
-    prominent: Boolean = true,
-    @Suppress("UNUSED_PARAMETER") outlined: Boolean = false,
-    loading: Boolean = false,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-) {
-    GlassButton(
-        title = title,
-        symbol = symbol,
-        prominent = prominent,
-        loading = loading,
-        enabled = enabled,
-        height = 48.dp,
-        font = AAFonts.body,
-        modifier = Modifier.fillMaxWidth(),
-        onClick = onClick,
-    )
-}
-
-@Composable
-private fun SecondaryActionPill(
-    title: String,
-    enabled: Boolean,
-    textColor: Color,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    val c = AA.colors
-    GlassButton(
-        title = title,
-        destructive = textColor == c.red,
-        enabled = enabled,
-        height = 44.dp,
-        font = AAFonts.subheadline,
-        modifier = modifier,
-        onClick = onClick,
-    )
-}
-
 private sealed interface ReleaseNoteBlock {
     data class Heading(val text: String) : ReleaseNoteBlock
     data class Bullet(val text: String) : ReleaseNoteBlock
@@ -704,14 +637,14 @@ private sealed interface ReleaseNoteBlock {
 
 @Composable
 private fun FormattedReleaseNotes(rawNotes: String?) {
-    val c = AA.colors
+    val c = UIKit.colors
     val dark = LocalDark.current
     val blocks = remember(rawNotes) { parseReleaseNoteBlocks(rawNotes) }
 
     if (blocks.isEmpty()) {
-        AAText(
+        UIKitText(
             text = "包含稳定性改进与细节优化。",
-            font = AAFonts.subheadline,
+            font = UIKitFonts.subheadline,
             color = c.secondaryLabel,
         )
         return
@@ -736,7 +669,7 @@ private fun FormattedReleaseNotes(rawNotes: String?) {
                     }
                     BasicText(
                         text = annotated,
-                        style = AAFonts.subheadline.style(weight = 600, color = c.label),
+                        style = UIKitFonts.subheadline.style(weight = 600, color = c.label),
                         modifier = Modifier.padding(top = if (index > 0) 6.dp else 0.dp),
                     )
                 }
@@ -756,7 +689,7 @@ private fun FormattedReleaseNotes(rawNotes: String?) {
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.Top,
                     ) {
-                        AAText(
+                        UIKitText(
                             text = "•",
                             font = NOTES_BODY_FONT,
                             weight = 600,

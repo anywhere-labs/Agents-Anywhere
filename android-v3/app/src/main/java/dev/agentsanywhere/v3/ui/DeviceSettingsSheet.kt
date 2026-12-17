@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -52,29 +51,34 @@ import dev.agentsanywhere.v3.core.merge.SidebarTree
 import dev.agentsanywhere.v3.core.push.NotificationDeviceColor
 import dev.agentsanywhere.v3.core.security.SasCrypto
 import dev.agentsanywhere.v3.core.sync.DeviceSync
-import dev.agentsanywhere.v3.design.AA
-import dev.agentsanywhere.v3.design.AAFonts
-import dev.agentsanywhere.v3.design.AAHairline
-import dev.agentsanywhere.v3.design.AAMetrics
-import dev.agentsanywhere.v3.design.AASheet
-import dev.agentsanywhere.v3.design.AASheetNavStack
-import dev.agentsanywhere.v3.design.AASpinner
-import dev.agentsanywhere.v3.design.AASwitch
-import dev.agentsanywhere.v3.design.AASymbol
-import dev.agentsanywhere.v3.design.AAText
+import dev.anywherelabs.uikit.UIKit
+import dev.anywherelabs.uikit.UIKitFonts
+import dev.anywherelabs.uikit.UIKitHairline
+import dev.anywherelabs.uikit.UIKitMetrics
+import dev.anywherelabs.uikit.ModalSheet
+import dev.anywherelabs.uikit.UIKitSpinner
+import dev.anywherelabs.uikit.GlassSwitch
+import dev.anywherelabs.uikit.UIKitSymbol
+import dev.anywherelabs.uikit.UIKitText
 import dev.agentsanywhere.v3.design.AccountAvatar
 import dev.agentsanywhere.v3.design.AgentIcon
-import dev.agentsanywhere.v3.design.GlassButton
-import dev.agentsanywhere.v3.design.LocalDark
-import dev.agentsanywhere.v3.design.LocalWebBackdrop
-import dev.agentsanywhere.v3.design.Press
-import dev.agentsanywhere.v3.design.SheetHeader
-import dev.agentsanywhere.v3.design.SheetLargeTitleHeader
-import dev.agentsanywhere.v3.design.SheetSubpageHeader
-import dev.agentsanywhere.v3.design.ContinuousCapsule
-import dev.agentsanywhere.v3.design.continuousRect
-import dev.agentsanywhere.v3.design.pressable
-import dev.agentsanywhere.v3.design.style
+import dev.anywherelabs.uikit.GlassButton
+import dev.anywherelabs.uikit.LocalDark
+import dev.anywherelabs.uikit.LocalWebBackdrop
+import dev.anywherelabs.uikit.Press
+import dev.anywherelabs.uikit.SheetHeader
+import dev.anywherelabs.uikit.SheetLargeTitleHeader
+import dev.anywherelabs.uikit.SheetSubpageHeader
+import dev.anywherelabs.uikit.ContinuousCapsule
+import dev.anywherelabs.uikit.continuousRect
+import dev.anywherelabs.uikit.pressable
+import dev.anywherelabs.uikit.style
+import dev.anywherelabs.uikit.GlassConfirmDialog
+import dev.anywherelabs.uikit.GroupedDivider
+import dev.anywherelabs.uikit.GroupedSection
+import dev.anywherelabs.uikit.GroupedValueRow
+import dev.anywherelabs.uikit.InsetGroupedList
+import dev.anywherelabs.uikit.SheetNavigationStack
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
@@ -92,7 +96,7 @@ fun DeviceSettingsSheet(
     state: AppState,
     request: DeviceSettingsRequest?,
 ) {
-    AASheet(
+    ModalSheet(
         visible = request != null,
         onDismiss = {
             state.closeDeviceSettingsSheet()
@@ -101,8 +105,8 @@ fun DeviceSettingsSheet(
         allowsLarge = true,
         initialLarge = true,
     ) {
-        val current = request ?: return@AASheet
-        val c = AA.colors
+        val current = request ?: return@ModalSheet
+        val c = UIKit.colors
         val rootDevice = state.devices.firstOrNull { it.id == current.deviceId }
         val rootLanMeta = state.lanDeviceMeta(current.deviceId)
         val rootIsLanDirect = rootLanMeta is LanDeviceMeta.Direct
@@ -135,7 +139,7 @@ fun DeviceSettingsSheet(
             activeSection = null
         }
 
-        AASheetNavStack(
+        SheetNavigationStack(
             currentPage = current.deviceId to activeSection,
             depth = if (activeSection == null) 0 else 1,
             onClose = { state.closeDeviceSettingsSheet() },
@@ -213,38 +217,38 @@ fun DeviceSettingsSheet(
                                         .background(if (deviceOnline) semanticDeviceColor(pageDeviceId, resolvedColor) else c.tertiaryLabel),
                                 )
                             }
-                            AAText(deviceName, font = AAFonts.subheadline, weight = 500, color = c.secondaryLabel, maxLines = 1)
+                            UIKitText(deviceName, font = UIKitFonts.subheadline, weight = 500, color = c.secondaryLabel, maxLines = 1)
                             if (lanMeta is LanDeviceMeta.Relayed) {
                                 Box(
                                     Modifier
-                                        .clip(RoundedCornerShape(50))
+                                        .clip(ContinuousCapsule)
                                         .background(c.groupedFill)
                                         .padding(horizontal = 8.dp, vertical = 2.dp),
                                 ) {
-                                    AAText("经由「${lanMeta.entry.relayHostName}」中转连接", font = AAFonts.caption2, weight = 500, color = c.secondaryLabel, maxLines = 1)
+                                    UIKitText("经由「${lanMeta.entry.relayHostName}」中转连接", font = UIKitFonts.caption2, weight = 500, color = c.secondaryLabel, maxLines = 1)
                                 }
                             } else if (lanMeta is LanDeviceMeta.Direct) {
                                 Box(
                                     Modifier
-                                        .clip(RoundedCornerShape(50))
+                                        .clip(ContinuousCapsule)
                                         .background(c.groupedFill)
                                         .padding(horizontal = 8.dp, vertical = 2.dp),
                                 ) {
-                                    AAText("本地直连 · 端到端加密", font = AAFonts.caption2, weight = 500, color = c.secondaryLabel, maxLines = 1)
+                                    UIKitText("本地直连 · 端到端加密", font = UIKitFonts.caption2, weight = 500, color = c.secondaryLabel, maxLines = 1)
                                 }
                             } else if (isShared) {
                                 Box(
                                     Modifier
-                                        .clip(RoundedCornerShape(50))
+                                        .clip(ContinuousCapsule)
                                         .background(c.groupedFill)
                                         .padding(horizontal = 8.dp, vertical = 2.dp),
                                 ) {
-                                    AAText("由 $ownerName 共享", font = AAFonts.caption2, weight = 500, color = c.secondaryLabel, maxLines = 1)
+                                    UIKitText("由 $ownerName 共享", font = UIKitFonts.caption2, weight = 500, color = c.secondaryLabel, maxLines = 1)
                                 }
                             } else if (isNormalDowngraded) {
-                                AASymbol("ShieldAlert", size = 14.dp, tint = c.orange)
+                                UIKitSymbol("ShieldAlert", size = 14.dp, tint = c.orange)
                             } else if (isEncrypted) {
-                                AASymbol(
+                                UIKitSymbol(
                                     if (isPaired) "Lock" else "ShieldAlert",
                                     size = 13.dp,
                                     tint = if (isPaired) c.green else c.orange,
@@ -260,12 +264,12 @@ fun DeviceSettingsSheet(
                         Column(
                             Modifier
                                 .fillMaxWidth()
-                                .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                                .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                                 .background(c.sheetCard),
                         ) {
                             visibleSections.forEachIndexed { idx, sec ->
                                 if (idx > 0) {
-                                    AAHairline(indent = 56.dp)
+                                    UIKitHairline(indent = 56.dp)
                                 }
                                 val iconName = when {
                                     sec == DeviceSettingsSection.ENCRYPTION && isEncrypted -> "Lock"
@@ -282,12 +286,12 @@ fun DeviceSettingsSheet(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 ) {
-                                    AASymbol(iconName, size = 19.dp, tint = c.secondaryLabel)
-                                    AAText(rowTitle, font = AAFonts.body, color = c.label, modifier = Modifier.weight(1f))
+                                    UIKitSymbol(iconName, size = 19.dp, tint = c.secondaryLabel)
+                                    UIKitText(rowTitle, font = UIKitFonts.body, color = c.label, modifier = Modifier.weight(1f))
                                     if (sec == DeviceSettingsSection.HIDDEN && hiddenCount > 0) {
-                                        AAText("$hiddenCount", font = AAFonts.subheadline, color = c.secondaryLabel)
+                                        UIKitText("$hiddenCount", font = UIKitFonts.subheadline, color = c.secondaryLabel)
                                     }
-                                    AASymbol("ChevronRight", size = 14.dp, tint = c.tertiaryLabel)
+                                    UIKitSymbol("ChevronRight", size = 14.dp, tint = c.tertiaryLabel)
                                 }
                             }
                         }
@@ -296,7 +300,7 @@ fun DeviceSettingsSheet(
                             Column(
                                 Modifier
                                     .fillMaxWidth()
-                                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                                    .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                                     .background(c.sheetCard),
                             ) {
                                 Row(
@@ -308,8 +312,8 @@ fun DeviceSettingsSheet(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 ) {
-                                    AASymbol("Unlink", size = 18.dp, tint = c.red)
-                                    AAText("取消本机配对", font = AAFonts.body, color = c.red, modifier = Modifier.weight(1f))
+                                    UIKitSymbol("Unlink", size = 18.dp, tint = c.red)
+                                    UIKitText("取消本机配对", font = UIKitFonts.body, color = c.red, modifier = Modifier.weight(1f))
                                 }
                             }
                         }
@@ -482,11 +486,11 @@ private fun deviceSettingsSectionsFor(
 
 @Composable
 private fun DowngradeRecoveryBannerCard(onReconnect: () -> Unit) {
-    val c = AA.colors
+    val c = UIKit.colors
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+            .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
             .background(c.orange.copy(alpha = 0.12f))
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -495,12 +499,12 @@ private fun DowngradeRecoveryBannerCard(onReconnect: () -> Unit) {
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            AASymbol("ShieldAlert", size = 17.dp, tint = c.orange, modifier = Modifier.padding(top = 2.dp))
+            UIKitSymbol("ShieldAlert", size = 17.dp, tint = c.orange, modifier = Modifier.padding(top = 2.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                AAText("保护级别已切换为标准保护", font = AAFonts.subheadline, weight = 600, color = c.label)
-                AAText(
+                UIKitText("保护级别已切换为标准保护", font = UIKitFonts.subheadline, weight = 600, color = c.label)
+                UIKitText(
                     "此设备已关闭端到端加密，但本机仍要求加密连接。如确认是你本人的操作，可更新信任后重新连接。",
-                    font = AAFonts.footnote,
+                    font = UIKitFonts.footnote,
                     color = c.secondaryLabel,
                 )
             }
@@ -509,14 +513,14 @@ private fun DowngradeRecoveryBannerCard(onReconnect: () -> Unit) {
             Modifier
                 .fillMaxWidth()
                 .height(40.dp)
-                .clip(RoundedCornerShape(50))
+                .clip(ContinuousCapsule)
                 .background(c.orange.copy(alpha = 0.18f))
                 .pressable(Press.Dim, onClick = onReconnect),
             horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            AASymbol("ShieldAlert", size = 15.dp, tint = c.orange)
-            AAText("以标准保护重新连接", font = AAFonts.subheadline, weight = 600, color = c.orange)
+            UIKitSymbol("ShieldAlert", size = 15.dp, tint = c.orange)
+            UIKitText("以标准保护重新连接", font = UIKitFonts.subheadline, weight = 600, color = c.orange)
         }
     }
 }
@@ -532,7 +536,7 @@ private fun CollaboratorGeneralSection(
     ownerName: String,
     resolvedColor: String?,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val dark = LocalDark.current
     val scope = rememberCoroutineScope()
     val localOverride = state.sharedDeviceColors[deviceId]
@@ -551,19 +555,19 @@ private fun CollaboratorGeneralSection(
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                 .background(c.sheetCard),
         ) {
-            DeviceInfoKeyValueRow("设备名称", deviceName)
-            AAHairline(indent = 18.dp)
-            DeviceInfoKeyValueRow("共享来源", "由 $ownerName 共享")
-            AAHairline(indent = 18.dp)
-            DeviceInfoKeyValueRow("在线状态", if (device?.presence == "online") "在线" else "离线")
-            AAHairline(indent = 18.dp)
-            DeviceInfoKeyValueRow("保护模式", if (device?.modeHint == "encrypted") "端到端加密" else "标准保护")
+            GroupedValueRow("设备名称", deviceName)
+            UIKitHairline(indent = 18.dp)
+            GroupedValueRow("共享来源", "由 $ownerName 共享")
+            UIKitHairline(indent = 18.dp)
+            GroupedValueRow("在线状态", if (device?.presence == "online") "在线" else "离线")
+            UIKitHairline(indent = 18.dp)
+            GroupedValueRow("保护模式", if (device?.modeHint == "encrypted") "端到端加密" else "标准保护")
             device?.platform?.takeIf { it.isNotBlank() }?.let { plat ->
-                AAHairline(indent = 18.dp)
-                DeviceInfoKeyValueRow("系统平台", formatDevicePlatform(plat))
+                UIKitHairline(indent = 18.dp)
+                GroupedValueRow("系统平台", formatDevicePlatform(plat))
             }
         }
 
@@ -573,11 +577,11 @@ private fun CollaboratorGeneralSection(
                 Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                AAText("本机设备标识色", font = AAFonts.subheadline, weight = 500, color = c.secondaryLabel, modifier = Modifier.weight(1f))
+                UIKitText("本机设备标识色", font = UIKitFonts.subheadline, weight = 500, color = c.secondaryLabel, modifier = Modifier.weight(1f))
                 if (localOverride != null) {
-                    AAText(
+                    UIKitText(
                         "恢复默认",
-                        font = AAFonts.footnote,
+                        font = UIKitFonts.footnote,
                         weight = 500,
                         color = c.label,
                         modifier = Modifier.pressable(Press.Dim) { state.setLocalSharedDeviceColor(deviceId, null) },
@@ -587,7 +591,7 @@ private fun CollaboratorGeneralSection(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                    .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                     .background(c.sheetCard)
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -618,15 +622,15 @@ private fun CollaboratorGeneralSection(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 if (selected) {
-                                    AASymbol("Check", size = 12.dp, tint = Color.White)
+                                    UIKitSymbol("Check", size = 12.dp, tint = Color.White)
                                 }
                             }
                         }
                     }
                 }
-                AAText(
+                UIKitText(
                     "仅在本机生效，不会修改设备所有者的标识色设置。",
-                    font = AAFonts.caption,
+                    font = UIKitFonts.caption,
                     color = c.secondaryLabel,
                 )
             }
@@ -634,36 +638,36 @@ private fun CollaboratorGeneralSection(
 
         // Leave Share destructive card
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            AAText("退出共享", font = AAFonts.subheadline, weight = 500, color = c.secondaryLabel, modifier = Modifier.padding(horizontal = 4.dp))
+            UIKitText("退出共享", font = UIKitFonts.subheadline, weight = 500, color = c.secondaryLabel, modifier = Modifier.padding(horizontal = 4.dp))
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                    .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                     .background(c.sheetCard)
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                AAText(
+                UIKitText(
                     "退出后将从设备列表中移除这台电脑，本端保存的加密配对记录也会一并清除；如需再次访问需要对方重新邀请。",
-                    font = AAFonts.footnote,
+                    font = UIKitFonts.footnote,
                     color = c.secondaryLabel,
                 )
                 Row(
                     Modifier
                         .fillMaxWidth()
                         .height(44.dp)
-                        .clip(RoundedCornerShape(50))
+                        .clip(ContinuousCapsule)
                         .background(c.red.copy(alpha = 0.12f))
                         .pressable(Press.Dim, enabled = !leaving) { leaveConfirmOpen = true },
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (leaving) {
-                        AASpinner(15.dp, color = c.red)
+                        UIKitSpinner(15.dp, color = c.red)
                     } else {
-                        AASymbol("LogOut", size = 16.dp, tint = c.red)
+                        UIKitSymbol("LogOut", size = 16.dp, tint = c.red)
                     }
-                    AAText("退出共享", font = AAFonts.subheadline, weight = 600, color = c.red)
+                    UIKitText("退出共享", font = UIKitFonts.subheadline, weight = 600, color = c.red)
                 }
             }
         }
@@ -672,7 +676,7 @@ private fun CollaboratorGeneralSection(
     }
 
     if (leaveConfirmOpen) {
-        AALiquidConfirmDialog(
+        GlassConfirmDialog(
             title = "退出「$deviceName」的共享？",
             message = "退出后你将无法再访问这台电脑，本端保存的加密配对记录也会一并清除。不会影响电脑上的本地代码和历史对话。",
             confirmLabel = "退出共享",
@@ -681,7 +685,7 @@ private fun CollaboratorGeneralSection(
             busy = leaving,
             onDismiss = { if (!leaving) leaveConfirmOpen = false },
             onConfirm = {
-                if (leaving) return@AALiquidConfirmDialog
+                if (leaving) return@GlassConfirmDialog
                 leaving = true
                 scope.launch {
                     try {
@@ -710,7 +714,7 @@ private fun CollaboratorEncryptionSection(
     isPaired: Boolean,
     isNormalDowngraded: Boolean,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val trust = remember(state.trustStoreRevision, deviceId) { state.trustStore.record(deviceId) }
 
     Column(
@@ -727,7 +731,7 @@ private fun CollaboratorEncryptionSection(
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                 .background(c.sheetCard)
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -736,7 +740,7 @@ private fun CollaboratorEncryptionSection(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                AASymbol(
+                UIKitSymbol(
                     when {
                         isNormalDowngraded -> "ShieldAlert"
                         isPaired -> "Lock"
@@ -749,30 +753,30 @@ private fun CollaboratorEncryptionSection(
                         else -> c.label
                     },
                 )
-                AAText(
+                UIKitText(
                     when {
                         isNormalDowngraded -> "已切回标准保护（本机拦截中）"
                         isPaired -> "已完成端到端加密配对"
                         else -> "尚未与这台加密设备配对"
                     },
-                    font = AAFonts.headline,
+                    font = UIKitFonts.headline,
                     color = c.label,
                 )
             }
-            AAText(
+            UIKitText(
                 if (isPaired) {
                     "此手机已记住这台电脑的加密身份。退出共享或对方移除你的权限时，信任记录会自动清除。"
                 } else {
                     "这台共享设备已开启端到端加密。点击下方按钮发起配对后，请设备所有者在电脑上核对 8 位安全码并批准。"
                 },
-                font = AAFonts.footnote,
+                font = UIKitFonts.footnote,
                 color = c.secondaryLabel,
             )
             if (trust != null) {
                 val fp = remember(trust.devicePub) {
                     runCatching { SasCrypto.formatKeyFingerprint(trust.devicePub) }.getOrDefault(trust.devicePub)
                 }
-                AAText("安全指纹：$fp", font = AAFonts.caption, color = c.secondaryLabel, mono = true)
+                UIKitText("安全指纹：$fp", font = UIKitFonts.caption, color = c.secondaryLabel, mono = true)
             }
             if (!isPaired && isEncrypted && deviceOnline) {
                 GlassButton(
@@ -780,7 +784,7 @@ private fun CollaboratorEncryptionSection(
                     symbol = "ShieldCheck",
                     prominent = true,
                     height = 44.dp,
-                    font = AAFonts.subheadline,
+                    font = UIKitFonts.subheadline,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = {
                         state.closeDeviceSettingsSheet()
@@ -794,7 +798,7 @@ private fun CollaboratorEncryptionSection(
                     symbol = "Unlink",
                     destructive = true,
                     height = 44.dp,
-                    font = AAFonts.subheadline,
+                    font = UIKitFonts.subheadline,
                     modifier = Modifier.fillMaxWidth(),
                     onClick = { state.requestUnpairDeviceConfirm(deviceId) },
                 )
@@ -811,7 +815,7 @@ private fun OwnerSharingSection(
     deviceId: String,
     isEncrypted: Boolean,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -900,9 +904,9 @@ private fun OwnerSharingSection(
             .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        AAText(
+        UIKitText(
             "开启后可生成邀请链接，让他人协作使用这台电脑上的对话、文件与终端。协作者无法修改设备设置、查看日志或管理 Agent。",
-            font = AAFonts.footnote,
+            font = UIKitFonts.footnote,
             color = c.secondaryLabel,
             modifier = Modifier.padding(horizontal = 4.dp),
         )
@@ -918,7 +922,7 @@ private fun OwnerSharingSection(
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                 .background(c.sheetCard),
         ) {
             if (errorMsg != null && !loaded) {
@@ -929,15 +933,15 @@ private fun OwnerSharingSection(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    AAText(errorMsg!!, font = AAFonts.subheadline, color = c.red, align = TextAlign.Center)
+                    UIKitText(errorMsg!!, font = UIKitFonts.subheadline, color = c.red, align = TextAlign.Center)
                     Box(
                         Modifier
-                            .clip(RoundedCornerShape(50))
+                            .clip(ContinuousCapsule)
                             .background(c.groupedFill)
                             .pressable(Press.Dim) { reload() }
                             .padding(horizontal = 14.dp, vertical = 7.dp),
                     ) {
-                        AAText("重试", font = AAFonts.footnote, weight = 500, color = c.label)
+                        UIKitText("重试", font = UIKitFonts.footnote, weight = 500, color = c.label)
                     }
                 }
             } else {
@@ -949,11 +953,11 @@ private fun OwnerSharingSection(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        AAText("允许分享这台电脑", font = AAFonts.body, weight = 500, color = c.label)
+                        UIKitText("允许分享这台电脑", font = UIKitFonts.body, weight = 500, color = c.label)
                         if (sharingOn) {
-                            AAText(
+                            UIKitText(
                                 "关闭后将断开并移除全部协作者与有效邀请链接。",
-                                font = AAFonts.caption,
+                                font = UIKitFonts.caption,
                                 color = c.secondaryLabel,
                             )
                         }
@@ -963,9 +967,9 @@ private fun OwnerSharingSection(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         if (loading && !loaded) {
-                            AASpinner(14.dp, color = c.secondaryLabel)
+                            UIKitSpinner(14.dp, color = c.secondaryLabel)
                         }
-                        AASwitch(
+                        GlassSwitch(
                             checked = sharingOn,
                             enabled = loaded || !loading,
                             onChange = { checked ->
@@ -982,7 +986,7 @@ private fun OwnerSharingSection(
                 }
 
                 if (sharingOn) {
-                    AAHairline(indent = 16.dp)
+                    UIKitHairline(indent = 16.dp)
                     Column(
                         Modifier
                             .fillMaxWidth()
@@ -994,9 +998,9 @@ private fun OwnerSharingSection(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            AAText(
+                            UIKitText(
                                 "生成分享链接",
-                                font = AAFonts.body,
+                                font = UIKitFonts.body,
                                 weight = 500,
                                 color = c.label,
                                 modifier = Modifier.weight(1f),
@@ -1006,7 +1010,7 @@ private fun OwnerSharingSection(
                                 symbol = "Link",
                                 prominent = true,
                                 height = 36.dp,
-                                font = AAFonts.footnote,
+                                font = UIKitFonts.footnote,
                                 onClick = {
                                     expiryHours = 168
                                     createdShareUrl = null
@@ -1014,9 +1018,9 @@ private fun OwnerSharingSection(
                                 },
                             )
                         }
-                        AAText(
+                        UIKitText(
                             "链接仅控制何时失效，有效期内可多次接受；成员加入后不会随链接过期而自动失效。",
-                            font = AAFonts.caption,
+                            font = UIKitFonts.caption,
                             color = c.secondaryLabel,
                         )
                     }
@@ -1027,9 +1031,9 @@ private fun OwnerSharingSection(
         // 2 & 3. Collaborators and Active Share Links (shown only while sharing is ON)
         if (sharingOn) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                AAText(
+                UIKitText(
                     if (shares.isNotEmpty()) "协作者 (${shares.size})" else "协作者",
-                    font = AAFonts.subheadline,
+                    font = UIKitFonts.subheadline,
                     weight = 500,
                     color = c.secondaryLabel,
                     modifier = Modifier.padding(horizontal = 4.dp),
@@ -1037,7 +1041,7 @@ private fun OwnerSharingSection(
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                        .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                         .background(c.sheetCard),
                 ) {
                     if (loading && shares.isEmpty()) {
@@ -1046,19 +1050,19 @@ private fun OwnerSharingSection(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            AASpinner(14.dp, color = c.secondaryLabel)
-                            AAText("正在加载…", font = AAFonts.subheadline, color = c.secondaryLabel)
+                            UIKitSpinner(14.dp, color = c.secondaryLabel)
+                            UIKitText("正在加载…", font = UIKitFonts.subheadline, color = c.secondaryLabel)
                         }
                     } else if (shares.isEmpty()) {
-                        AAText(
+                        UIKitText(
                             "还没有已加入的协作者。",
-                            font = AAFonts.subheadline,
+                            font = UIKitFonts.subheadline,
                             color = c.secondaryLabel,
                             modifier = Modifier.padding(16.dp),
                         )
                     } else {
                         shares.forEachIndexed { idx, member ->
-                            if (idx > 0) AAHairline(indent = 62.dp)
+                            if (idx > 0) UIKitHairline(indent = 62.dp)
                             val display = member.guestDisplayName.ifBlank { member.guestEmail ?: member.guestUserId }
                             Row(
                                 Modifier
@@ -1079,14 +1083,14 @@ private fun OwnerSharingSection(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        AAText(display, font = AAFonts.subheadline, weight = 500, color = c.label, maxLines = 1)
+                                        UIKitText(display, font = UIKitFonts.subheadline, weight = 500, color = c.label, maxLines = 1)
                                         Box(
                                             Modifier
-                                                .clip(RoundedCornerShape(50))
+                                                .clip(ContinuousCapsule)
                                                 .background(c.groupedFill)
                                                 .padding(horizontal = 6.dp, vertical = 1.dp),
                                         ) {
-                                            AAText("协作者", font = AAFonts.caption2, color = c.secondaryLabel)
+                                            UIKitText("协作者", font = UIKitFonts.caption2, color = c.secondaryLabel)
                                         }
                                         member.connected?.let { isConnected ->
                                             val connCount = member.activeConnections ?: 0
@@ -1107,9 +1111,9 @@ private fun OwnerSharingSection(
                                                             if (isConnected) c.green else c.tertiaryLabel,
                                                         ),
                                                 )
-                                                AAText(
+                                                UIKitText(
                                                     statusText,
-                                                    font = AAFonts.caption2,
+                                                    font = UIKitFonts.caption2,
                                                     weight = if (isConnected) 500 else 400,
                                                     color = if (isConnected) c.label else c.secondaryLabel,
                                                     maxLines = 1,
@@ -1122,12 +1126,12 @@ private fun OwnerSharingSection(
                                         formatShortDate(member.createdAt)?.let { "加入于 $it" },
                                     )
                                     if (subParts.isNotEmpty()) {
-                                        AAText(subParts.joinToString(" · "), font = AAFonts.caption, color = c.secondaryLabel, maxLines = 1)
+                                        UIKitText(subParts.joinToString(" · "), font = UIKitFonts.caption, color = c.secondaryLabel, maxLines = 1)
                                     }
                                 }
-                                AAText(
+                                UIKitText(
                                     "移除",
-                                    font = AAFonts.subheadline,
+                                    font = UIKitFonts.subheadline,
                                     color = c.red,
                                     modifier = Modifier.pressable(Press.Dim) { removingMember = member },
                                 )
@@ -1138,9 +1142,9 @@ private fun OwnerSharingSection(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                AAText(
+                UIKitText(
                     if (invites.isNotEmpty()) "有效的分享链接 (${invites.size})" else "有效的分享链接",
-                    font = AAFonts.subheadline,
+                    font = UIKitFonts.subheadline,
                     weight = 500,
                     color = c.secondaryLabel,
                     modifier = Modifier.padding(horizontal = 4.dp),
@@ -1148,7 +1152,7 @@ private fun OwnerSharingSection(
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                        .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                         .background(c.sheetCard),
                 ) {
                     if (loading && invites.isEmpty()) {
@@ -1157,19 +1161,19 @@ private fun OwnerSharingSection(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            AASpinner(14.dp, color = c.secondaryLabel)
-                            AAText("正在加载…", font = AAFonts.subheadline, color = c.secondaryLabel)
+                            UIKitSpinner(14.dp, color = c.secondaryLabel)
+                            UIKitText("正在加载…", font = UIKitFonts.subheadline, color = c.secondaryLabel)
                         }
                     } else if (invites.isEmpty()) {
-                        AAText(
+                        UIKitText(
                             "没有有效的分享链接。",
-                            font = AAFonts.subheadline,
+                            font = UIKitFonts.subheadline,
                             color = c.secondaryLabel,
                             modifier = Modifier.padding(16.dp),
                         )
                     } else {
                         invites.forEachIndexed { idx, inv ->
-                            if (idx > 0) AAHairline(indent = 16.dp)
+                            if (idx > 0) UIKitHairline(indent = 16.dp)
                             val headline = DeviceSync.formatShareInviteHeadline(
                                 formattedExpiry = formatShortDateTime(inv.expiresAt) ?: inv.expiresAt,
                                 legacyInviteeEmail = inv.inviteeEmail,
@@ -1183,17 +1187,17 @@ private fun OwnerSharingSection(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                AASymbol("Link", size = 16.dp, tint = c.secondaryLabel)
+                                UIKitSymbol("Link", size = 16.dp, tint = c.secondaryLabel)
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    AAText(headline, font = AAFonts.subheadline, weight = 500, color = c.label, maxLines = 1)
-                                    AAText(subtitle, font = AAFonts.caption, color = c.secondaryLabel, maxLines = 1)
+                                    UIKitText(headline, font = UIKitFonts.subheadline, weight = 500, color = c.label, maxLines = 1)
+                                    UIKitText(subtitle, font = UIKitFonts.caption, color = c.secondaryLabel, maxLines = 1)
                                 }
                                 if (revoking) {
-                                    AASpinner(14.dp, color = c.red)
+                                    UIKitSpinner(14.dp, color = c.red)
                                 } else {
-                                    AAText(
+                                    UIKitText(
                                         "撤销",
-                                        font = AAFonts.subheadline,
+                                        font = UIKitFonts.subheadline,
                                         color = c.red,
                                         modifier = Modifier.pressable(Press.Dim) {
                                             if (revokingInviteId != null) return@pressable
@@ -1266,7 +1270,7 @@ private fun OwnerSharingSection(
 
     // Disable-all confirmation dialog when turning OFF master switch with active collaborators/links
     if (disableConfirmOpen) {
-        AALiquidConfirmDialog(
+        GlassConfirmDialog(
             title = "关闭这台电脑的共享？",
             message = "关闭后将立即断开并移除所有已加入的协作者，并撤销全部有效邀请链接。你的本地代码和历史对话不会受影响，再次开启时重新生成链接即可。",
             confirmLabel = "关闭共享",
@@ -1275,7 +1279,7 @@ private fun OwnerSharingSection(
             busy = disabling,
             onDismiss = { if (!disabling) disableConfirmOpen = false },
             onConfirm = {
-                if (disabling) return@AALiquidConfirmDialog
+                if (disabling) return@GlassConfirmDialog
                 disabling = true
                 scope.launch {
                     try {
@@ -1309,7 +1313,7 @@ private fun OwnerSharingSection(
 
     removingMember?.let { member ->
         val display = member.guestDisplayName.ifBlank { member.guestEmail ?: member.guestUserId }
-        AALiquidConfirmDialog(
+        GlassConfirmDialog(
             title = "移除协作者「$display」？",
             message = "移除后，对方将立即断开连接并无法再访问这台电脑上的对话、文件和终端。你的本地代码和历史对话不会受影响。",
             confirmLabel = "移除协作者",
@@ -1318,7 +1322,7 @@ private fun OwnerSharingSection(
             busy = removingBusy,
             onDismiss = { if (!removingBusy) removingMember = null },
             onConfirm = {
-                if (removingBusy) return@AALiquidConfirmDialog
+                if (removingBusy) return@GlassConfirmDialog
                 removingBusy = true
                 scope.launch {
                     try {
@@ -1355,25 +1359,25 @@ private fun CreateShareLinkSheet(
     onCreateAnother: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AASheet(
+    ModalSheet(
         visible = visible,
         onDismiss = onDismiss,
         allowsMedium = true,
         allowsLarge = false,
         dismissible = !creating,
     ) {
-        val c = AA.colors
+        val c = UIKit.colors
         SheetHeader(title = "生成分享链接") { if (!creating) onDismiss() }
         Column(
             Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = AAMetrics.sheetContentPadding, vertical = 10.dp),
+                .padding(horizontal = UIKitMetrics.sheetContentPadding, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            AAText(
+            UIKitText(
                 "链接仅控制何时失效，有效期内可多次接受；成员加入后不会随链接过期而自动失效。",
-                font = AAFonts.footnote,
+                font = UIKitFonts.footnote,
                 color = c.secondaryLabel,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
@@ -1382,7 +1386,7 @@ private fun CreateShareLinkSheet(
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                        .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                         .background(c.sheetCard)
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1391,16 +1395,16 @@ private fun CreateShareLinkSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        AASymbol("CircleCheck", size = 15.dp, tint = c.green)
-                        AAText("邀请链接已生成（请仅发给可信任的人）", font = AAFonts.footnote, weight = 600, color = c.label)
+                        UIKitSymbol("CircleCheck", size = 15.dp, tint = c.green)
+                        UIKitText("邀请链接已生成（请仅发给可信任的人）", font = UIKitFonts.footnote, weight = 600, color = c.label)
                     }
-                    AAText(createdShareUrl, font = AAFonts.caption, color = c.secondaryLabel, mono = true, maxLines = 4)
+                    UIKitText(createdShareUrl, font = UIKitFonts.caption, color = c.secondaryLabel, mono = true, maxLines = 4)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         GlassButton(
                             title = "复制链接",
                             symbol = "Copy",
                             height = 42.dp,
-                            font = AAFonts.footnote,
+                            font = UIKitFonts.footnote,
                             modifier = Modifier.weight(1f),
                             onClick = { onCopy(createdShareUrl) },
                         )
@@ -1408,16 +1412,16 @@ private fun CreateShareLinkSheet(
                             title = "分享",
                             symbol = "Share2",
                             height = 42.dp,
-                            font = AAFonts.footnote,
+                            font = UIKitFonts.footnote,
                             modifier = Modifier.weight(1f),
                             onClick = { onSystemShare(createdShareUrl) },
                         )
                     }
                 }
 
-                AAText(
+                UIKitText(
                     "请仅将链接发给可信任的人。随时可在此撤销链接或移除协作者。",
-                    font = AAFonts.caption,
+                    font = UIKitFonts.caption,
                     color = c.secondaryLabel,
                     modifier = Modifier.padding(horizontal = 4.dp),
                 )
@@ -1426,13 +1430,13 @@ private fun CreateShareLinkSheet(
                     GlassButton(
                         title = "完成",
                         prominent = true,
-                        height = AAMetrics.glassButtonHeight,
+                        height = UIKitMetrics.glassButtonHeight,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = onDismiss,
                     )
                     GlassButton(
                         title = "再生成一个",
-                        height = AAMetrics.glassButtonHeight,
+                        height = UIKitMetrics.glassButtonHeight,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = onCreateAnother,
                     )
@@ -1441,12 +1445,12 @@ private fun CreateShareLinkSheet(
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                        .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                         .background(c.sheetCard)
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    AAText("链接有效期", font = AAFonts.caption, weight = 500, color = c.secondaryLabel)
+                    UIKitText("链接有效期", font = UIKitFonts.caption, weight = 500, color = c.secondaryLabel)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(1 to "1 小时", 24 to "24 小时", 168 to "7 天", 720 to "30 天").forEach { (hrs, label) ->
                             OptionChipPill(
@@ -1459,9 +1463,9 @@ private fun CreateShareLinkSheet(
                     }
                 }
 
-                AAText(
+                UIKitText(
                     "请仅将链接发给可信任的人。随时可在此撤销链接或移除协作者。",
-                    font = AAFonts.caption,
+                    font = UIKitFonts.caption,
                     color = c.secondaryLabel,
                     modifier = Modifier.padding(horizontal = 4.dp),
                 )
@@ -1473,14 +1477,14 @@ private fun CreateShareLinkSheet(
                         prominent = true,
                         loading = creating,
                         enabled = !creating,
-                        height = AAMetrics.glassButtonHeight,
+                        height = UIKitMetrics.glassButtonHeight,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = onCreate,
                     )
                     GlassButton(
                         title = "取消",
                         enabled = !creating,
-                        height = AAMetrics.glassButtonHeight,
+                        height = UIKitMetrics.glassButtonHeight,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = onDismiss,
                     )
@@ -1499,7 +1503,7 @@ private fun HiddenDeviceItemsSection(
     deviceAccessible: Boolean,
     hiddenItems: dev.agentsanywhere.v3.core.merge.HiddenDeviceItems,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     Column(
         Modifier
             .fillMaxSize()
@@ -1507,9 +1511,9 @@ private fun HiddenDeviceItemsSection(
             .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        AAText(
+        UIKitText(
             "隐藏的项目和对话不会删除本地记录，可随时在这里恢复显示。隐藏项目时，已置顶的对话仍会保留显示。",
-            font = AAFonts.footnote,
+            font = UIKitFonts.footnote,
             color = c.secondaryLabel,
             modifier = Modifier.padding(horizontal = 4.dp),
         )
@@ -1524,27 +1528,27 @@ private fun HiddenDeviceItemsSection(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                    .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                     .background(c.sheetCard)
                     .padding(vertical = 32.dp, horizontal = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                AASymbol("EyeOff", size = 24.dp, tint = c.tertiaryLabel)
-                AAText("还没有隐藏的项目或对话。", font = AAFonts.subheadline, color = c.secondaryLabel, align = TextAlign.Center)
+                UIKitSymbol("EyeOff", size = 24.dp, tint = c.tertiaryLabel)
+                UIKitText("还没有隐藏的项目或对话。", font = UIKitFonts.subheadline, color = c.secondaryLabel, align = TextAlign.Center)
             }
         } else {
             if (hiddenItems.hiddenProjects.isNotEmpty()) {
-                AAText("已隐藏的项目 (${hiddenItems.hiddenProjects.size})", font = AAFonts.footnote, color = c.secondaryLabel, modifier = Modifier.padding(horizontal = 4.dp))
+                UIKitText("已隐藏的项目 (${hiddenItems.hiddenProjects.size})", font = UIKitFonts.footnote, color = c.secondaryLabel, modifier = Modifier.padding(horizontal = 4.dp))
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                        .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                         .background(c.sheetCard),
                 ) {
                     hiddenItems.hiddenProjects.forEachIndexed { idx, entry ->
                         if (idx > 0) {
-                            AAHairline(indent = 52.dp)
+                            UIKitHairline(indent = 52.dp)
                         }
                         Row(
                             Modifier
@@ -1553,11 +1557,11 @@ private fun HiddenDeviceItemsSection(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            AASymbol("Folder", size = 18.dp, tint = c.secondaryLabel)
+                            UIKitSymbol("Folder", size = 18.dp, tint = c.secondaryLabel)
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                AAText(
+                                UIKitText(
                                     SidebarTree.formatProjectDisplayName(entry.canonicalCwd, entry.record.name),
-                                    font = AAFonts.subheadline,
+                                    font = UIKitFonts.subheadline,
                                     weight = 500,
                                     color = c.label,
                                     maxLines = 1,
@@ -1568,27 +1572,31 @@ private fun HiddenDeviceItemsSection(
                                         append(" · 含 ${entry.hiddenSessionCount} 条对话")
                                     }
                                 }
-                                AAText(sub, font = AAFonts.caption, color = c.secondaryLabel, maxLines = 1)
+                                UIKitText(sub, font = UIKitFonts.caption, color = c.secondaryLabel, maxLines = 1)
                             }
-                            RestorePillButton(enabled = deviceAccessible || state.debugDemoActive) {
-                                state.restoreProject(deviceId, entry.record.id)
-                            }
+                            GlassButton(
+                                title = "恢复显示",
+                                enabled = deviceAccessible || state.debugDemoActive,
+                                height = 32.dp,
+                                font = UIKitFonts.footnote,
+                                onClick = { state.restoreProject(deviceId, entry.record.id) },
+                            )
                         }
                     }
                 }
             }
 
             if (hiddenItems.hiddenSessions.isNotEmpty()) {
-                AAText("已隐藏的对话 (${hiddenItems.hiddenSessions.size})", font = AAFonts.footnote, color = c.secondaryLabel, modifier = Modifier.padding(horizontal = 4.dp))
+                UIKitText("已隐藏的对话 (${hiddenItems.hiddenSessions.size})", font = UIKitFonts.footnote, color = c.secondaryLabel, modifier = Modifier.padding(horizontal = 4.dp))
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                        .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                         .background(c.sheetCard),
                 ) {
                     hiddenItems.hiddenSessions.forEachIndexed { idx, entry ->
                         if (idx > 0) {
-                            AAHairline(indent = 52.dp)
+                            UIKitHairline(indent = 52.dp)
                         }
                         Row(
                             Modifier
@@ -1599,9 +1607,9 @@ private fun HiddenDeviceItemsSection(
                         ) {
                             AgentIcon(entry.session.agent, size = 18.dp, tint = c.secondaryLabel)
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                AAText(
+                                UIKitText(
                                     entry.session.title.ifBlank { "未命名对话" },
-                                    font = AAFonts.subheadline,
+                                    font = UIKitFonts.subheadline,
                                     weight = 500,
                                     color = c.label,
                                     maxLines = 1,
@@ -1609,12 +1617,16 @@ private fun HiddenDeviceItemsSection(
                                 val parentNote = entry.parentProjectName?.let { "所属项目「$it」已隐藏 · 恢复时一并显示" }
                                     ?: entry.projectCwd?.let { SidebarTree.tildePath(it) }
                                 if (!parentNote.isNullOrBlank()) {
-                                    AAText(parentNote, font = AAFonts.caption, color = c.secondaryLabel, maxLines = 1)
+                                    UIKitText(parentNote, font = UIKitFonts.caption, color = c.secondaryLabel, maxLines = 1)
                                 }
                             }
-                            RestorePillButton(enabled = deviceAccessible || state.debugDemoActive) {
-                                state.restoreSession(deviceId, entry.session.id)
-                            }
+                            GlassButton(
+                                title = "恢复显示",
+                                enabled = deviceAccessible || state.debugDemoActive,
+                                height = 32.dp,
+                                font = UIKitFonts.footnote,
+                                onClick = { state.restoreSession(deviceId, entry.session.id) },
+                            )
                         }
                     }
                 }
@@ -1625,29 +1637,13 @@ private fun HiddenDeviceItemsSection(
 }
 
 @Composable
-private fun DeviceInfoKeyValueRow(label: String, value: String, mono: Boolean = false) {
-    val c = AA.colors
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 18.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        AAText(label, font = AAFonts.body, color = c.label)
-        Spacer(Modifier.weight(1f))
-        AAText(value, font = AAFonts.subheadline, color = c.secondaryLabel, mono = mono, maxLines = 1)
-    }
-}
-
-@Composable
 private fun OptionChipPill(
     label: String,
     selected: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     Box(
         modifier
             .height(34.dp)
@@ -1657,9 +1653,9 @@ private fun OptionChipPill(
             .pressable(Press.Dim, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        AAText(
+        UIKitText(
             label,
-            font = AAFonts.caption,
+            font = UIKitFonts.caption,
             weight = if (selected) 600 else 400,
             color = if (selected) c.primaryControlForeground else c.label,
             maxLines = 1,
@@ -1669,7 +1665,7 @@ private fun OptionChipPill(
 
 @Composable
 private fun HiddenNoticeCard(symbol: String, text: String) {
-    val c = AA.colors
+    val c = UIKit.colors
     Row(
         Modifier
             .fillMaxWidth()
@@ -1679,20 +1675,9 @@ private fun HiddenNoticeCard(symbol: String, text: String) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        AASymbol(symbol, size = 15.dp, tint = c.secondaryLabel)
-        AAText(text, font = AAFonts.footnote, color = c.secondaryLabel, modifier = Modifier.weight(1f))
+        UIKitSymbol(symbol, size = 15.dp, tint = c.secondaryLabel)
+        UIKitText(text, font = UIKitFonts.footnote, color = c.secondaryLabel, modifier = Modifier.weight(1f))
     }
-}
-
-@Composable
-private fun RestorePillButton(enabled: Boolean, onClick: () -> Unit) {
-    GlassButton(
-        title = "恢复显示",
-        enabled = enabled,
-        height = 32.dp,
-        font = AAFonts.footnote,
-        onClick = onClick,
-    )
 }
 
 private fun formatDevicePlatform(raw: String): String = when (raw.lowercase()) {
@@ -1720,7 +1705,7 @@ private fun LanRelayedConnectionSection(
     meta: LanDeviceMeta.Relayed,
     deviceName: String,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val entry = meta.entry
     val hostOnline = entry.relayHostOnline
     val effectiveOnline = entry.effectiveOnline
@@ -1737,7 +1722,7 @@ private fun LanRelayedConnectionSection(
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                 .background(c.sheetCard)
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1757,20 +1742,20 @@ private fun LanRelayedConnectionSection(
                     ringWidth = 1.4.dp,
                 )
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    AAText(
+                    UIKitText(
                         "经由「${entry.relayHostName}」中转连接",
-                        font = AAFonts.headline,
+                        font = UIKitFonts.headline,
                         weight = 600,
                         color = c.label,
                     )
-                    AAText(
+                    UIKitText(
                         when {
                             !hostOnline -> "中转主机「${entry.relayHostName}」当前离线"
                             effectiveOnline && entry.viaCloud -> "账号中转 · 加密连接 · 在线"
                             effectiveOnline -> "局域网中转 · 在线"
                             else -> "目标设备当前离线"
                         },
-                        font = AAFonts.footnote,
+                        font = UIKitFonts.footnote,
                         color = if (effectiveOnline) c.green else c.orange,
                     )
                 }
@@ -1785,27 +1770,27 @@ private fun LanRelayedConnectionSection(
                     .border(0.75.dp, c.separator, continuousRect(14.dp))
                     .padding(horizontal = 14.dp, vertical = 12.dp),
             ) {
-                AAText(
+                UIKitText(
                     "本机  ⇄  ${entry.relayHostName}  ⇄  $deviceName",
-                    font = AAFonts.subheadline,
+                    font = UIKitFonts.subheadline,
                     weight = 500,
                     color = c.label,
                     maxLines = 2,
                 )
             }
 
-            AAText(
+            UIKitText(
                 if (!hostOnline) {
                     "中转主机「${entry.relayHostName}」已离线，因此暂时无法访问这台设备。待中转主机恢复在线后会自动重连。"
                 } else {
                     "这台设备经由「${entry.relayHostName}」提供远程访问，可在中转主机的「本地直连」设置中随时开启或关闭。"
                 },
-                font = AAFonts.footnote,
+                font = UIKitFonts.footnote,
                 color = c.secondaryLabel,
             )
 
             entry.lastError?.takeIf { it.isNotBlank() && !effectiveOnline }?.let { err ->
-                AAText(err, font = AAFonts.caption, color = c.orange)
+                UIKitText(err, font = UIKitFonts.caption, color = c.orange)
             }
         }
 
@@ -1813,21 +1798,21 @@ private fun LanRelayedConnectionSection(
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                 .background(c.sheetCard),
         ) {
-            DeviceInfoKeyValueRow("中转主机", entry.relayHostName)
-            AAHairline(indent = 18.dp)
-            DeviceInfoKeyValueRow("连接方式", if (entry.viaCloud) "账号中转" else "局域网中转")
-            AAHairline(indent = 18.dp)
-            DeviceInfoKeyValueRow("主机状态", if (hostOnline) "在线" else "离线")
+            GroupedValueRow("中转主机", entry.relayHostName)
+            UIKitHairline(indent = 18.dp)
+            GroupedValueRow("连接方式", if (entry.viaCloud) "账号中转" else "局域网中转")
+            UIKitHairline(indent = 18.dp)
+            GroupedValueRow("主机状态", if (hostOnline) "在线" else "离线")
             entry.activeEndpoint?.let { ep ->
-                AAHairline(indent = 18.dp)
-                DeviceInfoKeyValueRow("主机侧地址", ep)
+                UIKitHairline(indent = 18.dp)
+                GroupedValueRow("主机侧地址", ep)
             }
             entry.platform?.let { plat ->
-                AAHairline(indent = 18.dp)
-                DeviceInfoKeyValueRow("系统平台", formatDevicePlatform(plat))
+                UIKitHairline(indent = 18.dp)
+                GroupedValueRow("系统平台", formatDevicePlatform(plat))
             }
         }
 
@@ -1887,7 +1872,7 @@ private fun LanRelayedGeneralSection(
     deviceName: String,
     resolvedColor: String?,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val dark = LocalDark.current
     val scope = rememberCoroutineScope()
     val entry = meta.entry
@@ -1895,42 +1880,25 @@ private fun LanRelayedGeneralSection(
     val online = device?.presence == "online"
     val effectiveSwatch = NotificationDeviceColor.resolve(deviceId, resolvedColor)
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = AAMetrics.sheetContentPadding, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            AAText("设备信息", font = AAFonts.subheadline, weight = 500, color = c.secondaryLabel, modifier = Modifier.padding(horizontal = 4.dp))
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
-                    .background(c.sheetCard),
-            ) {
-                DeviceInfoKeyValueRow("名称", deviceName)
-                AAHairline(indent = 18.dp)
-                DeviceInfoKeyValueRow("状态", if (online) "在线" else "离线")
-                AAHairline(indent = 18.dp)
-                DeviceInfoKeyValueRow("中转主机", entry.relayHostName)
-                AAHairline(indent = 18.dp)
-                DeviceInfoKeyValueRow("连接方式", if (entry.viaCloud) "账号中转" else "局域网中转")
-                entry.platform?.takeIf { it.isNotBlank() }?.let { plat ->
-                    AAHairline(indent = 18.dp)
-                    DeviceInfoKeyValueRow("系统平台", formatDevicePlatform(plat))
-                }
+    InsetGroupedList {
+        GroupedSection(header = "设备信息") {
+            GroupedValueRow("名称", deviceName)
+            GroupedDivider(indent = 18.dp)
+            GroupedValueRow("状态", if (online) "在线" else "离线")
+            GroupedDivider(indent = 18.dp)
+            GroupedValueRow("中转主机", entry.relayHostName)
+            GroupedDivider(indent = 18.dp)
+            GroupedValueRow("连接方式", if (entry.viaCloud) "账号中转" else "局域网中转")
+            entry.platform?.takeIf { it.isNotBlank() }?.let { plat ->
+                GroupedDivider(indent = 18.dp)
+                GroupedValueRow("系统平台", formatDevicePlatform(plat))
             }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            AAText("设备标识色", font = AAFonts.subheadline, weight = 500, color = c.secondaryLabel, modifier = Modifier.padding(horizontal = 4.dp))
+        GroupedSection(header = "设备标识色") {
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
-                    .background(c.sheetCard)
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -1966,14 +1934,14 @@ private fun LanRelayedGeneralSection(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 if (selected) {
-                                    AASymbol("Check", size = 12.dp, tint = Color.White)
+                                    UIKitSymbol("Check", size = 12.dp, tint = Color.White)
                                 }
                             }
                         }
                     }
                 }
                 if (!online) {
-                    AAText("设备当前离线，上线后即可修改标识色。", font = AAFonts.caption, color = c.secondaryLabel)
+                    UIKitText("设备当前离线，上线后即可修改标识色。", font = UIKitFonts.caption, color = c.secondaryLabel)
                 }
             }
         }
@@ -1983,7 +1951,7 @@ private fun LanRelayedGeneralSection(
                 title = "前往「${entry.relayHostName}」的本地直连设置",
                 symbol = "Wifi",
                 prominent = true,
-                height = AAMetrics.glassButtonHeight,
+                height = UIKitMetrics.glassButtonHeight,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
                     state.openDeviceSettings(entry.relayHostDeviceId, DeviceSettingsSection.LAN_CONNECTION)
@@ -2005,7 +1973,7 @@ private fun LanDirectGeneralSection(
     deviceName: String,
     resolvedColor: String?,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val dark = LocalDark.current
     val scope = rememberCoroutineScope()
     val record = meta.record
@@ -2026,11 +1994,11 @@ private fun LanDirectGeneralSection(
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            AAText("名称与标识色", font = AAFonts.subheadline, weight = 500, color = c.secondaryLabel, modifier = Modifier.padding(horizontal = 4.dp))
+            UIKitText("名称与标识色", font = UIKitFonts.subheadline, weight = 500, color = c.secondaryLabel, modifier = Modifier.padding(horizontal = 4.dp))
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
+                    .clip(continuousRect(UIKitMetrics.sheetCardCornerRadius))
                     .background(c.sheetCard)
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -2053,7 +2021,7 @@ private fun LanDirectGeneralSection(
                             onValueChange = { nameInput = it },
                             singleLine = true,
                             enabled = online && !saving,
-                            textStyle = AAFonts.body.style(color = c.label),
+                            textStyle = UIKitFonts.body.style(color = c.label),
                             cursorBrush = SolidColor(c.label),
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -2064,7 +2032,7 @@ private fun LanDirectGeneralSection(
                             title = if (saving) "保存中" else "保存",
                             prominent = true,
                             height = 40.dp,
-                            font = AAFonts.subheadline,
+                            font = UIKitFonts.subheadline,
                             enabled = canSaveName,
                             onClick = {
                                 saving = true
@@ -2083,10 +2051,10 @@ private fun LanDirectGeneralSection(
                     }
                 }
 
-                AAHairline()
+                UIKitHairline()
 
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    AAText("设备标识色", font = AAFonts.footnote, weight = 500, color = c.secondaryLabel)
+                    UIKitText("设备标识色", font = UIKitFonts.footnote, weight = 500, color = c.secondaryLabel)
                     val rows = NotificationDeviceColor.paletteOrder.chunked(8)
                     for (rowColors in rows) {
                         Row(
@@ -2119,47 +2087,39 @@ private fun LanDirectGeneralSection(
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     if (selected) {
-                                        AASymbol("Check", size = 12.dp, tint = Color.White)
+                                        UIKitSymbol("Check", size = 12.dp, tint = Color.White)
                                     }
                                 }
                             }
                         }
                     }
                     if (!online) {
-                        AAText("设备当前离线，重新连上局域网后即可修改名称与标识色。", font = AAFonts.caption, color = c.secondaryLabel)
+                        UIKitText("设备当前离线，重新连上局域网后即可修改名称与标识色。", font = UIKitFonts.caption, color = c.secondaryLabel)
                     }
                 }
             }
         }
 
         // Read-only connection status & current endpoint (1:1 iOS `LanDeviceGeneralView`)
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            AAText("连接信息", font = AAFonts.subheadline, weight = 500, color = c.secondaryLabel, modifier = Modifier.padding(horizontal = 4.dp))
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
-                    .background(c.sheetCard),
-            ) {
-                DeviceInfoKeyValueRow(
-                    "状态",
-                    when (runtime.status) {
-                        LanPeerConnectionStatus.ONLINE -> "在线"
-                        LanPeerConnectionStatus.CONNECTING -> "连接中"
-                        LanPeerConnectionStatus.REVOKED -> "配对已失效"
-                        else -> if (online) "在线" else "离线"
-                    },
-                )
-                AAHairline(indent = 18.dp)
-                DeviceInfoKeyValueRow("连接方式", "本地直连 · 端到端加密")
-                if (!activeEndpoint.isNullOrBlank()) {
-                    AAHairline(indent = 18.dp)
-                    DeviceInfoKeyValueRow("当前地址", activeEndpoint, mono = true)
-                }
-                record.platform?.takeIf { it.isNotBlank() }?.let { plat ->
-                    AAHairline(indent = 18.dp)
-                    DeviceInfoKeyValueRow("平台", formatDevicePlatform(plat))
-                }
+        GroupedSection(header = "连接信息") {
+            GroupedValueRow(
+                "状态",
+                when (runtime.status) {
+                    LanPeerConnectionStatus.ONLINE -> "在线"
+                    LanPeerConnectionStatus.CONNECTING -> "连接中"
+                    LanPeerConnectionStatus.REVOKED -> "配对已失效"
+                    else -> if (online) "在线" else "离线"
+                },
+            )
+            GroupedDivider(indent = 18.dp)
+            GroupedValueRow("连接方式", "本地直连 · 端到端加密")
+            if (!activeEndpoint.isNullOrBlank()) {
+                GroupedDivider(indent = 18.dp)
+                GroupedValueRow("当前地址", activeEndpoint, mono = true)
+            }
+            record.platform?.takeIf { it.isNotBlank() }?.let { plat ->
+                GroupedDivider(indent = 18.dp)
+                GroupedValueRow("平台", formatDevicePlatform(plat))
             }
         }
 
@@ -2169,13 +2129,13 @@ private fun LanDirectGeneralSection(
                 title = "断开连接",
                 symbol = "WifiOff",
                 destructive = true,
-                height = AAMetrics.glassButtonHeight,
+                height = UIKitMetrics.glassButtonHeight,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = { disconnectConfirmOpen = true },
             )
-            AAText(
+            UIKitText(
                 "将断开与这台电脑的局域网加密连接并清除本地连接状态，随后返回登录页。不会删除电脑上的项目和对话。",
-                font = AAFonts.footnote,
+                font = UIKitFonts.footnote,
                 color = c.secondaryLabel,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
@@ -2185,7 +2145,7 @@ private fun LanDirectGeneralSection(
     }
 
     if (disconnectConfirmOpen) {
-        AALiquidConfirmDialog(
+        GlassConfirmDialog(
             title = "断开与「$deviceName」的连接？",
             message = "将断开与这台电脑的局域网加密连接并清除本地连接状态，随后返回登录页。不会删除电脑上的项目和对话。",
             confirmLabel = "断开连接",

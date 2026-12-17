@@ -26,16 +26,16 @@ import androidx.core.view.WindowInsetsAnimationCompat
 import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import dev.agentsanywhere.v3.bridge.NativeWebViewBridge
-import dev.agentsanywhere.v3.design.AA
-import dev.agentsanywhere.v3.design.AAFonts
-import dev.agentsanywhere.v3.design.AASpinner
-import dev.agentsanywhere.v3.design.AASymbol
-import dev.agentsanywhere.v3.design.AAText
-import dev.agentsanywhere.v3.design.GlassButton
-import dev.agentsanywhere.v3.design.LocalNestedGlass
-import dev.agentsanywhere.v3.design.claimTouches
-import dev.agentsanywhere.v3.design.continuousRect
-import dev.agentsanywhere.v3.design.glass
+import dev.anywherelabs.uikit.UIKit
+import dev.anywherelabs.uikit.UIKitFonts
+import dev.anywherelabs.uikit.UIKitSpinner
+import dev.anywherelabs.uikit.UIKitSymbol
+import dev.anywherelabs.uikit.UIKitText
+import dev.anywherelabs.uikit.GlassButton
+import dev.anywherelabs.uikit.LocalNestedGlass
+import dev.anywherelabs.uikit.claimTouches
+import dev.anywherelabs.uikit.continuousRect
+import dev.anywherelabs.uikit.glass
 
 private class WebViewContainerFrameLayout(context: Context) : FrameLayout(context) {
     var installedImeCallback: WindowInsetsAnimationCompat.Callback? = null
@@ -69,7 +69,7 @@ fun WebViewHost(
     // 1. `layerBackdrop(backdrop)` MUST wrap ONLY the WebView canvas — never wrap `Phase.Failed`'s
     //    `.glass()` overlay, or Kyant's backdrop creates a cyclic RenderNode graph that overflows
     //    HWUI's `RenderNode::prepareTreeImpl` stack.
-    // 2. `.background(AA.colors.background)` MUST sit INSIDE `.layerBackdrop(backdrop)` because
+    // 2. `.background(UIKit.colors.background)` MUST sit INSIDE `.layerBackdrop(backdrop)` because
     //    `NativeWebViewBridge` sets `WebView` transparent (for zero-flash theme switches). Without an
     //    opaque background inside the recorded GraphicsLayer, `backdrop` records alpha=0 pixels around
     //    every letter, causing `TopEdge` variable blur and Liquid Glass capsules (`Composer`, `[+]`,
@@ -90,7 +90,7 @@ fun WebViewHost(
             Modifier
                 .fillMaxSize()
                 .let { if (backdrop != null) it.layerBackdrop(backdrop) else it }
-                .background(AA.colors.background),
+                .background(UIKit.colors.background),
         ) {
             // Keep `SheetWV` (`backdrop == null`) free of any extra Compose GraphicsLayer once ready so
             // Chromium's cc compositor draws directly into the window hierarchy with zero extra RenderNodes.
@@ -134,7 +134,7 @@ fun WebViewHost(
             NativeWebViewBridge.Phase.Ready -> Unit
             NativeWebViewBridge.Phase.Loading -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    AASpinner(20.dp)
+                    UIKitSpinner(20.dp)
                 }
             }
             is NativeWebViewBridge.Phase.Failed -> {
@@ -148,12 +148,12 @@ fun WebViewHost(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         CompositionLocalProvider(LocalNestedGlass provides true) {
-                            AASymbol("TriangleAlert", size = 28.dp, tint = AA.colors.orange)
-                            AAText("页面暂时无法显示", font = AAFonts.headline)
-                            AAText(
+                            UIKitSymbol("TriangleAlert", size = 28.dp, tint = UIKit.colors.orange)
+                            UIKitText("页面暂时无法显示", font = UIKitFonts.headline)
+                            UIKitText(
                                 phase.message,
-                                font = AAFonts.subheadline,
-                                color = AA.colors.secondaryLabel,
+                                font = UIKitFonts.subheadline,
+                                color = UIKit.colors.secondaryLabel,
                                 align = TextAlign.Center,
                             )
                             GlassButton("重试", onClick = { bridge.load() })

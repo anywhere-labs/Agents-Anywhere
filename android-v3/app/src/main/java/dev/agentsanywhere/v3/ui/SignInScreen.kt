@@ -45,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -59,33 +60,38 @@ import dev.agentsanywhere.v3.core.auth.AuthConfigResponse
 import dev.agentsanywhere.v3.core.auth.DeviceAuthStartResponse
 import dev.agentsanywhere.v3.core.auth.DeviceFlowPollOutcome
 import dev.agentsanywhere.v3.core.auth.MobileLoginPayload
-import dev.agentsanywhere.v3.design.AA
-import dev.agentsanywhere.v3.design.AAFont
-import dev.agentsanywhere.v3.design.AAFonts
-import dev.agentsanywhere.v3.design.AAMetrics
-import dev.agentsanywhere.v3.design.AASheet
-import dev.agentsanywhere.v3.design.AASheetNavStack
-import dev.agentsanywhere.v3.design.AASpinner
-import dev.agentsanywhere.v3.design.AASymbol
-import dev.agentsanywhere.v3.design.AAText
+import dev.anywherelabs.uikit.UIKit
+import dev.anywherelabs.uikit.UIKitFont
+import dev.anywherelabs.uikit.UIKitFonts
+import dev.anywherelabs.uikit.UIKitMetrics
+import dev.anywherelabs.uikit.ModalSheet
+import dev.anywherelabs.uikit.UIKitSpinner
+import dev.anywherelabs.uikit.UIKitSymbol
+import dev.anywherelabs.uikit.UIKitText
 import dev.agentsanywhere.v3.design.AAWordmark
-import dev.agentsanywhere.v3.design.GlassButton
-import dev.agentsanywhere.v3.design.GlassCircleButton
-import dev.agentsanywhere.v3.design.GlassToolbarAction
-import dev.agentsanywhere.v3.design.GlassToolbarGroup
-import dev.agentsanywhere.v3.design.LocalDark
-import dev.agentsanywhere.v3.design.LocalSheetNotifyDismissing
-import dev.agentsanywhere.v3.design.LocalGlassMode
-import dev.agentsanywhere.v3.design.LocalWebBackdrop
+import dev.anywherelabs.uikit.GlassButton
+import dev.anywherelabs.uikit.GlassCircleButton
+import dev.anywherelabs.uikit.GlassToolbarAction
+import dev.anywherelabs.uikit.GlassToolbarGroup
+import dev.anywherelabs.uikit.LocalDark
+import dev.anywherelabs.uikit.LocalSheetCornerMetrics
+import dev.anywherelabs.uikit.LocalSheetNotifyDismissing
+import dev.anywherelabs.uikit.LocalGlassMode
+import dev.anywherelabs.uikit.LocalWebBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import dev.agentsanywhere.v3.design.Press
-import dev.agentsanywhere.v3.design.SheetHeader
-import dev.agentsanywhere.v3.design.SheetInlineRootHeader
-import dev.agentsanywhere.v3.design.SheetSubpageHeader
-import dev.agentsanywhere.v3.design.continuousRect
-import dev.agentsanywhere.v3.design.pressable
-import dev.agentsanywhere.v3.design.style
+import dev.anywherelabs.uikit.Press
+import dev.anywherelabs.uikit.SheetHeader
+import dev.anywherelabs.uikit.SheetInlineRootHeader
+import dev.anywherelabs.uikit.SheetSubpageHeader
+import dev.anywherelabs.uikit.continuousRect
+import dev.anywherelabs.uikit.pressable
+import dev.anywherelabs.uikit.style
+import dev.anywherelabs.uikit.GlassTextField
+import dev.anywherelabs.uikit.GroupedSection
+import dev.anywherelabs.uikit.InsetGroupedList
+import dev.anywherelabs.uikit.NavigationStackState
+import dev.anywherelabs.uikit.SheetNavigationStack
 import dev.agentsanywhere.v3.platform.CustomTabsLauncher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -121,7 +127,7 @@ fun SignInScreen(
     state: AppState,
     debugInitialSheet: String? = null,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     var activeSheet by remember(debugInitialSheet) {
         mutableStateOf<ActiveSignInSheet?>(
             when (debugInitialSheet) {
@@ -161,9 +167,9 @@ fun SignInScreen(
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
                 AAWordmark(fontSize = 42f)
-                AAText(
+                UIKitText(
                     "将这台设备连接到你的工作区。",
-                    font = AAFonts.body,
+                    font = UIKitFonts.body,
                     color = c.secondaryLabel,
                     align = TextAlign.Center,
                 )
@@ -205,7 +211,7 @@ fun SignInScreen(
                 .padding(horizontal = 24.dp),
             contentAlignment = Alignment.Center,
         ) {
-            AAText("隐私政策", font = AAFonts.footnote, color = c.secondaryLabel)
+            UIKitText("隐私政策", font = UIKitFonts.footnote, color = c.secondaryLabel)
         }
     }
 
@@ -237,8 +243,8 @@ private fun ManualLoginSheet(
 ) {
     val scope = rememberCoroutineScope()
     var browserSheetUrl by remember(visible) { mutableStateOf<String?>(null) }
-    val stack = remember(visible) { mutableStateListOf<ManualStep>(ManualStep.Chooser) }
-    val step = stack.lastOrNull() ?: ManualStep.Chooser
+    val stack = remember(visible) { NavigationStackState<ManualStep>(listOf(ManualStep.Chooser)) }
+    val step = stack.current
 
     val handleManualDismiss: () -> Unit = {
         if (step == ManualStep.Success) {
@@ -252,14 +258,14 @@ private fun ManualLoginSheet(
     }
 
     // 1:1 iOS `SignInView.swift`: Chooser starts compact (`[.medium, .large]`), pushed steps expand to full-height only.
-    AASheet(
+    ModalSheet(
         visible = visible,
         onDismiss = handleManualDismiss,
         allowsLarge = true,
         allowsMedium = step == ManualStep.Chooser,
         initialLarge = step != ManualStep.Chooser,
     ) {
-        val c = AA.colors
+        val c = UIKit.colors
         val haptics = LocalHapticFeedback.current
 
         var serverInput by remember(visible) { mutableStateOf("") }
@@ -270,17 +276,17 @@ private fun ManualLoginSheet(
 
         fun push(next: ManualStep) {
             error = null
-            stack.add(next)
+            stack.push(next)
         }
 
         fun pop() {
-            if (stack.size > 1) {
+            if (stack.canPop) {
                 error = null
-                stack.removeAt(stack.lastIndex)
+                stack.pop()
             }
         }
 
-        BackHandler(enabled = stack.size > 1 && browserSheetUrl == null && step != ManualStep.Success) { pop() }
+        BackHandler(enabled = stack.canPop && browserSheetUrl == null && step != ManualStep.Success) { pop() }
 
         suspend fun probeAndRoute(rawUrl: String) {
             busy = true
@@ -302,7 +308,7 @@ private fun ManualLoginSheet(
             }
         }
 
-        // Active Device Flow polling hoisted above `AASheetNavStack` so credentials exchange ALWAYS
+        // Active Device Flow polling hoisted above `SheetNavigationStack` so credentials exchange ALWAYS
         // closes `InAppAuthBrowserSheet` immediately and pushes `ManualStep.Success`.
         val activeDeviceFlow = step as? ManualStep.DeviceFlowBrowser
         LaunchedEffect(activeDeviceFlow?.started?.deviceCode) {
@@ -342,10 +348,10 @@ private fun ManualLoginSheet(
             }
         }
 
-        AASheetNavStack(
-            currentPage = step,
-            depth = stack.size - 1,
+        SheetNavigationStack(
+            stack = stack,
             onClose = handleManualDismiss,
+            handleSystemBack = false,
             modifier = Modifier.fillMaxWidth().weight(1f),
         ) { cur ->
             val title = when (cur) {
@@ -379,9 +385,9 @@ private fun ManualLoginSheet(
                             Modifier.widthIn(max = 460.dp).fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            AAText(
+                            UIKitText(
                                 "选择官方服务，或输入你的自托管服务器地址。",
-                                font = AAFonts.subheadline,
+                                font = UIKitFonts.subheadline,
                                 color = c.secondaryLabel,
                             )
                             GlassButton(
@@ -400,10 +406,10 @@ private fun ManualLoginSheet(
                                 onClick = { push(ManualStep.SelfHosted) },
                             )
                             if (busy) {
-                                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { AASpinner(18.dp) }
+                                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { UIKitSpinner(18.dp) }
                             }
                             error?.let {
-                                AAText(it, font = AAFonts.footnote, color = c.red)
+                                UIKitText(it, font = UIKitFonts.footnote, color = c.red)
                             }
                         }
                     }
@@ -413,13 +419,20 @@ private fun ManualLoginSheet(
                             Modifier.widthIn(max = 460.dp).fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            AAText(
+                            UIKitText(
                                 "输入自托管服务的访问地址，支持直接填写主域名。",
-                                font = AAFonts.subheadline,
+                                font = UIKitFonts.subheadline,
                                 color = c.secondaryLabel,
                             )
-                            NativeField("服务器地址", serverInput, "https://aa.example.com") { serverInput = it; error = null }
-                            error?.let { AAText(it, font = AAFonts.footnote, color = c.red) }
+                            GlassTextField(
+                                label = "服务器地址",
+                                value = serverInput,
+                                onValueChange = { serverInput = it; error = null },
+                                placeholder = "https://aa.example.com",
+                                containerColor = c.fillTertiary,
+                                borderColor = Color.Transparent,
+                            )
+                            error?.let { UIKitText(it, font = UIKitFonts.footnote, color = c.red) }
                             GlassButton(
                                 title = if (busy) "正在检测服务器…" else "继续",
                                 symbol = "ArrowRight",
@@ -436,7 +449,7 @@ private fun ManualLoginSheet(
                             Modifier.widthIn(max = 460.dp).fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            AAText(cur.serverUrl, font = AAFonts.footnote, color = c.secondaryLabel, mono = true)
+                            UIKitText(cur.serverUrl, font = UIKitFonts.footnote, color = c.secondaryLabel, mono = true)
 
                             if (cur.config.oauthEnabled) {
                                 GlassButton(
@@ -469,9 +482,24 @@ private fun ManualLoginSheet(
                                 )
                             }
 
-                            NativeField("邮箱", email, "you@example.com") { email = it; error = null }
-                            NativeField("密码", password, "输入密码", secret = true) { password = it; error = null }
-                            error?.let { AAText(it, font = AAFonts.footnote, color = c.red) }
+                            GlassTextField(
+                                label = "邮箱",
+                                value = email,
+                                onValueChange = { email = it; error = null },
+                                placeholder = "you@example.com",
+                                containerColor = c.fillTertiary,
+                                borderColor = Color.Transparent,
+                            )
+                            GlassTextField(
+                                label = "密码",
+                                value = password,
+                                onValueChange = { password = it; error = null },
+                                placeholder = "输入密码",
+                                containerColor = c.fillTertiary,
+                                borderColor = Color.Transparent,
+                                visualTransformation = PasswordVisualTransformation(),
+                            )
+                            error?.let { UIKitText(it, font = UIKitFonts.footnote, color = c.red) }
                             GlassButton(
                                 title = if (busy) "正在登录…" else "登录",
                                 prominent = true,
@@ -504,29 +532,26 @@ private fun ManualLoginSheet(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(18.dp),
                         ) {
-                            AAText(
+                            UIKitText(
                                 "核对下方确认码并在应用内浏览器中批准登录，换到凭据后将自动关闭浏览器并返回。",
-                                font = AAFonts.subheadline,
+                                font = UIKitFonts.subheadline,
                                 color = c.secondaryLabel,
                                 align = TextAlign.Center,
                             )
 
-                            Column(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
-                                    .background(c.sheetCard)
-                                    .border(0.75.dp, c.separator, continuousRect(AAMetrics.sheetCardCornerRadius))
-                                    .padding(horizontal = 20.dp, vertical = 18.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                AAText("确认码", font = AAFonts.subheadline, weight = 600, color = c.secondaryLabel)
-                                AAText(
-                                    cur.started.userCode,
-                                    font = AAFont(32f, 38f, 700),
-                                    color = c.label,
-                                    mono = true,
-                                )
+                            GroupedSection {
+                                Column(
+                                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    UIKitText("确认码", font = UIKitFonts.subheadline, weight = 600, color = c.secondaryLabel)
+                                    UIKitText(
+                                        cur.started.userCode,
+                                        font = UIKitFont(32f, 38f, 700),
+                                        color = c.label,
+                                        mono = true,
+                                    )
+                                }
                             }
 
                             GlassButton(
@@ -545,11 +570,11 @@ private fun ManualLoginSheet(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    AASpinner(14.dp)
-                                    AAText("正在等待浏览器完成授权…", font = AAFonts.footnote, color = c.secondaryLabel)
+                                    UIKitSpinner(14.dp)
+                                    UIKitText("正在等待浏览器完成授权…", font = UIKitFonts.footnote, color = c.secondaryLabel)
                                 }
                             } else {
-                                AAText(error!!, font = AAFonts.footnote, color = c.red, align = TextAlign.Center)
+                                UIKitText(error!!, font = UIKitFonts.footnote, color = c.red, align = TextAlign.Center)
                                 GlassButton(
                                     title = "重试",
                                     modifier = Modifier.fillMaxWidth(),
@@ -610,15 +635,15 @@ private fun InAppAuthBrowserSheet(
     onOAuthCallback: (Uri) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AASheet(
+    ModalSheet(
         visible = url != null,
         onDismiss = onDismiss,
         allowsLarge = true,
         initialLarge = true,
     ) {
-        val initialUrl = url ?: return@AASheet
+        val initialUrl = url ?: return@ModalSheet
         val notifyDismissing = LocalSheetNotifyDismissing.current
-        val c = AA.colors
+        val c = UIKit.colors
         val dark = LocalDark.current
         val context = LocalContext.current
 
@@ -631,21 +656,26 @@ private fun InAppAuthBrowserSheet(
             runCatching { URI(currentUrl).host?.takeIf { it.isNotBlank() } }.getOrNull() ?: "浏览器授权"
         }
         val isHttps = currentUrl.startsWith("https://", ignoreCase = true)
-        val grabberTop = AAMetrics.sheetGrabberTop + AAMetrics.sheetGrabberHeight + 4.dp
+        val sheetCorners = LocalSheetCornerMetrics.current
 
         Column(Modifier.fillMaxSize()) {
             // Native Liquid Glass Sheet Browser Bar: `[×]` | `[🔒 host]` | `[↻ | ↗]`
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(top = grabberTop, start = 16.dp, end = 16.dp, bottom = 8.dp),
+                    .padding(
+                        top = sheetCorners.topInset,
+                        start = sheetCorners.startInset,
+                        end = sheetCorners.endInset,
+                        bottom = 8.dp,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 GlassCircleButton(
                     symbol = "X",
                     label = "关闭浏览器",
-                    iconSize = AAMetrics.sheetCloseIcon,
+                    iconSize = UIKitMetrics.sheetCloseIcon,
                     onClick = {
                         notifyDismissing?.invoke()
                         onDismiss()
@@ -657,9 +687,9 @@ private fun InAppAuthBrowserSheet(
                     horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
                 ) {
                     if (isHttps) {
-                        AASymbol("Lock", size = 12.dp, tint = c.secondaryLabel)
+                        UIKitSymbol("Lock", size = 12.dp, tint = c.secondaryLabel)
                     }
-                    AAText(hostLabel, font = AAFonts.subheadline, weight = 500, color = c.label, maxLines = 1)
+                    UIKitText(hostLabel, font = UIKitFonts.subheadline, weight = 500, color = c.label, maxLines = 1)
                 }
                 GlassToolbarGroup { interaction ->
                     GlassToolbarAction("RefreshCw", "刷新页面", interaction, iconSize = 18.dp) {
@@ -752,17 +782,9 @@ fun PrivacyPolicySheet(
     visible: Boolean,
     onDismiss: () -> Unit,
 ) {
-    AASheet(visible = visible, onDismiss = onDismiss, allowsLarge = true, allowsMedium = false, initialLarge = true) {
-        val c = AA.colors
+    ModalSheet(visible = visible, onDismiss = onDismiss, allowsLarge = true, allowsMedium = false, initialLarge = true) {
         SheetHeader(title = "隐私政策") { onDismiss() }
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
+        InsetGroupedList(modifier = Modifier.fillMaxWidth().weight(1f), sectionSpacing = 14.dp) {
             PrivacySection(
                 "本地凭证与加密隔离",
                 "登录凭据、本机加密密钥与已配对设备信任记录仅保存在系统安全存储中，不会同步到云端或离开这台手机。",
@@ -775,24 +797,21 @@ fun PrivacyPolicySheet(
                 "推送通知与权限",
                 "仅在你明确授权开启推送通知且服务器支持时才初始化推送服务；相机权限仅在你主动点击「扫码登录」或拍照附件时申请，不进行后台采集。",
             )
-            Spacer(Modifier.height(16.dp))
         }
     }
 }
 
 @Composable
 private fun PrivacySection(title: String, body: String) {
-    val c = AA.colors
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(continuousRect(20.dp))
-            .background(c.sheetCard)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        AAText(title, font = AAFonts.headline, color = c.label)
-        AAText(body, font = AAFonts.subheadline, color = c.secondaryLabel)
+    val c = UIKit.colors
+    GroupedSection {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            UIKitText(title, font = UIKitFonts.headline, color = c.label)
+            UIKitText(body, font = UIKitFonts.subheadline, color = c.secondaryLabel)
+        }
     }
 }
 
@@ -812,38 +831,4 @@ private suspend fun probeServerWithFallback(state: AppState, rawInput: String): 
     }
     state.recordServerWebOrigin(result.first, result.second.webOrigin)
     return result
-}
-
-@Composable
-internal fun NativeField(
-    label: String,
-    value: String,
-    placeholder: String,
-    secret: Boolean = false,
-    onChange: (String) -> Unit,
-) {
-    val c = AA.colors
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        AAText(label, font = AAFonts.footnote, color = c.secondaryLabel)
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .clip(continuousRect(14.dp))
-                .background(c.fillTertiary)
-                .padding(horizontal = 14.dp, vertical = 13.dp),
-        ) {
-            if (value.isEmpty()) {
-                AAText(placeholder, font = AAFonts.body, color = c.tertiaryLabel)
-            }
-            BasicTextField(
-                value = value,
-                onValueChange = onChange,
-                singleLine = true,
-                visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
-                textStyle = AAFonts.body.style(color = c.label),
-                cursorBrush = SolidColor(c.label),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-    }
 }

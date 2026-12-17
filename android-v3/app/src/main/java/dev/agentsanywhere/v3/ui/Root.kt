@@ -46,42 +46,43 @@ import dev.agentsanywhere.v3.core.lan.LanDeviceMeta
 import dev.agentsanywhere.v3.core.lan.LanPeerConnectionStatus
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import dev.agentsanywhere.v3.design.AA
-import dev.agentsanywhere.v3.design.AAFonts
-import dev.agentsanywhere.v3.design.AAMenuHost
-import dev.agentsanywhere.v3.design.AAMetrics
-import dev.agentsanywhere.v3.design.AAModalPortalHost
-import dev.agentsanywhere.v3.design.AAModalPortalState
-import dev.agentsanywhere.v3.design.AASheetPortalHost
-import dev.agentsanywhere.v3.design.AASheetPortalState
-import dev.agentsanywhere.v3.design.AASpinner
-import dev.agentsanywhere.v3.design.AASymbol
-import dev.agentsanywhere.v3.design.AAText
+import dev.anywherelabs.uikit.UIKit
+import dev.anywherelabs.uikit.UIKitFonts
+import dev.anywherelabs.uikit.MenuHost
+import dev.anywherelabs.uikit.UIKitMetrics
+import dev.anywherelabs.uikit.ModalPortalHost
+import dev.anywherelabs.uikit.ModalPortalState
+import dev.anywherelabs.uikit.SheetPortalHost
+import dev.anywherelabs.uikit.SheetPortalState
+import dev.anywherelabs.uikit.UIKitSpinner
+import dev.anywherelabs.uikit.UIKitSymbol
+import dev.anywherelabs.uikit.UIKitText
 import dev.agentsanywhere.v3.design.AATheme
 import dev.agentsanywhere.v3.design.AAWordmark
-import dev.agentsanywhere.v3.design.GlassButton
-import dev.agentsanywhere.v3.design.GlassCircleButton
-import dev.agentsanywhere.v3.design.GlassMode
-import dev.agentsanywhere.v3.design.GlassOverlayCount
-import dev.agentsanywhere.v3.design.GlassToolbarAction
-import dev.agentsanywhere.v3.design.GlassToolbarGroup
-import dev.agentsanywhere.v3.design.LocalGlassFrost
-import dev.agentsanywhere.v3.design.LocalGlassMode
-import dev.agentsanywhere.v3.design.LocalGlassOverlayCount
-import dev.agentsanywhere.v3.design.LocalGlassSoftEdge
-import dev.agentsanywhere.v3.design.LocalModalPortal
-import dev.agentsanywhere.v3.design.LocalNestedGlass
-import dev.agentsanywhere.v3.design.LocalOverlayCount
-import dev.agentsanywhere.v3.design.LocalSheetPortal
-import dev.agentsanywhere.v3.design.LocalWebBackdrop
-import dev.agentsanywhere.v3.design.MenuItem
-import dev.agentsanywhere.v3.design.MenuRequest
-import dev.agentsanywhere.v3.design.OverlayCount
-import dev.agentsanywhere.v3.design.Press
-import dev.agentsanywhere.v3.design.claimTouches
-import dev.agentsanywhere.v3.design.glass
-import dev.agentsanywhere.v3.design.ContinuousCapsule
-import dev.agentsanywhere.v3.design.pressable
+import dev.anywherelabs.uikit.GlassButton
+import dev.anywherelabs.uikit.GlassCircleButton
+import dev.anywherelabs.uikit.GlassMode
+import dev.anywherelabs.uikit.GlassOverlayCount
+import dev.anywherelabs.uikit.GlassToolbarAction
+import dev.anywherelabs.uikit.GlassToolbarGroup
+import dev.anywherelabs.uikit.LocalGlassFrost
+import dev.anywherelabs.uikit.LocalGlassMode
+import dev.anywherelabs.uikit.LocalGlassOverlayCount
+import dev.anywherelabs.uikit.LocalGlassSoftEdge
+import dev.anywherelabs.uikit.LocalModalPortal
+import dev.anywherelabs.uikit.LocalNestedGlass
+import dev.anywherelabs.uikit.LocalOverlayCount
+import dev.anywherelabs.uikit.LocalSheetPortal
+import dev.anywherelabs.uikit.LocalWebBackdrop
+import dev.anywherelabs.uikit.MenuItem
+import dev.anywherelabs.uikit.MenuRequest
+import dev.anywherelabs.uikit.OverlayCount
+import dev.anywherelabs.uikit.Press
+import dev.anywherelabs.uikit.claimTouches
+import dev.anywherelabs.uikit.glass
+import dev.anywherelabs.uikit.ContinuousCapsule
+import dev.anywherelabs.uikit.pressable
+import dev.anywherelabs.uikit.AdaptiveSplitShell
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -114,8 +115,8 @@ fun Root(
     val scope = rememberCoroutineScope()
     val overlays = remember { OverlayCount() }
     val glassOverlays = remember { GlassOverlayCount() }
-    val sheetPortal = remember { AASheetPortalState() }
-    val modalPortal = remember { AAModalPortalState() }
+    val sheetPortal = remember { SheetPortalState() }
+    val modalPortal = remember { ModalPortalState() }
     val rootOverlayBackdrop = rememberLayerBackdrop()
 
     LaunchedEffect(config.locales[0]) {
@@ -159,7 +160,7 @@ fun Root(
         glassOverlays.value > 0
     val activeOverlayBackdrop = if (recordRootForOverlays) rootOverlayBackdrop else null
 
-    AATheme(dark) {
+    AATheme(dark, rubberBandOverscroll = app.glass.overscrollBounce) {
         CompositionLocalProvider(
             LocalGlassMode provides app.glass.mode,
             LocalGlassFrost provides app.glass.frost,
@@ -170,7 +171,7 @@ fun Root(
             LocalSheetPortal provides sheetPortal,
             LocalModalPortal provides modalPortal,
         ) {
-            Box(Modifier.fillMaxSize().background(AA.colors.background)) {
+            Box(Modifier.fillMaxSize().background(UIKit.colors.background)) {
                 // Record the underlying workspace & sheets into `rootOverlayBackdrop` ONLY while at least one
                 // translucent Liquid Glass alert, context menu, or toast (`glassOverlays.value > 0`) is visible.
                 // Floating modals/menus render strictly OUTSIDE this Box so no cyclic RenderNode loop can form.
@@ -178,7 +179,7 @@ fun Root(
                     Modifier
                         .fillMaxSize()
                         .let { if (recordRootForOverlays) it.layerBackdrop(rootOverlayBackdrop) else it }
-                        .background(AA.colors.background),
+                        .background(UIKit.colors.background),
                 ) {
                 if (!state.canEnterWorkspace) {
                     SignInScreen(state = state, debugInitialSheet = debugDemoScreen)
@@ -203,7 +204,7 @@ fun Root(
                         !app.webPool.main.canGoBack
 
                     val stableSidebar = remember(state) { @Composable { Sidebar(state) } }
-                    SidebarDrawer(
+                    AdaptiveSplitShell(
                         open = state.drawerOpen,
                         splitSidebarOpen = state.splitSidebarOpen,
                         gestureEnabled = drawerGestureAllowed,
@@ -260,7 +261,7 @@ fun Root(
                                 val deviceTopBanner: (@Composable () -> Unit)? = when {
                                     isNormalDowngraded -> {
                                         {
-                                            val c = AA.colors
+                                            val c = UIKit.colors
                                             Row(
                                                 Modifier
                                                     .claimTouches()
@@ -269,18 +270,18 @@ fun Root(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             ) {
-                                                AASymbol("ShieldAlert", size = 15.dp, tint = c.orange)
-                                                AAText(
+                                                UIKitSymbol("ShieldAlert", size = 15.dp, tint = c.orange)
+                                                UIKitText(
                                                     "已切回标准保护，已拦截连接",
-                                                    font = AAFonts.footnote,
+                                                    font = UIKitFonts.footnote,
                                                     weight = 500,
                                                     color = c.label,
                                                     maxLines = 1,
                                                     modifier = Modifier.weight(1f, fill = false),
                                                 )
-                                                AAText(
+                                                UIKitText(
                                                     "以标准保护重新连接",
-                                                    font = AAFonts.footnote,
+                                                    font = UIKitFonts.footnote,
                                                     weight = 600,
                                                     color = c.orange,
                                                     maxLines = 1,
@@ -293,7 +294,7 @@ fun Root(
                                     }
                                     lanMeta is LanDeviceMeta.Relayed && !lanMeta.entry.effectiveOnline -> {
                                         {
-                                            val c = AA.colors
+                                            val c = UIKit.colors
                                             val entry = lanMeta.entry
                                             val hostOnline = entry.relayHostOnline
                                             Row(
@@ -304,7 +305,7 @@ fun Root(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             ) {
-                                                AASymbol(
+                                                UIKitSymbol(
                                                     if (entry.viaCloud) "Waypoints" else "WifiOff",
                                                     size = 15.dp,
                                                     tint = if (hostOnline) c.secondaryLabel else c.orange,
@@ -313,23 +314,23 @@ fun Root(
                                                     Modifier.weight(1f, fill = false),
                                                     verticalArrangement = Arrangement.spacedBy(1.dp),
                                                 ) {
-                                                    AAText(
+                                                    UIKitText(
                                                         "经由「${entry.relayHostName}」中转连接",
-                                                        font = AAFonts.caption,
+                                                        font = UIKitFonts.caption,
                                                         weight = 600,
                                                         color = c.label,
                                                         maxLines = 1,
                                                     )
-                                                    AAText(
+                                                    UIKitText(
                                                         if (!hostOnline) "中转主机当前离线" else "目标设备当前离线",
-                                                        font = AAFonts.caption2,
+                                                        font = UIKitFonts.caption2,
                                                         color = if (hostOnline) c.secondaryLabel else c.orange,
                                                         maxLines = 1,
                                                     )
                                                 }
-                                                AAText(
+                                                UIKitText(
                                                     if (entry.viaCloud) "本地直连设置" else "链路详情",
-                                                    font = AAFonts.caption,
+                                                    font = UIKitFonts.caption,
                                                     weight = 600,
                                                     color = c.secondaryLabel,
                                                     maxLines = 1,
@@ -352,7 +353,7 @@ fun Root(
                                     }
                                     lanMeta is LanDeviceMeta.Direct && lanMeta.runtime.status != LanPeerConnectionStatus.ONLINE -> {
                                         {
-                                            val c = AA.colors
+                                            val c = UIKit.colors
                                             val runtime = lanMeta.runtime
                                             val lastEp = runtime.activeEndpoint?.key ?: lanMeta.record.lastGoodEndpoint
                                             Row(
@@ -364,9 +365,9 @@ fun Root(
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             ) {
                                                 if (runtime.status == LanPeerConnectionStatus.CONNECTING) {
-                                                    AASpinner(14.dp)
+                                                    UIKitSpinner(14.dp)
                                                 } else {
-                                                    AASymbol(
+                                                    UIKitSymbol(
                                                         "WifiOff",
                                                         size = 15.dp,
                                                         tint = if (runtime.status == LanPeerConnectionStatus.REVOKED) c.orange else c.secondaryLabel,
@@ -376,21 +377,21 @@ fun Root(
                                                     Modifier.weight(1f, fill = false),
                                                     verticalArrangement = Arrangement.spacedBy(1.dp),
                                                 ) {
-                                                    AAText(
+                                                    UIKitText(
                                                         when (runtime.status) {
                                                             LanPeerConnectionStatus.CONNECTING -> "本地直连 · 正在连接…"
                                                             LanPeerConnectionStatus.REVOKED -> "本地直连 · 配对已失效"
                                                             else -> "本地直连 · 当前离线"
                                                         },
-                                                        font = AAFonts.caption,
+                                                        font = UIKitFonts.caption,
                                                         weight = 600,
                                                         color = c.label,
                                                         maxLines = 1,
                                                     )
                                                     if (lastEp != null) {
-                                                        AAText(
+                                                        UIKitText(
                                                             "上次连接 $lastEp",
-                                                            font = AAFonts.caption2,
+                                                            font = UIKitFonts.caption2,
                                                             color = c.secondaryLabel,
                                                             mono = true,
                                                             maxLines = 1,
@@ -398,9 +399,9 @@ fun Root(
                                                     }
                                                 }
                                                 if (runtime.status == LanPeerConnectionStatus.REVOKED) {
-                                                    AAText(
+                                                    UIKitText(
                                                         "重新配对",
-                                                        font = AAFonts.caption,
+                                                        font = UIKitFonts.caption,
                                                         weight = 600,
                                                         color = c.orange,
                                                         maxLines = 1,
@@ -409,9 +410,9 @@ fun Root(
                                                         },
                                                     )
                                                 } else if (runtime.status != LanPeerConnectionStatus.CONNECTING) {
-                                                    AAText(
+                                                    UIKitText(
                                                         "重试",
-                                                        font = AAFonts.caption,
+                                                        font = UIKitFonts.caption,
                                                         weight = 600,
                                                         color = c.label,
                                                         maxLines = 1,
@@ -420,9 +421,9 @@ fun Root(
                                                         },
                                                     )
                                                 }
-                                                AAText(
+                                                UIKitText(
                                                     "断开",
-                                                    font = AAFonts.caption,
+                                                    font = UIKitFonts.caption,
                                                     weight = 600,
                                                     color = c.secondaryLabel,
                                                     maxLines = 1,
@@ -576,17 +577,17 @@ fun Root(
                     )
 
                     // Root-level portal for all `AASheet` overlays (keeps bottom Composer/Queue layout rock-solid)
-                    AASheetPortalHost(sheetPortal)
+                    SheetPortalHost(sheetPortal)
                 }
 
-                // Native Liquid Glass modal alerts (`AAModalPortalHost`), anchored popover menus (`AAMenuHost`),
+                // Native Liquid Glass modal alerts (`ModalPortalHost`), anchored popover menus (`MenuHost`),
                 // WebView overlays & floating Undo Toast — provided with `activeOverlayBackdrop` for live refraction.
                 CompositionLocalProvider(
                     LocalWebBackdrop provides activeOverlayBackdrop,
                     LocalNestedGlass provides false,
                 ) {
-                    AAModalPortalHost(modalPortal)
-                    AAMenuHost(request = state.activeMenu, onDismiss = { state.activeMenu = null })
+                    ModalPortalHost(modalPortal)
+                    MenuHost(request = state.activeMenu, onDismiss = { state.activeMenu = null })
                     NativeOverlaysHost(state)
                 }
             }

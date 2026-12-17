@@ -34,30 +34,30 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.agentsanywhere.v3.core.aap.AapQueuedMessage
 import dev.agentsanywhere.v3.core.composer.QueuedMessageRecall
-import dev.agentsanywhere.v3.design.AA
-import dev.agentsanywhere.v3.design.AAFonts
-import dev.agentsanywhere.v3.design.AAHairline
-import dev.agentsanywhere.v3.design.AAMenuHost
-import dev.agentsanywhere.v3.design.AASymbol
-import dev.agentsanywhere.v3.design.AAText
-import dev.agentsanywhere.v3.design.ContinuousCapsule
-import dev.agentsanywhere.v3.design.LocalDark
-import dev.agentsanywhere.v3.design.MenuItem
-import dev.agentsanywhere.v3.design.MenuRequest
-import dev.agentsanywhere.v3.design.Press
-import dev.agentsanywhere.v3.design.claimTouches
-import dev.agentsanywhere.v3.design.continuousRect
-import dev.agentsanywhere.v3.design.glass
-import dev.agentsanywhere.v3.design.pressable
+import dev.anywherelabs.uikit.UIKit
+import dev.anywherelabs.uikit.UIKitFonts
+import dev.anywherelabs.uikit.UIKitHairline
+import dev.anywherelabs.uikit.MenuHost
+import dev.anywherelabs.uikit.UIKitSymbol
+import dev.anywherelabs.uikit.UIKitText
+import dev.anywherelabs.uikit.ContinuousCapsule
+import dev.anywherelabs.uikit.LocalDark
+import dev.anywherelabs.uikit.MenuItem
+import dev.anywherelabs.uikit.MenuRequest
+import dev.anywherelabs.uikit.Press
+import dev.anywherelabs.uikit.claimTouches
+import dev.anywherelabs.uikit.continuousRect
+import dev.anywherelabs.uikit.glass
+import dev.anywherelabs.uikit.pressable
 
 /**
  * 1:1 Android counterpart to iOS `ConversationChrome.swift` `queuedTray` (`6a2e873cd`):
  * - Exact outer width matching `[+] + [Composer]` (`14.dp` horizontal inset, `maxWidth = 780.dp`).
  * - Single-row height `48.dp` and corner radius `24.dp` matching the resting Composer capsule.
- * - Multi-item unified Liquid Glass card separated by inset `AAHairline`, scrollable above 3 rows.
+ * - Multi-item unified Liquid Glass card separated by inset `UIKitHairline`, scrollable above 3 rows.
  * - Trailing `34.dp` circular action buttons aligned with the Composer Send/Stop circle:
  *   `⚡` immediate steer, `✏️` lossless recall into composer (text + attachments), `×` cancel.
- * - Long-press opens a compact anchored Liquid Glass context menu (`AAMenuHost`) directly over
+ * - Long-press opens a compact anchored Liquid Glass context menu (`MenuHost`) directly over
  *   the pressed row instead of a half-screen sheet (`插话引导` / `编辑并撤回输入框` / `复制内容` / `移出队列`).
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -73,7 +73,7 @@ fun QueuedMessageBar(
     modifier: Modifier = Modifier,
 ) {
     if (items.isEmpty()) return
-    val c = AA.colors
+    val c = UIKit.colors
     val dark = LocalDark.current
     val haptics = LocalHapticFeedback.current
     var localMenuRequest by remember { mutableStateOf<MenuRequest?>(null) }
@@ -105,7 +105,7 @@ fun QueuedMessageBar(
         Column(Modifier.fillMaxWidth()) {
             items.forEachIndexed { index, item ->
                 if (index > 0) {
-                    AAHairline(indent = 16.dp)
+                    UIKitHairline(indent = 16.dp)
                 }
                 val preview = QueuedMessageRecall.previewText(item)
                 val attachmentCount = QueuedMessageRecall.attachmentCount(item)
@@ -129,16 +129,16 @@ fun QueuedMessageBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    AASymbol("Clock", size = 17.dp, tint = c.controlSecondaryLabel)
+                    UIKitSymbol("Clock", size = 17.dp, tint = c.controlSecondaryLabel)
 
                     Row(
                         Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        AAText(
+                        UIKitText(
                             text = preview,
-                            font = AAFonts.callout,
+                            font = UIKitFonts.callout,
                             color = c.label,
                             maxLines = 1,
                             modifier = Modifier.weight(1f, fill = false),
@@ -152,8 +152,8 @@ fun QueuedMessageBar(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
-                                AASymbol("File", size = 12.dp, tint = c.controlSecondaryLabel)
-                                AAText("$attachmentCount", font = AAFonts.caption2, color = c.controlSecondaryLabel)
+                                UIKitSymbol("File", size = 12.dp, tint = c.controlSecondaryLabel)
+                                UIKitText("$attachmentCount", font = UIKitFonts.caption2, color = c.controlSecondaryLabel)
                             }
                         }
                     }
@@ -227,7 +227,7 @@ fun QueuedMessageBar(
         }
     }
 
-    AAMenuHost(request = localMenuRequest, onDismiss = { localMenuRequest = null })
+    MenuHost(request = localMenuRequest, onDismiss = { localMenuRequest = null })
 }
 
 @Composable
@@ -247,6 +247,6 @@ private fun QueuedCircleAction(
             .background(fill),
         contentAlignment = Alignment.Center,
     ) {
-        AASymbol(symbol, size = iconSize, tint = tint)
+        UIKitSymbol(symbol, size = iconSize, tint = tint)
     }
 }

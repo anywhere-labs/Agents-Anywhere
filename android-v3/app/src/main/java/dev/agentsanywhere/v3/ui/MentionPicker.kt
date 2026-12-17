@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -43,21 +42,22 @@ import dev.agentsanywhere.v3.core.generated.FsEntry
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.merge.MergedSessionSummary
 import dev.agentsanywhere.v3.core.merge.SidebarTree
-import dev.agentsanywhere.v3.design.AA
-import dev.agentsanywhere.v3.design.AAFonts
-import dev.agentsanywhere.v3.design.AAHairline
-import dev.agentsanywhere.v3.design.AASheet
-import dev.agentsanywhere.v3.design.AASpinner
-import dev.agentsanywhere.v3.design.AASymbol
-import dev.agentsanywhere.v3.design.AAText
+import dev.anywherelabs.uikit.UIKit
+import dev.anywherelabs.uikit.UIKitFonts
+import dev.anywherelabs.uikit.UIKitHairline
+import dev.anywherelabs.uikit.ModalSheet
+import dev.anywherelabs.uikit.UIKitSpinner
+import dev.anywherelabs.uikit.UIKitSymbol
+import dev.anywherelabs.uikit.UIKitText
 import dev.agentsanywhere.v3.design.AgentIcon
-import dev.agentsanywhere.v3.design.LocalDark
-import dev.agentsanywhere.v3.design.Press
-import dev.agentsanywhere.v3.design.SheetHeader
-import dev.agentsanywhere.v3.design.continuousRect
-import dev.agentsanywhere.v3.design.glass
-import dev.agentsanywhere.v3.design.pressable
-import dev.agentsanywhere.v3.design.style
+import dev.anywherelabs.uikit.LocalDark
+import dev.anywherelabs.uikit.Press
+import dev.anywherelabs.uikit.SheetHeader
+import dev.anywherelabs.uikit.continuousRect
+import dev.anywherelabs.uikit.glass
+import dev.anywherelabs.uikit.pressable
+import dev.anywherelabs.uikit.style
+import dev.anywherelabs.uikit.ContinuousCapsule
 import kotlinx.coroutines.delay
 import java.time.Duration
 import java.time.Instant
@@ -170,7 +170,7 @@ private fun MentionPickerBody(
     onPick: (ComposerMention) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val dark = LocalDark.current
     val haptics = LocalHapticFeedback.current
     val hairline = if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.07f)
@@ -618,7 +618,7 @@ private fun MentionPickerBody(
                 val active = category == cat
                 Box(
                     Modifier
-                        .clip(RoundedCornerShape(50))
+                        .clip(ContinuousCapsule)
                         .background(
                             if (active) c.label else if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f),
                         )
@@ -628,9 +628,9 @@ private fun MentionPickerBody(
                         }
                         .padding(horizontal = 11.dp, vertical = 5.dp),
                 ) {
-                    AAText(
+                    UIKitText(
                         cat.labelZh,
-                        font = AAFonts.caption,
+                        font = UIKitFonts.caption,
                         weight = if (active) 600 else 500,
                         color = if (active) c.background else c.label.copy(alpha = 0.85f),
                     )
@@ -653,7 +653,7 @@ private fun MentionPickerBody(
                             val selected = activeFileDevice?.id == dev.id
                             Row(
                                 Modifier
-                                    .clip(RoundedCornerShape(50))
+                                    .clip(ContinuousCapsule)
                                     .background(
                                         if (selected) {
                                             if (dark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.10f)
@@ -664,7 +664,7 @@ private fun MentionPickerBody(
                                     .border(
                                         1.dp,
                                         if (selected) c.label.copy(alpha = 0.25f) else hairline,
-                                        RoundedCornerShape(50),
+                                        ContinuousCapsule,
                                     )
                                     .pressable(Press.Dim) {
                                         selectedFileDeviceId = dev.id
@@ -680,7 +680,7 @@ private fun MentionPickerBody(
                                         .clip(CircleShape)
                                         .background(semanticDeviceColor(dev.id, state.resolveDeviceColor(dev.id))),
                                 )
-                                AAText(state.resolveDeviceName(dev.id), font = AAFonts.caption2, weight = if (selected) 600 else 400, color = c.label, maxLines = 1)
+                                UIKitText(state.resolveDeviceName(dev.id), font = UIKitFonts.caption2, weight = if (selected) 600 else 400, color = c.label, maxLines = 1)
                             }
                         }
                     }
@@ -690,19 +690,19 @@ private fun MentionPickerBody(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    AASymbol("Folder", size = 12.dp, tint = c.secondaryLabel)
-                    AAText(
+                    UIKitSymbol("Folder", size = 12.dp, tint = c.secondaryLabel)
+                    UIKitText(
                         tildeDisplayPath(effectiveFileCwd),
-                        font = AAFonts.caption2,
+                        font = UIKitFonts.caption2,
                         color = c.secondaryLabel,
                         mono = true,
                         maxLines = 1,
                         modifier = Modifier.weight(1f),
                     )
                     if (browseDirOverride != null) {
-                        AAText(
+                        UIKitText(
                             "重置目录",
-                            font = AAFonts.caption2,
+                            font = UIKitFonts.caption2,
                             color = c.label.copy(alpha = 0.8f),
                             modifier = Modifier.pressable(Press.Dim) { browseDirOverride = null },
                         )
@@ -726,14 +726,14 @@ private fun MentionPickerBody(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (fileLoading) {
-                        AASpinner(14.dp)
-                        AAText("正在搜索文件…", font = AAFonts.footnote, color = c.secondaryLabel)
+                        UIKitSpinner(14.dp)
+                        UIKitText("正在搜索文件…", font = UIKitFonts.footnote, color = c.secondaryLabel)
                     } else if (fileError != null && category == MentionCategory.FILE) {
-                        AAText(fileError.orEmpty(), font = AAFonts.footnote, color = c.secondaryLabel)
+                        UIKitText(fileError.orEmpty(), font = UIKitFonts.footnote, color = c.secondaryLabel)
                     } else {
-                        AAText(
+                        UIKitText(
                             if (trimmedQuery.isEmpty()) "暂无可引用的资源" else "未找到匹配「$trimmedQuery」的资源",
-                            font = AAFonts.footnote,
+                            font = UIKitFonts.footnote,
                             color = c.secondaryLabel,
                         )
                     }
@@ -746,9 +746,9 @@ private fun MentionPickerBody(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            AAText(section.title, font = AAFonts.caption2, weight = 600, color = c.tertiaryLabel)
+                            UIKitText(section.title, font = UIKitFonts.caption2, weight = 600, color = c.tertiaryLabel)
                             if (section.kind == MentionKind.FILE && fileLoading) {
-                                AASpinner(10.dp)
+                                UIKitSpinner(10.dp)
                             }
                         }
                     }
@@ -757,7 +757,7 @@ private fun MentionPickerBody(
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(continuousRect(12.dp))
                                 .pressable(Press.Dim) {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onPick(m)
@@ -776,23 +776,23 @@ private fun MentionPickerBody(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
-                                    AAText(
+                                    UIKitText(
                                         m.label,
-                                        font = AAFonts.subheadline,
+                                        font = UIKitFonts.subheadline,
                                         weight = 500,
                                         color = c.label,
                                         maxLines = 1,
                                         modifier = Modifier.weight(1f, fill = false),
                                     )
                                     if (m.deviceEncrypted) {
-                                        AASymbol("Lock", size = 11.dp, tint = c.secondaryLabel)
+                                        UIKitSymbol("Lock", size = 11.dp, tint = c.secondaryLabel)
                                     }
                                 }
                                 val secondary = opt.sub ?: opt.meta
                                 if (!secondary.isNullOrBlank()) {
-                                    AAText(
+                                    UIKitText(
                                         secondary,
-                                        font = AAFonts.caption2,
+                                        font = UIKitFonts.caption2,
                                         color = c.secondaryLabel,
                                         mono = m is ComposerMention.File,
                                         maxLines = 1,
@@ -800,7 +800,7 @@ private fun MentionPickerBody(
                                 }
                             }
                             opt.hint?.let { hint ->
-                                AAText(hint, font = AAFonts.caption2, color = c.tertiaryLabel, maxLines = 1)
+                                UIKitText(hint, font = UIKitFonts.caption2, color = c.tertiaryLabel, maxLines = 1)
                             }
                             // Allow drilling into directory inside File category while row tap selects the folder itself
                             if (category == MentionCategory.FILE && m is ComposerMention.File && m.isDir) {
@@ -813,7 +813,7 @@ private fun MentionPickerBody(
                                         },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    AASymbol("ChevronRight", size = 14.dp, tint = c.secondaryLabel)
+                                    UIKitSymbol("ChevronRight", size = 14.dp, tint = c.secondaryLabel)
                                 }
                             }
                         }
@@ -825,8 +825,8 @@ private fun MentionPickerBody(
                         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        AASpinner(12.dp)
-                        AAText("正在加载文件…", font = AAFonts.caption2, color = c.secondaryLabel)
+                        UIKitSpinner(12.dp)
+                        UIKitText("正在加载文件…", font = UIKitFonts.caption2, color = c.secondaryLabel)
                     }
                 }
             }
@@ -840,7 +840,7 @@ private fun MentionResourceIcon(
     mention: ComposerMention,
     deviceRecord: ListDevicesResponseDeviceRecord? = null,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val dotColor = semanticDeviceColor(mention.deviceId, mention.deviceColor)
     when (mention) {
         is ComposerMention.Session -> {
@@ -875,7 +875,7 @@ private fun MentionResourceIcon(
         }
         is ComposerMention.Project -> {
             Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
-                AASymbol("Folder", size = 16.dp, tint = c.secondaryLabel)
+                UIKitSymbol("Folder", size = 16.dp, tint = c.secondaryLabel)
                 Box(
                     Modifier
                         .align(Alignment.BottomEnd)
@@ -913,7 +913,7 @@ private fun MentionResourceIcon(
                 else -> "FileText"
             }
             Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
-                AASymbol(sym, size = 16.dp, tint = c.secondaryLabel)
+                UIKitSymbol(sym, size = 16.dp, tint = c.secondaryLabel)
                 Box(
                     Modifier
                         .align(Alignment.BottomEnd)
@@ -941,11 +941,13 @@ fun DockedMentionPopover(
     modifier: Modifier = Modifier,
 ) {
     var category by remember { mutableStateOf(MentionCategory.ALL) }
+    val popoverShape = continuousRect(22.dp)
     Box(
         modifier
             .fillMaxWidth()
             .heightIn(max = 270.dp)
-            .glass(continuousRect(22.dp))
+            .glass(popoverShape)
+            .clip(popoverShape)
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
         MentionPickerBody(
@@ -972,8 +974,8 @@ fun MentionPickerSheet(
     onPick: (ComposerMention) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AASheet(visible = visible, onDismiss = onDismiss, allowsLarge = true, allowsMedium = true, initialLarge = false) {
-        val c = AA.colors
+    ModalSheet(visible = visible, onDismiss = onDismiss, allowsLarge = true, allowsMedium = true, initialLarge = false) {
+        val c = UIKit.colors
         var searchField by remember(visible) { mutableStateOf(TextFieldValue("")) }
         var committedSearch by remember(visible) { mutableStateOf("") }
         var category by remember(visible) { mutableStateOf(MentionCategory.ALL) }
@@ -986,16 +988,16 @@ fun MentionPickerSheet(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 6.dp)
                 .height(40.dp)
-                .clip(RoundedCornerShape(50))
+                .clip(ContinuousCapsule)
                 .background(c.sheetCard)
                 .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            AASymbol("Search", size = 15.dp, tint = c.secondaryLabel)
+            UIKitSymbol("Search", size = 15.dp, tint = c.secondaryLabel)
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                 if (searchField.text.isEmpty()) {
-                    AAText("搜索对话、项目、Agent、设备或文件", font = AAFonts.subheadline, color = c.tertiaryLabel, maxLines = 1)
+                    UIKitText("搜索对话、项目、Agent、设备或文件", font = UIKitFonts.subheadline, color = c.tertiaryLabel, maxLines = 1)
                 }
                 BasicTextField(
                     value = searchField,
@@ -1006,7 +1008,7 @@ fun MentionPickerSheet(
                         }
                     },
                     singleLine = true,
-                    textStyle = AAFonts.subheadline.style(color = c.label),
+                    textStyle = UIKitFonts.subheadline.style(color = c.label),
                     cursorBrush = SolidColor(c.label),
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -1019,7 +1021,7 @@ fun MentionPickerSheet(
                     },
                     contentAlignment = Alignment.Center,
                 ) {
-                    AASymbol("X", size = 13.dp, tint = c.secondaryLabel)
+                    UIKitSymbol("X", size = 13.dp, tint = c.secondaryLabel)
                 }
             }
         }
@@ -1050,7 +1052,7 @@ fun ComposerMentionPillChip(
     mention: ComposerMention,
     onRemove: () -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val dark = LocalDark.current
     val fill = if (dark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.06f)
     val stroke = if (dark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
@@ -1059,9 +1061,9 @@ fun ComposerMentionPillChip(
     Row(
         Modifier
             .height(28.dp)
-            .clip(RoundedCornerShape(50))
+            .clip(ContinuousCapsule)
             .background(fill)
-            .border(0.75.dp, stroke, RoundedCornerShape(50))
+            .border(0.75.dp, stroke, ContinuousCapsule)
             .padding(start = 8.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -1069,25 +1071,25 @@ fun ComposerMentionPillChip(
         when (mention) {
             is ComposerMention.Session -> AgentIcon(mention.agent, size = 13.dp, tint = c.secondaryLabel)
             is ComposerMention.Agent -> AgentIcon(mention.agentId, size = 13.dp, tint = c.secondaryLabel)
-            is ComposerMention.Project -> AASymbol("Folder", size = 13.dp, tint = c.secondaryLabel)
-            is ComposerMention.Device -> AASymbol("Monitor", size = 13.dp, tint = c.secondaryLabel)
-            is ComposerMention.File -> AASymbol(
+            is ComposerMention.Project -> UIKitSymbol("Folder", size = 13.dp, tint = c.secondaryLabel)
+            is ComposerMention.Device -> UIKitSymbol("Monitor", size = 13.dp, tint = c.secondaryLabel)
+            is ComposerMention.File -> UIKitSymbol(
                 if (mention.isDir) "Folder" else if (isImageFile(mention.label)) "Image" else "FileText",
                 size = 13.dp,
                 tint = c.secondaryLabel,
             )
         }
         Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
-        AAText(
+        UIKitText(
             mention.label,
-            font = AAFonts.caption,
+            font = UIKitFonts.caption,
             weight = 500,
             color = c.label,
             maxLines = 1,
             modifier = Modifier.widthIn(max = 180.dp),
         )
         if (mention.deviceEncrypted) {
-            AASymbol("Lock", size = 10.dp, tint = c.secondaryLabel)
+            UIKitSymbol("Lock", size = 10.dp, tint = c.secondaryLabel)
         }
         Box(
             Modifier
@@ -1096,7 +1098,7 @@ fun ComposerMentionPillChip(
                 .pressable(Press.Dim, label = "移除引用", onClick = onRemove),
             contentAlignment = Alignment.Center,
         ) {
-            AASymbol("X", size = 11.dp, tint = c.secondaryLabel)
+            UIKitSymbol("X", size = 11.dp, tint = c.secondaryLabel)
         }
     }
 }
