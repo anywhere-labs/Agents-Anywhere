@@ -845,6 +845,7 @@ export const en = {
   "oauth.invalidDesc": "Go back to the app that sent you here and start connecting again.",
   "oauth.error.missing_client_id": "This authorization link is incomplete and doesn't identify the requesting app.",
   "oauth.error.missing_redirect_uri": "This authorization link is missing a return address.",
+  "oauth.error.invalid_redirect_uri": "This authorization link's return address isn't supported.",
   "oauth.error.unsupported_response_type": "This authorization method isn't supported.",
   "oauth.error.missing_code_challenge": "This authorization request is missing required security parameters.",
   "oauth.error.unsupported_code_challenge_method": "This authorization request's security method isn't supported.",

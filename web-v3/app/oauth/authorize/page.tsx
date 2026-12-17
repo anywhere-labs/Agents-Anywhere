@@ -17,6 +17,7 @@ import type { MessageKey } from "@/lib/i18n"
 import {
   CONSENT_PATH,
   buildSignInHref,
+  isSafeOAuthRedirectUri,
   parseAuthorizeQuery,
   type AuthorizeRequest,
 } from "@/lib/oauth/consent"
@@ -52,6 +53,12 @@ function ConsentFlow({
           redirectUri: request.redirectUri,
           scopes: request.scopes,
         })
+        if (!isSafeOAuthRedirectUri(preview.redirect_uri)) {
+          if (!cancelled) {
+            setState({ status: "error", message: t("oauth.error.invalid_redirect_uri") })
+          }
+          return
+        }
         if (!cancelled) setState({ status: "ready", preview })
       } catch (err) {
         if (!cancelled) {
@@ -62,7 +69,7 @@ function ConsentFlow({
     return () => {
       cancelled = true
     }
-  }, [getFreshAccessToken, request, serverUrl])
+  }, [getFreshAccessToken, request, serverUrl, t])
 
   if (!activeAccount || state.status === "loading") {
     return (
@@ -147,7 +154,11 @@ function AuthorizeInner() {
           tone="destructive"
           title={t("oauth.invalidTitle")}
           description={`${t(`oauth.error.${parsed.error}` as MessageKey)} ${t("oauth.invalidDesc")}`}
-        />
+        >
+          <Button variant="ghost" nativeButton={false} render={<Link href="/" />}>
+            {t("oauth.backToWorkbench")}
+          </Button>
+        </ResultCard>
       )}
     </SignInShell>
   )

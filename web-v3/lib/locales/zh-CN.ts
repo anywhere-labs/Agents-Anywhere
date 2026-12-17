@@ -846,6 +846,7 @@ export const zhCN: Messages = {
   "oauth.invalidDesc": "请回到发起授权的应用，重新连接。",
   "oauth.error.missing_client_id": "授权链接信息不完整，无法识别发起应用。",
   "oauth.error.missing_redirect_uri": "授权链接缺少返回地址。",
+  "oauth.error.invalid_redirect_uri": "授权链接的返回地址不受支持。",
   "oauth.error.unsupported_response_type": "暂不支持这种授权方式。",
   "oauth.error.missing_code_challenge": "授权请求缺少必要的安全校验参数。",
   "oauth.error.unsupported_code_challenge_method": "授权请求的安全校验方式不受支持。",
