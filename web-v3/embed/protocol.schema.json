@@ -255,6 +255,9 @@
             },
             "control": {
               "$ref": "#/definitions/Control"
+            },
+            "aap_epoch": {
+              "type": "string"
             }
           },
           "required": [

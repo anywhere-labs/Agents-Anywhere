@@ -45,14 +45,27 @@ const lazy: { math?: PluginConfig['math']; mermaid?: PluginConfig['mermaid'] } =
 const lazyListeners = new Set<() => void>()
 let lazyVersion = 0
 const loading: Record<string, Promise<void>> = {}
+const BASE_PLUGINS: PluginConfig = { code: codeHighlighter, cjk }
+let cachedMathPlugins: PluginConfig | null = null
+let cachedMermaidPlugins: PluginConfig | null = null
+let cachedBothPlugins: PluginConfig | null = null
+
 function loadLazy(name: 'math' | 'mermaid') {
   loading[name] ??= (
     name === 'math'
       ? Promise.all([import('@streamdown/math'), import('katex/dist/katex.min.css')]).then(([m]) => {
           lazy.math = m.math
+          cachedMathPlugins = { code: codeHighlighter, cjk, math: m.math }
+          if (lazy.mermaid) {
+            cachedBothPlugins = { code: codeHighlighter, cjk, math: m.math, mermaid: lazy.mermaid }
+          }
         })
       : import('@streamdown/mermaid').then((m) => {
           lazy.mermaid = m.mermaid
+          cachedMermaidPlugins = { code: codeHighlighter, cjk, mermaid: m.mermaid }
+          if (lazy.math) {
+            cachedBothPlugins = { code: codeHighlighter, cjk, math: lazy.math, mermaid: m.mermaid }
+          }
         })
   ).then(() => {
     lazyVersion++
@@ -60,24 +73,38 @@ function loadLazy(name: 'math' | 'mermaid') {
   })
 }
 const lazyVersionNow = () => lazyVersion
+const noopSubscribeLazy = () => () => {}
 const subscribeLazy = (fn: () => void) => {
   lazyListeners.add(fn)
   return () => lazyListeners.delete(fn)
 }
 
+/** Matches actual LaTeX delimiters (`$$`, `\(`, `\[`, or paired inline `$...$`), ignoring bare shell/currency `$`. */
+export function textNeedsMathPlugin(text: string): boolean {
+  return /\$\$|\\\(|\\\[|\$(?!\s)[^$\n]+(?<!\s)\$/.test(text)
+}
+
 function usePlugins(text: string): PluginConfig {
-  const needsMath = /\$|\\\(|\\\[/.test(text)
+  const needsMath = textNeedsMathPlugin(text)
   const needsMermaid = /```\s*mermaid/.test(text)
+  const awaitingLazy = (needsMath && !lazy.math) || (needsMermaid && !lazy.mermaid)
   useEffect(() => {
     if (needsMath) loadLazy('math')
     if (needsMermaid) loadLazy('mermaid')
   }, [needsMath, needsMermaid])
-  const v = useSyncExternalStore(subscribeLazy, lazyVersionNow, lazyVersionNow)
-  return useMemo(
-    () => ({ code: codeHighlighter, cjk, math: needsMath ? lazy.math : undefined, mermaid: needsMermaid ? lazy.mermaid : undefined }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `v` is the lazy modules' version
-    [needsMath, needsMermaid, v],
+  // Only subscribe while this specific Markdown block is waiting for a lazy plugin to load so
+  // loading KaTeX/Mermaid in one message never invalidates `plugins` references in unrelated blocks.
+  useSyncExternalStore(
+    awaitingLazy ? subscribeLazy : noopSubscribeLazy,
+    awaitingLazy ? lazyVersionNow : () => 0,
+    () => 0
   )
+  const hasMath = needsMath && Boolean(lazy.math)
+  const hasMermaid = needsMermaid && Boolean(lazy.mermaid)
+  if (hasMath && hasMermaid && cachedBothPlugins) return cachedBothPlugins
+  if (hasMath && cachedMathPlugins) return cachedMathPlugins
+  if (hasMermaid && cachedMermaidPlugins) return cachedMermaidPlugins
+  return BASE_PLUGINS
 }
 
 function useStreamdownTranslations(): Partial<StreamdownTranslations> | undefined {

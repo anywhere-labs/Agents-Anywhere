@@ -125,9 +125,9 @@ export function Thread({
   const isMobileEmbed =
     typeof document !== 'undefined' && document.documentElement.dataset.mobileEmbed === 'true'
   const rem = typeof document !== 'undefined' ? parseFloat(document.documentElement.style.fontSize) || 16 : 16
-  // On mobile embed, measure the initial 16-turn window eagerly so LazyTurn's first IntersectionObserver pass
-  // caches exact 0.01px heights before off-screen turns dehydrate (eliminating mid-fling ±800px estimate jumps).
-  const initialNearTail = isMobileEmbed ? 16 : 5
+  // Measure the initial tail window eagerly so LazyTurn's first IntersectionObserver pass caches
+  // exact 0.01px heights before off-screen turns dehydrate (eliminating mid-scroll estimate jumps).
+  const initialNearTail = isMobileEmbed ? 16 : 12
   return (
     <InitialSnapshotIdsContext.Provider value={state.initialMessageIds}>
     <DetailProvider detail={detail}>
@@ -136,12 +136,10 @@ export function Thread({
         const last = i === turns.length - 1
         const live = last && running
         const pinned = live || (waiting.size > 0 && t.items.some((m) => waiting.has(m.id)))
-        // On mobile embed, mount newly prepended older turns eagerly on frame 0 so `settle()` measures
-        // their exact real height in the same layout pass (eliminating blank placeholder flashes and
-        // 1-frame-later IntersectionObserver ±800px height jumps); far off-screen turns still dehydrate
-        // right after recording their exact 0.01px height in `threadMemory`.
+        // Mount newly prepended older turns eagerly on frame 0 across both Desktop/Web and mobile-embed
+        // so `settle()` measures their exact real height in the same layout pass (eliminating blank
+        // placeholder flashes and 1-frame-later IntersectionObserver height jumps).
         const isRecentlyPrepended =
-          isMobileEmbed &&
           state.recentPrependedBeforeSeq !== undefined &&
           t.firstSeq < state.recentPrependedBeforeSeq
         return (
@@ -798,7 +796,7 @@ function AgentTurn({
               segAnchorable = s.steps.length <= 10
               content = (
                 <Trace key={s.key}>
-                  <StepGroup steps={s.steps} live={groupLive} turnMs={s === lastGroup ? turnMs : undefined} ctx={ctx} />
+                  <StepGroup steps={s.steps} groupKey={s.key} live={groupLive} turnMs={s === lastGroup ? turnMs : undefined} ctx={ctx} />
                 </Trace>
               )
               break
@@ -816,15 +814,16 @@ function AgentTurn({
               break
             }
           }
-          if (segments.length <= 6) return content
           const segId = `${turn.key}:seg:${s.key}`
+          const virtualizeSegments = segments.length > 6
           const remPx = typeof document !== 'undefined' ? parseFloat(document.documentElement.style.fontSize) || 16 : 16
           return (
             <LazyBlock
               key={segId}
               id={segId}
+              virtualize={virtualizeSegments}
               pinned={segPinned || (live && segIdx === segments.length - 1)}
-              initiallyNear={eagerSegments || segIdx < 2 || segIdx >= segments.length - 3}
+              initiallyNear={eagerSegments || !virtualizeSegments || segIdx < 2 || segIdx >= segments.length - 3}
               anchorable={segAnchorable}
               estimate={estimateSegmentHeight(s, remPx)}
             >

@@ -44,7 +44,10 @@ export function turnsOf(messages: Message[], outgoing: UserMessage[]): { turns: 
     if (last && turnId === m.turn_id) last.items.push(m)
     else turns.push({ key: `t-${m.turn_id}`, user: null, items: [m], sub: EMPTY_SUBAGENT_STEPS, firstSeq: m.seq })
   }
-  for (const o of outgoing) turns.push({ key: o.client_msg_id ?? o.id, user: o, items: [], outgoing: true, sub: EMPTY_SUBAGENT_STEPS, firstSeq: o.seq })
+  for (const o of outgoing) {
+    if (o.steered && turns.length) turns[turns.length - 1].items.push(o)
+    else turns.push({ key: o.client_msg_id ?? o.id, user: o, items: [], outgoing: true, sub: EMPTY_SUBAGENT_STEPS, firstSeq: o.seq })
+  }
   for (const t of turns)
     for (const m of t.items) {
       const p = m.role === 'assistant' ? m.parts[0] : null
@@ -116,25 +119,40 @@ const isStep = (m: AssistantMessage): m is Step => ['thinking', 'tool', 'subagen
  */
 export function segmentsOf(items: Message[]): Segment[] {
   const out: Segment[] = []
+  let pendingStepKey: string | null = null
   for (const m of items) {
     if (m.role === 'user') {
-      out.push({ kind: 'steer', key: m.id, message: m })
+      pendingStepKey = null
+      out.push({ kind: 'steer', key: m.client_msg_id ?? m.id, message: m })
       continue
     }
     const part = m.parts[0]
     if (part.type === 'text') {
-      if (part.text.trim() || !m.done) out.push({ kind: 'text', key: m.id, message: m, text: part.text })
+      if (part.text.trim() || !m.done) {
+        pendingStepKey = null
+        out.push({ kind: 'text', key: m.id, message: m, text: part.text })
+      }
       continue
     }
     if (part.type === 'compaction') {
+      pendingStepKey = null
       out.push({ kind: 'compaction', key: m.id, message: m })
       continue
     }
     if (!isStep(m)) continue
+    // Preserve the initial step's id as the group's stable key even if a leading thinking block
+    // finishes empty (`done: true` with blank text), preventing an unnecessary StepGroup remount.
+    if (pendingStepKey === null && out[out.length - 1]?.kind !== 'steps') {
+      pendingStepKey = m.id
+    }
     if (part.type === 'thinking' && !part.text.trim() && m.done) continue
     const last = out[out.length - 1]
-    if (last?.kind === 'steps') last.steps.push(m)
-    else out.push({ kind: 'steps', key: m.id, steps: [m] })
+    if (last?.kind === 'steps') {
+      last.steps.push(m)
+    } else {
+      out.push({ kind: 'steps', key: pendingStepKey ?? m.id, steps: [m] })
+      pendingStepKey = null
+    }
   }
   return out
 }

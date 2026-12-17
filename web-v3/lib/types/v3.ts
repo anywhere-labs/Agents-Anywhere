@@ -1196,7 +1196,7 @@ export interface Control {
 }
 
 export type WatchEvent =
-  | { type: "snapshot"; session: Session; messages: Message[]; has_more: boolean; control: Control }
+  | { type: "snapshot"; session: Session; messages: Message[]; has_more: boolean; control: Control; aap_epoch?: string }
   | { type: "message"; message: Message }
   | { type: "item"; message: Message }
   | { type: "control"; control: Control }

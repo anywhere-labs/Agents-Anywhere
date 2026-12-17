@@ -383,28 +383,35 @@ export function useDevice(deviceId: string | null | undefined, opts: { load?: bo
     [devices, deviceId]
   )
   // The record is replaced on every presence heartbeat (~20 s); tunnel calls must not restart on that.
+  // Normalize optional fields to stable primitives so `undefined` vs `null` / `false` never tears down `watchSession`.
+  const deviceKey = device?.id ?? null
+  const deviceModeHint = device?.mode_hint ?? null
+  const devicePresence = device?.presence ?? null
+  const deviceE2eKeyHint = device?.e2e_public_key_hint ?? null
+  const deviceIsLan = Boolean(device?.is_lan)
+  const deviceLanViaCloud = Boolean(device?.lan_via_cloud)
+  const deviceLanRelayHostId = device?.lan_relay_host_id ?? null
   const tunnelDevice = useMemo<TunnelDevice | null>(
     () =>
-      device
+      deviceKey && deviceModeHint && devicePresence
         ? {
-            id: device.id,
-            mode_hint: device.mode_hint,
-            presence: device.presence,
-            e2e_public_key_hint: device.e2e_public_key_hint ?? null,
-            ...(device.is_lan ? { is_lan: true } : {}),
-            ...(device.lan_via_cloud ? { lan_via_cloud: true } : {}),
-            ...(device.lan_relay_host_id ? { lan_relay_host_id: device.lan_relay_host_id } : {}),
+            id: deviceKey,
+            mode_hint: deviceModeHint,
+            presence: devicePresence,
+            e2e_public_key_hint: deviceE2eKeyHint,
+            ...(deviceIsLan ? { is_lan: true } : {}),
+            ...(deviceLanViaCloud ? { lan_via_cloud: true } : {}),
+            ...(deviceLanRelayHostId ? { lan_relay_host_id: deviceLanRelayHostId } : {}),
           }
         : null,
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [
-      device?.id,
-      device?.mode_hint,
-      device?.presence,
-      device?.e2e_public_key_hint,
-      device?.is_lan,
-      device?.lan_via_cloud,
-      device?.lan_relay_host_id,
+      deviceKey,
+      deviceModeHint,
+      devicePresence,
+      deviceE2eKeyHint,
+      deviceIsLan,
+      deviceLanViaCloud,
+      deviceLanRelayHostId,
     ]
   )
   const trust = deviceId ? deviceTrusts[deviceId] : undefined

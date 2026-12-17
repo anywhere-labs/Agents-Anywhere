@@ -560,6 +560,10 @@ export class MobileBridge {
     this.post({ type: "chrome.gesture_lock", horizontal })
   }
 
+  isHorizontalGestureLocked(): boolean {
+    return this.horizontalGestureLocked
+  }
+
   /** Ref-counted modal chrome lock so nested dialogs never restore native top bar early. */
   acquireChromeModal(): () => void {
     this.chromeModalDepth += 1
@@ -588,11 +592,12 @@ export class MobileBridge {
   reportScrollState(atBottom: boolean, distance: number): void {
     const rounded = Math.max(0, Math.round(distance))
     const prev = this.lastScrollSent
-    // Native hosts read exact scroll offset via UIScrollView KVO; emitting only on `atBottom`
-    // or >160px show-button boundary transitions eliminates per-frame 120Hz scroll IPC chatter.
-    const prevFar = prev ? prev.distance > 160 : false
-    const nextFar = rounded > 160
-    if (prev && prev.atBottom === atBottom && prevFar === nextFar) {
+    // Emit on `atBottom` changes and whenever crossing Android's 96px or iOS's 160px scroll-pill
+    // thresholds, closing the 48-160px dead zone without per-frame 120Hz IPC chatter.
+    const tierOf = (d: number) => (d > 160 ? 2 : d > 96 ? 1 : 0)
+    const prevTier = prev ? tierOf(prev.distance) : -1
+    const nextTier = tierOf(rounded)
+    if (prev && prev.atBottom === atBottom && prevTier === nextTier) {
       return
     }
     this.lastScrollSent = { atBottom, distance: rounded }

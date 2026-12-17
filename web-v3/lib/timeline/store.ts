@@ -20,6 +20,8 @@ export interface TimelineState {
   requests: Record<string, PendingRequest>
   loadingOlder: boolean
   epoch: number
+  /** Server/AAP timeline epoch for the current session; preserved across reconnects to detect same-epoch vs reload/rewind snapshots. */
+  aapEpoch?: string
   floorSeq?: number
   /** Message IDs already present in the first snapshot when entering a running session with bulk output (skip first-screen fade-in). */
   initialMessageIds?: ReadonlySet<string>
@@ -27,6 +29,115 @@ export interface TimelineState {
   initialLoadPending?: boolean
   /** Upper seq boundary of the most recently prepended older-history batch so seam-adjacent turns mount eagerly on frame 0. */
   recentPrependedBeforeSeq?: number
+}
+
+export function sameMessageContent(a: Message, b: Message): boolean {
+  if (a === b) return true
+  if (a.role !== b.role || a.id !== b.id || a.seq !== b.seq) return false
+  if (a.role === "user" && b.role === "user") {
+    if (
+      a.turn_id !== b.turn_id ||
+      a.client_msg_id !== b.client_msg_id ||
+      a.steered !== b.steered ||
+      a.rewindable !== b.rewindable ||
+      a.author !== b.author ||
+      a.author_platform !== b.author_platform ||
+      a.author_user_id !== b.author_user_id ||
+      a.author_name !== b.author_name ||
+      a.parts.length !== b.parts.length
+    ) {
+      return false
+    }
+    for (let i = 0; i < a.parts.length; i++) {
+      const pa = a.parts[i]!
+      const pb = b.parts[i]!
+      if (pa.type !== pb.type) return false
+      if (pa.type === "text" && pb.type === "text") {
+        if (pa.text !== pb.text) return false
+      } else if (JSON.stringify(pa) !== JSON.stringify(pb)) {
+        return false
+      }
+    }
+    return true
+  }
+  if (a.role === "assistant" && b.role === "assistant") {
+    if (
+      a.turn_id !== b.turn_id ||
+      a.done !== b.done ||
+      a.interrupted !== b.interrupted ||
+      a.subagent_id !== b.subagent_id ||
+      a.parts.length !== b.parts.length
+    ) {
+      return false
+    }
+    for (let i = 0; i < a.parts.length; i++) {
+      const pa = a.parts[i]!
+      const pb = b.parts[i]!
+      if (pa.type !== pb.type) return false
+      if ((pa.type === "text" && pb.type === "text") || (pa.type === "thinking" && pb.type === "thinking")) {
+        if (pa.text !== pb.text) return false
+      } else if (JSON.stringify(pa) !== JSON.stringify(pb)) {
+        return false
+      }
+    }
+    return true
+  }
+  return false
+}
+
+export function sameControlContent(a: Control | null, b: Control | null): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  if (
+    a.state !== b.state ||
+    a.error !== b.error ||
+    a.steer !== b.steer ||
+    a.load?.state !== b.load?.state ||
+    a.load?.error !== b.load?.error ||
+    a.load?.retryable !== b.load?.retryable ||
+    a.capabilities?.compact !== b.capabilities?.compact ||
+    a.capabilities?.compact_instructions !== b.capabilities?.compact_instructions ||
+    a.usage?.used !== b.usage?.used ||
+    a.usage?.size !== b.usage?.size ||
+    a.pending.length !== b.pending.length ||
+    a.queued.length !== b.queued.length ||
+    (a.answered?.length ?? 0) !== (b.answered?.length ?? 0) ||
+    (a.slots?.length ?? 0) !== (b.slots?.length ?? 0) ||
+    (a.background?.length ?? 0) !== (b.background?.length ?? 0)
+  ) {
+    return false
+  }
+  if (
+    a.pending.length > 0 &&
+    JSON.stringify(a.pending) !== JSON.stringify(b.pending)
+  ) {
+    return false
+  }
+  if (
+    a.queued.length > 0 &&
+    JSON.stringify(a.queued) !== JSON.stringify(b.queued)
+  ) {
+    return false
+  }
+  if (
+    (a.answered?.length ?? 0) > 0 &&
+    JSON.stringify(a.answered) !== JSON.stringify(b.answered)
+  ) {
+    return false
+  }
+  if (
+    (a.slots?.length ?? 0) > 0 &&
+    JSON.stringify(a.slots) !== JSON.stringify(b.slots)
+  ) {
+    return false
+  }
+  if (
+    (a.background?.length ?? 0) > 0 &&
+    JSON.stringify(a.background) !== JSON.stringify(b.background)
+  ) {
+    return false
+  }
+  return true
 }
 
 export const EMPTY_TIMELINE: TimelineState = {
@@ -164,10 +275,65 @@ function collectInitialRunningBulkIds(
 export function applyWatchEvent(s: TimelineState, e: WatchEvent): TimelineState {
   switch (e.type) {
     case "snapshot": {
+      const sameSession = s.session?.id === e.session.id
+      const sameEpochReconnect =
+        sameSession &&
+        s.messages.length > 0 &&
+        Boolean(e.aap_epoch && s.aapEpoch && s.aapEpoch === e.aap_epoch)
+
+      // Keep existing turns rendered if a reconnect temporarily emits an empty `load.state === "loading"`
+      // placeholder snapshot for an already-loaded conversation (prevents blank-screen unmount flicker).
+      if (
+        sameSession &&
+        e.control?.load?.state === "loading" &&
+        e.messages.length === 0 &&
+        s.messages.length > 0 &&
+        (!e.aap_epoch || !s.aapEpoch || s.aapEpoch === e.aap_epoch)
+      ) {
+        const nextControl = sameControlContent(s.control, e.control) ? s.control : e.control
+        return {
+          ...s,
+          session: e.session,
+          control: nextControl,
+          requests: rememberRequests(s.requests, nextControl),
+          loadingOlder: false,
+          epoch: s.epoch + 1,
+          aapEpoch: e.aap_epoch ?? s.aapEpoch,
+        }
+      }
+
       let messages = [...e.messages].sort((a, b) => a.seq - b.seq)
+      let hasMore = e.has_more
+
+      if (sameEpochReconnect) {
+        // Reuse exact previous Message object references for unchanged items so TurnCache keeps memo
+        // hits across reconnects, and preserve any older turns the user already scrolled up and loaded.
+        const prevById = new Map<string, Message>()
+        for (const m of s.messages) prevById.set(m.id, m)
+        const reusedIncoming = messages.map((m) => {
+          const prev = prevById.get(m.id)
+          return prev && sameMessageContent(prev, m) ? prev : m
+        })
+        const firstIncomingSeq = reusedIncoming[0]?.seq
+        const preservedOlder =
+          firstIncomingSeq !== undefined
+            ? s.messages.filter((m) => m.seq < firstIncomingSeq)
+            : []
+        messages = preservedOlder.length > 0 ? [...preservedOlder, ...reusedIncoming] : reusedIncoming
+        if (preservedOlder.length > 0) {
+          hasMore = s.has_more
+        }
+      }
+
+      // On same-epoch reconnects, never truncate user-loaded older history back down to the 600-item
+      // initial window (only enforce the safety hard cap); viewport-aware `useWindowTrimmer` trims
+      // far-above turns once the reader returns to the bottom.
+      const windowLimit = sameEpochReconnect
+        ? Math.min(TIMELINE_HARD_CAP.normal, Math.max(TIMELINE_WINDOW.normal, s.messages.length))
+        : TIMELINE_WINDOW.normal
       const cut = headCut(
         messages,
-        TIMELINE_WINDOW.normal,
+        windowLimit,
         Infinity,
         TIMELINE_MIN_TURNS.normal,
         TIMELINE_HARD_CAP.normal
@@ -176,24 +342,25 @@ export function applyWatchEvent(s: TimelineState, e: WatchEvent): TimelineState 
       const ids = new Set(
         messages.flatMap((m) => (m.role === "user" && m.client_msg_id ? [m.client_msg_id] : []))
       )
-      const sameSession = s.session?.id === e.session.id
       const isInitialHydration = !sameSession || Boolean(s.initialLoadPending)
       const awaitingHydration =
         isInitialHydration && e.control?.load?.state === "loading" && messages.length === 0
+      const nextControl = sameSession && sameControlContent(s.control, e.control) ? s.control : e.control
       return {
         session: e.session,
         messages,
-        has_more: e.has_more || cut > 0,
-        floorSeq: cut > 0 ? messages[0].seq : undefined,
-        control: e.control,
+        has_more: hasMore || cut > 0,
+        floorSeq: cut > 0 ? messages[0].seq : sameEpochReconnect ? s.floorSeq : undefined,
+        control: nextControl,
         outgoing: sameSession ? s.outgoing.filter((o) => !ids.has(o.client_msg_id!)) : [],
-        requests: rememberRequests(sameSession ? s.requests : {}, e.control),
+        requests: rememberRequests(sameSession ? s.requests : {}, nextControl),
         loadingOlder: false,
         epoch: s.epoch + 1,
+        aapEpoch: e.aap_epoch,
         initialMessageIds: isInitialHydration
           ? awaitingHydration
             ? undefined
-            : collectInitialRunningBulkIds(messages, e.control)
+            : collectInitialRunningBulkIds(messages, nextControl)
           : s.initialMessageIds,
         initialLoadPending: awaitingHydration || undefined,
       }
@@ -201,21 +368,43 @@ export function applyWatchEvent(s: TimelineState, e: WatchEvent): TimelineState 
     case "message":
     case "item": {
       if (s.floorSeq !== undefined && e.message.seq < s.floorSeq) return s
+      const nextOutgoing = dropOutgoing(s.outgoing, e.message)
+      let existingIdx = s.messages.length - 1
+      while (existingIdx >= 0 && s.messages[existingIdx]!.id !== e.message.id) existingIdx--
+      if (
+        existingIdx >= 0 &&
+        sameMessageContent(s.messages[existingIdx]!, e.message) &&
+        nextOutgoing === s.outgoing &&
+        !s.initialLoadPending
+      ) {
+        return s
+      }
       return {
         ...s,
         messages: upsert(s.messages, e.message),
-        outgoing: dropOutgoing(s.outgoing, e.message),
+        outgoing: nextOutgoing,
         initialLoadPending: undefined,
       }
     }
     case "control": {
       const queuedIds = new Set(e.control.queued.map((q) => q.client_msg_id))
+      const nextOutgoing =
+        s.outgoing.length && queuedIds.size
+          ? s.outgoing.filter((o) => !queuedIds.has(o.client_msg_id!))
+          : s.outgoing
+      const outgoingChanged = nextOutgoing.length !== s.outgoing.length
+      const nextInitialLoadPending =
+        e.control.load?.state && e.control.load.state !== "loading" ? undefined : s.initialLoadPending
+      const controlUnchanged = sameControlContent(s.control, e.control)
+      if (controlUnchanged && !outgoingChanged && nextInitialLoadPending === s.initialLoadPending) {
+        return s
+      }
       return {
         ...s,
-        control: e.control,
-        outgoing: s.outgoing.filter((o) => !queuedIds.has(o.client_msg_id!)),
-        requests: rememberRequests(s.requests, e.control),
-        ...(e.control.load?.state && e.control.load.state !== "loading" ? { initialLoadPending: undefined } : {}),
+        control: controlUnchanged ? s.control : e.control,
+        outgoing: outgoingChanged ? nextOutgoing : s.outgoing,
+        requests: controlUnchanged ? s.requests : rememberRequests(s.requests, e.control),
+        ...(nextInitialLoadPending !== s.initialLoadPending ? { initialLoadPending: nextInitialLoadPending } : {}),
       }
     }
     case "session":

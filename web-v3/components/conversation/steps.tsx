@@ -286,15 +286,38 @@ const RunningStepGroupTitle = memo(function RunningStepGroupTitle({
  *
  * `turnMs`: for the turn's last group, how long the turn took.
  */
-export const StepGroup = memo(StepGroupImpl, (a, b) => a.live === b.live && a.turnMs === b.turnMs && a.ctx === b.ctx && a.steps.length === b.steps.length && a.steps.every((s, i) => s === b.steps[i]))
+export const StepGroup = memo(
+  StepGroupImpl,
+  (a, b) =>
+    a.groupKey === b.groupKey &&
+    a.live === b.live &&
+    a.turnMs === b.turnMs &&
+    a.ctx === b.ctx &&
+    a.steps.length === b.steps.length &&
+    a.steps.every((s, i) => s === b.steps[i])
+)
 
-function StepGroupImpl({ steps, live, turnMs, ctx }: { steps: Step[]; live: boolean; turnMs?: number; ctx: StepContext }) {
+function StepGroupImpl({
+  steps,
+  groupKey,
+  live,
+  turnMs,
+  ctx,
+}: {
+  steps: Step[]
+  /** Stable segment anchor key (survives leading empty thinking items finalizing). */
+  groupKey?: string
+  live: boolean
+  turnMs?: number
+  ctx: StepContext
+}) {
   const env = useThreadEnv()
   const { t, locale } = useI18n()
+  const stableId = groupKey ?? steps[0].id
   // Opened or folded by hand: remembered past the turn being let go off screen (virtual.tsx).
-  const [open, setOpenState] = useState<boolean | undefined>(() => threadMemory.opened.get(steps[0].id))
+  const [open, setOpenState] = useState<boolean | undefined>(() => threadMemory.opened.get(stableId))
   const setOpen = (v: boolean) => {
-    threadMemory.opened.set(steps[0].id, v)
+    threadMemory.opened.set(stableId, v)
     setOpenState(v)
   }
   const asking = steps.some((s) => s.parts[0].type === 'tool' && ctx.requestsFor(s.parts[0], s.id).pending)
@@ -332,12 +355,13 @@ function StepGroupImpl({ steps, live, turnMs, ctx }: { steps: Step[]; live: bool
         <TraceCollapsibleContent className={cn(FLUSH, 'flex flex-col gap-2')}>
           <VirtualChunkList
             items={steps}
-            scopeKey={`steps:${steps[0].id}`}
+            scopeKey={`steps:${stableId}`}
             chunkSize={8}
             threshold={10}
             itemEstimatePx={32}
             initialAnchor="both"
             anchorable
+            stableChunks
             className="flex flex-col gap-2"
             chunkClassName="flex flex-col gap-2"
             isItemPinned={(s, idx) =>

@@ -11,9 +11,37 @@ import { cn } from "@/lib/utils"
 const AT_END_UI_THRESHOLD_PX = 48
 const STICK_REENGAGE_PX = 8
 const SCROLLABLE_THRESHOLD_PX = 24
+const SMOOTH_IDLE_FALLBACK_MS = 260
+const SMOOTH_SAFETY_TIMEOUT_MS = 1800
 
 function prefersReducedMotion(): boolean {
   return typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
+}
+
+/**
+ * Detects when the browser automatically clamped `scrollTop` downward to the new `maxScroll`
+ * because `scrollHeight` shrank (e.g. a StepGroup collapsed or a prompt folded).
+ */
+export function isScrollerShrinkClamp(params: {
+  prevScrollHeight: number
+  currentScrollHeight: number
+  prevScrollTop: number
+  currentScrollTop: number
+  clientHeight: number
+}): boolean {
+  if (!(params.prevScrollHeight > 0)) return false
+  if (params.currentScrollHeight >= params.prevScrollHeight - 1) return false
+  if (params.currentScrollTop >= params.prevScrollTop - 0.5) return false
+  const maxScroll = Math.max(0, params.currentScrollHeight - params.clientHeight)
+  return Math.abs(params.currentScrollTop - maxScroll) <= 2
+}
+
+export interface MessageScrollerHandle {
+  scrollToEnd: (smooth?: boolean) => void
+  scrollToStart: (smooth?: boolean) => void
+  captureAnchor: () => void
+  beginPrepend: () => void
+  endPrepend: () => void
 }
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -59,15 +87,26 @@ export function useMessageScrollerVisibility() {
   return { atEnd: state?.atEnd ?? true }
 }
 
-function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
+function MessageScrollerProvider({
+  children,
+  actionsRef,
+}: {
+  children: React.ReactNode
+  actionsRef?: React.MutableRefObject<MessageScrollerHandle | null>
+}) {
   const viewportRef = React.useRef<HTMLDivElement | null>(null)
+  const viewportRoRef = React.useRef<ResizeObserver | null>(null)
   const stickToEndRef = React.useRef(true)
   const lastScrollTopRef = React.useRef(0)
+  const lastScrollHeightRef = React.useRef(0)
   const smoothScrollTokenRef = React.useRef(0)
   const smoothScrollingToEndRef = React.useRef(false)
+  const smoothTargetHeightRef = React.useRef(0)
   const smoothCleanupRef = React.useRef<(() => void) | null>(null)
-  const programmaticTargetRef = React.useRef<number | null>(null)
+  const postSnapRafRef = React.useRef<number | null>(null)
+  const programmaticWindowRef = React.useRef<{ min: number; max: number; latest: number; at: number } | null>(null)
   const anchorRafRef = React.useRef<number | null>(null)
+  const prependPendingRef = React.useRef(false)
   const [atEnd, setAtEnd] = React.useState(true)
   const [scrollable, setScrollable] = React.useState(false)
   // The first item (or virtual block within a long turn) in view and its scroll-invariant content offset
@@ -93,8 +132,13 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
   const cancelSmoothTracking = React.useCallback(() => {
     smoothScrollTokenRef.current += 1
     smoothScrollingToEndRef.current = false
+    smoothTargetHeightRef.current = 0
     smoothCleanupRef.current?.()
     smoothCleanupRef.current = null
+    if (postSnapRafRef.current !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(postSnapRafRef.current)
+    }
+    postSnapRafRef.current = null
   }, [])
 
   const cancelAnchorCapture = React.useCallback(() => {
@@ -106,16 +150,31 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
 
   React.useEffect(() => {
     return () => {
+      viewportRoRef.current?.disconnect()
+      viewportRoRef.current = null
       cancelAnchorCapture()
       cancelSmoothTracking()
     }
   }, [cancelAnchorCapture, cancelSmoothTracking])
 
   const writeScrollTop = React.useCallback((el: HTMLDivElement, nextTop: number) => {
-    el.scrollTop = nextTop
+    const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
+    const target = Math.max(0, Math.min(nextTop, maxScroll))
+    el.scrollTop = target
     const actual = el.scrollTop
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now()
+    const prev = programmaticWindowRef.current
+    programmaticWindowRef.current =
+      prev && now - prev.at <= 140
+        ? {
+            min: Math.min(prev.min, actual),
+            max: Math.max(prev.max, actual),
+            latest: actual,
+            at: now,
+          }
+        : { min: actual, max: actual, latest: actual, at: now }
     lastScrollTopRef.current = actual
-    programmaticTargetRef.current = actual
+    lastScrollHeightRef.current = el.scrollHeight
   }, [])
 
   /**
@@ -205,7 +264,8 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
   const onUserScrollUpIntent = React.useCallback(() => {
     const el = viewportRef.current
     if (!el || el.scrollTop <= 0) return
-    programmaticTargetRef.current = null
+    programmaticWindowRef.current = null
+    prependPendingRef.current = false
     if (smoothScrollingToEndRef.current) {
       cancelSmoothTracking()
     }
@@ -226,9 +286,18 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
     const isScrollable = el.scrollHeight - el.clientHeight > SCROLLABLE_THRESHOLD_PX
     setScrollable(isScrollable)
     const distanceFromBottom = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight)
+    const shrinkClamped = isScrollerShrinkClamp({
+      prevScrollHeight: lastScrollHeightRef.current,
+      currentScrollHeight: el.scrollHeight,
+      prevScrollTop: lastScrollTopRef.current,
+      currentScrollTop: el.scrollTop,
+      clientHeight: el.clientHeight,
+    })
     // If the viewport already scrolled upward before `onViewportScroll` fired (e.g. compositor scroll or
-    // scrollbar drag), respect the user's upward movement instead of snapping them back to the bottom.
+    // scrollbar drag), respect the user's upward movement instead of snapping them back to the bottom —
+    // unless the decrease was only the browser auto-clamping `scrollTop` because content shrank.
     if (
+      !shrinkClamped &&
       stickToEndRef.current &&
       !smoothScrollingToEndRef.current &&
       distanceFromBottom > 2 &&
@@ -239,12 +308,18 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
     }
     if (stickToEndRef.current) {
       if (smoothScrollingToEndRef.current) {
+        if (el.scrollHeight > smoothTargetHeightRef.current + 1) {
+          smoothTargetHeightRef.current = el.scrollHeight
+          el.scrollTo({ top: el.scrollHeight, behavior: "smooth" })
+        }
+        lastScrollHeightRef.current = el.scrollHeight
         return
       }
       if (distanceFromBottom > 0.5) {
         writeScrollTop(el, el.scrollHeight)
       } else {
         lastScrollTopRef.current = el.scrollTop
+        lastScrollHeightRef.current = el.scrollHeight
       }
       setAtEnd(true)
       anchorRef.current = null
@@ -260,15 +335,36 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
             ? a.node
             : null
       : null
+    let didPrependAdjust = false
     if (a && node) {
       const currentContentTop = el.scrollTop + (node.getBoundingClientRect().top - el.getBoundingClientRect().top)
       const delta = currentContentTop - a.contentTop
+      const baseScrollTop = shrinkClamped ? lastScrollTopRef.current : el.scrollTop
       if (Math.abs(delta) > 0.5) {
-        writeScrollTop(el, el.scrollTop + delta)
+        writeScrollTop(el, baseScrollTop + delta)
+        if (prependPendingRef.current && delta > 0.5) {
+          didPrependAdjust = true
+        }
+      } else {
+        lastScrollTopRef.current = el.scrollTop
+        lastScrollHeightRef.current = el.scrollHeight
       }
+    } else {
+      lastScrollHeightRef.current = el.scrollHeight
     }
     setAtEnd(el.scrollHeight - el.scrollTop - el.clientHeight <= AT_END_UI_THRESHOLD_PX)
-    captureAnchor()
+    if (didPrependAdjust && a && node && node.isConnected) {
+      // Keep the anchor pinned to the pre-prepend seam node (refreshed in-place) so any delayed
+      // layout settlement inside newly prepended turns above the seam compensates 1:1.
+      anchorRef.current = {
+        ...a,
+        node,
+        contentTop: el.scrollTop + (node.getBoundingClientRect().top - el.getBoundingClientRect().top),
+      }
+      prependPendingRef.current = false
+    } else {
+      captureAnchor()
+    }
   }, [captureAnchor, setStickToEnd, writeScrollTop])
 
   const registerViewport = React.useCallback(
@@ -276,18 +372,31 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
       const prev = viewportRef.current
       viewportRef.current = node
       if (node !== prev) {
+        viewportRoRef.current?.disconnect()
+        viewportRoRef.current = null
         cancelAnchorCapture()
         cancelSmoothTracking()
-        programmaticTargetRef.current = null
+        programmaticWindowRef.current = null
+        prependPendingRef.current = false
         anchorRef.current = null
         lastScrollTopRef.current = node?.scrollTop ?? 0
+        lastScrollHeightRef.current = node?.scrollHeight ?? 0
         stickToEndRef.current = true
+        setAtEnd(true)
+        setScrollable(false)
         if (node) {
           node.dataset.stickToEnd = "true"
+          if (typeof ResizeObserver !== "undefined") {
+            const ro = new ResizeObserver(() => {
+              settle()
+            })
+            ro.observe(node)
+            viewportRoRef.current = ro
+          }
         }
       }
     },
-    [cancelAnchorCapture, cancelSmoothTracking]
+    [cancelAnchorCapture, cancelSmoothTracking, settle]
   )
 
   const onViewportScroll = React.useCallback(
@@ -298,16 +407,46 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
       const nearEndUi = distanceFromBottom <= AT_END_UI_THRESHOLD_PX
       const isScrollable = el.scrollHeight - el.clientHeight > SCROLLABLE_THRESHOLD_PX
 
-      const programmaticTarget = programmaticTargetRef.current
-      programmaticTargetRef.current = null
+      if (
+        !smoothScrollingToEndRef.current &&
+        isScrollerShrinkClamp({
+          prevScrollHeight: lastScrollHeightRef.current,
+          currentScrollHeight: el.scrollHeight,
+          prevScrollTop: prevTop,
+          currentScrollTop: curTop,
+          clientHeight: el.clientHeight,
+        })
+      ) {
+        programmaticWindowRef.current = null
+        if (stickToEndRef.current) {
+          lastScrollTopRef.current = curTop
+          lastScrollHeightRef.current = el.scrollHeight
+          setAtEnd(true)
+          setScrollable(isScrollable)
+          return
+        }
+        settle()
+        return
+      }
+
+      const now = typeof performance !== "undefined" ? performance.now() : Date.now()
+      const prog = programmaticWindowRef.current
       const isProgrammatic =
-        programmaticTarget !== null && Math.abs(curTop - programmaticTarget) <= 1.5
+        prog !== null &&
+        now - prog.at <= 140 &&
+        curTop >= prog.min - 1.5 &&
+        curTop <= prog.max + 1.5
+      if (prog && (Math.abs(curTop - prog.latest) <= 1.5 || now - prog.at > 140 || !isProgrammatic)) {
+        programmaticWindowRef.current = null
+      }
 
       lastScrollTopRef.current = curTop
+      lastScrollHeightRef.current = el.scrollHeight
       setAtEnd(nearEndUi)
       setScrollable(isScrollable)
 
       if (!isProgrammatic) {
+        prependPendingRef.current = false
         const scrolledUp = curTop < prevTop - 0.5
         const scrolledDown = curTop > prevTop + 0.5
         if (scrolledUp && distanceFromBottom > 1) {
@@ -331,7 +470,7 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
         scheduleAnchorCapture()
       }
     },
-    [cancelAnchorCapture, cancelSmoothTracking, scheduleAnchorCapture, setStickToEnd]
+    [cancelAnchorCapture, cancelSmoothTracking, scheduleAnchorCapture, setStickToEnd, settle]
   )
 
   const scrollToEnd = React.useCallback(
@@ -340,11 +479,13 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
       if (!el) return
       cancelAnchorCapture()
       cancelSmoothTracking()
+      prependPendingRef.current = false
       setStickToEnd(true)
       setAtEnd(true)
       anchorRef.current = null
 
-      const useSmooth = smooth && !prefersReducedMotion()
+      const initialDist = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight)
+      const useSmooth = smooth && !prefersReducedMotion() && initialDist > 2
       if (!useSmooth) {
         writeScrollTop(el, el.scrollHeight)
         return
@@ -352,13 +493,32 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
 
       const token = ++smoothScrollTokenRef.current
       smoothScrollingToEndRef.current = true
+      smoothTargetHeightRef.current = el.scrollHeight
       const finish = () => {
         if (smoothScrollTokenRef.current !== token) return
         smoothScrollingToEndRef.current = false
+        smoothTargetHeightRef.current = 0
         smoothCleanupRef.current?.()
         smoothCleanupRef.current = null
         if (stickToEndRef.current && viewportRef.current === el) {
-          writeScrollTop(el, el.scrollHeight)
+          if (Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight) > 0.5) {
+            writeScrollTop(el, el.scrollHeight)
+          } else {
+            lastScrollTopRef.current = el.scrollTop
+            lastScrollHeightRef.current = el.scrollHeight
+          }
+          if (typeof requestAnimationFrame === "function") {
+            if (postSnapRafRef.current !== null && typeof cancelAnimationFrame === "function") {
+              cancelAnimationFrame(postSnapRafRef.current)
+            }
+            postSnapRafRef.current = requestAnimationFrame(() => {
+              postSnapRafRef.current = null
+              if (!stickToEndRef.current || smoothScrollingToEndRef.current || viewportRef.current !== el) return
+              if (Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight) > 0.5) {
+                writeScrollTop(el, el.scrollHeight)
+              }
+            })
+          }
         }
       }
 
@@ -369,25 +529,32 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
       }
 
       let idleTimer: ReturnType<typeof setTimeout> | null = null
-      const clearIdle = () => {
+      let safetyTimer: ReturnType<typeof setTimeout> | null = null
+      const clearTimers = () => {
         if (idleTimer !== null) {
           clearTimeout(idleTimer)
           idleTimer = null
         }
+        if (safetyTimer !== null) {
+          clearTimeout(safetyTimer)
+          safetyTimer = null
+        }
       }
       const onScrollIdle = () => {
-        clearIdle()
-        idleTimer = setTimeout(finish, 120)
+        if (smoothScrollTokenRef.current !== token) return
+        if (idleTimer !== null) clearTimeout(idleTimer)
+        idleTimer = setTimeout(finish, SMOOTH_IDLE_FALLBACK_MS)
       }
       const cleanup = () => {
-        clearIdle()
+        clearTimers()
         el.removeEventListener("scrollend", finish)
         el.removeEventListener("scroll", onScrollIdle)
       }
       smoothCleanupRef.current = cleanup
       el.addEventListener("scrollend", finish, { once: true })
       el.addEventListener("scroll", onScrollIdle, { passive: true })
-      idleTimer = setTimeout(finish, 120)
+      idleTimer = setTimeout(finish, SMOOTH_IDLE_FALLBACK_MS)
+      safetyTimer = setTimeout(finish, SMOOTH_SAFETY_TIMEOUT_MS)
     },
     [cancelAnchorCapture, cancelSmoothTracking, setStickToEnd, writeScrollTop]
   )
@@ -397,11 +564,37 @@ function MessageScrollerProvider({ children }: { children: React.ReactNode }) {
       const el = viewportRef.current
       if (!el) return
       cancelSmoothTracking()
+      prependPendingRef.current = false
       setStickToEnd(false)
       el.scrollTo({ top: 0, behavior: smooth && !prefersReducedMotion() ? "smooth" : "auto" })
     },
     [cancelSmoothTracking, setStickToEnd]
   )
+
+  const beginPrepend = React.useCallback(() => {
+    if (!stickToEndRef.current) {
+      captureAnchor()
+      prependPendingRef.current = true
+    }
+  }, [captureAnchor])
+
+  const endPrepend = React.useCallback(() => {
+    prependPendingRef.current = false
+  }, [])
+
+  React.useEffect(() => {
+    if (!actionsRef) return
+    actionsRef.current = {
+      scrollToEnd,
+      scrollToStart,
+      captureAnchor,
+      beginPrepend,
+      endPrepend,
+    }
+    return () => {
+      actionsRef.current = null
+    }
+  }, [actionsRef, beginPrepend, captureAnchor, endPrepend, scrollToEnd, scrollToStart])
 
   const state = React.useMemo<ScrollerState>(
     () => ({ atEnd, scrollable }),
@@ -465,6 +658,7 @@ function MessageScrollerViewport({
   ...props
 }: React.ComponentProps<"div">) {
   const actions = React.useContext(MessageScrollerActionsContext)
+  const touchStartXRef = React.useRef<number | null>(null)
   const touchStartYRef = React.useRef<number | null>(null)
 
   const setRef = React.useCallback(
@@ -498,6 +692,7 @@ function MessageScrollerViewport({
 
   const handleTouchStart = React.useCallback(
     (e: React.TouchEvent<HTMLDivElement>) => {
+      touchStartXRef.current = e.touches.length === 1 ? e.touches[0]!.clientX : null
       touchStartYRef.current = e.touches.length === 1 ? e.touches[0]!.clientY : null
       onTouchStart?.(e)
     },
@@ -507,8 +702,10 @@ function MessageScrollerViewport({
   const handleTouchMove = React.useCallback(
     (e: React.TouchEvent<HTMLDivElement>) => {
       if (touchStartYRef.current !== null && e.touches.length === 1) {
-        // Finger dragging downward scrolls the thread upward toward earlier messages.
-        if (e.touches[0]!.clientY > touchStartYRef.current + 2) {
+        const dy = e.touches[0]!.clientY - touchStartYRef.current
+        const dx = touchStartXRef.current !== null ? e.touches[0]!.clientX - touchStartXRef.current : 0
+        // Ignore horizontal swipes (e.g. wide code blocks/tables) so they never disengage bottom-stick.
+        if (dy > 2 && Math.abs(dy) >= Math.abs(dx)) {
           actions?.onUserScrollUpIntent()
         }
       }
@@ -562,7 +759,12 @@ function MessageScrollerContent({
     const ro = new ResizeObserver(() => {
       actions.onContentMutated()
     })
-    ro.observe(el)
+    // Observe border-box so dynamic `--composer-h` padding-bottom growth triggers `settle()` immediately.
+    try {
+      ro.observe(el, { box: "border-box" })
+    } catch {
+      ro.observe(el)
+    }
     actions.onContentMutated()
     return () => ro.disconnect()
   }, [actions])

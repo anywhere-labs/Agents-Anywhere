@@ -894,6 +894,7 @@ export function reduceAapWatchEventToUiEvents(
           messages: mapAapTurnsToMessages(next.turns, next),
           has_more: next.has_more,
           control,
+          aap_epoch: next.epoch,
         },
       ]
     }
