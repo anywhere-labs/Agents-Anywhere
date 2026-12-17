@@ -44,8 +44,10 @@ import dev.agentsanywhere.v3.core.bridge.SendFollowBottomController
 import dev.agentsanywhere.v3.core.bridge.WebToNativeMessage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
 
 /**
  * Android System WebView bridge speaking `aa.native/3` (byte-exact with iOS `NativeWebBridge.swift`).
@@ -275,6 +277,195 @@ internal fun stripCompatImeInsets(insets: WindowInsetsCompat): WindowInsetsCompa
 }
 
 /**
+ * Pure, unit-testable FIFO delivery gate mirroring iOS `WebViewPool.inFlight` + `pageEpoch`:
+ * ensures at most ONE outbound envelope is encoding or evaluating in WebView at a time so a light
+ * frame (`< 6` messages) can NEVER overtake an earlier heavy frame (`>= 6` messages, `aap.snapshot`,
+ * `aap.older`) and regress streaming `item_upsert` text backwards.
+ */
+internal class BridgeFifoDeliveryGate {
+    var inFlight: Boolean = false
+        private set
+    var epoch: Int = 0
+        private set
+
+    fun canDispatch(isReady: Boolean): Boolean = isReady && !inFlight
+
+    fun beginDispatch(): Int {
+        inFlight = true
+        return epoch
+    }
+
+    /** Returns `true` when [completedEpoch] matches the current epoch and `inFlight` was released. */
+    fun completeDispatch(completedEpoch: Int): Boolean {
+        if (completedEpoch != epoch) return false
+        inFlight = false
+        return true
+    }
+
+    /** Invalidates any in-flight off-main encoding or JS callback (on reload, crash, Ready, destroy). */
+    fun resetEpoch(): Int {
+        epoch += 1
+        inFlight = false
+        return epoch
+    }
+}
+
+/**
+ * Pure, unit-testable deferral tracker for `aap.older` history prepends (1:1 iOS `WebViewPool.swift`):
+ * defers inserting historical turns while the user's finger is touching WebView OR while Chromium's
+ * `OverScroller` is still flinging/coasting (`onScrollChanged` fired within [SCROLL_MOTION_QUIET_MS]),
+ * pre-encoding JSON off-main in the meantime so delivery runs with 0ms lag once motion settles.
+ */
+internal class OlderPrependDeferralTracker {
+    companion object {
+        const val SCROLL_MOTION_QUIET_MS: Long = 100L
+        const val SETTLE_QUIET_MS: Long = 80L
+        const val RECHECK_INTERVAL_MS: Long = 120L
+    }
+
+    data class PendingOlderDelivery(
+        val id: Long,
+        val envelope: JsonObject,
+        var encodedScript: String? = null,
+        var encodingStarted: Boolean = false,
+    )
+
+    private var nextId: Long = 0L
+    private var touching: Boolean = false
+    private var lastScrollChangeMs: Long = Long.MIN_VALUE / 2
+    private val queue = ArrayDeque<PendingOlderDelivery>()
+
+    val hasPending: Boolean get() = queue.isNotEmpty()
+    val pendingCount: Int get() = queue.size
+
+    fun shouldDefer(nowMs: Long): Boolean {
+        if (touching) return true
+        val elapsed = nowMs - lastScrollChangeMs
+        return elapsed in 0L until SCROLL_MOTION_QUIET_MS
+    }
+
+    fun onTouchDown() {
+        touching = true
+    }
+
+    fun onTouchEnd() {
+        touching = false
+    }
+
+    fun onScrollChanged(nowMs: Long) {
+        lastScrollChangeMs = nowMs
+    }
+
+    fun enqueue(
+        envelope: JsonObject,
+        encodedScript: String? = null,
+        insertAtFront: Boolean = false,
+    ): PendingOlderDelivery {
+        nextId += 1L
+        val item = PendingOlderDelivery(
+            id = nextId,
+            envelope = envelope,
+            encodedScript = encodedScript,
+            encodingStarted = encodedScript != null,
+        )
+        if (insertAtFront) queue.addFirst(item) else queue.addLast(item)
+        return item
+    }
+
+    fun unencodedItemsToStart(): List<PendingOlderDelivery> {
+        val result = ArrayList<PendingOlderDelivery>()
+        for (item in queue) {
+            if (!item.encodingStarted && item.encodedScript == null) {
+                item.encodingStarted = true
+                result.add(item)
+            }
+        }
+        return result
+    }
+
+    fun markEncoded(itemId: Long, script: String?): Boolean {
+        val item = queue.firstOrNull { it.id == itemId } ?: return false
+        if (script == null) {
+            queue.remove(item)
+            return false
+        }
+        item.encodedScript = script
+        return true
+    }
+
+    fun peekNextReadyScript(nowMs: Long): PendingOlderDelivery? {
+        if (queue.isEmpty() || shouldDefer(nowMs)) return null
+        val head = queue.first()
+        return if (head.encodedScript != null) head else null
+    }
+
+    fun popHeadIfMatches(itemId: Long): PendingOlderDelivery? {
+        val head = queue.firstOrNull() ?: return null
+        if (head.id != itemId) return null
+        return queue.removeFirst()
+    }
+
+    fun clear() {
+        queue.clear()
+    }
+
+    fun resetAll() {
+        touching = false
+        lastScrollChangeMs = Long.MIN_VALUE / 2
+        queue.clear()
+    }
+}
+
+/**
+ * Pure, unit-testable builder for `--aa-inset-bottom` CSS synchronization scripts.
+ *
+ * Critical invariant: NEVER writes `el.scrollTop = scrollTarget / dpr` asynchronously during live
+ * animation frames, because asynchronous `evaluateJavascript` executes 1–2 frames late in Blink and
+ * pulls `scrollTop` BACKWARDS against main-thread `webView.scrollTo` on Frame N+1 / N+2. Only writes
+ * `el.scrollTop = el.scrollHeight` on final settle (`pinToBottom = true`).
+ */
+internal object ImeCssInsetScriptBuilder {
+    fun build(
+        roundedBottomPx: Int,
+        suppressScrollIntentMs: Long,
+        pinToBottom: Boolean,
+    ): String {
+        val safeBottom = roundedBottomPx.coerceAtLeast(0)
+        val safeSuppress = suppressScrollIntentMs.coerceAtLeast(0L)
+        return buildString {
+            append("(function(){var r=document.documentElement;")
+            if (safeSuppress > 0L) {
+                append("window.__aaSuppressScrollIntentUntil=Math.max(window.__aaSuppressScrollIntentUntil||0,performance.now()+")
+                append(safeSuppress)
+                append(");")
+            }
+            append("r.style.setProperty('--aa-inset-bottom','").append(safeBottom).append("px');")
+            if (pinToBottom) {
+                append("var el=document.scrollingElement||r;el.scrollTop=el.scrollHeight;")
+            }
+            append("})();")
+        }
+    }
+
+    /**
+     * Guards an already-encoded envelope script that embedded a `chrome.theme` with an outdated
+     * `insets.bottom` (e.g. a heavy `batch` encoded off-main while an IME glide changed `--aa-inset-bottom`)
+     * by re-applying the authoritative [currentBottomPx] atomically inside the same JS turn.
+     */
+    fun guardAgainstStaleThemeBottom(
+        script: String,
+        envelopeThemeBottomDp: Double?,
+        currentBottomPx: Int,
+    ): String {
+        if (envelopeThemeBottomDp == null) return script
+        val sentPx = Math.round(envelopeThemeBottomDp).toInt().coerceAtLeast(0)
+        val safeCurrent = currentBottomPx.coerceAtLeast(0)
+        if (sentPx == safeCurrent) return script
+        return script + "document.documentElement.style.setProperty('--aa-inset-bottom','${safeCurrent}px');"
+    }
+}
+
+/**
  * [WebView] subclass that strips `WindowInsets.Type.ime()` BEFORE dispatching insets into Chromium's
  * internal `AwDisplayCutoutController` listener (and from `getRootWindowInsets()`) whenever native
  * chrome owns IME spacing (`suppressImeInsets = true`). Preserves `statusBars`, `navigationBars`,
@@ -282,6 +473,7 @@ internal fun stripCompatImeInsets(insets: WindowInsetsCompat): WindowInsetsCompa
  */
 internal class ImeFilteredWebView(context: Context) : WebView(context) {
     @Volatile var suppressImeInsets: Boolean = false
+    @Volatile var onScrollChangedCallback: ((l: Int, t: Int, oldl: Int, oldt: Int) -> Unit)? = null
 
     fun setSuppressImeInsetsAndRefresh(suppress: Boolean) {
         if (suppressImeInsets == suppress) return
@@ -289,6 +481,11 @@ internal class ImeFilteredWebView(context: Context) : WebView(context) {
         if (isAttachedToWindow) {
             requestApplyInsets()
         }
+    }
+
+    override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
+        super.onScrollChanged(l, t, oldl, oldt)
+        onScrollChangedCallback?.invoke(l, t, oldl, oldt)
     }
 
     override fun dispatchApplyWindowInsets(insets: WindowInsets): WindowInsets {
@@ -347,17 +544,45 @@ class NativeWebViewBridge(
     @Volatile var deviceFileReader: (suspend (deviceId: String, path: String) -> ByteArray?)? = null
 
     private val outbox = BridgeOutboundQueue()
+    private val deliveryGate = BridgeFifoDeliveryGate()
+    private val olderDeferral = OlderPrependDeferralTracker()
     private val gestureLockState = HorizontalGestureLockState()
     private val sendFollow = SendFollowBottomController()
     private val contextWrapper = MutableContextWrapper(app)
     private val main = Handler(Looper.getMainLooper())
-    private val encodeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val encodeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
     private var frameScheduled = false
-    private var sendFollowTickRunnable: Runnable? = null
+    private var pendingOlderSettleRunnable: Runnable? = null
+    private var pendingOlderRecheckRunnable: Runnable? = null
     private val scrollVisibility = ScrollToBottomVisibilityMachine()
     private var pendingScrollShowRunnable: Runnable? = null
     private var lastSuppressIntentSentMs: Long = 0L
     @Volatile private var suppressWebViewImeInsets: Boolean = false
+    /** True while ConversationScreen's IME WindowInsetsAnimationCompat transition is in progress. */
+    @Volatile var imeTransitionActive: Boolean = false
+
+    val isSendFollowActive: Boolean get() = sendFollow.isFollowing(SystemClock.uptimeMillis())
+
+    private fun runOnMainSyncOrPost(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            main.post(block)
+        }
+    }
+
+    private fun cancelPendingOlderTimers() {
+        pendingOlderSettleRunnable?.let { main.removeCallbacks(it) }
+        pendingOlderSettleRunnable = null
+        pendingOlderRecheckRunnable?.let { main.removeCallbacks(it) }
+        pendingOlderRecheckRunnable = null
+    }
+
+    private fun clearPendingOlderDeliveries() {
+        cancelPendingOlderTimers()
+        olderDeferral.clear()
+    }
 
     private fun cancelPendingScrollShow() {
         pendingScrollShowRunnable?.let { main.removeCallbacks(it) }
@@ -436,6 +661,9 @@ class NativeWebViewBridge(
             resetHorizontalGestureLock()
             cancelSendFollowToBottom()
             cancelPendingScrollShow()
+            clearPendingOlderDeliveries()
+            olderDeferral.resetAll()
+            deliveryGate.resetEpoch()
             readyTimeoutRunnable?.let { main.removeCallbacks(it) }
             readyTimeoutRunnable = null
             val view = webView ?: return@post
@@ -469,6 +697,16 @@ class NativeWebViewBridge(
         val touchSlop = ViewConfiguration.get(app).scaledTouchSlop.toFloat()
         var downY = Float.NaN
         var dragNotified = false
+        view.onScrollChangedCallback = { _, t, _, oldt ->
+            if (t != oldt) {
+                olderDeferral.onScrollChanged(SystemClock.uptimeMillis())
+                if (olderDeferral.hasPending) {
+                    pendingOlderSettleRunnable?.let { main.removeCallbacks(it) }
+                    pendingOlderSettleRunnable = null
+                    schedulePendingOlderRecheck()
+                }
+            }
+        }
         view.setOnTouchListener { v, ev ->
             horizontalGestureLocked = gestureLockState.onTouchEvent(ev.actionMasked)
             WebViewTouchInterceptPolicy.nextDisallowParentIntercept(
@@ -481,6 +719,11 @@ class NativeWebViewBridge(
                 MotionEvent.ACTION_DOWN -> {
                     downY = ev.y
                     dragNotified = false
+                    olderDeferral.onTouchDown()
+                    if (olderDeferral.hasPending) {
+                        pendingOlderSettleRunnable?.let { main.removeCallbacks(it) }
+                        pendingOlderSettleRunnable = null
+                    }
                     cancelSendFollowToBottom()
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -492,6 +735,13 @@ class NativeWebViewBridge(
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     downY = Float.NaN
                     dragNotified = false
+                    olderDeferral.onTouchEnd()
+                    if (olderDeferral.hasPending) {
+                        schedulePendingOlderRecheck()
+                        if (!olderDeferral.shouldDefer(SystemClock.uptimeMillis())) {
+                            schedulePendingOlderSettleFlush()
+                        }
+                    }
                 }
             }
             false
@@ -553,6 +803,9 @@ class NativeWebViewBridge(
         val view = webView ?: return
         resetHorizontalGestureLock()
         cancelSendFollowToBottom()
+        clearPendingOlderDeliveries()
+        olderDeferral.resetAll()
+        deliveryGate.resetEpoch()
         readyTimeoutRunnable?.let { main.removeCallbacks(it) }
         readyTimeoutRunnable = null
         phase = Phase.Loading
@@ -598,6 +851,20 @@ class NativeWebViewBridge(
     // ── Native → Web ──
 
     fun send(message: NativeToWebMessage) {
+        if (message is NativeToWebMessage.AapOlder) {
+            val envelope = message.toJsonObject()
+            if (BridgeOutboundQueue.envelopeContainsOlderPrepend(envelope)) {
+                runOnMainSyncOrPost {
+                    val nowMs = SystemClock.uptimeMillis()
+                    if (olderDeferral.shouldDefer(nowMs) || olderDeferral.hasPending) {
+                        enqueueDeferredOlder(envelope = envelope, preEncodedScript = null, insertAtFront = false)
+                    } else if (outbox.enqueue(message)) {
+                        scheduleFlush()
+                    }
+                }
+                return
+            }
+        }
         if (outbox.enqueue(message)) {
             scheduleFlush()
         }
@@ -640,6 +907,7 @@ class NativeWebViewBridge(
             lastRoute?.sessionId == route.sessionId
         if (!isSameChat) {
             cancelSendFollowToBottom()
+            runOnMainSyncOrPost { clearPendingOlderDeliveries() }
         }
         lastRoute = route
         activeRoute = route
@@ -692,28 +960,18 @@ class NativeWebViewBridge(
         if (cssBottom != null) {
             val roundedPx = Math.round(cssBottom).coerceAtLeast(0)
             lastTheme = lastTheme.copy(insets = lastTheme.insets.copy(bottom = roundedPx.toDouble()))
+            outbox.patchPendingChromeThemeBottom(roundedPx.toDouble())
             if (action.pinToBottom) {
                 applyScrollDecision(scrollVisibility.onScrollState(reportedAtBottom = true, distancePx = 0.0, nowMs = nowMs))
             }
             if (view != null && isReady) {
                 val suppressMs = (action.suppressScrollIntentMs ?: 240L).coerceAtLeast(0L)
                 lastSuppressIntentSentMs = nowMs
-                val js = buildString {
-                    append("(function(){var r=document.documentElement;var el=document.scrollingElement||r;")
-                    if (suppressMs > 0L) {
-                        append("window.__aaSuppressScrollIntentUntil=Math.max(window.__aaSuppressScrollIntentUntil||0,performance.now()+")
-                        append(suppressMs)
-                        append(");")
-                    }
-                    append("r.style.setProperty('--aa-inset-bottom','").append(roundedPx).append("px');")
-                    if (action.pinToBottom) {
-                        append("el.scrollTop=el.scrollHeight;")
-                    } else if (scrollTarget != null) {
-                        append("el.scrollTop=Math.max(0,Math.round(").append(scrollTarget.coerceAtLeast(0))
-                            .append("/(window.devicePixelRatio||1)));")
-                    }
-                    append("})();")
-                }
+                val js = ImeCssInsetScriptBuilder.build(
+                    roundedBottomPx = roundedPx,
+                    suppressScrollIntentMs = suppressMs,
+                    pinToBottom = action.pinToBottom,
+                )
                 view.evaluateJavascript(js, null)
             }
             return
@@ -740,6 +998,7 @@ class NativeWebViewBridge(
             insets = lastTheme.insets.copy(bottom = roundedPx.toDouble()),
         )
         lastTheme = updated
+        outbox.patchPendingChromeThemeBottom(roundedPx.toDouble())
         if (plan.pinToBottom) {
             applyScrollDecision(scrollVisibility.onScrollState(reportedAtBottom = true, distancePx = 0.0, nowMs = SystemClock.uptimeMillis()))
         }
@@ -817,47 +1076,45 @@ class NativeWebViewBridge(
     }
 
     /**
-     * Arms frame-0 collapsed bottom-inset forecasting + 2.2s smooth follow-to-bottom retargeting
-     * upon sending a message (1:1 iOS PR #1121). Cancelled immediately if the user touches the thread,
-     * switches routes, or if sending fails.
+     * Arms send follow-to-bottom upon tapping Send: stops fling inertia, suppresses transient
+     * `[↓ 到底部]` flicker during keyboard dismissal + initial bubble arrival, and dispatches the
+     * official bridge `scroll: bottom` command so Web locks `stickRef = true` and scrolls smoothly
+     * to the bottom (without a 120ms JS polling loop fighting keyboard close or streaming `settle()`).
      */
     fun beginSendFollowToBottom(durationMs: Long = SendFollowBottomController.DEFAULT_FOLLOW_DURATION_MS) {
-        main.post {
+        runOnMainSyncOrPost {
             val nowMs = SystemClock.uptimeMillis()
             sendFollow.beginSend(nowMs, durationMs)
             sendCollapseForecastActive = true
-            atBottom = true
+            applyScrollDecision(scrollVisibility.onUserTappedScrollToBottom(nowMs))
             webView?.let { v ->
                 runCatching { v.flingScroll(0, 0) }
                 runCatching { v.stopNestedScroll() }
                 if (isReady) {
                     v.evaluateJavascript(
-                        "(function(){var e=document.scrollingElement||document.documentElement;window.__aaSendFollowLastH=e?e.scrollHeight:0;window.__aaSuppressScrollIntentUntil=Math.max(window.__aaSuppressScrollIntentUntil||0,performance.now()+360);})();",
+                        "window.__aaSuppressScrollIntentUntil=Math.max(window.__aaSuppressScrollIntentUntil||0,performance.now()+450);",
                         null,
                     )
                 }
             }
             send(NativeToWebMessage.Scroll("bottom"))
-            scheduleSendFollowTick()
         }
     }
 
     fun extendSendFollowToBottomIfActive(extendMs: Long = SendFollowBottomController.EXTEND_AFTER_SEND_SUCCESS_MS) {
-        main.post {
+        runOnMainSyncOrPost {
             val nowMs = SystemClock.uptimeMillis()
             sendFollow.extendAfterSendSuccess(nowMs, extendMs)
-            if (sendFollow.isFollowing(nowMs)) {
-                scheduleSendFollowTick()
+            if (sendFollow.isFollowing(nowMs) && !imeTransitionActive && isReady) {
+                send(NativeToWebMessage.Scroll("bottom"))
             }
         }
     }
 
     fun cancelSendFollowToBottom() {
-        main.post {
+        runOnMainSyncOrPost {
             sendFollow.cancel()
             sendCollapseForecastActive = false
-            sendFollowTickRunnable?.let { main.removeCallbacks(it) }
-            sendFollowTickRunnable = null
         }
     }
 
@@ -880,37 +1137,103 @@ class NativeWebViewBridge(
         return effective
     }
 
-    private fun scheduleSendFollowTick() {
-        sendFollowTickRunnable?.let { main.removeCallbacks(it) }
-        val tick = object : Runnable {
-            override fun run() {
-                val nowMs = SystemClock.uptimeMillis()
-                if (!sendFollow.isFollowing(nowMs)) {
-                    sendFollowTickRunnable = null
-                    sendCollapseForecastActive = false
-                    // Re-arm JS `stickRef = true` once the 2.2s follow window settles.
-                    if (isReady) {
-                        send(NativeToWebMessage.Scroll("bottom"))
-                    }
-                    return
-                }
-                val view = webView
-                if (view != null && isReady) {
-                    view.evaluateJavascript(
-                        "(function(){var e=document.scrollingElement||document.documentElement;if(!e)return;var h=e.scrollHeight;var ch=e.clientHeight||window.innerHeight||800;var gap=h-ch-e.scrollTop;var prev=window.__aaSendFollowLastH||0;if(h>prev+1||gap>2){window.__aaSendFollowLastH=h;if(gap<=ch*3.5){window.scrollTo({top:h,behavior:'smooth'});}else{window.scrollTo(0,h);}}})();",
-                        null,
-                    )
-                }
-                main.postDelayed(this, SEND_FOLLOW_TICK_MS)
-            }
+    // ── Deferred `aap.older` Prepend Delivery (1:1 iOS `WebViewPool.swift`) ──
+
+    private fun enqueueDeferredOlder(
+        envelope: JsonObject,
+        preEncodedScript: String?,
+        insertAtFront: Boolean,
+    ) {
+        olderDeferral.enqueue(envelope = envelope, encodedScript = preEncodedScript, insertAtFront = insertAtFront)
+        preEncodePendingOlderIfNeeded()
+        schedulePendingOlderRecheck()
+        if (!olderDeferral.shouldDefer(SystemClock.uptimeMillis())) {
+            schedulePendingOlderSettleFlush()
         }
-        sendFollowTickRunnable = tick
-        main.postDelayed(tick, SEND_FOLLOW_TICK_MS)
     }
 
+    private fun preEncodePendingOlderIfNeeded() {
+        val toEncode = olderDeferral.unencodedItemsToStart()
+        if (toEncode.isEmpty()) return
+        val epoch = deliveryGate.epoch
+        val expectedGen = generation
+        for (item in toEncode) {
+            encodeScope.launch {
+                val script = runCatching { BridgeOutboundQueue.javaScriptDispatchCall(item.envelope) }.getOrNull()
+                main.post {
+                    if (deliveryGate.epoch != epoch || generation != expectedGen) return@post
+                    if (olderDeferral.markEncoded(item.id, script) && !olderDeferral.shouldDefer(SystemClock.uptimeMillis())) {
+                        schedulePendingOlderSettleFlush()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun schedulePendingOlderRecheck() {
+        if (pendingOlderRecheckRunnable != null || !olderDeferral.hasPending) return
+        val r = object : Runnable {
+            override fun run() {
+                if (!olderDeferral.hasPending) {
+                    pendingOlderRecheckRunnable = null
+                    return
+                }
+                if (!olderDeferral.shouldDefer(SystemClock.uptimeMillis())) {
+                    pendingOlderRecheckRunnable = null
+                    schedulePendingOlderSettleFlush()
+                } else {
+                    main.postDelayed(this, OlderPrependDeferralTracker.RECHECK_INTERVAL_MS)
+                }
+            }
+        }
+        pendingOlderRecheckRunnable = r
+        main.postDelayed(r, OlderPrependDeferralTracker.RECHECK_INTERVAL_MS)
+    }
+
+    private fun schedulePendingOlderSettleFlush() {
+        if (!olderDeferral.hasPending || !isReady || pendingOlderSettleRunnable != null) return
+        if (olderDeferral.shouldDefer(SystemClock.uptimeMillis())) return
+        val r = Runnable {
+            pendingOlderSettleRunnable = null
+            flushOnePendingOlderNow()
+        }
+        pendingOlderSettleRunnable = r
+        main.postDelayed(r, OlderPrependDeferralTracker.SETTLE_QUIET_MS)
+    }
+
+    private fun flushOnePendingOlderNow() {
+        val view = webView ?: return
+        if (!deliveryGate.canDispatch(isReady)) return
+        val nowMs = SystemClock.uptimeMillis()
+        val readyItem = olderDeferral.peekNextReadyScript(nowMs)
+        if (readyItem == null) {
+            if (olderDeferral.hasPending) {
+                preEncodePendingOlderIfNeeded()
+                schedulePendingOlderRecheck()
+            }
+            return
+        }
+        val script = readyItem.encodedScript ?: return
+        olderDeferral.popHeadIfMatches(readyItem.id) ?: return
+        if (!olderDeferral.hasPending) {
+            pendingOlderRecheckRunnable?.let { main.removeCallbacks(it) }
+            pendingOlderRecheckRunnable = null
+        }
+        val guardedScript = ImeCssInsetScriptBuilder.guardAgainstStaleThemeBottom(
+            script = script,
+            envelopeThemeBottomDp = BridgeOutboundQueue.envelopeChromeThemeBottomDp(readyItem.envelope),
+            currentBottomPx = Math.round(lastTheme.insets.bottom).toInt(),
+        )
+        val epoch = deliveryGate.beginDispatch()
+        deliverEncodedScript(script = guardedScript, view = view, epoch = epoch, expectedGen = generation)
+    }
+
+    // ── Strict FIFO Outbound Dispatch (1:1 iOS `WebViewPool.pump/dispatch`) ──
+
     private fun scheduleFlush() {
-        main.post {
-            if (frameScheduled) return@post
+        runOnMainSyncOrPost {
+            if (!deliveryGate.canDispatch(isReady) || !outbox.hasPending) return@runOnMainSyncOrPost
+            if (frameScheduled) return@runOnMainSyncOrPost
             frameScheduled = true
             Choreographer.getInstance().postFrameCallback {
                 frameScheduled = false
@@ -921,20 +1244,66 @@ class NativeWebViewBridge(
 
     private fun flushNow() {
         val view = webView ?: return
+        if (!deliveryGate.canDispatch(isReady)) return
         val envelope = outbox.flushIfReady() ?: return
+        dispatchEnvelope(envelope, view)
+    }
+
+    private fun dispatchEnvelope(envelope: JsonObject, view: WebView) {
+        val epoch = deliveryGate.beginDispatch()
+        val expectedGen = generation
+        val envelopeThemeBottomDp = BridgeOutboundQueue.envelopeChromeThemeBottomDp(envelope)
         if (BridgeOutboundQueue.isHeavyEnvelope(envelope)) {
-            val expectedGen = generation
             encodeScope.launch {
                 val script = BridgeOutboundQueue.javaScriptDispatchCall(envelope)
                 main.post {
-                    if (generation == expectedGen && webView === view) {
-                        view.evaluateJavascript(script, null)
+                    if (deliveryGate.epoch != epoch || generation != expectedGen || webView !== view) return@post
+                    // Re-check touch/fling state after off-main JSON encoding: if the user began
+                    // touching or flinging while encoding an `aap.older` prepend, defer delivery
+                    // until motion rests cleanly (reusing the already-encoded script).
+                    if (BridgeOutboundQueue.envelopeContainsOlderPrepend(envelope) &&
+                        olderDeferral.shouldDefer(SystemClock.uptimeMillis())
+                    ) {
+                        enqueueDeferredOlder(envelope = envelope, preEncodedScript = script, insertAtFront = true)
+                        if (deliveryGate.completeDispatch(epoch) && outbox.hasPending) {
+                            scheduleFlush()
+                        }
+                        return@post
                     }
+                    val guardedScript = ImeCssInsetScriptBuilder.guardAgainstStaleThemeBottom(
+                        script = script,
+                        envelopeThemeBottomDp = envelopeThemeBottomDp,
+                        currentBottomPx = Math.round(lastTheme.insets.bottom).toInt(),
+                    )
+                    deliverEncodedScript(guardedScript, view, epoch, expectedGen)
                 }
             }
         } else {
             val script = BridgeOutboundQueue.javaScriptDispatchCall(envelope)
-            view.evaluateJavascript(script, null)
+            val guardedScript = ImeCssInsetScriptBuilder.guardAgainstStaleThemeBottom(
+                script = script,
+                envelopeThemeBottomDp = envelopeThemeBottomDp,
+                currentBottomPx = Math.round(lastTheme.insets.bottom).toInt(),
+            )
+            deliverEncodedScript(guardedScript, view, epoch, expectedGen)
+        }
+    }
+
+    private fun deliverEncodedScript(
+        script: String,
+        view: WebView,
+        epoch: Int,
+        expectedGen: Int,
+    ) {
+        view.evaluateJavascript(script) {
+            if (generation != expectedGen || webView !== view) return@evaluateJavascript
+            if (!deliveryGate.completeDispatch(epoch)) return@evaluateJavascript
+            if (olderDeferral.hasPending && !olderDeferral.shouldDefer(SystemClock.uptimeMillis())) {
+                schedulePendingOlderSettleFlush()
+            }
+            if (outbox.hasPending) {
+                scheduleFlush()
+            }
         }
     }
 
@@ -959,19 +1328,28 @@ class NativeWebViewBridge(
             is WebToNativeMessage.Ready -> {
                 Log.i(tag, "bridge ready: protocol=${msg.protocolName} bundle=${msg.version} caps=${msg.capabilities.size}")
                 resetHorizontalGestureLock()
+                clearPendingOlderDeliveries()
+                deliveryGate.resetEpoch()
                 phase = Phase.Ready
                 outbox.reset(dropPending = true)
                 outbox.enqueue(NativeToWebMessage.ChromeTheme(lastTheme))
                 outbox.enqueue(NativeToWebMessage.ChromeLocale(lastLocale))
                 lastRoute?.let { outbox.enqueue(NativeToWebMessage.ChromeRoute(it)) }
                 val initial = outbox.markReady()
-                webView?.evaluateJavascript(
+                val view = webView
+                view?.evaluateJavascript(
                     "document.documentElement.style.setProperty('--reading-size','1rem');" +
                         WebViewImeViewportPolicy.viewportInteractiveWidgetJs(suppressWebViewImeInsets),
                     null,
                 )
-                if (initial != null) {
-                    webView?.evaluateJavascript(BridgeOutboundQueue.javaScriptDispatchCall(initial), null)
+                if (initial != null && view != null) {
+                    val epoch = deliveryGate.beginDispatch()
+                    deliverEncodedScript(
+                        script = BridgeOutboundQueue.javaScriptDispatchCall(initial),
+                        view = view,
+                        epoch = epoch,
+                        expectedGen = generation,
+                    )
                 }
                 onReady()
             }
@@ -1074,6 +1452,9 @@ class NativeWebViewBridge(
                 phase = Phase.Loading
                 chromeModalOpen = false
                 resetHorizontalGestureLock()
+                clearPendingOlderDeliveries()
+                olderDeferral.resetAll()
+                deliveryGate.resetEpoch()
                 outbox.reset(dropPending = true)
                 main.post { create() }
             }
@@ -1119,7 +1500,6 @@ class NativeWebViewBridge(
 
     companion object {
         private const val READY_TIMEOUT_MS = 15_000L
-        private const val SEND_FOLLOW_TICK_MS = 120L
         /** Default `17 / 16 = 1.0625` rounded to 3 decimals, matching iOS `WebViewPool.bodyAnchoredWebFontScale`. */
         private const val BODY_ANCHORED_DEFAULT_SCALE = 1.063
 

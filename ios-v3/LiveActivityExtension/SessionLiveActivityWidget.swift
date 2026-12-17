@@ -78,9 +78,7 @@ struct SessionLiveActivityWidget: Widget {
         case .error:
             return Color(red: 0.97, green: 0.44, blue: 0.44)
         case .running:
-            return encrypted
-                ? Color(red: 0.56, green: 0.52, blue: 0.91)
-                : Color.white.opacity(0.28)
+            return Color.white.opacity(0.28)
         }
     }
 }
@@ -101,7 +99,7 @@ private struct LockScreenActivityView: View {
 
     private var subtitleText: String {
         if isEncrypted {
-            return "端到端加密 · 不在锁屏显示内容"
+            return attributes.deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         let parts = [attributes.agentName, attributes.deviceName]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -110,7 +108,7 @@ private struct LockScreenActivityView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 11) {
+        VStack(alignment: .leading, spacing: isEncrypted ? 0 : 11) {
             HStack(alignment: .center, spacing: 11) {
                 LiveActivityBadgeView(
                     agentID: isEncrypted ? nil : attributes.agentID,
@@ -130,17 +128,11 @@ private struct LockScreenActivityView: View {
                         .truncationMode(.tail)
 
                     if !subtitleText.isEmpty {
-                        HStack(spacing: 4) {
-                            if isEncrypted {
-                                Image(systemName: "lock.fill")
-                                    .font(.system(size: 10, weight: .semibold))
-                            }
-                            Text(subtitleText)
-                                .font(.caption)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
-                        .foregroundStyle(.white.opacity(0.62))
+                        Text(subtitleText)
+                            .font(.caption)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .foregroundStyle(.white.opacity(0.62))
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -152,46 +144,48 @@ private struct LockScreenActivityView: View {
                 )
             }
 
-            if state.phase == .waitingApproval {
-                HStack(spacing: 6) {
-                    Text(state.detail ?? (isEncrypted ? "有待处理的确认请求，轻点打开查看" : "Agent 等待你的确认 · 轻点前往审批"))
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(isEncrypted ? Color.white.opacity(0.85) : Color(red: 0.99, green: 0.83, blue: 0.30))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer(minLength: 4)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(isEncrypted ? Color.white.opacity(0.55) : Color(red: 0.99, green: 0.83, blue: 0.30))
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(
-                    (isEncrypted ? Color.white.opacity(0.08) : Color(red: 0.96, green: 0.62, blue: 0.04).opacity(0.16)),
-                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                )
-            } else if state.hasTodoProgress {
-                VStack(alignment: .leading, spacing: 6) {
-                    ProgressBarTrack(
-                        fraction: state.todoFraction,
-                        fillColor: .white
+            if !isEncrypted {
+                if state.phase == .waitingApproval {
+                    HStack(spacing: 6) {
+                        Text(state.detail ?? "Agent 等待你的确认 · 轻点前往审批")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Color(red: 0.99, green: 0.83, blue: 0.30))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Color(red: 0.99, green: 0.83, blue: 0.30))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(
+                        Color(red: 0.96, green: 0.62, blue: 0.04).opacity(0.16),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
                     )
-                    Text(state.detail ?? "正在执行任务…")
+                } else if state.hasTodoProgress {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ProgressBarTrack(
+                            fraction: state.todoFraction,
+                            fillColor: .white
+                        )
+                        Text(state.detail ?? "正在执行任务…")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.78))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                } else if let detail = nonRedundantDetail(for: state) {
+                    Text(detail)
                         .font(.caption)
-                        .foregroundStyle(.white.opacity(0.78))
+                        .foregroundStyle(
+                            state.phase == .error
+                                ? Color(red: 0.99, green: 0.65, blue: 0.65)
+                                : .white.opacity(0.72)
+                        )
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
-            } else if let detail = nonRedundantDetail(for: state) {
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(
-                        state.phase == .error
-                            ? Color(red: 0.99, green: 0.65, blue: 0.65)
-                            : .white.opacity(0.72)
-                    )
-                    .lineLimit(1)
-                    .truncationMode(.tail)
             }
         }
         .padding(.horizontal, 16)
@@ -200,7 +194,7 @@ private struct LockScreenActivityView: View {
 
     private var displayTitle: String {
         if isEncrypted {
-            return "加密设备 · \(attributes.deviceName)"
+            return "已加密"
         }
         return state.title.isEmpty ? "正在处理对话" : state.title
     }
@@ -216,7 +210,7 @@ private struct ExpandedBottomContent: View {
 
     private var subtitleText: String {
         if encrypted {
-            return "端到端加密 · 不在锁屏显示对话详情"
+            return attributes.deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         let parts = [attributes.agentName, attributes.deviceName]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -236,10 +230,10 @@ private struct ExpandedBottomContent: View {
                 dotCutoutColor: .black
             )
 
-            VStack(alignment: .leading, spacing: 7) {
+            VStack(alignment: .leading, spacing: encrypted ? 0 : 7) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(alignment: .center, spacing: 8) {
-                        Text(encrypted ? "加密设备 · \(attributes.deviceName)" : (state.title.isEmpty ? "正在处理对话" : state.title))
+                        Text(encrypted ? "已加密" : (state.title.isEmpty ? "正在处理对话" : state.title))
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
                             .lineLimit(1)
@@ -255,54 +249,50 @@ private struct ExpandedBottomContent: View {
                     }
 
                     if !subtitleText.isEmpty {
-                        HStack(spacing: 4) {
-                            if encrypted {
-                                Image(systemName: "lock.fill")
-                                    .font(.system(size: 10, weight: .semibold))
-                            }
-                            Text(subtitleText)
-                                .font(.caption)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
-                        .foregroundStyle(.white.opacity(0.58))
+                        Text(subtitleText)
+                            .font(.caption)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .foregroundStyle(.white.opacity(0.58))
                     }
                 }
 
-                if state.phase == .waitingApproval {
-                    HStack(spacing: 6) {
-                        Text(state.detail ?? (encrypted ? "有待处理的确认请求，轻点打开查看" : "请求确认 · 轻点前往审批"))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(encrypted ? Color.white.opacity(0.88) : Color(red: 0.99, green: 0.83, blue: 0.30))
+                if !encrypted {
+                    if state.phase == .waitingApproval {
+                        HStack(spacing: 6) {
+                            Text(state.detail ?? "请求确认 · 轻点前往审批")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color(red: 0.99, green: 0.83, blue: 0.30))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 4)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(Color(red: 0.99, green: 0.83, blue: 0.30))
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(
+                            Color(red: 0.96, green: 0.62, blue: 0.04).opacity(0.18),
+                            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        )
+                    } else if state.hasTodoProgress {
+                        Text(state.detail ?? "正在执行任务…")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.78))
                             .lineLimit(1)
                             .truncationMode(.tail)
-                        Spacer(minLength: 4)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(encrypted ? Color.white.opacity(0.58) : Color(red: 0.99, green: 0.83, blue: 0.30))
+                    } else if let detail = nonRedundantDetail(for: state) {
+                        Text(detail)
+                            .font(.caption)
+                            .foregroundStyle(
+                                state.phase == .error
+                                    ? Color(red: 0.99, green: 0.65, blue: 0.65)
+                                    : .white.opacity(0.72)
+                            )
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(
-                        (encrypted ? Color.white.opacity(0.09) : Color(red: 0.96, green: 0.62, blue: 0.04).opacity(0.18)),
-                        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    )
-                } else if state.hasTodoProgress {
-                    Text(state.detail ?? "正在执行任务…")
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.78))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                } else if let detail = nonRedundantDetail(for: state) {
-                    Text(detail)
-                        .font(.caption)
-                        .foregroundStyle(
-                            state.phase == .error
-                                ? Color(red: 0.99, green: 0.65, blue: 0.65)
-                                : .white.opacity(0.72)
-                        )
-                        .lineLimit(1)
-                        .truncationMode(.tail)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -448,15 +438,12 @@ private struct ExpandedStatusPill: View {
                 } else {
                     Text("正在运行")
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(encrypted ? Color(red: 0.77, green: 0.71, blue: 0.99) : .white)
+                        .foregroundStyle(.white)
                 }
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 4)
-            .background(
-                (encrypted ? Color(red: 0.56, green: 0.52, blue: 0.91).opacity(0.22) : Color.white.opacity(0.13)),
-                in: Capsule()
-            )
+            .background(Color.white.opacity(0.13), in: Capsule())
         }
     }
 }
@@ -518,10 +505,35 @@ private struct LiveActivityBadgeView: View {
             AgentVectorMarkView(mark: mark)
                 .foregroundStyle(.white)
         } else {
-            Image(systemName: "terminal")
-                .font(.system(size: size * (showTileBackground ? 0.44 : 0.62), weight: .semibold))
-                .foregroundStyle(.white)
+            MinimalTerminalPromptShape()
+                .stroke(
+                    Color.white,
+                    style: StrokeStyle(
+                        lineWidth: max(1.6, size * (showTileBackground ? 0.085 : 0.105)),
+                        lineCap: .round,
+                        lineJoin: .round
+                    )
+                )
         }
+    }
+}
+
+/// Minimal terminal prompt glyph (`>_`: one right-pointing chevron and one horizontal bar, zero outer box).
+/// Coordinates leave breathing room in the bottom-right corner so the semantic device color dot never clips `_`.
+private nonisolated struct MinimalTerminalPromptShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let s = min(rect.width, rect.height)
+        let ox = rect.minX + (rect.width - s) * 0.5
+        let oy = rect.minY + (rect.height - s) * 0.5
+        var path = Path()
+        // Right-pointing chevron `>`
+        path.move(to: CGPoint(x: ox + s * 0.08, y: oy + s * 0.20))
+        path.addLine(to: CGPoint(x: ox + s * 0.40, y: oy + s * 0.46))
+        path.addLine(to: CGPoint(x: ox + s * 0.08, y: oy + s * 0.72))
+        // Horizontal bar `_`
+        path.move(to: CGPoint(x: ox + s * 0.44, y: oy + s * 0.72))
+        path.addLine(to: CGPoint(x: ox + s * 0.74, y: oy + s * 0.72))
+        return path
     }
 }
 

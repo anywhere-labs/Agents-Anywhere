@@ -17,6 +17,9 @@ import {
   NPM_MIRROR_REGISTRY,
   NPM_OFFICIAL_REGISTRY,
   parseCatalogNpmCommand,
+  resolveManagedRuntimeBinDir,
+  runManagedNpmInstall,
+  sanitizeManagedNpmEnv,
   selectFastestNpmRegistry,
   syncManagedToolWrappers,
 } from "../src/runtime/agents/managed-npm.js";
@@ -534,4 +537,319 @@ test("AgentsService.install streams staged install_job progress, continues in ba
   delete (legacyPayload as { install_job?: unknown }).install_job;
   const parsedLegacy = AgentInfoSchema.parse(legacyPayload);
   assert.equal(parsedLegacy.install_job, undefined);
+});
+
+test("runManagedNpmInstall always uses controlled Node + bootstrapped npm-cli.js with isolated .npmrc, ignoring system npm", async (t) => {
+  const fakeHome = makeTempDir(t, "aa-controlled-npm-home-");
+  const decoyBin = makeTempDir(t, "aa-decoy-npm-bin-");
+  const markerPath = path.join(fakeHome, "npm-invocation.json");
+
+  // Place a broken decoy system `npm` on PATH; managed installs MUST NEVER invoke it.
+  const decoyNpm = path.join(decoyBin, "npm");
+  writeFileSync(decoyNpm, "#!/bin/sh\necho 'DECOY_SYSTEM_NPM_CALLED' >&2\nexit 99\n", "utf8");
+  chmodSync(decoyNpm, 0o755);
+
+  const fakeNpmCli = [
+    "const fs = require('node:fs');",
+    "const path = require('node:path');",
+    `fs.writeFileSync(${JSON.stringify(markerPath)}, JSON.stringify({`,
+    "  argv: process.argv.slice(2),",
+    "  npm_config_prefix: process.env.npm_config_prefix ?? null,",
+    "  NPM_CONFIG_GLOBAL: process.env.NPM_CONFIG_GLOBAL ?? null,",
+    "  NPM_CONFIG_USERCONFIG: process.env.NPM_CONFIG_USERCONFIG ?? null,",
+    "  pathHead: (process.env.PATH || '').split(path.delimiter)[0] || '',",
+    "}));",
+    "const dotBin = path.join(process.cwd(), 'node_modules', '.bin');",
+    "fs.mkdirSync(dotBin, { recursive: true });",
+    "const binFile = path.join(dotBin, 'codex');",
+    "fs.writeFileSync(binFile, '#!/bin/sh\\necho 0.179.0\\n', 'utf8');",
+    "fs.chmodSync(binFile, 0o755);",
+    "console.log('added 1 package');",
+  ].join("\n");
+
+  const fakeNpmTgz = buildTarGz([
+    { name: "package/bin/npm-cli.js", content: fakeNpmCli, mode: 0o755 },
+    { name: "package/bin/npx-cli.js", content: "console.log('npx ok');\n", mode: 0o755 },
+    { name: "package/package.json", content: '{"name":"npm","version":"11.2.0"}' },
+  ]);
+
+  const reg = "https://registry.example.test";
+  const fetchImpl = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url === `${reg}/-/ping`) return new Response("{}", { status: 200 });
+    if (url === `${reg}/npm/latest`) {
+      return new Response(JSON.stringify({ dist: { tarball: `${reg}/npm/-/npm-11.2.0.tgz` } }), { status: 200 });
+    }
+    if (url === `${reg}/npm/-/npm-11.2.0.tgz`) {
+      return new Response(new Uint8Array(fakeNpmTgz), { status: 200 });
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+
+  const sanitized = sanitizeManagedNpmEnv({
+    PATH: decoyBin,
+    npm_config_prefix: "/bad/prefix",
+    NPM_CONFIG_GLOBAL: "true",
+    NPM_CONFIG_USERCONFIG: "/bad/.npmrc",
+    KEEP_ME: "yes",
+  });
+  assert.equal(sanitized.KEEP_ME, "yes");
+  assert.equal(sanitized.npm_config_prefix, undefined);
+  assert.equal(sanitized.NPM_CONFIG_GLOBAL, undefined);
+  assert.equal(sanitized.NPM_CONFIG_USERCONFIG, undefined);
+
+  const res = await runManagedNpmInstall({
+    packageSpec: "@openai/codex",
+    homeDir: fakeHome,
+    registries: [reg],
+    fetchImpl,
+    timeoutMs: 15_000,
+    platform: process.platform === "win32" ? "win32" : "darwin",
+    env: {
+      PATH: decoyBin,
+      npm_config_prefix: "/bad/prefix",
+      NPM_CONFIG_GLOBAL: "true",
+      NPM_CONFIG_USERCONFIG: "/bad/.npmrc",
+    },
+  });
+
+  assert.equal(res.exitCode, 0, res.error ?? res.output);
+  assert.equal(existsSync(markerPath), true, "bootstrapped npm-cli.js must have executed");
+  const invoked = JSON.parse(readFileSync(markerPath, "utf8")) as {
+    argv: string[];
+    npm_config_prefix: string | null;
+    NPM_CONFIG_GLOBAL: string | null;
+    NPM_CONFIG_USERCONFIG: string | null;
+    pathHead: string;
+  };
+  assert.equal(invoked.npm_config_prefix, null);
+  assert.equal(invoked.NPM_CONFIG_GLOBAL, null);
+  assert.equal(invoked.NPM_CONFIG_USERCONFIG, null);
+  assert.equal(invoked.pathHead, resolveManagedRuntimeBinDir(fakeHome));
+  const userconfigIdx = invoked.argv.indexOf("--userconfig");
+  assert.ok(userconfigIdx >= 0, "must isolate via --userconfig <toolsRoot>/.npmrc");
+  assert.equal(invoked.argv[userconfigIdx + 1], path.join(fakeHome, ".agents-anywhere", "tools", ".npmrc"));
+  assert.equal(existsSync(path.join(resolveManagedRuntimeBinDir(fakeHome), process.platform === "win32" ? "npx.cmd" : "npx")), true);
+  assert.equal(existsSync(path.join(fakeHome, ".agents-anywhere", "tools", "bin", process.platform === "win32" ? "codex.cmd" : "codex")), true);
+});
+
+test("readAgentAuthStatus covers MiniMax footer Not logged in, Codex config.toml bearer token, OpenCode opencode.json, CodeBuddy authority, and DSH disk credentials", async (t) => {
+  const minimax = findCatalogAgent(AGENT_CATALOG, "minimax")!;
+  const codex = findCatalogAgent(AGENT_CATALOG, "codex")!;
+  const opencode = findCatalogAgent(AGENT_CATALOG, "opencode")!;
+  const codebuddy = findCatalogAgent(AGENT_CATALOG, "codebuddy")!;
+  const dsh = findCatalogAgent(AGENT_CATALOG, "dsh")!;
+  const fakeHome = makeTempDir(t, "aa-auth-fixes-home-");
+
+  // 1. MiniMax footer "Not logged in" must be unauthenticated even if header has title text.
+  const minimaxOut = await readAgentAuthStatus({
+    agentId: "minimax",
+    catalogAgent: minimax,
+    installed: true,
+    program: "/bin/mcode",
+    homeDir: fakeHome,
+    env: {},
+    execCommand: async () => ({
+      exitCode: 0,
+      stdout: "MiniMax Code Status\nModel: MiniMax-M4\nAccount: Not logged in\n",
+      stderr: "",
+    }),
+    readTextFile: async () => undefined,
+  });
+  assert.equal(minimaxOut.status, "unauthenticated");
+
+  // 2. Codex with experimental_bearer_token in ~/.codex/config.toml active provider -> authenticated.
+  const codexToml = await readAgentAuthStatus({
+    agentId: "codex",
+    catalogAgent: codex,
+    installed: true,
+    program: "/bin/codex",
+    homeDir: fakeHome,
+    env: { OPENAI_API_KEY: "", CODEX_API_KEY: "" },
+    execCommand: async () => ({ exitCode: 1, stdout: "Not logged in\n", stderr: "" }),
+    readTextFile: async (p) =>
+      p.endsWith("config.toml")
+        ? 'model_provider = "aa"\n\n[model_providers.aa]\nbase_url = "http://127.0.0.1:3425/v1"\nexperimental_bearer_token = "sk-local-gw"\n'
+        : undefined,
+  });
+  assert.equal(codexToml.status, "authenticated");
+  assert.equal(codexToml.auth_method, "api_key");
+
+  // 3. OpenCode with provider.*.options.apiKey in $XDG_CONFIG_HOME/opencode/opencode.json -> authenticated.
+  const ocStatus = await readAgentAuthStatus({
+    agentId: "opencode",
+    catalogAgent: opencode,
+    installed: true,
+    program: "/bin/opencode",
+    homeDir: fakeHome,
+    env: { XDG_CONFIG_HOME: path.join(fakeHome, ".config") },
+    execCommand: async () => ({ exitCode: 0, stdout: "No credentials stored\n", stderr: "" }),
+    readTextFile: async (p) =>
+      p.endsWith("opencode.json")
+        ? JSON.stringify({ provider: { aa: { options: { baseURL: "http://127.0.0.1:3425/v1", apiKey: "sk-oc" } } } })
+        : undefined,
+  });
+  assert.equal(ocStatus.status, "authenticated");
+  assert.equal(ocStatus.auth_method, "opencode.json");
+
+  // 4. CodeBuddy authoritative `auth/status` overrides stale runtime descriptor.
+  const cbStatus = await readAgentAuthStatus({
+    agentId: "codebuddy",
+    catalogAgent: codebuddy,
+    installed: true,
+    program: "/bin/codebuddy",
+    homeDir: fakeHome,
+    env: {},
+    runtimeDescriptor: {
+      id: "codebuddy",
+      title: "CodeBuddy",
+      protocol_version: "0.1",
+      status: "ready",
+      auth: { status: "authenticated", methods: [] },
+      capabilities: {
+        create_session: { supported: true, available: true },
+        get_sessions: { supported: true, available: true },
+        watch_sessions: { supported: true, available: true },
+        inspect_context: { supported: true, available: true },
+      },
+    },
+    probeCodeBuddyAuthStatus: async () => ({ state: "unauthenticated" }),
+  });
+  assert.equal(cbStatus.status, "unauthenticated");
+
+  // 5. DSH cold-state disk credentials under ~/.dsh/credentials -> authenticated without running bridge.
+  const dshStatus = await readAgentAuthStatus({
+    agentId: "dsh",
+    catalogAgent: dsh,
+    installed: true,
+    program: "/bin/dsh-agent-bridge",
+    homeDir: fakeHome,
+    env: {},
+    readTextFile: async (p) =>
+      p.endsWith(path.join(".dsh", "credentials"))
+        ? "deepseek-account-platform/default:\n  token: tok-123\n"
+        : undefined,
+  });
+  assert.equal(dshStatus.status, "authenticated");
+});
+
+test("AgentsService.update_settings validate_command validates custom paths, refreshes scan, and preserves legacy opt-in default", async (t) => {
+  const dir = makeTempDir(t, "aa-validate-cmd-");
+  const binDir = makeTempDir(t, "aa-validate-bin-");
+  const customCodex = path.join(binDir, "codex-custom");
+  writeFileSync(customCodex, "#!/bin/sh\necho 'codex-cli 0.180.0'\n", "utf8");
+  chmodSync(customCodex, 0o755);
+
+  const stateDb = new StateDb(dir);
+  const cacheDb = new CacheDb(dir);
+  t.after(() => {
+    cacheDb.close();
+    stateDb.close();
+  });
+
+  const hub = new MultiAgentAapHub({
+    stateDb,
+    cacheDb,
+    dataDir: dir,
+    tickIntervalMs: 0,
+    env: { PATH: "", HOME: dir },
+    probeTool: async () => true,
+  });
+  t.after(() => hub.dispose());
+
+  const svc = new AgentsService({
+    hub,
+    stateDb,
+    cacheDb,
+    catalog: AGENT_CATALOG,
+    platform: "macos",
+  });
+
+  const before = (await svc.list(fakeCtx())).agents.find((a) => a.agent_id === "codex");
+  assert.equal(before?.installed, false);
+
+  // Relative path rejected when validate_command=true
+  await assert.rejects(
+    () =>
+      svc.update_settings(
+        "codex",
+        undefined,
+        "codex-custom",
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+        fakeCtx(),
+      ),
+    (err: unknown) =>
+      Boolean(err && typeof err === "object" && "details" in err && (err as { details?: { reason?: string } }).details?.reason === "program_relative"),
+  );
+
+  // Nonexistent absolute path rejected when validate_command=true
+  await assert.rejects(
+    () =>
+      svc.update_settings(
+        "codex",
+        undefined,
+        path.join(binDir, "does-not-exist"),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+        fakeCtx(),
+      ),
+    (err: unknown) =>
+      Boolean(err && typeof err === "object" && "details" in err && (err as { details?: { reason?: string } }).details?.reason === "program_not_found"),
+  );
+
+  // Real executable accepted, persisted, and scan immediately reflects installed=true + probed version
+  const updated = await svc.update_settings(
+    "codex",
+    undefined,
+    customCodex,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    true,
+    fakeCtx(),
+  );
+  assert.equal(updated.settings.command, customCodex);
+
+  const after = (await svc.list(fakeCtx())).agents.find((a) => a.agent_id === "codex");
+  assert.equal(after?.installed, true);
+  assert.equal(after?.program, customCodex);
+  assert.equal(after?.version, "codex-cli 0.180.0");
+
+  // Backward compatibility: omitting validate_command still allows saving synthetic paths without probing
+  const legacySaved = await svc.update_settings(
+    "claude",
+    undefined,
+    "/opt/synthetic/claude",
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    fakeCtx(),
+  );
+  assert.equal(legacySaved.settings.command, "/opt/synthetic/claude");
 });

@@ -157,6 +157,7 @@ public data class AgentsServiceUpdateSettingsRequest(
     @SerialName("agy_app_data_dir") val agyAppDataDir: String? = null,
     @SerialName("auto_title") val autoTitle: Boolean? = null,
     val proxy: ProxySettingsInput? = null,
+    @SerialName("validate_command") val validateCommand: Boolean? = null,
 )
 
 @Serializable
@@ -868,13 +869,13 @@ public class AgentsClient(private val rpc: MeshCallRpc, private val boundInstanc
         rpc.future { getSettings(agentId, options) }
 
     /** Change an agent's local settings. command / args / scratch_dirs / agy_app_data_dir / auto_title use null to clear to defaults. env_set adds or replaces variables and env_remove deletes names (values are write-only). Launch-affecting changes mark restart_required, or restart the running process when restart_if_running is true. */
-    public suspend fun updateSettings(agentId: String, name: String? = null, command: String? = null, args: List<String>? = null, envSet: Map<String, String>? = null, envRemove: List<String>? = null, restartIfRunning: Boolean? = null, scratchDirs: List<String>? = null, agyAppDataDir: String? = null, autoTitle: Boolean? = null, proxy: ProxySettingsInput? = null, options: CallOptions = CallOptions.DEFAULT): AgentSettingsResult =
-        rpc.unary(SERVICE_NAME, "update_settings", AgentsServiceUpdateSettingsRequest(agentId = agentId, name = name, command = command, args = args, envSet = envSet, envRemove = envRemove, restartIfRunning = restartIfRunning, scratchDirs = scratchDirs, agyAppDataDir = agyAppDataDir, autoTitle = autoTitle, proxy = proxy), serializer<AgentsServiceUpdateSettingsRequest>(), serializer<AgentSettingsResult>(), options.withInstance(boundInstance).withIdempotent(true))
+    public suspend fun updateSettings(agentId: String, name: String? = null, command: String? = null, args: List<String>? = null, envSet: Map<String, String>? = null, envRemove: List<String>? = null, restartIfRunning: Boolean? = null, scratchDirs: List<String>? = null, agyAppDataDir: String? = null, autoTitle: Boolean? = null, proxy: ProxySettingsInput? = null, validateCommand: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): AgentSettingsResult =
+        rpc.unary(SERVICE_NAME, "update_settings", AgentsServiceUpdateSettingsRequest(agentId = agentId, name = name, command = command, args = args, envSet = envSet, envRemove = envRemove, restartIfRunning = restartIfRunning, scratchDirs = scratchDirs, agyAppDataDir = agyAppDataDir, autoTitle = autoTitle, proxy = proxy, validateCommand = validateCommand), serializer<AgentsServiceUpdateSettingsRequest>(), serializer<AgentSettingsResult>(), options.withInstance(boundInstance).withIdempotent(true))
 
     /** [updateSettings] for Java. */
     @JvmOverloads
-    public fun updateSettingsAsync(agentId: String, name: String? = null, command: String? = null, args: List<String>? = null, envSet: Map<String, String>? = null, envRemove: List<String>? = null, restartIfRunning: Boolean? = null, scratchDirs: List<String>? = null, agyAppDataDir: String? = null, autoTitle: Boolean? = null, proxy: ProxySettingsInput? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<AgentSettingsResult> =
-        rpc.future { updateSettings(agentId, name, command, args, envSet, envRemove, restartIfRunning, scratchDirs, agyAppDataDir, autoTitle, proxy, options) }
+    public fun updateSettingsAsync(agentId: String, name: String? = null, command: String? = null, args: List<String>? = null, envSet: Map<String, String>? = null, envRemove: List<String>? = null, restartIfRunning: Boolean? = null, scratchDirs: List<String>? = null, agyAppDataDir: String? = null, autoTitle: Boolean? = null, proxy: ProxySettingsInput? = null, validateCommand: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<AgentSettingsResult> =
+        rpc.future { updateSettings(agentId, name, command, args, envSet, envRemove, restartIfRunning, scratchDirs, agyAppDataDir, autoTitle, proxy, validateCommand, options) }
 
     /** Add a custom agent that speaks ACP (adapted to AAP) or native AAP over stdio. The agent_id becomes part of composite session ids, so it must be new, without ':'. It starts disabled unless enabled is true. */
     public suspend fun addCustom(agentId: String, name: String, protocol: String, command: String, args: List<String>? = null, env: Map<String, String>? = null, enabled: Boolean? = null, proxy: ProxySettingsInput? = null, options: CallOptions = CallOptions.DEFAULT): AgentInfo =

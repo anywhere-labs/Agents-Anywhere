@@ -459,7 +459,8 @@ final class ConversationModel {
             guard isStreamLive, let snapAt = lastSnapshotReceivedAt, let resumeAt = lastForegroundResumeAt else {
                 return false
             }
-            return snapAt >= resumeAt
+            // Avoid `Date.>=` (weak-imported via `@backDeployed(before: iOS 27.2)` in Xcode 27.3 SDK; crashes on early iOS 27.2 betas).
+            return snapAt.timeIntervalSinceReferenceDate >= resumeAt.timeIntervalSinceReferenceDate
         }()
 
         if deviceTunnelPruned {

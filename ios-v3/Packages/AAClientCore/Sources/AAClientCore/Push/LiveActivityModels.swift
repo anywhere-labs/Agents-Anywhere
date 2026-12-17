@@ -217,21 +217,11 @@ public enum LiveActivityPrivacy {
         )
 
         if encrypted {
-            let genericDetail: String
-            switch phase {
-            case .waitingApproval:
-                genericDetail = "有待处理的确认请求，轻点打开查看"
-            case .completed:
-                genericDetail = "对话已完成，轻点打开查看"
-            case .error:
-                genericDetail = "对话运行遇到异常，轻点打开查看"
-            case .running:
-                genericDetail = "有新动态时自动提醒，轻点打开查看"
-            }
+            // Minimal, quiet encrypted display: strictly "已加密" with no verbose privacy slogans or empty placeholders.
             let state = SessionActivityState(
                 phase: phase,
-                title: "加密设备 · \(safeDeviceName)",
-                detail: genericDetail,
+                title: "已加密",
+                detail: nil,
                 todoDone: 0,
                 todoTotal: 0,
                 startedAtEpoch: startedAtEpoch,
@@ -391,6 +381,117 @@ public enum LiveActivityArbitrator {
         case .completed, .error:
             return 100
         }
+    }
+}
+
+// MARK: - Live Activity Lifecycle State-Machine Planner (Zero Deadlock / Zombie Protection)
+
+public struct LiveActivityTrackedSnapshot: Equatable, Sendable {
+    public var activeActivityID: String?
+    public var activeSessionKey: String?
+    public var activeContext: SessionActivityStaticContext?
+    public var activeState: SessionActivityState?
+    public var retainedEndedActivityID: String?
+
+    public init(
+        activeActivityID: String? = nil,
+        activeSessionKey: String? = nil,
+        activeContext: SessionActivityStaticContext? = nil,
+        activeState: SessionActivityState? = nil,
+        retainedEndedActivityID: String? = nil
+    ) {
+        self.activeActivityID = activeActivityID
+        self.activeSessionKey = activeSessionKey
+        self.activeContext = activeContext
+        self.activeState = activeState
+        self.retainedEndedActivityID = retainedEndedActivityID
+    }
+}
+
+public enum LiveActivityStartOrUpdatePlan: Equatable, Sendable {
+    /// Update the existing live `.active` Activity in-place.
+    case updateInPlace(activityID: String)
+    /// Dismiss any dead/retained/mismatched Activity IDs and request a fresh foreground Activity.
+    case replaceAndRequest(idsToEnd: [String])
+    /// Replacement or new request is required, but app is backgrounded (`Activity.request` is foreground-only).
+    case deferUntilForeground(idsToEnd: [String])
+}
+
+public enum LiveActivityLifecyclePlanner {
+    /// Decides whether `startOrUpdate` can safely update an existing Activity in-place or must
+    /// clean up stale/ended/retained IDs and call `Activity.request()` for a brand-new Live Activity.
+    ///
+    /// Critical invariants:
+    /// 1. NEVER calls `act.update` on a non-`.active` Activity (e.g., ended by APNs `event: "end"`,
+    ///    dismissed by user, or previously passed to `act.end(..., dismissalPolicy: .after(...))`).
+    /// 2. NEVER reuses an Activity whose tracked state is already terminal (`completed`/`error`).
+    /// 3. Always includes any lingering `retainedEndedActivityID` in `idsToEnd` when starting a new turn.
+    public static func planStartOrUpdate(
+        tracked: LiveActivityTrackedSnapshot,
+        targetKey: String,
+        targetContext: SessionActivityStaticContext,
+        isSystemActivityActive: Bool,
+        isAppForeground: Bool
+    ) -> LiveActivityStartOrUpdatePlan {
+        if let currentID = tracked.activeActivityID,
+           let currentCtx = tracked.activeContext,
+           isSystemActivityActive,
+           tracked.activeState?.phase.isTerminal != true
+        {
+            let staticMatches =
+                tracked.activeSessionKey == targetKey &&
+                currentCtx.deviceID == targetContext.deviceID &&
+                currentCtx.deviceName == targetContext.deviceName &&
+                currentCtx.deviceColor == targetContext.deviceColor &&
+                currentCtx.sessionID == targetContext.sessionID &&
+                currentCtx.encrypted == targetContext.encrypted &&
+                currentCtx.agentID == targetContext.agentID
+            if staticMatches {
+                return .updateInPlace(activityID: currentID)
+            }
+
+            let appearanceOnlyChange =
+                tracked.activeSessionKey == targetKey &&
+                currentCtx.deviceID == targetContext.deviceID &&
+                currentCtx.sessionID == targetContext.sessionID &&
+                currentCtx.encrypted == targetContext.encrypted &&
+                currentCtx.agentID == targetContext.agentID
+            if appearanceOnlyChange && !isAppForeground {
+                return .updateInPlace(activityID: currentID)
+            }
+        }
+
+        var idsToEnd: [String] = []
+        if let currentID = tracked.activeActivityID {
+            idsToEnd.append(currentID)
+        }
+        if let retainedID = tracked.retainedEndedActivityID, !idsToEnd.contains(retainedID) {
+            idsToEnd.append(retainedID)
+        }
+        return isAppForeground
+            ? .replaceAndRequest(idsToEnd: idsToEnd)
+            : .deferUntilForeground(idsToEnd: idsToEnd)
+    }
+
+    /// Returns `true` when a turn ending should dismiss the Live Activity immediately instead of
+    /// leaving a 5-minute「已完成」retention banner (viewing now, locally interrupted, or
+    /// cross-device manual interrupt recorded on/after this turn started).
+    public static func shouldDismissImmediatelyOnTurnEnd(
+        isViewingNow: Bool,
+        isLocallyInterrupted: Bool,
+        lastInterruptedAtEpoch: Double?,
+        turnStartedAtEpoch: Double
+    ) -> Bool {
+        if isViewingNow || isLocallyInterrupted {
+            return true
+        }
+        if let interruptedAt = lastInterruptedAtEpoch,
+           interruptedAt > 0,
+           interruptedAt >= turnStartedAtEpoch - 2.0
+        {
+            return true
+        }
+        return false
     }
 }
 

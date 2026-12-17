@@ -19,6 +19,7 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 全面修复 Windows 与多款内置 Agent 的安装、探测、登录态与模型网关兼容问题：受管 npm 一键安装与更新现始终使用内置可控 Node 与隔离 npm 运行时（不再依赖系统 Node / npm，同时修复 Windows 包装脚本误判导致安装假成功找不到程序的问题）；补齐 Goose 的 Windows 一键安装与更新、Amp 的 npm 安装与 Cursor CLI 版本检测及原生更新；限制并发版本探测并放宽 Windows 探测超时，检查更新缺少版本时按需补测；修复 Qoder 在 Windows 下重启冷启动水合与分叉失败、CodeBuddy 重启历史为空及未登录静默空回复、Qwen Code 不可用工作流切换与 Pi 小会话压缩报 500 错误；修复 Kimi Code 模型网关默认配置路径、MiniMax Code 恢复误判以及本机地址（如 `127.0.0.1`）模型网关配置误标为外部代理导致 Codex / OpenCode 误报未登录的问题，并修正 MiniMax、CodeBuddy 与 DSH 的登录状态检测。（[#1195](https://github.com/anywhere-labs/Agents-Anywhere/pull/1195)）
 - 修复 CodeBuddy 等 ACP v1 Agent 切换模型时因配置项缺少 `type` 字段报 `-32602` 错误的问题，并补齐 ACP v1 的 `fs/read_text_file` 反向文件读取能力，修复挂附件时 Agent 无法读取本地文件的问题。（[#1176](https://github.com/anywhere-labs/Agents-Anywhere/pull/1176)）
 - 修复 Windows 上扫描 Agent 版本时对 Electron / 桌面 GUI 类 `.exe`（如 `DSH NEXT.exe`）执行 `--version` 触发单实例激活、把最小化窗口拉回前台抢焦点的问题：探测前解析 PE 子系统头，对 Windows GUI 可执行文件自动跳过 `--version` 启动探测。
 - 优化 WorkBuddy 接入与 Windows Agent 一键更新稳定性：在 macOS / Windows 启用或连接已安装但未启动的 WorkBuddy 时，自动在后台拉起 WorkBuddy 桌面端并等待就绪（无界面环境自动安全跳过，无需先手动打开）；加固 Windows 下 Agent 一键更新与版本检测——PowerShell 更新前自动刷新系统与用户 `PATH` 并补齐目标程序所在目录（新装 Node.js 后无需重启桌面端即可更新），解包 `.cmd` 版本检测命令避免 `spawn EINVAL`，并修正自定义目录下 `claude.cmd`/`pi.cmd` 的 npm 来源识别避免误走原生自更新。
@@ -207,6 +208,7 @@
 ### Web 与 Desktop 界面
 
 - 修复桌面端、网页端与移动端嵌入对话界面中流式代码块周期性黑白频闪、长回复跨越分段/步骤阈值时闪烁重绘、输入框增高或步骤收起后滚动错位、运行中发送排队/插话消息出现闪现跳动，以及断线重连截断已翻阅历史记录的问题，并确保无论当前浏览位置在哪，发送消息都会平滑滚动至对话最底部。（[#1198](https://github.com/anywhere-labs/Agents-Anywhere/pull/1198)）
+- 在「安装 Agent」弹窗底部恢复「已经装好了？」程序路径填写区域：支持输入完整路径（支持 `/`、`~` 与 Windows 盘符路径）并在设备上校验可执行性后立即生效，使安装未找到程序时的「填在下面」引导形成闭环。（[#1195](https://github.com/anywhere-labs/Agents-Anywhere/pull/1195)）
 - 重构桌面端外部链接登录确认页与非官方更新提示弹窗的界面样式，采用无边框摘要卡片与克制的语义提示层次，去掉重复的「非官方服务」标签并统一全宽按钮排版，同时修复页面加载时的状态闪烁。（[#1188](https://github.com/anywhere-labs/Agents-Anywhere/pull/1188)）
 - 修复移动端内嵌工作区文件列表与文件预览中点击「下载」无响应的问题，改为调用原生下载与系统分享保存流程。（[#1181](https://github.com/anywhere-labs/Agents-Anywhere/pull/1181)）
 - 优化对话与 Markdown 文件预览中的表格排版与移动端交互：改用单层圆角细线卡片与清晰的深浅色表头底色，消除双层边框套娃与长路径/代码挤压中文列的问题；新增左右边缘渐隐与滑动提示、移动端一键复制表格（走原生剪贴板与触感反馈）；同时修复 Android System WebView 144+ 下工作区弹窗内按住表格无法上下滚动文档的滚动链阻断问题，并新增横向滚动手势锁定信号以配合移动端侧边栏抽屉避让。（[#1178](https://github.com/anywhere-labs/Agents-Anywhere/pull/1178)）
@@ -305,6 +307,7 @@
 
 ### Android
 
+- 修复对话页流式输出时文字偶发倒退闪回、发送消息时收起键盘后页面掉到键盘后方或被来回拉扯、输入框多行增高与审批卡片展开引起抖动或短对话跳动，以及向上惯性滑动加载更早消息时页面猛跳或加载失败后持续转圈的问题。（[#1197](https://github.com/anywhere-labs/Agents-Anywhere/pull/1197)）
 - 支持在对话工作区文件列表与预览中点击「下载」直接分段拉取设备文件（10 MB 上限）并呼起系统分享保存面板。（[#1181](https://github.com/anywhere-labs/Agents-Anywhere/pull/1181)）
 - 优化对话中宽表格与代码块的横向滑动体验：查看宽表格右侧列后，从屏幕左边缘向右滑回首列时侧边栏抽屉与平板收起态边缘手势会自动让位不再误拖出（滑回最左列后恢复正常拖出侧边栏），同时收紧手机端左侧抽屉触发区宽度以减少对首列内容的侵入。（[#1180](https://github.com/anywhere-labs/Agents-Anywhere/pull/1180)）
 - 配对成功后，「端到端加密连接已建立」前面显示对勾图标，不再显示问号。（[#1153](https://github.com/anywhere-labs/Agents-Anywhere/pull/1153)）
@@ -334,6 +337,7 @@
 
 ### iOS
 
+- 修复在部分早期测试版 iOS 27.2 设备上冷启动渲染侧边栏或从后台恢复时直接闪退的问题；修复点击推送通知后直接闪退的问题，并补齐冷启动点通知时的自动跳转暂存；登录账号或回到前台且所连服务器支持推送时自动按系统授权状态申请通知权限或静默续登推送令牌；修复灵动岛在任务完成留存期、跨设备手动打断或快速切换对话后卡在「已完成」无法重新上岛的状态机死锁，配合后台 Todo 进度与打断收起推送；同时将端到端加密设备的灵动岛与锁屏卡片精简为无边框终端提示符 `>_` 图标与「已加密」极简视图，移除冗长的隐私提示标语与空占位。（[#1185](https://github.com/anywhere-labs/Agents-Anywhere/pull/1185)）
 - 补齐灵动岛后台 Todo 进度实时推送与跨设备打断静默收起：设备端自动节流上报待办进度与当前步骤给服务端以实时刷新锁屏与灵动岛，在其他设备手动打断对话时静默立即收起灵动岛（不再弹出普通通知或残留「已完成」状态），同时将端到端加密设备的灵动岛文案精简为仅显示「已加密」。（[#1186](https://github.com/anywhere-labs/Agents-Anywhere/pull/1186)）
 - 修复紧凑模式与折叠屏外屏切后台返回后黑屏、对话与新建对话页选择本地文件点「打开」无响应（并补齐读取失败提示），以及工作区文件面板点击「下载」无响应的问题（现分段拉取文件并呼起系统分享保存面板，支持 10 MB 上限保护）。（[#1181](https://github.com/anywhere-labs/Agents-Anywhere/pull/1181)）
 - 修复在对话中右滑回滚已横向滑动的宽表格或代码块时容易误拉出侧边栏的问题：当触点位于尚未滑回最左列的横向滚动区域内时，左边缘右滑会先让表格或代码块自然滑回第一列，滑到底后再右滑则照常打开侧边栏。（[#1179](https://github.com/anywhere-labs/Agents-Anywhere/pull/1179)）

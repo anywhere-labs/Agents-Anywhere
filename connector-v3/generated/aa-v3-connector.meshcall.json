@@ -8803,6 +8803,9 @@
                       "type": "null"
                     }
                   ]
+                },
+                "validate_command": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -8851,7 +8854,8 @@
             "scratch_dirs",
             "agy_app_data_dir",
             "auto_title",
-            "proxy"
+            "proxy",
+            "validate_command"
           ],
           "response": {
             "module": "typescript",

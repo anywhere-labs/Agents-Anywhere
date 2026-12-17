@@ -15,7 +15,6 @@ import path from "node:path";
 import { gunzipSync } from "node:zlib";
 
 import { compactEnv } from "../../common/network-proxy.js";
-import { findExecutable } from "../../common/executable.js";
 import { resolveWindowsSpawnCommand } from "@anywhere-labs/aap/adapters";
 
 export const NPM_MIRROR_REGISTRY = "https://registry.npmmirror.com";
@@ -67,6 +66,13 @@ export const MANAGED_TOOLS_CATALOG_FOLDERS: readonly string[] = [
   "~/.agents-anywhere/tools/bin",
   "~/.agents-anywhere/tools/node_modules/.bin",
 ];
+
+/** Managed runtime bin folder holding AA-controlled `node`, `npm`, and `npx` shims. */
+export const MANAGED_RUNTIME_BIN_CATALOG_FOLDER = "~/.agents-anywhere/tools/.runtime-bin";
+
+export function resolveManagedRuntimeBinDir(homeDir: string = os.homedir()): string {
+  return path.join(resolveManagedToolsRoot(homeDir), ".runtime-bin");
+}
 
 export function isManagedToolsPath(filePath: string | null | undefined): boolean {
   if (!filePath) return false;
@@ -361,6 +367,81 @@ function ensureManagedNodeShim(toolsRoot: string, platform: NodeJS.Platform): st
   return runtimeBinDir;
 }
 
+/**
+ * Writes self-contained `npm` and `npx` shims under `<toolsRoot>/.runtime-bin/` backed by our own
+ * controlled Node/Electron runtime and `<toolsRoot>/.npm-runtime/bin/{npm,npx}-cli.js` so managed
+ * installs and `npx`-based adapters (e.g. `amp-acp`) never depend on system Node/npm.
+ */
+export function ensureManagedNpmRuntimeShims(
+  toolsRoot: string,
+  runtimeBinDir: string,
+  platform: NodeJS.Platform = process.platform,
+): void {
+  const runtimeBin = path.join(toolsRoot, ".npm-runtime", "bin");
+  const execPath = process.execPath;
+  const electron = isElectronRuntime();
+  const pairs: ReadonlyArray<readonly [string, string]> = [
+    ["npm", path.join(runtimeBin, "npm-cli.js")],
+    ["npx", path.join(runtimeBin, "npx-cli.js")],
+  ];
+
+  for (const [name, cliJs] of pairs) {
+    if (!existsSync(cliJs)) continue;
+    if (platform === "win32") {
+      const shimPath = path.join(runtimeBinDir, `${name}.cmd`);
+      const lines = [
+        "@ECHO OFF",
+        "SETLOCAL",
+        ...(electron ? ['SET "ELECTRON_RUN_AS_NODE=1"'] : []),
+        `SET "PATH=${runtimeBinDir};%PATH%"`,
+        `"${execPath}" "${cliJs}" %*`,
+        "EXIT /B %ERRORLEVEL%",
+        "",
+      ];
+      writeFileSync(shimPath, lines.join("\r\n"), "utf8");
+    } else {
+      const shimPath = path.join(runtimeBinDir, name);
+      const qExec = `'${execPath.replace(/'/gu, "'\\''")}'`;
+      const qCli = `'${cliJs.replace(/'/gu, "'\\''")}'`;
+      const qBin = `'${runtimeBinDir.replace(/'/gu, "'\\''")}'`;
+      const body = electron
+        ? `#!/bin/sh\nPATH=${qBin}:"$PATH" ELECTRON_RUN_AS_NODE=1 exec ${qExec} ${qCli} "$@"\n`
+        : `#!/bin/sh\nPATH=${qBin}:"$PATH" exec ${qExec} ${qCli} "$@"\n`;
+      writeFileSync(shimPath, body, { encoding: "utf8", mode: 0o755 });
+      chmodSync(shimPath, 0o755);
+    }
+  }
+}
+
+const ISOLATED_NPM_ENV_KEYS = new Set([
+  "npm_config_prefix",
+  "npm_config_global",
+  "npm_config_userconfig",
+  "npm_config_globalconfig",
+  "npm_config_registry",
+]);
+
+/**
+ * Strips user-level `NPM_CONFIG_*` overrides (such as custom global prefixes or broken registries)
+ * so AA-managed installs always land deterministically inside `~/.agents-anywhere/tools/`.
+ */
+export function sanitizeManagedNpmEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(env)) {
+    if (ISOLATED_NPM_ENV_KEYS.has(k.toLowerCase())) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+function ensureManagedNpmrc(toolsRoot: string): string {
+  const npmrcPath = path.join(toolsRoot, ".npmrc");
+  if (!existsSync(npmrcPath)) {
+    writeFileSync(npmrcPath, "# Managed by Agents Anywhere — isolates tool installs from user ~/.npmrc\n", "utf8");
+  }
+  return npmrcPath;
+}
+
 function prependPath(env: NodeJS.ProcessEnv, dir: string, platform: NodeJS.Platform): NodeJS.ProcessEnv {
   const sep = platform === "win32" ? ";" : ":";
   const pathKey =
@@ -453,21 +534,31 @@ export function syncManagedToolWrappers(
 
   const entries = readdirSync(dotBin);
   if (platform === "win32") {
+    const cmdBases = new Set(
+      entries.filter((n) => n.toLowerCase().endsWith(".cmd")).map((n) => n.slice(0, -4).toLowerCase()),
+    );
     for (const name of entries) {
-      if (!name.toLowerCase().endsWith(".cmd")) continue;
-      const target = path.join(dotBin, name);
-      const wrapper = path.join(binDir, name);
-      // Only fall back to the Electron-backed `.runtime-bin\node.cmd` shim when system `node.exe`
-      // is absent from PATH — preferring real console `node.exe` avoids GUI-subsystem console popups.
-      const body = [
-        "@ECHO OFF",
-        "SETLOCAL",
-        `WHERE node.exe >NUL 2>NUL || SET "PATH=%PATH%;${runtimeBinDir}"`,
-        `CALL "${target}" %*`,
-        "EXIT /B %ERRORLEVEL%",
-        "",
-      ].join("\r\n");
-      writeFileSync(wrapper, body, "utf8");
+      const lower = name.toLowerCase();
+      if (lower.endsWith(".cmd")) {
+        const target = path.join(dotBin, name);
+        const wrapper = path.join(binDir, name);
+        // Prefer real console `node.exe` when present on PATH; fall back to our controlled
+        // `.runtime-bin\node.cmd` (`ELECTRON_RUN_AS_NODE=1`) whenever system Node is absent.
+        const body = [
+          "@ECHO OFF",
+          "SETLOCAL",
+          `WHERE node.exe >NUL 2>NUL || SET "PATH=%PATH%;${runtimeBinDir}"`,
+          `CALL "${target}" %*`,
+          "EXIT /B %ERRORLEVEL%",
+          "",
+        ].join("\r\n");
+        writeFileSync(wrapper, body, "utf8");
+      } else if (lower.endsWith(".exe") && !cmdBases.has(lower.slice(0, -4))) {
+        const target = path.join(dotBin, name);
+        const wrapper = path.join(binDir, `${name.slice(0, -4)}.cmd`);
+        const body = ["@ECHO OFF", `"${target}" %*`, ""].join("\r\n");
+        writeFileSync(wrapper, body, "utf8");
+      }
     }
     return;
   }
@@ -621,7 +712,11 @@ function registryHostLabel(registry: string): string {
  */
 export async function runManagedNpmInstall(options: RunManagedNpmInstallOptions): Promise<ManagedNpmInstallResult> {
   const platform = options.platform ?? process.platform;
-  const toolsRoot = resolveManagedToolsRoot(options.homeDir);
+  const envHome =
+    platform === "win32"
+      ? options.env?.USERPROFILE?.trim() || options.env?.HOME?.trim()
+      : options.env?.HOME?.trim() || options.env?.USERPROFILE?.trim();
+  const toolsRoot = resolveManagedToolsRoot(options.homeDir ?? envHome ?? os.homedir());
   const fetchImpl = options.fetchImpl ?? fetch;
   const emit = (event: ManagedNpmProgressEvent) => {
     try {
@@ -633,13 +728,14 @@ export async function runManagedNpmInstall(options: RunManagedNpmInstallOptions)
 
   emit({ stage: "preparing", progress: 8 });
   ensureToolsPackageJson(toolsRoot);
+  const managedNpmrc = ensureManagedNpmrc(toolsRoot);
 
-  const baseEnv: NodeJS.ProcessEnv = { ...(options.env ?? process.env) };
+  // Always run managed installs with AA's own controlled Node/Electron runtime + bootstrapped
+  // pure-JS npm CLI under `~/.agents-anywhere/tools/.npm-runtime/`, isolated from user `~/.npmrc`
+  // and uncontrolled system `node`/`npm.cmd` installations.
+  const baseEnv: NodeJS.ProcessEnv = sanitizeManagedNpmEnv(options.env ?? process.env);
   const runtimeBinDir = ensureManagedNodeShim(toolsRoot, platform);
-  const hasSystemNode = Boolean(findExecutable(["node"], { env: baseEnv, platform }));
-  const systemNpm = hasSystemNode ? findExecutable(["npm"], { env: baseEnv, platform }) : undefined;
-
-  const childEnv = hasSystemNode ? baseEnv : prependPath(baseEnv, runtimeBinDir, platform);
+  const childEnv = prependPath(baseEnv, runtimeBinDir, platform);
 
   emit({ stage: "probing_registry", progress: 18 });
   const { primary, fallbacks } = await selectFastestNpmRegistry({
@@ -660,37 +756,35 @@ export async function runManagedNpmInstall(options: RunManagedNpmInstallOptions)
       return { exitCode: null, output: lastResult.output, error: "install cancelled" };
     }
     const host = registryHostLabel(registry);
-    let spawnCommand: string;
-    let spawnPrefixArgs: string[];
     let execEnv = childEnv;
 
-    if (systemNpm) {
-      spawnCommand = systemNpm;
-      spawnPrefixArgs = [];
-    } else {
+    const cachedNpmCli = path.join(toolsRoot, ".npm-runtime", "bin", "npm-cli.js");
+    if (!existsSync(cachedNpmCli)) {
       emit({ stage: "bootstrapping_runtime", progress: 30, detail: host });
-      let npmCliJs: string;
-      try {
-        npmCliJs = await ensureBootstrappedNpmCli({
-          toolsRoot,
-          registry,
-          fetchImpl,
-          ...(options.signal ? { signal: options.signal } : {}),
-        });
-      } catch (err) {
-        lastResult = {
-          exitCode: 1,
-          output: lastResult.output,
-          error: err instanceof Error ? err.message : String(err),
-          registry,
-        };
-        continue;
-      }
-      spawnCommand = process.execPath;
-      spawnPrefixArgs = [npmCliJs];
-      if (isElectronRuntime()) {
-        execEnv = { ...childEnv, ELECTRON_RUN_AS_NODE: "1" };
-      }
+    }
+    let npmCliJs: string;
+    try {
+      npmCliJs = await ensureBootstrappedNpmCli({
+        toolsRoot,
+        registry,
+        fetchImpl,
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+    } catch (err) {
+      lastResult = {
+        exitCode: 1,
+        output: lastResult.output,
+        error: err instanceof Error ? err.message : String(err),
+        registry,
+      };
+      continue;
+    }
+    ensureManagedNpmRuntimeShims(toolsRoot, runtimeBinDir, platform);
+
+    const spawnCommand = process.execPath;
+    const spawnPrefixArgs = [npmCliJs];
+    if (isElectronRuntime()) {
+      execEnv = { ...childEnv, ELECTRON_RUN_AS_NODE: "1" };
     }
 
     const npmArgs = [
@@ -698,6 +792,8 @@ export async function runManagedNpmInstall(options: RunManagedNpmInstallOptions)
       "install",
       "--prefix",
       toolsRoot,
+      "--userconfig",
+      managedNpmrc,
       "--registry",
       registry,
       "--no-audit",

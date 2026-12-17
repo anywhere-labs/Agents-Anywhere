@@ -65,6 +65,18 @@ public struct SessionInterruptTracker: Sendable {
         markedAtByKey.removeValue(forKey: Self.key(deviceID: deviceID, sessionID: sessionID))
     }
 
+    /// Non-consuming check for whether the session was manually interrupted within the last 15 seconds.
+    public func isRecentlyInterrupted(
+        deviceID: String,
+        sessionID: String,
+        now: Date = Date()
+    ) -> Bool {
+        let k = Self.key(deviceID: deviceID, sessionID: sessionID)
+        guard let ts = markedAtByKey[k] else { return false }
+        let elapsed = now.timeIntervalSince(ts)
+        return elapsed >= 0 && elapsed < Self.suppressWindowSeconds
+    }
+
     /// Consumes and returns `true` when the session was manually interrupted within the last 15 seconds.
     @discardableResult
     public mutating func consumeIfRecent(

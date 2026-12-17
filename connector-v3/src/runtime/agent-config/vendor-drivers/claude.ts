@@ -98,16 +98,16 @@ export const claudeDriver: NativeAgentDriver = {
 
     let mode: AgentConfigMode = "unconfigured";
     let warning: string | null = null;
-    if (isProxy) {
-      mode = "external_proxy";
-      warning = `Points to local proxy ${rawUrl}. Apply a direct Profile or restore original settings.`;
-    } else if (
+    if (
       managed &&
       rawUrl &&
       normalizeBaseUrl(rawUrl) === normalizeBaseUrl(managed.baseUrl) &&
       (!managed.keyFingerprint || !fp || managed.keyFingerprint === fp)
     ) {
       mode = "aa_profile";
+    } else if (isProxy) {
+      mode = "external_proxy";
+      warning = `Points to local proxy ${rawUrl}. Apply a direct Profile or restore original settings.`;
     } else if (rawUrl || rawKey) {
       mode = "custom_external";
     } else if (hasClaudeOfficialLogin(ctx)) {
@@ -124,7 +124,7 @@ export const claudeDriver: NativeAgentDriver = {
       key_fingerprint: fp,
       default_model: rawModel || null,
       models: mode === "aa_profile" && managed?.models.length ? managed.models : models,
-      proxy_url: isProxy ? rawUrl : null,
+      proxy_url: mode === "external_proxy" ? rawUrl : null,
       warning,
     });
   },
