@@ -682,3 +682,56 @@ func bridgeQueueCoalescesItemUpserts() {
     let barrierBatch = queue.flushIfReady()
     #expect(barrierBatch?["messages"]?.arrayValue?.count == 3)
 }
+
+@Test func aapSessionDecodesCodexProviderLockAndLegacyPayloadsCleanly() throws {
+    let lockedJSON = """
+    {
+      "id": "codex:t-1",
+      "agent": { "id": "codex", "title": "Codex" },
+      "title": "Old AA Thread",
+      "cwd": "/tmp/repo",
+      "status": "idle",
+      "created_at": "2026-12-16T00:00:00Z",
+      "updated_at": "2026-12-16T00:00:10Z",
+      "capabilities": {
+        "send": { "supported": true, "available": false, "reason": "model_provider_not_configured" },
+        "fork": { "supported": true, "available": true }
+      },
+      "ext": {
+        "codex/thread_model_provider": "aa",
+        "codex/active_model_provider": "custom",
+        "codex/available_model_providers": [
+          { "id": "custom", "name": "custom" },
+          { "id": "openai", "name": "OpenAI" }
+        ]
+      }
+    }
+    """
+    let locked = try JSONDecoder().decode(AAPSession.self, from: Data(lockedJSON.utf8))
+    #expect(locked.isProviderUnavailable == true)
+    #expect(locked.providerLock?.threadProvider == "aa")
+    #expect(locked.providerLock?.activeProvider == "custom")
+    #expect(locked.providerLock?.availableProviders == [
+        AAPProviderOption(id: "custom", name: "custom"),
+        AAPProviderOption(id: "openai", name: "OpenAI"),
+    ])
+
+    // Backward-compat: older payloads missing ext decode without error.
+    let legacyJSON = """
+    {
+      "id": "codex:t-2",
+      "agent": { "id": "codex", "title": "Codex" },
+      "title": "Legacy Locked",
+      "status": "idle",
+      "created_at": "2026-12-16T00:00:00Z",
+      "updated_at": "2026-12-16T00:00:10Z",
+      "capabilities": {
+        "send": { "supported": true, "available": false, "reason": "model_provider_not_configured" }
+      }
+    }
+    """
+    let legacy = try JSONDecoder().decode(AAPSession.self, from: Data(legacyJSON.utf8))
+    #expect(legacy.isProviderUnavailable == true)
+    #expect(legacy.providerLock?.threadProvider == nil)
+    #expect(legacy.providerLock?.availableProviders.isEmpty == true)
+}

@@ -402,6 +402,10 @@
           ],
           "description": "Side panel layout saved with this conversation on the device (from `aa/layout`)."
         },
+        "provider_lock": {
+          "$ref": "#/definitions/SessionProviderLock",
+          "description": "Populated when the session's recorded model provider is not configured in the agent (e.g. Codex)."
+        },
         "forked_from": {
           "type": "object",
           "properties": {
@@ -713,6 +717,41 @@
       "required": [
         "id",
         "kind"
+      ]
+    },
+    "SessionProviderLock": {
+      "type": "object",
+      "properties": {
+        "thread_provider": {
+          "type": "string"
+        },
+        "active_provider": {
+          "type": "string"
+        },
+        "available_providers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SessionProviderOption"
+          }
+        }
+      },
+      "required": [
+        "available_providers"
+      ]
+    },
+    "SessionProviderOption": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
       ]
     },
     "Message": {

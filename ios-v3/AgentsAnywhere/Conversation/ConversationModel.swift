@@ -253,12 +253,14 @@ final class ConversationModel {
     var isUploadingAttachment = false
     var isReloading = false
     var isCompacting = false
+    var isContinuingWithProvider = false
     var errorBanner: String?
     var isAtBottom = true
     var onSessionTitleChanged: ((String?) -> Void)?
     private var commandsFetchTask: Task<Void, Never>?
     private var fetchedCommands: [AAPCommand]?
     var onNotice: ((String, String) -> Void)?
+    var onOpenContinuedSession: ((String) -> Void)?
     var onLiveActivityRelevantChange: (() -> Void)?
 
     let draft = ComposerDraft()
@@ -334,6 +336,15 @@ final class ConversationModel {
     var isLockedByOtherWriter: Bool {
         guard let sendCap = session?.capabilities["send"] else { return false }
         return sendCap.supported && !sendCap.available && sendCap.reason == "locked_by_other_writer"
+    }
+
+    /// True when the session's recorded model provider is not configured in the agent (e.g. Codex).
+    var isProviderUnavailable: Bool {
+        session?.isProviderUnavailable ?? false
+    }
+
+    var providerLock: AAPProviderLock? {
+        session?.providerLock
     }
 
     /// Running (`turn_running`) and pending approvals (`waiting_interaction`) are NOT read-only states.
@@ -1033,6 +1044,29 @@ final class ConversationModel {
             let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
             let notice = try await sessions.runCommand(sessionID: sessionID, commandID: "compact", args: instructions)
             onNotice?(notice ?? "正在压缩上下文…", "info")
+        } catch {
+            errorBanner = error.localizedDescription
+        }
+    }
+
+    func continueWithProvider(providerID: String, providerName: String) async {
+        guard !isContinuingWithProvider else { return }
+        isContinuingWithProvider = true
+        errorBanner = nil
+        defer { isContinuingWithProvider = false }
+        do {
+            let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
+            let res = try await sessions.runAction(
+                sessionID: sessionID,
+                actionID: "continue_with_provider",
+                input: providerID
+            )
+            if let createdID = res.objectValue?["created_session"]?.objectValue?["id"]?.stringValue,
+               !createdID.isEmpty {
+                appModel.refreshSessionLists()
+                onNotice?("已使用 \(providerName) 创建续聊", "success")
+                onOpenContinuedSession?(createdID)
+            }
         } catch {
             errorBanner = error.localizedDescription
         }

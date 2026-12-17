@@ -974,6 +974,17 @@ export interface PreparedAgent {
   expires_at: Instant
 }
 
+export interface SessionProviderOption {
+  id: string
+  name: string
+}
+
+export interface SessionProviderLock {
+  thread_provider?: string
+  active_provider?: string
+  available_providers: SessionProviderOption[]
+}
+
 export interface Session {
   id: ID
   title: string
@@ -989,6 +1000,8 @@ export interface Session {
   commands?: CommandDescriptorView[]
   /** Side panel layout saved with this conversation on the device (from `aa/layout`). */
   layout?: SessionLayout | null
+  /** Populated when the session's recorded model provider is not configured in the agent (e.g. Codex). */
+  provider_lock?: SessionProviderLock
   forked_from?: { session_id: ID; message_id: ID }
 }
 

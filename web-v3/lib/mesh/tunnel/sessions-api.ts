@@ -438,28 +438,47 @@ export async function compactSession(
   })
 }
 
+export async function runSessionAction(
+  host: TunnelRpcHost,
+  device: TunnelDeviceNamedRef,
+  id: string,
+  actionId: string,
+  input?: string,
+  options?: { timeoutMs?: number }
+): Promise<{ session?: Session; created_session?: Session; deleted?: boolean; notice?: string }> {
+  return host.withRefresh(device, async (mesh) => {
+    const res = await connectAapWeb(mesh, { instance: device.id }).runSessionAction(
+      {
+        session_id: id,
+        action_id: actionId,
+        ...(input !== undefined ? { input } : {}),
+      },
+      { timeoutMs: options?.timeoutMs ?? 60_000 }
+    )
+    const deviceMeta = { id: device.id, name: device.name ?? device.id }
+    return {
+      ...(res.session ? { session: mapAapSession(res.session, deviceMeta) } : {}),
+      ...(res.created_session ? { created_session: mapAapSession(res.created_session, deviceMeta) } : {}),
+      ...(res.deleted ? { deleted: true } : {}),
+      ...(res.notice ? { notice: res.notice } : {}),
+    }
+  })
+}
+
 export async function reloadSession(
   host: TunnelRpcHost,
   device: TunnelDeviceNamedRef,
   id: string,
   options?: { silent?: boolean }
 ): Promise<{ session?: Session; notice?: string }> {
-  return host.withRefresh(device, async (mesh) => {
-    const res = await connectAapWeb(mesh, { instance: device.id }).runSessionAction(
-      {
-        session_id: id,
-        action_id: "reload",
-        ...(options?.silent ? { input: "poll" } : {}),
-      },
-      { timeoutMs: options?.silent ? 15_000 : 60_000 }
-    )
-    return {
-      ...(res.session
-        ? { session: mapAapSession(res.session, { id: device.id, name: device.name ?? device.id }) }
-        : {}),
-      ...(res.notice ? { notice: res.notice } : {}),
-    }
-  })
+  return runSessionAction(
+    host,
+    device,
+    id,
+    "reload",
+    options?.silent ? "poll" : undefined,
+    { timeoutMs: options?.silent ? 15_000 : 60_000 }
+  )
 }
 
 export async function steerQueued(

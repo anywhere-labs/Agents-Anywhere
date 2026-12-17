@@ -75,12 +75,49 @@ export function generateInitialSortKeys(count: number): string[] {
   if (count < 0 || !Number.isInteger(count)) {
     throw new RangeError(`count must be a non-negative integer, got ${count}`);
   }
+  if (count === 0) return [];
+  // Last character is restricted to `1..61` (never `'0'`) so every generated key preserves the
+  // fractional-indexing invariant; preceding digits span full base-62 (`0..61`). Choosing the
+  // smallest width with at least `2 * count + 2` slots keeps keys short (1-3 chars for tens of
+  // thousands of items) and leaves room for midpoint inserts without immediate length growth.
+  const lastSpan = BASE - 1;
+  let width = 1;
+  let totalSlots = lastSpan;
+  while (totalSlots < count * 2 + 2) {
+    width += 1;
+    totalSlots *= BASE;
+  }
   const keys: string[] = [];
-  let prev: string | null = null;
   for (let i = 0; i < count; i += 1) {
-    const key = midpoint(prev, null);
-    keys.push(key);
-    prev = key;
+    const slot = Math.floor(((i + 1) * totalSlots) / (count + 1));
+    const lastDigit = (slot % lastSpan) + 1;
+    let rem = Math.floor(slot / lastSpan);
+    let prefix = "";
+    for (let d = 0; d < width - 1; d += 1) {
+      prefix = ALPHABET[rem % BASE]! + prefix;
+      rem = Math.floor(rem / BASE);
+    }
+    keys.push(prefix + ALPHABET[lastDigit]!);
   }
   return keys;
+}
+
+/**
+ * Given existing rows ordered by `sort_key ASC`, locates the `(prevKey, nextKey)` bracket where a
+ * newly discovered session with `updatedAt` belongs in `updated_at DESC` order (immediately before
+ * the first existing row that is strictly older than `updatedAt`).
+ */
+export function findChronologicalSortBracket(
+  rows: ReadonlyArray<{ sort_key: string; updated_at: string }>,
+  updatedAt: string,
+): { prevKey: string | null; nextKey: string | null } {
+  if (rows.length === 0) return { prevKey: null, nextKey: null };
+  const idx = rows.findIndex((r) => r.updated_at < updatedAt);
+  if (idx === -1) {
+    return { prevKey: rows[rows.length - 1]!.sort_key, nextKey: null };
+  }
+  return {
+    prevKey: idx > 0 ? rows[idx - 1]!.sort_key : null,
+    nextKey: rows[idx]!.sort_key,
+  };
 }

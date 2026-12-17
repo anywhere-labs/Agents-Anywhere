@@ -7,6 +7,7 @@ import dev.agentsanywhere.v3.core.str
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -179,8 +180,51 @@ data class AapSession(
     val lastInterruptedAt: String?
         get() = ext?.get("aa/last_interrupted_at").str?.trim()?.takeIf { it.isNotEmpty() }
 
+    /** True when the session's recorded model provider is not configured in the agent (e.g. Codex). */
+    val isProviderUnavailable: Boolean
+        get() {
+            val sendCap = capabilities["send"] ?: return false
+            return sendCap.supported && !sendCap.available && sendCap.reason == "model_provider_not_configured"
+        }
+
+    /** Optional Codex provider-lock metadata projected via `ext["codex/..."]` (null on older Connectors or unlocked sessions). */
+    val providerLock: AapProviderLock?
+        get() {
+            val threadProvider = ext?.get("codex/thread_model_provider").str?.trim()?.takeIf { it.isNotEmpty() }
+            if (!isProviderUnavailable && threadProvider == null) return null
+            val activeProvider = ext?.get("codex/active_model_provider").str?.trim()?.takeIf { it.isNotEmpty() }
+            val seen = HashSet<String>()
+            val options = ArrayList<AapProviderOption>()
+            val rawArr = ext?.get("codex/available_model_providers") as? JsonArray
+            if (rawArr != null) {
+                for (el in rawArr) {
+                    val obj = el as? JsonObject ?: continue
+                    val id = obj["id"].str?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                    if (!seen.add(id)) continue
+                    val name = obj["name"].str?.trim()?.takeIf { it.isNotEmpty() } ?: id
+                    options.add(AapProviderOption(id = id, name = name))
+                }
+            }
+            return AapProviderLock(
+                threadProvider = threadProvider,
+                activeProvider = activeProvider,
+                availableProviders = options,
+            )
+        }
+
     fun capabilityAvailable(key: String): Boolean = capabilities[key]?.isAvailable == true
 }
+
+data class AapProviderOption(
+    val id: String,
+    val name: String,
+)
+
+data class AapProviderLock(
+    val threadProvider: String?,
+    val activeProvider: String?,
+    val availableProviders: List<AapProviderOption>,
+)
 
 /** Strictly host-path content parts (zero Base64 frames on the AAP wire). */
 @Serializable

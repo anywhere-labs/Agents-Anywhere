@@ -740,6 +740,11 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         conv.onNotice = { [weak self] message, tone in
             self?.overlays.presentToast(message: message, tone: tone)
         }
+        conv.onOpenContinuedSession = { [weak self] newSessionID in
+            guard let self else { return }
+            self.model.destination = .conversation(deviceID: deviceID, sessionID: newSessionID)
+            self.configure(for: self.model.destination)
+        }
         conv.onLiveActivityRelevantChange = { [weak self] in
             self?.model.syncLiveActivity()
         }

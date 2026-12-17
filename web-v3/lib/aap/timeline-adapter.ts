@@ -122,6 +122,7 @@ export function mapAapSession(
   device: { id: string; name: string }
 ): Session {
   const layout = readSessionLayout(aap.ext?.["aa/layout"])
+  const providerLock = readSessionProviderLock(aap.ext, aap.capabilities)
   return {
     id: aap.id,
     title: aap.title,
@@ -136,6 +137,7 @@ export function mapAapSession(
     ...(aap.capabilities ? { capabilities: aap.capabilities } : {}),
     ...(aap.commands?.length ? { commands: aap.commands } : {}),
     ...(layout ? { layout } : {}),
+    ...(providerLock ? { provider_lock: providerLock } : {}),
     ...(aap.forked_from
       ? {
           forked_from: {
@@ -144,6 +146,44 @@ export function mapAapSession(
           },
         }
       : {}),
+  }
+}
+
+function readSessionProviderLock(
+  ext: Record<string, unknown> | undefined,
+  capabilities: AapSession["capabilities"] | undefined
+): Session["provider_lock"] | undefined {
+  const rawThreadProvider =
+    typeof ext?.["codex/thread_model_provider"] === "string"
+      ? ext["codex/thread_model_provider"].trim()
+      : ""
+  const rawActiveProvider =
+    typeof ext?.["codex/active_model_provider"] === "string"
+      ? ext["codex/active_model_provider"].trim()
+      : ""
+  const rawAvailable = Array.isArray(ext?.["codex/available_model_providers"])
+    ? ext["codex/available_model_providers"]
+    : []
+  const available: Array<{ id: string; name: string }> = []
+  const seen = new Set<string>()
+  for (const item of rawAvailable) {
+    if (!item || typeof item !== "object") continue
+    const rec = item as { id?: unknown; name?: unknown }
+    const id = typeof rec.id === "string" ? rec.id.trim() : ""
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    const name = typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : id
+    available.push({ id, name })
+  }
+  const lockedByReason =
+    capabilities?.send?.supported === true &&
+    capabilities.send.available === false &&
+    capabilities.send.reason === "model_provider_not_configured"
+  if (!lockedByReason && !rawThreadProvider) return undefined
+  return {
+    ...(rawThreadProvider ? { thread_provider: rawThreadProvider } : {}),
+    ...(rawActiveProvider ? { active_provider: rawActiveProvider } : {}),
+    available_providers: available,
   }
 }
 

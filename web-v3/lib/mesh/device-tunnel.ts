@@ -792,6 +792,16 @@ export class DeviceTunnelManager {
     return sessionsApi.compactSession(this.rpcHost, device, id, instructions)
   }
 
+  runSessionAction(
+    device: TunnelDeviceNamedRef,
+    id: string,
+    actionId: string,
+    input?: string,
+    options?: { timeoutMs?: number }
+  ) {
+    return sessionsApi.runSessionAction(this.rpcHost, device, id, actionId, input, options)
+  }
+
   reloadSession(device: TunnelDeviceNamedRef, id: string, options?: { silent?: boolean }) {
     return sessionsApi.reloadSession(this.rpcHost, device, id, options)
   }

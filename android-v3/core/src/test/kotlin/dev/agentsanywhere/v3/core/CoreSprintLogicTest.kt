@@ -634,4 +634,70 @@ class CoreSprintLogicTest {
         )
         assertTrue(ComposerSessionAccess.canInteract(interactTransient, isOffline = false))
     }
+
+    @Test
+    fun aapSessionDecodesCodexProviderLockAndLegacyPayloadsCleanly() {
+        val lockedJson = """
+            {
+              "id": "codex:t-1",
+              "agent": { "id": "codex", "title": "Codex" },
+              "title": "Old AA Thread",
+              "cwd": "/tmp/repo",
+              "status": "idle",
+              "created_at": "2026-12-16T00:00:00Z",
+              "updated_at": "2026-12-16T00:00:10Z",
+              "capabilities": {
+                "send": { "supported": true, "available": false, "reason": "model_provider_not_configured" },
+                "fork": { "supported": true, "available": true }
+              },
+              "ext": {
+                "codex/thread_model_provider": "aa",
+                "codex/active_model_provider": "custom",
+                "codex/available_model_providers": [
+                  { "id": "custom", "name": "custom" },
+                  { "id": "openai", "name": "OpenAI" }
+                ]
+              }
+            }
+        """.trimIndent()
+        val locked = AAJson.decodeFromString(AapSession.serializer(), lockedJson)
+        assertTrue(locked.isProviderUnavailable)
+        assertEquals("aa", locked.providerLock?.threadProvider)
+        assertEquals("custom", locked.providerLock?.activeProvider)
+        assertEquals(
+            listOf(
+                dev.agentsanywhere.v3.core.aap.AapProviderOption("custom", "custom"),
+                dev.agentsanywhere.v3.core.aap.AapProviderOption("openai", "OpenAI"),
+            ),
+            locked.providerLock?.availableProviders,
+        )
+        assertTrue(
+            ComposerSessionAccess.isSessionReadOnly(
+                session = locked,
+                isRunning = false,
+                isWaitingInteraction = false,
+                canQueue = false,
+                canSteer = false,
+            ),
+        )
+
+        // Backward-compat: older payloads missing ext decode without error.
+        val legacyJson = """
+            {
+              "id": "codex:t-2",
+              "agent": { "id": "codex", "title": "Codex" },
+              "title": "Legacy Locked",
+              "status": "idle",
+              "created_at": "2026-12-16T00:00:00Z",
+              "updated_at": "2026-12-16T00:00:10Z",
+              "capabilities": {
+                "send": { "supported": true, "available": false, "reason": "model_provider_not_configured" }
+              }
+            }
+        """.trimIndent()
+        val legacy = AAJson.decodeFromString(AapSession.serializer(), legacyJson)
+        assertTrue(legacy.isProviderUnavailable)
+        assertNull(legacy.providerLock?.threadProvider)
+        assertTrue(legacy.providerLock?.availableProviders?.isEmpty() == true)
+    }
 }

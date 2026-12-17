@@ -481,6 +481,7 @@ class AppState(
     var activeConversationErrorBanner by mutableStateOf<String?>(null)
     var isSendingMessage by mutableStateOf(false); private set
     var isUploadingAttachment by mutableStateOf(false); private set
+    var isContinuingWithProvider by mutableStateOf(false); private set
     /** Consumed once by `Composer` when user taps ✏️ Edit on a queued message (`6a2e873cd`). */
     var pendingRecalledDraft by mutableStateOf<RecalledQueuedDraft?>(null)
     /** Consumed once by `Composer` to restore an optimistically cleared draft if uploading/sending fails (iOS PR #1121). */
@@ -4075,6 +4076,34 @@ class AppState(
                 openConversation(conv.deviceId, forked.id)
             } catch (err: Throwable) {
                 showToast(err.message ?: "分叉对话失败", "danger")
+            }
+        }
+    }
+
+    fun continueActiveSessionWithProvider(providerId: String, providerName: String) {
+        val conv = destination as? PrimaryDestination.Conversation ?: return
+        if (isContinuingWithProvider) return
+        isContinuingWithProvider = true
+        scope.launch {
+            try {
+                val res = tunnelPool.withAapSessions(conv.deviceId) {
+                    it.runAction(
+                        sessionId = conv.sessionId,
+                        actionId = "continue_with_provider",
+                        input = providerId,
+                    )
+                }
+                val createdObj = (res as? kotlinx.serialization.json.JsonObject)?.get("created_session")
+                    as? kotlinx.serialization.json.JsonObject
+                val newSessionId = (createdObj?.get("id") as? kotlinx.serialization.json.JsonPrimitive)?.content
+                if (!newSessionId.isNullOrBlank()) {
+                    showToast("已使用 $providerName 创建续聊", "success")
+                    openConversation(conv.deviceId, newSessionId)
+                }
+            } catch (err: Throwable) {
+                showToast(err.message ?: "创建续聊失败", "danger")
+            } finally {
+                isContinuingWithProvider = false
             }
         }
     }
