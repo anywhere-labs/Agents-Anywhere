@@ -172,20 +172,20 @@ export function ExportContextDialog({
             {/* Live metrics bar */}
             <div className="grid grid-cols-3 gap-2 rounded-2xl bg-card p-3">
               <div className="space-y-0.5">
-                <p className="text-[11px] text-muted-foreground">{t("exportContext.statTurns")}</p>
+                <p className="text-xs text-muted-foreground">{t("exportContext.statTurns")}</p>
                 <p className="text-sm font-semibold text-foreground tabular-nums">
                   {result.includedTurns}
                   <span className="font-normal text-muted-foreground"> / {result.totalTurns}</span>
                 </p>
               </div>
               <div className="space-y-0.5">
-                <p className="text-[11px] text-muted-foreground">{t("exportContext.statChars")}</p>
+                <p className="text-xs text-muted-foreground">{t("exportContext.statChars")}</p>
                 <p className="text-sm font-semibold text-foreground tabular-nums">
                   {formatCompactCount(result.charCount)}
                 </p>
               </div>
               <div className="space-y-0.5">
-                <p className="text-[11px] text-muted-foreground">{t("exportContext.statTokens")}</p>
+                <p className="text-xs text-muted-foreground">{t("exportContext.statTokens")}</p>
                 <p
                   className={cn(
                     "text-sm font-semibold tabular-nums",
@@ -198,14 +198,14 @@ export function ExportContextDialog({
             </div>
 
             {largeTokens && (
-              <div className="flex items-start gap-2 rounded-xl border border-warning/30 bg-warning/8 px-3 py-2 text-xs text-warning">
+              <div className="flex items-start gap-2 rounded-2xl bg-warning/10 px-3.5 py-2.5 text-xs text-warning">
                 <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden />
                 <span className="leading-relaxed">{t("exportContext.largeWarning")}</span>
               </div>
             )}
 
             {hasMore && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/70 bg-card/70 px-3 py-2 text-xs text-muted-foreground">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-card px-3.5 py-2.5 text-xs text-muted-foreground">
                 <span className="inline-flex min-w-0 items-center gap-1.5">
                   <HistoryIcon className="size-3.5 shrink-0" aria-hidden />
                   <span>{t("exportContext.hasMoreHint", { loaded: result.totalTurns })}</span>
@@ -283,7 +283,7 @@ export function ExportContextDialog({
             {/* Content toggles */}
             <section className="space-y-2">
               <p className="text-xs font-medium text-foreground-secondary">{t("exportContext.contentSection")}</p>
-              <div className="divide-y divide-border/60 rounded-2xl border border-border/70 bg-card/60">
+              <div className="divide-y divide-border/60 rounded-2xl bg-card">
                 <ToggleRow
                   label={t("exportContext.includeMetadata")}
                   hint={t("exportContext.includeMetadataHint")}
@@ -327,7 +327,7 @@ export function ExportContextDialog({
                   {options.includeTools && (
                     <div className="space-y-3 border-t border-border/60 pt-2.5">
                       <div className="space-y-1.5">
-                        <p className="text-[11px] text-muted-foreground">
+                        <p className="text-xs text-muted-foreground">
                           {t("exportContext.toolCategories")}
                         </p>
                         <div className="flex flex-wrap gap-1.5">
@@ -348,7 +348,7 @@ export function ExportContextDialog({
                                 )}
                               >
                                 <span>{label}</span>
-                                <span className="text-[11px] text-muted-foreground tabular-nums">
+                                <span className="text-xs text-muted-foreground tabular-nums">
                                   {count}
                                 </span>
                               </button>
@@ -358,7 +358,7 @@ export function ExportContextDialog({
                       </div>
 
                       <div className="space-y-1.5">
-                        <p className="text-[11px] text-muted-foreground">
+                        <p className="text-xs text-muted-foreground">
                           {t("exportContext.toolDetail")}
                         </p>
                         <div className="inline-flex rounded-full border border-border/80 bg-background/70 p-0.5">
@@ -391,7 +391,7 @@ export function ExportContextDialog({
 
                       {options.toolDetail === "full" && (
                         <div className="space-y-1.5">
-                          <p className="text-[11px] text-muted-foreground">
+                          <p className="text-xs text-muted-foreground">
                             {t("exportContext.maxToolChars")}
                           </p>
                           <div className="flex flex-wrap gap-1.5">
@@ -404,7 +404,7 @@ export function ExportContextDialog({
                                   aria-pressed={selected}
                                   onClick={() => setOptions((prev) => ({ ...prev, maxToolChars: limit }))}
                                   className={cn(
-                                    "h-6 cursor-pointer rounded-full border px-2.5 text-[11px] font-medium tabular-nums transition-colors",
+                                    "h-6 cursor-pointer rounded-full border px-2.5 text-xs font-medium tabular-nums transition-colors",
                                     selected
                                       ? "border-foreground bg-foreground text-background"
                                       : "border-border text-muted-foreground hover:text-foreground"
@@ -426,14 +426,14 @@ export function ExportContextDialog({
             </section>
 
             {/* Collapsible Markdown preview */}
-            <details className="aa-disclosure group/preview rounded-2xl border border-border/70 bg-card/60 px-3.5 py-2.5">
+            <details className="aa-disclosure group/preview rounded-2xl bg-card px-3.5 py-2.5">
               <summary className="flex cursor-pointer items-center gap-1.5 text-xs font-medium text-muted-foreground select-none transition-colors hover:text-foreground">
                 <ChevronRightIcon className="size-3.5 shrink-0 transition-transform duration-150 group-open/preview:rotate-90" />
                 <span className="min-w-0 truncate">
                   {t("exportContext.previewLabel", { name: result.fileName })}
                 </span>
               </summary>
-              <pre className="mt-2.5 max-h-56 overflow-auto rounded-xl bg-background/85 p-3 font-mono text-[11px] leading-relaxed break-words whitespace-pre-wrap text-muted-foreground">
+              <pre className="mt-2.5 max-h-56 overflow-auto rounded-xl bg-muted/70 p-3 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap text-muted-foreground">
                 {result.markdown}
               </pre>
             </details>

@@ -215,7 +215,7 @@ describe("Four-layer Settings IA, cross-layer wayfinding, and Apple UX copy", ()
 
     // Exact macOS Keychain notice wording requested by user
     expect(zh["desktop.keychainNoticeBody"]).toBe(
-      "我们为了保护你的凭证安全，将把你的密钥存储在系统的加密钥匙链中。请始终允许我们访问您的钥匙链。"
+      "我们为了保护你的凭证安全，将把你的密钥存储在系统的加密钥匙链中。请始终允许我们访问你的钥匙链。"
     )
 
     // Standard Protection must never be described as "Not encrypted" / "没有加密"

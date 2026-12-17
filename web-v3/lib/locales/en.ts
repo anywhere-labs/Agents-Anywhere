@@ -655,7 +655,7 @@ export const en = {
   "settings.signpost.statusEncrypted": "End-to-End Encryption",
   "settings.signpost.statusStandard": "Standard Protection",
   "settings.signpost.statusLocalOnly": "Local only",
-  "settings.signpost.multiDeviceHint": "Select a device in the sidebar, then click Settings in the top right.",
+  "settings.signpost.multiDeviceHint": "Open any computer's device page to manage its device settings.",
   "settings.signpost.generalToDeviceDesc": "Remote access, protection level, sleep timer, and default folder are managed per device.",
   "settings.signpost.syncPinToDeviceDesc": "Looking to turn on end-to-end encryption for a computer's remote connection? Manage it in that computer's Device Settings.",
   "settings.signpost.mcpToDeviceDesc": "Each computer decides individually whether external tools and Orches CLI may control it.",

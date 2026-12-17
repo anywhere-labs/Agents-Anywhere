@@ -948,13 +948,13 @@ function JsonNode({
     let rawCopy: string
     if (typeof value === "string") {
       rawCopy = value
-      rendered = <span className="break-all text-emerald-600 dark:text-emerald-400">&quot;{value}&quot;</span>
+      rendered = <span className="break-all text-success">&quot;{value}&quot;</span>
     } else if (typeof value === "number") {
       rawCopy = String(value)
-      rendered = <span className="text-sky-600 dark:text-sky-400">{rawCopy}</span>
+      rendered = <span className="text-series-1">{rawCopy}</span>
     } else if (typeof value === "boolean") {
       rawCopy = String(value)
-      rendered = <span className="text-amber-600 dark:text-amber-400">{rawCopy}</span>
+      rendered = <span className="text-warning">{rawCopy}</span>
     } else {
       rawCopy = "null"
       rendered = <span className="italic text-muted-foreground">null</span>

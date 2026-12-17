@@ -65,7 +65,7 @@ export function LegalDocumentScreen({ kind }: { kind: LegalDocumentKind }) {
             <span className="hidden text-muted-foreground/50 sm:inline" aria-hidden>
               /
             </span>
-            <Link href="/" className="hidden truncate sm:inline-flex">
+            <Link href="/" className="hidden h-8 shrink-0 items-center sm:inline-flex">
               <BrandWordmark name={APP_CONFIG.brandName} className="text-base" />
             </Link>
           </div>

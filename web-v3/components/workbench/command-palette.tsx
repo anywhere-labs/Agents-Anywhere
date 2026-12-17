@@ -178,8 +178,8 @@ export function CommandPalette({
               key: "act:orches-cli",
               group: gActions,
               icon: <OrchesIcon />,
-              label: t("orches.cliTitle"),
-              haystack: `${t("orches.cliTitle")} orches cli skill mcp`,
+              label: orchesAssistantEnabled ? t("palette.openOrchesPage") : t("orches.cliTitle"),
+              haystack: `${t("palette.openOrchesPage")} ${t("orches.cliTitle")} orches cli skill mcp`,
               run: () => router.push("/orches"),
             },
           ]
@@ -190,9 +190,9 @@ export function CommandPalette({
               key: "act:assistant",
               group: gActions,
               icon: <OrchesIcon />,
-              label: t("shell.quickAssistant"),
+              label: t("palette.toggleOrchesSidebar"),
               hint: isMacPlatform() ? "⌘J" : "Ctrl+J",
-              haystack: `${t("shell.quickAssistant")} orches assistant pi`,
+              haystack: `${t("palette.toggleOrchesSidebar")} ${t("shell.quickAssistant")} orches assistant pi`,
               run: () => toggleOrches(),
             },
           ]

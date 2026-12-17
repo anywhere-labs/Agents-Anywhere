@@ -87,13 +87,13 @@ export function DeviceSettingsSignpost({
       data-slot="device-settings-signpost"
       data-target-tab={targetTab}
       className={cn(
-        "flex flex-col gap-3 rounded-2xl border border-series-1/30 bg-series-1/8 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between",
+        "flex flex-col gap-3 rounded-2xl bg-card px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between",
         className
       )}
     >
       <div className="min-w-0 flex-1 space-y-1">
         <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-foreground">
-          <LaptopIcon className="size-4 shrink-0 text-series-1" aria-hidden="true" />
+          <LaptopIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
           <span className="min-w-0 break-words">{resolvedTitle}</span>
           {statusPill && (
             <Badge variant="secondary" className="shrink-0 gap-1.5 font-normal text-muted-foreground">
@@ -110,7 +110,7 @@ export function DeviceSettingsSignpost({
         )}
       </div>
       {jumpDeviceId && (
-        <Button type="button" size="sm" className="w-fit shrink-0" onClick={handleJump}>
+        <Button type="button" variant="outline" size="sm" className="w-fit shrink-0" onClick={handleJump}>
           {resolvedActionLabel}
           <ArrowRightIcon data-icon="inline-end" className="size-3.5" aria-hidden="true" />
         </Button>

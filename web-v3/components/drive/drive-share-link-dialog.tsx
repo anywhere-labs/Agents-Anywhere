@@ -217,7 +217,7 @@ export function DriveShareLinkDialog({
         {row && (
           <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto">
             {/* Create new short link */}
-            <div className="flex flex-col gap-3.5 rounded-2xl bg-card p-4 ring-1 ring-border/70">
+            <div className="flex flex-col gap-3.5 rounded-2xl bg-card p-4">
               <div className="flex flex-col gap-2">
                 <span className="text-xs font-medium text-muted-foreground">{t("drive.shareLinkExpiryLabel")}</span>
                 <div
@@ -239,7 +239,7 @@ export function DriveShareLinkDialog({
                           "rounded-full px-3 py-1.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none disabled:opacity-50",
                           active
                             ? "bg-foreground text-background"
-                            : "bg-background text-muted-foreground ring-1 ring-border hover:text-foreground"
+                            : "bg-muted text-muted-foreground hover:text-foreground"
                         )}
                       >
                         {t(preset.labelKey)}
@@ -312,7 +312,7 @@ export function DriveShareLinkDialog({
                       <li
                         key={link.id}
                         data-slot="drive-share-link-item"
-                        className="flex flex-col gap-2.5 rounded-2xl bg-card px-3.5 py-3 ring-1 ring-border/70 sm:flex-row sm:items-center sm:justify-between"
+                        className="flex flex-col gap-2.5 rounded-2xl bg-card px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between"
                       >
                         <div className="min-w-0 flex-1">
                           <code

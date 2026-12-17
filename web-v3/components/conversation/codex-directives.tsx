@@ -130,13 +130,11 @@ function CodexFileCitationCard({ citation }: { citation: CodexFileCitationDirect
       }}
       title={citation.path}
       className={cn(
-        "not-prose my-2 flex w-full max-w-xl items-center gap-3 rounded-2xl border border-border/60 bg-card px-3.5 py-2.5 text-left transition-colors",
+        "not-prose my-2 flex w-full max-w-xl items-center gap-3 rounded-2xl bg-card px-4 py-3 text-left transition-colors",
         isLiveRef ? "cursor-default" : "cursor-pointer hover:bg-surface-hover"
       )}
     >
-      <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-muted/70 text-foreground">
-        <Icon className="size-4.5 stroke-[1.75]" />
-      </span>
+      <Icon className="size-4.5 shrink-0 stroke-[1.75] text-muted-foreground" aria-hidden="true" />
       <span className="min-w-0 flex-1">
         <span className="flex items-center gap-2">
           <span className="truncate text-sm font-medium text-foreground">{name}</span>
@@ -209,7 +207,7 @@ function CodexCodeCommentCard({ comment }: { comment: CodexCodeCommentDirective 
         : "bg-muted text-muted-foreground"
 
   return (
-    <div className="not-prose my-2.5 rounded-2xl border border-border/70 bg-card px-4 py-3 text-left">
+    <div className="not-prose my-2.5 rounded-2xl bg-card px-4 py-3 text-left">
       <div className="flex flex-wrap items-center gap-2">
         {level !== null && (
           <span className={cn("inline-flex shrink-0 items-center rounded-full px-2 py-0.5 font-mono text-xs font-semibold", priorityTone)}>
@@ -275,13 +273,11 @@ function CodexCreatedThreadCard({ thread }: { thread: CodexCreatedThreadDirectiv
         if (thread.threadId && env.openThread) env.openThread(thread.threadId)
       }}
       className={cn(
-        "not-prose my-2 flex w-full max-w-md items-center gap-3 rounded-2xl border border-border/60 bg-card px-3.5 py-2.5 text-left transition-colors",
+        "not-prose my-2 flex w-full max-w-md items-center gap-3 rounded-2xl bg-card px-4 py-3 text-left transition-colors",
         clickable ? "cursor-pointer hover:bg-surface-hover" : "cursor-default"
       )}
     >
-      <span className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-muted/70 text-foreground">
-        <MessageSquarePlusIcon className="size-4" />
-      </span>
+      <MessageSquarePlusIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
       <span className="min-w-0 flex-1">
         <span className="block text-sm font-medium text-foreground">
           {thread.threadId ? t("codex.createdThread") : t("codex.queuedThread")}
@@ -306,13 +302,11 @@ function CodexArtifactTemplateCard({ tpl }: { tpl: CodexArtifactTemplateDirectiv
         if (tpl.skillDirectory) env.open({ kind: "file", path: tpl.skillDirectory })
       }}
       className={cn(
-        "not-prose my-2 flex w-full max-w-md items-center gap-3 rounded-2xl border border-border/60 bg-card px-3.5 py-2.5 text-left transition-colors",
+        "not-prose my-2 flex w-full max-w-md items-center gap-3 rounded-2xl bg-card px-4 py-3 text-left transition-colors",
         clickable ? "cursor-pointer hover:bg-surface-hover" : "cursor-default"
       )}
     >
-      <span className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-muted/70 text-foreground">
-        <LayoutTemplateIcon className="size-4" />
-      </span>
+      <LayoutTemplateIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
       <span className="min-w-0 flex-1">
         <span className="flex items-center gap-2">
           <span className="truncate text-sm font-medium text-foreground">{tpl.displayName}</span>
