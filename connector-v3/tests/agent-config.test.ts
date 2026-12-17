@@ -480,11 +480,11 @@ test("Multi-protocol native writing for Pi, OpenCode, Kimi, Qwen, Gemini, Goose,
   assert.match(readFileSync(path.join(homeDir, ".gemini", ".env"), "utf8"), /GOOGLE_GEMINI_BASE_URL="https:\/\/tokens-anywhere\.com\/v1beta"/);
   assert.equal(engine.restore("gemini").inspection.mode, "unconfigured");
 
-  // Kimi: ~/.kimi/config.toml native TOML
+  // Kimi: modern Kimi Code CLI defaults to ~/.kimi-code/config.toml native TOML
   const kimiApplied = engine.apply("kimi", { profile_id: "tokens-anywhere", best_only: true });
   assert.equal(kimiApplied.inspection.mode, "aa_profile");
   assert.equal(kimiApplied.inspection.default_model, "kimi-k3.1-pro");
-  assert.equal(existsSync(path.join(homeDir, ".kimi", "config.toml")), true);
+  assert.equal(existsSync(path.join(homeDir, ".kimi-code", "config.toml")), true);
   assert.equal(engine.restore("kimi").inspection.mode, "unconfigured");
 
   // Qwen: ~/.qwen/settings.json + ~/.qwen/.env with clean model name (no provider prefix!)
@@ -673,4 +673,78 @@ test("anywhere-cli offline config & profile subcommands end-to-end (no daemon re
   const removed = await invoke(["profile", "remove", "team-relay"]);
   assert.equal(removed.code, 0);
   assert.equal(removed.json.data.removed, true);
+});
+
+test("AA-managed localhost gateway profile (e.g. 127.0.0.1:3425) reports aa_profile instead of external_proxy, MiniMax restore ignores unrelated custom_provider blocks, and Kimi preserves legacy ~/.kimi/config.toml", (t) => {
+  const { dataDir, homeDir } = makeTempRoot(t, "aa-agentcfg-localhost-");
+  const engine = new AgentConfigEngine({ dataDir, homeDir, env: {}, tombstoneMs: 0 });
+
+  // 1. AA-managed localhost profile must report `aa_profile` + `authHintForAgent().active === true`
+  engine.upsertLocalProfile({
+    name: "Local Magpie",
+    default_api_key: "sk-local-magpie-key",
+    endpoints: [
+      { format: "anthropic-messages", base_url: "http://127.0.0.1:3425" },
+      { format: "openai-responses", base_url: "http://127.0.0.1:3425/v1" },
+      { format: "openai-completions", base_url: "http://127.0.0.1:3425/v1" },
+      { format: "google-generative-ai", base_url: "http://127.0.0.1:3425/v1beta" },
+    ],
+    models: [
+      { id: "claude-opus-5-5", format: "anthropic-messages" },
+      { id: "gpt-6.3-astra", format: "openai-responses" },
+      { id: "deepseek-v4.1-flash", format: "openai-completions" },
+      { id: "gemini-4-carbon", format: "google-generative-ai" },
+    ],
+  });
+
+  for (const agentId of ["claude", "codex", "opencode", "pi", "omp", "kimi", "minimax", "qwen", "goose", "copilot", "antigravity"]) {
+    const applied = engine.apply(agentId, { profile_id: "local-magpie" });
+    assert.equal(applied.inspection.mode, "aa_profile", `${agentId} must report aa_profile for AA-managed localhost gateway`);
+    assert.equal(applied.inspection.proxy_url, null, `${agentId} must not flag AA-managed localhost gateway as external proxy`);
+    assert.equal(applied.inspection.warning, null, `${agentId} must not attach proxy warning to AA-managed profile`);
+    assert.equal(engine.authHintForAgent(agentId)?.active, true, `${agentId} authHint must be active for AA-managed localhost profile`);
+  }
+
+  // 2. MiniMax restore with an unrelated non-active custom_provider block must NOT misclassify as custom_external
+  const mmDir = path.join(homeDir, ".minimax");
+  mkdirSync(mmDir, { recursive: true });
+  writeFileSync(
+    path.join(mmDir, "config.yaml"),
+    [
+      "defaultModel: MiniMax-M4",
+      "customProviders:",
+      "  unused_backup:",
+      "    baseURL: https://unused.example.com/v1",
+      "    apiKey: sk-unused",
+      "",
+    ].join("\n"),
+  );
+  const mmEngine = new AgentConfigEngine({
+    dataDir: makeTempRoot(t, "aa-mm-restore-").dataDir,
+    homeDir,
+    env: {},
+    tombstoneMs: 0,
+  });
+  const mmInfo = mmEngine.inspect("minimax");
+  assert.equal(mmInfo.mode, "official_auth", "inactive custom_provider block must not trigger custom_external");
+  assert.equal(mmInfo.base_url, null);
+
+  // 3. Kimi keeps honoring an existing legacy ~/.kimi/config.toml if ~/.kimi-code/config.toml does not exist
+  const legacyHome = makeTempRoot(t, "aa-kimi-legacy-");
+  const legacyKimiFile = path.join(legacyHome.homeDir, ".kimi", "config.toml");
+  mkdirSync(path.dirname(legacyKimiFile), { recursive: true });
+  writeFileSync(legacyKimiFile, 'default_model = "kimi-k2"\n', "utf8");
+  const legacyEngine = new AgentConfigEngine({
+    dataDir: legacyHome.dataDir,
+    homeDir: legacyHome.homeDir,
+    env: {},
+    tombstoneMs: 0,
+  });
+  const legacyApplied = legacyEngine.apply("kimi", {
+    base_url: "https://relay.example.com/v1",
+    api_key: "sk-kimi",
+    models: [{ id: "kimi-k3" }],
+  });
+  assert.deepEqual(legacyApplied.inspection.config_paths, [legacyKimiFile]);
+  assert.equal(existsSync(path.join(legacyHome.homeDir, ".kimi-code", "config.toml")), false);
 });

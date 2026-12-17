@@ -19,6 +19,7 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 全面修复 Windows 与多款内置 Agent 的安装、探测、登录态与模型网关兼容问题：受管 npm 一键安装与更新现始终使用内置可控 Node 与隔离 npm 运行时（不再依赖系统 Node / npm，同时修复 Windows 包装脚本误判导致安装假成功找不到程序的问题）；补齐 Goose 的 Windows 一键安装与更新、Amp 的 npm 安装与 Cursor CLI 版本检测及原生更新；限制并发版本探测并放宽 Windows 探测超时，检查更新缺少版本时按需补测；修复 Qoder 在 Windows 下重启冷启动水合与分叉失败、CodeBuddy 重启历史为空及未登录静默空回复、Qwen Code 不可用工作流切换与 Pi 小会话压缩报 500 错误；修复 Kimi Code 模型网关默认配置路径、MiniMax Code 恢复误判以及本机地址（如 `127.0.0.1`）模型网关配置误标为外部代理导致 Codex / OpenCode 误报未登录的问题，并修正 MiniMax、CodeBuddy 与 DSH 的登录状态检测。
 - 修复 CodeBuddy 等 ACP v1 Agent 切换模型时因配置项缺少 `type` 字段报 `-32602` 错误的问题，并补齐 ACP v1 的 `fs/read_text_file` 反向文件读取能力，修复挂附件时 Agent 无法读取本地文件的问题。（[#1176](https://github.com/anywhere-labs/Agents-Anywhere/pull/1176)）
 - 修复 Windows 上扫描 Agent 版本时对 Electron / 桌面 GUI 类 `.exe`（如 `DSH NEXT.exe`）执行 `--version` 触发单实例激活、把最小化窗口拉回前台抢焦点的问题：探测前解析 PE 子系统头，对 Windows GUI 可执行文件自动跳过 `--version` 启动探测。
 - 优化 WorkBuddy 接入与 Windows Agent 一键更新稳定性：在 macOS / Windows 启用或连接已安装但未启动的 WorkBuddy 时，自动在后台拉起 WorkBuddy 桌面端并等待就绪（无界面环境自动安全跳过，无需先手动打开）；加固 Windows 下 Agent 一键更新与版本检测——PowerShell 更新前自动刷新系统与用户 `PATH` 并补齐目标程序所在目录（新装 Node.js 后无需重启桌面端即可更新），解包 `.cmd` 版本检测命令避免 `spawn EINVAL`，并修正自定义目录下 `claude.cmd`/`pi.cmd` 的 npm 来源识别避免误走原生自更新。
@@ -206,6 +207,7 @@
 
 ### Web 与 Desktop 界面
 
+- 在「安装 Agent」弹窗底部恢复「已经装好了？」程序路径填写区域：支持输入完整路径（支持 `/`、`~` 与 Windows 盘符路径）并在设备上校验可执行性后立即生效，使安装未找到程序时的「填在下面」引导形成闭环。
 - 重构桌面端外部链接登录确认页与非官方更新提示弹窗的界面样式，采用无边框摘要卡片与克制的语义提示层次，去掉重复的「非官方服务」标签并统一全宽按钮排版，同时修复页面加载时的状态闪烁。（[#1188](https://github.com/anywhere-labs/Agents-Anywhere/pull/1188)）
 - 修复移动端内嵌工作区文件列表与文件预览中点击「下载」无响应的问题，改为调用原生下载与系统分享保存流程。（[#1181](https://github.com/anywhere-labs/Agents-Anywhere/pull/1181)）
 - 优化对话与 Markdown 文件预览中的表格排版与移动端交互：改用单层圆角细线卡片与清晰的深浅色表头底色，消除双层边框套娃与长路径/代码挤压中文列的问题；新增左右边缘渐隐与滑动提示、移动端一键复制表格（走原生剪贴板与触感反馈）；同时修复 Android System WebView 144+ 下工作区弹窗内按住表格无法上下滚动文档的滚动链阻断问题，并新增横向滚动手势锁定信号以配合移动端侧边栏抽屉避让。（[#1178](https://github.com/anywhere-labs/Agents-Anywhere/pull/1178)）

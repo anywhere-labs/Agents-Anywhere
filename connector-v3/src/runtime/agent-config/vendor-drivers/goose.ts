@@ -94,11 +94,11 @@ export const gooseDriver: NativeAgentDriver = {
     const managed = ctx.managedState;
     let mode: AgentConfigMode = "unconfigured";
     let warning: string | null = null;
-    if (isProxy) {
+    if (activeProvider === AA_MANAGED_KEY && managed) {
+      mode = "aa_profile";
+    } else if (isProxy) {
       mode = "external_proxy";
       warning = `Goose custom provider points to local proxy ${rawUrl}.`;
-    } else if (activeProvider === AA_MANAGED_KEY && managed) {
-      mode = "aa_profile";
     } else if (activeProvider) {
       mode = "custom_external";
     }
@@ -113,7 +113,7 @@ export const gooseDriver: NativeAgentDriver = {
       key_fingerprint: keyFingerprint(rawKey) ?? (mode === "aa_profile" ? (managed?.keyFingerprint ?? null) : null),
       default_model: defaultModel,
       models,
-      proxy_url: isProxy ? rawUrl : null,
+      proxy_url: mode === "external_proxy" ? rawUrl : null,
       warning,
     });
   },

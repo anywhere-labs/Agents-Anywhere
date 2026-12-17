@@ -28,7 +28,7 @@ import {
 import { DEFAULT_PROXY_CONFIG, type ProxyConfig } from "../../common/network-proxy.js";
 import { resolveScratchDir } from "../../common/paths.js";
 import { probeDshBridgeInstallation } from "./dsh-bridge.js";
-import { MANAGED_TOOLS_CATALOG_FOLDERS } from "./managed-npm.js";
+import { MANAGED_RUNTIME_BIN_CATALOG_FOLDER, MANAGED_TOOLS_CATALOG_FOLDERS } from "./managed-npm.js";
 import { probeWorkBuddyInstallation } from "./workbuddy/index.js";
 
 export type AgentPlatform = "macos" | "linux" | "windows";
@@ -237,7 +237,10 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     login: ["login"],
     logout: ["logout"],
     scratchDirs: ["~/.amp"],
-    install: [script("curl -fsSL https://ampcode.com/install.sh | bash")],
+    install: [
+      script("curl -fsSL https://ampcode.com/install.sh | bash"),
+      npm("@sourcegraph/amp"),
+    ],
   },
   {
     id: "auggie",
@@ -352,11 +355,15 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     website: "https://goose-docs.ai/docs/getting-started/installation",
     protocol: "acp",
     programs: ["goose"],
+    folders: ["~/.local/bin"],
     args: ["acp"],
     login: ["configure"],
     scratchDirs: ["~/.config/goose"],
     install: [
       script("curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | CONFIGURE=false bash"),
+      powershell(
+        "$d = Join-Path $env:USERPROFILE '.local\\bin'; New-Item -ItemType Directory -Force -Path $d | Out-Null; $z = Join-Path $env:TEMP 'goose-win.zip'; $t = Join-Path $env:TEMP 'goose-extract'; Invoke-WebRequest -UseBasicParsing 'https://github.com/aaif-goose/goose/releases/download/stable/goose-x86_64-pc-windows-msvc.zip' -OutFile $z; Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $t; Expand-Archive -Force $z $t; Get-ChildItem -Path $t -Recurse -Filter 'goose.exe' | Select-Object -First 1 | Copy-Item -Destination (Join-Path $d 'goose.exe') -Force; Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $z,$t",
+      ),
       brew("block-goose-cli"),
     ],
   },
@@ -520,6 +527,8 @@ export interface ScanAgentsOptions {
   probeBinary?: ProbeBinary;
   probeTool?: ProbeTool;
   platform?: AgentPlatform;
+  /** Optional per-agent custom binary overrides (`agent_configs.command`) probed ahead of default program names. */
+  commandOverrides?: ReadonlyMap<string, string>;
   now?: () => number;
 }
 
@@ -624,6 +633,31 @@ function getCachedBadExecutable(targetPath: string): string | null {
  * download or `ENOEXEC` / Win32 Error 193). Healthy binaries that simply exit non-zero on `--version`
  * still pass.
  */
+const VERSION_PROBE_TIMEOUT_MS_WIN = 8_000;
+const VERSION_PROBE_TIMEOUT_MS_POSIX = 5_000;
+
+function versionProbeTimeoutMs(platform: NodeJS.Platform = process.platform): number {
+  return platform === "win32" ? VERSION_PROBE_TIMEOUT_MS_WIN : VERSION_PROBE_TIMEOUT_MS_POSIX;
+}
+
+function createConcurrencyLimiter(maxConcurrent: number): <T>(fn: () => Promise<T>) => Promise<T> {
+  let active = 0;
+  const queue: Array<() => void> = [];
+  return async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (active >= maxConcurrent) {
+      await new Promise<void>((resolve) => queue.push(resolve));
+    }
+    active += 1;
+    try {
+      return await fn();
+    } finally {
+      active -= 1;
+      const next = queue.shift();
+      if (next) next();
+    }
+  };
+}
+
 export async function verifyInstalledAgentBinary(
   program: string,
   options: { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform } = {},
@@ -645,7 +679,7 @@ export async function verifyInstalledAgentBinary(
         resolved.command,
         resolved.args,
         {
-          timeout: 3000,
+          timeout: versionProbeTimeoutMs(platform),
           env: childEnv,
           windowsHide: true,
           ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
@@ -670,6 +704,10 @@ export async function verifyInstalledAgentBinary(
       resolve({ ok: true });
     }
   });
+}
+
+export function probeAgentVersion(program: string, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+  return probeVersion(program, env);
 }
 
 function probeVersion(program: string, env: NodeJS.ProcessEnv): Promise<string | null> {
@@ -697,7 +735,7 @@ function probeVersion(program: string, env: NodeJS.ProcessEnv): Promise<string |
         resolved.command,
         resolved.args,
         {
-          timeout: 3000,
+          timeout: versionProbeTimeoutMs(process.platform),
           env: childEnv,
           windowsHide: true,
           ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
@@ -730,11 +768,15 @@ export const defaultProbeBinary: ProbeBinary = async (programs, { folders, env }
   return { path: found, version: await probeVersion(found, env).catch(() => null) };
 };
 
-function createCachedDefaultProbe(dirCache: AsyncDirEntriesCache): ProbeBinary {
+function createCachedDefaultProbe(
+  dirCache: AsyncDirEntriesCache,
+  limitVersionProbe: <T>(fn: () => Promise<T>) => Promise<T>,
+): ProbeBinary {
   return async (programs, { folders, env }) => {
     const found = await findExecutableAsync(programs, { folders, env, dirCache });
     if (found === undefined) return { path: undefined, version: null };
-    return { path: found, version: await probeVersion(found, env).catch(() => null) };
+    const version = await limitVersionProbe(() => probeVersion(found, env).catch(() => null));
+    return { path: found, version };
   };
 }
 
@@ -869,16 +911,20 @@ function isFreshScanSchema(entry: AgentScanEntry): boolean {
 export async function scanAgents(options: ScanAgentsOptions): Promise<AgentScanEntry[]> {
   const now = options.now ?? Date.now;
   const env = inheritedEnv(options.env ?? process.env);
+  const platform = options.platform ?? platformOf();
   const dirCache: AsyncDirEntriesCache = new Map();
-  const probe = options.probeBinary ?? createCachedDefaultProbe(dirCache);
+  // Cap concurrent `--version` subprocess probes so slow CLIs (Kimi, Cursor, Auggie, Kilo, etc.)
+  // do not starve under Windows Defender / Node cold-start CPU contention.
+  const limitVersionProbe = createConcurrencyLimiter(platform === "windows" ? 4 : 6);
+  const probe = options.probeBinary ?? createCachedDefaultProbe(dirCache, limitVersionProbe);
   const probeTool: ProbeTool =
     options.probeTool ??
     (async (tool, { env: e }) => {
       // Built-in managed npm runtime handles `npm` installs into `~/.agents-anywhere/tools/` even without system Node/npm.
       if (tool === "npm") return true;
-      return (await findExecutableAsync([tool], { env: e, dirCache })) !== undefined;
+      const extraFolders = tool === "npx" ? [MANAGED_RUNTIME_BIN_CATALOG_FOLDER] : [];
+      return (await findExecutableAsync([tool], { folders: extraFolders, env: e, dirCache })) !== undefined;
     });
-  const platform = options.platform ?? platformOf();
   // Built-in catalog entries take precedence if a legacy `custom_agents` row shares an ID that was later promoted to built-in.
   const catalogIds = new Set(options.catalog.map((a) => a.id));
   const customAgents = options.customAgents.filter((a) => !catalogIds.has(a.agentId));
@@ -915,19 +961,25 @@ export async function scanAgents(options: ScanAgentsOptions): Promise<AgentScanE
   const entries = await Promise.all([
     ...options.catalog.map(async (agent) => {
       const agentFolders = [...(agent.folders ?? []), ...MANAGED_TOOLS_CATALOG_FOLDERS];
+      const overrideCmd = options.commandOverrides?.get(agent.id)?.trim();
+      const programsToProbe = overrideCmd
+        ? [overrideCmd, ...agent.programs.filter((p) => p !== overrideCmd)]
+        : agent.programs;
       const probed =
-        !options.probeBinary && agent.native === "dsh"
-          ? await probeDshBridgeInstallation({
-              env,
-              platform: nodePlatformOf(platform),
-              dirCache,
-            }).catch(() => ({ path: undefined, version: null }))
-          : !options.probeBinary && agent.native === "workbuddy"
-            ? await probeWorkBuddyInstallation({
+        overrideCmd
+          ? await probe(programsToProbe, { folders: agentFolders, env }).catch(() => ({ path: undefined }))
+          : !options.probeBinary && agent.native === "dsh"
+            ? await probeDshBridgeInstallation({
                 env,
                 platform: nodePlatformOf(platform),
+                dirCache,
               }).catch(() => ({ path: undefined, version: null }))
-            : await probe(agent.programs, { folders: agentFolders, env }).catch(() => ({ path: undefined }));
+            : !options.probeBinary && agent.native === "workbuddy"
+              ? await probeWorkBuddyInstallation({
+                  env,
+                  platform: nodePlatformOf(platform),
+                }).catch(() => ({ path: undefined, version: null }))
+              : await probe(programsToProbe, { folders: agentFolders, env }).catch(() => ({ path: undefined }));
       let missingServerProgram: string | null = null;
       if (!options.probeBinary && probed.path !== undefined && agent.serverPrograms && agent.serverPrograms.length > 0) {
         const companion = await resolveCompanionExecutableAsync(agent.serverPrograms, {
@@ -1027,7 +1079,14 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
         command = config.command;
         args = config.args ? [...config.args] : [];
       } else {
-        command = "npx";
+        const platform = options.platform ?? platformOf();
+        const searchEnv = options.env ?? process.env;
+        const resolvedNpx = findExecutable(["npx"], {
+          folders: [MANAGED_RUNTIME_BIN_CATALOG_FOLDER],
+          env: searchEnv,
+          platform: nodePlatformOf(platform),
+        });
+        command = resolvedNpx ?? "npx";
         args = mergeBuiltInArgs(["-y", catalogAgent.adapter, ...baseArgs], config?.args);
         if (catalogAgent.programEnv !== undefined && options.program) env[catalogAgent.programEnv] = options.program;
       }

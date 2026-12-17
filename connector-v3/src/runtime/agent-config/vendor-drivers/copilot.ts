@@ -38,11 +38,11 @@ export const copilotDriver: NativeAgentDriver = {
 
     let mode: AgentConfigMode = "unconfigured";
     let warning: string | null = null;
-    if (isProxy) {
+    if (managed) {
+      mode = "aa_profile";
+    } else if (isProxy) {
       mode = "external_proxy";
       warning = `Copilot BYOK points to local proxy ${rawUrl}.`;
-    } else if (managed) {
-      mode = "aa_profile";
     } else if (envUrl || envKey) {
       mode = "custom_external";
     } else if (hasGhAuth) {
@@ -59,7 +59,7 @@ export const copilotDriver: NativeAgentDriver = {
       key_fingerprint: managed?.keyFingerprint ?? keyFingerprint(envKey),
       default_model: managed?.defaultModel ?? (ctx.env.COPILOT_MODEL?.trim() || null),
       models: managed?.models ?? [],
-      proxy_url: isProxy ? rawUrl : null,
+      proxy_url: mode === "external_proxy" ? rawUrl : null,
       warning,
     });
   },
