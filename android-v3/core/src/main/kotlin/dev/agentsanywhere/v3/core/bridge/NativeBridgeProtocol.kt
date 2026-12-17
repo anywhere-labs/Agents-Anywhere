@@ -677,10 +677,49 @@ class BridgeOutboundQueue {
             } else {
                 pending.add(json)
             }
-        } else {
-            pending.add(json)
+            return@synchronized ready
         }
+        // Coalesce consecutive intra-frame `item_upsert` bursts for the same `(device, session, turn, item)`
+        // (AAP v0.1 `item_upsert` carries full cumulative item state, 1:1 iOS `NativeWebBridge.swift`).
+        // Stop scanning at any non-`item_upsert` boundary so strict ordering across snapshots, turn
+        // lifecycle events, and control updates is preserved.
+        if (type == "aap.event") {
+            val upsertKey = itemUpsertCoalesceKey(json)
+            if (upsertKey != null) {
+                var idx = pending.lastIndex
+                while (idx >= 0) {
+                    val candidate = pending[idx]
+                    if (candidate["type"].str != "aap.event") break
+                    val candidateKey = itemUpsertCoalesceKey(candidate) ?: break
+                    if (candidateKey == upsertKey) {
+                        pending[idx] = json
+                        return@synchronized ready
+                    }
+                    idx -= 1
+                }
+            }
+        }
+        pending.add(json)
         ready
+    }
+
+    /**
+     * Patches any queued `chrome.theme` envelope's `insets.bottom` in place so an already-queued
+     * theme message can never flush a stale `--aa-inset-bottom` over a newer IME / Composer update.
+     */
+    fun patchPendingChromeThemeBottom(bottomDp: Double) = synchronized(lock) {
+        val idx = pending.indexOfLast { it["type"].str == "chrome.theme" }
+        if (idx < 0) return@synchronized
+        val current = pending[idx]
+        val existingInsets = current["insets"].asObj
+        val updatedInsets = buildJsonObject {
+            existingInsets?.forEach { (k, v) -> put(k, v) }
+            put("bottom", bottomDp)
+        }
+        pending[idx] = buildJsonObject {
+            current.forEach { (k, v) -> put(k, v) }
+            put("insets", updatedInsets)
+        }
     }
 
     /** Marks the page ready and drains all messages buffered before `ready`. */
@@ -726,6 +765,51 @@ class BridgeOutboundQueue {
             "http.response",
             "rpc.unary.result",
         )
+
+        private fun itemUpsertCoalesceKey(envelope: JsonObject): String? {
+            val event = envelope["event"].asObj ?: return null
+            if (event["type"].str != "item_upsert") return null
+            val deviceId = envelope["device_id"].str ?: return null
+            val sessionId = envelope["session_id"].str ?: return null
+            val turnId = event["turn_id"].str ?: return null
+            val itemId = event["item"].asObj?.get("id").str?.takeIf { it.isNotEmpty() } ?: return null
+            return "$deviceId|$sessionId|$turnId|$itemId"
+        }
+
+        /** True when [envelope] contains an `aap.older` prepend that inserts historical turns into DOM. */
+        fun envelopeContainsOlderPrepend(envelope: JsonObject): Boolean {
+            fun isNonEmptyOlder(obj: JsonObject): Boolean {
+                if (obj["type"].str != "aap.older") return false
+                val turns = obj["slice"].asObj?.get("turns").asArr
+                // Empty `turns: []` only releases `loadingOlder` on error without mutating DOM height.
+                return turns == null || turns.isNotEmpty()
+            }
+            val type = envelope["type"].str ?: return false
+            if (type == "aap.older") return isNonEmptyOlder(envelope)
+            if (type == "batch") {
+                val items = envelope["messages"].asArr ?: return false
+                return items.any { it.asObj?.let(::isNonEmptyOlder) == true }
+            }
+            return false
+        }
+
+        /** Returns the last `chrome.theme` `insets.bottom` value embedded in [envelope], or `null`. */
+        fun envelopeChromeThemeBottomDp(envelope: JsonObject): Double? {
+            val type = envelope["type"].str ?: return null
+            if (type == "chrome.theme") {
+                return envelope["insets"].asObj?.get("bottom").double
+            }
+            if (type == "batch") {
+                val items = envelope["messages"].asArr ?: return null
+                for (idx in items.lastIndex downTo 0) {
+                    val item = items[idx].asObj ?: continue
+                    if (item["type"].str == "chrome.theme") {
+                        return item["insets"].asObj?.get("bottom").double
+                    }
+                }
+            }
+            return null
+        }
 
         /** True when serializing [envelope] should move off the main UI thread to preserve 120Hz frame timing. */
         fun isHeavyEnvelope(envelope: JsonObject): Boolean {

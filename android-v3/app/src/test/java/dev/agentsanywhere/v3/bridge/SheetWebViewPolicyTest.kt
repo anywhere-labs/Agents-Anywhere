@@ -227,4 +227,107 @@ class SheetWebViewPolicyTest {
         assertFalse(state.isPointInScrolledRegion(64f, 1100f))
         assertTrue(state.activeRegions.isEmpty())
     }
+
+    @Test
+    fun fifoDeliveryGateBlocksOvertakingAndDropsStaleEpochCompletions() {
+        val gate = BridgeFifoDeliveryGate()
+        assertTrue(gate.canDispatch(isReady = true))
+        assertFalse(gate.canDispatch(isReady = false))
+
+        // Heavy envelope begins encoding -> subsequent light envelopes MUST wait behind it.
+        val heavyEpoch = gate.beginDispatch()
+        assertTrue(gate.inFlight)
+        assertFalse(gate.canDispatch(isReady = true))
+
+        // Page reload invalidates the in-flight heavy envelope's epoch and immediately unlocks fresh dispatches.
+        val nextEpoch = gate.resetEpoch()
+        assertFalse(gate.inFlight)
+        assertTrue(nextEpoch > heavyEpoch)
+        assertTrue(gate.canDispatch(isReady = true))
+
+        val freshEpoch = gate.beginDispatch()
+        // Stale heavy callback arriving late MUST NOT release the fresh envelope's `inFlight` lock.
+        assertFalse(gate.completeDispatch(heavyEpoch))
+        assertTrue(gate.inFlight)
+
+        // Fresh envelope completes normally -> releases gate for next FIFO batch.
+        assertTrue(gate.completeDispatch(freshEpoch))
+        assertFalse(gate.inFlight)
+        assertTrue(gate.canDispatch(isReady = true))
+    }
+
+    @Test
+    fun olderPrependDeferralTrackerDefersDuringTouchAndFlingAndFlushesInFifoOrder() {
+        val tracker = OlderPrependDeferralTracker()
+        assertFalse(tracker.shouldDefer(nowMs = 1_000L))
+
+        // Active finger touch defers prepends.
+        tracker.onTouchDown()
+        assertTrue(tracker.shouldDefer(nowMs = 1_000L))
+
+        val env1 = kotlinx.serialization.json.buildJsonObject {
+            put("v", kotlinx.serialization.json.JsonPrimitive(3))
+            put("type", kotlinx.serialization.json.JsonPrimitive("aap.older"))
+            put("seq", kotlinx.serialization.json.JsonPrimitive(1))
+        }
+        val env2 = kotlinx.serialization.json.buildJsonObject {
+            put("v", kotlinx.serialization.json.JsonPrimitive(3))
+            put("type", kotlinx.serialization.json.JsonPrimitive("aap.older"))
+            put("seq", kotlinx.serialization.json.JsonPrimitive(2))
+        }
+        val item2 = tracker.enqueue(env2)
+        val item1 = tracker.enqueue(env1, encodedScript = "window.aa.receive(1);", insertAtFront = true)
+        assertEquals(2, tracker.pendingCount)
+        assertNull("Must not deliver while finger is down", tracker.peekNextReadyScript(nowMs = 1_010L))
+
+        // Finger lifts, but OverScroller fling keeps firing `onScrollChanged` -> still deferred!
+        tracker.onTouchEnd()
+        tracker.onScrollChanged(nowMs = 1_050L)
+        assertTrue(tracker.shouldDefer(nowMs = 1_120L))
+        assertNull(tracker.peekNextReadyScript(nowMs = 1_120L))
+
+        // Scroll stays quiet for >= 100ms -> ready to flush `item1` (front) first!
+        assertFalse(tracker.shouldDefer(nowMs = 1_160L))
+        val ready1 = tracker.peekNextReadyScript(nowMs = 1_160L)
+        assertEquals(item1.id, ready1?.id)
+        assertEquals(item1.id, tracker.popHeadIfMatches(item1.id)?.id)
+
+        // `item2` waits until its off-main encoding finishes, then flushes cleanly.
+        assertNull(tracker.peekNextReadyScript(nowMs = 1_170L))
+        assertEquals(listOf(item2.id), tracker.unencodedItemsToStart().map { it.id })
+        assertTrue(tracker.markEncoded(item2.id, "window.aa.receive(2);"))
+        assertEquals("window.aa.receive(2);", tracker.peekNextReadyScript(nowMs = 1_180L)?.encodedScript)
+
+        // Route change / reload clears everything immediately.
+        tracker.clear()
+        assertFalse(tracker.hasPending)
+    }
+
+    @Test
+    fun imeCssInsetScriptNeverOverwritesScrollTopMidGlideAndGuardsStaleThemeBottom() {
+        // Mid-glide CSS expansion MUST NOT emit async `el.scrollTop = ...` (would tug backwards against main-thread `scrollTo`).
+        val liveExpandJs = ImeCssInsetScriptBuilder.build(
+            roundedBottomPx = 160,
+            suppressScrollIntentMs = 420L,
+            pinToBottom = false,
+        )
+        assertTrue(liveExpandJs.contains("--aa-inset-bottom','160px'"))
+        assertFalse("Mid-glide CSS update must NEVER write el.scrollTop asynchronously", liveExpandJs.contains("scrollTop"))
+
+        // Final settle (`pinToBottom = true`) atomically pins `el.scrollTop = el.scrollHeight`.
+        val settlePinJs = ImeCssInsetScriptBuilder.build(
+            roundedBottomPx = 94,
+            suppressScrollIntentMs = 240L,
+            pinToBottom = true,
+        )
+        assertTrue(settlePinJs.contains("--aa-inset-bottom','94px'"))
+        assertTrue(settlePinJs.contains("el.scrollTop=el.scrollHeight;"))
+
+        // In-flight heavy batch carrying an outdated `chrome.theme` bottom is guarded with the latest bottom.
+        val baseScript = "window.aa && window.aa.receive({\"type\":\"batch\"});"
+        val unchanged = ImeCssInsetScriptBuilder.guardAgainstStaleThemeBottom(baseScript, 94.0, 94)
+        assertEquals(baseScript, unchanged)
+        val guarded = ImeCssInsetScriptBuilder.guardAgainstStaleThemeBottom(baseScript, 94.0, 440)
+        assertTrue(guarded.endsWith("document.documentElement.style.setProperty('--aa-inset-bottom','440px');"))
+    }
 }

@@ -4992,6 +4992,14 @@ class AppState(
                         }
                         bridge.send(NativeToWebMessage.AapOlder(msg.deviceId, msg.sessionId, slice))
                     } catch (err: Throwable) {
+                        // Always release WebView's `loadingOlder` spinner on error / epoch_mismatch
+                        // while preserving `has_more = true` so the user can retry scrolling up (1:1 iOS).
+                        val fallback = buildJsonObject {
+                            put("epoch", msg.epoch.orEmpty())
+                            put("turns", kotlinx.serialization.json.JsonArray(emptyList()))
+                            put("has_more", true)
+                        }
+                        bridge.send(NativeToWebMessage.AapOlder(msg.deviceId, msg.sessionId, fallback))
                         showToast(err.message ?: "加载历史消息失败", "danger")
                     }
                 }

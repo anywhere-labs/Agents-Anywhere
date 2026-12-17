@@ -374,7 +374,11 @@ class WebViewImeGlideEngine(initialBottomDp: Float = 0f) {
                 cancelDeferredShrink = true,
             )
         } else {
-            val follow = appliedLiftPx > 0.5f && atBottom
+            // Never claim more retracted lift than the WebView's actual current scrollY (prevents
+            // short conversations from over-retracting or jumping to top on keyboard close).
+            val boundedLiftPx = minOf(appliedLiftPx, currentScrollYPx.coerceAtLeast(0).toFloat())
+            appliedLiftPx = boundedLiftPx
+            val follow = boundedLiftPx > 0.5f && atBottom
             activeGlide = if (existing != null && !existing.isImeDriven && existing.dir == GlideDir.CLOSING) {
                 existing.copy(
                     isImeDriven = true,
@@ -386,7 +390,7 @@ class WebViewImeGlideEngine(initialBottomDp: Float = 0f) {
                     isImeDriven = true,
                     startScrollYPx = currentScrollYPx,
                     startBottomPx = safeCurPx,
-                    startAppliedLiftPx = if (follow) appliedLiftPx else 0f,
+                    startAppliedLiftPx = if (follow) boundedLiftPx else 0f,
                     followBottom = follow,
                 )
             }
@@ -427,14 +431,16 @@ class WebViewImeGlideEngine(initialBottomDp: Float = 0f) {
             if (abs(diffFromCommittedDp) < 0.75f) return null
             val growing = diffFromCommittedDp > 0f
             val basePx = committedCssBottomDp * safeDensity
-            val follow = if (growing) (atBottom || appliedLiftPx > 0.5f) else (appliedLiftPx > 0.5f && atBottom)
+            val boundedLiftPx = if (growing) appliedLiftPx else minOf(appliedLiftPx, currentScrollYPx.coerceAtLeast(0).toFloat())
+            if (!growing) appliedLiftPx = boundedLiftPx
+            val follow = if (growing) (atBottom || appliedLiftPx > 0.5f) else (boundedLiftPx > 0.5f && atBottom)
             if (!follow && growing) appliedLiftPx = 0f
             glide = ActiveGlide(
                 dir = if (growing) GlideDir.OPENING else GlideDir.CLOSING,
                 isImeDriven = false,
                 startScrollYPx = currentScrollYPx,
                 startBottomPx = basePx,
-                startAppliedLiftPx = if (follow) appliedLiftPx else 0f,
+                startAppliedLiftPx = if (follow) boundedLiftPx else 0f,
                 followBottom = follow,
             )
             activeGlide = glide
@@ -454,7 +460,8 @@ class WebViewImeGlideEngine(initialBottomDp: Float = 0f) {
                 null
             }
             if (glide.followBottom) {
-                appliedLiftPx = glide.startAppliedLiftPx + desiredLiftDeltaPx
+                val actualGainSoFarPx = (currentScrollYPx - glide.startScrollYPx).coerceAtLeast(0).toFloat()
+                appliedLiftPx = glide.startAppliedLiftPx + minOf(actualGainSoFarPx, desiredLiftDeltaPx)
             }
             ImeGlideAction(
                 setCssBottomDp = cssToSend,
@@ -491,9 +498,10 @@ class WebViewImeGlideEngine(initialBottomDp: Float = 0f) {
         currentScrollYPx: Int,
         atBottom: Boolean,
         density: Float,
+        forcePinToBottom: Boolean = false,
     ): ImeGlideAction {
         isImeAnimating = false
-        return finishGlide(finalBottomPx, currentScrollYPx, atBottom, density)
+        return finishGlide(finalBottomPx, currentScrollYPx, atBottom, density, forcePinToBottom)
     }
 
     /** Settle callback for non-IME Composer expand/collapse glides. */
@@ -502,12 +510,13 @@ class WebViewImeGlideEngine(initialBottomDp: Float = 0f) {
         currentScrollYPx: Int,
         atBottom: Boolean,
         density: Float,
+        forcePinToBottom: Boolean = false,
     ): ImeGlideAction? {
         if (isImeAnimating) return null
-        if (activeGlide == null && abs((finalBottomPx / density.coerceAtLeast(0.5f)) - committedCssBottomDp) < 0.75f) {
+        if (!forcePinToBottom && activeGlide == null && abs((finalBottomPx / density.coerceAtLeast(0.5f)) - committedCssBottomDp) < 0.75f) {
             return null
         }
-        return finishGlide(finalBottomPx, currentScrollYPx, atBottom, density)
+        return finishGlide(finalBottomPx, currentScrollYPx, atBottom, density, forcePinToBottom)
     }
 
     private fun finishGlide(
@@ -515,6 +524,7 @@ class WebViewImeGlideEngine(initialBottomDp: Float = 0f) {
         currentScrollYPx: Int,
         atBottom: Boolean,
         density: Float,
+        forcePinToBottom: Boolean = false,
     ): ImeGlideAction {
         val safeDensity = density.coerceAtLeast(0.5f)
         val safeFinalPx = finalBottomPx.coerceAtLeast(0f)
@@ -527,9 +537,12 @@ class WebViewImeGlideEngine(initialBottomDp: Float = 0f) {
 
         val wasFollowing = glide?.followBottom == true
         if (glide != null && glideDir == GlideDir.OPENING && wasFollowing) {
+            // Use `minOf(actualGainPx, expectedGainPx)` instead of `maxOf` so short conversations
+            // that cannot scroll by the full keyboard height never accumulate phantom lift (which
+            // would later yank them toward the top when the keyboard closes).
             val actualGainPx = (currentScrollYPx - glide.startScrollYPx).coerceAtLeast(0).toFloat()
             val expectedGainPx = (safeFinalPx - glide.startBottomPx).coerceAtLeast(0f)
-            appliedLiftPx = glide.startAppliedLiftPx + maxOf(actualGainPx, expectedGainPx)
+            appliedLiftPx = glide.startAppliedLiftPx + minOf(actualGainPx, expectedGainPx)
         } else if (glide != null && glideDir == GlideDir.CLOSING) {
             val droppedPx = (glide.startBottomPx - safeFinalPx).coerceAtLeast(0f)
             appliedLiftPx = (glide.startAppliedLiftPx - droppedPx).coerceAtLeast(0f)
@@ -538,7 +551,7 @@ class WebViewImeGlideEngine(initialBottomDp: Float = 0f) {
 
         val cssChanged = abs(finalDp - committedCssBottomDp) >= 0.5f
         committedCssBottomDp = finalDp
-        val shouldPin = wasFollowing && (atBottom || glideDir == GlideDir.OPENING)
+        val shouldPin = forcePinToBottom || (wasFollowing && (atBottom || glideDir == GlideDir.OPENING))
         return ImeGlideAction(
             setCssBottomDp = if (cssChanged || shouldPin) finalDp else null,
             suppressScrollIntentMs = 240L,
