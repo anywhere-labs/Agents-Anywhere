@@ -74,7 +74,7 @@ export function SettingsSyncPinSection({ onClose }: { onClose: () => void }) {
           {statusBadge}
         </div>
 
-        <Card className="border border-border/70">
+        <Card>
           {/* Mode comparison: stacked cleanly so users immediately see default safety vs PIN benefits & tradeoffs */}
           <div className="divide-y divide-border/70">
             <div className="space-y-1 py-3.5">
@@ -83,7 +83,7 @@ export function SettingsSyncPinSection({ onClose }: { onClose: () => void }) {
                   {t("syncPin.modeStandardTitle")}
                 </span>
                 {!encryptionEnabled && (
-                  <Badge variant="secondary" className="h-4.5 px-1.5 text-[10px] font-normal">
+                  <Badge variant="secondary" className="h-5 px-2 text-xs font-normal">
                     {t("syncPin.currentBadge")}
                   </Badge>
                 )}
@@ -102,7 +102,7 @@ export function SettingsSyncPinSection({ onClose }: { onClose: () => void }) {
                   <Badge
                     variant={encryptionUnlocked ? "secondary" : "warning"}
                     className={cn(
-                      "h-4.5 px-1.5 text-[10px] font-normal",
+                      "h-5 px-2 text-xs font-normal",
                       encryptionUnlocked && "text-success"
                     )}
                   >

@@ -374,10 +374,8 @@ export function MobileLoginQrDialog({
             )}
           </div>
         ) : status === "pending_web_confirm" ? (
-          <div className="flex flex-col items-center gap-3 rounded-2xl bg-muted/60 p-5 text-center">
-            <div className="flex size-11 items-center justify-center rounded-full bg-background ring-1 ring-border">
-              <SmartphoneIcon className="size-5 text-foreground" />
-            </div>
+          <div className="flex flex-col items-center gap-3 rounded-2xl bg-card p-5 text-center">
+            <SmartphoneIcon className="size-7 stroke-[1.5] text-foreground" aria-hidden="true" />
             <div className="space-y-1">
               <p className="text-base font-semibold text-foreground">
                 {t("mobileLogin.confirmHeading", { device: resolvedDevice })}
@@ -388,8 +386,8 @@ export function MobileLoginQrDialog({
             </div>
           </div>
         ) : isApproved ? (
-          <div className="flex flex-col items-center gap-3 rounded-2xl bg-muted/60 p-5 text-center">
-            <CheckCircle2Icon className="size-10 text-emerald-500" />
+          <div className="flex flex-col items-center gap-3 rounded-2xl bg-card p-5 text-center">
+            <CheckCircle2Icon className="size-10 text-success" />
             <div className="space-y-1">
               <p className="text-base font-semibold text-foreground">
                 {t("mobileLogin.approvedTitle", { device: resolvedDevice })}
@@ -398,7 +396,7 @@ export function MobileLoginQrDialog({
             </div>
           </div>
         ) : status === "rejected" || status === "expired" ? (
-          <div className="flex flex-col items-center gap-3 rounded-2xl bg-muted/60 p-5 text-center">
+          <div className="flex flex-col items-center gap-3 rounded-2xl bg-card p-5 text-center">
             <p className="text-sm text-muted-foreground">
               {status === "rejected" ? t("mobileLogin.rejectedNotice") : t("mobileLogin.expired")}
             </p>
@@ -410,7 +408,7 @@ export function MobileLoginQrDialog({
         ) : (
           <div className="flex flex-col items-center gap-3 py-1">
             {qrSvg && (
-              <div className="rounded-2xl bg-white p-3 shadow-xs ring-1 ring-black/10">
+              <div className="rounded-2xl bg-white p-3 ring-1 ring-border/60">
                 <svg
                   viewBox={`0 0 ${qrSvg.viewBoxSize} ${qrSvg.viewBoxSize}`}
                   shapeRendering="crispEdges"

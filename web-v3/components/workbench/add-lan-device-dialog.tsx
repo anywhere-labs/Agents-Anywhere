@@ -227,11 +227,11 @@ export function AddLanDeviceDialog({
 
         {pendingSas ? (
           <div className="space-y-4 py-3 text-center">
-            <div className="mx-auto flex size-11 items-center justify-center rounded-full bg-primary/10 text-primary">
+            <div className="flex justify-center">
               {pendingSas.sasCode ? (
-                <ShieldCheckIcon className="size-5" />
+                <ShieldCheckIcon className="size-7 stroke-[1.5] text-foreground" aria-hidden="true" />
               ) : (
-                <LoaderCircleIcon className="size-5 animate-spin" />
+                <LoaderCircleIcon className="size-7 animate-spin text-muted-foreground" aria-hidden="true" />
               )}
             </div>
             <p className="text-sm text-foreground">
@@ -240,7 +240,7 @@ export function AddLanDeviceDialog({
                 : t("lan.pairingWaitingAllow", { name: pendingSas.deviceName })}
             </p>
             {pendingSas.sasCode && (
-              <div className="mx-auto inline-flex rounded-xl bg-muted/80 px-5 py-3 font-mono text-2xl font-semibold tracking-[0.18em] text-foreground tabular-nums ring-1 ring-border">
+              <div className="mx-auto inline-flex rounded-xl bg-card px-5 py-3 font-mono text-2xl font-semibold tracking-[0.18em] text-foreground tabular-nums">
                 {pendingSas.sasCode}
               </div>
             )}
@@ -274,7 +274,7 @@ export function AddLanDeviceDialog({
                   {t("lan.nearbyRescan")}
                 </Button>
               </div>
-              <div className="rounded-xl bg-muted/40 ring-1 ring-border/60">
+              <div className="rounded-2xl bg-card">
                 {scanning && discovered.length === 0 ? (
                   <div className="flex items-center gap-2 px-3.5 py-3 text-xs text-muted-foreground">
                     <LoaderCircleIcon className="size-3.5 animate-spin" />
@@ -303,7 +303,7 @@ export function AddLanDeviceDialog({
                               <p className={cn("truncate text-sm font-medium", already && "text-muted-foreground")}>
                                 {dev.name}
                               </p>
-                              <p className="truncate font-mono text-[11px] text-muted-foreground tabular-nums">
+                              <p className="truncate font-mono text-xs text-muted-foreground tabular-nums">
                                 {epText}
                               </p>
                             </div>
