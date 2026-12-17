@@ -401,12 +401,12 @@
       "zh-CN": {
         "file": "docs/zh-CN/README.md",
         "line": 1,
-        "sha256": "ad61d1bae661f317"
+        "sha256": "c3013e3ff9c2861a"
       },
       "en": {
         "file": "docs/en/README.md",
         "line": 1,
-        "sha256": "908091b3dc994d6c"
+        "sha256": "61d39f5f4b03609d"
       }
     },
     "docs-index.role-map": {
@@ -689,24 +689,24 @@
       "zh-CN": {
         "file": "README.md",
         "line": 110,
-        "sha256": "493cab39e1bd3914"
+        "sha256": "dfabca4b948a5c65"
       },
       "en": {
         "file": "README.en.md",
         "line": 110,
-        "sha256": "0ce81ee10e482c4f"
+        "sha256": "a0dc8242b554c87e"
       }
     },
     "readme.hero": {
       "zh-CN": {
         "file": "README.md",
         "line": 1,
-        "sha256": "6a67971b8c978aac"
+        "sha256": "df6815250c712941"
       },
       "en": {
         "file": "README.en.md",
         "line": 1,
-        "sha256": "a3ac9356fddfd793"
+        "sha256": "7bba8326a0225f37"
       }
     },
     "readme.license": {
