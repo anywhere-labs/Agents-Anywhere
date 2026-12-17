@@ -38,7 +38,19 @@ anywhere-cli serve
 anywhere-cli online --mode normal
 ```
 
-可通过 `systemd`、`tmux` 或 `screen` 保持 `anywhere-cli serve` 在后台运行，并用 `anywhere-cli config` 在命令行直接管理本机 Agent 的模型配置。
+要让它在后台常驻、开机后无需登录即自动上线，以你自己的身份（不要加 `sudo`）运行一次：
+
+```bash
+anywhere-cli service install
+```
+
+命令会请你输入一次 sudo 密码，用来注册系统服务；服务始终以你的身份运行，使用你的 Agent、文件和登录信息。之后不用保持终端打开，进程意外退出会自动重启。用 `anywhere-cli service status` 查看状态，`anywhere-cli service uninstall` 移除。
+
+- 需要使用 systemd 和 sudo；没有 systemd 的环境仍可用 `tmux` 或 `screen` 运行 `anywhere-cli serve`。
+- 用 `anywhere-cli stop` 停止后，服务会保持停止，直到下次开机或运行 `anywhere-cli service start`。
+- 用 nvm、fnm 等工具切换或删除 Node 版本后，重新运行一次 `anywhere-cli service install` 以更新路径。
+
+也可以用 `anywhere-cli config` 在命令行直接管理本机 Agent 的模型配置。
 
 ### 手机与平板快速接续
 

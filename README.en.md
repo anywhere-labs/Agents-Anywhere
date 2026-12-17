@@ -130,6 +130,7 @@ Sign in to our official cloud service (or your self-hosted server) for the compl
 npm install -g anywhere-cli@beta
 anywhere-cli login          # Sign in via browser/QR (add --server https://<domain> for self-hosted)
 anywhere-cli serve          # Connect this host to your workbench; see connector-v3/README.md
+anywhere-cli service install   # Linux: run it in the background, online at boot without logging in (asks for sudo once)
 ```
 
 > Hosting your own control plane and relay server? Follow the [Docker self-hosting guide](docker/README.en.md) (with [advanced modules](docker/ADVANCED_FEATURES.en.md), ready to hand directly to your AI coding assistant).
