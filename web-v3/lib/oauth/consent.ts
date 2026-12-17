@@ -8,6 +8,122 @@ import type { McpConsentScopeView, McpScope } from "@/lib/types/v3"
 
 export const CONSENT_PATH = "/oauth/authorize"
 
+export const MAX_OAUTH_REDIRECT_URI_LENGTH = 2048
+
+const LOOPBACK_HTTP_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"])
+
+const FORBIDDEN_OAUTH_REDIRECT_SCHEMES = new Set([
+  "javascript",
+  "data",
+  "vbscript",
+  "file",
+  "blob",
+  "about",
+  "filesystem",
+  "view-source",
+  "jar",
+  "mailto",
+  "tel",
+  "ftp",
+  "ws",
+  "wss",
+])
+
+const ALLOWED_NATIVE_OAUTH_REDIRECT_SCHEMES = new Set([
+  "cursor",
+  "vscode",
+  "vscode-insiders",
+  "windsurf",
+  "claude",
+  "zed",
+  "kiro",
+  "trae",
+  "antigravity",
+  "raycast",
+  "cherry-studio",
+])
+
+// RFC 8252 §7.1 private-use reverse-DNS URI scheme (contains at least one dot, no empty labels).
+const REVERSE_DNS_SCHEME_RE = /^[a-z][a-z0-9+-]*(?:\.[a-z0-9+-]+)+$/
+const HOSTNAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/
+const UNSAFE_URI_CHAR_RE = /[\u0000-\u0020\u007f\s]/u
+const HIERARCHICAL_SCHEME_RE = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/(.*)$/
+
+/**
+ * Validate an MCP OAuth 2.1 / RFC 8252 redirect URI (defense-in-depth parity with server-v3).
+ *
+ * Allows `https://` with a valid host and no userinfo, `http://` strictly on loopback hosts
+ * (`localhost`, `127.0.0.1`, `[::1]`) with no userinfo, and allowlisted or reverse-DNS native
+ * custom schemes using hierarchical `scheme://...` syntax.
+ */
+export function isSafeOAuthRedirectUri(raw: string): boolean {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > MAX_OAUTH_REDIRECT_URI_LENGTH) {
+    return false
+  }
+  if (UNSAFE_URI_CHAR_RE.test(raw) || raw.includes("#")) {
+    return false
+  }
+  const match = HIERARCHICAL_SCHEME_RE.exec(raw)
+  if (!match) return false
+
+  const scheme = match[1].toLowerCase()
+  const remainder = match[2]
+  if (FORBIDDEN_OAUTH_REDIRECT_SCHEMES.has(scheme)) {
+    return false
+  }
+
+  const rawAuthority = remainder.split(/[/?]/, 1)[0] ?? ""
+
+  if (scheme === "https" || scheme === "http") {
+    if (!rawAuthority || rawAuthority.includes("@") || rawAuthority.includes("\\")) {
+      return false
+    }
+    let url: URL
+    try {
+      url = new URL(raw)
+    } catch {
+      return false
+    }
+    if (url.protocol !== `${scheme}:`) return false
+    if (url.username || url.password) return false
+    const hostname = url.hostname.toLowerCase()
+    if (!hostname) return false
+
+    if (scheme === "http") {
+      if (!LOOPBACK_HTTP_HOSTS.has(hostname)) return false
+      if (rawAuthority.startsWith("[")) {
+        const endBracket = rawAuthority.indexOf("]")
+        if (endBracket < 0) return false
+        const rawHost = rawAuthority.slice(0, endBracket + 1).toLowerCase()
+        if (rawHost !== "[::1]") return false
+      } else {
+        const rawHost = rawAuthority.split(":", 1)[0].toLowerCase()
+        if (rawHost !== "localhost" && rawHost !== "127.0.0.1") return false
+      }
+      return true
+    }
+
+    if (hostname.startsWith("[") && hostname.endsWith("]")) {
+      return true
+    }
+    return HOSTNAME_RE.test(hostname)
+  }
+
+  if (!ALLOWED_NATIVE_OAUTH_REDIRECT_SCHEMES.has(scheme) && !REVERSE_DNS_SCHEME_RE.test(scheme)) {
+    return false
+  }
+  if (rawAuthority.includes("\\")) return false
+  if (!remainder || (!rawAuthority && !remainder.replace(/^\/+/, ""))) {
+    return false
+  }
+  try {
+    new URL(raw)
+    return true
+  } catch {
+    return false
+  }
+}
+
 export interface AuthorizeRequest {
   clientId: string
   redirectUri: string
@@ -20,6 +136,7 @@ export interface AuthorizeRequest {
 export type AuthorizeRequestError =
   | "missing_client_id"
   | "missing_redirect_uri"
+  | "invalid_redirect_uri"
   | "unsupported_response_type"
   | "missing_code_challenge"
   | "unsupported_code_challenge_method"
@@ -32,8 +149,9 @@ export type ParsedAuthorizeRequest =
 export function parseAuthorizeQuery(params: URLSearchParams): ParsedAuthorizeRequest {
   const clientId = params.get("client_id")?.trim() ?? ""
   if (!clientId) return { ok: false, error: "missing_client_id" }
-  const redirectUri = params.get("redirect_uri")?.trim() ?? ""
-  if (!redirectUri) return { ok: false, error: "missing_redirect_uri" }
+  const redirectUri = params.get("redirect_uri") ?? ""
+  if (!redirectUri.trim()) return { ok: false, error: "missing_redirect_uri" }
+  if (!isSafeOAuthRedirectUri(redirectUri)) return { ok: false, error: "invalid_redirect_uri" }
   const responseType = params.get("response_type")
   if (responseType !== null && responseType !== "code") {
     return { ok: false, error: "unsupported_response_type" }

@@ -19,6 +19,7 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 按 OAuth 2.1 / RFC 8252 规范严格校验 MCP OAuth 回调地址协议与格式：服务端客户端注册、授权与换码流程及网页端授权确认页现仅接受 HTTPS、本机回环 HTTP（`localhost` / `127.0.0.1` / `[::1]`）及受支持的原生客户端自定义协议回调地址。
 - 控制面支持可选的离线 Ed25519 无状态 JWT 签发模式（通过 `AA_CONTROL_ROUTER_JWT_PRIVATE_KEY` 等环境变量启用，配套支持 `jwt_issuers` 的新版 `meshcall-router`）：签发设备与客户端路由令牌零 RPC、零 Router 令牌槽位占用、抗 Router 重启，删除设备时通过 `revoke_principal` 立即踢断并拦截已吊销令牌，未配置私钥时自动沿用续期复用模式并保持全端客户端零改动兼容。（[#1208](https://github.com/anywhere-labs/Agents-Anywhere/pull/1208)）
 - 修复控制面重复签发而不复用 Router 临时令牌导致在线设备或客户端频繁重连时触发路由令牌容量上限的问题：同一设备与客户端现通过续期复用令牌并在删除设备时立即吊销，默认令牌有效期调整为 30 分钟，同时将 `docker/v3` 默认 `MESHCALL_ROUTER_MAX_TOKENS` 提升至 `262144`。（[#1206](https://github.com/anywhere-labs/Agents-Anywhere/pull/1206)）
 - 修复重新启用 Agent、刷新外部新建对话或切换配置后，对话在手动排序模式下全部沉到每个项目最底部的问题：新发现与重新发现的对话现按最后活跃时间插入对应的位置，并在升级后自动修复历史上已沉底的排序记录而不影响已有置顶与手动顺序。（[#1205](https://github.com/anywhere-labs/Agents-Anywhere/pull/1205)）
