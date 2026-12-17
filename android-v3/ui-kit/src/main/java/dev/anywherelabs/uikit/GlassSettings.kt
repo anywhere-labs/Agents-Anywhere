@@ -1,4 +1,4 @@
-package dev.agentsanywhere.v3.design
+package dev.anywherelabs.uikit
 
 import androidx.compose.runtime.mutableFloatStateOf
 

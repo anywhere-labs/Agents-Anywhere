@@ -1,4 +1,4 @@
-package dev.agentsanywhere.v3.ui
+package dev.anywherelabs.uikit
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush

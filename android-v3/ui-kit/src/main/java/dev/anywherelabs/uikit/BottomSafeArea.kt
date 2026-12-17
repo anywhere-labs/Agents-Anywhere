@@ -1,4 +1,4 @@
-package dev.agentsanywhere.v3.design
+package dev.anywherelabs.uikit
 
 import android.annotation.SuppressLint
 import android.content.res.Resources
@@ -110,7 +110,7 @@ object BottomSafeAreaPolicy {
      * aligned 1:1 with the compact slide-over drawer card (`rememberDisplayCornerRadii`):
      * - Phone bottom sheets: follow the physical screen's top corners (falling back to bottom corners
      *   if an OEM leaves top corners 0) clamped to `16..60dp`, defaulting to `fallbackPhoneDp`
-     *   (`AAMetrics.sidebarCardCornerRadius = 44dp`, identical to the slide-over drawer) on square displays.
+     *   (`UIKitMetrics.sidebarCardCornerRadius = 44dp`, identical to the slide-over drawer) on square displays.
      * - Tablet floating cards: follow the physical display corner radius clamped to `16..44dp`,
      *   defaulting to `fallbackTabletDp` (`28dp`) on square displays.
      */
@@ -225,7 +225,7 @@ private fun readRawDisplayCornersDp(view: View, density: Density): RawDisplayCor
  */
 @Composable
 fun rememberDisplayCornerRadii(
-    fallback: Dp = AAMetrics.sidebarCardCornerRadius,
+    fallback: Dp = UIKitMetrics.sidebarCardCornerRadius,
     minCorner: Dp = 16.dp,
     maxCorner: Dp = 60.dp,
 ): DisplayCornerRadii {
@@ -249,9 +249,9 @@ fun rememberDisplayCornerRadii(
 }
 
 /**
- * System-corner-aligned radii for [AASheet] (both phone bottom sheets and tablet floating cards),
+ * System-corner-aligned radii for [ModalSheet] (both phone bottom sheets and tablet floating cards),
  * sharing the exact same hardware display `RoundedCorner` (+ OEM dimen) source & fallback (`44dp`
- * on phone, `28dp` on tablet) as the slide-over [dev.agentsanywhere.v3.ui.SidebarDrawer] card,
+ * on phone, `28dp` on tablet) as the slide-over [AdaptiveSplitShell] card,
  * rendered with smooth G2 continuous squircle corners ([continuousRect]).
  */
 @Composable
@@ -269,7 +269,7 @@ fun rememberSystemSheetCornerRadii(isTabletCard: Boolean): DisplayCornerRadii {
             bottomLeftDp = raw.bottomLeft,
             bottomRightDp = raw.bottomRight,
             isTabletCard = isTabletCard,
-            fallbackPhoneDp = AAMetrics.sidebarCardCornerRadius.value,
+            fallbackPhoneDp = UIKitMetrics.sidebarCardCornerRadius.value,
             fallbackTabletDp = 28f,
         )
         DisplayCornerRadii(

@@ -1,6 +1,6 @@
 # Agents Anywhere v3 Android (`android-v3`) — Agent Guidelines
 
-`android-v3/` 是原生 Kotlin + Jetpack Compose（Kyant Backdrop Liquid Glass 材质）客户端（`compileSdk 37` / `minSdk 29` / `targetSdk 36`，JDK 17），分为无 Android 依赖的纯 JVM 核心库 `:core`（`core/`）与 Compose 原生外壳 `:app`（`app/`），共享 `aa.native/3` 双向桥接协议、`Noise_IK` E2EE、8 位 SAS 配对与 `web-v3` 移动端静态嵌入包。
+`android-v3/` 是原生 Kotlin + Jetpack Compose（Kyant Backdrop Liquid Glass 材质）客户端（`compileSdk 37` / `minSdk 29` / `targetSdk 36`，JDK 17），分为无 Android 依赖的纯 JVM 核心库 `:core`（`core/`）、零业务依赖的 iOS 26 语义液态玻璃组件与布局模板库 `:ui-kit`（`ui-kit/`，`dev.anywherelabs.uikit`）与 Compose 原生业务外壳 `:app`（`app/`），共享 `aa.native/3` 双向桥接协议、`Noise_IK` E2EE、8 位 SAS 配对与 `web-v3` 移动端静态嵌入包。
 
 ## 好例子与反例（先看邻居再动手）
 
@@ -50,8 +50,8 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home
 # 构建并同步 web-v3 移动端嵌入包（改动 web-v3 移动端后执行）
 ./android-v3/scripts/sync-web-embed.sh --build
 
-# 纯 JVM 单测 + app 单测 + Debug APK 编译
-(cd android-v3 && ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug)
+# 纯 JVM 单测 + 组件库单测 + app 单测 + Debug APK 编译
+(cd android-v3 && ./gradlew :core:test :ui-kit:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug)
 
 # 发布前 6 阶段全量自检
 ./android-v3/scripts/preflight-release.sh

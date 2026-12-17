@@ -75,6 +75,12 @@ import dev.agentsanywhere.v3.design.ContinuousCapsule
 import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.pressable
 import dev.agentsanywhere.v3.design.style
+import dev.anywherelabs.uikit.GlassConfirmDialog
+import dev.anywherelabs.uikit.GroupedDivider
+import dev.anywherelabs.uikit.GroupedSection
+import dev.anywherelabs.uikit.GroupedValueRow
+import dev.anywherelabs.uikit.InsetGroupedList
+import dev.anywherelabs.uikit.SheetNavigationStack
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
@@ -135,7 +141,7 @@ fun DeviceSettingsSheet(
             activeSection = null
         }
 
-        AASheetNavStack(
+        SheetNavigationStack(
             currentPage = current.deviceId to activeSection,
             depth = if (activeSection == null) 0 else 1,
             onClose = { state.closeDeviceSettingsSheet() },
@@ -672,7 +678,7 @@ private fun CollaboratorGeneralSection(
     }
 
     if (leaveConfirmOpen) {
-        AALiquidConfirmDialog(
+        GlassConfirmDialog(
             title = "退出「$deviceName」的共享？",
             message = "退出后你将无法再访问这台电脑，本端保存的加密配对记录也会一并清除。不会影响电脑上的本地代码和历史对话。",
             confirmLabel = "退出共享",
@@ -681,7 +687,7 @@ private fun CollaboratorGeneralSection(
             busy = leaving,
             onDismiss = { if (!leaving) leaveConfirmOpen = false },
             onConfirm = {
-                if (leaving) return@AALiquidConfirmDialog
+                if (leaving) return@GlassConfirmDialog
                 leaving = true
                 scope.launch {
                     try {
@@ -1266,7 +1272,7 @@ private fun OwnerSharingSection(
 
     // Disable-all confirmation dialog when turning OFF master switch with active collaborators/links
     if (disableConfirmOpen) {
-        AALiquidConfirmDialog(
+        GlassConfirmDialog(
             title = "关闭这台电脑的共享？",
             message = "关闭后将立即断开并移除所有已加入的协作者，并撤销全部有效邀请链接。你的本地代码和历史对话不会受影响，再次开启时重新生成链接即可。",
             confirmLabel = "关闭共享",
@@ -1275,7 +1281,7 @@ private fun OwnerSharingSection(
             busy = disabling,
             onDismiss = { if (!disabling) disableConfirmOpen = false },
             onConfirm = {
-                if (disabling) return@AALiquidConfirmDialog
+                if (disabling) return@GlassConfirmDialog
                 disabling = true
                 scope.launch {
                     try {
@@ -1309,7 +1315,7 @@ private fun OwnerSharingSection(
 
     removingMember?.let { member ->
         val display = member.guestDisplayName.ifBlank { member.guestEmail ?: member.guestUserId }
-        AALiquidConfirmDialog(
+        GlassConfirmDialog(
             title = "移除协作者「$display」？",
             message = "移除后，对方将立即断开连接并无法再访问这台电脑上的对话、文件和终端。你的本地代码和历史对话不会受影响。",
             confirmLabel = "移除协作者",
@@ -1318,7 +1324,7 @@ private fun OwnerSharingSection(
             busy = removingBusy,
             onDismiss = { if (!removingBusy) removingMember = null },
             onConfirm = {
-                if (removingBusy) return@AALiquidConfirmDialog
+                if (removingBusy) return@GlassConfirmDialog
                 removingBusy = true
                 scope.launch {
                     try {
@@ -1625,20 +1631,8 @@ private fun HiddenDeviceItemsSection(
 }
 
 @Composable
-private fun DeviceInfoKeyValueRow(label: String, value: String, mono: Boolean = false) {
-    val c = AA.colors
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 18.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        AAText(label, font = AAFonts.body, color = c.label)
-        Spacer(Modifier.weight(1f))
-        AAText(value, font = AAFonts.subheadline, color = c.secondaryLabel, mono = mono, maxLines = 1)
-    }
-}
+private fun DeviceInfoKeyValueRow(label: String, value: String, mono: Boolean = false) =
+    GroupedValueRow(title = label, value = value, mono = mono)
 
 @Composable
 private fun OptionChipPill(
@@ -1895,42 +1889,25 @@ private fun LanRelayedGeneralSection(
     val online = device?.presence == "online"
     val effectiveSwatch = NotificationDeviceColor.resolve(deviceId, resolvedColor)
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = AAMetrics.sheetContentPadding, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            AAText("设备信息", font = AAFonts.subheadline, weight = 500, color = c.secondaryLabel, modifier = Modifier.padding(horizontal = 4.dp))
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
-                    .background(c.sheetCard),
-            ) {
-                DeviceInfoKeyValueRow("名称", deviceName)
-                AAHairline(indent = 18.dp)
-                DeviceInfoKeyValueRow("状态", if (online) "在线" else "离线")
-                AAHairline(indent = 18.dp)
-                DeviceInfoKeyValueRow("中转主机", entry.relayHostName)
-                AAHairline(indent = 18.dp)
-                DeviceInfoKeyValueRow("连接方式", if (entry.viaCloud) "账号中转" else "局域网中转")
-                entry.platform?.takeIf { it.isNotBlank() }?.let { plat ->
-                    AAHairline(indent = 18.dp)
-                    DeviceInfoKeyValueRow("系统平台", formatDevicePlatform(plat))
-                }
+    InsetGroupedList {
+        GroupedSection(header = "设备信息") {
+            GroupedValueRow("名称", deviceName)
+            GroupedDivider(indent = 18.dp)
+            GroupedValueRow("状态", if (online) "在线" else "离线")
+            GroupedDivider(indent = 18.dp)
+            GroupedValueRow("中转主机", entry.relayHostName)
+            GroupedDivider(indent = 18.dp)
+            GroupedValueRow("连接方式", if (entry.viaCloud) "账号中转" else "局域网中转")
+            entry.platform?.takeIf { it.isNotBlank() }?.let { plat ->
+                GroupedDivider(indent = 18.dp)
+                GroupedValueRow("系统平台", formatDevicePlatform(plat))
             }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            AAText("设备标识色", font = AAFonts.subheadline, weight = 500, color = c.secondaryLabel, modifier = Modifier.padding(horizontal = 4.dp))
+        GroupedSection(header = "设备标识色") {
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
-                    .background(c.sheetCard)
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -2133,33 +2110,25 @@ private fun LanDirectGeneralSection(
         }
 
         // Read-only connection status & current endpoint (1:1 iOS `LanDeviceGeneralView`)
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            AAText("连接信息", font = AAFonts.subheadline, weight = 500, color = c.secondaryLabel, modifier = Modifier.padding(horizontal = 4.dp))
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
-                    .background(c.sheetCard),
-            ) {
-                DeviceInfoKeyValueRow(
-                    "状态",
-                    when (runtime.status) {
-                        LanPeerConnectionStatus.ONLINE -> "在线"
-                        LanPeerConnectionStatus.CONNECTING -> "连接中"
-                        LanPeerConnectionStatus.REVOKED -> "配对已失效"
-                        else -> if (online) "在线" else "离线"
-                    },
-                )
-                AAHairline(indent = 18.dp)
-                DeviceInfoKeyValueRow("连接方式", "本地直连 · 端到端加密")
-                if (!activeEndpoint.isNullOrBlank()) {
-                    AAHairline(indent = 18.dp)
-                    DeviceInfoKeyValueRow("当前地址", activeEndpoint, mono = true)
-                }
-                record.platform?.takeIf { it.isNotBlank() }?.let { plat ->
-                    AAHairline(indent = 18.dp)
-                    DeviceInfoKeyValueRow("平台", formatDevicePlatform(plat))
-                }
+        GroupedSection(header = "连接信息") {
+            GroupedValueRow(
+                "状态",
+                when (runtime.status) {
+                    LanPeerConnectionStatus.ONLINE -> "在线"
+                    LanPeerConnectionStatus.CONNECTING -> "连接中"
+                    LanPeerConnectionStatus.REVOKED -> "配对已失效"
+                    else -> if (online) "在线" else "离线"
+                },
+            )
+            GroupedDivider(indent = 18.dp)
+            GroupedValueRow("连接方式", "本地直连 · 端到端加密")
+            if (!activeEndpoint.isNullOrBlank()) {
+                GroupedDivider(indent = 18.dp)
+                GroupedValueRow("当前地址", activeEndpoint, mono = true)
+            }
+            record.platform?.takeIf { it.isNotBlank() }?.let { plat ->
+                GroupedDivider(indent = 18.dp)
+                GroupedValueRow("平台", formatDevicePlatform(plat))
             }
         }
 
@@ -2185,7 +2154,7 @@ private fun LanDirectGeneralSection(
     }
 
     if (disconnectConfirmOpen) {
-        AALiquidConfirmDialog(
+        GlassConfirmDialog(
             title = "断开与「$deviceName」的连接？",
             message = "将断开与这台电脑的局域网加密连接并清除本地连接状态，随后返回登录页。不会删除电脑上的项目和对话。",
             confirmLabel = "断开连接",

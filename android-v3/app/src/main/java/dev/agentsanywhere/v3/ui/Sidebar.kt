@@ -73,6 +73,11 @@ import dev.agentsanywhere.v3.core.auth.AuthState
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.merge.MergedSessionSummary
 import dev.agentsanywhere.v3.core.merge.ResolvedSidebarProject
+import dev.anywherelabs.uikit.LocalSidebarSurface
+import dev.anywherelabs.uikit.SidebarEdgePolicy
+import dev.anywherelabs.uikit.SidebarSurface
+import dev.anywherelabs.uikit.TopEdge
+import dev.anywherelabs.uikit.softEdgeScrimBrush
 import dev.agentsanywhere.v3.core.merge.SessionTimeBucket
 import dev.agentsanywhere.v3.core.merge.SidebarTree
 import dev.agentsanywhere.v3.core.push.NotificationDeviceColor

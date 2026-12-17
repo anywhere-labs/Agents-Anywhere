@@ -94,6 +94,8 @@ import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.pressable
 import dev.agentsanywhere.v3.design.style
 import dev.agentsanywhere.v3.platform.LanNsdDiscovery
+import dev.anywherelabs.uikit.NavigationStackState
+import dev.anywherelabs.uikit.SheetNavigationStack
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -158,12 +160,14 @@ fun AddLanDeviceSheet(
         }
     }
     val stack = remember(visible) {
-        mutableStateListOf<LanConnectPage>(
-            initialParsedUri?.let { (raw, parsed) -> LanConnectPage.ConfirmUri(raw, parsed) }
-                ?: LanConnectPage.NearbyRoot,
+        NavigationStackState<LanConnectPage>(
+            listOf(
+                initialParsedUri?.let { (raw, parsed) -> LanConnectPage.ConfirmUri(raw, parsed) }
+                    ?: LanConnectPage.NearbyRoot,
+            ),
         )
     }
-    val currentPage = stack.lastOrNull() ?: LanConnectPage.NearbyRoot
+    val currentPage = stack.current
     var pairingPhase by remember(visible) { mutableStateOf<LanPairingPhase>(LanPairingPhase.Probing("正在连接…")) }
     val isConnectedPhase = currentPage == LanConnectPage.Pairing && pairingPhase is LanPairingPhase.Connected
 
@@ -242,19 +246,17 @@ fun AddLanDeviceSheet(
         }
 
         fun push(page: LanConnectPage) {
-            if (stack.lastOrNull() != page) {
-                stack.add(page)
-            }
+            stack.push(page)
         }
 
         fun pop() {
-            if (stack.size > 1) {
-                if (stack.lastOrNull() == LanConnectPage.Pairing) {
+            if (stack.canPop) {
+                if (stack.current == LanConnectPage.Pairing) {
                     cancelPendingPairing()
                 }
                 scannerError = null
                 manualError = null
-                stack.removeAt(stack.lastIndex)
+                stack.pop()
             }
         }
 
@@ -288,8 +290,7 @@ fun AddLanDeviceSheet(
             openedFromExternalLink = fromExternalLink
             val page = LanConnectPage.ConfirmUri(rawUri = trimmed, payload = parsed)
             if (fromExternalLink) {
-                stack.clear()
-                stack.add(page)
+                stack.reset(page)
             } else {
                 push(page)
             }
@@ -393,8 +394,7 @@ fun AddLanDeviceSheet(
                         pairToken = "preview-token",
                     )
                     openedFromExternalLink = true
-                    stack.clear()
-                    stack.add(LanConnectPage.ConfirmUri(rawUri = "aa-lan://v1?id=preview", payload = previewPayload))
+                    stack.reset(LanConnectPage.ConfirmUri(rawUri = "aa-lan://v1?id=preview", payload = previewPayload))
                 }
                 "connected" -> {
                     val previewRecord = LanPeerRecord(
@@ -408,8 +408,7 @@ fun AddLanDeviceSheet(
                         addedAt = "2026-12-16T00:00:00Z",
                     )
                     pairingPhase = LanPairingPhase.Connected(previewRecord)
-                    stack.clear()
-                    stack.add(LanConnectPage.Pairing)
+                    stack.reset(LanConnectPage.Pairing)
                 }
             }
         }
@@ -485,13 +484,13 @@ fun AddLanDeviceSheet(
             }
         }
 
-        BackHandler(enabled = stack.size > 1 && !isConnectedPhase) { pop() }
+        BackHandler(enabled = stack.canPop && !isConnectedPhase) { pop() }
 
-        AASheetNavStack(
-            currentPage = currentPage,
-            depth = stack.size - 1,
+        SheetNavigationStack(
+            stack = stack,
             onClose = ::handleDismiss,
             showCloseButton = !isConnectedPhase,
+            handleSystemBack = false,
             modifier = Modifier.fillMaxWidth().weight(1f),
         ) { page ->
             when (page) {

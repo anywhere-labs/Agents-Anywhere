@@ -1,4 +1,4 @@
-package dev.agentsanywhere.v3.design
+package dev.anywherelabs.uikit
 
 import android.graphics.BlendMode
 import android.graphics.ColorMatrixColorFilter
@@ -54,7 +54,7 @@ import kotlin.math.sqrt
  *        1-physical-pixel side contrast hairline (`|nx|^1.5` + subtle white-on-white contour),
  *        Light-mode pillowy inner bevel shading, and interactive `pressed` glow.
  */
-internal object IOSLiquidGlass {
+object IOSLiquidGlass {
 
     private const val REFRACT_SHADER_KEY = "aa-ios27-liquid-glass-refract-v6"
     private const val POST_SHADER_KEY = "aa-ios27-liquid-glass-post-v6"
@@ -394,7 +394,7 @@ internal object IOSLiquidGlass {
      * directly on the Canvas (zero full-res FBOs!).
      */
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-    fun buildDownsampledInteriorPlan(
+    internal fun buildDownsampledInteriorPlan(
         size: Size,
         visibleSize: Size?,
         shape: Shape,
@@ -525,7 +525,7 @@ internal object IOSLiquidGlass {
 
     /**
      * Exact uniform interior glass base color matching [toneParams] evaluated over a solid canvas
-     * (`#000000` dark / `#FFFFFF` light) so static-canvas Liquid Glass buttons (inside `AASheet`,
+     * (`#000000` dark / `#FFFFFF` light) so static-canvas Liquid Glass buttons (inside `ModalSheet`,
      * `NewSessionScreen` phone, etc.) match live-backdrop `downsampledLiquidGlass` to <1/255 with zero FBOs.
      */
     fun staticBaseGlassColor(dark: Boolean, frost: Float, isSheet: Boolean): Color {

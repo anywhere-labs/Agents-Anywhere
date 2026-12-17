@@ -110,6 +110,8 @@ import dev.agentsanywhere.v3.design.glass
 import dev.agentsanywhere.v3.design.imeAwareBottomPadding
 import dev.agentsanywhere.v3.design.pressable
 import dev.agentsanywhere.v3.design.rememberRestingBottomSafeInset
+import dev.anywherelabs.uikit.TopEdge
+import dev.anywherelabs.uikit.rememberSoftEdgeBackdrop
 import dev.agentsanywhere.v3.platform.CustomTabsLauncher
 import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.abs

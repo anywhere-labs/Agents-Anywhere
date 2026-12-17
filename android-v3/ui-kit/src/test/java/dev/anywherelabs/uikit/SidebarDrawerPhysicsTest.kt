@@ -1,7 +1,6 @@
-package dev.agentsanywhere.v3.ui
+package dev.anywherelabs.uikit
 
 import androidx.compose.ui.unit.dp
-import dev.agentsanywhere.v3.design.AAMetrics
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -106,7 +105,7 @@ class SidebarDrawerPhysicsTest {
         val slop = 24f
 
         // Compact edge width covers the 44dp system-back exclusion band while staying narrower than legacy 72dp.
-        assertTrue(SidebarDrawerGesturePolicy.compactEdgeWidth >= AAMetrics.sidebarEdgeActivationWidth)
+        assertTrue(SidebarDrawerGesturePolicy.compactEdgeWidth >= UIKitMetrics.sidebarEdgeActivationWidth)
         assertTrue(SidebarDrawerGesturePolicy.compactEdgeWidth < 72.dp)
 
         // Edge hit-test enforces gestureEnabled and edge width bounds.

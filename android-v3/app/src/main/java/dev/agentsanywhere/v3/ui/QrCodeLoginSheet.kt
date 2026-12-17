@@ -77,6 +77,7 @@ import dev.agentsanywhere.v3.design.continuousRect
 import dev.agentsanywhere.v3.design.glass
 import dev.agentsanywhere.v3.design.pressable
 import dev.agentsanywhere.v3.platform.CustomTabsLauncher
+import dev.anywherelabs.uikit.ActionFlowLayout
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -465,32 +466,25 @@ internal fun AuthResultCard(
     loading: Boolean = false,
     onAction: () -> Unit,
 ) {
-    val c = AA.colors
-    Column(
-        Modifier
+    ActionFlowLayout(
+        title = title,
+        subtitle = message,
+        hero = { AASymbol(symbol, size = 56.dp, tint = symbolTint) },
+        horizontalPadding = 0.dp,
+        modifier = Modifier
             .widthIn(max = 360.dp)
-            .fillMaxWidth()
-            .padding(top = 48.dp, bottom = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(24.dp),
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            AASymbol(symbol, size = 56.dp, tint = symbolTint)
-            AAText(title, font = AAFont(32f, 38f, 700), color = c.label, align = TextAlign.Center)
-            AAText(message, font = AAFonts.body, color = c.secondaryLabel, align = TextAlign.Center)
-        }
-        GlassButton(
-            title = if (loading) "正在进入…" else buttonTitle,
-            symbol = "ArrowRight",
-            prominent = true,
-            enabled = !loading,
-            modifier = Modifier.fillMaxWidth(),
-            onClick = onAction,
-        )
-    }
+            .padding(top = 36.dp, bottom = 12.dp),
+        actions = {
+            GlassButton(
+                title = if (loading) "正在进入…" else buttonTitle,
+                symbol = "ArrowRight",
+                prominent = true,
+                enabled = !loading,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onAction,
+            )
+        },
+    )
 }
 
 /**

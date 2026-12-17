@@ -1,4 +1,4 @@
-package dev.agentsanywhere.v3.design
+package dev.anywherelabs.uikit
 
 import androidx.compose.foundation.layout.heightIn
 
@@ -84,7 +84,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** Pure, unit-testable detent & dismissal decision rules shared by tablet and phone [AASheetOverlay]. */
+/** Pure, unit-testable detent & dismissal decision rules shared by tablet and phone [ModalSheetOverlay]. */
 internal object SheetDismissPolicy {
     fun phoneAtRestDetent(
         heightPx: Float,
@@ -145,18 +145,18 @@ internal val LocalSheetIsTabletCard = staticCompositionLocalOf { false }
  * `onClose`/`onDismiss` callback so in-flight drag/settle coroutines are cancelled on frame 0 and
  * the sheet begins closing immediately without waiting for any parent recomposition race.
  */
-internal val LocalSheetNotifyDismissing = staticCompositionLocalOf<(() -> Unit)?> { null }
+val LocalSheetNotifyDismissing = staticCompositionLocalOf<(() -> Unit)?> { null }
 
 private fun Modifier.sheetHeaderDrag(controller: SheetHeaderDragController?): Modifier =
     if (controller == null) this
     else draggable(controller.drag, Orientation.Vertical, onDragStopped = { controller.onDragStopped(it) })
 
 /**
- * Root-level overlay portal for [AASheet]: lets sheets invoked anywhere in the tree (e.g. inside
+ * Root-level overlay portal for [ModalSheet]: lets sheets invoked anywhere in the tree (e.g. inside
  * bottom-aligned `Composer` or `QueuedMessageBar` columns) render at full-screen root z-order
  * without expanding or displacing their caller's layout bounds.
  */
-class AASheetPortalEntry(
+class SheetPortalEntry(
     val id: Long,
     visible: Boolean,
     onDismiss: () -> Unit,
@@ -183,13 +183,13 @@ class AASheetPortalEntry(
     var content by mutableStateOf(content)
 }
 
-class AASheetPortalState {
-    internal val entries = mutableStateListOf<AASheetPortalEntry>()
+class SheetPortalState {
+    internal val entries = mutableStateListOf<SheetPortalEntry>()
     private var nextId = 1L
 
     fun nextEntryId(): Long = nextId++
 
-    fun add(entry: AASheetPortalEntry) {
+    fun add(entry: SheetPortalEntry) {
         if (entries.none { it.id == entry.id }) entries.add(entry)
     }
 
@@ -198,7 +198,7 @@ class AASheetPortalState {
     }
 }
 
-val LocalSheetPortal = staticCompositionLocalOf<AASheetPortalState?> { null }
+val LocalSheetPortal = staticCompositionLocalOf<SheetPortalState?> { null }
 
 /**
  * Root-level portal for floating Liquid Glass modal alerts (`NativeConfirmDialog`, `NativePromptDialog`,
@@ -206,20 +206,20 @@ val LocalSheetPortal = staticCompositionLocalOf<AASheetPortalState?> { null }
  * strictly outside `rootOverlayBackdrop` (zero cyclic RenderNode self-sampling and never clipped to
  * narrow containers such as the 312dp split Sidebar).
  */
-class AAModalPortalEntry(
+class ModalPortalEntry(
     val id: Long,
     content: @Composable () -> Unit,
 ) {
     var content by mutableStateOf(content)
 }
 
-class AAModalPortalState {
-    internal val entries = mutableStateListOf<AAModalPortalEntry>()
+class ModalPortalState {
+    internal val entries = mutableStateListOf<ModalPortalEntry>()
     private var nextId = 1L
 
     fun nextEntryId(): Long = nextId++
 
-    fun add(entry: AAModalPortalEntry) {
+    fun add(entry: ModalPortalEntry) {
         if (entries.none { it.id == entry.id }) entries.add(entry)
     }
 
@@ -228,13 +228,13 @@ class AAModalPortalState {
     }
 }
 
-val LocalModalPortal = staticCompositionLocalOf<AAModalPortalState?> { null }
+val LocalModalPortal = staticCompositionLocalOf<ModalPortalState?> { null }
 
 @Composable
-fun AAModalPortal(content: @Composable () -> Unit) {
+fun ModalPortal(content: @Composable () -> Unit) {
     val portal = LocalModalPortal.current
     if (portal != null) {
-        val entry = remember(portal) { AAModalPortalEntry(portal.nextEntryId(), content) }
+        val entry = remember(portal) { ModalPortalEntry(portal.nextEntryId(), content) }
         SideEffect {
             entry.content = content
             portal.add(entry)
@@ -248,7 +248,7 @@ fun AAModalPortal(content: @Composable () -> Unit) {
 }
 
 @Composable
-fun AAModalPortalHost(portal: AAModalPortalState) {
+fun ModalPortalHost(portal: ModalPortalState) {
     if (portal.entries.isEmpty()) return
     Box(Modifier.fillMaxSize()) {
         for (entry in portal.entries) {
@@ -260,12 +260,12 @@ fun AAModalPortalHost(portal: AAModalPortalState) {
 }
 
 @Composable
-fun AASheetPortalHost(portal: AASheetPortalState) {
+fun SheetPortalHost(portal: SheetPortalState) {
     if (portal.entries.isEmpty()) return
     Box(Modifier.fillMaxSize()) {
         for (entry in portal.entries) {
             key(entry.id) {
-                AASheetOverlay(
+                ModalSheetOverlay(
                     visible = entry.visible,
                     onDismiss = entry.onDismiss,
                     allowsLarge = entry.allowsLarge,
@@ -292,7 +292,7 @@ fun AASheetPortalHost(portal: AASheetPortalState) {
  * and Back to close. Automatically portals to [LocalSheetPortal] when provided.
  */
 @Composable
-fun AASheet(
+fun ModalSheet(
     visible: Boolean,
     onDismiss: () -> Unit,
     allowsLarge: Boolean = true,
@@ -308,7 +308,7 @@ fun AASheet(
     val portal = LocalSheetPortal.current
     if (portal != null) {
         val entry = remember(portal) {
-            AASheetPortalEntry(
+            SheetPortalEntry(
                 id = portal.nextEntryId(),
                 visible = visible,
                 onDismiss = onDismiss,
@@ -342,7 +342,7 @@ fun AASheet(
         }
         return
     }
-    AASheetOverlay(
+    ModalSheetOverlay(
         visible = visible,
         onDismiss = onDismiss,
         allowsLarge = allowsLarge,
@@ -359,7 +359,7 @@ fun AASheet(
 }
 
 @Composable
-private fun AASheetOverlay(
+private fun ModalSheetOverlay(
     visible: Boolean,
     onDismiss: () -> Unit,
     allowsLarge: Boolean,
@@ -385,14 +385,14 @@ private fun AASheetOverlay(
     RegisterOverlay()
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val density = LocalDensity.current
-        val c = AA.colors
+        val c = UIKit.colors
         val dark = LocalDark.current
         val rimColor = if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
         val isTabletCard = maxWidth >= 600.dp
         val isLandscapeCompact = maxHeight < 500.dp
         val statusTopDp = with(density) { WindowInsets.statusBars.getTop(density).toDp() }
         val navBottomDp = rememberRestingBottomSafeInset()
-        val spec = iosSpring<Float>(AAMotion.sheetSpring.response, AAMotion.sheetSpring.dampingRatio, 0.5f)
+        val spec = iosSpring<Float>(UIKitMotion.sheetSpring.response, UIKitMotion.sheetSpring.dampingRatio, 0.5f)
 
         val latestDismissible by rememberUpdatedState(dismissible)
         // 1:1 iPadOS `UIModalPresentationPageSheet` (`AppSheetPresentation.swift` on tablets):
@@ -670,8 +670,8 @@ private fun AASheetOverlay(
 
         val screenH = with(density) { maxHeight.toPx() }
         val statusTop = WindowInsets.statusBars.getTop(density).toFloat()
-        val medium = screenH * AAMetrics.sheetMediumFraction
-        val large = screenH - statusTop - with(density) { AAMetrics.sheetLargeTopInset.toPx() }
+        val medium = screenH * UIKitMetrics.sheetMediumFraction
+        val large = screenH - statusTop - with(density) { UIKitMetrics.sheetLargeTopInset.toPx() }
         val effectiveAllowsMedium = allowsMedium && !isLandscapeCompact
         val minOpenHeight = if (effectiveAllowsMedium) medium else large
         val maxOpenHeight = if (allowsLarge || !effectiveAllowsMedium) large else medium * 1.04f
@@ -993,15 +993,15 @@ private fun AASheetOverlay(
                             .align(Alignment.TopCenter)
                             .fillMaxWidth()
                             .padding(horizontal = 72.dp)
-                            .height(AAMetrics.sheetGrabberTop + AAMetrics.sheetGrabberHeight + 4.dp)
+                            .height(UIKitMetrics.sheetGrabberTop + UIKitMetrics.sheetGrabberHeight + 4.dp)
                             .draggable(drag, Orientation.Vertical, onDragStopped = { latestPhoneSettle(it) }),
                         contentAlignment = Alignment.TopCenter,
                     ) {
                         Box(
                             Modifier
-                                .padding(top = AAMetrics.sheetGrabberTop)
-                                .width(AAMetrics.sheetGrabberWidth)
-                                .height(AAMetrics.sheetGrabberHeight)
+                                .padding(top = UIKitMetrics.sheetGrabberTop)
+                                .width(UIKitMetrics.sheetGrabberWidth)
+                                .height(UIKitMetrics.sheetGrabberHeight)
                                 .background(c.tertiaryLabel, RoundedCornerShape(50)),
                         )
                     }
@@ -1029,8 +1029,8 @@ private fun AASheetOverlay(
                         Box(
                             Modifier
                                 .padding(top = 6.dp)
-                                .width(AAMetrics.sheetGrabberWidth)
-                                .height(AAMetrics.sheetGrabberHeight)
+                                .width(UIKitMetrics.sheetGrabberWidth)
+                                .height(UIKitMetrics.sheetGrabberHeight)
                                 .background(c.tertiaryLabel, RoundedCornerShape(50)),
                         )
                     }
@@ -1041,8 +1041,8 @@ private fun AASheetOverlay(
 }
 
 @Composable
-private fun sheetHeaderTopInset(): Dp =
-    if (LocalSheetIsTabletCard.current) 12.dp else AAMetrics.sheetGrabberTop + AAMetrics.sheetGrabberHeight + 4.dp
+internal fun sheetHeaderTopInset(): Dp =
+    if (LocalSheetIsTabletCard.current) 12.dp else UIKitMetrics.sheetGrabberTop + UIKitMetrics.sheetGrabberHeight + 4.dp
 
 /** The sheet's navigation bar (1:1 iOS `SheetCloseToolbar`): trailing close (`xmark`) or leading back (`chevron.backward`), centered headline title. */
 @Composable
@@ -1050,18 +1050,18 @@ fun SheetHeader(title: String, back: Boolean = false, onLeading: () -> Unit) {
     val topInset = sheetHeaderTopInset()
     val headerDrag = LocalSheetHeaderDrag.current
     val notifyDismissing = LocalSheetNotifyDismissing.current
-    Box(Modifier.fillMaxWidth().padding(top = topInset).height(AAMetrics.sheetHeaderHeight - 15.dp)) {
+    Box(Modifier.fillMaxWidth().padding(top = topInset).height(UIKitMetrics.sheetHeaderHeight - 15.dp)) {
         // Center title strip owns vertical sheet drag; buttons sit cleanly outside it.
         Box(
             Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .padding(horizontal = 72.dp)
-                .height(AAMetrics.toolbarButtonDiameter)
+                .height(UIKitMetrics.toolbarButtonDiameter)
                 .sheetHeaderDrag(headerDrag),
             contentAlignment = Alignment.Center,
         ) {
-            AAText(title, font = AAFonts.headline, maxLines = 1)
+            UIKitText(title, font = UIKitFonts.headline, maxLines = 1)
         }
         if (back) {
             Box(
@@ -1075,7 +1075,7 @@ fun SheetHeader(title: String, back: Boolean = false, onLeading: () -> Unit) {
                 GlassCircleButton(
                     "BackChevron",
                     "返回",
-                    iconSize = AAMetrics.sheetBackIcon,
+                    iconSize = UIKitMetrics.sheetBackIcon,
                     onClick = onLeading,
                 )
             }
@@ -1091,7 +1091,7 @@ fun SheetHeader(title: String, back: Boolean = false, onLeading: () -> Unit) {
                 GlassCircleButton(
                     "X",
                     "关闭",
-                    iconSize = AAMetrics.sheetCloseIcon,
+                    iconSize = UIKitMetrics.sheetCloseIcon,
                     onClick = {
                         notifyDismissing?.invoke()
                         onLeading()
@@ -1104,12 +1104,12 @@ fun SheetHeader(title: String, back: Boolean = false, onLeading: () -> Unit) {
 
 /**
  * 1:1 iOS Large-Title Sheet Header (used on root `设置` and root `设备设置`):
- * trailing `44.dp` Liquid Glass `[×]` button at top-right (optional when pinned by [AASheetNavStack]),
+ * trailing `44.dp` Liquid Glass `[×]` button at top-right (optional when pinned by [SheetNavigationStack]),
  * followed by left-aligned `34sp` Bold title.
  */
 @Composable
 fun SheetLargeTitleHeader(title: String, showCloseButton: Boolean = true, onClose: () -> Unit = {}) {
-    val c = AA.colors
+    val c = UIKit.colors
     val topInset = sheetHeaderTopInset()
     val headerDrag = LocalSheetHeaderDrag.current
     val notifyDismissing = LocalSheetNotifyDismissing.current
@@ -1135,7 +1135,7 @@ fun SheetLargeTitleHeader(title: String, showCloseButton: Boolean = true, onClos
                     GlassCircleButton(
                         symbol = "X",
                         label = "关闭",
-                        iconSize = AAMetrics.sheetCloseIcon,
+                        iconSize = UIKitMetrics.sheetCloseIcon,
                         onClick = {
                             notifyDismissing?.invoke()
                             onClose()
@@ -1144,9 +1144,9 @@ fun SheetLargeTitleHeader(title: String, showCloseButton: Boolean = true, onClos
                 }
             }
         }
-        AAText(
+        UIKitText(
             title,
-            font = AAFonts.largeTitle,
+            font = UIKitFonts.largeTitle,
             weight = 700,
             color = c.label,
             maxLines = 1,
@@ -1158,7 +1158,7 @@ fun SheetLargeTitleHeader(title: String, showCloseButton: Boolean = true, onClos
     }
 }
 
-/** Inline pushed subpage header bar inside [AASheetNavStack] (leading `44dp` `[<]`, centered `17sp` title, space reserved on right for pinned `[×]` or custom trailing toolbar actions). */
+/** Inline pushed subpage header bar inside [SheetNavigationStack] (leading `44dp` `[<]`, centered `17sp` title, space reserved on right for pinned `[×]` or custom trailing toolbar actions). */
 @Composable
 fun SheetSubpageHeader(
     title: String,
@@ -1166,7 +1166,7 @@ fun SheetSubpageHeader(
     subtitle: String? = null,
     trailingClearance: Dp = 72.dp,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val topInset = sheetHeaderTopInset()
     val headerDrag = LocalSheetHeaderDrag.current
     val asymmetric = trailingClearance > 72.dp
@@ -1184,27 +1184,27 @@ fun SheetSubpageHeader(
                 Column(
                     horizontalAlignment = if (asymmetric) Alignment.Start else Alignment.CenterHorizontally,
                 ) {
-                    AAText(title, font = AAFonts.headline, color = c.label, maxLines = 1)
-                    AAText(subtitle, font = AAFonts.caption2, color = c.secondaryLabel, maxLines = 1)
+                    UIKitText(title, font = UIKitFonts.headline, color = c.label, maxLines = 1)
+                    UIKitText(subtitle, font = UIKitFonts.caption2, color = c.secondaryLabel, maxLines = 1)
                 }
             } else {
-                AAText(title, font = AAFonts.headline, color = c.label, maxLines = 1)
+                UIKitText(title, font = UIKitFonts.headline, color = c.label, maxLines = 1)
             }
         }
         GlassCircleButton(
             symbol = "BackChevron",
             label = "返回",
-            iconSize = AAMetrics.sheetBackIcon,
+            iconSize = UIKitMetrics.sheetBackIcon,
             modifier = Modifier.align(Alignment.CenterStart).offset(x = 16.dp),
             onClick = onBack,
         )
     }
 }
 
-/** Inline root header bar inside [AASheetNavStack] (centered `17sp` title, space reserved on right for pinned `[×]`). */
+/** Inline root header bar inside [SheetNavigationStack] (centered `17sp` title, space reserved on right for pinned `[×]`). */
 @Composable
 fun SheetInlineRootHeader(title: String) {
-    val c = AA.colors
+    val c = UIKit.colors
     val topInset = sheetHeaderTopInset()
     val headerDrag = LocalSheetHeaderDrag.current
     Box(Modifier.fillMaxWidth().padding(top = topInset).height(48.dp)) {
@@ -1217,115 +1217,7 @@ fun SheetInlineRootHeader(title: String) {
                 .sheetHeaderDrag(headerDrag),
             contentAlignment = Alignment.Center,
         ) {
-            AAText(title, font = AAFonts.headline, color = c.label, maxLines = 1)
+            UIKitText(title, font = UIKitFonts.headline, color = c.label, maxLines = 1)
         }
     }
 }
-
-/**
- * 1:1 iOS `UINavigationController` / `NavigationStack` inside an [AASheet]:
- * - **Push** (`depth` grows): new page slides **full-width** from the right edge (`+fullWidth → 0`) ON TOP
- *   of the previous page (which shifts left `-0.30 * fullWidth` with subtle dim), seamlessly clipped to
- *   the parent sheet's `36.dp` top corners.
- * - **Pop** (`depth` shrinks): top page slides **full-width** off to the right (`0 → +fullWidth`) ON TOP
- *   of the returning page sliding back in from `-0.30 * fullWidth → 0`.
- * - Keeps the `44.dp` Liquid Glass `[×]` close button cleanly pinned at top-right (`zIndex = 100f`) across pushes & pops.
- */
-@Composable
-fun <T> AASheetNavStack(
-    currentPage: T,
-    depth: Int,
-    onClose: () -> Unit,
-    modifier: Modifier = Modifier,
-    showCloseButton: Boolean = true,
-    trailingContent: (@Composable () -> Unit)? = null,
-    pageContent: @Composable (T) -> Unit,
-) {
-    val c = AA.colors
-    val slideSpring = iosSpring<IntOffset>(
-        response = AAMotion.navStackSpring.response,
-        dampingRatio = AAMotion.navStackSpring.dampingRatio,
-        visibilityThreshold = IntOffset(1, 1),
-    )
-    val fadeSpec = AAMotion.iosTween<Float>(200)
-
-    val navContentBackdrop = if (LocalGlassMode.current == GlassMode.Blur) rememberLayerBackdrop() else null
-    val sheetFreeze = LocalBackdropFreeze.current
-
-    Box(modifier.fillMaxSize()) {
-        AnimatedContent(
-            targetState = Pair(depth, currentPage),
-            modifier = Modifier
-                .fillMaxSize()
-                .let { if (navContentBackdrop != null) it.layerBackdrop(navContentBackdrop) else it },
-            transitionSpec = {
-                val pushing = targetState.first >= initialState.first
-                if (pushing) {
-                    val enter = slideInHorizontally(animationSpec = slideSpring) { fullWidth -> fullWidth }
-                    val exit = slideOutHorizontally(animationSpec = slideSpring) { fullWidth -> -(fullWidth * 0.30f).roundToInt() } +
-                        fadeOut(animationSpec = fadeSpec, targetAlpha = 0.72f)
-                    ContentTransform(
-                        targetContentEnter = enter,
-                        initialContentExit = exit,
-                        targetContentZIndex = targetState.first.toFloat(),
-                    )
-                } else {
-                    val enter = slideInHorizontally(animationSpec = slideSpring) { fullWidth -> -(fullWidth * 0.30f).roundToInt() } +
-                        fadeIn(animationSpec = fadeSpec, initialAlpha = 0.72f)
-                    val exit = slideOutHorizontally(animationSpec = slideSpring) { fullWidth -> fullWidth }
-                    ContentTransform(
-                        targetContentEnter = enter,
-                        initialContentExit = exit,
-                        targetContentZIndex = targetState.first.toFloat(),
-                    )
-                }
-            },
-            label = "sheetNavStack",
-        ) { (_, page) ->
-            // Each pushed page paints its own opaque sheet canvas so it cleanly covers the outgoing page as it slides.
-            Column(Modifier.fillMaxSize().background(c.sheetBackgroundOpaque)) {
-                pageContent(page)
-            }
-        }
-
-        // Pinned top-right `44.dp` Liquid Glass `[×]` (or custom page actions) stays rock-solid above pushed/popped pages
-        // and live-refracts the sliding `AnimatedContent` stack via `navContentBackdrop`.
-        if (trailingContent != null || showCloseButton) {
-            val topInset = sheetHeaderTopInset()
-            val notifyDismissing = LocalSheetNotifyDismissing.current
-            CompositionLocalProvider(
-                LocalWebBackdrop provides (navContentBackdrop ?: LocalWebBackdrop.current),
-                LocalBackdropFreeze provides sheetFreeze,
-            ) {
-                Box(
-                    Modifier
-                        .align(Alignment.TopEnd)
-                        .zIndex(100f)
-                        .padding(top = topInset, end = 16.dp)
-                        .height(48.dp),
-                    contentAlignment = Alignment.CenterEnd,
-                ) {
-                    if (trailingContent != null) {
-                        trailingContent()
-                    } else {
-                        GlassCircleButton(
-                            symbol = "X",
-                            label = "关闭",
-                            iconSize = AAMetrics.sheetCloseIcon,
-                            onClick = {
-                                notifyDismissing?.invoke()
-                                onClose()
-                            },
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Suppress("unused")
-private val unusedSize = Modifier.size(0.dp)
-
-@Suppress("unused")
-private fun lerpDp(a: Dp, b: Dp, t: Float) = Dp(lerp(a.value, b.value, t))

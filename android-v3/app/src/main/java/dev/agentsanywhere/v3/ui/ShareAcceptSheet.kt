@@ -44,6 +44,11 @@ import dev.agentsanywhere.v3.design.GlassButton
 import dev.agentsanywhere.v3.design.Press
 import dev.agentsanywhere.v3.design.SheetHeader
 import dev.agentsanywhere.v3.design.continuousRect
+import dev.anywherelabs.uikit.AlertButtonRole
+import dev.anywherelabs.uikit.GlassAlertActionButton
+import dev.anywherelabs.uikit.GlassAlertDialog
+import dev.anywherelabs.uikit.GlassAlertTextField
+import dev.anywherelabs.uikit.GlassConfirmDialog
 import dev.agentsanywhere.v3.design.pressable
 import kotlinx.coroutines.launch
 
@@ -373,7 +378,7 @@ fun ShareAcceptSheet(
         }
 
         confirmAccountSwitchToken?.let { switchToken ->
-            AALiquidConfirmDialog(
+            GlassConfirmDialog(
                 title = "切换账号？",
                 message = "将退出当前账号并前往登录页，以便使用其他账号接受此共享邀请。你的电脑代码和历史对话不会受影响。",
                 confirmLabel = "退出并切换",
@@ -400,10 +405,10 @@ fun PasteShareInviteDialog(
     var rawLink by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
 
-    AALiquidAlertDialog(maxWidth = 360.dp, onDismiss = onDismiss) {
+    GlassAlertDialog(maxWidth = 360.dp, onDismiss = onDismiss) {
         AAText("接受设备共享邀请", font = AAFonts.headline, color = c.label)
         AAText("粘贴对方发来的设备共享链接，即可核验并加入该设备。", font = AAFonts.subheadline, color = c.secondaryLabel)
-        AAAlertTextField(
+        GlassAlertTextField(
             value = rawLink,
             placeholder = "粘贴共享邀请链接",
             onValueChange = {
@@ -416,13 +421,13 @@ fun PasteShareInviteDialog(
         }
         Spacer(Modifier.height(2.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            AAAlertActionButton(
+            GlassAlertActionButton(
                 title = "取消",
                 role = AlertButtonRole.Cancel,
                 modifier = Modifier.weight(1f),
                 onClick = onDismiss,
             )
-            AAAlertActionButton(
+            GlassAlertActionButton(
                 title = "继续",
                 role = AlertButtonRole.Primary,
                 modifier = Modifier.weight(1f),

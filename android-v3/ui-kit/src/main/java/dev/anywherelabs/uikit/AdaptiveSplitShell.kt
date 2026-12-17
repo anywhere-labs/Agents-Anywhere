@@ -1,4 +1,4 @@
-package dev.agentsanywhere.v3.ui
+package dev.anywherelabs.uikit
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
@@ -49,17 +49,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import dev.agentsanywhere.v3.design.AA
-import dev.agentsanywhere.v3.design.AAMetrics
-import dev.agentsanywhere.v3.design.AAMotion
-import dev.agentsanywhere.v3.design.BackdropFreezeState
-import dev.agentsanywhere.v3.design.LocalBackdropFreeze
-import dev.agentsanywhere.v3.design.LocalDark
-import dev.agentsanywhere.v3.design.LocalIsSidebarBackdropScope
-import dev.agentsanywhere.v3.design.LocalOverlayCount
-import dev.agentsanywhere.v3.design.LocalSpinnersActive
-import dev.agentsanywhere.v3.design.iosSpring
-import dev.agentsanywhere.v3.design.rememberDisplayCornerRadii
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -178,7 +167,7 @@ private enum class DrawerGestureMode {
  *   - Pauses sidebar spinners and offscreen `sidebarBackdrop` completely when closed.
  */
 @Composable
-fun SidebarDrawer(
+fun AdaptiveSplitShell(
     open: Boolean,
     splitSidebarOpen: Boolean = true,
     gestureEnabled: Boolean = true,
@@ -189,7 +178,7 @@ fun SidebarDrawer(
     sidebar: @Composable () -> Unit,
     content: @Composable (isSplitLayout: Boolean) -> Unit,
 ) {
-    val c = AA.colors
+    val c = UIKit.colors
     val dark = LocalDark.current
     val currentIsHorizontalScrollLocked by rememberUpdatedState(isHorizontalScrollLocked)
     BoxWithConstraints(Modifier.fillMaxSize().background(c.background)) {
@@ -197,7 +186,7 @@ fun SidebarDrawer(
         val isExpandedLayout = maxWidth >= 840.dp || (isUnfoldedPosture && maxWidth >= 600.dp)
         val density = LocalDensity.current
         val spring = remember {
-            iosSpring<Float>(AAMotion.drawerSpring.response, AAMotion.drawerSpring.dampingRatio, 0.0005f)
+            iosSpring<Float>(UIKitMotion.drawerSpring.response, UIKitMotion.drawerSpring.dampingRatio, 0.0005f)
         }
 
         if (isExpandedLayout) {
@@ -235,7 +224,7 @@ fun SidebarDrawer(
                 gestureEnabled && !splitSidebarOpen && !showSplitSidebar,
             )
             val currentOnSplitSidebarOpenChange by rememberUpdatedState(onSplitSidebarOpenChange)
-            val tabletEdgeWidthPx = with(density) { AAMetrics.sidebarEdgeActivationWidth.toPx() }
+            val tabletEdgeWidthPx = with(density) { UIKitMetrics.sidebarEdgeActivationWidth.toPx() }
             val tabletSlop = LocalViewConfiguration.current.touchSlop
 
             CompositionLocalProvider(LocalBackdropFreeze provides splitBackdropFreeze) {
@@ -335,7 +324,7 @@ fun SidebarDrawer(
                         Modifier
                             .align(Alignment.CenterStart)
                             .offset(y = 60.dp)
-                            .width(AAMetrics.sidebarEdgeActivationWidth)
+                            .width(UIKitMetrics.sidebarEdgeActivationWidth)
                             .height(200.dp)
                             .systemGestureExclusion(),
                     )
@@ -357,7 +346,7 @@ fun SidebarDrawer(
         val currentGestureEnabled by rememberUpdatedState(gestureEnabled)
         val currentOnOpenChange by rememberUpdatedState(onOpenChange)
 
-        val revealDp = minOf(maxWidth * AAMetrics.sidebarRevealFraction, 340.dp)
+        val revealDp = minOf(maxWidth * UIKitMetrics.sidebarRevealFraction, 340.dp)
         val revealPx = with(density) { revealDp.toPx() }
         val edgeWidthPx = with(density) { SidebarDrawerGesturePolicy.compactEdgeWidth.toPx() }
         val flingThresholdPxPerSec = with(density) { 360.dp.toPx() }
@@ -631,7 +620,7 @@ fun SidebarDrawer(
                         .fillMaxHeight()
                         .graphicsLayer {
                             val p = progress.value
-                            val s = AAMetrics.sidebarClosedScale + (1f - AAMetrics.sidebarClosedScale) * p
+                            val s = UIKitMetrics.sidebarClosedScale + (1f - UIKitMetrics.sidebarClosedScale) * p
                             scaleX = s
                             scaleY = s
                             alpha = if (p > 0.001f) 1f else 0f
@@ -644,7 +633,7 @@ fun SidebarDrawer(
                             .fillMaxSize()
                             .graphicsLayer {
                                 val p = progress.value
-                                alpha = if (p > 0.001f) AAMetrics.sidebarOverlayOpacity * (1f - p) else 0f
+                                alpha = if (p > 0.001f) UIKitMetrics.sidebarOverlayOpacity * (1f - p) else 0f
                             }
                             .background(c.background),
                     )
@@ -681,7 +670,7 @@ fun SidebarDrawer(
                         shape = if (shifted) screenCorners else RectangleShape
                         clip = shifted
                     }
-                    .background(AA.colors.background),
+                    .background(UIKit.colors.background),
             ) {
                 CompositionLocalProvider(LocalSpinnersActive provides (!drawerSliding && !overlayCovering)) {
                     content(false)
@@ -691,8 +680,8 @@ fun SidebarDrawer(
                         Modifier
                             .fillMaxSize()
                             .graphicsLayer { alpha = progress.value.coerceIn(0f, 1f) }
-                            .background(AA.colors.drawerContentOverlay)
-                            .border(0.75.dp, AA.colors.drawerCardStroke, screenCorners),
+                            .background(UIKit.colors.drawerContentOverlay)
+                            .border(0.75.dp, UIKit.colors.drawerCardStroke, screenCorners),
                     )
                 }
             }
@@ -703,7 +692,7 @@ fun SidebarDrawer(
                     Modifier
                         .align(Alignment.CenterStart)
                         .offset(y = 40.dp)
-                        .width(AAMetrics.sidebarEdgeActivationWidth)
+                        .width(UIKitMetrics.sidebarEdgeActivationWidth)
                         .height(200.dp)
                         .systemGestureExclusion(),
                 )

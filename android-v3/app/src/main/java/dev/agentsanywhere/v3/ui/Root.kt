@@ -82,6 +82,7 @@ import dev.agentsanywhere.v3.design.claimTouches
 import dev.agentsanywhere.v3.design.glass
 import dev.agentsanywhere.v3.design.ContinuousCapsule
 import dev.agentsanywhere.v3.design.pressable
+import dev.anywherelabs.uikit.AdaptiveSplitShell
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -203,7 +204,7 @@ fun Root(
                         !app.webPool.main.canGoBack
 
                     val stableSidebar = remember(state) { @Composable { Sidebar(state) } }
-                    SidebarDrawer(
+                    AdaptiveSplitShell(
                         open = state.drawerOpen,
                         splitSidebarOpen = state.splitSidebarOpen,
                         gestureEnabled = drawerGestureAllowed,

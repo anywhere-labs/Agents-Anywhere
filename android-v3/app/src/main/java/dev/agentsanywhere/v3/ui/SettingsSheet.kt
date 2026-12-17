@@ -2,26 +2,22 @@ package dev.agentsanywhere.v3.ui
 
 import android.Manifest
 import android.os.Build
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -34,26 +30,20 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -103,6 +93,17 @@ import dev.agentsanywhere.v3.design.SheetLargeTitleHeader
 import dev.agentsanywhere.v3.design.SheetSubpageHeader
 import dev.agentsanywhere.v3.design.ContinuousCapsule
 import dev.agentsanywhere.v3.design.continuousRect
+import dev.anywherelabs.uikit.GlassConfirmDialog
+import dev.anywherelabs.uikit.GlassSlider
+import dev.anywherelabs.uikit.GroupedCheckRow
+import dev.anywherelabs.uikit.GroupedDivider
+import dev.anywherelabs.uikit.GroupedNavigationRow
+import dev.anywherelabs.uikit.GroupedSection
+import dev.anywherelabs.uikit.GroupedToggleRow
+import dev.anywherelabs.uikit.GroupedValueRow
+import dev.anywherelabs.uikit.InsetGroupedList
+import dev.anywherelabs.uikit.SheetNavigationStack
+import dev.anywherelabs.uikit.rememberNavigationStack
 import dev.agentsanywhere.v3.design.glass
 import dev.agentsanywhere.v3.design.pressable
 import kotlinx.coroutines.CancellationException
@@ -170,45 +171,26 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
         val dark = LocalDark.current
         val hairline = if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.07f)
         val signedIn = state.authState as? AuthState.SignedIn
-        val stack = remember {
-            when {
-                state.debugSettingsInitialAbout -> mutableStateListOf<SettingsPage>(SettingsPage.Root, SettingsPage.About)
-                state.debugSettingsInitialPage == "general" -> mutableStateListOf<SettingsPage>(SettingsPage.Root, SettingsPage.General)
-                state.debugSettingsInitialPage == "subagent_detail" -> mutableStateListOf<SettingsPage>(
-                    SettingsPage.Root,
-                    SettingsPage.General,
-                    SettingsPage.SubagentDetail,
-                )
-                else -> mutableStateListOf<SettingsPage>(SettingsPage.Root)
-            }
-        }
+        val stack = rememberNavigationStack<SettingsPage>(SettingsPage.Root)
         LaunchedEffect(visible, state.debugSettingsInitialAbout, state.debugSettingsInitialPage) {
             if (visible) {
-                stack.clear()
-                stack.add(SettingsPage.Root)
                 when {
-                    state.debugSettingsInitialAbout -> stack.add(SettingsPage.About)
-                    state.debugSettingsInitialPage == "general" -> stack.add(SettingsPage.General)
-                    state.debugSettingsInitialPage == "subagent_detail" -> {
-                        stack.add(SettingsPage.General)
-                        stack.add(SettingsPage.SubagentDetail)
-                    }
+                    state.debugSettingsInitialAbout -> stack.reset(SettingsPage.Root, SettingsPage.About)
+                    state.debugSettingsInitialPage == "general" -> stack.reset(SettingsPage.Root, SettingsPage.General)
+                    state.debugSettingsInitialPage == "subagent_detail" -> stack.reset(
+                        SettingsPage.Root,
+                        SettingsPage.General,
+                        SettingsPage.SubagentDetail,
+                    )
+                    else -> stack.reset(SettingsPage.Root)
                 }
             }
         }
-        val currentPage = stack.lastOrNull() ?: SettingsPage.Root
+        val currentPage = stack.current
 
         var driveQuota by remember(visible) { mutableStateOf<DriveQuotaResponse?>(null) }
         var driveQuotaSummary by remember(visible) { mutableStateOf<String?>(null) }
         var providersBridge by remember { mutableStateOf<NativeWebViewBridge?>(null) }
-
-        fun push(page: SettingsPage) {
-            if (stack.lastOrNull() != page) stack.add(page)
-        }
-
-        fun pop() {
-            if (stack.size > 1) stack.removeAt(stack.lastIndex)
-        }
 
         val currentProvidersTarget = currentPage.providersTabAndPath()
         LaunchedEffect(visible, currentProvidersTarget != null) {
@@ -222,16 +204,16 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
                 state.onSettingsWebNav = { tab, routePath, slotId ->
                     when (tab) {
                         "syncPin" -> {
-                            push(SettingsPage.SyncPin)
+                            stack.push(SettingsPage.SyncPin)
                             true
                         }
                         "new-custom" -> {
-                            push(SettingsPage.ProviderNewCustom)
+                            stack.push(SettingsPage.ProviderNewCustom)
                             true
                         }
                         "edit" -> {
                             if (!routePath.isNullOrBlank()) {
-                                push(
+                                stack.push(
                                     SettingsPage.ProviderEdit(
                                         profileId = routePath,
                                         title = slotId?.takeIf { it.isNotBlank() } ?: "编辑配置",
@@ -246,16 +228,16 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
                                     profileId = routePath,
                                     title = slotId?.takeIf { it.isNotBlank() } ?: "编辑配置",
                                 )
-                                if (stack.lastOrNull() == SettingsPage.ProviderNewCustom) {
-                                    stack[stack.lastIndex] = target
+                                if (stack.current == SettingsPage.ProviderNewCustom) {
+                                    stack.replaceTop(target)
                                 } else {
-                                    push(target)
+                                    stack.push(target)
                                 }
                             }
                             true
                         }
                         "pop" -> {
-                            pop()
+                            stack.pop()
                             true
                         }
                         else -> false
@@ -288,8 +270,6 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
                 }
             }
         }
-
-        BackHandler(enabled = stack.size > 1) { pop() }
 
         fun isLiveBridgeRouteFor(page: SettingsPage): Boolean {
             val target = page.providersTabAndPath() ?: return false
@@ -340,9 +320,8 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
             null
         }
 
-        AASheetNavStack(
-            currentPage = currentPage,
-            depth = stack.size - 1,
+        SheetNavigationStack(
+            stack = stack,
             onClose = { state.settingsOpen = false },
             modifier = Modifier.fillMaxWidth().weight(1f),
             trailingContent = editorTrailingContent,
@@ -370,7 +349,7 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
                 }
                 SheetSubpageHeader(
                     title = resolvedTitle,
-                    onBack = ::pop,
+                    onBack = { stack.pop() },
                     subtitle = resolvedSubtitle,
                     trailingClearance = trailingClearance,
                 )
@@ -381,7 +360,7 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
                     signedIn = signedIn,
                     driveQuotaSummary = driveQuotaSummary,
                     hairline = hairline,
-                    onNavigate = ::push,
+                    onNavigate = { stack.push(it) },
                 )
 
                 SettingsPage.Account -> SettingsAccountPage(
@@ -434,7 +413,7 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
                     state = state,
                     glass = glass,
                     hairline = hairline,
-                    onNavigate = ::push,
+                    onNavigate = { stack.push(it) },
                 )
 
                 SettingsPage.Appearance -> SettingsAppearancePage(
@@ -685,7 +664,7 @@ private fun SettingsRootPage(
                     }
                 }
                 if (confirmLanDisconnect) {
-                    AALiquidConfirmDialog(
+                    GlassConfirmDialog(
                         title = "断开与「$primaryHostName」的连接？",
                         message = "将断开与这台电脑的局域网加密连接并返回登录页。不会删除电脑上的项目和对话。",
                         confirmLabel = "断开连接",
@@ -876,7 +855,7 @@ private fun SettingsAccountPage(
     }
 
     if (confirmSignOut) {
-        AALiquidConfirmDialog(
+        GlassConfirmDialog(
             title = "退出当前账号？",
             message = "退出后将清除本机登录状态。你的电脑代码和历史对话不会受影响，随时可以重新登录。",
             confirmLabel = "退出登录",
@@ -1093,7 +1072,7 @@ private fun SettingsAuthorizedAppsPage(state: AppState, hairline: Color) {
                         )
                         if (confirmingRevoke) {
                             val appLabel = g.clientName.ifBlank { "此应用" }
-                            AALiquidConfirmDialog(
+                            GlassConfirmDialog(
                                 title = "撤销「$appLabel」的授权？",
                                 message = "撤销后，该应用将无法继续访问你的账号与设备。你的电脑代码和历史对话不会受影响。",
                                 confirmLabel = "撤销授权",
@@ -1101,7 +1080,7 @@ private fun SettingsAuthorizedAppsPage(state: AppState, hairline: Color) {
                                 busy = revoking,
                                 onDismiss = { if (!revoking) confirmingRevoke = false },
                                 onConfirm = {
-                                    if (revoking) return@AALiquidConfirmDialog
+                                    if (revoking) return@GlassConfirmDialog
                                     revoking = true
                                     scope.launch {
                                         runCatching { state.revokeMcpGrant(g.id) }
@@ -1763,54 +1742,25 @@ private fun SettingsChatFontSizePage(state: AppState) {
 private fun SettingsChoiceListPage(
     options: List<Triple<String, String, String>>,
     selected: String,
-    hairline: Color,
+    @Suppress("UNUSED_PARAMETER") hairline: Color,
     footer: String? = null,
     onSelect: (String) -> Unit,
 ) {
-    val c = AA.colors
     val haptics = LocalHapticFeedback.current
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(continuousRect(20.dp))
-                .background(c.sheetCard),
-        ) {
+    InsetGroupedList(sectionSpacing = 12.dp) {
+        GroupedSection(footer = footer) {
             options.forEachIndexed { idx, (key, title, desc) ->
-                if (idx > 0) SettingsDivider(hairline, indent = 16.dp)
-                val active = key == selected
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .pressable(Press.Dim) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSelect(key)
-                        }
-                        .padding(horizontal = 16.dp, vertical = 13.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        AAText(title, font = AAFonts.body, weight = if (active) 600 else 400, color = c.label)
-                        AAText(desc, font = AAFonts.caption, color = c.secondaryLabel)
-                    }
-                    if (active) AASymbol("Check", size = 16.dp, tint = c.label)
-                }
+                if (idx > 0) GroupedDivider(indent = 18.dp)
+                GroupedCheckRow(
+                    title = title,
+                    subtitle = desc,
+                    selected = key == selected,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelect(key)
+                    },
+                )
             }
-        }
-        footer?.takeIf { it.isNotBlank() }?.let { note ->
-            AAText(
-                note,
-                font = AAFonts.footnote,
-                color = c.secondaryLabel,
-                modifier = Modifier.padding(horizontal = 8.dp),
-            )
         }
     }
 }
@@ -2375,32 +2325,11 @@ private fun formatAboutUpdateStatus(update: AppUpdateState, latestClean: String?
     }
 }
 
-// ── Reusable iOS-Style Settings Primitives ──
+// ── Thin delegates to `:ui-kit` grouped form & slider components ──
 
 @Composable
-private fun SettingsSection(
-    title: String,
-    content: @Composable () -> Unit,
-) {
-    val c = AA.colors
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        AAText(
-            title,
-            font = AAFonts.subheadline,
-            weight = 500,
-            color = c.secondaryLabel,
-            modifier = Modifier.padding(horizontal = 16.dp),
-        )
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(continuousRect(AAMetrics.sheetCardCornerRadius))
-                .background(c.sheetCard),
-        ) {
-            content()
-        }
-    }
-}
+private fun SettingsSection(title: String, content: @Composable () -> Unit) =
+    GroupedSection(header = title) { content() }
 
 @Composable
 private fun SettingsNavRow(
@@ -2410,47 +2339,22 @@ private fun SettingsNavRow(
     valueColor: Color = AA.colors.secondaryLabel,
     trailingSymbol: String = "ChevronRight",
     onClick: () -> Unit,
-) {
-    val c = AA.colors
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .pressable(Press.Dim, onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Box(Modifier.width(24.dp), contentAlignment = Alignment.Center) {
-            AASymbol(symbol, size = 19.dp, tint = c.secondaryLabel)
-        }
-        AAText(title, font = AAFonts.body, color = c.label, maxLines = 1, modifier = Modifier.weight(1f))
-        if (!value.isNullOrBlank()) {
-            AAText(value, font = AAFonts.subheadline, color = valueColor, tabularNums = true, maxLines = 1)
-        }
-        AASymbol(trailingSymbol, size = 14.dp, tint = c.tertiaryLabel)
-    }
-}
+) = GroupedNavigationRow(
+    title = title,
+    symbol = symbol,
+    value = value,
+    valueColor = valueColor,
+    trailingSymbol = trailingSymbol,
+    onClick = onClick,
+)
 
 @Composable
-private fun SettingsValueRow(title: String, value: String, mono: Boolean = false) {
-    val c = AA.colors
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 18.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        AAText(title, font = AAFonts.body, color = c.label)
-        Spacer(Modifier.weight(1f))
-        AAText(value, font = AAFonts.subheadline, color = c.secondaryLabel, mono = mono, maxLines = 1)
-    }
-}
+private fun SettingsValueRow(title: String, value: String, mono: Boolean = false) =
+    GroupedValueRow(title = title, value = value, mono = mono)
 
 @Composable
-private fun SettingsDivider(color: Color, indent: androidx.compose.ui.unit.Dp = 56.dp) {
-    AAHairline(indent = indent, color = color)
-}
+private fun SettingsDivider(@Suppress("UNUSED_PARAMETER") color: Color, indent: androidx.compose.ui.unit.Dp = 56.dp) =
+    GroupedDivider(indent = indent)
 
 @Composable
 private fun SettingsToggleRow(
@@ -2459,20 +2363,14 @@ private fun SettingsToggleRow(
     checked: Boolean,
     enabled: Boolean,
     onCheckedChange: (Boolean) -> Unit,
-) {
-    val c = AA.colors
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            AAText(title, font = AAFonts.body, color = if (enabled) c.label else c.secondaryLabel)
-            AAText(subtitle, font = AAFonts.caption, color = c.secondaryLabel)
-        }
-        AASwitch(checked = checked, enabled = enabled, onChange = onCheckedChange)
-    }
-}
+) = GroupedToggleRow(
+    title = title,
+    subtitle = subtitle,
+    checked = checked,
+    enabled = enabled,
+    contentPadding = PaddingValues(vertical = 2.dp),
+    onCheckedChange = onCheckedChange,
+)
 
 @Composable
 private fun AASlider(
@@ -2480,81 +2378,4 @@ private fun AASlider(
     onValueChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
     defaultTick: Float? = null,
-) {
-    val c = AA.colors
-    val haptics = LocalHapticFeedback.current
-    val currentOnChange by rememberUpdatedState(onValueChange)
-    val clamped = value.coerceIn(0f, 1f)
-    val density = LocalDensity.current
-    val thumbSize = 24.dp
-    val thumbPx = with(density) { thumbSize.toPx() }
-    var snappedToTick by remember { mutableStateOf(false) }
-
-    BoxWithConstraints(
-        modifier = modifier.fillMaxWidth().height(32.dp),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        val totalPx = with(density) { maxWidth.toPx() }.coerceAtLeast(thumbPx + 1f)
-        val travelPx = (totalPx - thumbPx).coerceAtLeast(1f)
-
-        fun updateFromX(x: Float) {
-            val raw = ((x - thumbPx / 2f) / travelPx).coerceIn(0f, 1f)
-            val tick = defaultTick
-            val finalVal = if (tick != null && kotlin.math.abs(raw - tick) < 0.028f) {
-                if (!snappedToTick) {
-                    snappedToTick = true
-                    haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                }
-                tick
-            } else {
-                snappedToTick = false
-                raw
-            }
-            currentOnChange(finalVal)
-        }
-
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(32.dp)
-                .pointerInput(travelPx) { detectTapGestures { updateFromX(it.x) } }
-                .pointerInput(travelPx) {
-                    detectHorizontalDragGestures { change, _ ->
-                        change.consume()
-                        updateFromX(change.position.x)
-                    }
-                },
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            val sliderTrack = if (LocalDark.current) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.12f)
-            Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(50)).background(sliderTrack))
-            Box(
-                Modifier
-                    .fillMaxWidth(fraction = ((clamped * travelPx + thumbPx / 2f) / totalPx).coerceIn(0f, 1f))
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(c.label),
-            )
-            // iOS 27 center detent tick mark (`_showExtraSliderTick`)
-            if (defaultTick != null) {
-                val tickX = (defaultTick.coerceIn(0f, 1f) * travelPx + thumbPx / 2f - with(density) { 1.dp.toPx() }).roundToInt()
-                Box(
-                    Modifier
-                        .offset { IntOffset(tickX, 0) }
-                        .size(width = 2.dp, height = 10.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(if (LocalDark.current) Color.White.copy(alpha = 0.36f) else Color.Black.copy(alpha = 0.26f)),
-                )
-            }
-            Box(
-                Modifier
-                    .offset { IntOffset((clamped * travelPx).roundToInt(), 0) }
-                    .size(thumbSize)
-                    .shadow(elevation = 3.dp, shape = CircleShape, clip = false)
-                    .clip(CircleShape)
-                    .background(Color.White)
-                    .border(0.5.dp, Color.Black.copy(alpha = 0.10f), CircleShape),
-            )
-        }
-    }
-}
+) = GlassSlider(value = value, onValueChange = onValueChange, modifier = modifier, defaultTick = defaultTick)

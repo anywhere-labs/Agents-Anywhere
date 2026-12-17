@@ -1,4 +1,4 @@
-package dev.agentsanywhere.v3.design
+package dev.anywherelabs.uikit
 
 import android.os.Build
 import androidx.compose.animation.core.Animatable
@@ -47,14 +47,14 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private val TrackWidth = AAMetrics.switchTrackWidth
-private val TrackHeight = AAMetrics.switchTrackHeight
-private val ThumbWidth = AAMetrics.switchThumbWidth
-private val ThumbHeight = AAMetrics.switchThumbHeight
-private val ThumbInset = AAMetrics.switchThumbInset
+private val TrackWidth = UIKitMetrics.switchTrackWidth
+private val TrackHeight = UIKitMetrics.switchTrackHeight
+private val ThumbWidth = UIKitMetrics.switchThumbWidth
+private val ThumbHeight = UIKitMetrics.switchThumbHeight
+private val ThumbInset = UIKitMetrics.switchThumbInset
 /** While held, the thumb grows uniformly to this scale and turns into a clear glass lens over the track. */
-private const val HeldScale = AAMetrics.switchHeldScale
-private val ThumbSpring = AAMotion.switchThumb
+private const val HeldScale = UIKitMetrics.switchHeldScale
+private val ThumbSpring = UIKitMotion.switchThumb
 
 /** Exact iOS `UISwitch` monochrome OFF track fills (aligned with `ios-v3/AppDelegate.swift` & `web-v3/ui/switch.tsx`). */
 private val SwitchOffTrackDark = Color(0xFF39393D)
@@ -68,7 +68,7 @@ private val SwitchOffTrackLight = Color(0xFFD6D6DB)
  *   Liquid Glass refraction lens over the track on Android 13+, with crisp iOS haptic ticks.
  */
 @Composable
-fun AASwitch(checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+fun GlassSwitch(checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     val dark = LocalDark.current
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
@@ -100,7 +100,7 @@ fun AASwitch(checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> U
                     val start = position.value
                     val travel = (TrackWidth - ThumbWidth - ThumbInset * 2).toPx()
                     val slop = viewConfiguration.touchSlop
-                    scope.launch { held.animateTo(1f, AAMotion.liquidPress) }
+                    scope.launch { held.animateTo(1f, UIKitMotion.liquidPress) }
                     var total = Offset.Zero
                     var moved = false
                     var yielded = false
@@ -124,7 +124,7 @@ fun AASwitch(checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> U
                             scope.launch { position.snapTo(next) }
                         }
                     }
-                    scope.launch { held.animateTo(0f, AAMotion.liquidPress) }
+                    scope.launch { held.animateTo(0f, UIKitMotion.liquidPress) }
                     dragging = false
                     if (yielded) return@awaitEachGesture
                     val target = if (moved) position.value > 0.5f else !currentChecked

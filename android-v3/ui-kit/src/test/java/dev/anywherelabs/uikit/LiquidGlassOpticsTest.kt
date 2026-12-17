@@ -1,4 +1,4 @@
-package dev.agentsanywhere.v3.design
+package dev.anywherelabs.uikit
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue

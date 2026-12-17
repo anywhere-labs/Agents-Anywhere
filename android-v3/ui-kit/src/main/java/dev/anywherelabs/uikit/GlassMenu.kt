@@ -1,4 +1,4 @@
-package dev.agentsanywhere.v3.design
+package dev.anywherelabs.uikit
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
@@ -148,7 +148,7 @@ internal object MenuPlacementPolicy {
  * live backdrop bevel refraction and calibrated modal elevation shadow. Tapping outside or Back closes it.
  */
 @Composable
-fun AAMenuHost(
+fun MenuHost(
     request: MenuRequest?,
     onDismiss: () -> Unit,
     dismissOnAction: Boolean = true,
@@ -159,9 +159,9 @@ fun AAMenuHost(
         if (request != null) {
             current = request
             appear.snapTo(0f)
-            appear.animateTo(1f, iosSpring(AAMotion.menuOpenSpring.response, AAMotion.menuOpenSpring.dampingRatio))
+            appear.animateTo(1f, iosSpring(UIKitMotion.menuOpenSpring.response, UIKitMotion.menuOpenSpring.dampingRatio))
         } else if (current != null) {
-            appear.animateTo(0f, iosSpring(AAMotion.menuCloseSpring.response, AAMotion.menuCloseSpring.dampingRatio))
+            appear.animateTo(0f, iosSpring(UIKitMotion.menuCloseSpring.response, UIKitMotion.menuCloseSpring.dampingRatio))
             current = null
         }
     }
@@ -178,8 +178,8 @@ fun AAMenuHost(
             WindowInsets.ime.getBottom(density),
             WindowInsets.navigationBars.getBottom(density),
         ).toFloat()
-        val requestedMenuWidthPx = with(density) { maxOf(AAMetrics.menuWidth, 266.dp).toPx() }
-        val rowH = with(density) { AAMetrics.menuRowHeight.toPx() }
+        val requestedMenuWidthPx = with(density) { maxOf(UIKitMetrics.menuWidth, 266.dp).toPx() }
+        val rowH = with(density) { UIKitMetrics.menuRowHeight.toPx() }
         val desiredHeightPx = menu.items.size * rowH + menu.items.count { it.divider } * with(density) { 7.dp.toPx() }
         val margin = with(density) { 12.dp.toPx() }
         val gap = with(density) { 8.dp.toPx() }
@@ -212,7 +212,7 @@ fun AAMenuHost(
                 .background(menuScrim),
         )
 
-        val menuShape = continuousRect(AAMetrics.menuCornerRadius)
+        val menuShape = continuousRect(UIKitMetrics.menuCornerRadius)
         val hairlineColor = if (dark) Color.White.copy(alpha = 0.11f) else Color.Black.copy(alpha = 0.085f)
         val groupBandColor = if (dark) Color.White.copy(alpha = 0.075f) else Color.Black.copy(alpha = 0.048f)
         val rowHighlightColor = if (dark) Color.White.copy(alpha = 0.11f) else Color.Black.copy(alpha = 0.06f)
@@ -243,27 +243,27 @@ fun AAMenuHost(
                                 .background(groupBandColor),
                         )
                     } else if (idx > 0) {
-                        AAHairline(color = hairlineColor)
+                        UIKitHairline(color = hairlineColor)
                     }
-                    val baseColor = if (item.destructive) AA.colors.red else AA.colors.label
+                    val baseColor = if (item.destructive) UIKit.colors.red else UIKit.colors.label
                     val color = if (item.enabled) baseColor else baseColor.copy(alpha = 0.38f)
                     var rowPressed by remember { mutableStateOf(false) }
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .height(AAMetrics.menuRowHeight)
+                            .height(UIKitMetrics.menuRowHeight)
                             .background(if (rowPressed && item.enabled) rowHighlightColor else Color.Transparent)
                             .observeImmediatePress(item.enabled) { rowPressed = it }
                             .pressable(Press.None, enabled = item.enabled) {
                                 if (dismissOnAction) onDismiss()
                                 item.action()
                             }
-                            .padding(horizontal = AAMetrics.menuRowPaddingHorizontal),
+                            .padding(horizontal = UIKitMetrics.menuRowPaddingHorizontal),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        AAText(item.title, Modifier.weight(1f), font = AAFonts.callout, color = color, maxLines = 1)
+                        UIKitText(item.title, Modifier.weight(1f), font = UIKitFonts.callout, color = color, maxLines = 1)
                         Spacer(Modifier.width(12.dp))
-                        item.symbol?.let { AASymbol(it, size = 17.dp, tint = color) }
+                        item.symbol?.let { UIKitSymbol(it, size = 17.dp, tint = color) }
                     }
                 }
             }

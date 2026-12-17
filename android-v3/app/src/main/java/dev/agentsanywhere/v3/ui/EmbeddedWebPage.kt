@@ -49,6 +49,8 @@ import dev.agentsanywhere.v3.design.LocalWebBackdrop
 import dev.agentsanywhere.v3.design.claimTouches
 import dev.agentsanywhere.v3.design.imeAwareBottomPadding
 import dev.agentsanywhere.v3.design.rememberRestingBottomSafeInset
+import dev.anywherelabs.uikit.TopEdge
+import dev.anywherelabs.uikit.rememberSoftEdgeBackdrop
 import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.abs
 

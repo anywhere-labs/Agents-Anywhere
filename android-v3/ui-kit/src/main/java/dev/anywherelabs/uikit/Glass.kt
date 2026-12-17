@@ -1,4 +1,4 @@
-package dev.agentsanywhere.v3.design
+package dev.anywherelabs.uikit
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -220,7 +220,7 @@ fun Modifier.glass(shape: Shape, kind: GlassKind = GlassKind.Regular, pressed: F
     val mode = LocalGlassMode.current
     val source = LocalFrostedSource.current
     val web = LocalWebBackdrop.current
-    val c = AA.colors
+    val c = UIKit.colors
     val dark = LocalDark.current
     if (kind == GlassKind.Prominent) {
         // Prominent Liquid Glass capsule (e.g. Sidebar "新对话", primary CTAs): G2 continuous shape + calibrated
@@ -349,7 +349,7 @@ fun Modifier.glass(shape: Shape, kind: GlassKind = GlassKind.Regular, pressed: F
     var origin by remember { mutableStateOf(Offset.Zero) }
     val isSheet = kind == GlassKind.Sheet
 
-    // API 33+ static-canvas Liquid Glass path (inside `AASheet`, `NewSessionScreen` phone, etc. where
+    // API 33+ static-canvas Liquid Glass path (inside `ModalSheet`, `NewSessionScreen` phone, etc. where
     // `LocalWebBackdrop` is null): uses the exact same analytical 1.0× AGSL polar specular rim, hairline
     // contour, Light-mode 3D inner bevel, tone base, and outer drop shadow as live `downsampledLiquidGlass`,
     // with ZERO extra FBOs so every non-prominent glass button looks 100% identical across the entire app!
@@ -407,7 +407,7 @@ fun Modifier.glass(shape: Shape, kind: GlassKind = GlassKind.Regular, pressed: F
 }
 
 /**
- * Zero-FBO analytical Liquid Glass renderer for API 33+ surfaces over uniform canvases (`AASheet` buttons,
+ * Zero-FBO analytical Liquid Glass renderer for API 33+ surfaces over uniform canvases (`ModalSheet` buttons,
  * sheet close/back circles, phone `NewSessionScreen`, etc.): shares the exact same `IOSLiquidGlass` base tone,
  * 1.0× `RIM_SPEC_AGSL` (`BlendMode.Screen`), 1.0× `RIM_HAIR_AGSL` (`BlendMode.Multiply` + Light inner bevel),
  * and calibrated outer drop shadow as [downsampledLiquidGlass].
@@ -602,7 +602,7 @@ private fun Modifier.downsampledLiquidGlass(
 ): Modifier {
     val freeze = LocalBackdropFreeze.current
     val inSidebar = LocalIsSidebarBackdropScope.current
-    val backdropFallback = AA.colors.background
+    val backdropFallback = UIKit.colors.background
     val opticalLayer = rememberGraphicsLayer()
     val coordsHolder = remember { arrayOfNulls<LayoutCoordinates>(1) }
     var coordsReady by remember { mutableStateOf(false) }
@@ -619,8 +619,8 @@ private fun Modifier.downsampledLiquidGlass(
     val rimHairShader = remember { IOSLiquidGlass.newRimHairShader() }
     val rimSpecBrush = remember(rimSpecShader) { ShaderBrush(rimSpecShader) }
     val rimHairBrush = remember(rimHairShader) { ShaderBrush(rimHairShader) }
-    val pressedTint = AA.colors.glassPressed
-    val initialFallbackTint = AA.colors.glassTintOpaque
+    val pressedTint = UIKit.colors.glassPressed
+    val initialFallbackTint = UIKit.colors.glassTintOpaque
 
     val shadowSpec = IOSLiquidGlass.outerShadow(dark, isSheet)
     return this
@@ -875,7 +875,7 @@ private class DownsampledGlassCache {
  * never muddies translucent glass fills.
  */
 @Composable
-internal fun Modifier.iosDropShadow(
+fun Modifier.iosDropShadow(
     shape: Shape,
     radius: Dp,
     offsetY: Dp,
@@ -951,7 +951,7 @@ private class ShadowPathCache {
 fun Modifier.textScrim(): Modifier {
     return this
     if (LocalGlassMode.current != GlassMode.Blur || LocalWebBackdrop.current == null || Build.VERSION.SDK_INT < 31) return this
-    val c = AA.colors
+    val c = UIKit.colors
     val dark = LocalDark.current
     val color = c.liquidPanelSurface.copy(alpha = if (dark) 0.73f else 0.76f)
     return drawBehind {
@@ -966,7 +966,7 @@ fun Modifier.textScrim(): Modifier {
  */
 @Composable
 private fun Modifier.rim(shape: Shape, @Suppress("UNUSED_PARAMETER") dark: Boolean): Modifier {
-    val c = AA.colors
+    val c = UIKit.colors
     val ends = c.glassRimEnds
     val middle = c.glassRimMiddle
     val maxCorner = with(androidx.compose.ui.platform.LocalDensity.current) { 32.dp.toPx() }
@@ -1015,8 +1015,8 @@ fun GlassButton(
     destructive: Boolean = false,
     loading: Boolean = false,
     enabled: Boolean = true,
-    font: AAFont = AAFonts.body,
-    height: Dp = AAMetrics.glassButtonHeight,
+    font: UIKitFont = UIKitFonts.body,
+    height: Dp = UIKitMetrics.glassButtonHeight,
     onClick: () -> Unit,
 ) {
     val interactive = enabled && !loading
@@ -1024,7 +1024,7 @@ fun GlassButton(
     var immediateDown by remember { mutableStateOf(false) }
     val interactionPressed by interaction.collectIsPressedAsState()
     val pressed = (immediateDown || interactionPressed) && interactive
-    val c = AA.colors
+    val c = UIKit.colors
     val content = when {
         prominent && destructive -> Color.White
         prominent -> c.primaryControlForeground
@@ -1050,18 +1050,18 @@ fun GlassButton(
                 pressed = if (pressed) 1f else 0f,
                 fillOverride = fillOverride,
             )
-            .padding(horizontal = if (title == null) 0.dp else AAMetrics.glassButtonHorizontalPadding),
+            .padding(horizontal = if (title == null) 0.dp else UIKitMetrics.glassButtonHorizontalPadding),
         contentAlignment = Alignment.Center,
     ) {
         val effectiveContent = content.copy(alpha = if (enabled) 1f else 0.4f)
         CompositionLocalProvider(LocalContentColor provides effectiveContent) {
-            Row(horizontalArrangement = Arrangement.spacedBy(AAMetrics.glassButtonIconGap), verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(UIKitMetrics.glassButtonIconGap), verticalAlignment = Alignment.CenterVertically) {
                 if (loading) {
-                    AASpinner(size = 16.dp, color = effectiveContent)
+                    UIKitSpinner(size = 16.dp, color = effectiveContent)
                 } else {
-                    symbol?.let { AASymbol(it, size = if (height < 40.dp) 15.dp else 19.dp) }
+                    symbol?.let { UIKitSymbol(it, size = if (height < 40.dp) 15.dp else 19.dp) }
                 }
-                title?.let { AAText(it, font = font, maxLines = 1) }
+                title?.let { UIKitText(it, font = font, maxLines = 1) }
             }
         }
     }
@@ -1072,8 +1072,8 @@ fun GlassButton(
 fun GlassCircleButton(
     symbol: String,
     label: String,
-    size: Dp = AAMetrics.toolbarButtonDiameter,
-    iconSize: Dp = AAMetrics.toolbarIcon,
+    size: Dp = UIKitMetrics.toolbarButtonDiameter,
+    iconSize: Dp = UIKitMetrics.toolbarIcon,
     enabled: Boolean = true,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
@@ -1096,7 +1096,7 @@ fun GlassCircleButton(
             )
             .glass(CircleShape, pressed = if (pressed) 1f else 0f),
         contentAlignment = Alignment.Center,
-    ) { AASymbol(symbol, size = iconSize) }
+    ) { UIKitSymbol(symbol, size = iconSize) }
 }
 
 /** One glass surface and press spring for adjacent toolbar actions, matching iOS 26 `ToolbarItemGroup` exact `96×44pt` (`44 + 8 + 44`) geometry. */
@@ -1106,10 +1106,10 @@ fun GlassToolbarGroup(content: @Composable RowScope.(MutableInteractionSource) -
     var immediateDown by remember { mutableStateOf(false) }
     val interactionPressed by interaction.collectIsPressedAsState()
     val pressed = immediateDown || interactionPressed
-    val progress by animateFloatAsState(if (pressed) 1f else 0f, AAMotion.liquidPress, label = "toolbarGroupPress")
+    val progress by animateFloatAsState(if (pressed) 1f else 0f, UIKitMotion.liquidPress, label = "toolbarGroupPress")
     Row(
         Modifier
-            .height(AAMetrics.toolbarButtonDiameter)
+            .height(UIKitMetrics.toolbarButtonDiameter)
             .observeImmediatePress(true) { immediateDown = it }
             .graphicsLayer { liquidScale(progress) }
             .glass(ContinuousCapsule, pressed = if (pressed) 1f else 0f),
@@ -1133,12 +1133,12 @@ fun GlassToolbarAction(
     val tint = if (enabled) baseTint else baseTint.copy(alpha = 0.35f)
     Box(
         modifier
-            .size(width = AAMetrics.toolbarButtonDiameter, height = AAMetrics.toolbarButtonDiameter)
+            .size(width = UIKitMetrics.toolbarButtonDiameter, height = UIKitMetrics.toolbarButtonDiameter)
             .let { base ->
                 if (enabled) base.pressable(Press.None, label = label, interaction = interaction, onClick = onClick) else base
             },
         contentAlignment = Alignment.Center,
-    ) { AASymbol(symbol, size = iconSize, tint = tint) }
+    ) { UIKitSymbol(symbol, size = iconSize, tint = tint) }
 }
 
 /** A glass capsule label (到底部, toasts). */

@@ -1,4 +1,4 @@
-package dev.agentsanywhere.v3.ui
+package dev.anywherelabs.uikit
 
 import android.graphics.BlendMode as PlatformBlendMode
 import android.graphics.LinearGradient
@@ -46,12 +46,6 @@ import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.kyant.backdrop.drawBackdrop
-import dev.agentsanywhere.v3.design.AA
-import dev.agentsanywhere.v3.design.LocalBackdropFreeze
-import dev.agentsanywhere.v3.design.LocalDark
-import dev.agentsanywhere.v3.design.LocalGlassSoftEdge
-import dev.agentsanywhere.v3.design.LocalIsSidebarBackdropScope
-import dev.agentsanywhere.v3.design.LocalWebBackdrop
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -143,7 +137,7 @@ internal object IOSSoftEdge {
  *   Draw phase (zero recompositions, zero GPU blur passes when the drawer opens at `scrollY = 0`).
  * - Bottom edge has NO blur and NO fade mask: scrolling rows extend full-bleed to screen bottom.
  */
-internal object SidebarEdgePolicy {
+object SidebarEdgePolicy {
     const val TOP_HEADER_BELOW_STATUS_DP = 60f
     const val TOP_CLEARANCE_ABOVE_FIRST_ROW_DP = 1f
     /** Keeps full-strength `.soft` blur across the entire status bar + `Agents Anywhere` glyph body
@@ -323,7 +317,7 @@ fun TopEdge(
     safeInset: Dp = 0.dp,
     exportTo: LayerBackdrop? = null,
     compositeBackdrop: SoftEdgeBackdrop? = null,
-    tintColor: Color = AA.colors.toolbarEdgeTint,
+    tintColor: Color = UIKit.colors.toolbarEdgeTint,
     visibilityAlpha: (() -> Float)? = null,
 ) {
     ProgressiveEdge(
@@ -344,7 +338,7 @@ fun BottomEdge(
     safeInset: Dp = 0.dp,
     exportTo: LayerBackdrop? = null,
     compositeBackdrop: SoftEdgeBackdrop? = null,
-    tintColor: Color = AA.colors.toolbarEdgeTint,
+    tintColor: Color = UIKit.colors.toolbarEdgeTint,
     visibilityAlpha: (() -> Float)? = null,
 ) {
     ProgressiveEdge(
@@ -805,7 +799,7 @@ private fun buildSoftEdgeAlphaGradient(
  * Exact iOS 27.2 sRGB S-curve scrim gradient `α_max * [cos²(π/2 · u)]^γ` with flat safe-area plateau:
  * Light peaks at `45%` (`γ = 0.86`), Dark peaks at `56%` (`γ = 0.90`), zero slope at both ends.
  */
-internal fun softEdgeScrimBrush(
+fun softEdgeScrimBrush(
     color: Color,
     dark: Boolean,
     safeFraction: Float = 0f,
