@@ -516,6 +516,13 @@
   ) {
     corner-shape: round;
   }
+
+  /* Higher specificity than `:where([class*="rounded-"])` so dynamically toggling
+     `rounded-full` <-> `rounded-3xl` on single-line user message pills never lags or
+     inherits `superellipse(1.35)` during scroll/re-paint in Chromium. */
+  [data-user-bubble-shape="pill"] {
+    corner-shape: round;
+  }
 }
 
 /* Page switches are intentionally instant (no ViewTransition slide/fade animation). */
