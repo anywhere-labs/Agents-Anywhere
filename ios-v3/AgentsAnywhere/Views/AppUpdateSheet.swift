@@ -4,7 +4,7 @@ import SwiftUI
 // MARK: - Formatting Helpers
 
 enum AppUpdateCopy {
-    static let indicatorColor = Color(red: 0x19 / 255.0, green: 0x9E / 255.0, blue: 0x70 / 255.0)
+    static var indicatorColor: Color { AppTheme.statusPositive }
 
     static func lastCheckedLabel(from date: Date?, now: Date = Date()) -> String? {
         guard let date else { return nil }
@@ -122,10 +122,6 @@ struct ReleaseNotesContentView: View {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(AppTheme.mutedFill(colorScheme))
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(AppTheme.border(colorScheme), lineWidth: 0.75)
-            )
         }
     }
 
@@ -173,129 +169,78 @@ struct AppUpdateSheet: View {
     }
 
     private func releaseDetailBody(_ release: GitHubReleaseEntry) -> some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    // Version summary card (aligned with Desktop update dialog)
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text("Agents Anywhere v\(release.version)")
-                                .font(.headline)
-                                .foregroundStyle(.primary)
-                                .monospacedDigit()
-                            if UpdateVersion.isPrerelease(release.version) {
-                                Text("测试版")
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2)
-                                    .background(
-                                        Capsule(style: .continuous)
-                                            .fill(AppTheme.secondaryFill(colorScheme))
-                                    )
-                            }
-                            Spacer(minLength: 4)
-                        }
-
-                        Text("新版本已发布，更新以获得最新功能与修复。")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-
-                        HStack(spacing: 8) {
-                            Text("当前 v\(model.updateState.currentVersion)")
-                                .font(.caption.monospacedDigit())
+        WebAlignedList {
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("Agents Anywhere v\(release.version)")
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                            .monospacedDigit()
+                        if UpdateVersion.isPrerelease(release.version) {
+                            Text("测试版")
+                                .font(.caption2.weight(.medium))
                                 .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                            Spacer(minLength: 4)
-                            AppSymbol("arrow.right", size: 13)
-                                .foregroundStyle(.secondary)
-                            Spacer(minLength: 4)
-                            Text("最新 v\(release.version)")
-                                .font(.caption.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(
+                                    Capsule(style: .continuous)
+                                        .fill(AppTheme.secondaryFill(colorScheme))
+                                )
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .background(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(AppTheme.appBackground(colorScheme))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(AppTheme.border(colorScheme), lineWidth: 0.75)
-                        )
-
-                        if let dateText = AppUpdateCopy.releaseDateLabel(from: release.releaseDate) {
-                            Text(dateText)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
+                        Spacer(minLength: 4)
                     }
-                    .padding(16)
-                    .background(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(AppTheme.cardFill(colorScheme))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(AppTheme.border(colorScheme), lineWidth: 0.75)
-                    )
 
-                    // Release notes card
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("更新内容")
-                            .font(.caption.weight(.medium))
+                    Text("新版本已发布，更新以获得最新功能与修复。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if let dateText = AppUpdateCopy.releaseDateLabel(from: release.releaseDate) {
+                        Text(dateText)
+                            .font(.caption)
                             .foregroundStyle(.secondary)
-                            .padding(.horizontal, 4)
-
-                        VStack(alignment: .leading, spacing: 8) {
-                            if !release.releaseNoteBlocks.isEmpty {
-                                ReleaseNotesContentView(blocks: release.releaseNoteBlocks)
-                            } else {
-                                Text("请前往发布页面查看完整更新说明。")
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .padding(16)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .fill(AppTheme.cardFill(colorScheme))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .strokeBorder(AppTheme.border(colorScheme), lineWidth: 0.75)
-                        )
+                            .padding(.top, 2)
                     }
                 }
-                .padding(.horizontal, 18)
-                .padding(.top, 12)
-                .padding(.bottom, 24)
+                .padding(.vertical, 4)
+
+                LabeledContent("当前版本") {
+                    Text("v\(model.updateState.currentVersion)")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+
+                LabeledContent("最新版本") {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(AppTheme.statusPositive)
+                            .frame(width: 6, height: 6)
+                        Text("v\(release.version)")
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.primary)
+                    }
+                }
             }
 
-            Divider()
-                .overlay(AppTheme.border(colorScheme))
-
+            Section("更新内容") {
+                if !release.releaseNoteBlocks.isEmpty {
+                    ReleaseNotesContentView(blocks: release.releaseNoteBlocks)
+                        .padding(.vertical, 4)
+                } else {
+                    Text("请前往发布页面查看完整更新说明。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 4)
+                }
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 10) {
-                Button {
+                AppGlassButton("前往更新", systemImage: "arrow.up.right", style: .prominent) {
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     model.openAppUpdateDestination(for: release)
-                } label: {
-                    HStack(spacing: 8) {
-                        Text("前往更新")
-                            .font(.body.weight(.medium))
-                        AppSymbol("arrow.up.right", size: 15)
-                    }
-                    .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.glassProminent)
-                .buttonBorderShape(.capsule)
-                .controlSize(.large)
-                .tint(AppTheme.primaryControlBackground(colorScheme))
-                .foregroundStyle(AppTheme.primaryControlForeground(colorScheme))
                 .accessibilityIdentifier("updateSheet.goToUpdate")
 
                 HStack(spacing: 10) {
@@ -320,10 +265,23 @@ struct AppUpdateSheet: View {
                     .multilineTextAlignment(.center)
                     .padding(.top, 2)
             }
+            .frame(maxWidth: 520)
+            .frame(maxWidth: .infinity)
             .padding(.horizontal, 18)
-            .padding(.top, 14)
+            .padding(.top, 18)
             .padding(.bottom, 16)
-            .background(AppTheme.appBackground(colorScheme))
+            .background {
+                LinearGradient(
+                    colors: [
+                        AppTheme.appBackground(colorScheme).opacity(0),
+                        AppTheme.appBackground(colorScheme).opacity(0.92),
+                        AppTheme.appBackground(colorScheme),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .ignoresSafeArea(edges: .bottom)
+            }
         }
     }
 

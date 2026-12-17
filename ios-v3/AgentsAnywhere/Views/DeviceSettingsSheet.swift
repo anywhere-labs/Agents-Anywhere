@@ -212,20 +212,18 @@ struct DeviceSettingsSheet: View {
                                         .foregroundStyle(AppTheme.mutedForeground(colorScheme))
                                 }
                             }
-                            Button {
+                            AppGlassButton(
+                                "以标准保护重新连接",
+                                systemImage: "exclamationmark.shield",
+                                style: .prominent,
+                                controlSize: .regular
+                            ) {
                                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                                 dismiss()
                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                                     model.requestNormalModeFallbackPrompt(deviceID: device.id)
                                 }
-                            } label: {
-                                Text("以标准保护重新连接")
-                                    .font(.subheadline.weight(.medium))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
                             }
-                            .buttonStyle(.borderedProminent)
-                            .tint(.orange)
                         }
                         .padding(.vertical, 4)
                     }
@@ -902,7 +900,7 @@ private struct DeviceShareSettingsView: View {
                 } else {
                     HStack(spacing: 10) {
                         Toggle("允许分享这台电脑", isOn: masterToggleBinding)
-                            .tint(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .white : .black }))
+                            .appToggleTint()
                             .disabled((loading && !loaded) || disabling)
                         if (loading && !loaded) || disabling {
                             WebSpinner(size: 14)
@@ -996,7 +994,7 @@ private struct DeviceShareSettingsView: View {
                                                 Circle()
                                                     .fill(
                                                         connected
-                                                            ? Color(red: 0x19 / 255.0, green: 0x9E / 255.0, blue: 0x70 / 255.0)
+                                                            ? AppTheme.statusPositive
                                                             : AppTheme.mutedForeground(colorScheme).opacity(0.45)
                                                     )
                                                     .frame(width: 6, height: 6)
@@ -1122,9 +1120,7 @@ private struct DeviceShareSettingsView: View {
                     model.showToast("已复制邀请链接。", tone: "success")
                 }
             )
-            .presentationDetents([.medium])
-            .presentationDragIndicator(.visible)
-            .interactiveDismissDisabled(creating)
+            .tint(.primary)
         }
         .alert("关闭这台电脑的共享？", isPresented: $disableConfirmOpen) {
             Button("取消", role: .cancel) {}
@@ -1369,142 +1365,6 @@ private struct DeviceShareSettingsView: View {
             }
         } catch {
             model.showToast(error.localizedDescription, tone: "error")
-        }
-    }
-}
-
-private struct CreateShareLinkSheet: View {
-    @Binding var expiryHours: Int
-    let creating: Bool
-    @Binding var createdShareURL: String?
-    let onCreate: () async -> Void
-    let onCopy: (String) -> Void
-
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var copiedRecently = false
-
-    private func expiryLabel(for hours: Int) -> String {
-        switch hours {
-        case 1: return "1 小时"
-        case 24: return "24 小时"
-        case 168: return "7 天"
-        case 720: return "30 天"
-        default: return "\(hours) 小时"
-        }
-    }
-
-    var body: some View {
-        NavigationStack {
-            WebAlignedList {
-                if let shareURL = createdShareURL {
-                    Section {
-                        Text(shareURL)
-                            .font(.system(.footnote, design: .monospaced))
-                            .foregroundStyle(.primary)
-                            .textSelection(.enabled)
-                            .lineLimit(4)
-                            .padding(.vertical, 2)
-
-                        HStack(spacing: 10) {
-                            Button {
-                                onCopy(shareURL)
-                                copiedRecently = true
-                                Task {
-                                    try? await Task.sleep(for: .seconds(1.5))
-                                    copiedRecently = false
-                                }
-                            } label: {
-                                Label(copiedRecently ? "已复制" : "复制链接", systemImage: copiedRecently ? "checkmark" : "doc.on.doc")
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(.primary)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 10)
-                                    .background(AppTheme.secondaryFill(colorScheme), in: Capsule())
-                            }
-                            .buttonStyle(.plain)
-
-                            if let url = URL(string: shareURL) {
-                                ShareLink(item: url) {
-                                    Label("分享", systemImage: "square.and.arrow.up")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(AppTheme.primaryControlForeground(colorScheme))
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 10)
-                                        .background(AppTheme.primaryControlBackground(colorScheme), in: Capsule())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    } header: {
-                        Text("邀请链接（请仅发给可信任的人）")
-                    } footer: {
-                        Text("请仅将链接发给可信任的人。随时可在此撤销链接或移除协作者。")
-                    }
-
-                    Section {
-                        Button("再生成一个") {
-                            copiedRecently = false
-                            createdShareURL = nil
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                } else {
-                    Section {
-                        Picker("链接有效期", selection: $expiryHours) {
-                            ForEach(DeviceSharingPolicy.expiryHourOptions, id: \.self) { hours in
-                                Text(expiryLabel(for: hours)).tag(hours)
-                            }
-                        }
-                        .disabled(creating)
-                    } header: {
-                        Text("链接仅控制何时失效，有效期内可多次接受；成员加入后不会随链接过期而自动失效。")
-                            .textCase(nil)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    } footer: {
-                        Text("请仅将链接发给可信任的人。随时可在此撤销链接或移除协作者。")
-                    }
-
-                    Section {
-                        Button {
-                            Task { await onCreate() }
-                        } label: {
-                            HStack(spacing: 8) {
-                                if creating {
-                                    WebSpinner(size: 14)
-                                } else {
-                                    AppSymbol("link", size: 16)
-                                }
-                                Text(creating ? "正在生成…" : "生成链接")
-                                    .font(.body.weight(.semibold))
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 2)
-                        }
-                        .disabled(creating)
-                    }
-                }
-            }
-            .navigationTitle("生成分享链接")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if createdShareURL != nil {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("完成") {
-                            dismiss()
-                        }
-                    }
-                } else {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("取消") {
-                            dismiss()
-                        }
-                        .disabled(creating)
-                    }
-                }
-            }
         }
     }
 }

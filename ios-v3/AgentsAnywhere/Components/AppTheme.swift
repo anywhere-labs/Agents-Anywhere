@@ -109,4 +109,19 @@ enum AppTheme {
     static func sidebarBorder(_ scheme: ColorScheme) -> Color {
         border(scheme)
     }
+
+    /// Unified ON track tint for native `Toggle` switches so the Liquid Glass thumb stays pure white
+    /// with crisp ON/OFF contrast in both Dark and Light modes (overrides ancestor `.tint(.primary)`).
+    static let toggleTint = Color(uiColor: .systemGreen)
+
+    /// Semantic positive / connected / update-available accent color (`#199E70`).
+    static let statusPositive = Color(red: 0x19 / 255.0, green: 0x9E / 255.0, blue: 0x70 / 255.0)
+}
+
+extension View {
+    /// Applies `AppTheme.toggleTint` to a `Toggle`, preventing root `.tint(.primary)` from inverting
+    /// the switch thumb in dark mode.
+    func appToggleTint() -> some View {
+        tint(AppTheme.toggleTint)
+    }
 }

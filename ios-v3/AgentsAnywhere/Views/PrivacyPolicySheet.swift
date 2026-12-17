@@ -21,7 +21,7 @@ struct PrivacyPolicySheet: View {
 
 struct PrivacyPolicyContent: View {
     var body: some View {
-        List {
+        WebAlignedList {
             Section {
                 paragraph(PrivacyPolicyCopy.introduction)
             } header: {
@@ -60,8 +60,6 @@ struct PrivacyPolicyContent: View {
                 }
             }
         }
-        .listStyle(.insetGrouped)
-        .webAlignedListStyle()
     }
 
     private func paragraph(_ text: String) -> some View {

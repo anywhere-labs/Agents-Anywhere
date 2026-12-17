@@ -57,8 +57,6 @@ struct SessionDetailsSheet: View {
                     }
                 }
             }
-            .listStyle(.insetGrouped)
-            .webAlignedListStyle()
             .navigationTitle("对话详情")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

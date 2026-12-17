@@ -143,8 +143,8 @@ struct DraftAttachmentPreviewSheet: View {
                         infoRow(
                             label: "传输方式",
                             value: attachment.transfersViaCloudDrive
-                                ? "大于 10 MiB，经云盘中转"
-                                : "10 MiB 以内，经设备隧道直传"
+                                ? "大于 10 MB，经云盘中转"
+                                : "10 MB 以内，直接发送至设备"
                         )
                     }
                     if let path = attachment.workspacePath {
@@ -163,8 +163,6 @@ struct DraftAttachmentPreviewSheet: View {
                     .buttonStyle(.plain)
                 }
             }
-            .listStyle(.insetGrouped)
-            .webAlignedListStyle()
             .navigationTitle(attachment.filename)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

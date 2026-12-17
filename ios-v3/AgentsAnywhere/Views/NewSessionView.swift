@@ -1747,8 +1747,6 @@ struct DeviceDirectoryBrowserSheet: View {
                     }
                 }
             }
-            .listStyle(.insetGrouped)
-            .webAlignedListStyle()
             .navigationTitle(device.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1822,7 +1820,7 @@ struct DeviceDirectoryBrowserSheet: View {
             let desc = error.localizedDescription
             let lower = desc.lowercased()
             if lower.contains("method_not_found") || lower.contains("unimplemented") {
-                createErrorMessage = "该设备的 Connector 版本较旧，升级后即可新建文件夹"
+                createErrorMessage = "这台电脑上的 Agents Anywhere 版本较旧，更新后即可新建文件夹"
             } else if lower.contains("already_exists") {
                 createErrorMessage = "当前位置已存在同名文件或文件夹"
             } else {
