@@ -15,6 +15,7 @@ from urllib.parse import quote
 
 from aa_control.core.push import (
     DEFAULT_NORMAL_TITLES,
+    ENCRYPTED_LIVE_ACTIVITY_TITLE,
     ENCRYPTED_PUSH_TITLE,
     GENERIC_ENCRYPTED_ALERTS,
     HIGH_PRIORITY_EVENTS,
@@ -156,30 +157,36 @@ def build_apns_live_activity_payload(
     event_type = envelope.event_type
     is_encrypted = envelope.encrypted_device or bool(la.get("encrypted"))
 
-    if event_type == "approval":
+    if event_type == "progress":
+        phase = "running"
+        apns_event = "update"
+        dismissal_date: int | None = None
+    elif event_type == "approval":
         phase = "waiting_approval"
         apns_event = "update"
+        dismissal_date = None
+    elif event_type == "interrupted":
+        phase = "completed"
+        apns_event = "end"
+        # Immediately dismiss the island on manual interrupt (never linger 5 min as "completed").
+        dismissal_date = ts
     elif event_type == "error":
         phase = "error"
         apns_event = "end"
+        dismissal_date = ts + LIVE_ACTIVITY_DISMISS_AFTER_SECONDS
     else:
         phase = "completed"
         apns_event = "end"
+        dismissal_date = ts + LIVE_ACTIVITY_DISMISS_AFTER_SECONDS
 
-    raw_device_name = str(la.get("device_name") or "").strip() or "工作设备"
-    safe_device_name = _truncate_live_activity_text(raw_device_name, 40)
     started_at = float(la.get("started_at_epoch") or 0.0)
 
     if is_encrypted:
-        detail_by_phase = {
-            "waiting_approval": "有待处理的确认请求，轻点打开查看",
-            "completed": "对话已完成，轻点打开查看",
-            "error": "对话运行遇到异常，轻点打开查看",
-        }
+        # Ultra-minimal E2EE Live Activity: show only "已加密" with no explanatory banner or todo counts.
         content_state: dict[str, Any] = {
             "phase": phase,
-            "title": f"加密设备 · {safe_device_name}",
-            "detail": detail_by_phase[phase],
+            "title": ENCRYPTED_LIVE_ACTIVITY_TITLE,
+            "detail": None,
             "todo_done": 0,
             "todo_total": 0,
             "started_at_epoch": started_at,
@@ -192,19 +199,33 @@ def build_apns_live_activity_payload(
         display_title = _truncate_live_activity_text(stored_title or fallback_title, 80)
         todo_done = max(0, int(la.get("todo_done") or 0))
         todo_total = max(0, int(la.get("todo_total") or 0))
-        if phase == "completed" and todo_total > 0:
-            todo_done = todo_total
+        raw_la_detail = str(la.get("detail") or "").strip()
         raw_body = (envelope.body or "").strip()
-        if raw_body:
-            detail_text = _truncate_live_activity_text(raw_body, 100)
-        elif phase == "waiting_approval":
-            detail_text = "Agent 等待你的确认 · 轻点前往审批"
-        elif phase == "error":
-            detail_text = "执行出错 · 轻点查看详情"
-        elif todo_total > 0:
-            detail_text = f"全部 {todo_total} 项步骤已完成 · 轻点查看回复"
+
+        detail_text: str | None
+        if event_type == "interrupted":
+            todo_done = 0
+            todo_total = 0
+            detail_text = None
+        elif event_type == "progress":
+            if todo_total > 0 and todo_done > todo_total:
+                todo_done = todo_total
+            raw_progress_detail = raw_la_detail or raw_body
+            detail_text = _truncate_live_activity_text(raw_progress_detail, 100) if raw_progress_detail else None
         else:
-            detail_text = "回复已完成 · 轻点查看结果"
+            if phase == "completed" and todo_total > 0:
+                todo_done = todo_total
+            raw_detail = raw_body or raw_la_detail
+            if raw_detail:
+                detail_text = _truncate_live_activity_text(raw_detail, 100)
+            elif phase == "waiting_approval":
+                detail_text = "Agent 等待你的确认 · 轻点前往审批"
+            elif phase == "error":
+                detail_text = "执行出错 · 轻点查看详情"
+            elif todo_total > 0:
+                detail_text = f"全部 {todo_total} 项步骤已完成 · 轻点查看回复"
+            else:
+                detail_text = "回复已完成 · 轻点查看结果"
 
         content_state = {
             "phase": phase,
@@ -222,8 +243,8 @@ def build_apns_live_activity_payload(
         "event": apns_event,
         "content-state": content_state,
     }
-    if apns_event == "end":
-        aps["dismissal-date"] = ts + LIVE_ACTIVITY_DISMISS_AFTER_SECONDS
+    if dismissal_date is not None:
+        aps["dismissal-date"] = dismissal_date
     return {"aps": aps}
 
 

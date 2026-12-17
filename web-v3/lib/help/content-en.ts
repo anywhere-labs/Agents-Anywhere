@@ -239,7 +239,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               },
               {
                 title: "Turn on remote access when ready",
-                body: "Open the bottom-left menu and click **Sign in** to connect to the official cloud or your self-hosted server. The first time you bring this computer online, choose **Standard Protection** or **End-to-End Encryption** (you can switch anytime in Device Settings).",
+                body: "Open the bottom-left menu and click **Sign in** to connect to the official cloud or your self-hosted server. If you launch Desktop from a web sign-in link, Desktop always pauses locally to confirm the target account and server address first (clearly flagging unofficial servers). The first time you bring this computer online, choose **Standard Protection** or **End-to-End Encryption** (you can switch anytime in Device Settings).",
               },
               {
                 title: "Headless Linux server: connect with anywhere-cli",
@@ -287,8 +287,14 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
       "liquid glass",
       "qr sign-in",
       "push",
+      "notification permission",
       "dynamic island",
       "live activities",
+      "encrypted",
+      "todo",
+      "download",
+      "tables",
+      "copy table",
       "background",
       "split view",
     ],
@@ -370,39 +376,41 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
       {
         id: "notifications-and-live",
         title: "Notifications, Live Activities & Background Limits",
-        keywords: ["notifications", "push permission", "dynamic island", "live activities", "ongoing notification", "background", "battery", "shared notifications"],
+        keywords: ["notifications", "push permission", "auto prompt", "dynamic island", "live activities", "todo", "encrypted", "ongoing notification", "background", "battery", "shared notifications"],
         blocks: [
           {
             type: "bullets",
             items: [
-              "**Enable push notifications**: Allow notifications after sign-in so you hear right away when an agent finishes a long task, hits an error, or waits for command approval. Manually stopping a turn stays silent instead of firing an extra completion alert.",
+              "**Automatic notification permission prompt**: Right after signing in on iOS, the app guides you to allow notifications (and you can turn them on anytime in system Settings). You'll hear right away when an agent finishes a long task, hits an error, or waits for command approval, while manually stopping a turn stays silent.",
               "**Opt-in shared device alerts**: Notifications for shared devices start off to prevent noise; turn on **Receive shared & collaborator notifications** under **Settings › Notifications** if you want alerts for shared computers.",
-              "**iOS Dynamic Island & Lock Screen Live Activities**: On iPhone, pin an active conversation to a **Live Activity** so you can glance at task progress or pending approvals on your Lock Screen and Dynamic Island without unlocking.",
+              "**iOS Dynamic Island & Lock Screen Live Activities**: When a task starts running or waits for approval, iPhone **automatically starts a Live Activity** on your Dynamic Island and Lock Screen (and you can still pin a specific chat manually). It keeps updating status and **to-do progress** in the background, and **dismisses silently** if you interrupt or stop that chat from another device.",
               "**Android live ongoing notifications**: On Android, pin an active conversation to a live notification to track progress from the shade and jump straight back into the chat.",
-              "**Privacy on End-to-End Encrypted computers**: Push alerts from encrypted computers notify you that attention is needed without including conversation snippets.",
+              "**Privacy on End-to-End Encrypted computers**: Push alerts from encrypted computers notify you that attention is needed without including conversation snippets, and iPhone Live Activities simply display **“Encrypted”** without exposing titles or to-do items.",
             ],
           },
           {
             type: "callout",
             title: "How background connections work on mobile",
-            text: "To preserve battery life, iOS and Android pause background network connections shortly after you leave an app, so mobile clients don't hold live streams open indefinitely in the background. Push alerts wake you when tasks finish or need approval, and reopening the app immediately reconnects and refreshes the latest timeline. On Android, you can optionally exempt the app from battery optimization for steadier ongoing notifications.",
+            text: "To preserve battery life, iOS and Android pause background network connections shortly after you leave an app, so mobile clients don't hold live streams open indefinitely in the background. Push alerts and Live Activities deliver completions, to-do updates, and approval prompts while you're away, and reopening the app immediately reconnects and refreshes the latest timeline. On Android, you can optionally exempt the app from battery optimization for steadier ongoing notifications.",
           },
         ],
       },
       {
         id: "tablet-and-layout",
-        title: "Split View, Touch Files & In-App Updates",
-        keywords: ["ipad", "tablet", "foldable", "split view", "pinch zoom", "terminal", "new folder", "hdr", "updates", "help center"],
+        title: "Split View, File Downloads, Wide Tables & In-App Updates",
+        keywords: ["ipad", "tablet", "foldable", "split view", "download", "10 mb", "tables", "copy table", "sidebar drawer", "pinch zoom", "terminal", "new folder", "hdr", "updates", "help center"],
         blocks: [
           {
             type: "prose",
-            text: "On larger screens, the native mobile apps automatically adapt into a desktop-class multi-column layout alongside touch-first file and update features:",
+            text: "On larger screens, the native mobile apps automatically adapt into a desktop-class multi-column layout alongside touch-first file download, table, and update features:",
           },
           {
             type: "bullets",
             items: [
               "**Adaptive split view**: On iPad, Android tablets, and unfolded foldables, the sidebar device/project list and active conversation stay visible side by side for effortless multitasking.",
-              "**Touch-friendly files, New Folder & photo compatibility**: Image previews support smooth **two-finger pinch zoom**; you can create a **New Folder** directly inside the directory picker when starting a chat; and iOS automatically converts photos to a widely compatible format on upload so every agent reads them reliably.",
+              "**Direct workspace file downloads**: Tap **Download** in the iOS or Android file list or file preview to fetch files up to **10 MB** directly from your computer and open the system share or save sheet—no manual Cloud Drive upload needed.",
+              "**One-tap table copy & swipe-friendly wide tables**: Wide tables in conversations and Markdown previews scroll smoothly sideways and offer a one-tap **Copy** button. Swiping back toward the first column yields cleanly to horizontal scrolling so it doesn't accidentally pull open the sidebar drawer.",
+              "**Pinch-to-zoom images, New Folder & photo compatibility**: Image previews support smooth **two-finger pinch zoom**; you can create a **New Folder** directly inside the directory picker when starting a chat; and iOS automatically converts photos to a widely compatible format on upload so every agent reads them reliably.",
               "**In-app updates & Help Center**: Mobile apps automatically check for new releases (with direct in-app APK download and install on Android direct builds) and open this Help Center directly from Settings.",
             ],
           },
@@ -472,7 +480,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
       {
         id: "this-app",
         title: "This App (Client-Local)",
-        keywords: ["theme", "language", "startup", "notifications", "detail", "queue", "steer", "developer", "about"],
+        keywords: ["theme", "language", "startup", "notifications", "detail", "queue", "steer", "developer", "about", "software updates", "unofficial server", "update source"],
         blocks: [
           {
             type: "prose",
@@ -485,7 +493,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               "**Notifications**: Completion and approval alerts, notification sounds, web/system push settings, and opt-in **Receive shared & collaborator notifications** (off by default; manual stops stay silent).",
               "**Advanced**: Header blur, sidebar drag-to-reorder, replay welcome tour, trusted device fingerprints stored in this client, cache cleanup, and Desktop factory reset.",
               "**Developer**: Local connection service status, data directory path, experimental toggles including the built-in **Orches Assistant** (with optional homepage switch), and connection diagnostics.",
-              "**About**: App version, Desktop update check, release notes, and open-source notices.",
+              "**About & software updates**: App version, Desktop update checks, release notes, and open-source notices. When connected to the official cloud, Desktop trusts only the built-in official update channel; when connected to a self-hosted server that provides a custom update source, **Download updates automatically** stays off by default until you explicitly confirm trusting that server, and update dialogs clearly label the source origin.",
             ],
           },
         ],
@@ -1030,13 +1038,16 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
       "grey lock",
       "green lock",
       "collaborators",
+      "external link",
+      "unofficial server",
+      "update source",
     ],
     actions: [{ href: "/help/security", label: "Security & pairing guide", variant: "outline" }],
     sections: [
       {
         id: "what-we-protect",
         title: "What We Protect",
-        keywords: ["protection scope", "e2ee", "standard protection", "sync encryption", "access boundaries"],
+        keywords: ["protection scope", "e2ee", "standard protection", "sync encryption", "access boundaries", "external link", "update source", "unofficial server"],
         blocks: [
           {
             type: "prose",
@@ -1048,6 +1059,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               "**Conversations and code stay local**: Under both Standard Protection and End-to-End Encryption, your conversation contents, repositories, and local files remain on your own work computers and are never stored in the cloud.",
               "**Transport and end-to-end encryption**: Standard Protection encrypts every connection in transit; turning on **End-to-End Encryption** restricts access to devices you approve with an 8-character security code, so the server never obtains session titles, folder names, contents, or files; and **Local Direct** peer-to-peer connections on your local network also enforce end-to-end encryption without passing through any cloud server.",
               "**Optional Sync Encryption (PIN)**: If you sync Model Gateway profiles or Orches history across devices, you can set a passphrase under **Settings › Account & Cloud › Sync Encryption (PIN)** so not even the server can read the encrypted cloud copy.",
+              "**Desktop external sign-in confirmation & update source trust**: External links that wake up Desktop to sign in always stop on a local confirmation screen showing the target account and server address (clearly flagging unofficial servers). When connected to the official cloud, Desktop only trusts the built-in official update channel; on self-hosted servers offering custom updates, background auto-downloads stay off by default until you explicitly trust them.",
               "**Scoped access and instant revocation**: Encrypted computers let you remove any approved device immediately, and device sharing prevents collaborators from changing device settings, viewing logs, or editing your model configs.",
             ],
           },
@@ -1083,8 +1095,8 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               ],
               [
                 "**Mobile push delivery services** (Apple push and vendor push channels)",
-                "The title and preview carried in a mobile alert. Under **Standard Protection**, alerts and Live Activities include device names, session titles, agent names, or to-do progress; under **End-to-End Encryption**, alerts contain only generic text with no titles or previews.",
-                "Turn on **End-to-End Encryption** on sensitive computers so alerts automatically strip details, or disable push notifications under **Settings › Notifications**.",
+                "The title and preview carried in a mobile alert. Under **Standard Protection**, alerts and Live Activities include device names, session titles, agent names, or to-do progress; under **End-to-End Encryption**, alerts contain only generic text with no titles or previews, and iPhone Live Activities simply display “Encrypted”.",
+                "Turn on **End-to-End Encryption** on sensitive computers so alerts and Live Activities automatically hide details, or disable push notifications under **Settings › Notifications**.",
               ],
               [
                 "**Web app host server** (only when using a browser)",
@@ -1127,6 +1139,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               "**Safeguard your sync passphrase and account sign-in**: We can't recover a forgotten **Sync Encryption (PIN)** passphrase. Use a strong password and protect your sign-in email or single sign-on account.",
               "**Clean up old devices, collaborators, and external grants**: After replacing a phone, using a temporary browser, or wrapping up a shared project, remove old entries under **Device Settings › Remote & Encryption**, **Device Settings › Sharing**, and **Settings › Authorized Apps**.",
               "**Review high-impact approvals and public Drive links**: Check destructive commands before approving them, and only create public Cloud Drive download links for files you're comfortable sharing—then revoke links once no longer needed.",
+              "**Verify external sign-in links and custom update sources**: When an external link opens Desktop to sign in, check the target account and server address before continuing. On self-hosted servers, enable automatic downloads or install custom updates only if you trust the server operator.",
             ],
           },
         ],
@@ -1532,7 +1545,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
     title: "Workspace, Files & Shortcuts",
     description:
       "This chapter covers day-to-day workbench tools: organizing projects, recovering hidden chats, queuing or steering running turns, previewing files and images, terminals, Port Previews, Cloud Drive, and keyboard shortcuts.",
-    keywords: ["workspace", "projects", "hide", "restore", "queue", "steer", "preview", "image", "zoom", "terminal", "port preview", "drive", "shortcuts"],
+    keywords: ["workspace", "projects", "hide", "restore", "queue", "steer", "preview", "image", "zoom", "tables", "terminal", "right-click", "paste", "port preview", "drive", "shortcuts"],
     sections: [
       {
         id: "projects-and-hide",
@@ -1577,13 +1590,13 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
       {
         id: "side-panel-and-drive",
         title: "Files, Image Zoom, Terminals, Previews & Drive",
-        keywords: ["files", "git", "image", "trackpad", "pinch", "terminal", "port preview", "cloud drive"],
+        keywords: ["files", "git", "image", "trackpad", "pinch", "tables", "copy table", "terminal", "right-click", "paste", "Ctrl+Shift+V", "Shift+Insert", "port preview", "cloud drive"],
         blocks: [
           {
             type: "bullets",
             items: [
-              "**Right-hand Files & Git panel**: Browse project files, inspect Git diffs, and preview code, Markdown, PDFs, or images. Image previews support **trackpad pinch zoom** on laptops and **two-finger pinch zoom** on phones.",
-              "**Persistent terminals**: Open interactive shells on any online computer that keep running even when you switch views or check in from mobile.",
+              "**Right-hand Files & Git panel**: Browse project files, inspect Git diffs, and preview code, Markdown, PDFs, or images. Image previews support **trackpad pinch zoom** on laptops and **two-finger pinch zoom** on phones, and wide tables in chats or Markdown previews support smooth horizontal scrolling with one-tap **Copy**.",
+              "**Persistent terminals & smart right-click**: Open interactive shells on any online computer that keep running even when you switch views or check in from mobile. Right-click with text selected to **copy immediately**, right-click on empty space to **paste directly**, or hold `Shift + Right-Click` to open the context menu. On Windows and Linux, paste with `Ctrl+Shift+V` or `Shift+Insert` (`Ctrl+V` stays reserved for terminal programs).",
               "**Port Previews**: When an agent starts a local web server (such as `localhost:3000`), open **Port Previews** to create a temporary preview link you can test from your phone or another computer.",
               "**Cloud Drive & revocable download links**: Large attachments and build outputs can live in **Cloud Drive**, with a **Transfers** tab for upload and download progress. For non-encrypted files, click **Copy Download Link** to create a time-limited link (1 hour, 24 hours, or 7 days; up to 10 active links per account; revocable anytime). Check storage and retention limits under **Settings › Account & Cloud › Account**.",
             ],
@@ -1601,7 +1614,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
       {
         id: "shortcuts",
         title: "Keyboard Shortcuts",
-        keywords: ["shortcuts", "hotkeys", "cmd+k", "cmd+b", "esc"],
+        keywords: ["shortcuts", "hotkeys", "cmd+k", "cmd+b", "esc", "Ctrl+Shift+V", "Shift+Insert", "right-click", "terminal paste"],
         blocks: [
           {
             type: "prose",
@@ -1621,6 +1634,8 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               ["`Esc`", "Stop the active turn"],
               ["`@` / `/`", "Reference a chat, project, computer, or file / open slash commands"],
               ["`⌘V`", "Paste screenshots or files directly as attachments"],
+              ["`Ctrl+Shift+V` / `Shift+Insert`", "Paste in the terminal on Windows / Linux (`Ctrl+V` stays reserved for terminal programs)"],
+              ["`Right-Click` / `Shift + Right-Click`", "Smart terminal copy/paste (copy selection or paste) / open terminal context menu"],
             ],
           },
         ],

@@ -146,9 +146,9 @@ def test_build_apns_live_activity_payload_enforces_e2ee_redline() -> None:
     cs = payload["aps"]["content-state"]
     assert cs["encrypted"] is True
     assert cs["phase"] == "waiting_approval"
-    assert cs["title"] == "加密设备 · Mac Studio"
+    assert cs["title"] == "已加密"
+    assert cs["detail"] is None
     assert "SECRET" not in cs["title"]
-    assert "SECRET" not in cs["detail"]
     assert cs["todo_done"] == 0
     assert cs["todo_total"] == 0
 
@@ -472,4 +472,265 @@ async def test_apns_sender_prunes_topic_mismatch_without_wiping_on_server_miscon
     assert token_store.tokens["cli_new_bundle"] == "tok_new_app"
     assert token_store.tokens["cli_disallowed"] == "tok_keep_me"
     assert await redis_store.list_live_activities(user_id="u1", device_id="dev_1", session_id="s1") == []
+    await fake_redis.aclose()
+
+
+def test_build_apns_live_activity_payload_progress_and_interrupted() -> None:
+    now = 1_797_030_500.0
+    base_la = {
+        "user_id": "u1",
+        "activity_id": "act_prog_1",
+        "device_name": "Mac Studio",
+        "encrypted": False,
+        "title": "重构推送队列",
+        "detail": "正在执行：运行单元测试",
+        "started_at_epoch": 1_797_030_000.0,
+        "todo_done": 2,
+        "todo_total": 5,
+        "apns_environment": "production",
+    }
+
+    env_progress = PushDeliveryEnvelope(
+        job_id="push_la_prog",
+        client_id="ios-client-1",
+        platform="ios_live_activity",
+        push_token="deadbeef03",
+        device_id="dev_1",
+        event_type="progress",
+        encrypted_device=False,
+        title="Fallback",
+        body=None,
+        session_id="sess_1",
+        attempt=1,
+        live_activity=base_la,
+    )
+    prog_payload = build_apns_live_activity_payload(env_progress, now_unix=now)
+    assert prog_payload["aps"]["event"] == "update"
+    assert "dismissal-date" not in prog_payload["aps"]
+    prog_cs = prog_payload["aps"]["content-state"]
+    assert prog_cs["phase"] == "running"
+    assert prog_cs["title"] == "重构推送队列"
+    assert prog_cs["detail"] == "正在执行：运行单元测试"
+    assert prog_cs["todo_done"] == 2
+    assert prog_cs["todo_total"] == 5
+    assert prog_cs["encrypted"] is False
+
+    env_interrupted = PushDeliveryEnvelope(
+        job_id="push_la_int",
+        client_id="ios-client-1",
+        platform="ios_live_activity",
+        push_token="deadbeef03",
+        device_id="dev_1",
+        event_type="interrupted",
+        encrypted_device=False,
+        title="Fallback",
+        body="Should not appear",
+        session_id="sess_1",
+        attempt=1,
+        live_activity=base_la,
+    )
+    int_payload = build_apns_live_activity_payload(env_interrupted, now_unix=now)
+    assert int_payload["aps"]["event"] == "end"
+    assert int_payload["aps"]["dismissal-date"] == int(now)
+    int_cs = int_payload["aps"]["content-state"]
+    assert int_cs["phase"] == "completed"
+    assert int_cs["detail"] is None
+    assert int_cs["todo_done"] == 0
+    assert int_cs["todo_total"] == 0
+
+    # Encrypted device on both progress and interrupted strictly shows only "已加密" and detail=None
+    for ev_type in ("progress", "interrupted", "activity", "error"):
+        enc_env = PushDeliveryEnvelope(
+            job_id=f"push_la_enc_{ev_type}",
+            client_id="ios-client-1",
+            platform="ios_live_activity",
+            push_token="deadbeef04",
+            device_id="dev_enc",
+            event_type=ev_type,
+            encrypted_device=True,
+            title="SECRET TITLE",
+            body="SECRET STEP",
+            session_id="secret_sess",
+            attempt=1,
+            live_activity={**base_la, "encrypted": True, "detail": "SECRET DETAIL"},
+        )
+        enc_payload = build_apns_live_activity_payload(enc_env, now_unix=now)
+        enc_cs = enc_payload["aps"]["content-state"]
+        assert enc_cs["title"] == "已加密"
+        assert enc_cs["detail"] is None
+        assert enc_cs["todo_done"] == 0
+        assert enc_cs["todo_total"] == 0
+        assert enc_cs["encrypted"] is True
+        if ev_type == "interrupted":
+            assert enc_payload["aps"]["event"] == "end"
+            assert enc_payload["aps"]["dismissal-date"] == int(now)
+
+
+@pytest.mark.asyncio
+async def test_push_service_progress_and_interrupted_live_activity_only_no_alert_fanout() -> None:
+    @dataclass
+    class _FakeClient:
+        id: str
+        platform: str
+        push_token: str
+
+    class _RepoWithClients(_FakeRepo):
+        async def list_push_clients_for_user(self, user_id: str) -> list[Any]:
+            return [
+                _FakeClient(id="ios_alert_1", platform="ios", push_token="ios_alert_tok"),
+                _FakeClient(id="android_1", platform="android", push_token="jpush_reg_1"),
+                _FakeClient(id="web_1", platform="web", push_token='{"endpoint":"https://example.test"}'),
+            ]
+
+    fake_redis = FakeRedis()
+    redis_store = RedisControlStore(fake_redis)
+    repo = _RepoWithClients(
+        {
+            "dev_norm": _FakeDevice(id="dev_norm", user_id="u1", name="Mac Studio", mode_hint="normal"),
+            "dev_enc": _FakeDevice(id="dev_enc", user_id="u1", name="Secret Mac", mode_hint="encrypted"),
+        }
+    )
+    # Non-zero dedup window verifies sequential progress steps & interrupted are never swallowed.
+    service = PushService(repo=repo, redis_store=redis_store, dedup_window_seconds=5)  # type: ignore[arg-type]
+
+    await service.register_live_activity_token(
+        user_id="u1",
+        req=PutLiveActivityTokenRequest(
+            client_id="ios-1",
+            activity_id="act-prog-1",
+            push_token="token_la_prog_1",
+            device_id="dev_norm",
+            session_id="sess-99",
+            encrypted=False,
+            device_name="Mac Studio",
+            title="修复灵动岛进度",
+            todo_done=0,
+            todo_total=4,
+            apns_environment="production",
+        ),
+    )
+
+    # 1. Progress 1/4: must ONLY queue ios_live_activity (zero alert clients!) and persist todo counts to Redis.
+    ack1 = await service.notify_from_device(
+        authenticated_device_id="dev_norm",
+        req=PushNotificationRequest(
+            device_id="dev_norm",
+            event_type="progress",
+            session_id="sess-99",
+            todo_done=1,
+            todo_total=4,
+            detail="分析服务端推送队列",
+        ),
+    )
+    assert ack1.queued == 1
+    job1 = await redis_store.pop_push_job()
+    assert job1 is not None
+    assert job1["platform"] == "ios_live_activity"
+    assert job1["event_type"] == "progress"
+    assert job1["live_activity"]["todo_done"] == 1
+    assert job1["live_activity"]["todo_total"] == 4
+    assert job1["live_activity"]["detail"] == "分析服务端推送队列"
+    assert await redis_store.pop_push_job() is None
+
+    # Redis record is refreshed so subsequent approval/completion carries updated todo_done/todo_total.
+    stored = await redis_store.list_live_activities(user_id="u1", device_id="dev_norm", session_id="sess-99")
+    assert len(stored) == 1
+    assert stored[0]["todo_done"] == 1
+    assert stored[0]["todo_total"] == 4
+
+    # 2. Progress 2/4 immediately within 5s dedup window must NOT be swallowed because counters changed.
+    ack2 = await service.notify_from_device(
+        authenticated_device_id="dev_norm",
+        req=PushNotificationRequest(
+            device_id="dev_norm",
+            event_type="progress",
+            session_id="sess-99",
+            todo_done=2,
+            todo_total=4,
+            detail="编写单元测试",
+        ),
+    )
+    assert ack2.queued == 1
+    job2 = await redis_store.pop_push_job()
+    assert job2 is not None and job2["live_activity"]["todo_done"] == 2
+
+    # 3. Duplicate progress 2/4 with identical detail within 5s IS deduplicated.
+    ack_dup = await service.notify_from_device(
+        authenticated_device_id="dev_norm",
+        req=PushNotificationRequest(
+            device_id="dev_norm",
+            event_type="progress",
+            session_id="sess-99",
+            todo_done=2,
+            todo_total=4,
+            detail="编写单元测试",
+        ),
+    )
+    assert ack_dup.queued == 0
+
+    # 4. Cross-device manual interrupt: zero alert pushes, immediate end Live Activity push, and Redis record deleted.
+    ack_int = await service.notify_from_device(
+        authenticated_device_id="dev_norm",
+        req=PushNotificationRequest(
+            device_id="dev_norm",
+            event_type="interrupted",
+            session_id="sess-99",
+        ),
+    )
+    assert ack_int.queued == 1
+    job_int = await redis_store.pop_push_job()
+    assert job_int is not None
+    assert job_int["platform"] == "ios_live_activity"
+    assert job_int["event_type"] == "interrupted"
+    assert await redis_store.pop_push_job() is None
+    assert await redis_store.list_live_activities(user_id="u1", device_id="dev_norm", session_id="sess-99") == []
+
+    # 5. Encrypted device progress/interrupted strips all fields and never leaks plaintext.
+    await service.register_live_activity_token(
+        user_id="u1",
+        req=PutLiveActivityTokenRequest(
+            client_id="ios-1",
+            activity_id="act-enc-2",
+            push_token="token_la_enc_2",
+            device_id="dev_enc",
+            encrypted=True,
+            device_name="Secret Mac",
+        ),
+    )
+    ack_enc_prog = await service.notify_from_device(
+        authenticated_device_id="dev_enc",
+        req=PushNotificationRequest(
+            device_id="dev_enc",
+            event_type="progress",
+            session_id="secret-session",
+            todo_done=3,
+            todo_total=5,
+            detail="SECRET STEP",
+        ),
+    )
+    assert ack_enc_prog.queued == 1
+    assert ack_enc_prog.content_stripped is True
+    job_enc = await redis_store.pop_push_job()
+    assert job_enc is not None
+    assert job_enc["platform"] == "ios_live_activity"
+    assert job_enc["session_id"] is None
+    assert job_enc["live_activity"]["todo_done"] == 0
+    assert job_enc["live_activity"]["todo_total"] == 0
+    assert job_enc["live_activity"]["detail"] is None
+
+    ack_enc_int = await service.notify_from_device(
+        authenticated_device_id="dev_enc",
+        req=PushNotificationRequest(device_id="dev_enc", event_type="interrupted"),
+    )
+    assert ack_enc_int.queued == 1
+    assert await redis_store.list_live_activities(user_id="u1", device_id="dev_enc", session_id=None) == []
+
+    # 6. Backward compatibility: legacy payload omitting todo_done/todo_total/detail/actor_role parses cleanly.
+    legacy_req = PushNotificationRequest.model_validate(
+        {"device_id": "dev_norm", "event_type": "activity", "session_id": "sess-old", "title": "Done"}
+    )
+    assert legacy_req.todo_done is None
+    assert legacy_req.todo_total is None
+    assert legacy_req.detail is None
+    assert legacy_req.actor_role is None
     await fake_redis.aclose()

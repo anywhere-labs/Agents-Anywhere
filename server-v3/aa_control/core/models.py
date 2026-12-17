@@ -20,7 +20,7 @@ AndroidPushRoute = Literal["jpush", "disabled"]
 PresenceState = Literal["online", "offline"]
 SessionState = Literal["idle", "running", "error", "disconnected", "waiting"]
 DeviceResultStatus = Literal["ok", "offline", "timeout", "error", "encrypted"]
-PushEventType = Literal["approval", "activity", "error"]
+PushEventType = Literal["approval", "activity", "error", "progress", "interrupted"]
 McpScope = Literal["devices:read", "sessions:read", "sessions:write", "approvals:answer"]
 PreviewVisibility = Literal["private", "public"]
 SasPairingStatus = Literal[
@@ -382,6 +382,9 @@ class PushNotificationRequest(BaseModel):
     title: str | None = Field(default=None, max_length=160)
     body: str | None = Field(default=None, max_length=512)
     actor_role: Literal["owner", "collaborator"] | None = None
+    todo_done: int | None = Field(default=None, ge=0, le=1000)
+    todo_total: int | None = Field(default=None, ge=0, le=1000)
+    detail: str | None = Field(default=None, max_length=160)
 
 
 class PushPreferencesResponse(BaseModel):

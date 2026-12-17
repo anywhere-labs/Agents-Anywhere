@@ -107,6 +107,10 @@ import {
   classifyWatchEvent,
   coalesceAsyncStream,
 } from "./stream-coalescer.js";
+import {
+  SessionProgressWatcher,
+  type ChecklistProgressSnapshot,
+} from "./session-progress-watcher.js";
 
 // ── Small utilities ──────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -265,7 +269,7 @@ export interface AgentRuntimeInfo {
   session_count: number;
 }
 
-export type SessionPushEventType = "approval" | "activity" | "error";
+export type SessionPushEventType = "approval" | "activity" | "error" | "progress" | "interrupted";
 
 export interface SessionNotificationEvent {
   eventType: SessionPushEventType;
@@ -276,6 +280,9 @@ export interface SessionNotificationEvent {
   activeWatchers: number;
   actorRole?: CallerRole;
   actorUserId?: string;
+  todoDone?: number;
+  todoTotal?: number;
+  detail?: string;
 }
 
 export interface MultiAgentAapHubOptions {
@@ -315,6 +322,8 @@ export interface MultiAgentAapHubOptions {
   streamThrottleMs?: number;
   /** TTL (ms) for hub-level create_session / send idempotency deduplication (default 15 minutes). */
   idempotencyTtlMs?: number;
+  /** Minimum interval (ms) between throttled checklist progress notifications per session (default `2500`). */
+  progressPushThrottleMs?: number;
 }
 
 interface AgentRuntime {
@@ -424,6 +433,7 @@ export class MultiAgentAapHub implements AapHandler {
   private readonly lastActorBySession = new Map<string, { role: CallerRole; userId?: string }>();
   private readonly createIdempotency: TtlIdempotencyCache<CreateSessionResponse>;
   private readonly sendIdempotency: TtlIdempotencyCache<SendResult>;
+  private readonly progressWatcher: SessionProgressWatcher;
 
   private sleeping = false;
   private lastActivityAt: number;
@@ -473,6 +483,12 @@ export class MultiAgentAapHub implements AapHandler {
       ...(options.idempotencyTtlMs !== undefined ? { ttlMs: options.idempotencyTtlMs } : {}),
       maxEntries: 1024,
       now: this.now,
+    });
+    this.progressWatcher = new SessionProgressWatcher({
+      ...(options.progressPushThrottleMs !== undefined ? { throttleMs: options.progressPushThrottleMs } : {}),
+      now: this.now,
+      onProgress: (composite, progress) => this.handleChecklistProgress(composite, progress),
+      log: (level, message, fields) => this.log(level, message, fields),
     });
     this.lastActivityAt = this.now();
   }
@@ -528,6 +544,7 @@ export class MultiAgentAapHub implements AapHandler {
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.progressWatcher.dispose();
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     await Promise.all(
@@ -1006,6 +1023,7 @@ export class MultiAgentAapHub implements AapHandler {
   }
 
   private onProcessDown(rt: AgentRuntime): void {
+    this.progressWatcher.untrackAgent(rt.id);
     rt.watchAbort?.abort();
     rt.watchAbort = null;
     rt.childSessions.clear();
@@ -1083,12 +1101,28 @@ export class MultiAgentAapHub implements AapHandler {
       if (this.stateDb.isSessionDismissed(this.composite(rt.id, ev.session.id))) return;
       this.applyChildSession(rt, ev.session, { fromSnapshot: false });
     } else if (ev.type === "session_deleted") {
+      this.progressWatcher.untrack(this.composite(rt.id, ev.session_id));
       rt.childSessions.delete(ev.session_id);
       this.removeSessionLocal(rt.id, ev.session_id);
     }
   }
 
-  private emitSessionNotification(rt: AgentRuntime, s: Session, eventType: SessionPushEventType): void {
+  private handleChecklistProgress(composite: string, progress: ChecklistProgressSnapshot): void {
+    if (!this.onSessionNotification || this.recentlyInterrupted.has(composite)) return;
+    const idx = composite.indexOf(":");
+    if (idx <= 0 || idx === composite.length - 1) return;
+    const rt = this.runtimes.get(composite.slice(0, idx));
+    const s = rt?.childSessions.get(composite.slice(idx + 1));
+    if (!rt || !s || (s.status !== "running" && s.status !== "waiting_interaction")) return;
+    this.emitSessionNotification(rt, s, "progress", progress);
+  }
+
+  private emitSessionNotification(
+    rt: AgentRuntime,
+    s: Session,
+    eventType: SessionPushEventType,
+    extra?: ChecklistProgressSnapshot,
+  ): void {
     if (!this.onSessionNotification) return;
     const composite = this.composite(rt.id, s.id);
     const agentName = rt.lastDescriptor?.title?.trim() || this.agentName(rt.id);
@@ -1104,6 +1138,13 @@ export class MultiAgentAapHub implements AapHandler {
         title,
         activeWatchers,
         ...(actor ? { actorRole: actor.role, ...(actor.userId ? { actorUserId: actor.userId } : {}) } : {}),
+        ...(extra
+          ? {
+              todoDone: extra.todoDone,
+              todoTotal: extra.todoTotal,
+              ...(extra.detail ? { detail: extra.detail } : {}),
+            }
+          : {}),
       });
     } catch {
       // notification hooks must never disrupt the session hub
@@ -1116,6 +1157,13 @@ export class MultiAgentAapHub implements AapHandler {
     const composite = this.composite(rt.id, s.id);
     const wasActive = before?.status === "running" || before?.status === "waiting_interaction";
     const isActive = s.status === "running" || s.status === "waiting_interaction";
+    if (isActive) {
+      if (this.onSessionNotification && rt.process.handler) {
+        this.progressWatcher.track(composite, rt.id, s.id, rt.process.handler);
+      }
+    } else {
+      this.progressWatcher.untrack(composite);
+    }
     if (!wasActive && isActive) {
       // A brand-new turn started (via AA or native CLI) — clear any previous manual-interrupt marker.
       this.lastInterruptedAtBySession.delete(composite);
@@ -1135,6 +1183,9 @@ export class MultiAgentAapHub implements AapHandler {
     if (!opts?.fromSnapshot) {
       if (s.status === "waiting_interaction" && before?.status !== "waiting_interaction") {
         this.emitSessionNotification(rt, s, "approval");
+      } else if (wasActive && !isActive && wasRecentlyInterrupted) {
+        // Cross-device manual interrupt: silently dismiss iOS Live Activity without sending alert banners.
+        this.emitSessionNotification(rt, s, "interrupted");
       } else if (s.status === "error" && before?.status !== "error") {
         if (!wasRecentlyInterrupted) {
           this.emitSessionNotification(rt, s, "error");
@@ -2930,6 +2981,7 @@ export class MultiAgentAapHub implements AapHandler {
 
   async interrupt(params: { session_id: ID; slot_id?: ID }, ctx: CallOptions): Promise<{ ok: true }> {
     if (!params.slot_id) {
+      this.progressWatcher.untrack(params.session_id);
       const nowMs = this.now();
       this.recentlyInterrupted.set(params.session_id, nowMs);
       this.lastInterruptedAtBySession.delete(params.session_id);
