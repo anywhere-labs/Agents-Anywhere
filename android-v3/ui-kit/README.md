@@ -111,8 +111,9 @@ class MyGlassConfigStore(private val prefs: SharedPreferences) : GlassConfigStor
 
 | iOS 26 (UIKit / SwiftUI) | `:ui-kit` (`dev.anywherelabs.uikit`) | 源文件 |
 | --- | --- | --- |
-| Appearance / Typography / Copy | `UIKitTheme`、`UIKit.colors`、`UIKitColors`、`UIKitFonts`、`UIKitMetrics`、`UIKitMotion`、`UIKitStrings`、`UIKitText`、`UIKitSymbol`、`UIKitSpinner`、`UIKitHairline` | `UIKitTheme.kt`、`UIKitTokens.kt`、`UIKitStrings.kt`、`UIKitIcons.kt` |
-| `.glassEffect()` / `GlassEffectContainer` | `Modifier.glass(...)`、`OnGlass`、`BackdropFreezeState`、`GlassSettings`、`GlassConfig`、`GlassConfigStore`、`IOSLiquidGlass.prewarmShadersAsync()` | `Glass.kt`、`GlassSettings.kt`、`LiquidGlassShader.kt` |
+| Appearance / Typography / Copy | `UIKitTheme`（含 `reducedMotion`、`rubberBandOverscroll`）、`UIKit.colors`、`UIKitColors`、`UIKitFonts`、`UIKitMetrics`、`UIKitMotion`、`UIKitStrings`、`UIKitText`、`UIKitSymbol`、`UIKitSpinner`、`UIKitHairline` | `UIKitTheme.kt`、`UIKitTokens.kt`、`UIKitStrings.kt`、`UIKitIcons.kt` |
+| `.glassEffect()` / `GlassEffectContainer` | `Modifier.glass(...)`（含 `pressPosition` 局部跟手高光）、`animateGlassPressGlow`、`OnGlass`、`BackdropFreezeState`、`GlassSettings`、`GlassConfig`、`GlassConfigStore`、`IOSLiquidGlass.prewarmShadersAsync()` | `Glass.kt`、`GlassSettings.kt`、`LiquidGlassShader.kt` |
+| `UIScrollView` Rubber-Band Overscroll | `RubberBandPhysics`、`UIKitRubberBandOverscrollFactory`、`rememberUIKitRubberBandOverscrollFactory` | `RubberBandOverscroll.kt` |
 | `Capsule / RoundedRectangle(.continuous)` | `ContinuousCapsule`、`continuousRect(Dp)`、`continuousRect(topStart, topEnd, bottomEnd, bottomStart)` | `UIKitShapes.kt` |
 | `.scrollEdgeEffectStyle(.soft)` | `TopEdge`、`BottomEdge`、`SoftEdgeBackdrop`、`rememberSoftEdgeBackdrop`、`SidebarEdgePolicy`、`softEdgeScrimBrush` | `SoftEdge.kt` |
 | `UISheetPresentationController` | `ModalSheet`、`SheetPortalHost`、`SheetPortalState`、`SheetHeader`、`SheetLargeTitleHeader`、`SheetSubpageHeader`、`SheetInlineRootHeader` | `ModalSheet.kt` |
@@ -137,7 +138,7 @@ class MyGlassConfigStore(private val prefs: SharedPreferences) : GlassConfigStor
   - 折射阶段先计算 SDF 距离与位移，平直中心区（`disp <= 0.01`）跳过法线梯度求导与坐标偏移，保留原 `microSoften` 与边缘 `padding` 衰减语义。
   - 宽模糊保留在单 `RenderEffect` 图内交由 Skia 内部金字塔降采样执行（经真机/AVD 对照实测，拆出独立 `0.25×` `GraphicsLayer` 会引入 3 层录制与额外 `saveLayer` 屏障，反而抬高 RenderThread 与 RenderTarget 开销）。
   - 抗振铃锐化（CAS）仅在低磨砂透明折射区间保留，经 `0.18..0.48` 平滑衰减至默认磨砂（`0.50`）处严格归零，默认与重磨砂跳过 4 次邻域纹理读取。
-  - 全分辨率 `1.0×` 高光与细边在常规/静态液态玻璃上合并为单次预乘 `SrcOver` 绘制（`rgb = m * s`，`alpha = 1 - m * (1 - s)`），按压时仅更新边缘 uniform、不重建内部 `RenderEffect` 链；`Prominent` 按钮仍按深浅色仅绘制单种边缘。
+  - 全分辨率 `1.0×` 高光与细边在常规/静态液态玻璃上合并为单次预乘 `SrcOver` 绘制（`rgb = m * s`，`alpha = 1 - m * (1 - s)`），并采用与 Kyant `Continuous` 轮廓肩部贴合的解析连续圆角 SDF（常规控件偏差 `≤ 0.06 dp`，`r=50 dp` 面板 `≤ 0.11 dp`，零每像素贝塞尔迭代）；按压采用三通道（触点跟手、校准形变、独立慢衰减局部高光），不重建内部 `RenderEffect` 链；`Prominent` 按钮仍按深浅色仅绘制单种边缘。
 - **Android 12 / 12L（API 31–32）**：使用 `RenderEffect` 模糊 + 色彩增强 + 透明遮罩，绝不装载 `RuntimeShader`。
 - **Android 10–11（API 29–30）、省电模式与高对比度/减少动效无障碍模式**：自动降级为高对比度实色表面、描边与投影，零离屏 backdrop 录制。
 

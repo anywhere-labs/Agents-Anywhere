@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
@@ -64,6 +65,8 @@ import dev.anywherelabs.uikit.GlassSlider
 import dev.anywherelabs.uikit.GlassTextField
 import dev.anywherelabs.uikit.GlassToastData
 import dev.anywherelabs.uikit.GlassToastHost
+import dev.anywherelabs.uikit.GlassToolbarAction
+import dev.anywherelabs.uikit.GlassToolbarGroup
 import dev.anywherelabs.uikit.GroupedActionRow
 import dev.anywherelabs.uikit.GroupedCheckRow
 import dev.anywherelabs.uikit.GroupedDivider
@@ -130,6 +133,8 @@ private data class SampleLaunchArgs(
     val pressed: Boolean = false,
     val animate: Boolean = true,
     val shiftPx: Float = 0f,
+    val overscroll: Boolean = true,
+    val reducedMotion: Boolean = false,
 ) {
     companion object {
         fun parse(intent: Intent?): SampleLaunchArgs {
@@ -145,6 +150,8 @@ private data class SampleLaunchArgs(
                 pressed = intent.getBooleanExtra("pressed", false),
                 animate = intent.getBooleanExtra("animate", true),
                 shiftPx = if (shiftRaw.isFinite()) shiftRaw else 0f,
+                overscroll = intent.getBooleanExtra("overscroll", true),
+                reducedMotion = intent.getBooleanExtra("reducedMotion", false),
             )
         }
     }
@@ -172,6 +179,10 @@ class SampleActivity : ComponentActivity() {
                 )
             }
             var customHostBrand by remember(args.customBrand) { mutableStateOf(args.customBrand) }
+            var reducedMotion by remember(args.reducedMotion) { mutableStateOf(args.reducedMotion) }
+            LaunchedEffect(args.overscroll) {
+                glass.updateOverscrollBounce(args.overscroll)
+            }
 
             LaunchedEffect(dark) {
                 val style = if (dark) {
@@ -221,6 +232,8 @@ class SampleActivity : ComponentActivity() {
                 fontResolver = hostFonts,
                 symbolResolver = hostSymbols,
                 strings = hostStrings,
+                reducedMotion = reducedMotion,
+                rubberBandOverscroll = glass.overscrollBounce,
             ) {
                 if (args.benchMode != null) {
                     GlassBenchScreen(
@@ -237,6 +250,8 @@ class SampleActivity : ComponentActivity() {
                         onDarkChange = { dark = it },
                         customHostBrand = customHostBrand,
                         onCustomHostBrandChange = { customHostBrand = it },
+                        reducedMotion = reducedMotion,
+                        onReducedMotionChange = { reducedMotion = it },
                         glass = glass,
                         initialOpen = args.open,
                     )
@@ -260,6 +275,8 @@ private fun SampleShell(
     onDarkChange: (Boolean) -> Unit,
     customHostBrand: Boolean,
     onCustomHostBrandChange: (Boolean) -> Unit,
+    reducedMotion: Boolean,
+    onReducedMotionChange: (Boolean) -> Unit,
     glass: GlassSettings,
     initialOpen: String?,
 ) {
@@ -342,6 +359,15 @@ private fun SampleShell(
                                     splitSidebarOpen = false
                                 },
                             )
+                            GroupedSection(
+                                header = "Nested Scroll & Sheet Bounce",
+                                footer = "Pull down at top to dismiss the sheet; scroll to bottom and pull up to test bottom rubber-band bounce.",
+                            ) {
+                                repeat(8) { index ->
+                                    if (index > 0) GroupedDivider(indent = 18.dp)
+                                    GroupedValueRow("Sample Row ${index + 1}", "Detent safe")
+                                }
+                            }
                         }
                     },
                 ) { isSplit ->
@@ -388,6 +414,20 @@ private fun SampleShell(
                                     subtitle = "Blue accent, serif font, custom star symbol & strings",
                                     checked = customHostBrand,
                                     onCheckedChange = onCustomHostBrandChange,
+                                )
+                                GroupedDivider(indent = 18.dp)
+                                GroupedToggleRow(
+                                    title = "Rubber-Band Overscroll",
+                                    subtitle = "iOS-calibrated B = 0.55·d·H/(H + 0.55·d) boundary resistance",
+                                    checked = glass.overscrollBounce,
+                                    onCheckedChange = { glass.updateOverscrollBounce(it) },
+                                )
+                                GroupedDivider(indent = 18.dp)
+                                GroupedToggleRow(
+                                    title = "Reduced Motion",
+                                    subtitle = "Crossfade sheets & navigation pushes instead of sliding",
+                                    checked = reducedMotion,
+                                    onCheckedChange = onReducedMotionChange,
                                 )
                                 GroupedDivider(indent = 18.dp)
                                 Column(
@@ -437,6 +477,46 @@ private fun SampleShell(
                                         )
                                     },
                                 )
+                            }
+
+                            GroupedSection(
+                                header = "3-Channel Press Lab",
+                                footer = "Hold and lift to verify calibrated swell (240×64→254×68, 64→80/82), finger-tracked glow, and ~430ms slow luminance decay with zero backdrop re-sampling.",
+                            ) {
+                                Column(
+                                    Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    GlassButton(
+                                        title = "Hold 240×64 Capsule",
+                                        height = 64.dp,
+                                        modifier = Modifier.width(240.dp),
+                                        onClick = {},
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(18.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        GlassCircleButton(
+                                            symbol = "Check",
+                                            label = "64dp Circle",
+                                            size = 64.dp,
+                                            iconSize = 24.dp,
+                                            onClick = {},
+                                        )
+                                        GlassToolbarGroup { interaction ->
+                                            GlassToolbarAction("BackChevron", "Back", interaction) {}
+                                            GlassToolbarAction("Share", "Share", interaction) {}
+                                        }
+                                        GlassButton(
+                                            title = "Prominent",
+                                            prominent = true,
+                                            height = 48.dp,
+                                            onClick = {},
+                                        )
+                                    }
+                                }
                             }
 
                             GroupedSection(header = "Selection & Input") {
@@ -556,6 +636,15 @@ private fun SampleShell(
                                 GroupedValueRow("Material3", "None")
                                 GroupedDivider(indent = 18.dp)
                                 GroupedValueRow("Host Brand", if (customHostBrand) "Custom" else "Default")
+                            }
+                            GroupedSection(
+                                header = "Nested Scroll & Sheet Bounce",
+                                footer = "Pull down at top to dismiss the sheet; scroll to bottom and pull up to test bottom rubber-band bounce.",
+                            ) {
+                                repeat(8) { index ->
+                                    if (index > 0) GroupedDivider(indent = 18.dp)
+                                    GroupedValueRow("Sample Row ${index + 1}", "Detent safe")
+                                }
                             }
                         }
                     }
