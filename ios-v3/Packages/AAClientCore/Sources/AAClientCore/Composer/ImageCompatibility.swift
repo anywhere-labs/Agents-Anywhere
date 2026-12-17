@@ -18,7 +18,7 @@ public enum ImageCompatibilityIssue: Sendable, Equatable, Hashable {
     /// Non-RGB CMYK color space that many web/Agent vision decoders reject or invert.
     case cmykColorSpace
 
-    /// Calm, plain-language label aligned with `apple-ux-writing` (zero internal/protocol jargon).
+    /// Calm, plain-language label aligned with `ux-writing` (zero internal/protocol jargon).
     public var displayLabel: String {
         switch self {
         case .hdrContent:

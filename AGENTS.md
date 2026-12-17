@@ -114,7 +114,9 @@ v3 已进入多端生产运行期（Desktop / Web / Connector / Server / iOS / A
 
 ## 文档与界面文案规范
 
-- 面向用户的界面文案与帮助文档严格遵循 [`.agents/skills/apple-ux-writing/SKILL.md`](.agents/skills/apple-ux-writing/SKILL.md) 与词表 [`.agents/skills/apple-ux-writing/references/glossary.md`](.agents/skills/apple-ux-writing/references/glossary.md)。
+- 公告、更新日志和一般文字审校用 [writing](.agents/skills/writing/SKILL.md)。更新日志沿用上面的分类与链接规则。
+- 界面文案与帮助中心遵循 [ux-writing](.agents/skills/ux-writing/SKILL.md) 和 [项目文案规则与双语词表](.agents/writing/glossary.md)。
+- README、架构、接口和部署说明用 [tech-writing](.agents/skills/tech-writing/SKILL.md)，按本仓库的双语块流程校对。
 - 面向用户的文档以中文为主；README 有中英版本（`README.md` / `README.zh-CN.md` / `README.en.md`），修改其中一个时必须同步其他版本。
 - 功能或接口变化后，同步更新对应的 README、`docs/`、应用内帮助中心（`web-v3/lib/help/`）或 `CHANGELOG.md`。
 

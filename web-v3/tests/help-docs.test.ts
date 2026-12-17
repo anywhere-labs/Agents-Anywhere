@@ -171,7 +171,7 @@ describe("Help Center documentation completeness & contracts", () => {
     expect(zhSrc).toContain("设置（⌘,）› 此应用 › 开发者选项")
     expect(enSrc).toContain("Settings (⌘,) › This App › Developer")
 
-    // Enforce apple-ux-writing discipline on user-facing Help copy (excluding collapsible technical disclosures).
+    // Enforce ux-writing discipline on user-facing Help copy (excluding collapsible technical disclosures).
     const bannedUserCopyZh = [
       "二级编辑页",
       "首次接管",

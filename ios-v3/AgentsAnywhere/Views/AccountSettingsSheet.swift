@@ -90,7 +90,7 @@ private enum LanSettingsCopy {
     }
 }
 
-/// Bilingual Help Center labels aligned with `apple-ux-writing` (shared by Settings & Sign-In).
+/// Bilingual Help Center labels aligned with `ux-writing` (shared by Settings & Sign-In).
 enum HelpCenterCopy {
     private static var isEnglish: Bool {
         if let preferred = Locale.preferredLanguages.first?.lowercased() {

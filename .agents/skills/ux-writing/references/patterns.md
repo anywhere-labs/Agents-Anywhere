@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | 首次使用 | 还没有项目。创建后可以邀请成员。〔创建项目〕 | No projects yet. Create one to invite members. [Create project] |
 | 筛选为空 | 没有符合条件的项目。〔清除筛选〕 | No projects match these filters. [Clear filters] |
-| 保存失败，草稿仍在 | 未能保存。草稿已保存在这台设备上。〔重新保存〕 | Couldn’t save changes. Your draft is still on this device. [Try again] |
+| 上传失败，草稿仍在 | 上传失败。草稿仍在这台设备上。〔重新上传〕 | Upload failed. Your draft is still on this device. [Retry upload] |
 | 设置入口在别处 | 在系统设置中允许相机访问，才能扫描二维码。〔打开系统设置〕 | Allow camera access in system settings to scan a QR code. [Open system settings] |
 | 不可撤销 | 永久删除「{name}」？所有成员都将失去访问权限。删除后无法恢复。〔取消〕〔永久删除〕 | Permanently delete “{name}”? Everyone will lose access. You can’t undo this. [Cancel] [Delete permanently] |
 

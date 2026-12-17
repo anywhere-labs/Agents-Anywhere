@@ -137,12 +137,12 @@
       "zh-CN": {
         "file": "docs/zh-CN/development.md",
         "line": 43,
-        "sha256": "a69b90d44bf10c29"
+        "sha256": "371fc3e6e19c81ba"
       },
       "en": {
         "file": "docs/en/development.md",
         "line": 43,
-        "sha256": "cac79eef8879824e"
+        "sha256": "aef71291ccd94a18"
       }
     },
     "dev.sync-chains": {
