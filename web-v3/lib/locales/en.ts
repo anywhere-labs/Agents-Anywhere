@@ -342,6 +342,8 @@ export const en = {
   "sessions.empty": "No active sessions across your devices yet.",
   "sessions.selectPrompt": "Open a conversation from the sidebar, start one on a work device, or open Orches.",
   "sessions.loadOlder": "Load older messages",
+  "sessions.releaseToLoadOlder": "Release to load more",
+  "sessions.loadingOlder": "Loading older messages…",
   "sessions.staleCache": "Device offline — showing cached read-only sessions.",
   "sessions.queuedCount": "{count} queued — will send after this turn",
   "sessions.stateRunning": "Running",

@@ -5,6 +5,11 @@ import { createContext, useContext } from "react"
 import type { RegisterDeviceMethod } from "@/components/workbench/register-device-dialog"
 import type { SettingsSection } from "@/components/workbench/settings-dialog"
 
+export interface TopbarFullscreenExitAction {
+  label: string
+  onExit: () => void
+}
+
 /** Shell-level actions any page or the sidebar can trigger (the ⌘K palette, Orches sheet, device dialogs, settings, sign-in). */
 export interface WorkbenchUi {
   openPalette: () => void
@@ -15,6 +20,8 @@ export interface WorkbenchUi {
   openMobileLoginQr: () => void
   openOnboarding: () => void
   requestNormalFallbackConfirm: (deviceId: string) => void
+  /** Optional page-scoped "exit fullscreen" action rendered inside the top-right GlassPillGroup. */
+  setFullscreenExit: (action: TopbarFullscreenExitAction | null) => void
   orchesEnabled: boolean
   orchesAssistantEnabled: boolean
   orchesSheetOpen: boolean
@@ -35,6 +42,7 @@ export const WorkbenchUiContext = createContext<WorkbenchUi>({
   openMobileLoginQr: noop,
   openOnboarding: noop,
   requestNormalFallbackConfirm: noop,
+  setFullscreenExit: noop,
   orchesEnabled: true,
   orchesAssistantEnabled: false,
   orchesSheetOpen: false,

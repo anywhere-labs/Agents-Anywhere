@@ -432,7 +432,7 @@ function AgentListSkeleton() {
       <span className="sr-only">{t("newConv.loadingAgents")}</span>
       <ul className="flex flex-col" aria-hidden="true">
         {["w-20", "w-14", "w-24", "w-16"].map((width) => (
-          <li key={width} className="flex min-h-12 items-center gap-3 px-2 py-2">
+          <li key={width} className="flex min-h-13 items-center gap-3 px-2 py-2">
             <Skeleton className="size-5 shrink-0 rounded-md" />
             <div className="min-w-0 flex-1 space-y-1.5">
               <Skeleton className={cn("h-3.5 rounded", width)} />
@@ -555,7 +555,7 @@ function UsableAgent({
               ])
       }
       className={cn(
-        "group flex min-h-12 items-center gap-1 rounded-xl pr-2",
+        "group flex min-h-13 items-center gap-1 rounded-xl pr-2",
         !readOnly && "transition-colors hover:bg-surface-hover"
       )}
     >
