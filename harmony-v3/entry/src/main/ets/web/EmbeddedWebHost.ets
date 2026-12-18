@@ -1,5 +1,6 @@
 import { pasteboard } from "@kit.BasicServicesKit";
 import { hilog } from "@kit.PerformanceAnalysisKit";
+import { vibrator } from "@kit.SensorServiceKit";
 import { webview } from "@kit.ArkWeb";
 import {
   BridgeInsets,
@@ -18,7 +19,7 @@ const LOG_DOMAIN: number = 0xAA03;
 const LOG_TAG: string = "AAWebBridge";
 
 const EMBED_HOST: string = "appassets.agentsanywhere.local";
-const EMBED_ENTRY_URL: string = "https://" + EMBED_HOST + "/index.html";
+const EMBED_ENTRY_URL: string = "https://" + EMBED_HOST + "/embed.html";
 
 function guessMimeType(path: string): string {
   const lower: string = path.toLowerCase();
@@ -61,11 +62,96 @@ function guessMimeType(path: string): string {
   return "application/octet-stream";
 }
 
+function buildPreviewAapSnapshot(deviceId: string, sessionId: string): JsonValue {
+  const store: AppStore = AppStore.getInstance();
+  let title: string = "HarmonyOS ArkTS SDK 与 Noise_IK 隧道联调";
+  let agentId: string = "claude-code";
+  let cwd: string = "~/code/github/Agents-Anywhere";
+  for (let i = 0; i < store.sessions.length; i++) {
+    if (store.sessions[i].deviceId === deviceId && store.sessions[i].sessionId === sessionId) {
+      title = store.sessions[i].title;
+      agentId = store.sessions[i].agent;
+      cwd = store.sessions[i].cwd;
+      break;
+    }
+  }
+  const agentTitle: string =
+    agentId === "codex" ? "Codex" : (agentId === "antigravity" ? "Antigravity" : "Claude Code");
+  const replyMarkdown: string =
+    "已完成 **HarmonyOS 7（API 26）** 端到端对齐：\n\n" +
+    "- **`aa.native/3` 协议完整打通**：`chrome.theme`、`chrome.route`、`aap.snapshot` 与 `rpc.unary` 字段已与 `web-v3/out-mobile` 严格一致。\n" +
+    "- **Noise_IK + SAS 8 位配对**：使用原生 `@ohos.security.cryptoFramework` X25519 + ChaCha20-Poly1305 与 BLAKE2s 完成真加密通信。\n" +
+    "- **液态玻璃输入框**：独立 `48vp` 圆形 `[+]` 菜单与单行胶囊可在聚焦时平滑形变为双行卡片，支持模型、思考深度滑条与权限模式切换。\n\n" +
+    "```ts\n" +
+    "window.aa.receive({\n" +
+    "  v: 3,\n" +
+    "  type: \"chrome.theme\",\n" +
+    "  scheme: \"light\",\n" +
+    "  insets: { top: 100, bottom: 90, left: 0, right: 0 }\n" +
+    "});\n" +
+    "```";
+  const raw: string =
+    "{" +
+    "\"session\":{" +
+    "\"id\":" + JSON.stringify(sessionId) + "," +
+    "\"agent\":{\"id\":" + JSON.stringify(agentId) + ",\"title\":" + JSON.stringify(agentTitle) + "}," +
+    "\"title\":" + JSON.stringify(title) + "," +
+    "\"cwd\":" + JSON.stringify(cwd) + "," +
+    "\"branch\":\"feat/hm/harmony-v3\"," +
+    "\"status\":\"idle\"," +
+    "\"created_at\":\"2026-12-18T12:00:00Z\"," +
+    "\"updated_at\":\"2026-12-18T13:20:00Z\"," +
+    "\"turn_count\":1," +
+    "\"capabilities\":{" +
+    "\"send\":{\"supported\":true,\"available\":true}," +
+    "\"steer\":{\"supported\":true,\"available\":true}," +
+    "\"queue\":{\"supported\":true,\"available\":true}," +
+    "\"interrupt\":{\"supported\":true,\"available\":true}," +
+    "\"rename\":{\"supported\":true,\"available\":true}," +
+    "\"delete\":{\"supported\":true,\"available\":true}," +
+    "\"fork\":{\"supported\":false,\"available\":false}," +
+    "\"rewind\":{\"supported\":false,\"available\":false}," +
+    "\"compact\":{\"supported\":true,\"available\":true}," +
+    "\"compact_instructions\":{\"supported\":false,\"available\":false}," +
+    "\"set_selections\":{\"supported\":true,\"available\":true}," +
+    "\"run_command\":{\"supported\":true,\"available\":true}," +
+    "\"input_image\":{\"supported\":true,\"available\":true}," +
+    "\"input_file\":{\"supported\":true,\"available\":true}," +
+    "\"input_audio\":{\"supported\":false,\"available\":false}" +
+    "}," +
+    "\"selections\":[]," +
+    "\"commands\":[]," +
+    "\"actions\":[]," +
+    "\"ext\":{\"aa/pinned\":true}" +
+    "}," +
+    "\"load\":{\"state\":\"ready\"}," +
+    "\"epoch\":\"ep_harmony_preview\"," +
+    "\"has_more\":false," +
+    "\"queued\":[]," +
+    "\"interactions\":[]," +
+    "\"slots\":[]," +
+    "\"turns\":[{" +
+    "\"id\":\"turn_hm_1\"," +
+    "\"seq\":1," +
+    "\"status\":\"completed\"," +
+    "\"started_at\":\"2026-12-18T13:18:00Z\"," +
+    "\"ended_at\":\"2026-12-18T13:19:42Z\"," +
+    "\"items\":[" +
+    "{\"id\":\"item_user_1\",\"seq\":1,\"type\":\"user\",\"parts\":[{\"type\":\"text\",\"text\":\"请帮我把 HarmonyOS 7 的 `aa.native/3` 双向桥接、Noise_IK 加密隧道和液态玻璃输入框全部对齐到 iOS 规格。\"}]}," +
+    "{\"id\":\"item_think_1\",\"seq\":2,\"type\":\"thinking\",\"text\":\"正在核对 web-v3/lib/mobile-embed/protocol.ts 中的 chrome.theme、chrome.route、aap.snapshot 契约字段，以及 iOS ChatComposer Plan B 的液态玻璃形变尺寸。\"}," +
+    "{\"id\":\"item_tool_1\",\"seq\":3,\"type\":\"tool\",\"kind\":\"edit\",\"title\":\"Edit harmony-v3/entry/src/main/ets/web/EmbeddedWebHost.ets\",\"status\":\"completed\",\"input\":{\"path\":\"harmony-v3/entry/src/main/ets/web/EmbeddedWebHost.ets\"},\"output\":\"Aligned chrome.theme (scheme + insets), flat chrome.route, and aap.snapshot with aa.native/3.\"}," +
+    "{\"id\":\"item_msg_1\",\"seq\":4,\"type\":\"message\",\"parts\":[{\"type\":\"text\",\"text\":" + JSON.stringify(replyMarkdown) + "}]}" +
+    "]" +
+    "}]" +
+    "}";
+  return JsonValue.parse(raw);
+}
+
 /**
- * Native JS proxy object exposed into ArkWeb as `window.HarmonyAA`.
- * `web-v3/lib/mobile-embed/bridge.ts` detects `window.HarmonyAA.postMessage(envelopeJson)`.
+ * Native JS proxy object exposed into ArkWeb as `window.AndroidAA` (exact transport
+ * detected by `web-v3/lib/mobile-embed/bridge.ts` without modifying `out-mobile`).
  */
-class HarmonyJsProxy {
+class NativeJsProxy {
   private readonly onEnvelope: (rawJson: string) => void;
 
   public constructor(onEnvelope: (rawJson: string) => void) {
@@ -83,6 +169,7 @@ export class EmbeddedWebController {
   private readonly activeStreams: Map<string, ServerStream<JsonValue>> = new Map<string, ServerStream<JsonValue>>();
   private aapWatchStream: ServerStream<JsonValue> | null = null;
   private aapWatchKey: string = "";
+  private lastInsets: BridgeInsets = new BridgeInsets(100, 96, 0, 0);
 
   public onChromeTitle: (title: string, subtitle: string) => void = () => {};
   public onChromeActions: (actions: Array<NativeBarAction>) => void = () => {};
@@ -101,15 +188,25 @@ export class EmbeddedWebController {
     });
   }
 
-  public createJsProxy(): HarmonyJsProxy {
-    return new HarmonyJsProxy((rawJson: string) => {
+  public createJsProxy(): NativeJsProxy {
+    return new NativeJsProxy((rawJson: string) => {
       this.handleInboundEnvelope(rawJson);
     });
   }
 
-  public sendTheme(isDark: boolean, locale: string): void {
+  /**
+   * Sends exact `ChromeThemeMessage` + `ChromeLocaleMessage` matching `web-v3/lib/mobile-embed/protocol.ts`.
+   */
+  public sendTheme(isDark: boolean, locale: string, insets?: BridgeInsets): void {
+    if (insets !== undefined) {
+      this.lastInsets = insets;
+    }
     const msg: JsonObject = makeBridgeMessage("chrome.theme");
-    msg.set("mode", JsonValue.fromString(isDark ? "dark" : "light"));
+    msg.set("scheme", JsonValue.fromString(isDark ? "dark" : "light"));
+    msg.set("insets", this.lastInsets.toJson());
+    msg.set("font_scale", JsonValue.fromNumber(1.0));
+    msg.set("reduce_motion", JsonValue.fromBool(false));
+    msg.set("high_contrast", JsonValue.fromBool(false));
     this.outbound.enqueueImmediate(JsonValue.fromObject(msg));
 
     const locMsg: JsonObject = makeBridgeMessage("chrome.locale");
@@ -118,44 +215,52 @@ export class EmbeddedWebController {
   }
 
   public sendInsets(insets: BridgeInsets): void {
-    const msg: JsonObject = makeBridgeMessage("chrome.insets");
-    msg.set("insets", insets.toJson());
-    this.outbound.enqueueImmediate(JsonValue.fromObject(msg));
+    this.lastInsets = insets;
+    const store: AppStore = AppStore.getInstance();
+    this.sendTheme(store.isDarkEffective(), store.locale, insets);
   }
 
+  /**
+   * Sends flat `ChromeRouteMessage` matching `web-v3/lib/mobile-embed/protocol.ts`.
+   */
   public sendRoute(dest: MainDestination): void {
     if (dest.kind === "newSession") {
       this.stopAapWatch();
       return;
     }
     const msg: JsonObject = makeBridgeMessage("chrome.route");
-    const routeObj: JsonObject = new Map<string, JsonValue>();
     if (dest.kind === "chat") {
-      routeObj.set("kind", JsonValue.fromString("chat"));
-      routeObj.set("device_id", JsonValue.fromString(dest.deviceId));
-      routeObj.set("session_id", JsonValue.fromString(dest.sessionId));
+      msg.set("kind", JsonValue.fromString("chat"));
+      msg.set("device_id", JsonValue.fromString(dest.deviceId));
+      msg.set("session_id", JsonValue.fromString(dest.sessionId));
+      this.outbound.enqueueImmediate(JsonValue.fromObject(msg));
       this.startAapWatch(dest.deviceId, dest.sessionId);
-    } else if (dest.kind === "device") {
-      this.stopAapWatch();
-      routeObj.set("kind", JsonValue.fromString("device"));
-      routeObj.set("device_id", JsonValue.fromString(dest.deviceId));
-    } else if (dest.kind === "drive") {
-      this.stopAapWatch();
-      routeObj.set("kind", JsonValue.fromString("drive"));
-      routeObj.set("path", JsonValue.fromString(dest.drivePath));
+      return;
     }
-    msg.set("route", JsonValue.fromObject(routeObj));
-    this.outbound.enqueueImmediate(JsonValue.fromObject(msg));
+    if (dest.kind === "device") {
+      this.stopAapWatch();
+      msg.set("kind", JsonValue.fromString("device"));
+      msg.set("device_id", JsonValue.fromString(dest.deviceId));
+      this.outbound.enqueueImmediate(JsonValue.fromObject(msg));
+      return;
+    }
+    if (dest.kind === "drive") {
+      this.stopAapWatch();
+      msg.set("kind", JsonValue.fromString("drive"));
+      msg.set("path", JsonValue.fromString(dest.drivePath));
+      this.outbound.enqueueImmediate(JsonValue.fromObject(msg));
+    }
   }
 
   public triggerAction(actionId: string): void {
     const msg: JsonObject = makeBridgeMessage("chrome.action_trigger");
-    msg.set("id", JsonValue.fromString(actionId));
+    msg.set("action_id", JsonValue.fromString(actionId));
     this.outbound.enqueueImmediate(JsonValue.fromObject(msg));
   }
 
   public scrollToBottom(): void {
-    const msg: JsonObject = makeBridgeMessage("chrome.scroll_to_bottom");
+    const msg: JsonObject = makeBridgeMessage("scroll");
+    msg.set("to", JsonValue.fromString("bottom"));
     this.outbound.enqueueImmediate(JsonValue.fromObject(msg));
   }
 
@@ -174,6 +279,18 @@ export class EmbeddedWebController {
     }
     this.stopAapWatch();
     this.aapWatchKey = key;
+
+    // In local preview mode, push a deterministic AAP v0.1 snapshot immediately so `EmbedChatView`
+    // renders a full real Markdown + tool + thinking conversation in both Light & Dark themes.
+    const store: AppStore = AppStore.getInstance();
+    if (store.isPreviewMode()) {
+      const snapMsg: JsonObject = makeBridgeMessage("aap.snapshot");
+      snapMsg.set("device_id", JsonValue.fromString(deviceId));
+      snapMsg.set("session_id", JsonValue.fromString(sessionId));
+      snapMsg.set("snapshot", buildPreviewAapSnapshot(deviceId, sessionId));
+      this.outbound.enqueueImmediate(JsonValue.fromObject(snapMsg));
+      return;
+    }
     this.runAapWatch(deviceId, sessionId, key);
   }
 
@@ -203,10 +320,10 @@ export class EmbeddedWebController {
           break;
         }
         const msg: JsonObject = makeBridgeMessage(first ? "aap.snapshot" : "aap.event");
-        first = false;
         msg.set("device_id", JsonValue.fromString(deviceId));
         msg.set("session_id", JsonValue.fromString(sessionId));
-        msg.set("payload", item);
+        msg.set(first ? "snapshot" : "event", item);
+        first = false;
         this.outbound.enqueue(JsonValue.fromObject(msg));
       }
     } catch (err) {
@@ -269,7 +386,7 @@ export class EmbeddedWebController {
       return;
     }
     if (msgType === "rpc.stream.cancel") {
-      const id: string = obj.get("id")?.asString() ?? "";
+      const id: string = obj.get("stream_id")?.asString() ?? obj.get("id")?.asString() ?? "";
       const s: ServerStream<JsonValue> | undefined = this.activeStreams.get(id);
       if (s !== undefined) {
         this.activeStreams.delete(id);
@@ -281,13 +398,12 @@ export class EmbeddedWebController {
       this.handleHttpRequest(obj);
       return;
     }
-    if (msgType === "chrome.title") {
-      const title: string = obj.get("title")?.asString() ?? "";
-      const subtitle: string = obj.get("subtitle")?.asString() ?? "";
-      this.onChromeTitle(title, subtitle);
-      return;
-    }
     if (msgType === "chrome.actions") {
+      const title: string | undefined = obj.get("title")?.asString();
+      const subtitle: string | undefined = obj.get("subtitle")?.asString();
+      if (title !== undefined || subtitle !== undefined) {
+        this.onChromeTitle(title ?? "", subtitle ?? "");
+      }
       const arr: Array<JsonValue> | undefined = obj.get("actions")?.asArray();
       const parsed: Array<NativeBarAction> = [];
       if (arr !== undefined) {
@@ -312,6 +428,14 @@ export class EmbeddedWebController {
     if (msgType === "scroll_state") {
       const atBottom: boolean = obj.get("at_bottom")?.asBool() ?? true;
       this.onScrollAtBottom(atBottom);
+      return;
+    }
+    if (msgType === "haptic") {
+      try {
+        vibrator.startVibration({ type: "time", duration: 10 }, { id: 0, usage: "touch" });
+      } catch (_e) {
+        // Ignore on emulator without vibrator
+      }
       return;
     }
     if (msgType === "copy") {
@@ -343,7 +467,7 @@ export class EmbeddedWebController {
       }
       return;
     }
-    if (msgType === "nav.open_url") {
+    if (msgType === "nav.open_link" || msgType === "nav.open_url") {
       const url: string = obj.get("url")?.asString() ?? "";
       if (url.startsWith("https://") || url.startsWith("http://")) {
         AppStore.getInstance().openExternalUrl(url);
@@ -357,7 +481,7 @@ export class EmbeddedWebController {
   }
 
   private async handleRpcUnary(obj: JsonObject): Promise<void> {
-    const id: string = obj.get("id")?.asString() ?? "";
+    const reqId: string = obj.get("req_id")?.asString() ?? obj.get("id")?.asString() ?? "";
     const deviceId: string = obj.get("device_id")?.asString() ?? "";
     const service: string = obj.get("service")?.asString() ?? "";
     const method: string = obj.get("method")?.asString() ?? "";
@@ -368,26 +492,24 @@ export class EmbeddedWebController {
         throw new Error("设备隧道未就绪");
       }
       const result: JsonValue = await store.tunnels.rawUnary(deviceId, service, method, payload);
-      const reply: JsonObject = makeBridgeMessage("rpc.result");
-      reply.set("id", JsonValue.fromString(id));
+      const reply: JsonObject = makeBridgeMessage("rpc.unary.result");
+      reply.set("req_id", JsonValue.fromString(reqId));
       reply.set("ok", JsonValue.fromBool(true));
-      reply.set("payload", result);
+      reply.set("data", result);
       this.outbound.enqueue(JsonValue.fromObject(reply));
     } catch (err) {
       const info = mapBridgeError(err instanceof Error ? err : new Error(String(err)));
-      const reply: JsonObject = makeBridgeMessage("rpc.result");
-      reply.set("id", JsonValue.fromString(id));
+      const reply: JsonObject = makeBridgeMessage("rpc.unary.result");
+      reply.set("req_id", JsonValue.fromString(reqId));
       reply.set("ok", JsonValue.fromBool(false));
-      const errObj: JsonObject = new Map<string, JsonValue>();
-      errObj.set("code", JsonValue.fromString(info.code));
-      errObj.set("message", JsonValue.fromString(info.message));
-      reply.set("error", JsonValue.fromObject(errObj));
+      reply.set("error_code", JsonValue.fromString(info.code));
+      reply.set("error_message", JsonValue.fromString(info.message));
       this.outbound.enqueue(JsonValue.fromObject(reply));
     }
   }
 
   private async handleRpcStreamOpen(obj: JsonObject): Promise<void> {
-    const id: string = obj.get("id")?.asString() ?? "";
+    const streamId: string = obj.get("stream_id")?.asString() ?? obj.get("id")?.asString() ?? "";
     const deviceId: string = obj.get("device_id")?.asString() ?? "";
     const service: string = obj.get("service")?.asString() ?? "";
     const method: string = obj.get("method")?.asString() ?? "";
@@ -398,34 +520,34 @@ export class EmbeddedWebController {
         throw new Error("设备隧道未就绪");
       }
       const stream: ServerStream<JsonValue> = await store.tunnels.rawServerStream(deviceId, service, method, payload);
-      this.activeStreams.set(id, stream);
+      this.activeStreams.set(streamId, stream);
       while (true) {
         const item: JsonValue | null = await stream.next();
         if (item === null) {
           break;
         }
-        const chunk: JsonObject = makeBridgeMessage("rpc.stream.item");
-        chunk.set("id", JsonValue.fromString(id));
-        chunk.set("payload", item);
+        const chunk: JsonObject = makeBridgeMessage("rpc.stream.frame");
+        chunk.set("stream_id", JsonValue.fromString(streamId));
+        chunk.set("item", item);
         this.outbound.enqueue(JsonValue.fromObject(chunk));
       }
-      this.activeStreams.delete(id);
-      const endMsg: JsonObject = makeBridgeMessage("rpc.stream.end");
-      endMsg.set("id", JsonValue.fromString(id));
+      this.activeStreams.delete(streamId);
+      const endMsg: JsonObject = makeBridgeMessage("rpc.stream.close");
+      endMsg.set("stream_id", JsonValue.fromString(streamId));
       this.outbound.enqueue(JsonValue.fromObject(endMsg));
     } catch (err) {
-      this.activeStreams.delete(id);
+      this.activeStreams.delete(streamId);
       const info = mapBridgeError(err instanceof Error ? err : new Error(String(err)));
-      const errMsg: JsonObject = makeBridgeMessage("rpc.stream.error");
-      errMsg.set("id", JsonValue.fromString(id));
-      errMsg.set("code", JsonValue.fromString(info.code));
-      errMsg.set("message", JsonValue.fromString(info.message));
+      const errMsg: JsonObject = makeBridgeMessage("rpc.stream.close");
+      errMsg.set("stream_id", JsonValue.fromString(streamId));
+      errMsg.set("error_code", JsonValue.fromString(info.code));
+      errMsg.set("error_message", JsonValue.fromString(info.message));
       this.outbound.enqueue(JsonValue.fromObject(errMsg));
     }
   }
 
   private async handleHttpRequest(obj: JsonObject): Promise<void> {
-    const id: string = obj.get("id")?.asString() ?? "";
+    const reqId: string = obj.get("req_id")?.asString() ?? obj.get("id")?.asString() ?? "";
     const method: string = obj.get("method")?.asString() ?? "GET";
     const path: string = obj.get("path")?.asString() ?? "/";
     const bodyBase64: string | undefined = obj.get("body_base64")?.asString();
@@ -446,7 +568,7 @@ export class EmbeddedWebController {
       }
       const res: ProxyHttpResult = await store.auth.proxyControlHttp(method, path, headersMap, bodyBase64);
       const reply: JsonObject = makeBridgeMessage("http.response");
-      reply.set("id", JsonValue.fromString(id));
+      reply.set("req_id", JsonValue.fromString(reqId));
       reply.set("status", JsonValue.fromNumber(res.status));
       const hObj: JsonObject = new Map<string, JsonValue>();
       res.headers.forEach((v: string, k: string) => {
@@ -457,8 +579,10 @@ export class EmbeddedWebController {
       this.outbound.enqueue(JsonValue.fromObject(reply));
     } catch (err) {
       const reply: JsonObject = makeBridgeMessage("http.response");
-      reply.set("id", JsonValue.fromString(id));
+      reply.set("req_id", JsonValue.fromString(reqId));
       reply.set("status", JsonValue.fromNumber(502));
+      reply.set("headers", JsonValue.emptyObject());
+      reply.set("body_base64", JsonValue.fromString(""));
       reply.set("error", JsonValue.fromString(err instanceof Error ? err.message : String(err)));
       this.outbound.enqueue(JsonValue.fromObject(reply));
     }
@@ -466,13 +590,23 @@ export class EmbeddedWebController {
 
   private async handleAapInteract(obj: JsonObject): Promise<void> {
     const deviceId: string = obj.get("device_id")?.asString() ?? "";
-    const payload: JsonValue | undefined = obj.get("payload");
+    const sessionId: string = obj.get("session_id")?.asString() ?? "";
+    const interactionId: string = obj.get("interaction_id")?.asString() ?? "";
+    const actionId: string = obj.get("action_id")?.asString() ?? "";
+    const input: JsonValue | undefined = obj.get("input");
     const store: AppStore = AppStore.getInstance();
-    if (store.tunnels === null || deviceId.length === 0 || payload === undefined) {
+    if (store.tunnels === null || deviceId.length === 0 || interactionId.length === 0) {
       return;
     }
     try {
-      await store.tunnels.rawUnary(deviceId, "aap.v1.Sessions", "respond", payload);
+      const req: JsonObject = new Map<string, JsonValue>();
+      req.set("session_id", JsonValue.fromString(sessionId));
+      req.set("interaction_id", JsonValue.fromString(interactionId));
+      req.set("action_id", JsonValue.fromString(actionId));
+      if (input !== undefined) {
+        req.set("input", input);
+      }
+      await store.tunnels.rawUnary(deviceId, "aap.v1.Sessions", "respond", JsonValue.fromObject(req));
     } catch (err) {
       AppStore.getInstance().showToast("操作失败：" + (err instanceof Error ? err.message : String(err)));
     }
@@ -492,21 +626,25 @@ export class EmbeddedWebController {
 
 /**
  * Single persistent `ArkWeb` hosting `rawfile/web-embed/` (`web-v3` `out-mobile`)
- * behind `onInterceptRequest` with strict `connect-src 'none'` CSP and `HarmonyAA` JS proxy.
+ * behind `onInterceptRequest` with strict `connect-src 'none'` CSP and `aa.native/3` JS proxy.
  */
 @Component
 export struct EmbeddedWebHost {
   bridge: EmbeddedWebController = new EmbeddedWebController();
-  @Prop @Watch("onThemePropChanged") isDark: boolean = false;
-  @Prop topInsetVp: number = 96;
-  @Prop bottomInsetVp: number = 90;
+  @Prop @Watch("onThemeOrInsetChanged") isDark: boolean = false;
+  @Prop @Watch("onThemeOrInsetChanged") topInsetVp: number = 96;
+  @Prop @Watch("onThemeOrInsetChanged") bottomInsetVp: number = 90;
   @Prop destinationKey: string = "";
 
   @State private loadError: string = "";
-  private jsProxy: HarmonyJsProxy | null = null;
+  private jsProxy: NativeJsProxy | null = null;
 
-  private onThemePropChanged(): void {
-    this.bridge.sendTheme(this.isDark, AppStore.getInstance().locale);
+  private onThemeOrInsetChanged(): void {
+    this.bridge.sendTheme(
+      this.isDark,
+      AppStore.getInstance().locale,
+      new BridgeInsets(this.topInsetVp, this.bottomInsetVp, 0, 0),
+    );
   }
 
   aboutToAppear(): void {
@@ -528,12 +666,11 @@ export struct EmbeddedWebHost {
       pathPart = pathPart.slice(0, hashIdx);
     }
     if (pathPart.length === 0 || pathPart === "/") {
-      return "web-embed/index.html";
+      return "web-embed/embed.html";
     }
     if (pathPart.startsWith("/")) {
       pathPart = pathPart.slice(1);
     }
-    // Path traversal guard
     if (pathPart.includes("..")) {
       return "";
     }
@@ -583,9 +720,8 @@ export struct EmbeddedWebHost {
       response.setResponseIsReady(true);
       return response;
     } catch (_err) {
-      // SPA fallback to index.html for client-side routes without file extension
-      if (!rawPath.includes(".") && rawPath !== "web-embed/index.html") {
-        return this.serveRawfile("web-embed/index.html");
+      if (!rawPath.includes(".") && rawPath !== "web-embed/embed.html") {
+        return this.serveRawfile("web-embed/embed.html");
       }
       response.setResponseCode(404);
       response.setReasonMessage("Not Found");
@@ -605,10 +741,11 @@ export struct EmbeddedWebHost {
         .fileAccess(false)
         .geolocationAccess(false)
         .mixedMode(MixedMode.None)
+        .darkMode(this.isDark ? WebDarkMode.On : WebDarkMode.Off)
         .backgroundColor(AppTheme.appBackground(this.isDark))
         .javaScriptProxy({
           object: this.jsProxy !== null ? this.jsProxy : this.bridge.createJsProxy(),
-          name: "HarmonyAA",
+          name: "AndroidAA",
           methodList: ["postMessage"],
           controller: this.bridge.webController,
         })
@@ -621,7 +758,6 @@ export struct EmbeddedWebHost {
             const rawPath: string = this.resolveRawfilePath(url);
             return this.serveRawfile(rawPath);
           }
-          // Block arbitrary external subresource fetches from WebView (strict native-only networking)
           const blocked: WebResourceResponse = new WebResourceResponse();
           blocked.setResponseCode(403);
           blocked.setReasonMessage("Blocked by AA Native CSP");
@@ -633,8 +769,11 @@ export struct EmbeddedWebHost {
         })
         .onPageEnd(() => {
           const store: AppStore = AppStore.getInstance();
-          this.bridge.sendTheme(store.isDarkEffective(), store.locale);
-          this.bridge.sendInsets(new BridgeInsets(this.topInsetVp, this.bottomInsetVp, 0, 0));
+          this.bridge.sendTheme(
+            store.isDarkEffective(),
+            store.locale,
+            new BridgeInsets(this.topInsetVp, this.bottomInsetVp, 0, 0),
+          );
           this.bridge.sendRoute(store.destination);
         })
         .onErrorReceive((event) => {

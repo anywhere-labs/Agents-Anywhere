@@ -28,6 +28,7 @@ export struct SidebarView {
 
   @State private devicesExpanded: boolean = true;
   @State private pinnedExpanded: boolean = true;
+  @State private projectsExpanded: boolean = true;
   @State private recentExpanded: boolean = true;
   @State private drillDeviceId: string = "";
 
@@ -75,6 +76,43 @@ export struct SidebarView {
       }
     }
     return out;
+  }
+
+  private homeProjectPaths(): Array<string> {
+    const _r: number = this.storeRev;
+    const store: AppStore = AppStore.getInstance();
+    const seen: Set<string> = new Set<string>();
+    const out: Array<string> = [];
+    for (let i = 0; i < store.sessions.length; i++) {
+      const s: MergedSessionItem = store.sessions[i];
+      const dev = store.deviceById(s.deviceId);
+      if (s.cwd.length > 0 && (dev === null || !this.isIsolatedDevice(dev)) && !seen.has(s.cwd)) {
+        seen.add(s.cwd);
+        out.push(s.cwd);
+      }
+    }
+    return out;
+  }
+
+  private projectDisplayName(cwd: string): string {
+    const parts: Array<string> = cwd.split("/");
+    for (let i = parts.length - 1; i >= 0; i--) {
+      if (parts[i].length > 0) {
+        return parts[i];
+      }
+    }
+    return cwd;
+  }
+
+  private projectSessionCount(cwd: string): number {
+    const store: AppStore = AppStore.getInstance();
+    let count: number = 0;
+    for (let i = 0; i < store.sessions.length; i++) {
+      if (store.sessions[i].cwd === cwd) {
+        count += 1;
+      }
+    }
+    return count;
   }
 
   private homeRecentSessions(): Array<MergedSessionItem> {
@@ -474,6 +512,50 @@ export struct SidebarView {
           }
         }
 
+        // 4.5 `项目` section (matches iOS SidebarView hierarchy: 工作设备 -> 置顶 -> 项目 -> 最近)
+        if (this.homeProjectPaths().length > 0) {
+          this.buildSectionHeader(
+            "项目",
+            this.projectsExpanded,
+            () => {
+              this.projectsExpanded = !this.projectsExpanded;
+            },
+            false,
+          )
+          if (this.projectsExpanded) {
+            ForEach(
+              this.homeProjectPaths(),
+              (cwd: string) => {
+                Row({ space: 10 }) {
+                  AppSymbol({
+                    name: "folder",
+                    iconSize: 17,
+                    iconColor: AppTheme.secondaryText(this.isDark()),
+                  })
+                  Text(this.projectDisplayName(cwd))
+                    .fontSize(15)
+                    .fontColor(AppTheme.primaryText(this.isDark()))
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .layoutWeight(1)
+                  Text(this.projectSessionCount(cwd).toString())
+                    .fontSize(12)
+                    .fontColor(AppTheme.tertiaryText(this.isDark()))
+                }
+                .width("100%")
+                .height(40)
+                .padding({ left: 12, right: 12 })
+                .borderRadius(20)
+                .alignItems(VerticalAlign.Center)
+                .onClick(() => {
+                  this.onSelectDestination(MainDestination.newSession("", cwd));
+                })
+              },
+              (cwd: string) => cwd,
+            )
+          }
+        }
+
         // 5. `最近` section
         this.buildSectionHeader(
           "最近",
@@ -753,19 +835,11 @@ export struct SidebarView {
       .alignItems(VerticalAlign.Center)
       .hitTestBehavior(HitTestMode.None)
 
-      // Bottom soft edge + Signature Floating Liquid Glass Bar (`[✏ 新对话]` + `[Avatar]`)
+      // Bottom Signature Floating Liquid Glass Bar (`[✏ 新对话]` + `[Avatar]`)
+      // Exact iOS `SidebarView.swift:133`: `.scrollEdgeEffectHidden(true, for: .bottom)` (zero muddy bottom haze)
       Column() {
         Blank()
-        Stack({ alignContent: Alignment.Bottom }) {
-          SoftEdgeOverlay({
-            edge: "bottom",
-            totalHeightVp: Math.max(16, this.bottomInsetVp) + 74,
-            safePlateauRatio: 0.36,
-            isDark: this.isDark(),
-            surfaceHex: this.surfaceBg(),
-          })
-
-          Row({ space: 10 }) {
+        Row({ space: 10 }) {
             // Left: Natural-width prominent Liquid Glass `[✏ 新对话]` capsule (exact iOS SidebarView:1307!)
             AppGlassButton({
               title: "新对话",
@@ -838,8 +912,6 @@ export struct SidebarView {
           .width("100%")
           .padding({ left: 14, right: 14, bottom: Math.max(14, this.bottomInsetVp) })
           .alignItems(VerticalAlign.Center)
-        }
-        .width("100%")
       }
       .width("100%")
       .height("100%")

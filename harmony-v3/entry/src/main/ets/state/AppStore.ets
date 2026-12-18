@@ -154,6 +154,11 @@ export class AppStore {
   public pairingTarget: ListDevicesResponseDeviceRecord | null = null;
   public deviceSettingsTarget: ListDevicesResponseDeviceRecord | null = null;
 
+  // Composer / conversation defaults (synced with ModelAndThinkingSheet & General settings)
+  public selectedModelId: string = "claude-opus-4-6";
+  public selectedEffortIndex: number = 2; // 0:低 1:中 2:高 3:极高
+  public selectedPermissionMode: string = "default"; // default | acceptEdits | plan | bypassPermissions
+
   // Toast message
   public toastText: string = "";
 
@@ -294,6 +299,19 @@ export class AppStore {
         "2026-12-17T22:10:00Z",
       ),
     ];
+  }
+
+  public isPreviewMode(): boolean {
+    return this.previewMode;
+  }
+
+  public sessionByKey(deviceId: string, sessionId: string): MergedSessionItem | null {
+    for (let i = 0; i < this.sessions.length; i++) {
+      if (this.sessions[i].deviceId === deviceId && this.sessions[i].sessionId === sessionId) {
+        return this.sessions[i];
+      }
+    }
+    return null;
   }
 
   public bump(): void {

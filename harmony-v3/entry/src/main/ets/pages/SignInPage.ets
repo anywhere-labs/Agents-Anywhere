@@ -1,4 +1,5 @@
 import { pasteboard } from "@kit.BasicServicesKit";
+import { scanBarcode, scanCore } from "@kit.ScanKit";
 import {
   AuthTokenResponse,
   ControlHttpClient,
@@ -20,6 +21,7 @@ import {
   ServerProbeResult,
 } from "../state/AppStore";
 import { AppMetrics, AppTheme } from "../theme/AppTheme";
+import { GroupedSection } from "../uikit/InsetGroupedList";
 
 type ManualStep = "chooser" | "server" | "credentials" | "deviceFlow" | "success";
 
@@ -61,7 +63,9 @@ export struct SignInPage {
   @State private qrError: string = "";
 
   // LAN connect state
+  @State private lanStep: string = "root"; // "root" | "manual"
   @State private lanAddressInput: string = "";
+  @State private lanPortInput: string = "17420";
   @State private lanInfoMessage: string = "";
 
   private isDark(): boolean {
@@ -263,6 +267,37 @@ export struct SignInPage {
       this.qrError = err instanceof Error ? err.message : String(err);
     } finally {
       this.qrLoading = false;
+    }
+  }
+
+  private async launchHarmonyScanKit(target: string): Promise<void> {
+    const ctx = AppStore.getInstance().abilityContext;
+    if (ctx === null) {
+      return;
+    }
+    try {
+      const result: scanBarcode.ScanResult = await scanBarcode.startScanForResult(ctx, {
+        scanTypes: [scanCore.ScanType.QR_CODE],
+        enableMultiMode: false,
+        enableAlbum: true,
+      });
+      if (result.originalValue !== undefined && result.originalValue.length > 0) {
+        if (target === "qr") {
+          this.qrPayloadInput = result.originalValue;
+          this.qrError = "";
+          this.submitQrPayload();
+        } else {
+          this.lanAddressInput = result.originalValue;
+          this.lanInfoMessage = "已识别局域网二维码载荷。";
+        }
+      }
+    } catch (err) {
+      const msg: string = err instanceof Error ? err.message : String(err);
+      if (target === "qr") {
+        this.qrError = "当前设备无法调起相机扫码（" + msg + "），可直接从剪贴板粘贴登录载荷。";
+      } else {
+        this.lanInfoMessage = "当前设备无法调起相机扫码，请改用「手动添加」输入电脑局域网地址。";
+      }
     }
   }
 
@@ -711,71 +746,130 @@ export struct SignInPage {
       })
 
       Scroll() {
-        Column({ space: 20 }) {
-          Text("在电脑端桌面应用或网页设置中打开「移动设备登录二维码」，扫描或粘贴一次性登录载荷。")
+        Column({ space: 18 }) {
+          Text("在已登录的网页或桌面端打开「手机扫码登录」，扫描屏幕上的二维码。")
             .fontSize(15)
+            .lineHeight(21)
             .fontColor(AppTheme.secondaryText(this.isDark()))
             .width("100%")
 
-          TextArea({ text: this.qrPayloadInput, placeholder: '{"server_url":"https://...","code":"..."}' })
-            .fontSize(14)
-            .fontColor(AppTheme.primaryText(this.isDark()))
-            .placeholderColor(AppTheme.tertiaryText(this.isDark()))
-            .backgroundColor(AppTheme.cardFill(this.isDark()))
-            .borderRadius(16)
-            .padding(14)
-            .height(110)
+          // Camera viewfinder card matching iOS `QRCodeLoginView.swift` (32vp continuous corner + bottom capsule guidance)
+          Stack({ alignContent: Alignment.Bottom }) {
+            Column({ space: 14 }) {
+              AppSymbol({
+                name: "qrcode.viewfinder",
+                iconSize: 54,
+                iconColor: "#D1D1D6",
+              })
+              Text("轻点调用系统扫码相机")
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor("#AEAEB2")
+            }
             .width("100%")
-            .onChange((val: string) => {
-              this.qrPayloadInput = val;
-              this.qrError = "";
+            .height(250)
+            .justifyContent(FlexAlign.Center)
+            .alignItems(HorizontalAlign.Center)
+            .backgroundColor("#141416")
+            .borderRadius(28)
+            .border({ width: 0.8, color: this.isDark() ? "#2C2C2E" : "#1F000000" })
+            .onClick(() => {
+              this.launchHarmonyScanKit("qr");
             })
 
-          Row({ space: 10 }) {
-            Column() {
-              AppGlassButton({
-                title: "从剪贴板粘贴",
-                iconSymbol: "list.clipboard",
-                prominent: false,
-                compact: true,
-                isDark: this.isDark(),
-                onPress: () => {
-                  this.pasteFromClipboardToQr();
-                },
-              })
-            }
-            .layoutWeight(1)
+            Text("将取景框对准网页上的二维码")
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor("#FFFFFF")
+              .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+              .borderRadius(18)
+              .backgroundColor("#88000000")
+              .margin({ bottom: 16 })
+          }
+          .width("100%")
 
-            Column() {
-              AppGlassButton({
-                title: "验证并登录",
-                iconSymbol: "arrow.right",
-                prominent: true,
-                compact: true,
-                loading: this.qrLoading,
-                disabledBtn: this.qrPayloadInput.trim().length === 0,
-                isDark: this.isDark(),
-                onPress: () => {
-                  this.submitQrPayload();
-                },
+          AppGlassButton({
+            title: "打开相机扫描二维码",
+            iconSymbol: "camera",
+            prominent: true,
+            isDark: this.isDark(),
+            onPress: () => {
+              this.launchHarmonyScanKit("qr");
+            },
+          })
+
+          // Paste fallback (for simulator / clipboard workflow)
+          Column({ space: 10 }) {
+            Text("或粘贴一次性登录载荷")
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(AppTheme.secondaryText(this.isDark()))
+              .width("100%")
+
+            TextArea({ text: this.qrPayloadInput, placeholder: '{"server_url":"https://...","code":"..."}' })
+              .fontSize(13)
+              .fontColor(AppTheme.primaryText(this.isDark()))
+              .placeholderColor(AppTheme.tertiaryText(this.isDark()))
+              .backgroundColor(AppTheme.cardFill(this.isDark()))
+              .borderRadius(16)
+              .padding(12)
+              .height(84)
+              .width("100%")
+              .onChange((val: string) => {
+                this.qrPayloadInput = val;
+                this.qrError = "";
               })
+
+            Row({ space: 10 }) {
+              Column() {
+                AppGlassButton({
+                  title: "从剪贴板粘贴",
+                  iconSymbol: "list.clipboard",
+                  prominent: false,
+                  compact: true,
+                  isDark: this.isDark(),
+                  onPress: () => {
+                    this.pasteFromClipboardToQr();
+                  },
+                })
+              }
+              .layoutWeight(1)
+
+              Column() {
+                AppGlassButton({
+                  title: "验证并登录",
+                  iconSymbol: "arrow.right",
+                  prominent: true,
+                  compact: true,
+                  loading: this.qrLoading,
+                  disabledBtn: this.qrPayloadInput.trim().length === 0,
+                  isDark: this.isDark(),
+                  onPress: () => {
+                    this.submitQrPayload();
+                  },
+                })
+              }
+              .layoutWeight(1)
             }
-            .layoutWeight(1)
+            .width("100%")
           }
           .width("100%")
 
           if (this.qrError.length > 0) {
             Text(this.qrError)
               .fontSize(13)
+              .lineHeight(19)
               .fontColor(AppTheme.danger(this.isDark()))
               .width("100%")
           }
         }
         .width("100%")
-        .padding({ left: 22, right: 22, top: 12, bottom: 36 })
+        .padding({ left: 22, right: 22, top: 8, bottom: 36 })
       }
       .align(Alignment.TopStart)
       .layoutWeight(1)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
     }
     .width("100%")
     .height("100%")
@@ -785,82 +879,177 @@ export struct SignInPage {
   @Builder
   private buildLanSheet() {
     Column() {
-      SheetHeader({
-        title: "在局域网使用",
-        largeTitle: true,
-        isDark: this.isDark(),
-        onClose: () => {
-          this.sheetOpen = false;
-        },
-      })
+      if (this.lanStep === "root") {
+        SheetHeader({
+          title: "在局域网内使用",
+          largeTitle: true,
+          isDark: this.isDark(),
+          onClose: () => {
+            this.sheetOpen = false;
+            this.lanStep = "root";
+          },
+        })
 
-      Scroll() {
-        Column({ space: 20 }) {
-          Text("无需云端账号，直接连接同一 Wi-Fi 或 Tailscale 局域网中开启了本地直连的电脑。")
-            .fontSize(15)
-            .fontColor(AppTheme.secondaryText(this.isDark()))
-            .width("100%")
+        Scroll() {
+          Column({ space: 16 }) {
+            // Nearby mDNS discovery section matching `LanConnectSheet.swift`
+            GroupedSection({ header: "附近的设备", isDark: this.isDark() }) {
+              Column({ space: 10 }) {
+                Row({ space: 10 }) {
+                  AppSymbol({
+                    name: "wifi",
+                    iconSize: 20,
+                    iconColor: AppTheme.secondaryText(this.isDark()),
+                  })
+                  Text("暂未发现附近的设备")
+                    .fontSize(15)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(AppTheme.primaryText(this.isDark()))
+                }
+                .width("100%")
 
-          UnderlinedTextField({
-            label: "主机地址",
-            placeholder: "例如 192.168.1.20:8765 或 macbook.local:8765",
-            value: $lanAddressInput,
-            isUrl: true,
-            isDark: this.isDark(),
-          })
+                Text("离线模式下也可使用，需保持在同一网络下（如同一 Wi-Fi 或 Tailscale 内网）。在电脑端打开「设备设置 › 本地直连」并开启「允许局域网连接」后会自动出现，也可点下方扫码或手动添加。")
+                  .fontSize(13)
+                  .lineHeight(19)
+                  .fontColor(AppTheme.secondaryText(this.isDark()))
+                  .width("100%")
+              }
+              .width("100%")
+              .padding(16)
+            }
 
+            if (this.lanInfoMessage.length > 0) {
+              Text(this.lanInfoMessage)
+                .fontSize(13)
+                .lineHeight(19)
+                .fontColor(AppTheme.secondaryText(this.isDark()))
+                .padding({ left: 8, right: 8 })
+                .width("100%")
+            }
+          }
+          .width("100%")
+          .padding({ left: 16, right: 16, top: 8, bottom: 20 })
+        }
+        .align(Alignment.TopStart)
+        .layoutWeight(1)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+
+        // Anchored bottom 2-button dock matching iOS `LanConnectSheet.swift`
+        Column({ space: 10 }) {
           AppGlassButton({
-            title: "发起局域网连接",
-            iconSymbol: "wifi",
+            title: "扫码添加设备",
+            iconSymbol: "qrcode.viewfinder",
             prominent: true,
-            disabledBtn: this.lanAddressInput.trim().length === 0,
             isDark: this.isDark(),
             onPress: () => {
-              this.lanInfoMessage =
-                "局域网 mDNS 发现与 Noise_IKpsk2 直连配对正在接入下一步里程碑；目前可通过「手动登录」连接自托管或云端服务器使用完整端到端加密隧道。";
+              this.launchHarmonyScanKit("lan");
             },
           })
 
-          if (this.lanInfoMessage.length > 0) {
-            Text(this.lanInfoMessage)
-              .fontSize(13)
-              .fontColor(AppTheme.secondaryText(this.isDark()))
-              .padding(14)
-              .borderRadius(14)
-              .backgroundColor(AppTheme.cardFill(this.isDark()))
-              .width("100%")
-          }
+          AppGlassButton({
+            title: "手动添加",
+            iconSymbol: "plus",
+            prominent: false,
+            isDark: this.isDark(),
+            onPress: () => {
+              this.lanInfoMessage = "";
+              this.lanStep = "manual";
+            },
+          })
         }
         .width("100%")
-        .padding({ left: 22, right: 22, top: 12, bottom: 36 })
+        .padding({ left: 22, right: 22, top: 8, bottom: Math.max(24, this.bottomInsetVp) })
+      } else {
+        SheetHeader({
+          title: "手动添加",
+          largeTitle: true,
+          showBack: true,
+          isDark: this.isDark(),
+          onBack: () => {
+            this.lanStep = "root";
+          },
+          onClose: () => {
+            this.sheetOpen = false;
+            this.lanStep = "root";
+          },
+        })
+
+        Scroll() {
+          Column({ space: 18 }) {
+            Text("输入同一网络下（如同一 Wi-Fi 或 Tailscale 内网）电脑的地址与端口；首次连接需在电脑上核对 8 位安全码。")
+              .fontSize(15)
+              .lineHeight(21)
+              .fontColor(AppTheme.secondaryText(this.isDark()))
+              .width("100%")
+
+            GroupedSection({ isDark: this.isDark() }) {
+              Column({ space: 14 }) {
+                UnderlinedTextField({
+                  label: "地址",
+                  placeholder: "192.168.1.20 或 100.64.0.8",
+                  value: $lanAddressInput,
+                  isUrl: true,
+                  isDark: this.isDark(),
+                })
+                UnderlinedTextField({
+                  label: "端口",
+                  placeholder: "17420",
+                  value: $lanPortInput,
+                  isDark: this.isDark(),
+                })
+              }
+              .width("100%")
+              .padding(16)
+            }
+
+            AppGlassButton({
+              title: "连接并核对安全码",
+              iconSymbol: "checkmark.shield",
+              prominent: true,
+              disabledBtn: this.lanAddressInput.trim().length === 0,
+              isDark: this.isDark(),
+              onPress: () => {
+                this.lanInfoMessage =
+                  "局域网 Noise_IKpsk2 直连配对正在接入下一步里程碑；目前可通过「手动登录」连接自托管或云端服务器使用完整端到端加密隧道。";
+              },
+            })
+
+            if (this.lanInfoMessage.length > 0) {
+              Text(this.lanInfoMessage)
+                .fontSize(13)
+                .lineHeight(19)
+                .fontColor(AppTheme.secondaryText(this.isDark()))
+                .padding(14)
+                .borderRadius(16)
+                .backgroundColor(AppTheme.groupedCard(this.isDark()))
+                .width("100%")
+            }
+          }
+          .width("100%")
+          .padding({ left: 16, right: 16, top: 8, bottom: 36 })
+        }
+        .align(Alignment.TopStart)
+        .layoutWeight(1)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
       }
-      .align(Alignment.TopStart)
-      .layoutWeight(1)
     }
     .width("100%")
     .height("100%")
-    .backgroundColor(AppTheme.appBackground(this.isDark()))
+    .backgroundColor(AppTheme.groupedCanvas(this.isDark()))
   }
 
   @Builder
   private buildPrivacySection(title: string, body: string) {
-    Column({ space: 6 }) {
-      Text(title)
-        .fontSize(13)
-        .fontWeight(600)
-        .fontColor(AppTheme.secondaryText(this.isDark()))
-        .width("100%")
-        .padding({ left: 4 })
+    GroupedSection({ header: title, isDark: this.isDark() }) {
       Text(body)
         .fontSize(14)
         .lineHeight(21)
         .fontColor(AppTheme.primaryText(this.isDark()))
         .width("100%")
         .padding(16)
-        .borderRadius(16)
-        .backgroundColor(AppTheme.cardFill(this.isDark()))
     }
-    .width("100%")
   }
 
   @Builder
@@ -876,7 +1065,7 @@ export struct SignInPage {
       })
 
       Scroll() {
-        Column({ space: 18 }) {
+        Column({ space: 14 }) {
           this.buildPrivacySection(
             "Agents Anywhere",
             "本政策说明 Agents Anywhere 的 HarmonyOS 客户端如何处理信息。你连接的服务器、设备和模型服务可能由不同主体运营，并有各自的隐私政策。\n\n更新日期：2026 年 12 月 18 日",
@@ -899,14 +1088,16 @@ export struct SignInPage {
           )
         }
         .width("100%")
-        .padding({ left: 20, right: 20, top: 8, bottom: 40 })
+        .padding({ left: 16, right: 16, top: 6, bottom: 40 })
       }
       .align(Alignment.TopStart)
       .layoutWeight(1)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
     }
     .width("100%")
     .height("100%")
-    .backgroundColor(AppTheme.appBackground(this.isDark()))
+    .backgroundColor(AppTheme.groupedCanvas(this.isDark()))
   }
 
   @Builder
@@ -1035,7 +1226,10 @@ export struct SignInPage {
         topRight: AppMetrics.SHEET_PHONE_CORNER_RADIUS,
       },
       maskColor: this.isDark() ? "#B0000000" : "#44000000",
-      backgroundColor: AppTheme.appBackground(this.isDark()),
+      backgroundColor:
+        this.activeSheet === "privacy" || this.activeSheet === "lan"
+          ? AppTheme.groupedCanvas(this.isDark())
+          : AppTheme.appBackground(this.isDark()),
       onDisappear: () => {
         this.pollCancelled = true;
         this.sheetOpen = false;

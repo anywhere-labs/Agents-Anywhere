@@ -89,16 +89,19 @@ export struct GroupedNavigationRow {
         .fontColor(
           this.destructive ? AppTheme.danger(this.isDark) : AppTheme.primaryText(this.isDark),
         )
-        .layoutWeight(1)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .flexShrink(this.value.length > 0 ? 0 : 1)
+        .layoutWeight(this.value.length > 0 ? 0 : 1)
 
       if (this.value.length > 0) {
         Text(this.value)
           .fontSize(15)
           .fontColor(AppTheme.secondaryText(this.isDark))
+          .textAlign(TextAlign.End)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
       }
 
       if (this.trailingSymbol.length > 0) {

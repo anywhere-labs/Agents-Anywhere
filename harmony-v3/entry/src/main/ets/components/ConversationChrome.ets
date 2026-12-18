@@ -1,20 +1,32 @@
 import { NativeBarAction } from "@aa/core";
 import { AAWordmark } from "./AAWordmark";
 import { AppSymbol } from "./AppSymbol";
+import { SessionAgentBadge } from "./DeviceStatusIcon";
 import { AppMetrics, AppTheme } from "../theme/AppTheme";
 import { AppGlassCircleButton } from "../uikit/GlassButtons";
 import { GlassKind, GlassMaterial, supportsImmersiveGlass } from "../uikit/GlassMaterial";
 import { SoftEdgeOverlay } from "../uikit/SoftEdgeOverlay";
 
+export { ChatComposer } from "./ChatComposer";
+
 /**
  * Page 3 (Top Floating Liquid Glass NavBar + Soft Edge) — 1:1 port of
- * `ios-v3/AgentsAnywhere/Shell/EmbeddedWebPageViewController.swift` & Android `GlassToolbarGroup`.
+ * `ios-v3/AgentsAnywhere/Conversation/ConversationChrome.swift` (`PageLeadingTitleView`)
+ * & `android-v3/ui-kit/GlassToolbarGroup`:
+ * - Left `44vp` circular Liquid Glass sidebar trigger
+ * - Brand `AAWordmark(24)` on NewSession, OR `SessionAgentBadge` (Agent SVG + 6vp device color dot)
+ *   + single-line bold title + secondary subtitle on Conversation / Device / Drive
+ * - Right `44vp` circular Liquid Glass button or merged pill `GlassToolbarGroup` (`panel.bottom` + `ellipsis`)
  */
 @Component
 export struct FloatingTopBar {
   @Prop title: string = "";
   @Prop subtitle: string = "";
   @Prop showWordmark: boolean = false;
+  @Prop showIdentityMark: boolean = false;
+  @Prop agentId: string = "";
+  @Prop deviceId: string = "";
+  @Prop deviceColor: string = "";
   @Prop showMenuButton: boolean = true;
   @Prop actions: Array<NativeBarAction> = [];
   @Prop topInsetVp: number = 44;
@@ -38,6 +50,9 @@ export struct FloatingTopBar {
     }
     if (symbol.includes("terminal")) {
       return "terminal";
+    }
+    if (symbol.includes("panel") || symbol.includes("sidebar.right") || symbol.includes("rectangle.bottomhalf")) {
+      return "panel.bottom";
     }
     return symbol.length > 0 ? symbol : "ellipsis";
   }
@@ -75,7 +90,7 @@ export struct FloatingTopBar {
         isDark: this.isDark,
       })
 
-      Row({ space: 12 }) {
+      Row({ space: 10 }) {
         if (this.showMenuButton) {
           AppGlassCircleButton({
             iconSymbol: "sidebar.left",
@@ -90,25 +105,39 @@ export struct FloatingTopBar {
           AAWordmark({ wordSize: 24, isDark: this.isDark })
             .layoutWeight(1)
         } else {
-          Column({ space: 1 }) {
-            Text(this.title.length > 0 ? this.title : "Agents Anywhere")
-              .fontSize(17)
-              .fontWeight(600)
-              .fontColor(AppTheme.primaryText(this.isDark))
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .width("100%")
-            if (this.subtitle.length > 0) {
-              Text(this.subtitle)
-                .fontSize(12)
-                .fontColor(AppTheme.secondaryText(this.isDark))
+          Row({ space: 9 }) {
+            if (this.showIdentityMark && this.agentId.length > 0) {
+              SessionAgentBadge({
+                agentId: this.agentId,
+                deviceId: this.deviceId,
+                deviceColor: this.deviceColor,
+                showDeviceDot: true,
+                isDark: this.isDark,
+              })
+            }
+
+            Column({ space: 1 }) {
+              Text(this.title.length > 0 ? this.title : "Agents Anywhere")
+                .fontSize(17)
+                .fontWeight(600)
+                .fontColor(AppTheme.primaryText(this.isDark))
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .width("100%")
+              if (this.subtitle.length > 0) {
+                Text(this.subtitle)
+                  .fontSize(12)
+                  .fontColor(AppTheme.secondaryText(this.isDark))
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .width("100%")
+              }
             }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
           }
           .layoutWeight(1)
-          .alignItems(HorizontalAlign.Start)
+          .alignItems(VerticalAlign.Center)
         }
 
         if (this.actions.length === 1) {
@@ -156,145 +185,6 @@ export struct FloatingTopBar {
         bottom: 8,
       })
       .alignItems(VerticalAlign.Center)
-    }
-    .width("100%")
-  }
-}
-
-/**
- * Page 3 (Bottom Floating Liquid Glass Composer + Scroll-to-Bottom Pill + Soft Edge) —
- * 1:1 port of iOS `ChatComposer.swift` & Android `Composer.kt`.
- */
-@Component
-export struct FloatingChatComposer {
-  @Link draftText: string;
-  @Prop placeholder: string = "发送消息…";
-  @Prop sending: boolean = false;
-  @Prop showScrollToBottom: boolean = false;
-  @Prop bottomInsetVp: number = 28;
-  @Prop keyboardVp: number = 0;
-  @Prop isDark: boolean = false;
-
-  onSend: () => void = () => {};
-  onScrollToBottom: () => void = () => {};
-  onAttachmentPress: () => void = () => {};
-
-  private canSend(): boolean {
-    return !this.sending && this.draftText.trim().length > 0;
-  }
-
-  private bottomPad(): number {
-    return this.keyboardVp > 0 ? this.keyboardVp + 10 : Math.max(14, this.bottomInsetVp);
-  }
-
-  @Builder
-  private buildComposerInnerRow() {
-    Button({ type: ButtonType.Circle, stateEffect: false }) {
-      AppSymbol({
-        name: "plus",
-        iconSize: 19,
-        iconColor: AppTheme.secondaryText(this.isDark),
-      })
-    }
-    .width(36)
-    .height(36)
-    .backgroundColor(Color.Transparent)
-    .onClick(() => this.onAttachmentPress())
-
-    TextArea({ text: this.draftText, placeholder: this.placeholder })
-      .fontSize(16)
-      .fontColor(AppTheme.primaryText(this.isDark))
-      .placeholderColor(this.isDark ? "#9E9EA4" : "#76767C")
-      .caretColor(AppTheme.primaryText(this.isDark))
-      .backgroundColor(Color.Transparent)
-      .layoutWeight(1)
-      .constraintSize({ minHeight: 36, maxHeight: 128 })
-      .padding({ left: 2, right: 4, top: 8, bottom: 8 })
-      .onChange((val: string) => {
-        this.draftText = val;
-      })
-
-    Button({ type: ButtonType.Circle, stateEffect: false }) {
-      if (this.sending) {
-        LoadingProgress()
-          .width(16)
-          .height(16)
-          .color(AppTheme.primaryControlForeground(this.isDark))
-      } else {
-        AppSymbol({
-          name: "arrow.up",
-          iconSize: 18,
-          iconColor: this.canSend()
-            ? AppTheme.primaryControlForeground(this.isDark)
-            : AppTheme.tertiaryText(this.isDark),
-        })
-      }
-    }
-    .width(36)
-    .height(36)
-    .backgroundColor(
-      this.canSend() || this.sending
-        ? AppTheme.primaryControlBackground(this.isDark)
-        : AppTheme.secondaryFill(this.isDark),
-    )
-    .enabled(this.canSend())
-    .onClick(() => {
-      if (this.canSend()) {
-        this.onSend();
-      }
-    })
-  }
-
-  build() {
-    Stack({ alignContent: Alignment.Bottom }) {
-      SoftEdgeOverlay({
-        edge: "bottom",
-        totalHeightVp: this.bottomPad() + 86,
-        safePlateauRatio: 0.35,
-        isDark: this.isDark,
-      })
-
-      Column({ space: 10 }) {
-        if (this.showScrollToBottom) {
-          AppGlassCircleButton({
-            iconSymbol: "arrow.down",
-            iconSize: 18,
-            diameter: 38,
-            isDark: this.isDark,
-            onPress: () => this.onScrollToBottom(),
-          })
-        }
-
-        if (supportsImmersiveGlass()) {
-          Row({ space: 6 }) {
-            this.buildComposerInnerRow()
-          }
-          .width("100%")
-          .padding({ left: 6, right: 6, top: 6, bottom: 6 })
-          .borderRadius(26)
-          .backgroundColor(Color.Transparent)
-          .systemMaterial(GlassMaterial.immersiveFor(GlassKind.COMPOSER, this.isDark, false))
-          .alignItems(VerticalAlign.Bottom)
-        } else {
-          Row({ space: 6 }) {
-            this.buildComposerInnerRow()
-          }
-          .width("100%")
-          .padding({ left: 6, right: 6, top: 6, bottom: 6 })
-          .borderRadius(26)
-          .backgroundColor(Color.Transparent)
-          .backgroundEffect(
-            GlassMaterial.gpuEffect(GlassKind.COMPOSER, this.isDark, false),
-            { disableSystemAdaptation: true },
-          )
-          .border({ width: 0.6, color: GlassMaterial.rimColor(this.isDark, false) })
-          .shadow(GlassMaterial.shadow(GlassKind.COMPOSER, this.isDark))
-          .alignItems(VerticalAlign.Bottom)
-        }
-      }
-      .width("100%")
-      .padding({ left: 14, right: 14, bottom: this.bottomPad() })
-      .alignItems(HorizontalAlign.Center)
     }
     .width("100%")
   }

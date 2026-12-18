@@ -782,8 +782,13 @@ export struct AccountSettingsSheet {
 }
 
 /**
- * 1:1 port of `ios-v3/AgentsAnywhere/Views/DeviceSettingsSheet.swift`:
- * Device rename, 16-color semantic swatch picker, E2EE pairing/unpairing, and device deletion.
+ * 1:1 `.insetGrouped` + native `Navigation(NavPathStack)` port of
+ * `ios-v3/AgentsAnywhere/Views/DeviceSettingsSheet.swift`:
+ * - Root: Device-name section header listing `通用`, `本地直连`, `远程与加密`, `外部控制`, `分享`, `已隐藏`
+ * - Pushed subpages:
+ *   - `general`: Device rename, 16-color semantic swatch grid, save, and remove device
+ *   - `encryption`: Standard vs E2EE status + 8-char SAS pairing / unpair
+ *   - `lan` / `permissions` / `sharing` / `hidden`: Native `.insetGrouped` status & controls
  */
 @Component
 export struct DeviceSettingsSheet {
@@ -792,6 +797,7 @@ export struct DeviceSettingsSheet {
   onStartPairing: (device: ListDevicesResponseDeviceRecord) => void = () => {};
   onDismiss: () => void = () => {};
 
+  private readonly navStack: NavPathStack = new NavPathStack();
   @State private nameInput: string = "";
   @State private selectedColor: string = "";
   @State private saving: boolean = false;
@@ -804,6 +810,21 @@ export struct DeviceSettingsSheet {
     }
   }
 
+  private isEncrypted(): boolean {
+    return this.device !== null && this.device.modeHint === "encrypted";
+  }
+
+  private isPaired(): boolean {
+    return this.device !== null && AppStore.getInstance().isDevicePaired(this.device.id);
+  }
+
+  private encryptionStatusLabel(): string {
+    if (!this.isEncrypted()) {
+      return "标准保护";
+    }
+    return this.isPaired() ? "端到端加密" : "待配对";
+  }
+
   private async saveChanges(): Promise<void> {
     const target: ListDevicesResponseDeviceRecord | null = this.device;
     if (target === null) {
@@ -812,6 +833,11 @@ export struct DeviceSettingsSheet {
     const trimmed: string = this.nameInput.trim();
     if (trimmed.length === 0) {
       this.errorMsg = "设备名称不能为空";
+      return;
+    }
+    if (AppStore.getInstance().isPreviewMode()) {
+      AppStore.getInstance().showToast("预览模式：已保存修改");
+      this.navStack.pop();
       return;
     }
     this.saving = true;
@@ -825,7 +851,7 @@ export struct DeviceSettingsSheet {
         await AppStore.getInstance().setDeviceColor(target.id, nextColor);
       }
       AppStore.getInstance().showToast("已保存设备设置");
-      this.onDismiss();
+      this.navStack.pop();
     } catch (err) {
       this.errorMsg = err instanceof Error ? err.message : String(err);
     } finally {
@@ -833,7 +859,8 @@ export struct DeviceSettingsSheet {
     }
   }
 
-  build() {
+  @Builder
+  private buildRootPage() {
     Column() {
       SheetHeader({
         title: "设备设置",
@@ -843,140 +870,137 @@ export struct DeviceSettingsSheet {
       })
 
       Scroll() {
-        Column({ space: 20 }) {
+        Column({ space: 14 }) {
           if (this.device !== null) {
-            Row({ space: 10 }) {
+            // Device status summary card
+            Row({ space: 12 }) {
               DeviceStatusIcon({
                 deviceId: this.device.id,
                 customColor: this.selectedColor,
                 presence: this.device.presence,
                 modeHint: this.device.modeHint,
-                isPaired: AppStore.getInstance().isDevicePaired(this.device.id),
+                isPaired: this.isPaired(),
                 isDowngraded: AppStore.getInstance().isDeviceDowngraded(this.device),
                 isDark: this.isDark,
               })
-              Text(this.device.platform + " · Connector " + this.device.connectorVersion)
-                .fontSize(14)
-                .fontColor(AppTheme.secondaryText(this.isDark))
-            }
-            .width("100%")
-            .alignItems(VerticalAlign.Center)
-          }
-
-          UnderlinedTextField({
-            label: "设备名称",
-            placeholder: "输入设备显示名",
-            value: $nameInput,
-            isDark: this.isDark,
-          })
-
-          // 16-color DevicePalette swatch grid
-          Column({ space: 10 }) {
-            Text("标识颜色")
-              .fontSize(13)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(AppTheme.secondaryText(this.isDark))
-              .width("100%")
-
-            Flex({ wrap: FlexWrap.Wrap }) {
-              ForEach(
-                DevicePalette.ALL,
-                (swatch: DeviceSwatch) => {
-                  Stack({ alignContent: Alignment.Center }) {
-                    Row()
-                      .width(32)
-                      .height(32)
-                      .borderRadius(16)
-                      .backgroundColor(swatch.color(this.isDark))
-                    if (this.selectedColor === swatch.id) {
-                      Row()
-                        .width(38)
-                        .height(38)
-                        .borderRadius(19)
-                        .backgroundColor(Color.Transparent)
-                        .border({ width: 2, color: AppTheme.primaryText(this.isDark) })
-                    }
-                  }
-                  .width(42)
-                  .height(42)
-                  .margin(3)
-                  .onClick(() => {
-                    this.selectedColor = swatch.id;
-                  })
-                },
-                (swatch: DeviceSwatch) => swatch.id,
-              )
-            }
-            .width("100%")
-          }
-          .width("100%")
-
-          if (this.errorMsg.length > 0) {
-            Text(this.errorMsg)
-              .fontSize(13)
-              .fontColor(AppTheme.danger(this.isDark))
-              .width("100%")
-          }
-
-          AppGlassButton({
-            title: "保存修改",
-            prominent: true,
-            loading: this.saving,
-            isDark: this.isDark,
-            onPress: () => {
-              this.saveChanges();
-            },
-          })
-
-          if (this.device !== null && this.device.modeHint === "encrypted") {
-            if (AppStore.getInstance().isDevicePaired(this.device.id)) {
-              AppGlassButton({
-                title: "取消端到端配对",
-                destructive: true,
-                isDark: this.isDark,
-                onPress: () => {
-                  if (this.device !== null) {
-                    AppStore.getInstance().unpairDevice(this.device.id);
-                  }
-                  this.onDismiss();
-                },
-              })
-            } else if (this.device.presence === "online") {
-              AppGlassButton({
-                title: "核对 8 位安全码配对",
-                iconSymbol: "key",
-                prominent: false,
-                isDark: this.isDark,
-                onPress: () => {
-                  const target: ListDevicesResponseDeviceRecord | null = this.device;
-                  this.onDismiss();
-                  if (target !== null) {
-                    this.onStartPairing(target);
-                  }
-                },
-              })
-            }
-          }
-
-          AppGlassButton({
-            title: "移除设备",
-            destructive: true,
-            isDark: this.isDark,
-            onPress: () => {
-              if (this.device === null) {
-                return;
+              Column({ space: 2 }) {
+                Text(this.nameInput.length > 0 ? this.nameInput : this.device.name)
+                  .fontSize(17)
+                  .fontWeight(600)
+                  .fontColor(AppTheme.primaryText(this.isDark))
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                Text(
+                  this.device.platform +
+                    " · Connector " +
+                    this.device.connectorVersion +
+                    " · " +
+                    (this.device.presence === "online" ? "在线" : "离线"),
+                )
+                  .fontSize(13)
+                  .fontColor(AppTheme.secondaryText(this.isDark))
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
               }
-              AppStore.getInstance().deleteDevice(this.device.id).then(() => {
-                AppStore.getInstance().showToast("已移除设备");
-                this.onDismiss();
-              }).catch((err: Error) => {
-                this.errorMsg = err.message;
-              });
-            },
-          })
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+            }
+            .width("100%")
+            .padding({ left: 16, right: 16, top: 14, bottom: 14 })
+            .borderRadius(AppMetrics.SHEET_CARD_CORNER_RADIUS)
+            .backgroundColor(AppTheme.groupedCard(this.isDark))
+          }
+
+          // Primary `.insetGrouped` section list matching `DeviceSettingsSheet.swift`
+          GroupedSection({ header: this.device !== null ? this.device.name : "设备配置", isDark: this.isDark }) {
+            GroupedNavigationRow({
+              title: "通用",
+              symbol: "sliders.horizontal",
+              isDark: this.isDark,
+              onPress: () => {
+                this.navStack.pushPath({ name: "general" });
+              },
+            })
+            GroupedDivider({ isDark: this.isDark })
+            GroupedNavigationRow({
+              title: "本地直连",
+              symbol: "wifi",
+              isDark: this.isDark,
+              onPress: () => {
+                this.navStack.pushPath({ name: "lan" });
+              },
+            })
+            GroupedDivider({ isDark: this.isDark })
+            GroupedNavigationRow({
+              title: "远程与加密",
+              symbol: this.isEncrypted() ? "lock" : "checkmark.shield",
+              value: this.encryptionStatusLabel(),
+              isDark: this.isDark,
+              onPress: () => {
+                this.navStack.pushPath({ name: "encryption" });
+              },
+            })
+            if (!this.isEncrypted()) {
+              GroupedDivider({ isDark: this.isDark })
+              GroupedNavigationRow({
+                title: "外部控制",
+                symbol: "bolt",
+                isDark: this.isDark,
+                onPress: () => {
+                  this.navStack.pushPath({ name: "permissions" });
+                },
+              })
+            }
+            GroupedDivider({ isDark: this.isDark })
+            GroupedNavigationRow({
+              title: "分享",
+              symbol: "square.and.arrow.up",
+              isDark: this.isDark,
+              onPress: () => {
+                this.navStack.pushPath({ name: "sharing" });
+              },
+            })
+            GroupedDivider({ isDark: this.isDark })
+            GroupedNavigationRow({
+              title: "已隐藏",
+              symbol: "eye.slash",
+              isDark: this.isDark,
+              onPress: () => {
+                this.navStack.pushPath({ name: "hidden" });
+              },
+            })
+          }
+
+          if (this.isEncrypted() && !this.isPaired() && this.device !== null && this.device.presence === "online") {
+            GroupedSection({ isDark: this.isDark }) {
+              Column({ space: 12 }) {
+                Text("此设备已开启端到端加密，核对 8 位安全码后可在此应用建立加密连接。")
+                  .fontSize(14)
+                  .lineHeight(20)
+                  .fontColor(AppTheme.secondaryText(this.isDark))
+                  .width("100%")
+                AppGlassButton({
+                  title: "核对 8 位安全码配对",
+                  iconSymbol: "checkmark.shield",
+                  prominent: true,
+                  compact: true,
+                  isDark: this.isDark,
+                  onPress: () => {
+                    const target: ListDevicesResponseDeviceRecord | null = this.device;
+                    this.onDismiss();
+                    if (target !== null) {
+                      this.onStartPairing(target);
+                    }
+                  },
+                })
+              }
+              .width("100%")
+              .padding(16)
+            }
+          }
         }
         .width("100%")
-        .padding({ left: 22, right: 22, top: 8, bottom: 36 })
+        .padding({ left: 16, right: 16, top: 6, bottom: 32 })
       }
       .align(Alignment.TopStart)
       .layoutWeight(1)
@@ -985,6 +1009,301 @@ export struct DeviceSettingsSheet {
     }
     .width("100%")
     .height("100%")
-    .backgroundColor(AppTheme.appBackground(this.isDark))
+    .backgroundColor(AppTheme.groupedCanvas(this.isDark))
+  }
+
+  @Builder
+  private buildGeneralDest() {
+    NavDestination() {
+      Column() {
+        SheetHeader({
+          title: "通用",
+          showBack: true,
+          isDark: this.isDark,
+          onBack: () => {
+            this.navStack.pop();
+          },
+          onClose: () => this.onDismiss(),
+        })
+
+        Scroll() {
+          Column({ space: 16 }) {
+            GroupedSection({ header: "设备名称", isDark: this.isDark }) {
+              Column() {
+                UnderlinedTextField({
+                  label: "显示名称",
+                  placeholder: "输入设备显示名",
+                  value: $nameInput,
+                  isDark: this.isDark,
+                })
+              }
+              .width("100%")
+              .padding(16)
+            }
+
+            GroupedSection({ header: "标识颜色", isDark: this.isDark }) {
+              Flex({ wrap: FlexWrap.Wrap }) {
+                ForEach(
+                  DevicePalette.ALL,
+                  (swatch: DeviceSwatch) => {
+                    Stack({ alignContent: Alignment.Center }) {
+                      Row()
+                        .width(30)
+                        .height(30)
+                        .borderRadius(15)
+                        .backgroundColor(swatch.color(this.isDark))
+                      if (this.selectedColor === swatch.id) {
+                        Row()
+                          .width(36)
+                          .height(36)
+                          .borderRadius(18)
+                          .backgroundColor(Color.Transparent)
+                          .border({ width: 2, color: AppTheme.primaryText(this.isDark) })
+                      }
+                    }
+                    .width(40)
+                    .height(40)
+                    .margin(3)
+                    .onClick(() => {
+                      this.selectedColor = swatch.id;
+                    })
+                  },
+                  (swatch: DeviceSwatch) => swatch.id,
+                )
+              }
+              .width("100%")
+              .padding(14)
+            }
+
+            if (this.errorMsg.length > 0) {
+              Text(this.errorMsg)
+                .fontSize(13)
+                .fontColor(AppTheme.danger(this.isDark))
+                .width("100%")
+                .padding({ left: 8, right: 8 })
+            }
+
+            AppGlassButton({
+              title: "保存修改",
+              prominent: true,
+              loading: this.saving,
+              isDark: this.isDark,
+              onPress: () => {
+                this.saveChanges();
+              },
+            })
+
+            GroupedSection({ isDark: this.isDark }) {
+              Row({ space: 8 }) {
+                AppSymbol({
+                  name: "trash",
+                  iconSize: 17,
+                  iconColor: AppTheme.danger(this.isDark),
+                })
+                Text("移除设备")
+                  .fontSize(16)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(AppTheme.danger(this.isDark))
+              }
+              .width("100%")
+              .height(50)
+              .justifyContent(FlexAlign.Center)
+              .alignItems(VerticalAlign.Center)
+              .onClick(() => {
+                if (this.device === null) {
+                  return;
+                }
+                if (AppStore.getInstance().isPreviewMode()) {
+                  AppStore.getInstance().showToast("预览模式：不会移除演示设备");
+                  return;
+                }
+                AppStore.getInstance().deleteDevice(this.device.id).then(() => {
+                  AppStore.getInstance().showToast("已移除设备");
+                  this.onDismiss();
+                }).catch((err: Error) => {
+                  this.errorMsg = err.message;
+                });
+              })
+            }
+          }
+          .width("100%")
+          .padding({ left: 16, right: 16, top: 6, bottom: 32 })
+        }
+        .align(Alignment.TopStart)
+        .layoutWeight(1)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+      }
+      .width("100%")
+      .height("100%")
+      .backgroundColor(AppTheme.groupedCanvas(this.isDark))
+    }
+    .hideTitleBar(true)
+    .backgroundColor(AppTheme.groupedCanvas(this.isDark))
+  }
+
+  @Builder
+  private buildEncryptionDest() {
+    NavDestination() {
+      Column() {
+        SheetHeader({
+          title: "远程与加密",
+          showBack: true,
+          isDark: this.isDark,
+          onBack: () => {
+            this.navStack.pop();
+          },
+          onClose: () => this.onDismiss(),
+        })
+
+        Scroll() {
+          Column({ space: 16 }) {
+            GroupedSection({ header: "当前保护级别", isDark: this.isDark }) {
+              Column({ space: 8 }) {
+                Text(this.encryptionStatusLabel())
+                  .fontSize(17)
+                  .fontWeight(600)
+                  .fontColor(AppTheme.primaryText(this.isDark))
+                Text(
+                  this.isEncrypted()
+                    ? "与这台设备的消息和文件全程通过 Noise_IK 端到端加密传输，服务器无法读取内容。"
+                    : "使用标准保护连接，对话与项目可在所有已登录设备之间自动同步。",
+                )
+                  .fontSize(14)
+                  .lineHeight(20)
+                  .fontColor(AppTheme.secondaryText(this.isDark))
+              }
+              .width("100%")
+              .padding(16)
+              .alignItems(HorizontalAlign.Start)
+            }
+
+            if (this.device !== null && this.isEncrypted()) {
+              if (this.isPaired()) {
+                AppGlassButton({
+                  title: "取消端到端配对",
+                  destructive: true,
+                  isDark: this.isDark,
+                  onPress: () => {
+                    if (this.device !== null) {
+                      AppStore.getInstance().unpairDevice(this.device.id);
+                    }
+                    this.onDismiss();
+                  },
+                })
+              } else if (this.device.presence === "online") {
+                AppGlassButton({
+                  title: "核对 8 位安全码配对",
+                  iconSymbol: "checkmark.shield",
+                  prominent: true,
+                  isDark: this.isDark,
+                  onPress: () => {
+                    const target: ListDevicesResponseDeviceRecord | null = this.device;
+                    this.onDismiss();
+                    if (target !== null) {
+                      this.onStartPairing(target);
+                    }
+                  },
+                })
+              }
+            }
+          }
+          .width("100%")
+          .padding({ left: 16, right: 16, top: 6, bottom: 32 })
+        }
+        .align(Alignment.TopStart)
+        .layoutWeight(1)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+      }
+      .width("100%")
+      .height("100%")
+      .backgroundColor(AppTheme.groupedCanvas(this.isDark))
+    }
+    .hideTitleBar(true)
+    .backgroundColor(AppTheme.groupedCanvas(this.isDark))
+  }
+
+  @Builder
+  private buildSimpleSectionDest(title: string, desc: string) {
+    NavDestination() {
+      Column() {
+        SheetHeader({
+          title: title,
+          showBack: true,
+          isDark: this.isDark,
+          onBack: () => {
+            this.navStack.pop();
+          },
+          onClose: () => this.onDismiss(),
+        })
+
+        Scroll() {
+          Column() {
+            GroupedSection({ isDark: this.isDark }) {
+              Text(desc)
+                .fontSize(14)
+                .lineHeight(21)
+                .fontColor(AppTheme.secondaryText(this.isDark))
+                .width("100%")
+                .padding(16)
+            }
+          }
+          .width("100%")
+          .padding({ left: 16, right: 16, top: 6, bottom: 32 })
+        }
+        .align(Alignment.TopStart)
+        .layoutWeight(1)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+      }
+      .width("100%")
+      .height("100%")
+      .backgroundColor(AppTheme.groupedCanvas(this.isDark))
+    }
+    .hideTitleBar(true)
+    .backgroundColor(AppTheme.groupedCanvas(this.isDark))
+  }
+
+  @Builder
+  private buildDest(name: string) {
+    if (name === "general") {
+      this.buildGeneralDest()
+    } else if (name === "encryption") {
+      this.buildEncryptionDest()
+    } else if (name === "lan") {
+      this.buildSimpleSectionDest(
+        "本地直连",
+        "在同一 Wi-Fi 或 Tailscale 内网下，开启本地直连后可绕过云端中继直接访问这台设备。请在电脑桌面端「设备设置 › 本地直连」中管理端口与二维码。",
+      )
+    } else if (name === "permissions") {
+      this.buildSimpleSectionDest(
+        "外部控制",
+        "管理允许通过 Orches CLI 或外部 MCP 工具远程调度此设备的权限策略。连接在线设备后将自动加载当前策略。",
+      )
+    } else if (name === "sharing") {
+      this.buildSimpleSectionDest(
+        "分享",
+        "你可以生成一次性邀请链接将此设备共享给协作者，并随时回收访问权限。",
+      )
+    } else {
+      this.buildSimpleSectionDest(
+        "已隐藏",
+        "此设备上当前没有已隐藏的项目或对话。",
+      )
+    }
+  }
+
+  build() {
+    Navigation(this.navStack) {
+      this.buildRootPage()
+    }
+    .hideTitleBar(true)
+    .hideToolBar(true)
+    .mode(NavigationMode.Stack)
+    .navDestination(this.buildDest)
+    .width("100%")
+    .height("100%")
+    .backgroundColor(AppTheme.groupedCanvas(this.isDark))
   }
 }

@@ -116,6 +116,9 @@ export class AppTheme {
   /** Semantic positive / connected accent (`#199E70`) */
   public static readonly STATUS_POSITIVE: string = "#199E70";
 
+  /** Semantic warning / elevated-permission amber (`#FF9500`) */
+  public static readonly STATUS_WARNING: string = "#FF9500";
+
   /** Semantic destructive red (exact iOS HIG) */
   public static danger(isDark: boolean): string {
     return isDark ? "#FF453A" : "#FF3B30";

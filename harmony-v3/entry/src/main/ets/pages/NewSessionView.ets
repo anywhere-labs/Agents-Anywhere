@@ -1,18 +1,19 @@
 import { AgentsListResponseAgentInfo, ListDevicesResponseDeviceRecord } from "@aa/core";
 import { AppSymbol, SessionAgentIcon } from "../components/AppSymbol";
-import { FloatingChatComposer } from "../components/ConversationChrome";
+import { ChatComposer } from "../components/ChatComposer";
 import { DeviceStatusIcon } from "../components/DeviceStatusIcon";
 import { SheetHeader } from "../components/SheetHeader";
 import { UnderlinedTextField } from "../components/UnderlinedTextField";
 import { AppStore } from "../state/AppStore";
 import { AppMetrics, AppTheme } from "../theme/AppTheme";
+import { GroupedDivider, GroupedSection } from "../uikit/InsetGroupedList";
 
 /**
- * Page 4 — 1:1 port of `ios-v3/AgentsAnywhere/Views/NewSessionView.swift`:
+ * Page 4 — 1:1 port of `ios-v3/AgentsAnywhere/Views/NewSessionView.swift` & `NewSessionPickerSheets.swift`:
  * - Centered `"新对话"` title + subtitle
  * - Web-v3 / iOS monochrome outlined wireframe capsules (`设备` · `Agent` · `工作目录`)
- * - Native bottom sheets for Device picker, Agent picker (loaded live from `aa.v3.Agents/list`), and Directory picker
- * - Floating Liquid Glass bottom composer that creates & opens a real AAP session
+ * - `.insetGrouped` bottom sheets (`在线设备`/`离线设备` split, Agent version metadata, Directory icons + custom path)
+ * - Plan B Floating Liquid Glass morphing `ChatComposer` with standalone `[+]` glass circle + `Model · Thinking` sheet
  */
 @Component
 export struct NewSessionView {
@@ -68,6 +69,30 @@ export struct NewSessionView {
     return AppStore.getInstance().deviceById(this.selectedDeviceId);
   }
 
+  private onlineDevices(): Array<ListDevicesResponseDeviceRecord> {
+    const _r: number = this.storeRev;
+    const all: Array<ListDevicesResponseDeviceRecord> = AppStore.getInstance().devices;
+    const out: Array<ListDevicesResponseDeviceRecord> = [];
+    for (let i = 0; i < all.length; i++) {
+      if (all[i].presence === "online") {
+        out.push(all[i]);
+      }
+    }
+    return out;
+  }
+
+  private offlineDevices(): Array<ListDevicesResponseDeviceRecord> {
+    const _r: number = this.storeRev;
+    const all: Array<ListDevicesResponseDeviceRecord> = AppStore.getInstance().devices;
+    const out: Array<ListDevicesResponseDeviceRecord> = [];
+    for (let i = 0; i < all.length; i++) {
+      if (all[i].presence !== "online") {
+        out.push(all[i]);
+      }
+    }
+    return out;
+  }
+
   private selectedAgentLabel(): string {
     if (this.loadingAgents) {
       return "加载中…";
@@ -78,6 +103,29 @@ export struct NewSessionView {
       }
     }
     return this.selectedAgentId.length > 0 ? this.selectedAgentId : "选择 Agent";
+  }
+
+  private deviceTrailingStatus(dev: ListDevicesResponseDeviceRecord): string {
+    if (dev.presence !== "online") {
+      return "离线";
+    }
+    if (AppStore.getInstance().isDeviceDowngraded(dev)) {
+      return "安全异常";
+    }
+    if (dev.modeHint === "encrypted") {
+      return AppStore.getInstance().isDevicePaired(dev.id) ? "已加密" : "待配对";
+    }
+    return "在线";
+  }
+
+  private isDeviceStatusWarning(dev: ListDevicesResponseDeviceRecord): boolean {
+    if (dev.presence !== "online") {
+      return false;
+    }
+    if (AppStore.getInstance().isDeviceDowngraded(dev)) {
+      return true;
+    }
+    return dev.modeHint === "encrypted" && !AppStore.getInstance().isDevicePaired(dev.id);
   }
 
   private async pickDevice(deviceId: string): Promise<void> {
@@ -126,6 +174,11 @@ export struct NewSessionView {
       this.createError = "请先选择要运行的 Agent";
       return;
     }
+    if (AppStore.getInstance().isPreviewMode()) {
+      this.draftText = "";
+      AppStore.getInstance().showToast("本地预览模式：已在演示会话中创建任务");
+      return;
+    }
     this.isCreating = true;
     this.createError = "";
     const text: string = this.draftText;
@@ -145,31 +198,62 @@ export struct NewSessionView {
   }
 
   @Builder
-  private buildWireframeCapsule(label: string, value: string, onTap: () => void) {
-    Row({ space: 6 }) {
-      Text(label)
-        .fontSize(12)
-        .fontColor(AppTheme.secondaryText(this.isDark()))
-      Text(value)
-        .fontSize(13)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(AppTheme.primaryText(this.isDark()))
+  private buildDeviceRow(dev: ListDevicesResponseDeviceRecord) {
+    Row({ space: 12 }) {
+      Column() {
+        DeviceStatusIcon({
+          deviceId: dev.id,
+          customColor: dev.color ?? "",
+          presence: dev.presence,
+          modeHint: dev.modeHint,
+          isPaired: AppStore.getInstance().isDevicePaired(dev.id),
+          isDowngraded: AppStore.getInstance().isDeviceDowngraded(dev),
+          isDark: this.isDark(),
+        })
+      }
+      .width(22)
+      .alignItems(HorizontalAlign.Center)
+
+      Text(dev.name)
+        .fontSize(16)
+        .fontWeight(dev.id === this.selectedDeviceId ? FontWeight.Medium : FontWeight.Regular)
+        .fontColor(
+          dev.presence === "online"
+            ? AppTheme.primaryText(this.isDark())
+            : AppTheme.secondaryText(this.isDark()),
+        )
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .constraintSize({ maxWidth: 160 })
-      AppSymbol({
-        name: "chevron.down",
-        iconSize: 12,
-        iconColor: AppTheme.tertiaryText(this.isDark()),
-      })
+        .layoutWeight(1)
+
+      Text(this.deviceTrailingStatus(dev))
+        .fontSize(14)
+        .fontColor(
+          this.isDeviceStatusWarning(dev)
+            ? AppTheme.STATUS_WARNING
+            : AppTheme.secondaryText(this.isDark()),
+        )
+
+      if (dev.id === this.selectedDeviceId) {
+        AppSymbol({
+          name: "checkmark",
+          iconSize: 16,
+          iconColor: AppTheme.primaryText(this.isDark()),
+        })
+      }
     }
-    .height(34)
-    .padding({ left: 12, right: 12 })
-    .borderRadius(17)
-    .backgroundColor(Color.Transparent)
-    .border({ width: 0.8, color: AppTheme.borderStrong(this.isDark()) })
+    .width("100%")
+    .height(50)
+    .padding({ left: 16, right: 16 })
+    .opacity(dev.presence === "online" ? 1.0 : 0.62)
     .alignItems(VerticalAlign.Center)
-    .onClick(() => onTap())
+    .onClick(() => {
+      if (dev.presence !== "online") {
+        return;
+      }
+      this.pickerOpen = false;
+      this.pickDevice(dev.id);
+    })
   }
 
   @Builder
@@ -183,72 +267,67 @@ export struct NewSessionView {
         },
       })
       Scroll() {
-        Column({ space: 6 }) {
+        Column({ space: 14 }) {
           if (AppStore.getInstance().devices.length === 0) {
-            Text("当前账号下还没有已连接的工作设备。")
-              .fontSize(14)
-              .fontColor(AppTheme.secondaryText(this.isDark()))
-              .padding(20)
+            GroupedSection({ isDark: this.isDark() }) {
+              Text("当前账号下还没有已连接的工作设备。")
+                .fontSize(15)
+                .fontColor(AppTheme.secondaryText(this.isDark()))
+                .padding(16)
+            }
           } else {
-            ForEach(
-              AppStore.getInstance().devices,
-              (dev: ListDevicesResponseDeviceRecord) => {
-                Row({ space: 12 }) {
-                  DeviceStatusIcon({
-                    deviceId: dev.id,
-                    customColor: dev.color ?? "",
-                    presence: dev.presence,
-                    modeHint: dev.modeHint,
-                    isPaired: AppStore.getInstance().isDevicePaired(dev.id),
-                    isDowngraded: AppStore.getInstance().isDeviceDowngraded(dev),
-                    isDark: this.isDark(),
-                  })
-                  Column({ space: 2 }) {
-                    Text(dev.name)
-                      .fontSize(15)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(AppTheme.primaryText(this.isDark()))
-                    Text(dev.presence === "online" ? dev.platform + " · 在线" : dev.platform + " · 离线")
-                      .fontSize(12)
-                      .fontColor(AppTheme.secondaryText(this.isDark()))
-                  }
-                  .layoutWeight(1)
-                  .alignItems(HorizontalAlign.Start)
-
-                  if (dev.id === this.selectedDeviceId) {
-                    AppSymbol({
-                      name: "checkmark",
-                      iconSize: 16,
-                      iconColor: AppTheme.primaryText(this.isDark()),
-                    })
-                  }
-                }
-                .width("100%")
-                .padding({ left: 16, right: 16, top: 12, bottom: 12 })
-                .borderRadius(14)
-                .backgroundColor(
-                  dev.id === this.selectedDeviceId
-                    ? AppTheme.sidebarSelectionFill(this.isDark())
-                    : AppTheme.cardFill(this.isDark()),
+            if (this.onlineDevices().length > 0) {
+              GroupedSection({
+                header: this.offlineDevices().length > 0 ? "在线设备" : "",
+                isDark: this.isDark(),
+              }) {
+                ForEach(
+                  this.onlineDevices(),
+                  (dev: ListDevicesResponseDeviceRecord, idx: number) => {
+                    Column() {
+                      if (idx > 0) {
+                        GroupedDivider({ isDark: this.isDark() })
+                      }
+                      this.buildDeviceRow(dev)
+                    }
+                  },
+                  (dev: ListDevicesResponseDeviceRecord) => dev.id,
                 )
-                .onClick(() => {
-                  this.pickerOpen = false;
-                  this.pickDevice(dev.id);
-                })
-              },
-              (dev: ListDevicesResponseDeviceRecord) => dev.id,
-            )
+              }
+            }
+
+            if (this.offlineDevices().length > 0) {
+              GroupedSection({
+                header: this.onlineDevices().length > 0 ? "离线设备" : "设备",
+                isDark: this.isDark(),
+              }) {
+                ForEach(
+                  this.offlineDevices(),
+                  (dev: ListDevicesResponseDeviceRecord, idx: number) => {
+                    Column() {
+                      if (idx > 0) {
+                        GroupedDivider({ isDark: this.isDark() })
+                      }
+                      this.buildDeviceRow(dev)
+                    }
+                  },
+                  (dev: ListDevicesResponseDeviceRecord) => dev.id,
+                )
+              }
+            }
           }
         }
         .width("100%")
-        .padding({ left: 16, right: 16, top: 8, bottom: 32 })
+        .padding({ left: 16, right: 16, top: 6, bottom: 32 })
       }
       .align(Alignment.TopStart)
       .layoutWeight(1)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
     }
     .width("100%")
     .height("100%")
-    .backgroundColor(AppTheme.appBackground(this.isDark()))
+    .backgroundColor(AppTheme.groupedCanvas(this.isDark()))
   }
 
   @Builder
@@ -262,84 +341,105 @@ export struct NewSessionView {
         },
       })
       Scroll() {
-        Column({ space: 6 }) {
+        Column({ space: 14 }) {
           if (this.loadingAgents) {
-            Row({ space: 10 }) {
-              LoadingProgress()
-                .width(18)
-                .height(18)
-                .color(AppTheme.secondaryText(this.isDark()))
-              Text("正在获取设备上的 Agent 列表…")
-                .fontSize(14)
-                .fontColor(AppTheme.secondaryText(this.isDark()))
+            GroupedSection({ isDark: this.isDark() }) {
+              Row({ space: 10 }) {
+                LoadingProgress()
+                  .width(18)
+                  .height(18)
+                  .color(AppTheme.secondaryText(this.isDark()))
+                Text("正在获取设备上的 Agent 列表…")
+                  .fontSize(15)
+                  .fontColor(AppTheme.secondaryText(this.isDark()))
+              }
+              .padding(16)
             }
-            .padding(20)
           } else if (this.agentsError.length > 0) {
-            Text(this.agentsError)
-              .fontSize(14)
-              .fontColor(AppTheme.danger(this.isDark()))
-              .padding(20)
+            GroupedSection({ isDark: this.isDark() }) {
+              Text(this.agentsError)
+                .fontSize(14)
+                .fontColor(AppTheme.danger(this.isDark()))
+                .padding(16)
+            }
           } else if (this.agents.length === 0) {
-            Text("该设备暂未发现可用的 Agent。")
-              .fontSize(14)
-              .fontColor(AppTheme.secondaryText(this.isDark()))
-              .padding(20)
+            GroupedSection({ isDark: this.isDark() }) {
+              Text("该设备暂未发现可用的 Agent。")
+                .fontSize(15)
+                .fontColor(AppTheme.secondaryText(this.isDark()))
+                .padding(16)
+            }
           } else {
-            ForEach(
-              this.agents,
-              (ag: AgentsListResponseAgentInfo) => {
-                Row({ space: 12 }) {
-                  SessionAgentIcon({
-                    agent: ag.agentId,
-                    iconSize: 18,
-                    iconColor: AppTheme.primaryText(this.isDark()),
-                  })
-                  Column({ space: 2 }) {
-                    Text(ag.name)
-                      .fontSize(15)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(AppTheme.primaryText(this.isDark()))
-                    Text(ag.protocol.toUpperCase() + (ag.version !== null ? " · " + ag.version : ""))
-                      .fontSize(12)
-                      .fontColor(AppTheme.secondaryText(this.isDark()))
-                  }
-                  .layoutWeight(1)
-                  .alignItems(HorizontalAlign.Start)
+            GroupedSection({
+              header: this.selectedDevice()?.name ?? "",
+              isDark: this.isDark(),
+            }) {
+              ForEach(
+                this.agents,
+                (ag: AgentsListResponseAgentInfo, idx: number) => {
+                  Column() {
+                    if (idx > 0) {
+                      GroupedDivider({ isDark: this.isDark() })
+                    }
+                    Row({ space: 12 }) {
+                      Column() {
+                        SessionAgentIcon({
+                          agent: ag.agentId,
+                          iconSize: 20,
+                          iconColor: AppTheme.primaryText(this.isDark()),
+                        })
+                      }
+                      .width(22)
+                      .alignItems(HorizontalAlign.Center)
 
-                  if (ag.agentId === this.selectedAgentId) {
-                    AppSymbol({
-                      name: "checkmark",
-                      iconSize: 16,
-                      iconColor: AppTheme.primaryText(this.isDark()),
+                      Text(ag.name)
+                        .fontSize(16)
+                        .fontWeight(ag.agentId === this.selectedAgentId ? FontWeight.Medium : FontWeight.Regular)
+                        .fontColor(AppTheme.primaryText(this.isDark()))
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .layoutWeight(1)
+
+                      if (ag.version !== null && ag.version.length > 0) {
+                        Text("v" + ag.version)
+                          .fontSize(14)
+                          .fontColor(AppTheme.secondaryText(this.isDark()))
+                      }
+
+                      if (ag.agentId === this.selectedAgentId) {
+                        AppSymbol({
+                          name: "checkmark",
+                          iconSize: 16,
+                          iconColor: AppTheme.primaryText(this.isDark()),
+                        })
+                      }
+                    }
+                    .width("100%")
+                    .height(50)
+                    .padding({ left: 16, right: 16 })
+                    .alignItems(VerticalAlign.Center)
+                    .onClick(() => {
+                      this.selectedAgentId = ag.agentId;
+                      this.pickerOpen = false;
                     })
                   }
-                }
-                .width("100%")
-                .padding({ left: 16, right: 16, top: 12, bottom: 12 })
-                .borderRadius(14)
-                .backgroundColor(
-                  ag.agentId === this.selectedAgentId
-                    ? AppTheme.sidebarSelectionFill(this.isDark())
-                    : AppTheme.cardFill(this.isDark()),
-                )
-                .onClick(() => {
-                  this.selectedAgentId = ag.agentId;
-                  this.pickerOpen = false;
-                })
-              },
-              (ag: AgentsListResponseAgentInfo) => ag.agentId,
-            )
+                },
+                (ag: AgentsListResponseAgentInfo) => ag.agentId,
+              )
+            }
           }
         }
         .width("100%")
-        .padding({ left: 16, right: 16, top: 8, bottom: 32 })
+        .padding({ left: 16, right: 16, top: 6, bottom: 32 })
       }
       .align(Alignment.TopStart)
       .layoutWeight(1)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
     }
     .width("100%")
     .height("100%")
-    .backgroundColor(AppTheme.appBackground(this.isDark()))
+    .backgroundColor(AppTheme.groupedCanvas(this.isDark()))
   }
 
   @Builder
@@ -352,78 +452,118 @@ export struct NewSessionView {
           this.pickerOpen = false;
         },
       })
-      Column({ space: 16 }) {
-        Row() {
-          Text("默认（临时会话）")
-            .fontSize(15)
-            .fontColor(AppTheme.primaryText(this.isDark()))
-            .layoutWeight(1)
-          if (this.selectedCwd.length === 0) {
-            AppSymbol({
-              name: "checkmark",
-              iconSize: 16,
-              iconColor: AppTheme.primaryText(this.isDark()),
+      Scroll() {
+        Column({ space: 14 }) {
+          GroupedSection({ isDark: this.isDark() }) {
+            Row({ space: 12 }) {
+              Column() {
+                AppSymbol({
+                  name: "bubble.left",
+                  iconSize: 18,
+                  iconColor: AppTheme.mutedForeground(this.isDark()),
+                })
+              }
+              .width(22)
+              .alignItems(HorizontalAlign.Center)
+
+              Text("不选择项目")
+                .fontSize(16)
+                .fontWeight(this.selectedCwd.length === 0 ? FontWeight.Medium : FontWeight.Regular)
+                .fontColor(AppTheme.primaryText(this.isDark()))
+                .layoutWeight(1)
+
+              if (this.selectedCwd.length === 0) {
+                AppSymbol({
+                  name: "checkmark",
+                  iconSize: 16,
+                  iconColor: AppTheme.primaryText(this.isDark()),
+                })
+              }
+            }
+            .width("100%")
+            .height(50)
+            .padding({ left: 16, right: 16 })
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => {
+              this.selectedCwd = "";
+              this.pickerOpen = false;
             })
+
+            GroupedDivider({ isDark: this.isDark() })
+
+            Row({ space: 12 }) {
+              Column() {
+                AppSymbol({
+                  name: "folder",
+                  iconSize: 18,
+                  iconColor: AppTheme.mutedForeground(this.isDark()),
+                })
+              }
+              .width(22)
+              .alignItems(HorizontalAlign.Center)
+
+              Text("用户主目录 (~)")
+                .fontSize(16)
+                .fontWeight(this.selectedCwd === "~" ? FontWeight.Medium : FontWeight.Regular)
+                .fontColor(AppTheme.primaryText(this.isDark()))
+                .layoutWeight(1)
+
+              if (this.selectedCwd === "~") {
+                AppSymbol({
+                  name: "checkmark",
+                  iconSize: 16,
+                  iconColor: AppTheme.primaryText(this.isDark()),
+                })
+              }
+            }
+            .width("100%")
+            .height(50)
+            .padding({ left: 16, right: 16 })
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => {
+              this.selectedCwd = "~";
+              this.pickerOpen = false;
+            })
+          }
+
+          GroupedSection({ header: "自定义路径", isDark: this.isDark() }) {
+            Column({ space: 14 }) {
+              UnderlinedTextField({
+                label: "目录路径",
+                placeholder: "/Users/name/project",
+                value: $customDirInput,
+                isDark: this.isDark(),
+                onSubmitAction: () => {
+                  this.selectedCwd = this.customDirInput.trim();
+                  this.pickerOpen = false;
+                },
+              })
+
+              Button("使用该路径", { type: ButtonType.Capsule })
+                .width("100%")
+                .height(44)
+                .backgroundColor(AppTheme.primaryControlBackground(this.isDark()))
+                .fontColor(AppTheme.primaryControlForeground(this.isDark()))
+                .onClick(() => {
+                  this.selectedCwd = this.customDirInput.trim();
+                  this.pickerOpen = false;
+                })
+            }
+            .width("100%")
+            .padding(16)
           }
         }
         .width("100%")
-        .padding(14)
-        .borderRadius(14)
-        .backgroundColor(AppTheme.cardFill(this.isDark()))
-        .onClick(() => {
-          this.selectedCwd = "";
-          this.pickerOpen = false;
-        })
-
-        Row() {
-          Text("用户主目录 (~)")
-            .fontSize(15)
-            .fontColor(AppTheme.primaryText(this.isDark()))
-            .layoutWeight(1)
-          if (this.selectedCwd === "~") {
-            AppSymbol({
-              name: "checkmark",
-              iconSize: 16,
-              iconColor: AppTheme.primaryText(this.isDark()),
-            })
-          }
-        }
-        .width("100%")
-        .padding(14)
-        .borderRadius(14)
-        .backgroundColor(AppTheme.cardFill(this.isDark()))
-        .onClick(() => {
-          this.selectedCwd = "~";
-          this.pickerOpen = false;
-        })
-
-        UnderlinedTextField({
-          label: "自定义路径",
-          placeholder: "/Users/name/project",
-          value: $customDirInput,
-          isDark: this.isDark(),
-          onSubmitAction: () => {
-            this.selectedCwd = this.customDirInput.trim();
-            this.pickerOpen = false;
-          },
-        })
-
-        Button("使用该路径", { type: ButtonType.Capsule })
-          .width("100%")
-          .height(44)
-          .backgroundColor(AppTheme.primaryControlBackground(this.isDark()))
-          .fontColor(AppTheme.primaryControlForeground(this.isDark()))
-          .onClick(() => {
-            this.selectedCwd = this.customDirInput.trim();
-            this.pickerOpen = false;
-          })
+        .padding({ left: 16, right: 16, top: 6, bottom: 32 })
       }
-      .width("100%")
-      .padding({ left: 20, right: 20, top: 8, bottom: 32 })
+      .align(Alignment.TopStart)
+      .layoutWeight(1)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
     }
     .width("100%")
     .height("100%")
-    .backgroundColor(AppTheme.appBackground(this.isDark()))
+    .backgroundColor(AppTheme.groupedCanvas(this.isDark()))
   }
 
   @Builder
@@ -588,17 +728,24 @@ export struct NewSessionView {
       .padding({ left: 20, right: 20, top: 72 })
       .alignItems(HorizontalAlign.Center)
 
-      // Bottom Floating Liquid Glass Composer
-      FloatingChatComposer({
+      // Bottom Plan B Floating Liquid Glass Morphing Composer
+      ChatComposer({
         draftText: $draftText,
-        placeholder: "描述你想让 Agent 完成的任务…",
+        placeholder: "询问 " + this.selectedAgentLabel() + "…",
+        agentLabel: this.selectedAgentLabel(),
         sending: this.isCreating,
+        streaming: false,
         showScrollToBottom: false,
+        showContextRing: false,
+        contextLimitK: 0,
         bottomInsetVp: this.bottomInsetVp,
         keyboardVp: this.keyboardVp,
         isDark: this.isDark(),
         onSend: () => {
           this.handleCreateSession();
+        },
+        onAttachmentAction: (kind: string) => {
+          AppStore.getInstance().showToast("已选择插入方式：" + kind);
         },
       })
     }
@@ -614,7 +761,7 @@ export struct NewSessionView {
         topRight: AppMetrics.SHEET_PHONE_CORNER_RADIUS,
       },
       maskColor: this.isDark() ? "#B0000000" : "#44000000",
-      backgroundColor: AppTheme.appBackground(this.isDark()),
+      backgroundColor: AppTheme.groupedCanvas(this.isDark()),
       onDisappear: () => {
         this.pickerOpen = false;
       },

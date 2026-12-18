@@ -1,6 +1,6 @@
 import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from "@kit.AbilityKit";
 import { hilog } from "@kit.PerformanceAnalysisKit";
-import { uiMaterial, window } from "@kit.ArkUI";
+import { KeyboardAvoidMode, uiMaterial, window } from "@kit.ArkUI";
 import { hdsMaterial } from "@kit.UIDesignKit";
 import { webview } from "@kit.ArkWeb";
 import { AppStore } from "../state/AppStore";
@@ -85,6 +85,13 @@ export default class EntryAbility extends UIAbility {
     });
 
     const uiCtx = win.getUIContext();
+    try {
+      // Disable crude whole-window OFFSET pan so FloatingTopBar stays rock-solid pinned at top
+      // while ChatComposer tracks `aa_keyboard_vp` directly above the soft keyboard (1:1 iOS behavior).
+      uiCtx.setKeyboardAvoidMode(KeyboardAvoidMode.NONE);
+    } catch (kbErr) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, "setKeyboardAvoidMode err: %{public}s", String(kbErr));
+    }
     try {
       uiCtx.getFont().registerFont({
         familyName: "Caveat",
