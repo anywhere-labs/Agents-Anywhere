@@ -20,6 +20,12 @@
   overflow-wrap: anywhere;
 }
 
+/* Override BrandWordmark's utility size class cleanly on the welcome display heading. */
+.onboarding-viewport .onboarding-welcome-wordmark {
+  display: block;
+  font-size: clamp(40px, 4.4vw, 66px);
+}
+
 @layer components {
   .onboarding-shell {
     display: flex;
@@ -37,11 +43,23 @@
     padding: 0 clamp(24px, 5vw, 72px) 32px;
   }
 
+  /* Allow the welcome showcase to bleed cleanly past the right viewport edge while
+     keeping the left copy aligned with the standard 1440px container. */
+  .onboarding-body:has([data-slide="welcome"]) {
+    max-width: none;
+    padding-right: 0;
+    padding-left: max(clamp(24px, 5vw, 72px), calc((100dvw - 1440px) / 2 + 72px));
+  }
+
   .onboarding-main {
     display: flex;
     flex: 1;
     align-items: center;
     padding: 48px clamp(0px, 3vw, 48px);
+  }
+
+  .onboarding-body:has([data-slide="welcome"]) .onboarding-main {
+    padding-right: 0;
   }
 
   .slide-page {
@@ -77,8 +95,14 @@
   }
 
   .slide-layout[data-slide="welcome"].slide-layout-with-panel {
-    grid-template-columns: minmax(0, 0.84fr) minmax(380px, 1.24fr);
-    column-gap: clamp(32px, 4.5vw, 72px);
+    grid-template-columns: minmax(320px, min(470px, 37vw)) minmax(0, 1fr);
+    grid-template-rows: 1fr auto auto 1fr;
+    grid-template-areas:
+      ". panel"
+      "copy panel"
+      "actions panel"
+      ". panel";
+    column-gap: clamp(24px, 3vw, 52px);
   }
 
   .slide-layout-with-panel > .slide-copy {
@@ -98,21 +122,51 @@
     margin: 0;
     display: flex;
     align-items: center;
-    justify-content: flex-end;
+    justify-content: flex-start;
     width: 100%;
+    padding-left: clamp(56px, 6.2vw, 108px);
+    padding-bottom: clamp(12px, 1.8vw, 24px);
   }
 
-  .onboarding-welcome-shot {
+  .onboarding-welcome-stage {
+    position: relative;
+    flex: none;
+    width: max(clamp(740px, 65vw, 1060px), calc(100% + 180px));
+    user-select: none;
+  }
+
+  .onboarding-welcome-mac {
+    position: relative;
+    z-index: 1;
     display: block;
     width: 100%;
-    max-width: 740px;
     height: auto;
-    user-select: none;
+    aspect-ratio: 1600 / 966;
     filter: drop-shadow(0 28px 56px rgba(0, 0, 0, 0.16));
   }
 
-  .dark .onboarding-welcome-shot {
+  .dark .onboarding-welcome-mac {
     filter: none;
+  }
+
+  .onboarding-welcome-duo {
+    position: absolute;
+    left: -11.5%;
+    bottom: -4.5%;
+    z-index: 2;
+    display: block;
+    width: 47%;
+    height: auto;
+    aspect-ratio: 1500 / 1090;
+    filter:
+      drop-shadow(0 22px 42px rgba(0, 0, 0, 0.28))
+      drop-shadow(0 6px 14px rgba(0, 0, 0, 0.16));
+  }
+
+  .dark .onboarding-welcome-duo {
+    filter:
+      drop-shadow(0 24px 48px rgba(0, 0, 0, 0.76))
+      drop-shadow(0 6px 18px rgba(0, 0, 0, 0.52));
   }
 
   .onboarding-panel-plain {
@@ -155,6 +209,20 @@
     font-weight: 500;
     letter-spacing: -0.055em;
     line-height: 1.16;
+  }
+
+  .slide-title-with-brand {
+    font-size: clamp(36px, 4.2vw, 60px);
+    letter-spacing: -0.045em;
+    line-height: 1.15;
+  }
+
+  .slide-title-brand {
+    display: block;
+    margin-top: 0.24em;
+    padding-bottom: 0.16em;
+    line-height: 1;
+    letter-spacing: 0;
   }
 
   .slide-title:focus {
@@ -250,7 +318,13 @@
 }
 
 @media (max-width: 899px) {
-  .onboarding-main {
+  .onboarding-body:has([data-slide="welcome"]) {
+    max-width: 1440px;
+    padding: 0 clamp(24px, 5vw, 72px) 32px;
+  }
+
+  .onboarding-main,
+  .onboarding-body:has([data-slide="welcome"]) .onboarding-main {
     padding-inline: 4px;
     padding-block: 32px;
   }
@@ -262,6 +336,7 @@
   .slide-layout-with-panel,
   .slide-layout[data-slide="welcome"].slide-layout-with-panel {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
     grid-template-areas: "copy" "panel" "actions";
   }
 
@@ -271,10 +346,21 @@
 
   .onboarding-welcome-media {
     justify-content: center;
+    padding-left: 0;
+    padding-bottom: 0;
   }
 
-  .onboarding-welcome-shot {
+  .onboarding-welcome-stage {
+    width: 100%;
     max-width: 560px;
+    padding-left: 6%;
+    padding-bottom: 6%;
+  }
+
+  .onboarding-welcome-duo {
+    left: 0;
+    bottom: 0;
+    width: 46%;
   }
 
   .onboarding-panel-plain {
@@ -290,23 +376,42 @@
     font-size: clamp(36px, 6.8vw, 56px);
   }
 
+  .slide-title-with-brand {
+    font-size: clamp(32px, 5.8vw, 48px);
+  }
+
+  .onboarding-viewport .onboarding-welcome-wordmark {
+    font-size: clamp(36px, 6.6vw, 56px);
+  }
+
   .slide-title-english {
     font-size: clamp(56px, 10vw, 84px);
   }
 }
 
 @media (max-width: 599px) {
-  .onboarding-body {
+  .onboarding-body,
+  .onboarding-body:has([data-slide="welcome"]) {
     padding: 0 20px 24px;
   }
 
-  .onboarding-main {
+  .onboarding-main,
+  .onboarding-body:has([data-slide="welcome"]) .onboarding-main {
     padding: 24px 0;
   }
 
   .slide-title {
     font-size: clamp(32px, 8.8vw, 46px);
     letter-spacing: -0.055em;
+  }
+
+  .slide-title-with-brand {
+    font-size: clamp(28px, 7.6vw, 40px);
+    letter-spacing: -0.045em;
+  }
+
+  .onboarding-viewport .onboarding-welcome-wordmark {
+    font-size: clamp(32px, 8.8vw, 44px);
   }
 
   .slide-title-english {

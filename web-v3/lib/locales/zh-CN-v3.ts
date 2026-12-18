@@ -1168,8 +1168,10 @@ export const zhCNV3: Record<keyof typeof enV3, string> = {
   "onboarding.step.account": "登录账号",
   "onboarding.step.complete": "一切就绪",
   "onboarding.welcomeTitle": "欢迎来到\nAgents Anywhere",
+  "onboarding.welcomeHeading": "欢迎来到",
   "onboarding.welcomeDesc": "与 Agent 共事，更简单的方式。\n本机即用，跨端随行。",
   "onboarding.welcomePreviewAlt": "MacBook Pro 上的 Agents Anywhere 桌面工作台界面",
+  "onboarding.welcomeDuoPreviewAlt": "折叠屏设备上的 Agents Anywhere 移动端界面",
   "onboarding.supportedAgents": "支持的智能体",
   "onboarding.startSetup": "开始使用",
   "onboarding.skip": "跳过引导",
@@ -1195,8 +1197,8 @@ export const zhCNV3: Record<keyof typeof enV3, string> = {
   "onboarding.agentReady": "已安装并就绪",
   "onboarding.curatedNpmDesc": "npm 一键托管安装（自动择优镜像）",
   "onboarding.curatedNpmAction": "npm 一键安装",
-  "onboarding.curatedDshDesc": "dshdesktop.cn 直连下载安装",
-  "onboarding.curatedDshAction": "下载安装",
+  "onboarding.curatedDshDesc": "前往 dshdesktop.cn 官网下载",
+  "onboarding.curatedDshAction": "前往官网",
   "onboarding.curatedDshOpenedHint": "下载安装后，在 DSH Next 插件页开启「Agents Anywhere」开关即可自动识别。",
   "onboarding.curatedAgyDesc": "官方脚本一键安装",
   "onboarding.curatedAgyAction": "一键安装",
@@ -1306,8 +1308,8 @@ export const zhCNV3: Record<keyof typeof enV3, string> = {
 
   // DSH 直连下载辅助文案
   "install.dsh.downloadTitle": "下载 DeepSeek Harness 桌面版",
-  "install.dsh.downloadDesc": "尚未安装时，可直接下载安装包；安装后在 DSH Next 插件页开启「Agents Anywhere」开关即可。",
-  "install.dsh.downloadAction": "直连下载安装",
+  "install.dsh.downloadDesc": "尚未安装时，可前往官网下载安装包；安装后在 DSH Next 插件页开启「Agents Anywhere」开关即可。",
+  "install.dsh.downloadAction": "前往官网下载",
 
   // 统一加载 / 错误 / 重试状态
   "devices.connectFailed": "无法连接到这台设备",

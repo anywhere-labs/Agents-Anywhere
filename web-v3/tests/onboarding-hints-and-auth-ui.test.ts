@@ -180,11 +180,13 @@ describe("WorkbenchHint auto-rotation, Got it, and first-close dialog rules", ()
 })
 
 describe("Part 1 UI guardrails: /new zero-login-prompt, Device Agents auth badges, two-section AgentSignInDialog & DSH download", () => {
-  it("resolves official DSH direct download URLs per OS", () => {
-    expect(resolveDshDownloadUrl("darwin")).toBe(DSH_DOWNLOAD_MAC_URL)
-    expect(resolveDshDownloadUrl("macOS 15")).toBe(DSH_DOWNLOAD_MAC_URL)
-    expect(resolveDshDownloadUrl("win32")).toBe(DSH_DOWNLOAD_WINDOWS_URL)
-    expect(resolveDshDownloadUrl("Windows_NT")).toBe(DSH_DOWNLOAD_WINDOWS_URL)
+  it("resolves official DSH website URL across all operating systems", () => {
+    expect(DSH_DOWNLOAD_MAC_URL).toContain("dshdesktop.cn")
+    expect(DSH_DOWNLOAD_WINDOWS_URL).toContain("dshdesktop.cn")
+    expect(resolveDshDownloadUrl("darwin")).toBe(DSH_WEBSITE_URL)
+    expect(resolveDshDownloadUrl("macOS 15")).toBe(DSH_WEBSITE_URL)
+    expect(resolveDshDownloadUrl("win32")).toBe(DSH_WEBSITE_URL)
+    expect(resolveDshDownloadUrl("Windows_NT")).toBe(DSH_WEBSITE_URL)
     expect(resolveDshDownloadUrl("linux")).toBe(DSH_WEBSITE_URL)
   })
 

@@ -9,6 +9,7 @@ export function SlideFrame({
   backAction,
   kicker,
   title,
+  titleBrand,
   titleSuffix,
   description,
   details,
@@ -21,6 +22,8 @@ export function SlideFrame({
   backAction?: ReactNode
   kicker?: string
   title: string
+  /** Optional brand wordmark rendered as the second line inside `<h1>`. */
+  titleBrand?: ReactNode
   titleSuffix?: ReactNode
   description: string
   details?: ReactNode
@@ -28,7 +31,8 @@ export function SlideFrame({
   actions: ReactNode
   englishTitle?: boolean
 }) {
-  const descriptionDelay = Math.min(revealEnd(title, 120) - 90, 260)
+  const brandDelay = Math.min(revealEnd(title, 120) - 240, 220)
+  const descriptionDelay = titleBrand ? Math.max(brandDelay + 140, 320) : Math.min(revealEnd(title, 120) - 90, 260)
   const detailDelay = Math.min(revealEnd(description, descriptionDelay) - 30, 420)
 
   return (
@@ -48,14 +52,30 @@ export function SlideFrame({
             {kicker}
           </p>
         )}
-        <RevealText
-          as="h1"
-          id={`${id}-title`}
-          text={title}
-          delay={120}
-          suffix={titleSuffix}
-          className={cn("slide-title", englishTitle && "slide-title-english")}
-        />
+        {titleBrand ? (
+          <h1
+            id={`${id}-title`}
+            tabIndex={-1}
+            className={cn("slide-title slide-title-with-brand", englishTitle && "slide-title-english")}
+          >
+            <RevealText as="span" text={title} delay={120} suffix={titleSuffix} className="block" />
+            <span
+              className="slide-title-brand reveal-detail"
+              style={{ "--reveal-delay": `${brandDelay}ms` } as CSSProperties}
+            >
+              {titleBrand}
+            </span>
+          </h1>
+        ) : (
+          <RevealText
+            as="h1"
+            id={`${id}-title`}
+            text={title}
+            delay={120}
+            suffix={titleSuffix}
+            className={cn("slide-title", englishTitle && "slide-title-english")}
+          />
+        )}
         <RevealText text={description} delay={descriptionDelay} className="slide-description" />
         {details && (
           <div
