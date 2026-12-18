@@ -1145,10 +1145,6 @@ fun ConversationPanelSheet(
         val config = LocalConfiguration.current
         val density = LocalDensity.current
         val haptics = LocalHapticFeedback.current
-        // Disjoint static monochrome backdrop for `[+ ×]` and `TerminalExtraKeysBar`: preserves the
-        // exact AGSL Liquid Glass shader (bevel, specular rim, frost tint, press grow) without ever
-        // recording `SheetWV` into a live `layerBackdrop` offscreen texture.
-        val staticPanelBackdrop = if (LocalGlassMode.current == GlassMode.Blur) rememberLayerBackdrop() else null
 
         val activeTab = sheetBridge.barSubtitle?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: current.tab
         val showTerminalExtraKeys = activeTab == "terminal"
@@ -1215,16 +1211,10 @@ fun ConversationPanelSheet(
             }
         }
 
-        CompositionLocalProvider(LocalWebBackdrop provides staticPanelBackdrop) {
+        // Provide `LocalWebBackdrop = null` so `[+ ×]` and `TerminalExtraKeysBar` use zero-FBO
+        // analytical `staticLiquidGlass` without recording `SheetWV` or a full-screen static FBO.
+        CompositionLocalProvider(LocalWebBackdrop provides null) {
             Box(Modifier.fillMaxSize().background(UIKit.colors.background)) {
-                if (staticPanelBackdrop != null) {
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .layerBackdrop(staticPanelBackdrop)
-                            .background(UIKit.colors.background),
-                    )
-                }
                 WebViewHost(
                     bridge = sheetBridge,
                     owner = "panel:${current.deviceId}:${current.sessionId}",

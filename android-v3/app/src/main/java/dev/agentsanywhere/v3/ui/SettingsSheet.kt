@@ -107,6 +107,7 @@ import dev.anywherelabs.uikit.rememberNavigationStack
 import dev.anywherelabs.uikit.glass
 import dev.anywherelabs.uikit.pressable
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.net.URI
 import java.time.Duration
@@ -259,6 +260,9 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
 
         LaunchedEffect(visible, signedIn) {
             if (!visible || signedIn == null) return@LaunchedEffect
+            // Defer non-urgent background metadata refresh past the 380ms sheet entry spring so
+            // network responses never trigger a mid-slide recomposition of `SettingsRootPage`.
+            delay(380L)
             launch { state.ensureServerWebOriginLoaded(signedIn.serverUrl) }
             runCatching { state.fetchDriveQuota() }.onSuccess { q ->
                 driveQuota = q
@@ -484,7 +488,7 @@ private fun SettingsRootPage(
     val c = UIKit.colors
     val context = LocalContext.current
     val trustedCount = remember(state.trustStoreRevision) { state.trustStore.all().size }
-    val notifGranted = state.liveUpdates.hasNotificationPermission()
+    val notifGranted = remember(state.pushState) { state.liveUpdates.hasNotificationPermission() }
     val availability = state.pushState.availability(
         userEnabled = state.pushEnabled && state.privacyConsented,
         osPermissionGranted = notifGranted,
