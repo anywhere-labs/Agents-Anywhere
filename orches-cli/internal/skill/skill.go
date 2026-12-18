@@ -64,6 +64,62 @@ var Targets = []TargetDef{
 		SkillDir:      func(h string) string { return filepath.Join(h, ".config", "opencode", "skills", SkillName) },
 		AlwaysInstall: false,
 	},
+	{
+		ID:            "gemini",
+		Label:         "Gemini CLI & Antigravity (~/.gemini/skills)",
+		DetectDir:     func(h string) string { return filepath.Join(h, ".gemini") },
+		SkillDir:      func(h string) string { return filepath.Join(h, ".gemini", "skills", SkillName) },
+		AlwaysInstall: false,
+	},
+	{
+		ID:            "qwen",
+		Label:         "Qwen Code (~/.qwen/skills)",
+		DetectDir:     func(h string) string { return filepath.Join(h, ".qwen") },
+		SkillDir:      func(h string) string { return filepath.Join(h, ".qwen", "skills", SkillName) },
+		AlwaysInstall: false,
+	},
+	{
+		ID:            "workbuddy",
+		Label:         "WorkBuddy (~/.workbuddy/skills)",
+		DetectDir:     func(h string) string { return filepath.Join(h, ".workbuddy") },
+		SkillDir:      func(h string) string { return filepath.Join(h, ".workbuddy", "skills", SkillName) },
+		AlwaysInstall: false,
+	},
+	{
+		ID:            "codebuddy",
+		Label:         "CodeBuddy (~/.codebuddy/skills)",
+		DetectDir:     func(h string) string { return filepath.Join(h, ".codebuddy") },
+		SkillDir:      func(h string) string { return filepath.Join(h, ".codebuddy", "skills", SkillName) },
+		AlwaysInstall: false,
+	},
+	{
+		ID:            "pi",
+		Label:         "Pi (~/.pi/agent/skills)",
+		DetectDir:     func(h string) string { return filepath.Join(h, ".pi", "agent") },
+		SkillDir:      func(h string) string { return filepath.Join(h, ".pi", "agent", "skills", SkillName) },
+		AlwaysInstall: false,
+	},
+	{
+		ID:            "omp",
+		Label:         "Oh My Pi (~/.omp/agent/skills)",
+		DetectDir:     func(h string) string { return filepath.Join(h, ".omp") },
+		SkillDir:      func(h string) string { return filepath.Join(h, ".omp", "agent", "skills", SkillName) },
+		AlwaysInstall: false,
+	},
+	{
+		ID:            "kimi",
+		Label:         "Kimi Code (~/.kimi-code/skills)",
+		DetectDir:     func(h string) string { return filepath.Join(h, ".kimi-code") },
+		SkillDir:      func(h string) string { return filepath.Join(h, ".kimi-code", "skills", SkillName) },
+		AlwaysInstall: false,
+	},
+	{
+		ID:            "copilot",
+		Label:         "GitHub Copilot CLI (~/.copilot/skills)",
+		DetectDir:     func(h string) string { return filepath.Join(h, ".copilot") },
+		SkillDir:      func(h string) string { return filepath.Join(h, ".copilot", "skills", SkillName) },
+		AlwaysInstall: false,
+	},
 }
 
 type TargetStatus struct {
@@ -335,7 +391,12 @@ func Install(homeDir string, targetArgs []string, customDirs []string, dryRun bo
 					}
 				}
 				if found == nil {
-					return nil, fmt.Errorf("unknown skill target %q (expected all, agents, claude, codex, cursor, or opencode)", id)
+					names := make([]string, 0, len(Targets)+1)
+					names = append(names, "all")
+					for _, t := range Targets {
+						names = append(names, t.ID)
+					}
+					return nil, fmt.Errorf("unknown skill target %q (expected %s)", id, strings.Join(names, ", "))
 				}
 				if err := addTarget(found.ID, found.Label, found.SkillDir(home), home); err != nil {
 					return nil, err

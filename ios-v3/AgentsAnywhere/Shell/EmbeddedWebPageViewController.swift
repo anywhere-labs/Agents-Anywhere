@@ -483,9 +483,17 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             lastSyncedDeviceRoutePaired = paired
             lastSyncedDeviceRouteTrustRevision = trustRev
             lastSyncedDeviceRouteLanRevision = lanRev
+            let requestedTab: String?
+            if let pending = model.pendingDeviceTab, pending.deviceID == deviceID {
+                requestedTab = pending.tab
+                model.pendingDeviceTab = nil
+            } else {
+                requestedTab = nil
+            }
             webHost.send(.chromeRoute(BridgeRoute(
                 kind: "device",
                 deviceID: deviceID,
+                tab: requestedTab,
                 encrypted: isEncrypted,
                 paired: paired,
                 userID: model.currentUser?.id,
@@ -690,9 +698,17 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             lastSyncedDeviceRouteRecord = device
             lastSyncedDeviceRoutePaired = paired
             lastSyncedDeviceRouteTrustRevision = model.trustRevision
+            let requestedTab: String?
+            if let pending = model.pendingDeviceTab, pending.deviceID == deviceID {
+                requestedTab = pending.tab
+                model.pendingDeviceTab = nil
+            } else {
+                requestedTab = nil
+            }
             webHost.send(.chromeRoute(BridgeRoute(
                 kind: "device",
                 deviceID: deviceID,
+                tab: requestedTab,
                 encrypted: isEncrypted,
                 paired: paired,
                 userID: model.currentUser?.id,
@@ -2356,6 +2372,33 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             if let dev = model.devices.first(where: { $0.id == deviceID }) {
                 model.pairingDeviceTarget = dev
+            }
+
+        case .navOpenRoute(let kind, let deviceID, let tab, let section, let slug, _):
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            switch kind {
+            case "device":
+                guard let deviceID, !deviceID.isEmpty else { return }
+                if let parsedSection = DeviceSettingsSection.fromBridgeSection(section) {
+                    model.deviceSettingsTarget = DeviceSettingsRequest(deviceID: deviceID, initialSection: parsedSection)
+                    return
+                }
+                if let validTab = AppModel.validatedDeviceTab(tab) {
+                    model.pendingDeviceTab = (deviceID: deviceID, tab: validTab)
+                }
+                model.destination = .device(deviceID: deviceID)
+                configure(for: model.destination)
+            case "orches":
+                model.destination = .orches
+                configure(for: model.destination)
+            case "settings":
+                model.pendingSettingsSection = section
+                model.showingSettings = true
+            case "help":
+                let url = model.helpCenterURL(slug: slug)
+                overlays.presentSafari(urlString: url.absoluteString)
+            default:
+                break
             }
 
         case .uiConfirm(let reqID, let title, let msg, let confirmLabel, let cancelLabel, let destructive, let anchor):

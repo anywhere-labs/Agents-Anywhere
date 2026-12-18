@@ -456,6 +456,7 @@ export function attachMockNativeHarness(
       font_scale: 1,
       reduce_motion: false,
       high_contrast: false,
+      host_capabilities: ["nav.open_route"],
     })
   }
 
@@ -1106,6 +1107,7 @@ export function attachMockNativeHarness(
           font_scale: 1,
           reduce_motion: false,
           high_contrast: false,
+          host_capabilities: ["nav.open_route"],
         },
         { v: BRIDGE_PROTOCOL_VERSION, type: "chrome.locale", locale: "zh-CN" },
         { v: BRIDGE_PROTOCOL_VERSION, type: "chrome.route", ...state.route },

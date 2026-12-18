@@ -524,7 +524,7 @@ export default function SessionWorkspacePage() {
   const router = useRouter()
   const { t, locale } = useI18n()
   const { state: sidebarState } = useSidebar()
-  const { requestNormalFallbackConfirm } = useWorkbenchUi()
+  const { navigateAppRoute, requestNormalFallbackConfirm } = useWorkbenchUi()
   const {
     ready: workbenchReady,
     devicesLoaded,
@@ -547,8 +547,8 @@ export default function SessionWorkspacePage() {
     patchLocalSessionMeta,
   } = useWorkbench()
 
-  const deviceId = decodeURIComponent(params.deviceId ?? "")
-  const sessionId = decodeURIComponent(params.sessionId ?? "")
+  const deviceId = params.deviceId ?? ""
+  const sessionId = params.sessionId ?? ""
   const { device, tunnelDevice, trust, encrypted, info, tunnelManager } = useDevice(deviceId)
   const activeDeviceIds = useMemo(() => (deviceId ? [deviceId] : []), [deviceId])
   const tempContext = useTemporarySessionContext(activeDeviceIds)
@@ -2342,6 +2342,10 @@ export default function SessionWorkspacePage() {
       },
       open: (target) => {
         const resolved = resolveOpenTarget(target, cwd)
+        if (resolved.kind === "app_route") {
+          navigateAppRoute(resolved.route)
+          return
+        }
         if (resolved.kind === "drive") {
           router.push(driveRefHref(resolved.ref))
           return
@@ -2416,7 +2420,7 @@ export default function SessionWorkspacePage() {
           : undefined,
       isLocalDevice: Boolean(device?.is_local || isLocalDevice(deviceId)),
     }),
-    [call, canFork, canRewind, clientIdentity?.clientId, copy, currentAuthorPlatform, cwd, device?.is_local, deviceId, forkAt, imageRefreshEpoch, isLocalDevice, lockedByOtherWriter, myId, myName, myPub, providerUnavailable, router, runRewind, sessionId, sessionMetaAgent, sessionMetaCwd, sessionMetaId, sessionMetaTitle, sharedDevice, sharedOwnerName, store, t, tunnelDevice, tunnelManager]
+    [call, canFork, canRewind, clientIdentity?.clientId, copy, currentAuthorPlatform, cwd, device?.is_local, deviceId, forkAt, imageRefreshEpoch, isLocalDevice, lockedByOtherWriter, myId, myName, myPub, navigateAppRoute, providerUnavailable, router, runRewind, sessionId, sessionMetaAgent, sessionMetaCwd, sessionMetaId, sessionMetaTitle, sharedDevice, sharedOwnerName, store, t, tunnelDevice, tunnelManager]
   )
 
   // Lazy on-demand slash command catalog: `watchSession` subscribes with `include_commands: false` so initial

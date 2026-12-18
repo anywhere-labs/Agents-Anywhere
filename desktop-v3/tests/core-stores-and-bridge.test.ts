@@ -160,6 +160,19 @@ test("deepLinkRoute, parseEnvOutput, and version compatibility helpers", () => {
   assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://orches/conv-1"), "/orches/conv-1");
   assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://sessions/dev-1/ses-2"), "/sessions/dev-1/ses-2");
   assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://devices/dev-1"), "/devices/dev-1");
+  assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://new?device=dev-1&agent=codex"), "/new?device=dev-1&agent=codex");
+  assert.equal(
+    deepLinkRoute("dev.agentsanywhere.desktop.v3://new?device=dev-1&cwd=/Users/alice/c++"),
+    "/new?device=dev-1&cwd=%2FUsers%2Falice%2Fc%2B%2B",
+  );
+  assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://drive?path=%2FExports"), "/drive?path=%2FExports");
+  assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://help/agents/codex"), "/help/agents/codex");
+  assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://help/a/b/c"), null);
+  assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://help/-x"), null);
+  assert.equal(deepLinkRoute(`dev.agentsanywhere.desktop.v3://help/${"a".repeat(65)}`), null);
+  assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://sessions/dev-1/%2e%2e"), null);
+  assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://sessions/dev-1/../settings"), null);
+  assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://new?cwd=%0A/etc"), null);
   assert.equal(deepLinkRoute("https://evil.test/settings"), null);
   assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://unknown/route"), null);
   assert.equal(deepLinkRoute("dev.agentsanywhere.desktop.v3://devices/.."), null);

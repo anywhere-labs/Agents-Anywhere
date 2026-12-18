@@ -22,6 +22,7 @@ import {
 import { fileRefOfHref } from '@/lib/file-refs'
 import { codeHighlighter } from '@/lib/highlighter'
 import { markdownRehypePlugins, markdownRemarkPlugins } from '@/lib/markdown-plugins'
+import { appNavLinkOfHref, canonicalAppNavUrl } from '@/lib/nav-links'
 import { openDesktopContextMenu, selectedPageText } from '@/lib/platform/context-menu'
 import { getDesktopBridge } from '@/lib/platform/desktop'
 import { isDesktopLocalTarget, openLocalPathContextMenu } from '@/lib/platform/local-file-actions'
@@ -288,6 +289,50 @@ function MarkdownLink({ href, children, node: _node, ...rest }: React.ComponentP
   }
   if (href?.startsWith(CODEX_FOLLOWUP_HREF_PREFIX)) {
     return <CodexFollowupChip href={href}>{children}</CodexFollowupChip>
+  }
+  const internalNav = href ? appNavLinkOfHref(href) : null
+  if (internalNav) {
+    const canonicalUrl = canonicalAppNavUrl(internalNav)
+    const title = typeof rest.title === 'string' ? rest.title : canonicalUrl
+    return (
+      <button
+        type="button"
+        title={title}
+        data-streamdown="link"
+        data-internal-ref="app_route"
+        data-app-route-kind={internalNav.kind}
+        className="inline cursor-pointer appearance-none bg-transparent p-0 text-start font-medium text-primary underline wrap-anywhere"
+        onClick={(e) => {
+          e.preventDefault()
+          env.open({ kind: 'app_route', route: internalNav })
+        }}
+        onContextMenu={(e) => {
+          const hasSelection = selectedPageText().length > 0
+          openDesktopContextMenu(e, [
+            {
+              id: 'open-app-route',
+              label: t('contextMenu.openLink'),
+              icon: 'external-link',
+              onSelect: () => env.open({ kind: 'app_route', route: internalNav }),
+            },
+            {
+              id: 'copy-app-route',
+              label: t('contextMenu.copyLink'),
+              icon: 'link',
+              onSelect: () => env.copy(canonicalUrl),
+            },
+            ...(hasSelection
+              ? [
+                  { type: 'separator' as const },
+                  { id: 'copy-selected', label: t('contextMenu.copySelected'), icon: 'copy' as const, role: 'copy' as const },
+                ]
+              : []),
+          ])
+        }}
+      >
+        {children}
+      </button>
+    )
   }
   const internalFile = href ? fileRefOfHref(href) : null
   // Synthetic `/file?…` links open in the in-app side panel rather than a real Next.js route.

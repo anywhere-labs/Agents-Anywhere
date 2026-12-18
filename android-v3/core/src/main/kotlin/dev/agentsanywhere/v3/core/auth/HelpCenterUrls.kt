@@ -23,9 +23,21 @@ object HelpCenterUrls {
         return DEFAULT_CLOUD_WEB_ORIGIN
     }
 
-    fun resolveHelpUrl(serverUrl: String?, webOrigin: String? = null): String {
+    private val HELP_SLUG_SEGMENT_RE = Regex("^[a-z0-9][a-z0-9-]{0,63}$")
+
+    fun validateHelpSlug(raw: String?): String? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val parts = trimmed.split('/')
+        if (parts.size !in 1..2) return null
+        if (parts.any { !HELP_SLUG_SEGMENT_RE.matches(it) }) return null
+        return parts.joinToString("/")
+    }
+
+    fun resolveHelpUrl(serverUrl: String?, webOrigin: String? = null, slug: String? = null): String {
         val base = resolveWebOrigin(serverUrl = serverUrl, webOrigin = webOrigin)
-        return if (base.endsWith(HELP_PATH, ignoreCase = true)) base else "$base$HELP_PATH"
+        val root = if (base.endsWith(HELP_PATH, ignoreCase = true)) base else "$base$HELP_PATH"
+        val validSlug = validateHelpSlug(slug) ?: return root
+        return "$root/$validSlug"
     }
 
     private fun normalizeBaseUrl(raw: String?, stripControlSuffix: Boolean): String? {

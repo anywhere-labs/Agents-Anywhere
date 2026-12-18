@@ -79,3 +79,30 @@ func TestInstallReplacesHardlinkedSkillAtomically(t *testing.T) {
 		t.Fatalf("SKILL.md content mismatch after atomic replace")
 	}
 }
+
+func TestInstallAutoDetectsExpandedAgentSkillTargets(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	for _, rel := range []string{".workbuddy", ".qwen", ".gemini", filepath.Join(".pi", "agent"), ".kimi-code", ".copilot"} {
+		if err := os.MkdirAll(filepath.Join(home, rel), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	res, err := Install(home, nil, nil, false)
+	if err != nil {
+		t.Fatalf("auto install failed: %v", err)
+	}
+	gotIDs := map[string]bool{}
+	for _, e := range res.Entries {
+		gotIDs[e.ID] = true
+	}
+	for _, want := range []string{"agents", "workbuddy", "qwen", "gemini", "pi", "kimi", "copilot"} {
+		if !gotIDs[want] {
+			t.Fatalf("expected auto-detected skill target %q in %+v", want, res.Entries)
+		}
+	}
+	if gotIDs["cursor"] {
+		t.Fatalf("unexpected undetected target cursor in %+v", res.Entries)
+	}
+}

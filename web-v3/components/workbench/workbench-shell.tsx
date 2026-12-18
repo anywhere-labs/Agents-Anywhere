@@ -53,6 +53,7 @@ import { WorkbenchUiContext, type TopbarFullscreenExitAction, type WorkbenchUi }
 import { useIsMobileWeb } from "@/hooks/use-mobile"
 import { usePanelWidth, type PanelWidthSpec } from "@/hooks/use-panel-width"
 import { useViewportWidth } from "@/hooks/use-viewport-width"
+import { appNavRouteToWebHref, type AppNavRoute } from "@/lib/nav-links"
 import { safeNextPath } from "@/lib/oauth/consent"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 import { useAssistant } from "@/lib/state/assistant-context"
@@ -452,6 +453,15 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
         setSettingsSection(section ?? null)
         setSettingsOpen(true)
       },
+      navigateAppRoute: (route: AppNavRoute) => {
+        setOrchesSheetOpen(false)
+        if (route.kind === "settings") {
+          setSettingsSection(route.section ?? "general")
+          setSettingsOpen(true)
+          return
+        }
+        router.push(appNavRouteToWebHref(route))
+      },
       openSignIn: (opts) => {
         setSignInAddAccount(Boolean(opts?.addAccount))
         setSignInNextPath(null)
@@ -472,7 +482,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
       toggleOrches,
       closeOrchesSheet: () => setOrchesSheetOpen(false),
     }),
-    [headerBlur, orchesAssistantEnabled, orchesEnabled, orchesSheetOpen, requestNormalFallbackConfirm, toggleOrches]
+    [headerBlur, orchesAssistantEnabled, orchesEnabled, orchesSheetOpen, requestNormalFallbackConfirm, router, toggleOrches]
   )
 
   return (

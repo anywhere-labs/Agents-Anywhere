@@ -29,7 +29,20 @@ import {
   ORCHES_SKILL_TOOLS_MD,
 } from "./orches-skill-bundle.js";
 
-export type OrchesSkillTargetId = "agents" | "claude" | "codex" | "cursor" | "opencode";
+export type OrchesSkillTargetId =
+  | "agents"
+  | "claude"
+  | "codex"
+  | "cursor"
+  | "opencode"
+  | "gemini"
+  | "qwen"
+  | "workbuddy"
+  | "codebuddy"
+  | "pi"
+  | "omp"
+  | "kimi"
+  | "copilot";
 
 export interface OrchesSkillTargetDef {
   id: OrchesSkillTargetId;
@@ -76,6 +89,62 @@ export const ORCHES_SKILL_TARGETS: readonly OrchesSkillTargetDef[] = [
     label: "OpenCode (~/.config/opencode/skills)",
     detectDir: (home) => path.join(home, ".config", "opencode"),
     skillDir: (home) => path.join(home, ".config", "opencode", "skills", ORCHES_SKILL_NAME),
+    alwaysInstall: false,
+  },
+  {
+    id: "gemini",
+    label: "Gemini CLI & Antigravity (~/.gemini/skills)",
+    detectDir: (home) => path.join(home, ".gemini"),
+    skillDir: (home) => path.join(home, ".gemini", "skills", ORCHES_SKILL_NAME),
+    alwaysInstall: false,
+  },
+  {
+    id: "qwen",
+    label: "Qwen Code (~/.qwen/skills)",
+    detectDir: (home) => path.join(home, ".qwen"),
+    skillDir: (home) => path.join(home, ".qwen", "skills", ORCHES_SKILL_NAME),
+    alwaysInstall: false,
+  },
+  {
+    id: "workbuddy",
+    label: "WorkBuddy (~/.workbuddy/skills)",
+    detectDir: (home) => path.join(home, ".workbuddy"),
+    skillDir: (home) => path.join(home, ".workbuddy", "skills", ORCHES_SKILL_NAME),
+    alwaysInstall: false,
+  },
+  {
+    id: "codebuddy",
+    label: "CodeBuddy (~/.codebuddy/skills)",
+    detectDir: (home) => path.join(home, ".codebuddy"),
+    skillDir: (home) => path.join(home, ".codebuddy", "skills", ORCHES_SKILL_NAME),
+    alwaysInstall: false,
+  },
+  {
+    id: "pi",
+    label: "Pi (~/.pi/agent/skills)",
+    detectDir: (home) => path.join(home, ".pi", "agent"),
+    skillDir: (home) => path.join(home, ".pi", "agent", "skills", ORCHES_SKILL_NAME),
+    alwaysInstall: false,
+  },
+  {
+    id: "omp",
+    label: "Oh My Pi (~/.omp/agent/skills)",
+    detectDir: (home) => path.join(home, ".omp"),
+    skillDir: (home) => path.join(home, ".omp", "agent", "skills", ORCHES_SKILL_NAME),
+    alwaysInstall: false,
+  },
+  {
+    id: "kimi",
+    label: "Kimi Code (~/.kimi-code/skills)",
+    detectDir: (home) => path.join(home, ".kimi-code"),
+    skillDir: (home) => path.join(home, ".kimi-code", "skills", ORCHES_SKILL_NAME),
+    alwaysInstall: false,
+  },
+  {
+    id: "copilot",
+    label: "GitHub Copilot CLI (~/.copilot/skills)",
+    detectDir: (home) => path.join(home, ".copilot"),
+    skillDir: (home) => path.join(home, ".copilot", "skills", ORCHES_SKILL_NAME),
     alwaysInstall: false,
   },
 ] as const;

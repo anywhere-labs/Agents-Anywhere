@@ -110,6 +110,7 @@ export const DEFAULT_BRIDGE_CAPABILITIES = [
   "nav.open_new_session",
   "nav.open_device_settings",
   "nav.pair_device",
+  "nav.open_route",
 ] as const
 
 export function isMobileEmbedBuild(): boolean {
@@ -228,6 +229,7 @@ export class MobileBridge {
   private seq = 0
   private readySent = false
   private disposed = false
+  private hostCapabilities: Set<string> | null = null
   private lastScrollSent: { atBottom: boolean; distance: number } | null = null
   private chromeModalDepth = 0
   private horizontalGestureLocked = false
@@ -395,6 +397,18 @@ export class MobileBridge {
       // Native resets or re-evaluates its scroll-to-bottom button across route transitions;
       // clear the dedupe cache so the active view always re-emits its true `scroll_state`.
       this.lastScrollSent = null
+    }
+
+    // Track native host capabilities advertised via `chrome.theme` so newer Web Embed bundles
+    // can detect older mobile shells and degrade gracefully instead of dropping taps silently.
+    if (msg.type === "chrome.theme") {
+      if (Array.isArray(msg.host_capabilities)) {
+        this.hostCapabilities = new Set(
+          msg.host_capabilities.filter((c): c is string => typeof c === "string")
+        )
+      } else if (this.hostCapabilities === null) {
+        this.hostCapabilities = new Set()
+      }
     }
 
     // Correlate Channel 2 responses first.
@@ -683,8 +697,8 @@ export class MobileBridge {
   }
 
   navOpenDrive(refOrPath: string): void {
-    if (refOrPath.startsWith("drive:")) {
-      this.post({ type: "nav.open_drive", ref: refOrPath })
+    if (/^drive:/iu.test(refOrPath)) {
+      this.post({ type: "nav.open_drive", ref: `drive:${refOrPath.slice(6)}` })
     } else {
       this.post({ type: "nav.open_drive", path: refOrPath })
     }
@@ -719,6 +733,29 @@ export class MobileBridge {
     this.post({
       type: "nav.pair_device",
       device_id: deviceId,
+    })
+  }
+
+  supportsHostCapability(capability: string): boolean {
+    return this.hostCapabilities === null || this.hostCapabilities.has(capability)
+  }
+
+  navOpenRoute(opts: {
+    kind: "device" | "orches" | "settings" | "help"
+    deviceId?: string
+    tab?: string
+    section?: string
+    slug?: string
+    canonicalUrl?: string
+  }): void {
+    this.post({
+      type: "nav.open_route",
+      kind: opts.kind,
+      ...(opts.deviceId !== undefined ? { device_id: opts.deviceId } : {}),
+      ...(opts.tab !== undefined ? { tab: opts.tab } : {}),
+      ...(opts.section !== undefined ? { section: opts.section } : {}),
+      ...(opts.slug !== undefined ? { slug: opts.slug } : {}),
+      ...(opts.canonicalUrl !== undefined ? { canonical_url: opts.canonicalUrl } : {}),
     })
   }
 

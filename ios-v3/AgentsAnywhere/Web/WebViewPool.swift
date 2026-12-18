@@ -1872,6 +1872,68 @@ final class PrewarmedSettingsWebHost {
                     )
                 }
 
+            case .navOpenSession(let deviceID, let sessionID):
+                self.onDismissSheet?()
+                Task { await self.model.markSessionRead(deviceID: deviceID, sessionID: sessionID) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    self.model.destination = .conversation(deviceID: deviceID, sessionID: sessionID)
+                }
+
+            case .navOpenNewSession(let deviceID, let agentID, let cwd):
+                self.onDismissSheet?()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    self.model.destination = .newSession(deviceID: deviceID, agentID: agentID, cwd: cwd)
+                }
+
+            case .navOpenDrive(let refOrPath):
+                if self.model.isLanOnlyMode {
+                    self.overlays?.presentToast(message: "云盘需要登录云端账号后使用。", tone: "info")
+                    return
+                }
+                self.onDismissSheet?()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    self.model.destination = .drive(path: refOrPath)
+                }
+
+            case .navOpenRoute(let kind, let deviceID, let tab, let section, let slug, _):
+                switch kind {
+                case "device":
+                    guard let deviceID, !deviceID.isEmpty else { return }
+                    if let parsedSection = DeviceSettingsSection.fromBridgeSection(section) {
+                        self.onDismissSheet?()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                            self.model.deviceSettingsTarget = DeviceSettingsRequest(
+                                deviceID: deviceID,
+                                initialSection: parsedSection
+                            )
+                        }
+                        return
+                    }
+                    if let validTab = AppModel.validatedDeviceTab(tab) {
+                        self.model.pendingDeviceTab = (deviceID: deviceID, tab: validTab)
+                    }
+                    self.onDismissSheet?()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        self.model.destination = .device(deviceID: deviceID)
+                    }
+                case "orches":
+                    self.onDismissSheet?()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        self.model.destination = .orches
+                    }
+                case "settings":
+                    self.onDismissSheet?()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        self.model.pendingSettingsSection = section
+                        self.model.showingSettings = true
+                    }
+                case "help":
+                    let url = self.model.helpCenterURL(slug: slug)
+                    self.overlays?.presentSafari(urlString: url.absoluteString)
+                default:
+                    break
+                }
+
             case .uiConfirm(let reqID, let title, let message, let confirmLabel, let cancelLabel, let destructive, let anchor):
                 self.overlays?.presentConfirm(
                     reqID: reqID,

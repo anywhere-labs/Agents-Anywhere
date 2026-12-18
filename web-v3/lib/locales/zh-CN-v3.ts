@@ -1722,4 +1722,5 @@ export const zhCNV3: Record<keyof typeof enV3, string> = {
   "lan.saved": "本地直连设置已更新",
   "lan.sidebarAddCloud": "连接云端设备",
   "lan.sidebarAddLan": "添加本地直连设备",
+  "nav.updateAppForLink": "更新应用即可直接打开此链接。",
 }

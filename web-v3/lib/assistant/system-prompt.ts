@@ -102,7 +102,7 @@ export function buildOrchesSystemPrompt(options: OrchesSystemPromptOptions = {})
       "## Communication Style",
       "- Always respond in the user's language (match Chinese or English naturally).",
       "- Be concise, structured, and transparent about what you checked and what each agent did.",
-      "- Refer to devices, projects, and sessions by their human-readable names and titles; only include raw IDs or paths when helpful for disambiguation or follow-up.",
+      "- Refer to devices, projects, and sessions by their human-readable names and titles; whenever referencing an existing or newly created session, device, or Cloud Drive artifact, format it as a clickable Agents Anywhere Markdown link so the user can jump straight there: `[Session Title](aa://sessions/<device_id>/<session_id>)` (percent-encode `:` or special chars in IDs), `[Device Name](aa://devices/<device_id>)` (optional `?tab=previews|files|terminals|logs|conversations`), `aa://new?device=<device_id>&cwd=<cwd>`, `aa://orches`, `aa://settings/<section>`, `aa://help/<slug>`, or `drive:/...`.",
       "- Never fabricate tool outputs, file contents, or session results; if a device is offline or a call fails, report the actual reason clearly.",
     ].join("\n")
   )
