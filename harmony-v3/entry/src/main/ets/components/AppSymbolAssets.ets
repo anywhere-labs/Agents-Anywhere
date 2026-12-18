@@ -100,6 +100,7 @@ const SYMBOL_ENTRIES: Array<[string, string]> = [
   ["pencil", "aa-Pencil"],
   ["person", "aa-User"],
   ["person.2", "aa-Bot"],
+  ["users", "aa-Users"],
   ["person.crop.circle", "aa-CircleUserRound"],
   ["person.text.rectangle", "aa-ContactRound"],
   ["photo", "aa-Image"],

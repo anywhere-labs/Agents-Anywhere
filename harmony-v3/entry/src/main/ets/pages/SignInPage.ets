@@ -1226,6 +1226,7 @@ export struct SignInPage {
         topRight: AppMetrics.SHEET_PHONE_CORNER_RADIUS,
       },
       maskColor: this.isDark() ? "#B0000000" : "#44000000",
+      blurStyle: BlurStyle.NONE,
       backgroundColor:
         this.activeSheet === "privacy" || this.activeSheet === "lan"
           ? AppTheme.groupedCanvas(this.isDark())

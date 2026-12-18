@@ -1,27 +1,56 @@
 import { AppSymbol } from "../components/AppSymbol";
 import { AppMetrics, AppTheme } from "../theme/AppTheme";
 import { GlassKind, GlassMaterial, supportsImmersiveGlass } from "./GlassMaterial";
+import { LiquidGlassDrawModifier } from "./LiquidGlassDrawModifier";
+import { RimVariant } from "./LiquidGlassRimCache";
+import { LiquidGlassCircleFrame, LiquidGlassContainer } from "./LiquidGlassSurface";
 
 /**
- * 1:1 HarmonyOS UIKit port of `ios-v3/Components/AppGlassButton.swift` and `android-v3/ui-kit/GlassButton`:
+ * 1:1 HarmonyOS UIKit port of `ios-v3/Components/AppGlassButton.swift` and `android-v3/ui-kit/Glass.kt`:
  * - Exact iOS capsule geometry (`48vp` large, `42vp` compact, `20vp` Lucide icon, `10vp` gap)
- * - Uses declarative native `ImmersiveMaterial` on supported HarmonyOS 7 flagship GPUs, and
- *   calibrated hardware GPU `backgroundEffect` + specular rim + soft drop shadow everywhere else.
+ * - Real HarmonyOS 7 flagship GPUs: native `uiMaterial.ImmersiveMaterial`
+ * - Emulator & API 12–25 / SMOOTH devices: Android-verified `Static` / `Live` / `Prominent`
+ *   Liquid Glass rendered via `LiquidGlassDrawModifier` (`ctx.sizeInPixel` + 9-patch `RIM_COMBINED_AGSL`
+ *   + finger-tracking radial press glow + `vp2px` floating shadow).
  */
 @Component
 export struct AppGlassButton {
   @Prop title: string = "";
   @Prop iconSymbol: string = "";
-  @Prop prominent: boolean = false;
-  @Prop destructive: boolean = false;
+  @Prop @Watch("syncProminentModifier") prominent: boolean = false;
+  @Prop @Watch("syncProminentModifier") destructive: boolean = false;
   @Prop loading: boolean = false;
   @Prop disabledBtn: boolean = false;
-  @Prop isDark: boolean = false;
-  @Prop compact: boolean = false;
+  @Prop @Watch("syncProminentModifier") isDark: boolean = false;
+  @Prop @Watch("syncProminentModifier") compact: boolean = false;
   @Prop fullWidth: boolean = true;
+  @Prop staticBackdrop: boolean = true;
   onPress: () => void = () => {};
 
   @State private pressed: boolean = false;
+  @State private touchXvp: number = -1;
+  @State private touchYvp: number = -1;
+  private density: number = 3.0;
+  private readonly prominentModifier: LiquidGlassDrawModifier = new LiquidGlassDrawModifier();
+
+  aboutToAppear(): void {
+    try {
+      this.density = Math.max(1.0, this.getUIContext().vp2px(1));
+    } catch (_e) {
+      this.density = 3.0;
+    }
+    this.syncProminentModifier();
+  }
+
+  private syncProminentModifier(): void {
+    this.prominentModifier.sync(
+      this.density,
+      this.btnHeight() * 0.5,
+      this.isDark,
+      this.prominentRimVariant(),
+      true,
+    );
+  }
 
   private isDisabled(): boolean {
     return this.disabledBtn || this.loading;
@@ -48,10 +77,7 @@ export struct AppGlassButton {
     if (this.destructive) {
       return AppTheme.danger(this.isDark);
     }
-    if (this.isDark) {
-      return this.pressed ? "#E5E5EA" : "#FFFFFF";
-    }
-    return this.pressed ? "#2C2C2E" : "#171717";
+    return this.isDark ? "#FFFFFF" : "#171717";
   }
 
   private glassKind(): GlassKind {
@@ -62,6 +88,34 @@ export struct AppGlassButton {
       return GlassKind.PROMINENT;
     }
     return GlassKind.REGULAR;
+  }
+
+  private prominentRimVariant(): RimVariant {
+    if (!this.destructive && this.isDark) {
+      return RimVariant.PROMINENT_LIGHT;
+    }
+    return RimVariant.PROMINENT_DARK;
+  }
+
+  private handleTouch(event: TouchEvent): void {
+    if (this.isDisabled()) {
+      return;
+    }
+    const tx: number = event.touches.length > 0 ? event.touches[0].x : -1;
+    const ty: number = event.touches.length > 0 ? event.touches[0].y : -1;
+    if (event.type === TouchType.Down || event.type === TouchType.Move) {
+      this.touchXvp = tx;
+      this.touchYvp = ty;
+      this.pressed = true;
+      if (this.prominent) {
+        this.prominentModifier.setPress(1.0, tx, ty);
+      }
+    } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+      this.pressed = false;
+      if (this.prominent) {
+        this.prominentModifier.setPress(0.0, tx, ty);
+      }
+    }
   }
 
   @Builder
@@ -102,7 +156,6 @@ export struct AppGlassButton {
       }
       .width(this.fullWidth ? "100%" : "auto")
       .height(this.btnHeight())
-      .backgroundColor(Color.Transparent)
       .systemMaterial(GlassMaterial.immersiveFor(this.glassKind(), this.isDark, !this.isDisabled()))
       .opacity(this.isDisabled() ? 0.42 : 1.0)
       .enabled(!this.isDisabled())
@@ -112,60 +165,55 @@ export struct AppGlassButton {
         }
       })
     } else if (this.prominent) {
-      Button({ type: ButtonType.Capsule, stateEffect: false }) {
-        this.buildLabel()
+      // Exact port of `android-v3/ui-kit/Glass.kt` `prominentLiquidGlass`
+      Column() {
+        Column() {
+          this.buildLabel()
+        }
+        .width(this.fullWidth ? "100%" : "auto")
+        .height(this.btnHeight())
+        .borderRadius(this.btnHeight() / 2)
+        .clip(true)
+        .backgroundColor(this.prominentBg())
+        .drawModifier(this.prominentModifier)
       }
       .width(this.fullWidth ? "100%" : "auto")
       .height(this.btnHeight())
-      .backgroundColor(this.prominentBg())
-      .border({
-        width: 0.6,
-        color: this.isDark ? "#4DFFFFFF" : "#26FFFFFF",
-      })
-      .shadow(GlassMaterial.shadow(this.glassKind(), this.isDark))
+      .borderRadius(this.btnHeight() / 2)
+      .shadow(GlassMaterial.shadow(this.glassKind(), this.isDark, this.density))
       .opacity(this.isDisabled() ? 0.42 : 1.0)
       .scale(this.pressed && !this.isDisabled() ? { x: 0.975, y: 0.975 } : { x: 1.0, y: 1.0 })
       .animation({ duration: 140, curve: Curve.FastOutSlowIn })
       .enabled(!this.isDisabled())
-      .onTouch((event: TouchEvent) => {
-        if (event.type === TouchType.Down) {
-          this.pressed = true;
-        } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
-          this.pressed = false;
-        }
-      })
+      .onTouch((event: TouchEvent) => this.handleTouch(event))
       .onClick(() => {
         if (!this.isDisabled()) {
           this.onPress();
         }
       })
     } else {
-      Button({ type: ButtonType.Capsule, stateEffect: false }) {
-        this.buildLabel()
+      // Exact port of `android-v3/ui-kit/Glass.kt` regular Liquid Glass capsule (`static` or `live`)
+      Column() {
+        LiquidGlassContainer({
+          kind: GlassKind.REGULAR,
+          cornerRadiusVp: this.btnHeight() / 2,
+          isDark: this.isDark,
+          pressed: this.pressed,
+          touchXvp: this.touchXvp,
+          touchYvp: this.touchYvp,
+          interactive: !this.isDisabled(),
+          fillWidth: this.fullWidth,
+          staticBackdrop: this.staticBackdrop,
+        }) {
+          this.buildLabel()
+        }
       }
       .width(this.fullWidth ? "100%" : "auto")
-      .height(this.btnHeight())
-      .backgroundColor(Color.Transparent)
-      .backgroundEffect(
-        GlassMaterial.gpuEffect(GlassKind.REGULAR, this.isDark, this.pressed),
-        { disableSystemAdaptation: true },
-      )
-      .border({
-        width: 0.6,
-        color: GlassMaterial.rimColor(this.isDark, this.pressed),
-      })
-      .shadow(GlassMaterial.shadow(GlassKind.REGULAR, this.isDark))
       .opacity(this.isDisabled() ? 0.42 : 1.0)
       .scale(this.pressed && !this.isDisabled() ? { x: 0.975, y: 0.975 } : { x: 1.0, y: 1.0 })
       .animation({ duration: 140, curve: Curve.FastOutSlowIn })
       .enabled(!this.isDisabled())
-      .onTouch((event: TouchEvent) => {
-        if (event.type === TouchType.Down) {
-          this.pressed = true;
-        } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
-          this.pressed = false;
-        }
-      })
+      .onTouch((event: TouchEvent) => this.handleTouch(event))
       .onClick(() => {
         if (!this.isDisabled()) {
           this.onPress();
@@ -186,9 +234,8 @@ export struct AppGlassCircleButton {
   @Prop iconColor: string = "";
   @Prop disabledBtn: boolean = false;
   @Prop isDark: boolean = false;
+  @Prop staticBackdrop: boolean = false;
   onPress: () => void = () => {};
-
-  @State private pressed: boolean = false;
 
   private resolvedColor(): string {
     if (this.iconColor.length > 0) {
@@ -198,60 +245,19 @@ export struct AppGlassCircleButton {
   }
 
   build() {
-    if (supportsImmersiveGlass()) {
-      Button({ type: ButtonType.Circle, stateEffect: false }) {
-        AppSymbol({
-          name: this.iconSymbol,
-          iconSize: this.iconSize,
-          iconColor: this.resolvedColor(),
-        })
-      }
-      .width(this.diameter)
-      .height(this.diameter)
-      .backgroundColor(Color.Transparent)
-      .systemMaterial(GlassMaterial.immersiveFor(GlassKind.THIN, this.isDark, !this.disabledBtn))
-      .opacity(this.disabledBtn ? 0.4 : 1.0)
-      .enabled(!this.disabledBtn)
-      .onClick(() => {
-        if (!this.disabledBtn) {
-          this.onPress();
-        }
-      })
-    } else {
-      Button({ type: ButtonType.Circle, stateEffect: false }) {
-        AppSymbol({
-          name: this.iconSymbol,
-          iconSize: this.iconSize,
-          iconColor: this.resolvedColor(),
-        })
-      }
-      .width(this.diameter)
-      .height(this.diameter)
-      .backgroundColor(Color.Transparent)
-      .backgroundEffect(
-        GlassMaterial.gpuEffect(GlassKind.THIN, this.isDark, this.pressed),
-        { disableSystemAdaptation: true },
-      )
-      .border({
-        width: 0.6,
-        color: GlassMaterial.rimColor(this.isDark, this.pressed),
-      })
-      .shadow(GlassMaterial.shadow(GlassKind.THIN, this.isDark))
-      .opacity(this.disabledBtn ? 0.4 : 1.0)
-      .scale(this.pressed && !this.disabledBtn ? { x: 0.94, y: 0.94 } : { x: 1.0, y: 1.0 })
-      .animation({ duration: 140, curve: Curve.FastOutSlowIn })
-      .enabled(!this.disabledBtn)
-      .onTouch((event: TouchEvent) => {
-        if (event.type === TouchType.Down) {
-          this.pressed = true;
-        } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
-          this.pressed = false;
-        }
-      })
-      .onClick(() => {
-        if (!this.disabledBtn) {
-          this.onPress();
-        }
+    LiquidGlassCircleFrame({
+      diameter: this.diameter,
+      isDark: this.isDark,
+      disabledBtn: this.disabledBtn,
+      staticBackdrop: this.staticBackdrop,
+      onPress: () => {
+        this.onPress();
+      },
+    }) {
+      AppSymbol({
+        name: this.iconSymbol,
+        iconSize: this.iconSize,
+        iconColor: this.resolvedColor(),
       })
     }
   }
@@ -269,48 +275,43 @@ export struct GlassCapsule {
   @BuilderParam content: () => void;
 
   @State private pressed: boolean = false;
+  @State private touchXvp: number = -1;
+  @State private touchYvp: number = -1;
 
   build() {
-    if (supportsImmersiveGlass()) {
-      Row() {
-        this.content()
-      }
-      .constraintSize({ minHeight: this.minHeightVp })
-      .padding({ left: this.horizontalPadVp, right: this.horizontalPadVp, top: 6, bottom: 6 })
-      .borderRadius(this.minHeightVp / 2)
-      .backgroundColor(Color.Transparent)
-      .systemMaterial(GlassMaterial.immersiveFor(GlassKind.THIN, this.isDark, this.interactive))
-      .alignItems(VerticalAlign.Center)
-    } else {
-      Row() {
-        this.content()
-      }
-      .constraintSize({ minHeight: this.minHeightVp })
-      .padding({ left: this.horizontalPadVp, right: this.horizontalPadVp, top: 6, bottom: 6 })
-      .borderRadius(this.minHeightVp / 2)
-      .backgroundColor(Color.Transparent)
-      .backgroundEffect(
-        GlassMaterial.gpuEffect(GlassKind.THIN, this.isDark, this.pressed),
-        { disableSystemAdaptation: true },
-      )
-      .border({
-        width: 0.6,
-        color: GlassMaterial.rimColor(this.isDark, this.pressed),
-      })
-      .shadow(GlassMaterial.shadow(GlassKind.THIN, this.isDark))
-      .scale(this.interactive && this.pressed ? { x: 0.97, y: 0.97 } : { x: 1.0, y: 1.0 })
-      .animation({ duration: 140, curve: Curve.FastOutSlowIn })
-      .alignItems(VerticalAlign.Center)
-      .onTouch((event: TouchEvent) => {
-        if (!this.interactive) {
-          return;
+    Column() {
+      LiquidGlassContainer({
+        kind: GlassKind.THIN,
+        cornerRadiusVp: this.minHeightVp / 2,
+        isDark: this.isDark,
+        pressed: this.pressed,
+        touchXvp: this.touchXvp,
+        touchYvp: this.touchYvp,
+        interactive: this.interactive,
+        fillWidth: false,
+        staticBackdrop: false,
+      }) {
+        Row() {
+          this.content()
         }
-        if (event.type === TouchType.Down) {
-          this.pressed = true;
-        } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
-          this.pressed = false;
-        }
-      })
+        .constraintSize({ minHeight: this.minHeightVp })
+        .padding({ left: this.horizontalPadVp, right: this.horizontalPadVp, top: 6, bottom: 6 })
+        .alignItems(VerticalAlign.Center)
+      }
     }
+    .scale(this.interactive && this.pressed ? { x: 0.97, y: 0.97 } : { x: 1.0, y: 1.0 })
+    .animation({ duration: 140, curve: Curve.FastOutSlowIn })
+    .onTouch((event: TouchEvent) => {
+      if (!this.interactive) {
+        return;
+      }
+      if (event.type === TouchType.Down || event.type === TouchType.Move) {
+        this.touchXvp = event.touches.length > 0 ? event.touches[0].x : -1;
+        this.touchYvp = event.touches.length > 0 ? event.touches[0].y : -1;
+        this.pressed = true;
+      } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+        this.pressed = false;
+      }
+    })
   }
 }

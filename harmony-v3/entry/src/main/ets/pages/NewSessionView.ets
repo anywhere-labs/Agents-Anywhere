@@ -44,7 +44,46 @@ export struct NewSessionView {
   }
 
   aboutToAppear(): void {
+    this.applyDestinationPreset();
     this.ensureDefaultDevice();
+  }
+
+  private applyDestinationPreset(): void {
+    const dest = AppStore.getInstance().destination;
+    if (dest.kind === "newSession") {
+      if (dest.deviceId.length > 0 && dest.deviceId !== this.selectedDeviceId) {
+        this.pickDevice(dest.deviceId);
+      }
+      if (dest.presetCwd.length > 0) {
+        this.selectedCwd = dest.presetCwd;
+      }
+    }
+  }
+
+  private directoryChipIcon(): string {
+    if (this.selectedCwd.length === 0) {
+      return "bubble.left";
+    }
+    if (this.selectedCwd === "~") {
+      return "house";
+    }
+    return "folder";
+  }
+
+  private directoryChipLabel(): string {
+    if (this.selectedCwd.length === 0) {
+      return "不选择项目";
+    }
+    if (this.selectedCwd === "~") {
+      return "主目录 (~)";
+    }
+    const parts: Array<string> = this.selectedCwd.split("/");
+    for (let i = parts.length - 1; i >= 0; i--) {
+      if (parts[i].length > 0) {
+        return parts[i];
+      }
+    }
+    return this.selectedCwd;
   }
 
   private ensureDefaultDevice(): void {
@@ -585,12 +624,13 @@ export struct NewSessionView {
 
         Column({ space: 8 }) {
           Text("新对话")
-            .fontSize(30)
-            .fontWeight(FontWeight.Bold)
+            .fontSize(28)
+            .fontWeight(600)
             .fontColor(AppTheme.primaryText(this.isDark()))
-          Text("选择设备与 Agent，开始一项新任务。")
+          Text("选好设备、Agent 和工作目录，然后写下第一条消息。")
             .fontSize(15)
             .fontColor(AppTheme.secondaryText(this.isDark()))
+            .textAlign(TextAlign.Center)
         }
         .alignItems(HorizontalAlign.Center)
 
@@ -680,11 +720,11 @@ export struct NewSessionView {
 
           Row({ space: 6 }) {
             AppSymbol({
-              name: "folder",
+              name: this.directoryChipIcon(),
               iconSize: 14,
               iconColor: AppTheme.secondaryText(this.isDark()),
             })
-            Text(this.selectedCwd.length > 0 ? this.selectedCwd : "工作目录")
+            Text(this.directoryChipLabel())
               .fontSize(14)
               .fontWeight(FontWeight.Medium)
               .fontColor(AppTheme.primaryText(this.isDark()))
@@ -761,6 +801,7 @@ export struct NewSessionView {
         topRight: AppMetrics.SHEET_PHONE_CORNER_RADIUS,
       },
       maskColor: this.isDark() ? "#B0000000" : "#44000000",
+      blurStyle: BlurStyle.NONE,
       backgroundColor: AppTheme.groupedCanvas(this.isDark()),
       onDisappear: () => {
         this.pickerOpen = false;

@@ -4,7 +4,8 @@ import { AppSymbol } from "./AppSymbol";
 import { SessionAgentBadge } from "./DeviceStatusIcon";
 import { AppMetrics, AppTheme } from "../theme/AppTheme";
 import { AppGlassCircleButton } from "../uikit/GlassButtons";
-import { GlassKind, GlassMaterial, supportsImmersiveGlass } from "../uikit/GlassMaterial";
+import { GlassKind } from "../uikit/GlassMaterial";
+import { LiquidGlassContainer } from "../uikit/LiquidGlassSurface";
 import { SoftEdgeOverlay } from "../uikit/SoftEdgeOverlay";
 
 export { ChatComposer } from "./ChatComposer";
@@ -151,29 +152,19 @@ export struct FloatingTopBar {
             onPress: () => this.onTriggerAction(this.actions[0].id),
           })
         } else if (this.actions.length > 1) {
-          if (supportsImmersiveGlass()) {
+          LiquidGlassContainer({
+            kind: GlassKind.THIN,
+            cornerRadiusVp: AppMetrics.TOOLBAR_BUTTON_DIAMETER / 2,
+            isDark: this.isDark,
+            interactive: true,
+            fillWidth: false,
+          }) {
             Row({ space: 4 }) {
               this.buildGroupActionButtons()
             }
             .height(AppMetrics.TOOLBAR_BUTTON_DIAMETER)
             .padding({ left: 4, right: 4 })
-            .borderRadius(AppMetrics.TOOLBAR_BUTTON_DIAMETER / 2)
-            .backgroundColor(Color.Transparent)
-            .systemMaterial(GlassMaterial.immersiveFor(GlassKind.THIN, this.isDark, true))
-          } else {
-            Row({ space: 4 }) {
-              this.buildGroupActionButtons()
-            }
-            .height(AppMetrics.TOOLBAR_BUTTON_DIAMETER)
-            .padding({ left: 4, right: 4 })
-            .borderRadius(AppMetrics.TOOLBAR_BUTTON_DIAMETER / 2)
-            .backgroundColor(Color.Transparent)
-            .backgroundEffect(
-              GlassMaterial.gpuEffect(GlassKind.THIN, this.isDark, false),
-              { disableSystemAdaptation: true },
-            )
-            .border({ width: 0.6, color: GlassMaterial.rimColor(this.isDark, false) })
-            .shadow(GlassMaterial.shadow(GlassKind.THIN, this.isDark))
+            .alignItems(VerticalAlign.Center)
           }
         }
       }

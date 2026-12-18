@@ -1,6 +1,5 @@
 import { DevicePalette, DeviceSwatch, ListDevicesResponseDeviceRecord, PinnedDeviceRecord } from "@aa/core";
 import { AppSymbol } from "../components/AppSymbol";
-import { DeviceStatusIcon } from "../components/DeviceStatusIcon";
 import { SheetHeader } from "../components/SheetHeader";
 import { UnderlinedTextField } from "../components/UnderlinedTextField";
 import { AppearanceMode, AppStore, HELP_CENTER_URL } from "../state/AppStore";
@@ -31,6 +30,7 @@ export struct AccountSettingsSheet {
 
   private readonly navStack: NavPathStack = new NavPathStack();
   @State private signingOut: boolean = false;
+  @State private notificationsEnabled: boolean = true;
   @State private hapticsEnabled: boolean = true;
   @State private sendOnEnter: boolean = true;
   @State private defaultEffortIndex: number = 2;
@@ -63,6 +63,14 @@ export struct AccountSettingsSheet {
       return u.initials;
     }
     return "A";
+  }
+
+  private accountHeroSubtitle(): string {
+    const url: string = AppStore.getInstance().serverUrl;
+    if (url.includes("agents-anywhere.com")) {
+      return "Anywhere Cloud";
+    }
+    return url.replace("https://", "").replace("http://", "").replace("/api/control", "");
   }
 
   private push(name: string): void {
@@ -109,7 +117,7 @@ export struct AccountSettingsSheet {
                 .fontColor(AppTheme.secondaryText(this.isDark()))
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
-              Text(AppStore.getInstance().serverUrl)
+              Text(this.accountHeroSubtitle())
                 .fontSize(12)
                 .fontColor(AppTheme.tertiaryText(this.isDark()))
                 .maxLines(1)
@@ -176,6 +184,14 @@ export struct AccountSettingsSheet {
               symbol: "sliders.horizontal",
               isDark: this.isDark(),
               onPress: () => this.push("general"),
+            })
+            GroupedDivider({ isDark: this.isDark() })
+            GroupedNavigationRow({
+              title: "通知",
+              symbol: "bell",
+              value: this.notificationsEnabled ? "已开启" : "已关闭",
+              isDark: this.isDark(),
+              onPress: () => this.push("notifications"),
             })
             GroupedDivider({ isDark: this.isDark() })
             GroupedNavigationRow({
@@ -749,11 +765,60 @@ export struct AccountSettingsSheet {
   }
 
   @Builder
+  private buildNotificationsDest() {
+    NavDestination() {
+      Column() {
+        SheetHeader({
+          title: "通知",
+          showBack: true,
+          isDark: this.isDark(),
+          onBack: () => {
+            this.navStack.pop();
+          },
+          onClose: () => this.onDismiss(),
+        })
+
+        Scroll() {
+          Column({ space: 14 }) {
+            GroupedSection({
+              footer: "当对话执行完毕、出错或需要你批准操作时，通过 HarmonyOS Push Kit 推送提醒。",
+              isDark: this.isDark(),
+            }) {
+              GroupedToggleRow({
+                title: "启用通知",
+                symbol: "bell",
+                checked: this.notificationsEnabled,
+                isDark: this.isDark(),
+                onToggle: (v: boolean) => {
+                  this.notificationsEnabled = v;
+                },
+              })
+            }
+          }
+          .width("100%")
+          .padding({ left: 16, right: 16, top: 8, bottom: 32 })
+        }
+        .align(Alignment.TopStart)
+        .layoutWeight(1)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+      }
+      .width("100%")
+      .height("100%")
+      .backgroundColor(AppTheme.groupedCanvas(this.isDark()))
+    }
+    .hideTitleBar(true)
+    .backgroundColor(AppTheme.groupedCanvas(this.isDark()))
+  }
+
+  @Builder
   private buildNavDestination(name: string) {
     if (name === "account") {
       this.buildAccountDest()
     } else if (name === "general") {
       this.buildGeneralDest()
+    } else if (name === "notifications") {
+      this.buildNotificationsDest()
     } else if (name === "appearance") {
       this.buildAppearanceDest()
     } else if (name === "language") {
@@ -871,47 +936,8 @@ export struct DeviceSettingsSheet {
 
       Scroll() {
         Column({ space: 14 }) {
-          if (this.device !== null) {
-            // Device status summary card
-            Row({ space: 12 }) {
-              DeviceStatusIcon({
-                deviceId: this.device.id,
-                customColor: this.selectedColor,
-                presence: this.device.presence,
-                modeHint: this.device.modeHint,
-                isPaired: this.isPaired(),
-                isDowngraded: AppStore.getInstance().isDeviceDowngraded(this.device),
-                isDark: this.isDark,
-              })
-              Column({ space: 2 }) {
-                Text(this.nameInput.length > 0 ? this.nameInput : this.device.name)
-                  .fontSize(17)
-                  .fontWeight(600)
-                  .fontColor(AppTheme.primaryText(this.isDark))
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                Text(
-                  this.device.platform +
-                    " · Connector " +
-                    this.device.connectorVersion +
-                    " · " +
-                    (this.device.presence === "online" ? "在线" : "离线"),
-                )
-                  .fontSize(13)
-                  .fontColor(AppTheme.secondaryText(this.isDark))
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-              }
-              .layoutWeight(1)
-              .alignItems(HorizontalAlign.Start)
-            }
-            .width("100%")
-            .padding({ left: 16, right: 16, top: 14, bottom: 14 })
-            .borderRadius(AppMetrics.SHEET_CARD_CORNER_RADIUS)
-            .backgroundColor(AppTheme.groupedCard(this.isDark))
-          }
-
-          // Primary `.insetGrouped` section list matching `DeviceSettingsSheet.swift`
+          // Exact 1:1 `DeviceSettingsSheet.swift` root: no redundant summary card on top —
+          // directly opens to the `.insetGrouped` section headed by `device.name`.
           GroupedSection({ header: this.device !== null ? this.device.name : "设备配置", isDark: this.isDark }) {
             GroupedNavigationRow({
               title: "通用",
@@ -954,7 +980,7 @@ export struct DeviceSettingsSheet {
             GroupedDivider({ isDark: this.isDark })
             GroupedNavigationRow({
               title: "分享",
-              symbol: "square.and.arrow.up",
+              symbol: "users",
               isDark: this.isDark,
               onPress: () => {
                 this.navStack.pushPath({ name: "sharing" });

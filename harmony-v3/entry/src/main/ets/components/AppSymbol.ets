@@ -68,6 +68,7 @@ export struct AppSymbol {
         .height(this.iconSize)
         .objectFit(ImageFit.Contain)
         .interpolation(ImageInterpolation.High)
+        .syncLoad(true)
         .fillColor(this.iconColor)
         .draggable(false)
     } else {
@@ -76,6 +77,7 @@ export struct AppSymbol {
         .height(this.iconSize)
         .objectFit(ImageFit.Contain)
         .interpolation(ImageInterpolation.High)
+        .syncLoad(true)
         .colorFilter(getTemplateTintFilter(this.iconColor))
         .draggable(false)
     }
@@ -106,6 +108,7 @@ export struct SessionAgentIcon {
         .height(this.iconSize)
         .objectFit(ImageFit.Contain)
         .interpolation(ImageInterpolation.High)
+        .syncLoad(true)
         .fillColor(this.iconColor)
         .draggable(false)
     } else {
@@ -114,6 +117,7 @@ export struct SessionAgentIcon {
         .height(this.iconSize)
         .objectFit(ImageFit.Contain)
         .interpolation(ImageInterpolation.High)
+        .syncLoad(true)
         .colorFilter(getTemplateTintFilter(this.iconColor))
         .draggable(false)
     }

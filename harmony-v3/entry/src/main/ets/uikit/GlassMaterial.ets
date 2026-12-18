@@ -8,14 +8,12 @@ let cachedImmersiveSupport: boolean | null = null;
 
 /**
  * Runtime check for HarmonyOS 7 native Liquid Glass (`uiMaterial.ImmersiveMaterial`, API 26+).
- * - Real HarmonyOS 7 devices (`deviceInfo.productModel !== "emulator"`) with hardware
- *   `isImmersiveMaterialSupported() === true` and `MaterialLevel !== SMOOTH` use native
- *   `.systemMaterial(new uiMaterial.ImmersiveMaterial(...))`.
- * - The macOS/Windows emulator (`express_display`, `supportWriteBack=false`) reports
- *   `isImmersiveMaterialSupported() === true` after window load even though its virtual
- *   RenderService skips the `ImmersiveMaterial` shader pass; routing emulator & SMOOTH devices
- *   to our calibrated GPU `backgroundEffect` + prominent solid fill ensures pixel-accurate
- *   Liquid Glass in both emulator development and real flagship phones.
+ * - Real HarmonyOS 7 flagship devices (`productModel !== "emulator"`) where
+ *   `info.state !== DISABLE`, `isImmersiveMaterialSupported() === true`, and `MaterialLevel !== SMOOTH`
+ *   use native `.systemMaterial(new uiMaterial.ImmersiveMaterial(...))`.
+ * - On the macOS/Windows emulator (where the `ImmersiveMaterial` shader pass renders 0 pixels)
+ *   and API 12–25 / SMOOTH devices, we run our 1:1 port of `android-v3/ui-kit`'s verified
+ *   `IOSLiquidGlass` (`Static` / `Live` / `Prominent` + `LiquidGlassDrawModifier`).
  */
 export function supportsImmersiveGlass(): boolean {
   if (cachedImmersiveSupport !== null) {
@@ -26,8 +24,9 @@ export function supportsImmersiveGlass(): boolean {
     const supported: boolean = uiMaterial.isImmersiveMaterialSupported();
     const level: uiMaterial.MaterialLevel = uiMaterial.getGlobalMaterialLevel();
     const info: uiMaterial.MaterialInfo = uiMaterial.getMaterialInfo();
+    const stateEnabled: boolean = info.state !== uiMaterial.MaterialState.DISABLE;
     const isEmulator: boolean = model === "emulator" || model.includes("emulator");
-    cachedImmersiveSupport = !isEmulator && supported && level !== uiMaterial.MaterialLevel.SMOOTH;
+    cachedImmersiveSupport = !isEmulator && stateEnabled && supported && level !== uiMaterial.MaterialLevel.SMOOTH;
     hilog.info(
       LOG_DOMAIN,
       LOG_TAG,
@@ -103,57 +102,71 @@ export class GlassMaterial {
     });
   }
 
-  public static gpuEffect(kind: GlassKind, isDark: boolean, pressed: boolean = false): BackgroundEffectOptions {
-    const isThin: boolean = kind === GlassKind.THIN;
-    const isComposer: boolean = kind === GlassKind.COMPOSER;
-    const glassTint: string = isDark
-      ? (pressed
-          ? "#CC2E2E30"
-          : (isComposer ? "#CC1C1C1E" : (isThin ? "#BD1C1C1E" : "#C91E1E20")))
-      : (pressed
-          ? "#E8EBEBF0"
-          : (isComposer ? "#E0F7F7FA" : (isThin ? "#DBFFFFFF" : "#E6F4F4F6")));
+  /**
+   * Exact Android `IOSLiquidGlass.staticBaseGlassColor` (`LiquidGlassShader.kt:620-627`)
+   * for buttons on solid `#000000` / `#FFFFFF` canvases (0 background blur nodes!):
+   * - Dark (`tone.c0 = 0.125`): `#202020` (neutral, zero blue-grey cast)
+   * - Light (`c0 + c1 + c2 = 0.992`): `#FDFDFD`
+   */
+  public static staticFillColor(kind: GlassKind, isDark: boolean): string {
+    if (isDark) {
+      return kind === GlassKind.THIN ? "#1B1B1B" : "#202020";
+    }
+    return "#FDFDFD";
+  }
 
+  /**
+   * Single clean hardware GPU backdrop blur (`Live` glass over scrolling `ArkWeb` / `Sidebar`).
+   * Pure neutral tint (no blue cast, no nested double-blur seam) calibrated so scrolling code
+   * and text shine vibrantly through while maintaining WCAG AA foreground contrast.
+   */
+  public static liveBackdropEffect(kind: GlassKind, isDark: boolean): BackgroundEffectOptions {
+    const isComposer: boolean = kind === GlassKind.COMPOSER;
+    const isThin: boolean = kind === GlassKind.THIN;
     return {
-      radius: isComposer ? 28 : (isThin ? 22 : 24),
-      saturation: isDark ? 1.35 : 1.85,
-      brightness: isDark ? 1.05 : 1.02,
-      color: glassTint,
+      radius: isComposer ? 28 : (isThin ? 20 : 24),
+      saturation: isDark ? 1.32 : 1.55,
+      brightness: isDark ? 1.02 : 1.0,
+      color: isDark
+        ? (isComposer ? "#781C1C1C" : (isThin ? "#661B1B1B" : "#701D1D1D"))
+        : (isComposer ? "#88FCFCFC" : (isThin ? "#78FFFFFF" : "#80FCFCFC")),
       adaptiveColor: AdaptiveColor.DEFAULT,
       policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
     };
   }
 
-  public static rimColor(isDark: boolean, pressed: boolean = false): string {
-    if (isDark) {
-      return pressed ? "#4DFFFFFF" : "#2EFFFFFF";
-    }
-    return pressed ? "#29000000" : "#1A000000";
-  }
-
-  public static shadow(kind: GlassKind, isDark: boolean): ShadowOptions {
+  /**
+   * Calibrated outer drop shadow ported 1:1 from Android `IOSLiquidGlass.outerShadow` (`LiquidGlassShader.kt:295`).
+   * CRITICAL: ArkUI `ShadowOptions.radius` & `offsetY` are in **px** (`common.d.ts:8123`), so we multiply
+   * every vp metric by `density` (`uiContext.vp2px(1)`).
+   */
+  public static shadow(kind: GlassKind, isDark: boolean, density: number = 3.0): ShadowOptions {
+    const px: number = Math.max(1.0, density);
     if (kind === GlassKind.PROMINENT) {
       return {
-        radius: isDark ? 16 : 14,
-        color: isDark ? "#66000000" : "#33000000",
+        radius: (isDark ? 14 : 12) * px,
+        color: isDark ? "#5C000000" : "#2E000000",
         offsetX: 0,
-        offsetY: 4,
+        offsetY: 4 * px,
+        fill: false,
       };
     }
     if (kind === GlassKind.DESTRUCTIVE_PROMINENT) {
       return {
-        radius: 14,
+        radius: 14 * px,
         color: isDark ? "#5C000000" : "#38FF3B30",
         offsetX: 0,
-        offsetY: 4,
+        offsetY: 4 * px,
+        fill: false,
       };
     }
     const isComposer: boolean = kind === GlassKind.COMPOSER;
     return {
-      radius: isComposer ? 18 : 14,
-      color: isDark ? "#59000000" : "#1F000000",
+      radius: (isDark ? 14 : 12.5) * px,
+      color: isDark ? "#3D000000" : "#20000000",
       offsetX: 0,
-      offsetY: isComposer ? 4 : 3,
+      offsetY: (isDark || isComposer ? 4.5 : 4.0) * px,
+      fill: false,
     };
   }
 }

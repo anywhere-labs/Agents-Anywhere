@@ -263,8 +263,11 @@ export class AppStore {
         "2026-12-17T08:00:00Z",
       ),
     ];
+    const nowMs: number = Date.now();
+    const isoAgo = (minutesAgo: number): string => new Date(nowMs - minutesAgo * 60 * 1000).toISOString();
     this.devicesLoaded = true;
     this.sessions = [
+      // Pinned conversation (`置顶`, unread = true -> 8vp foreground monochrome dot, showAge = false)
       new MergedSessionItem(
         "dev-macbook",
         "sess-1",
@@ -274,31 +277,127 @@ export class AppStore {
         "idle",
         true,
         true,
-        "2026-12-18T13:20:00Z",
+        isoAgo(15),
       ),
+      // Project 1: Agents-Anywhere (2 nested indented sessions)
       new MergedSessionItem(
         "dev-macbook",
         "sess-2",
-        "排查 WebView 软键盘跟滚边界",
+        "排查 ArkWeb 软键盘跟滚边界",
         "codex",
-        "~/code/github/Agents-Anywhere/web-v3",
+        "~/code/github/Agents-Anywhere",
         "idle",
         false,
         false,
-        "2026-12-18T11:45:00Z",
+        isoAgo(125),
       ),
       new MergedSessionItem(
         "dev-macbook",
         "sess-3",
+        "对齐侧边栏项目树与液态玻璃光学效果",
+        "claude-code",
+        "~/code/github/Agents-Anywhere",
+        "idle",
+        false,
+        false,
+        isoAgo(240),
+      ),
+      // Project 2: meshcall (1 nested indented session)
+      new MergedSessionItem(
+        "dev-macbook",
+        "sess-4",
         "重构 ControlPlaneClient 自动续期逻辑",
         "antigravity",
         "~/code/github/meshcall",
         "idle",
         false,
         false,
-        "2026-12-17T22:10:00Z",
+        isoAgo(26 * 60),
+      ),
+      // Recent temporary unassigned sessions (`最近`, cwd === "", grouped by calendar day: 今天 / 昨天)
+      new MergedSessionItem(
+        "dev-macbook",
+        "sess-5",
+        "核查本地 PostgreSQL 测试库端口配置",
+        "claude-code",
+        "",
+        "idle",
+        false,
+        true,
+        isoAgo(42),
+      ),
+      new MergedSessionItem(
+        "dev-macbook",
+        "sess-6",
+        "对比 iOS 26 与 Android 液态玻璃边缘参数",
+        "dsh",
+        "",
+        "idle",
+        false,
+        false,
+        isoAgo(29 * 60),
       ),
     ];
+  }
+
+  public toggleSessionPinned(deviceId: string, sessionId: string): void {
+    const next: Array<MergedSessionItem> = [];
+    for (let i = 0; i < this.sessions.length; i++) {
+      const s: MergedSessionItem = this.sessions[i];
+      if (s.deviceId === deviceId && s.sessionId === sessionId) {
+        next.push(
+          new MergedSessionItem(
+            s.deviceId,
+            s.sessionId,
+            s.title,
+            s.agent,
+            s.cwd,
+            s.state,
+            !s.pinned,
+            s.unread,
+            s.updatedAt,
+          ),
+        );
+      } else {
+        next.push(s);
+      }
+    }
+    this.sessions = next;
+    this.bump();
+  }
+
+  public markAllSessionsRead(): void {
+    const next: Array<MergedSessionItem> = [];
+    for (let i = 0; i < this.sessions.length; i++) {
+      const s: MergedSessionItem = this.sessions[i];
+      next.push(
+        new MergedSessionItem(
+          s.deviceId,
+          s.sessionId,
+          s.title,
+          s.agent,
+          s.cwd,
+          s.state,
+          s.pinned,
+          false,
+          s.updatedAt,
+        ),
+      );
+    }
+    this.sessions = next;
+    this.bump();
+  }
+
+  public hideSessionLocal(deviceId: string, sessionId: string): void {
+    const next: Array<MergedSessionItem> = [];
+    for (let i = 0; i < this.sessions.length; i++) {
+      const s: MergedSessionItem = this.sessions[i];
+      if (!(s.deviceId === deviceId && s.sessionId === sessionId)) {
+        next.push(s);
+      }
+    }
+    this.sessions = next;
+    this.bump();
   }
 
   public isPreviewMode(): boolean {

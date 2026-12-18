@@ -11,7 +11,8 @@ import {
 import { AppStore } from "../state/AppStore";
 import { AppMetrics, AppTheme } from "../theme/AppTheme";
 import { GlassCapsule } from "../uikit/GlassButtons";
-import { GlassKind, GlassMaterial, supportsImmersiveGlass } from "../uikit/GlassMaterial";
+import { GlassKind } from "../uikit/GlassMaterial";
+import { LiquidGlassCircleFrame, LiquidGlassContainer } from "../uikit/LiquidGlassSurface";
 import { SoftEdgeOverlay } from "../uikit/SoftEdgeOverlay";
 
 class SlashCommandItem {
@@ -66,7 +67,6 @@ export struct ChatComposer {
 
   @State private editorFocused: boolean = false;
   @State private showOptionsSheet: boolean = false;
-  @State private plusPressed: boolean = false;
 
   // Exact `ChatControlMetrics.swift` tokens
   private readonly DIAMETER: number = 48;
@@ -466,56 +466,56 @@ export struct ChatComposer {
    */
   @Builder
   private buildSlashPopover() {
-    Column({ space: 2 }) {
-      ForEach(
-        this.matchingSlashCommands(),
-        (cmd: SlashCommandItem) => {
-          Row({ space: 10 }) {
-            AppSymbol({
-              name: cmd.symbol,
-              iconSize: 16,
-              iconColor: AppTheme.secondaryText(this.isDark),
+    LiquidGlassContainer({
+      kind: GlassKind.COMPOSER,
+      cornerRadiusVp: 20,
+      isDark: this.isDark,
+      interactive: false,
+      fillWidth: true,
+    }) {
+      Column({ space: 2 }) {
+        ForEach(
+          this.matchingSlashCommands(),
+          (cmd: SlashCommandItem) => {
+            Row({ space: 10 }) {
+              AppSymbol({
+                name: cmd.symbol,
+                iconSize: 16,
+                iconColor: AppTheme.secondaryText(this.isDark),
+              })
+              Column({ space: 1 }) {
+                Text(cmd.name)
+                  .fontSize(14)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(AppTheme.primaryText(this.isDark))
+                Text(cmd.desc)
+                  .fontSize(12)
+                  .fontColor(AppTheme.secondaryText(this.isDark))
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+            }
+            .width("100%")
+            .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+            .borderRadius(14)
+            .onClick(() => {
+              this.lightHaptic();
+              if (cmd.name === "/compact") {
+                this.draftText = "";
+                this.onCompactContext();
+              } else {
+                this.draftText = cmd.name + " ";
+              }
             })
-            Column({ space: 1 }) {
-              Text(cmd.name)
-                .fontSize(14)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(AppTheme.primaryText(this.isDark))
-              Text(cmd.desc)
-                .fontSize(12)
-                .fontColor(AppTheme.secondaryText(this.isDark))
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-            }
-            .layoutWeight(1)
-            .alignItems(HorizontalAlign.Start)
-          }
-          .width("100%")
-          .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-          .borderRadius(14)
-          .onClick(() => {
-            this.lightHaptic();
-            if (cmd.name === "/compact") {
-              this.draftText = "";
-              this.onCompactContext();
-            } else {
-              this.draftText = cmd.name + " ";
-            }
-          })
-        },
-        (cmd: SlashCommandItem) => cmd.name,
-      )
+          },
+          (cmd: SlashCommandItem) => cmd.name,
+        )
+      }
+      .width("100%")
+      .padding(6)
     }
-    .width("100%")
-    .padding(6)
-    .borderRadius(20)
-    .backgroundColor(Color.Transparent)
-    .backgroundEffect(
-      GlassMaterial.gpuEffect(GlassKind.COMPOSER, this.isDark, false),
-      { disableSystemAdaptation: true },
-    )
-    .border({ width: 0.6, color: GlassMaterial.rimColor(this.isDark, false) })
-    .shadow(GlassMaterial.shadow(GlassKind.COMPOSER, this.isDark))
   }
 
   @Builder
@@ -580,27 +580,14 @@ export struct ChatComposer {
         Stack({ alignContent: Alignment.BottomStart }) {
           // 1. Main Liquid Glass Capsule / Card (glides leading margin 57vp -> 0vp on expand!)
           Column() {
-            if (supportsImmersiveGlass()) {
-              Column() {
-                this.buildCardInner()
-              }
-              .width("100%")
-              .borderRadius(this.CORNER_RADIUS)
-              .backgroundColor(Color.Transparent)
-              .systemMaterial(GlassMaterial.immersiveFor(GlassKind.COMPOSER, this.isDark, false))
-            } else {
-              Column() {
-                this.buildCardInner()
-              }
-              .width("100%")
-              .borderRadius(this.CORNER_RADIUS)
-              .backgroundColor(Color.Transparent)
-              .backgroundEffect(
-                GlassMaterial.gpuEffect(GlassKind.COMPOSER, this.isDark, false),
-                { disableSystemAdaptation: true },
-              )
-              .border({ width: 0.6, color: GlassMaterial.rimColor(this.isDark, false) })
-              .shadow(GlassMaterial.shadow(GlassKind.COMPOSER, this.isDark))
+            LiquidGlassContainer({
+              kind: GlassKind.COMPOSER,
+              cornerRadiusVp: this.CORNER_RADIUS,
+              isDark: this.isDark,
+              interactive: false,
+              fillWidth: true,
+            }) {
+              this.buildCardInner()
             }
           }
           .width("100%")
@@ -624,45 +611,20 @@ export struct ChatComposer {
             .margin({ left: this.EXPANDED_SIDE_INSET, bottom: this.EXPANDED_BOTTOM_INSET })
             .bindMenu(this.buildInsertMenu())
             .animation({ duration: 240, curve: Curve.FastOutSlowIn })
-          } else if (supportsImmersiveGlass()) {
-            Button({ type: ButtonType.Circle, stateEffect: false }) {
-              AppSymbol({
-                name: "plus",
-                iconSize: 21,
-                iconColor: AppTheme.primaryText(this.isDark),
-              })
-            }
-            .width(this.DIAMETER)
-            .height(this.DIAMETER)
-            .backgroundColor(Color.Transparent)
-            .systemMaterial(GlassMaterial.immersiveFor(GlassKind.THIN, this.isDark, true))
-            .bindMenu(this.buildInsertMenu())
           } else {
-            Button({ type: ButtonType.Circle, stateEffect: false }) {
-              AppSymbol({
-                name: "plus",
-                iconSize: 21,
-                iconColor: AppTheme.primaryText(this.isDark),
-              })
-            }
-            .width(this.DIAMETER)
-            .height(this.DIAMETER)
-            .backgroundColor(Color.Transparent)
-            .backgroundEffect(
-              GlassMaterial.gpuEffect(GlassKind.THIN, this.isDark, this.plusPressed),
-              { disableSystemAdaptation: true },
-            )
-            .border({ width: 0.6, color: GlassMaterial.rimColor(this.isDark, this.plusPressed) })
-            .shadow(GlassMaterial.shadow(GlassKind.THIN, this.isDark))
-            .scale(this.plusPressed ? { x: 0.94, y: 0.94 } : { x: 1.0, y: 1.0 })
-            .animation({ duration: 140, curve: Curve.FastOutSlowIn })
-            .onTouch((ev: TouchEvent) => {
-              if (ev.type === TouchType.Down) {
-                this.plusPressed = true;
-              } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
-                this.plusPressed = false;
+            Column() {
+              LiquidGlassCircleFrame({
+                diameter: this.DIAMETER,
+                isDark: this.isDark,
+                emitClick: false,
+              }) {
+                AppSymbol({
+                  name: "plus",
+                  iconSize: 21,
+                  iconColor: AppTheme.primaryText(this.isDark),
+                })
               }
-            })
+            }
             .bindMenu(this.buildInsertMenu())
           }
         }
@@ -683,6 +645,7 @@ export struct ChatComposer {
         topRight: AppMetrics.SHEET_PHONE_CORNER_RADIUS,
       },
       maskColor: this.isDark ? "#B0000000" : "#44000000",
+      blurStyle: BlurStyle.NONE,
       backgroundColor: AppTheme.groupedCanvas(this.isDark),
       onDisappear: () => {
         this.showOptionsSheet = false;

@@ -212,6 +212,23 @@ export class EmbeddedWebController {
     const locMsg: JsonObject = makeBridgeMessage("chrome.locale");
     locMsg.set("locale", JsonValue.fromString(locale));
     this.outbound.enqueueImmediate(JsonValue.fromObject(locMsg));
+
+    // Match `ios-v3/WebViewPool.swift:1476`: pin root canvas background explicitly to `#000000`/`#FFFFFF`
+    // so Chromium/ArkWeb never paints its default `#121212` `color-scheme: dark` viewport under transparent `html/body`.
+    this.applyCanvasBackground(isDark);
+  }
+
+  public applyCanvasBackground(isDark: boolean): void {
+    const bg: string = isDark ? "#000000" : "#FFFFFF";
+    const cssScript: string =
+      "(function(){var bg='" +
+      bg +
+      "';var el=document.getElementById('aa-hm-canvas');if(!el){el=document.createElement('style');el.id='aa-hm-canvas';(document.head||document.documentElement).appendChild(el);}el.textContent='html,body{background:'+bg+' !important;}';})();";
+    try {
+      this.webController.runJavaScript(cssScript);
+    } catch (_e) {
+      // Ignored before web page finishes first load; re-applied in onPageEnd.
+    }
   }
 
   public sendInsets(insets: BridgeInsets): void {
@@ -741,7 +758,10 @@ export struct EmbeddedWebHost {
         .fileAccess(false)
         .geolocationAccess(false)
         .mixedMode(MixedMode.None)
-        .darkMode(this.isDark ? WebDarkMode.On : WebDarkMode.Off)
+        // Never enable Chromium WebDarkMode force-darkening: `web-v3` renders its own OLED
+        // pure `#000000` `.dark` theme via `chrome.theme` (`WebDarkMode.On` turns `#000` into `#171717`).
+        .darkMode(WebDarkMode.Off)
+        .forceDarkAccess(false)
         .backgroundColor(AppTheme.appBackground(this.isDark))
         .javaScriptProxy({
           object: this.jsProxy !== null ? this.jsProxy : this.bridge.createJsProxy(),
@@ -769,6 +789,7 @@ export struct EmbeddedWebHost {
         })
         .onPageEnd(() => {
           const store: AppStore = AppStore.getInstance();
+          this.bridge.applyCanvasBackground(store.isDarkEffective());
           this.bridge.sendTheme(
             store.isDarkEffective(),
             store.locale,

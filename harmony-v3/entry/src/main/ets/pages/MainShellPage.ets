@@ -505,6 +505,7 @@ export struct MainShellPage {
         topRight: AppMetrics.SHEET_PHONE_CORNER_RADIUS,
       },
       maskColor: this.isDark() ? "#B0000000" : "#44000000",
+      blurStyle: BlurStyle.NONE,
       backgroundColor:
         this.activeSheet === "settings" || this.activeSheet === "deviceSettings"
           ? AppTheme.groupedCanvas(this.isDark())

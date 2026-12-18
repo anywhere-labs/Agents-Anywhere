@@ -24,6 +24,7 @@ export struct SheetHeader {
             iconSize: 21,
             diameter: AppMetrics.TOOLBAR_BUTTON_DIAMETER,
             isDark: this.isDark,
+            staticBackdrop: true,
             onPress: () => this.onBack(),
           })
         } else {
@@ -48,6 +49,7 @@ export struct SheetHeader {
           iconSize: 20,
           diameter: AppMetrics.TOOLBAR_BUTTON_DIAMETER,
           isDark: this.isDark,
+          staticBackdrop: true,
           onPress: () => this.onClose(),
         })
       }
