@@ -19,6 +19,11 @@ import {
 } from "./protocol"
 
 const MOCK_DEVICE_ID = "dev_mock_mac"
+const MOCK_ORCHES_INSTALLABLE_ID = "dev_mock_studio"
+const MOCK_ORCHES_LEGACY_ID = "dev_mock_linux"
+const MOCK_ORCHES_UNPAIRED_ID = "dev_mock_vault"
+const MOCK_ORCHES_OFFLINE_ID = "dev_mock_win"
+const MOCK_ORCHES_SHARED_ID = "dev_mock_shared"
 const MOCK_SESSION_ID = "claude:ses_mock_1"
 const MOCK_CWD = "/Users/dev/agents-anywhere"
 
@@ -214,6 +219,72 @@ export function attachMockNativeHarness(
   initialScheme: BridgeColorScheme = "dark"
 ): MockHarnessController {
   const listeners = new Set<() => void>()
+  const orchesInstalledState = new Map<string, { cli: boolean; skills: boolean }>([
+    [MOCK_DEVICE_ID, { cli: true, skills: true }],
+    [MOCK_ORCHES_INSTALLABLE_ID, { cli: false, skills: false }],
+  ])
+
+  const buildMockOrchesStatus = (deviceId: string) => {
+    const cur = orchesInstalledState.get(deviceId) ?? { cli: false, skills: false }
+    const binDir = "/Users/dev/.local/bin"
+    return {
+      host_kind: "desktop" as const,
+      platform: "macos" as const,
+      can_install_cli: true,
+      bin_dir: binDir,
+      cli_installed: cur.cli,
+      cli_managed: cur.cli,
+      cli_up_to_date: cur.cli,
+      in_path: true,
+      needs_shell_restart: false,
+      path_export_line: `export PATH="${binDir}:$PATH"`,
+      orches_command: {
+        command: "orches" as const,
+        installed: cur.cli,
+        managed: cur.cli,
+        up_to_date: cur.cli,
+        path: `${binDir}/orches`,
+        external_path: null,
+        conflict: false,
+      },
+      anywhere_cli_command: {
+        command: "anywhere-cli" as const,
+        installed: cur.cli,
+        managed: cur.cli,
+        up_to_date: cur.cli,
+        path: `${binDir}/anywhere-cli`,
+        external_path: null,
+        conflict: false,
+      },
+      skill_targets: [
+        {
+          id: "agents",
+          label: "Shared Agent Skills (~/.agents/skills)",
+          dir: "/Users/dev/.agents/skills/agents-anywhere",
+          detected: true,
+          installed: cur.skills,
+          up_to_date: cur.skills,
+        },
+        {
+          id: "claude",
+          label: "Claude Code",
+          dir: "/Users/dev/.claude/skills/agents-anywhere",
+          detected: true,
+          installed: cur.skills,
+          up_to_date: cur.skills,
+        },
+        {
+          id: "codex",
+          label: "Codex CLI",
+          dir: "/Users/dev/.codex/skills/agents-anywhere",
+          detected: true,
+          installed: cur.skills,
+          up_to_date: cur.skills,
+        },
+      ],
+    }
+  }
+
   const driveFolders = new Map<
     string,
     {
@@ -417,6 +488,17 @@ export function attachMockNativeHarness(
       })
     }
 
+    const fail = (error_code: string, error_message: string) => {
+      bridge.receive({
+        v: BRIDGE_PROTOCOL_VERSION,
+        type: "rpc.unary.result",
+        req_id: msg.req_id,
+        ok: false,
+        error_code,
+        error_message,
+      })
+    }
+
     const key = `${msg.service}/${msg.method}`
     switch (key) {
       case "aa.v3.Device/info":
@@ -591,6 +673,46 @@ export function attachMockNativeHarness(
       case "aa.v3.Device/list_paired_clients":
         ok({ clients: [] })
         return
+      case "aa.v3.Device/get_orches_setup_status": {
+        if (msg.device_id === MOCK_ORCHES_LEGACY_ID) {
+          fail("method_not_found", "Unknown unary method aa.v3.Device/get_orches_setup_status")
+          return
+        }
+        if (msg.device_id === MOCK_ORCHES_SHARED_ID) {
+          fail("permission_denied", "Collaborators cannot access Orches setup")
+          return
+        }
+        ok(buildMockOrchesStatus(msg.device_id))
+        return
+      }
+      case "aa.v3.Device/install_orches_cli": {
+        const cur = orchesInstalledState.get(msg.device_id) ?? { cli: false, skills: false }
+        orchesInstalledState.set(msg.device_id, { ...cur, cli: true })
+        ok({ ok: true, status: buildMockOrchesStatus(msg.device_id) })
+        return
+      }
+      case "aa.v3.Device/uninstall_orches_cli": {
+        const cur = orchesInstalledState.get(msg.device_id) ?? { cli: false, skills: false }
+        orchesInstalledState.set(msg.device_id, { ...cur, cli: false })
+        ok({ ok: true, status: buildMockOrchesStatus(msg.device_id) })
+        return
+      }
+      case "aa.v3.Device/install_orches_skills": {
+        const cur = orchesInstalledState.get(msg.device_id) ?? { cli: false, skills: false }
+        orchesInstalledState.set(msg.device_id, { ...cur, skills: true })
+        const status = buildMockOrchesStatus(msg.device_id)
+        ok({
+          ok: true,
+          entries: status.skill_targets.map((s) => ({
+            id: s.id,
+            label: s.label,
+            dir: s.dir,
+            status: "installed",
+          })),
+          status,
+        })
+        return
+      }
       case "aa.v3.Agents/list":
         ok({
           agents: [
@@ -1066,6 +1188,87 @@ function routeForKind(kind: BridgeRouteKind): BridgeRoute {
       return {
         kind: "drive",
         path: "/",
+      }
+    case "orches":
+      return {
+        kind: "orches",
+        user_id: "usr_mock_1",
+        paired_device_ids: [MOCK_DEVICE_ID],
+        devices: [
+          {
+            id: MOCK_ORCHES_INSTALLABLE_ID,
+            name: "Mac Studio",
+            platform: "macos",
+            connector_version: "3.1.0-beta.2",
+            mode_hint: "normal",
+            presence: "online",
+            color: "blue",
+            ownership: "owned",
+            created_at: "2026-12-01T00:00:00Z",
+            last_seen_at: "2026-12-18T12:00:00Z",
+          },
+          {
+            id: MOCK_DEVICE_ID,
+            name: "MacBook Pro",
+            platform: "macos",
+            connector_version: "3.1.0-beta.2",
+            mode_hint: "encrypted",
+            presence: "online",
+            color: "emerald",
+            ownership: "owned",
+            created_at: "2026-12-01T00:00:00Z",
+            last_seen_at: "2026-12-18T12:00:00Z",
+          },
+          {
+            id: MOCK_ORCHES_LEGACY_ID,
+            name: "Ubuntu Build Box",
+            platform: "linux",
+            connector_version: "3.0.0-beta.9",
+            mode_hint: "normal",
+            presence: "online",
+            color: "amber",
+            ownership: "owned",
+            created_at: "2026-12-01T00:00:00Z",
+            last_seen_at: "2026-12-18T12:00:00Z",
+          },
+          {
+            id: MOCK_ORCHES_UNPAIRED_ID,
+            name: "Home Vault",
+            platform: "macos",
+            connector_version: "3.1.0-beta.2",
+            mode_hint: "encrypted",
+            presence: "online",
+            color: "violet",
+            ownership: "owned",
+            created_at: "2026-12-01T00:00:00Z",
+            last_seen_at: "2026-12-18T12:00:00Z",
+          },
+          {
+            id: MOCK_ORCHES_OFFLINE_ID,
+            name: "Windows Workstation",
+            platform: "windows",
+            connector_version: "3.1.0-beta.2",
+            mode_hint: "normal",
+            presence: "offline",
+            color: "rose",
+            ownership: "owned",
+            created_at: "2026-12-01T00:00:00Z",
+            last_seen_at: "2026-12-17T18:00:00Z",
+          },
+          {
+            id: MOCK_ORCHES_SHARED_ID,
+            name: "Teammate Mac",
+            platform: "macos",
+            connector_version: "3.1.0-beta.2",
+            mode_hint: "normal",
+            presence: "online",
+            color: "orange",
+            ownership: "shared",
+            owner_display_name: "Alice",
+            created_at: "2026-12-01T00:00:00Z",
+            last_seen_at: "2026-12-18T12:00:00Z",
+          },
+        ],
       }
     case "providers":
       return {

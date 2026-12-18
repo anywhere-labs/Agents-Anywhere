@@ -354,22 +354,33 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
         ...(msg.is_shared !== undefined ? { is_shared: Boolean(msg.is_shared) } : {}),
         ...(msg.shared_owner_name !== undefined ? { shared_owner_name: msg.shared_owner_name } : {}),
         ...(Array.isArray(msg.devices) ? { devices: msg.devices } : {}),
+        ...(Array.isArray(msg.paired_device_ids)
+          ? {
+              paired_device_ids: msg.paired_device_ids.filter(
+                (id): id is string => typeof id === "string" && id.length > 0
+              ),
+            }
+          : {}),
       }
       if (typeof nextRoute.user_id === "string" && nextRoute.user_id.trim()) {
         setActiveUserId(nextRoute.user_id.trim())
       }
-      if (Array.isArray(nextRoute.devices) && nextRoute.devices.length > 0) {
+      if (Array.isArray(nextRoute.devices)) {
         const syncedDevices = nextRoute.devices
+        const authoritative = nextRoute.kind === "orches" || nextRoute.kind === "drive"
         setDeviceMap((prev) => {
-          const next = { ...prev }
+          const next: Record<string, DeviceRecord> = authoritative ? {} : { ...prev }
           for (const d of syncedDevices) {
             if (d && typeof d.id === "string" && d.id) {
               next[d.id] = {
-                ...next[d.id],
+                ...prev[d.id],
                 ...d,
                 color: d.color ?? null,
               }
             }
+          }
+          if (authoritative && nextRoute.device_id && prev[nextRoute.device_id] && !next[nextRoute.device_id]) {
+            next[nextRoute.device_id] = prev[nextRoute.device_id]
           }
           return next
         })
@@ -536,18 +547,25 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
   )
 
   const deviceTrusts = useMemo<Record<string, import("@/lib/types/v3").ClientDeviceTrustRecord>>(() => {
-    if (route?.device_id && route.encrypted && route.paired !== false) {
-      return {
-        [route.device_id]: {
-          device_id: route.device_id,
-          device_pub: "native-keychain",
-          require_e2ee: true,
-          trust_tier: "verified_app",
-          paired_at: "1970-01-01T00:00:00Z",
-        },
+    const out: Record<string, import("@/lib/types/v3").ClientDeviceTrustRecord> = {}
+    const addTrust = (id: string) => {
+      out[id] = {
+        device_id: id,
+        device_pub: "native-keychain",
+        require_e2ee: true,
+        trust_tier: "verified_app",
+        paired_at: "1970-01-01T00:00:00Z",
       }
     }
-    return {}
+    if (route?.device_id && route.encrypted && route.paired !== false) {
+      addTrust(route.device_id)
+    }
+    if (Array.isArray(route?.paired_device_ids)) {
+      for (const id of route.paired_device_ids) {
+        if (id) addTrust(id)
+      }
+    }
+    return out
   }, [route])
 
   const mobileAccount = useMemo<StoredAccountSession>(

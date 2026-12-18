@@ -1915,10 +1915,27 @@ if (!app.requestSingleInstanceLock()) {
       }),
       execPath: process.execPath,
       dataDir: resolveConnectorDataDir(),
-      env: () =>
-        bundledFrpc && !shellEnv.AA_FRPC_BIN?.trim()
-          ? { ...shellEnv, AA_FRPC_BIN: bundledFrpc }
-          : shellEnv,
+      env: () => {
+        const cliEntry = resolveConnectorCliEntry({
+          isPackaged: app.isPackaged,
+          resourcesPath: process.resourcesPath,
+          appRoot: app.getAppPath(),
+        });
+        const bundledOrches = resolveBundledOrchesBinPath({
+          isPackaged: app.isPackaged,
+          resourcesPath: process.resourcesPath,
+          appRoot: app.getAppPath(),
+          env: shellEnv,
+        });
+        return {
+          ...shellEnv,
+          ...(bundledFrpc && !shellEnv.AA_FRPC_BIN?.trim() ? { AA_FRPC_BIN: bundledFrpc } : {}),
+          ...(bundledOrches && !shellEnv.AA_ORCHES_BIN?.trim() ? { AA_ORCHES_BIN: bundledOrches } : {}),
+          ...(!shellEnv.AA_CONNECTOR_CLI_ENTRY?.trim() ? { AA_CONNECTOR_CLI_ENTRY: cliEntry } : {}),
+          ...(!shellEnv.AA_CONNECTOR_EXEC_PATH?.trim() ? { AA_CONNECTOR_EXEC_PATH: process.execPath } : {}),
+          AA_CONNECTOR_USE_ELECTRON_NODE: "1",
+        };
+      },
       openExternal: (url) => safeOpenExternal(url),
       getDefaultServerUrl: () => effectiveControlUrl(),
       getServiceProxy: () => {

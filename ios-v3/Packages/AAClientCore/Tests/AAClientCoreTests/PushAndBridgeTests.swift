@@ -281,6 +281,21 @@ private actor FakePushRegistrar: PushTokenRegistrar {
     #expect(providersRoute["kind"]?.stringValue == "providers")
     #expect(providersRoute["user_id"]?.stringValue == "usr_123")
     #expect(providersRoute["is_shared"] == nil)
+    #expect(providersRoute["paired_device_ids"] == nil)
+
+    let orchesRoute = NativeToWebMessage.chromeRoute(BridgeRoute(
+        kind: "orches",
+        userID: "usr_123",
+        pairedDeviceIDs: ["dev_enc_1", "dev_enc_2"]
+    )).toJSONValue()
+    #expect(orchesRoute["kind"]?.stringValue == "orches")
+    #expect(orchesRoute["paired_device_ids"] == .array([.string("dev_enc_1"), .string("dev_enc_2")]))
+
+    // Backward compatibility: older BridgeRoute payloads lacking `paired_device_ids` still decode cleanly.
+    let legacyData = Data(#"{"kind":"drive","path":"/"}"#.utf8)
+    let legacyDecoded = try? JSONDecoder().decode(BridgeRoute.self, from: legacyData)
+    #expect(legacyDecoded?.kind == "drive")
+    #expect(legacyDecoded?.pairedDeviceIDs == nil)
 
     let sharedChatRoute = NativeToWebMessage.chromeRoute(BridgeRoute(
         kind: "chat",

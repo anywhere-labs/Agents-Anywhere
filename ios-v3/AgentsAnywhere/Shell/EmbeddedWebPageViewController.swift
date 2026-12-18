@@ -391,6 +391,9 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     private var lastSyncedDeviceRoutePaired: Bool?
     private var lastSyncedDeviceRouteTrustRevision: UInt64 = 0
     private var lastSyncedDeviceRouteLanRevision: UInt64 = 0
+    private var lastSyncedOrchesDevices: [ListDevicesResponseDeviceRecord] = []
+    private var lastSyncedOrchesTrustRevision: UInt64 = 0
+    private var lastSyncedOrchesLanRevision: UInt64 = 0
     private var lastSyncedChatRouteKey: String?
     private var lastSyncedChatRouteIsShared: Bool?
     private var lastSyncedChatRouteOwnerName: String?
@@ -398,6 +401,10 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
 
     private func encodedDevicesJSON() -> JSONValue? {
         model.devicesJsonForBridge()
+    }
+
+    private func pairedDeviceIDsForBridge() -> [String] {
+        model.devices.filter { model.isDevicePaired($0.id) }.map(\.id)
     }
 
     private func observeAppModelDevices() {
@@ -484,6 +491,23 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 userID: model.currentUser?.id,
                 devices: encodedDevicesJSON()
             )))
+        case .orches:
+            let devicesSnapshot = model.devices
+            let trustRev = model.trustRevision
+            let lanRev = model.lanRevision
+            guard devicesSnapshot != lastSyncedOrchesDevices
+                || trustRev != lastSyncedOrchesTrustRevision
+                || lanRev != lastSyncedOrchesLanRevision
+            else { return }
+            lastSyncedOrchesDevices = devicesSnapshot
+            lastSyncedOrchesTrustRevision = trustRev
+            lastSyncedOrchesLanRevision = lanRev
+            webHost.send(.chromeRoute(BridgeRoute(
+                kind: "orches",
+                userID: model.currentUser?.id,
+                devices: encodedDevicesJSON(),
+                pairedDeviceIDs: pairedDeviceIDsForBridge()
+            )))
         default:
             return
         }
@@ -558,7 +582,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 sv.topEdgeEffect.isHidden = false
                 setContentScrollView(sv, for: .top)
             }
-        case .device, .drive:
+        case .device, .drive, .orches:
             syncNavigationBarHidden(isChromeModalOpen)
             if let sv = webView?.scrollView {
                 sv.topEdgeEffect.style = .soft
@@ -680,6 +704,20 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             showNewSessionCanvas(false)
             setWebViewCoveredByNativeCanvas(false)
             webHost.send(.chromeRoute(BridgeRoute(kind: "drive", path: path)))
+
+        case .orches:
+            teardownConversationChrome()
+            showNewSessionCanvas(false)
+            setWebViewCoveredByNativeCanvas(false)
+            lastSyncedOrchesDevices = model.devices
+            lastSyncedOrchesTrustRevision = model.trustRevision
+            lastSyncedOrchesLanRevision = model.lanRevision
+            webHost.send(.chromeRoute(BridgeRoute(
+                kind: "orches",
+                userID: model.currentUser?.id,
+                devices: encodedDevicesJSON(),
+                pairedDeviceIDs: pairedDeviceIDsForBridge()
+            )))
         }
 
         updateDeviceRecoveryBanner()
@@ -700,7 +738,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         switch currentDestination {
         case .newSession:
             return
-        case .conversation, .device, .drive:
+        case .conversation, .device, .drive, .orches:
             break
         }
         if let rawScroll = ProcessInfo.processInfo.environment["AA_DEBUG_SCROLL_Y"],
@@ -1225,6 +1263,14 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             )
 
             syncRightBarItems([driveUploadBarItem, driveNewFolderBarItem], on: navigationItem)
+
+        case .orches:
+            syncTitleView(leadingTitleView, on: navigationItem)
+            if headerModel.title != "Orches" { headerModel.title = "Orches" }
+            headerModel.subtitle = nil
+            headerModel.status = nil
+            headerModel.showsIdentityMark = false
+            syncRightBarItems(nil, on: navigationItem)
         }
     }
 
@@ -2387,7 +2433,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         switch currentDestination {
         case .conversation(let d, _), .device(let d): return d
         case .newSession(let d, _, _): return d
-        case .drive: return nil
+        case .drive, .orches: return nil
         }
     }
 

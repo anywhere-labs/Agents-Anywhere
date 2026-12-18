@@ -63,7 +63,7 @@ data class BridgeTheme(
 
 @Serializable
 data class BridgeRoute(
-    val kind: String, // "chat" | "device" | "drive" | "panel" | "providers" | "sheet"
+    val kind: String, // "chat" | "device" | "drive" | "orches" | "panel" | "providers" | "sheet"
     @SerialName("device_id") val deviceId: String? = null,
     @SerialName("session_id") val sessionId: String? = null,
     val tab: String? = null,
@@ -78,6 +78,7 @@ data class BridgeRoute(
     @SerialName("is_shared") val isShared: Boolean? = null,
     @SerialName("shared_owner_name") val sharedOwnerName: String? = null,
     val devices: JsonElement? = null,
+    @SerialName("paired_device_ids") val pairedDeviceIds: List<String>? = null,
 )
 
 @Serializable
@@ -167,6 +168,9 @@ sealed interface NativeToWebMessage {
             route.isShared?.let { put("is_shared", it) }
             route.sharedOwnerName?.let { put("shared_owner_name", it) }
             route.devices?.let { put("devices", it) }
+            route.pairedDeviceIds?.let { ids ->
+                put("paired_device_ids", JsonArray(ids.map { JsonPrimitive(it) }))
+            }
         }
     }
 

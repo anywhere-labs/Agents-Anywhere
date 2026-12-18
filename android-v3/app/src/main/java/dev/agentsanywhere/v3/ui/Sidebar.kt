@@ -56,6 +56,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -568,6 +569,14 @@ fun Sidebar(state: AppState) {
                                 },
                             )
                         }
+                        SidebarCapsuleOrchesRow(
+                            title = "Orches",
+                            selected = state.destination is PrimaryDestination.Orches,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                state.openOrches()
+                            },
+                        )
                     }
                 }
 
@@ -1856,6 +1865,73 @@ private fun SidebarCapsuleRow(
             font = UIKitFonts.callout,
             weight = if (selected) 500 else 400,
             color = if (muted) c.secondaryLabel else c.label,
+            maxLines = 1,
+        )
+    }
+}
+
+/** Monochrome concentric-arc Orches vector matching `web-v3/components/workbench/orches-icon.tsx`. */
+@Composable
+private fun OrchesMarkIcon(
+    tint: Color,
+    size: Dp = 17.dp,
+) {
+    Canvas(Modifier.size(size)) {
+        val s = minOf(this.size.width, this.size.height) / 24f
+        val ox = (this.size.width - 24f * s) * 0.5f
+        val oy = (this.size.height - 24f * s) * 0.5f
+        val stroke = Stroke(width = 2f * s, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        drawArc(
+            color = tint,
+            startAngle = 0f,
+            sweepAngle = 270f,
+            useCenter = false,
+            topLeft = Offset(ox + 3.5f * s, oy + 3.5f * s),
+            size = Size(17f * s, 17f * s),
+            style = stroke,
+        )
+        drawArc(
+            color = tint,
+            startAngle = 0f,
+            sweepAngle = 270f,
+            useCenter = false,
+            topLeft = Offset(ox + 8f * s, oy + 8f * s),
+            size = Size(8f * s, 8f * s),
+            style = stroke,
+        )
+        drawCircle(
+            color = tint,
+            radius = 2f * s,
+            center = Offset(ox + 19f * s, oy + 5f * s),
+        )
+    }
+}
+
+@Composable
+private fun SidebarCapsuleOrchesRow(
+    title: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val c = UIKit.colors
+    val surface = LocalSidebarSurface.current ?: SidebarSurface(c.background, c.sidebarSelectionFill, false)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(40.dp)
+            .clip(ContinuousCapsule)
+            .background(if (selected) surface.selectionFill else Color.Transparent)
+            .pressable(Press.Dim, onClick = onClick)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        OrchesMarkIcon(tint = c.label, size = 17.dp)
+        UIKitText(
+            title,
+            font = UIKitFonts.callout,
+            weight = if (selected) 500 else 400,
+            color = c.label,
             maxLines = 1,
         )
     }
