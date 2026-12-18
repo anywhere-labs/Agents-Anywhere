@@ -263,13 +263,17 @@ async def test_gateway_check_caches_active_preview_and_invalidates_immediately(
     while visibility changes and close/revoke evict immediately."""
     from pathlib import Path
 
-    # Verify all v3 Caddyfiles strip Upgrade/Connection on forward_auth so Uvicorn never hijacks WS handshakes.
+    # Verify all v3 Caddyfiles strip Upgrade/Connection on forward_auth so Uvicorn never hijacks WS handshakes,
+    # and exclude long-lived SSE streams from zstd/gzip encoding (each open zstd encoder retains ~3-4 MiB RAM).
     repo_root = Path(__file__).resolve().parents[2]
     for name in ("Caddyfile", "Caddyfile.cluster", "Caddyfile.preview-wildcard"):
         content = (repo_root / "docker" / "v3" / name).read_text(encoding="utf-8")
         assert "uri /internal/previews/check" in content, f"{name} missing preview forward_auth"
         assert "header_up -Upgrade" in content, f"{name} must strip Upgrade on forward_auth"
         assert "header_up -Connection" in content, f"{name} must strip Connection on forward_auth"
+        assert "not header Accept *text/event-stream*" in content, f"{name} must exclude SSE from encode"
+        assert "encode @control_compressible zstd gzip" in content, f"{name} must guard control encode with @control_compressible"
+        assert "header Content-Type application/json*" in content, f"{name} must whitelist compressible response types"
 
     admin = await _register(http_client, "cache-admin@example.test")
     admin_hdr = {"Authorization": f"Bearer {admin['access_token']}"}
