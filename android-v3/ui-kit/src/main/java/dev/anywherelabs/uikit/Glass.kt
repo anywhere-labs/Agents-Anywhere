@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import android.graphics.BlurMaskFilter
+import android.graphics.RuntimeShader
 import android.os.Build
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -67,6 +68,7 @@ import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.layer.CompositingStrategy
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
@@ -461,6 +463,7 @@ private fun Modifier.staticLiquidGlass(
     val shadowSpec = IOSLiquidGlass.outerShadow(dark, isSheet)
     val rimCombinedShader = remember { IOSLiquidGlass.newRimCombinedShader() }
     val rimCombinedBrush = remember(rimCombinedShader) { ShaderBrush(rimCombinedShader) }
+    val lightOuterContourPaint = remember { newLightOuterContourPaint() }
     val outlineCache = remember { ShadowPathCache() }
     var lastW by remember { mutableStateOf(-1f) }
     var lastH by remember { mutableStateOf(-1f) }
@@ -509,6 +512,12 @@ private fun Modifier.staticLiquidGlass(
                 lastPressed = pressed
                 lastShape = shape
                 lastDir = layoutDirection
+            }
+            if (!dark) {
+                drawIntoCanvas { canvas ->
+                    lightOuterContourPaint.strokeWidth = 1.15f * density
+                    canvas.nativeCanvas.drawPath(clipPath.asAndroidPath(), lightOuterContourPaint)
+                }
             }
             clipPath(clipPath) {
                 drawRect(baseFill)
@@ -616,14 +625,18 @@ private fun Modifier.prominentLiquidGlass(
 }
 
 /**
- * Downsampled Liquid Glass renderer (API 33+):
- * 1. Captures & processes interior refraction, Skia hardware pyramid blur, polarity envelope, CAS edge
- *    reconstruction, soft-light bloom, vibrancy, and piecewise-50% tone at **0.50× linear scale (25% pixels!)**
- *    (or `0.75×` at ultra-clear `frost < 0.20`).
- * 2. Upsamples the cached `opticalLayer` via hardware bilinear filtering straight into the native 1.0× clipped shape.
- * 3. Renders razor-crisp **1.0× native-resolution** fused specular highlights + `0.72dp` boundary hairline
- *    contours analytically in a single `BlendMode.SrcOver` pass with ZERO extra offscreen FBOs.
- * 4. Reuses the cached VRAM `opticalLayer` directly while `LocalBackdropFreeze.frozen` is true (drawer slide).
+ * Hardware Liquid Glass renderer (API 33+):
+ * - **Standard small controls** (`!isSheet && min(widthDp, heightDp) <= 68dp`, calibrated `sharedMixFull`
+ *   pipeline): builds a local `1/2 -> 1/4 -> 1/8` progressive bilinear pyramid (`halfLayer` ->
+ *   `quarterLayer` -> blurred `wideLayer`), bilinearly reconstructs both to `1.0×` native resolution,
+ *   and executes a single full-res `FUSED_TEXT_SOFTEN_AGSL` pass that refracts only the detail edge
+ *   (`12dp` width / `24dp` displacement), leaves `wide` unrefracted, runs the per-channel nonlinear
+ *   text-softening mix `mix(mix(base, sharp, k), wide, t)` with zero CAS/microSoften/bloom, and applies
+ *   vibrancy + piecewise-50% tone + Light inner bevel.
+ * - **Sheets & large panels** (`isSheet || minDim > 68dp`): retains the calibrated `0.50×`/`0.75×`
+ *   downsampled interior DAG (`buildDownsampledInteriorPlan`) until large-panel curves are finalized.
+ * - Both paths finish with the analytical **1.0× native-resolution** fused specular + hairline rim
+ *   (`RIM_COMBINED_AGSL`, `SrcOver`) and reuse cached VRAM layers while `LocalBackdropFreeze.frozen`.
  */
 @androidx.annotation.RequiresApi(Build.VERSION_CODES.TIRAMISU)
 @Composable
@@ -640,7 +653,28 @@ private fun Modifier.downsampledLiquidGlass(
     val freeze = LocalBackdropFreeze.current
     val inSidebar = LocalIsSidebarBackdropScope.current
     val backdropFallback = UIKit.colors.background
-    val opticalLayer = rememberGraphicsLayer()
+    val opticalLayer = rememberGraphicsLayer().apply { clip = true }
+    val halfLayer = if (!isSheet) {
+        rememberGraphicsLayer().apply {
+            compositingStrategy = CompositingStrategy.Offscreen
+            clip = true
+        }
+    } else {
+        null
+    }
+    val quarterLayer = if (!isSheet) {
+        rememberGraphicsLayer().apply {
+            compositingStrategy = CompositingStrategy.Offscreen
+            clip = true
+        }
+    } else {
+        null
+    }
+    val wideLayer = if (!isSheet) {
+        rememberGraphicsLayer().apply { clip = true }
+    } else {
+        null
+    }
     val coordsHolder = remember { arrayOfNulls<LayoutCoordinates>(1) }
     var coordsReady by remember { mutableStateOf(false) }
     // Track `positionInRoot` in Snapshot State read ONLY inside `drawBehind` (Draw-phase invalidation,
@@ -650,10 +684,9 @@ private fun Modifier.downsampledLiquidGlass(
     var positionInRoot by remember { mutableStateOf(Offset.Unspecified) }
 
     val cache = remember { DownsampledGlassCache() }
-    val refractShader = remember { IOSLiquidGlass.newRefractShader() }
-    val postInteriorShader = remember { IOSLiquidGlass.newPostInteriorShader() }
     val rimCombinedShader = remember { IOSLiquidGlass.newRimCombinedShader() }
     val rimCombinedBrush = remember(rimCombinedShader) { ShaderBrush(rimCombinedShader) }
+    val lightOuterContourPaint = remember { newLightOuterContourPaint() }
     val pressedTint = UIKit.colors.glassPressed
     val initialFallbackTint = UIKit.colors.glassTintOpaque
 
@@ -688,9 +721,17 @@ private fun Modifier.downsampledLiquidGlass(
             val vis = blurSize?.invoke()
             val visW = vis?.width ?: w
             val visH = vis?.height ?: h
+            val useTextSoftening = halfLayer != null &&
+                quarterLayer != null &&
+                wideLayer != null &&
+                IOSLiquidGlass.usesTextSofteningSmallControlPath(
+                    widthDp = visW / density,
+                    heightDp = visH / density,
+                    isSheet = isSheet,
+                )
 
             // Exclude `pressed` from interior `RenderEffect` invalidation so touching/releasing buttons
-            // never rebuilds the multi-stage blur DAG or triggers an offscreen backdrop re-record.
+            // never rebuilds the pyramid/blur DAG or triggers an offscreen backdrop re-record.
             val keyChanged = !cache.matches(
                 w = w,
                 h = h,
@@ -702,51 +743,40 @@ private fun Modifier.downsampledLiquidGlass(
                 isSheet = isSheet,
                 shape = shape,
                 layoutDirection = layoutDirection,
+                useTextSoftening = useTextSoftening,
             )
+            val missingPlan = if (useTextSoftening) cache.textSoftenPlan == null else cache.plan == null
             val pressedChanged = abs(cache.rimPressed - pressed) >= 0.005f
-            if (keyChanged || cache.plan == null) {
-                val plan = IOSLiquidGlass.buildDownsampledInteriorPlan(
-                    size = size,
-                    visibleSize = vis,
-                    shape = shape,
-                    layoutDirection = layoutDirection,
-                    density = this,
-                    dark = dark,
-                    frost = frost,
-                    isSheet = isSheet,
-                    pressed = 0f,
-                    refractShader = refractShader,
-                    postInteriorShader = postInteriorShader,
-                ) ?: return@drawBehind
-                cache.update(
-                    w = w,
-                    h = h,
-                    visW = visW,
-                    visH = visH,
-                    density = density,
-                    dark = dark,
-                    frost = frost,
-                    isSheet = isSheet,
-                    shape = shape,
-                    layoutDirection = layoutDirection,
-                    plan = plan,
-                    outlinePath = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawBehind)) },
-                )
-                opticalLayer.renderEffect = plan.renderEffect.asComposeRenderEffect()
-                IOSLiquidGlass.updateRimCombinedShader(
-                    shader = rimCombinedShader,
-                    size = size,
-                    cornerRadiiPx = plan.cornerRadiiFullPx,
-                    density = density,
-                    dark = dark,
-                    pressed = pressed,
-                    includeLightInnerBevel = false,
-                )
-                cache.rimPressed = pressed
-                cache.hasRecorded = false
-            } else if (pressedChanged) {
-                val plan = cache.plan
-                if (plan != null) {
+            if (keyChanged || missingPlan) {
+                val outlinePath = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawBehind)) }
+                if (useTextSoftening) {
+                    val plan = IOSLiquidGlass.buildTextSofteningSmallControlPlan(
+                        size = size,
+                        shape = shape,
+                        layoutDirection = layoutDirection,
+                        density = this,
+                        dark = dark,
+                        frost = frost,
+                        fusedShader = cache.obtainTextSofteningShader(),
+                    ) ?: return@drawBehind
+                    cache.update(
+                        w = w,
+                        h = h,
+                        visW = visW,
+                        visH = visH,
+                        density = density,
+                        dark = dark,
+                        frost = frost,
+                        isSheet = isSheet,
+                        shape = shape,
+                        layoutDirection = layoutDirection,
+                        useTextSoftening = true,
+                        plan = null,
+                        textSoftenPlan = plan,
+                        outlinePath = outlinePath,
+                    )
+                    wideLayer.renderEffect = plan.wideBlurEffect.asComposeRenderEffect()
+                    opticalLayer.renderEffect = plan.fusedEffect.asComposeRenderEffect()
                     IOSLiquidGlass.updateRimCombinedShader(
                         shader = rimCombinedShader,
                         size = size,
@@ -756,11 +786,68 @@ private fun Modifier.downsampledLiquidGlass(
                         pressed = pressed,
                         includeLightInnerBevel = false,
                     )
+                } else {
+                    val plan = IOSLiquidGlass.buildDownsampledInteriorPlan(
+                        size = size,
+                        visibleSize = vis,
+                        shape = shape,
+                        layoutDirection = layoutDirection,
+                        density = this,
+                        dark = dark,
+                        frost = frost,
+                        isSheet = isSheet,
+                        pressed = 0f,
+                        refractShader = cache.obtainRefractShader(),
+                        postInteriorShader = cache.obtainPostInteriorShader(),
+                    ) ?: return@drawBehind
+                    cache.update(
+                        w = w,
+                        h = h,
+                        visW = visW,
+                        visH = visH,
+                        density = density,
+                        dark = dark,
+                        frost = frost,
+                        isSheet = isSheet,
+                        shape = shape,
+                        layoutDirection = layoutDirection,
+                        useTextSoftening = false,
+                        plan = plan,
+                        textSoftenPlan = null,
+                        outlinePath = outlinePath,
+                    )
+                    opticalLayer.renderEffect = plan.renderEffect.asComposeRenderEffect()
+                    IOSLiquidGlass.updateRimCombinedShader(
+                        shader = rimCombinedShader,
+                        size = size,
+                        cornerRadiiPx = plan.cornerRadiiFullPx,
+                        density = density,
+                        dark = dark,
+                        pressed = pressed,
+                        includeLightInnerBevel = false,
+                    )
+                }
+                cache.rimPressed = pressed
+                cache.hasRecorded = false
+            } else if (pressedChanged) {
+                val radii = cache.textSoftenPlan?.cornerRadiiFullPx ?: cache.plan?.cornerRadiiFullPx
+                if (radii != null) {
+                    IOSLiquidGlass.updateRimCombinedShader(
+                        shader = rimCombinedShader,
+                        size = size,
+                        cornerRadiiPx = radii,
+                        density = density,
+                        dark = dark,
+                        pressed = pressed,
+                        includeLightInnerBevel = false,
+                    )
                     cache.rimPressed = pressed
                 }
             }
 
-            val plan = cache.plan ?: return@drawBehind
+            val textSoftenPlan = cache.textSoftenPlan
+            val legacyPlan = cache.plan
+            if (textSoftenPlan == null && legacyPlan == null) return@drawBehind
             val clipPath = cache.outlinePath ?: return@drawBehind
             val isFrozen = freeze?.frozen == true
             val currentEpoch = freeze?.openEpoch ?: 0
@@ -777,19 +864,72 @@ private fun Modifier.downsampledLiquidGlass(
             val shouldRecord = (!isFrozen && !idleSidebarThrottle) || !cache.hasRecorded || needsEpochRefresh
 
             if (shouldRecord) {
-                val s = plan.sampleScale
-                val padS = plan.padScaledPx
-                opticalLayer.record(IntSize(plan.recWidthPx, plan.recHeightPx)) {
-                    // Opaque fallback fill prevents transparent edge bleed for glass buttons near screen borders.
-                    drawRect(backdropFallback)
-                    translate(padS, padS) {
-                        scale(s, s, pivot = Offset.Zero) {
-                            with(web) {
-                                drawBackdrop(
-                                    density = this@record,
-                                    coordinates = coords,
-                                    layerBlock = null,
-                                )
+                if (textSoftenPlan != null && halfLayer != null && quarterLayer != null && wideLayer != null) {
+                    val g = textSoftenPlan.geometry
+                    // 1. Capture 1/2-res detail layer (with ~3σ surrounding context padding).
+                    halfLayer.record(IntSize(g.halfW, g.halfH)) {
+                        drawRect(backdropFallback)
+                        scale(0.5f, 0.5f, pivot = Offset.Zero) {
+                            translate(g.padFull.toFloat(), g.padFull.toFloat()) {
+                                with(web) {
+                                    drawBackdrop(
+                                        density = this@record,
+                                        coordinates = coords,
+                                        layerBlock = null,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    // 2. Progressive 1/2 -> 1/4 -> 1/8 bilinear pyramid; wideLayer applies hardware Gaussian blur.
+                    quarterLayer.record(IntSize(g.quarterW, g.quarterH)) {
+                        scale(0.5f, 0.5f, pivot = Offset.Zero) {
+                            drawLayer(halfLayer)
+                        }
+                    }
+                    wideLayer.record(IntSize(g.wideW, g.wideH)) {
+                        scale(0.5f, 0.5f, pivot = Offset.Zero) {
+                            drawLayer(quarterLayer)
+                        }
+                    }
+                    // 3. Pack 1/2->1.0 bilinearly reconstructed detail (top) + 1/8 wide blur (bottom) for fused AGSL.
+                    opticalLayer.record(IntSize(g.opticalW, g.opticalH)) {
+                        clipRect(0f, 0f, g.wOpt.toFloat(), g.hOpt.toFloat()) {
+                            scale(2f, 2f, pivot = Offset.Zero) {
+                                translate(-g.padHalf.toFloat(), -g.padHalf.toFloat()) {
+                                    drawLayer(halfLayer)
+                                }
+                            }
+                        }
+                        clipRect(
+                            0f,
+                            g.wideOriginY.toFloat(),
+                            g.wideSlotW.toFloat(),
+                            (g.wideOriginY + g.wideSlotH).toFloat(),
+                        ) {
+                            translate(
+                                (g.wideMargin - g.padWide).toFloat(),
+                                (g.wideOriginY + g.wideMargin - g.padWide).toFloat(),
+                            ) {
+                                drawLayer(wideLayer)
+                            }
+                        }
+                    }
+                } else if (legacyPlan != null) {
+                    val s = legacyPlan.sampleScale
+                    val padS = legacyPlan.padScaledPx
+                    opticalLayer.record(IntSize(legacyPlan.recWidthPx, legacyPlan.recHeightPx)) {
+                        // Opaque fallback fill prevents transparent edge bleed for glass buttons near screen borders.
+                        drawRect(backdropFallback)
+                        translate(padS, padS) {
+                            scale(s, s, pivot = Offset.Zero) {
+                                with(web) {
+                                    drawBackdrop(
+                                        density = this@record,
+                                        coordinates = coords,
+                                        layerBlock = null,
+                                    )
+                                }
                             }
                         }
                     }
@@ -800,11 +940,21 @@ private fun Modifier.downsampledLiquidGlass(
                 cache.lastRecordNs = nowNs
             }
 
-            val invS = 1f / plan.sampleScale
+            if (!dark) {
+                drawIntoCanvas { canvas ->
+                    lightOuterContourPaint.strokeWidth = 1.15f * density
+                    canvas.nativeCanvas.drawPath(clipPath.asAndroidPath(), lightOuterContourPaint)
+                }
+            }
             clipPath(clipPath) {
-                scale(invS, invS, pivot = Offset.Zero) {
-                    translate(-plan.padScaledPx, -plan.padScaledPx) {
-                        drawLayer(opticalLayer)
+                if (textSoftenPlan != null) {
+                    drawLayer(opticalLayer)
+                } else if (legacyPlan != null) {
+                    val invS = 1f / legacyPlan.sampleScale
+                    scale(invS, invS, pivot = Offset.Zero) {
+                        translate(-legacyPlan.padScaledPx, -legacyPlan.padScaledPx) {
+                            drawLayer(opticalLayer)
+                        }
                     }
                 }
                 if (pressed > 0.005f) {
@@ -817,6 +967,12 @@ private fun Modifier.downsampledLiquidGlass(
         }
 }
 
+private fun newLightOuterContourPaint(): android.graphics.Paint =
+    android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x18000000
+        style = android.graphics.Paint.Style.STROKE
+    }
+
 internal class DownsampledGlassCache {
     var w: Float = -1f
     var h: Float = -1f
@@ -826,15 +982,33 @@ internal class DownsampledGlassCache {
     var dark: Boolean = false
     var frost: Float = -1f
     var isSheet: Boolean = false
+    var useTextSoftening: Boolean = false
     var rimPressed: Float = -1f
     var shape: Shape? = null
     var layoutDirection: LayoutDirection? = null
     var plan: IOSLiquidGlass.DownsampledGlassPlan? = null
+    var textSoftenPlan: IOSLiquidGlass.TextSofteningGlassPlan? = null
     var outlinePath: Path? = null
     var hasRecorded: Boolean = false
     var recordedEpoch: Int = -1
     var recordedPos: Offset = Offset.Unspecified
     var lastRecordNs: Long = 0L
+
+    private var textSoftenShader: RuntimeShader? = null
+    private var refractShader: RuntimeShader? = null
+    private var postInteriorShader: RuntimeShader? = null
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    fun obtainTextSofteningShader(): RuntimeShader =
+        textSoftenShader ?: IOSLiquidGlass.newTextSofteningShader().also { textSoftenShader = it }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    fun obtainRefractShader(): RuntimeShader =
+        refractShader ?: IOSLiquidGlass.newRefractShader().also { refractShader = it }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    fun obtainPostInteriorShader(): RuntimeShader =
+        postInteriorShader ?: IOSLiquidGlass.newPostInteriorShader().also { postInteriorShader = it }
 
     fun matches(
         w: Float,
@@ -847,6 +1021,7 @@ internal class DownsampledGlassCache {
         isSheet: Boolean,
         shape: Shape,
         layoutDirection: LayoutDirection,
+        useTextSoftening: Boolean = false,
     ): Boolean =
         abs(this.w - w) < 0.25f &&
             abs(this.h - h) < 0.25f &&
@@ -856,6 +1031,7 @@ internal class DownsampledGlassCache {
             this.dark == dark &&
             abs(this.frost - frost) < 0.002f &&
             this.isSheet == isSheet &&
+            this.useTextSoftening == useTextSoftening &&
             this.shape == shape &&
             this.layoutDirection == layoutDirection
 
@@ -870,7 +1046,9 @@ internal class DownsampledGlassCache {
         isSheet: Boolean,
         shape: Shape,
         layoutDirection: LayoutDirection,
-        plan: IOSLiquidGlass.DownsampledGlassPlan,
+        useTextSoftening: Boolean,
+        plan: IOSLiquidGlass.DownsampledGlassPlan?,
+        textSoftenPlan: IOSLiquidGlass.TextSofteningGlassPlan?,
         outlinePath: Path,
     ) {
         this.w = w
@@ -881,9 +1059,11 @@ internal class DownsampledGlassCache {
         this.dark = dark
         this.frost = frost
         this.isSheet = isSheet
+        this.useTextSoftening = useTextSoftening
         this.shape = shape
         this.layoutDirection = layoutDirection
         this.plan = plan
+        this.textSoftenPlan = textSoftenPlan
         this.outlinePath = outlinePath
     }
 }
