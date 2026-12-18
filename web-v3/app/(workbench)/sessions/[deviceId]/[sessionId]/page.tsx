@@ -26,6 +26,7 @@ import { DropOverlay, useDraftAttachments, useDropZone, useTransferPorts } from 
 import { Composer, type ComposerCommand, type Delivery } from "@/components/conversation/composer"
 import { ContextMeter } from "@/components/conversation/context-meter"
 import { ConversationHeader } from "@/components/conversation/conversation-header"
+import { ConversationSkeleton } from "@/components/conversation/conversation-skeleton"
 import { ExportContextDialog } from "@/components/conversation/export-context-dialog"
 import { ThreadEnvContext, type ThreadEnv } from "@/components/conversation/env"
 import { LockedSessionBar, ProviderLockedSessionBar } from "@/components/conversation/locked-session-bar"
@@ -97,6 +98,7 @@ import { sharedFilePreviewCache } from "@/lib/workbench/file-preview-utils"
 import { pushRecentFile } from "@/lib/workbench/recent-files"
 import { stashContextHandoff } from "@/lib/workbench/context-handoff"
 import { didOlderHistoryAdvance, shouldAutoFillOlderHistory } from "@/lib/timeline/auto-fill"
+import { createScrollRestMonitor, type ScrollRestMonitor, type ScrollRestState } from "@/lib/timeline/scroll-settle"
 import { TimelineStore, type TimelineState } from "@/lib/timeline/store"
 import {
   isSharedDevice,
@@ -722,32 +724,50 @@ export default function SessionWorkspacePage() {
     }
   }, [paired, retryNonce, sessionId, store, tunnelDevice, tunnelManager])
 
-  const loadOlder = useCallback(async (): Promise<{ ok: boolean; advanced: boolean }> => {
-    if (!tunnelManager || !tunnelDevice) return { ok: false, advanced: false }
-    const before = store.get()
-    if (before.loadingOlder || !before.has_more) return { ok: true, advanced: false }
-    scrollerActionsRef.current?.beginPrepend()
-    try {
-      await store.loadOlder((beforeSeq) => tunnelManager.listMessages(tunnelDevice, {
-        id: sessionId,
-        before_seq: beforeSeq,
-        limit: 10,
-      }))
-      const after = store.get()
-      return {
-        ok: true,
-        advanced: didOlderHistoryAdvance(
-          { messageCount: before.messages.length, floorSeq: before.floorSeq },
-          { messageCount: after.messages.length, floorSeq: after.floorSeq }
-        ),
+  const scrollRestMonitorRef = useRef<ScrollRestMonitor | null>(null)
+  const [scrollRestState, setScrollRestState] = useState<ScrollRestState>({
+    movingOrHeld: false,
+    holdingTop: false,
+  })
+  const [revealedFillKey, setRevealedFillKey] = useState<string | null>(null)
+
+  const loadOlder = useCallback(
+    async (opts?: { deferUntilRest?: boolean }): Promise<{ ok: boolean; advanced: boolean }> => {
+      if (!tunnelManager || !tunnelDevice) return { ok: false, advanced: false }
+      const before = store.get()
+      if (before.loadingOlder || !before.has_more) return { ok: true, advanced: false }
+      try {
+        await store.loadOlder(
+          (beforeSeq) =>
+            tunnelManager.listMessages(tunnelDevice, {
+              id: sessionId,
+              before_seq: beforeSeq,
+              limit: 10,
+            }),
+          {
+            waitBeforeCommit: opts?.deferUntilRest
+              ? () => scrollRestMonitorRef.current?.waitUntilRest() ?? Promise.resolve()
+              : undefined,
+            onBeforeCommit: () => scrollerActionsRef.current?.beginPrepend(),
+          }
+        )
+        const after = store.get()
+        return {
+          ok: true,
+          advanced: didOlderHistoryAdvance(
+            { messageCount: before.messages.length, floorSeq: before.floorSeq },
+            { messageCount: after.messages.length, floorSeq: after.floorSeq }
+          ),
+        }
+      } catch (err) {
+        toast.error(errorText(err))
+        return { ok: false, advanced: false }
+      } finally {
+        scrollerActionsRef.current?.endPrepend()
       }
-    } catch (err) {
-      toast.error(errorText(err))
-      return { ok: false, advanced: false }
-    } finally {
-      scrollerActionsRef.current?.endPrepend()
-    }
-  }, [sessionId, store, tunnelDevice, tunnelManager])
+    },
+    [sessionId, store, tunnelDevice, tunnelManager]
+  )
 
   const session = timelineMeta.session
   const control = timelineMeta.control
@@ -763,19 +783,8 @@ export default function SessionWorkspacePage() {
   const readOnly = transportReadOnly || lockedByOtherWriter || providerUnavailable
   const pinned = Boolean(summary?.pinned) || prefs.pins.includes(`${deviceId}:${sessionId}`)
 
-  // Older pages load as the reader nears the top (v2: within 96 px).
-  useEffect(() => {
-    const el = viewportRef.current
-    if (!el) return
-    const onScroll = () => {
-      if (el.scrollTop < 96) void loadOlder()
-    }
-    el.addEventListener("scroll", onScroll, { passive: true })
-    return () => el.removeEventListener("scroll", onScroll)
-  }, [loadOlder, connecting, deviceId, sessionId, timelineMeta.hasMessages, timelineMeta.has_more])
-
   // Auto-fill the first viewport whenever earlier history exists (`has_more`) but the initial messages do not yet
-  // fill the scroll viewport enough to scroll, so entering a conversation never lands on a half-empty unscrollable screen.
+  // fill > 1 viewport, holding the conversation skeleton until pre-fill settles so the first reveal is full & scrollable.
   const autoFillStateRef = useRef<{ key: string; attempts: number; stopped: boolean; inFlight: boolean }>({
     key: "",
     attempts: 0,
@@ -786,11 +795,53 @@ export default function SessionWorkspacePage() {
   const autoFillKey = `${deviceId}:${sessionId}:${retryNonce}`
   const historyLoading = control?.load?.state === "loading"
   const hasConnectError = Boolean(connectError)
+  const preFillingFirstScreen =
+    revealedFillKey !== autoFillKey &&
+    timelineMeta.hasMessages &&
+    timelineMeta.has_more &&
+    !connecting &&
+    !historyLoading &&
+    !offline &&
+    !hasConnectError &&
+    Boolean(tunnelManager && tunnelDevice)
+
+  // Older pages fetch early as the reader nears the top (180 px), then wait until scroll velocity reaches 0
+  // (`scrollend` + release + out of top overscroll) before committing into DOM to prevent bounce/momentum jumps.
+  useEffect(() => {
+    const el = viewportRef.current
+    if (!el) return
+    const monitor = createScrollRestMonitor(el, {
+      onStateChange: (next) => setScrollRestState(next),
+    })
+    scrollRestMonitorRef.current = monitor
+    const onScroll = () => {
+      if (preFillingFirstScreen) return
+      if (el.scrollTop < 180) void loadOlder({ deferUntilRest: true })
+    }
+    el.addEventListener("scroll", onScroll, { passive: true })
+    return () => {
+      el.removeEventListener("scroll", onScroll)
+      monitor.dispose()
+      if (scrollRestMonitorRef.current === monitor) scrollRestMonitorRef.current = null
+      setScrollRestState({ movingOrHeld: false, holdingTop: false })
+    }
+  }, [loadOlder, connecting, deviceId, preFillingFirstScreen, sessionId, timelineMeta.hasMessages, timelineMeta.has_more])
+
   useEffect(() => {
     if (autoFillStateRef.current.key !== autoFillKey) {
       autoFillStateRef.current = { key: autoFillKey, attempts: 0, stopped: false, inFlight: false }
     }
   }, [autoFillKey])
+
+  // Safety ceiling: never hold the initial-fill skeleton longer than 1.2 s on slow remote links.
+  useEffect(() => {
+    if (!preFillingFirstScreen) return
+    const timer = window.setTimeout(() => {
+      scrollerActionsRef.current?.scrollToEnd(false)
+      setRevealedFillKey(autoFillKey)
+    }, 1200)
+    return () => window.clearTimeout(timer)
+  }, [autoFillKey, preFillingFirstScreen])
 
   useEffect(() => {
     if (
@@ -813,6 +864,13 @@ export default function SessionWorkspacePage() {
     }
     let cancelled = false
     let rafId: number | null = null
+
+    const finishInitialReveal = () => {
+      if (revealedFillKey !== autoFillKey) {
+        scrollerActionsRef.current?.scrollToEnd(false)
+        setRevealedFillKey(autoFillKey)
+      }
+    }
 
     const checkAndFill = () => {
       if (cancelled) return
@@ -837,16 +895,18 @@ export default function SessionWorkspacePage() {
           stopped: cur.stopped,
         })
       ) {
+        finishInitialReveal()
         return
       }
       const callKey = cur.key
       cur.inFlight = true
       cur.attempts += 1
-      void loadOlder().then((result) => {
+      void loadOlder({ deferUntilRest: false }).then((result) => {
         if (autoFillStateRef.current.key !== callKey) return
         autoFillStateRef.current.inFlight = false
         if (!result.ok || !result.advanced) {
           autoFillStateRef.current.stopped = true
+          finishInitialReveal()
           return
         }
         scheduleAutoFillRef.current?.()
@@ -892,6 +952,7 @@ export default function SessionWorkspacePage() {
     historyLoading,
     loadOlder,
     offline,
+    revealedFillKey,
     store,
     timelineMeta.hasMessages,
     timelineMeta.has_more,
@@ -972,6 +1033,7 @@ export default function SessionWorkspacePage() {
   const ports = useTransferPorts(tunnelManager, tunnelDevice)
   const drafts = useDraftAttachments({
     ports,
+    draftKey: `${deviceId}:${sessionId}`,
     sessionId,
     cwd,
     isLocalDevice: isLocalDevice(deviceId),
@@ -2670,42 +2732,52 @@ export default function SessionWorkspacePage() {
               ) : (
               <ScrollRootContext.Provider key="thread" value={getScrollRoot}>
                 <ThreadEnvContext.Provider value={threadEnv}>
-                  <MessageScroller key={`${deviceId}:${sessionId}`} className="min-h-0 flex-1">
+                  <MessageScroller key={`${deviceId}:${sessionId}`} className="relative min-h-0 flex-1">
+                    {preFillingFirstScreen && (
+                      <div
+                        aria-hidden="false"
+                        className="absolute inset-0 z-10 overflow-hidden bg-background px-4 pt-[calc(4.5rem+env(safe-area-inset-top,0px))] sm:px-6"
+                      >
+                        <ConversationSkeleton />
+                      </div>
+                    )}
                     <MessageScrollerViewport
                       ref={setViewportRef}
-                      className="scroll-pt-[calc(4.5rem+env(safe-area-inset-top,0px))] px-4 pt-[calc(4.5rem+env(safe-area-inset-top,0px))] sm:px-6"
+                      className={cn(
+                        "scroll-pt-[calc(4.5rem+env(safe-area-inset-top,0px))] px-4 pt-[calc(4.5rem+env(safe-area-inset-top,0px))] sm:px-6",
+                        preFillingFirstScreen && "pointer-events-none opacity-0"
+                      )}
                     >
                       <MessageScrollerContent className="mx-auto w-full max-w-3xl pb-[calc(var(--composer-h,0px)+4.5rem)]">
-                        {timelineMeta.loadingOlder ? (
-                          <div className="flex justify-center py-2">
-                            <LoaderCircleIcon className="size-4 animate-spin text-muted-foreground" />
+                        {timelineMeta.has_more && !noMessages && (
+                          <div className="flex min-h-8 items-center justify-center pb-2">
+                            {(scrollRestState.holdingTop || (timelineMeta.loadingOlder && scrollRestState.movingOrHeld)) ? (
+                              <span className="text-xs text-muted-foreground">
+                                {t("sessions.releaseToLoadOlder")}
+                              </span>
+                            ) : timelineMeta.loadingOlder ? (
+                              <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                                <LoaderCircleIcon className="size-3.5 animate-spin" />
+                                {t("sessions.loadingOlder")}
+                              </span>
+                            ) : (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                className="text-muted-foreground hover:text-foreground"
+                                onClick={() => {
+                                  autoFillStateRef.current.stopped = false
+                                  void loadOlder({ deferUntilRest: false })
+                                }}
+                              >
+                                {t("sessions.loadOlder")}
+                              </Button>
+                            )}
                           </div>
-                        ) : timelineMeta.has_more && !noMessages ? (
-                          <div className="flex justify-center pb-2">
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              className="text-muted-foreground hover:text-foreground"
-                              onClick={() => {
-                                autoFillStateRef.current.stopped = false
-                                void loadOlder()
-                              }}
-                            >
-                              {t("sessions.loadOlder")}
-                            </Button>
-                          </div>
-                        ) : null}
-                        {connecting && noMessages ? (
-                          <div className="flex items-center justify-center gap-2 py-20 text-sm text-muted-foreground">
-                            <LoaderCircleIcon className="size-4 animate-spin" />
-                            <span>{t("common.loading")}</span>
-                          </div>
-                        ) : noMessages && loadState === "loading" ? (
-                          <div className="flex items-center justify-center gap-2 py-20 text-sm text-muted-foreground">
-                            <LoaderCircleIcon className="size-4 animate-spin" />
-                            <span>{t("common.loading")}</span>
-                          </div>
+                        )}
+                        {(connecting && noMessages) || (noMessages && loadState === "loading") ? (
+                          <ConversationSkeleton />
                         ) : noMessages ? (
                           <p className="py-24 text-center text-sm text-muted-foreground">
                             {offline

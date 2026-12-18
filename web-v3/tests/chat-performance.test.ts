@@ -37,6 +37,7 @@ function uiValue(headerBlur: boolean): WorkbenchUi {
     headerBlur,
     toggleOrches: noop,
     closeOrchesSheet: noop,
+    setFullscreenExit: noop,
   }
 }
 

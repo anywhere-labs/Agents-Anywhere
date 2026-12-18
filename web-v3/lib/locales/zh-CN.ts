@@ -343,6 +343,8 @@ export const zhCN: Messages = {
   "sessions.empty": "各设备暂无进行中的会话。",
   "sessions.selectPrompt": "从左侧栏打开一个对话、在工作设备上新建对话，或者打开 Orches。",
   "sessions.loadOlder": "加载更早的消息",
+  "sessions.releaseToLoadOlder": "松手加载更多",
+  "sessions.loadingOlder": "正在加载更早的消息…",
   "sessions.staleCache": "设备已离线 — 当前显示本地只读缓存。",
   "sessions.queuedCount": "{count} 条排队中，这一轮结束后发送",
   "sessions.stateRunning": "运行中",

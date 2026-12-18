@@ -36,6 +36,7 @@ import {
   HardDriveIcon,
   ImageIcon,
   LoaderCircleIcon,
+  Maximize2Icon,
   PencilIcon,
   RefreshCwIcon,
   SearchIcon,
@@ -71,6 +72,7 @@ import {
   PdfFileViewer,
   VideoFileViewer,
 } from "@/components/workbench/media-file-viewers"
+import { ResizableSplitPane } from "@/components/workbench/resizable-split-pane"
 import type { StatusCapsuleItem } from "@/components/workbench/status-capsule"
 import { useStatusCapsuleNotice } from "@/components/workbench/status-capsule-context"
 import { invalidateDeviceImage, invalidateDeviceImages } from "@/lib/attachments/previews"
@@ -417,6 +419,7 @@ export function FilePreview({
   onOpenInNewTab,
   threadEnv,
   flush = false,
+  extraHeaderAction,
   className,
 }: {
   tunnelManager: DeviceTunnelManager | null
@@ -443,6 +446,8 @@ export function FilePreview({
   threadEnv?: ThreadEnv
   /** Edge-to-edge layout inside SidePanel with zero dead outer gutter. */
   flush?: boolean
+  /** Optional trailing icon button (e.g. fullscreen expand on the Device Files tab). */
+  extraHeaderAction?: React.ReactNode
   className?: string
 }) {
   const { t } = useI18n()
@@ -1139,6 +1144,7 @@ export function FilePreview({
                   {downloading ? <LoaderCircleIcon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
                 </Button>
               ))}
+            {extraHeaderAction}
           </div>
         )}
       </div>
@@ -1323,6 +1329,8 @@ export function FileBrowser({
   onMissingInitialPath,
   layout = "split",
   flush = false,
+  fullscreen = false,
+  onToggleFullscreen,
   className,
 }: {
   tunnelManager: DeviceTunnelManager | null
@@ -1348,6 +1356,9 @@ export function FileBrowser({
   layout?: "split" | "stack"
   /** Edge-to-edge layout inside SidePanel with zero dead outer gutter. */
   flush?: boolean
+  /** Fullscreen fills the entire workbench inset below the top bar; exit lives in the top-right GlassPillGroup. */
+  fullscreen?: boolean
+  onToggleFullscreen?: () => void
   className?: string
 }) {
   const { t } = useI18n()
@@ -2113,18 +2124,36 @@ export function FileBrowser({
     )
   }
 
+  const expandAction =
+    !fullscreen && onToggleFullscreen ? (
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-xs"
+        aria-label={t("md.viewFullscreen")}
+        title={t("md.viewFullscreen")}
+        onClick={onToggleFullscreen}
+        className="text-muted-foreground hover:text-foreground"
+      >
+        <Maximize2Icon className="size-3.5" />
+      </Button>
+    ) : null
+
   return (
-    <div
-      className={cn(
-        "grid min-h-0 min-w-0 max-w-full grid-cols-1 overflow-hidden rounded-card bg-card lg:grid-cols-[minmax(16rem,22rem)_1fr] lg:grid-rows-[minmax(0,1fr)]",
-        className
-      )}
-    >
-      <div className={cn("flex min-h-64 min-w-0 flex-col p-3 lg:min-h-0 lg:border-r lg:border-border", file && "max-lg:hidden")}>
-        {list}
-      </div>
-      <div className={cn("flex min-h-64 min-w-0 flex-col gap-2 p-4 lg:min-h-0", !file && "max-lg:hidden")}>
-        {file ? (
+    <ResizableSplitPane
+      storageKey="aa.v3.device.files.splitWidth.v2"
+      initialWidth={232}
+      minWidth={180}
+      maxWidth={480}
+      minRightWidth={340}
+      className={cn(fullscreen && "min-h-0 flex-1 rounded-none border-t border-border/60", className)}
+      hideLeftOnMobile={Boolean(file)}
+      hideRightOnMobile={!file}
+      leftClassName="p-3"
+      rightClassName="gap-2 p-4"
+      left={list}
+      right={
+        file ? (
           <>
             <div className="lg:hidden">
               <Button variant="ghost" size="xs" onClick={() => setFile(null)}>
@@ -2143,13 +2172,17 @@ export function FileBrowser({
               onSaved={() => void load(listing?.path ?? initialPath)}
               onOpenPath={(nextPath) => (onOpenFile ? onOpenFile(nextPath) : setFile(nextPath))}
               onOpenInNewTab={onOpenInNewTab ? () => onOpenInNewTab(file, listing?.path ?? initialPath) : undefined}
+              extraHeaderAction={expandAction}
               className="flex-1"
             />
           </>
         ) : (
-          <p className="py-16 text-center text-sm text-muted-foreground">{t("device.pickFile")}</p>
-        )}
-      </div>
-    </div>
+          <div className="flex min-h-0 flex-1 flex-col">
+            {expandAction && <div className="flex justify-end">{expandAction}</div>}
+            <p className="py-16 text-center text-sm text-muted-foreground">{t("device.pickFile")}</p>
+          </div>
+        )
+      }
+    />
   )
 }

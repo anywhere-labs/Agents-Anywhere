@@ -10,7 +10,7 @@
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react"
-import { ChevronRightIcon, SearchIcon } from "lucide-react"
+import { ChevronRightIcon, Minimize2Icon, SearchIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { AnnouncementGate } from "@/components/announcements/announcement-gate"
@@ -49,7 +49,7 @@ import { ShortcutsDialog } from "@/components/workbench/shortcuts-dialog"
 import { SidebarReopen } from "@/components/workbench/sidebar-reopen"
 import { SignInDialog } from "@/components/workbench/sign-in-dialog"
 import { WorkbenchSidebar } from "@/components/workbench/workbench-sidebar"
-import { WorkbenchUiContext, type WorkbenchUi } from "@/components/workbench/workbench-ui"
+import { WorkbenchUiContext, type TopbarFullscreenExitAction, type WorkbenchUi } from "@/components/workbench/workbench-ui"
 import { useIsMobileWeb } from "@/hooks/use-mobile"
 import { usePanelWidth, type PanelWidthSpec } from "@/hooks/use-panel-width"
 import { useViewportWidth } from "@/hooks/use-viewport-width"
@@ -146,6 +146,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
   const canRenderWorkbench = Boolean(ready && (activeAccount || desktopMode))
   const [localPrefs] = useLocalPrefs(activeAccount?.accountId)
   const [desktopWindowFocused, setDesktopWindowFocused] = useState(true)
+  const [fullscreenExit, setFullscreenExit] = useState<TopbarFullscreenExitAction | null>(null)
   useEffect(() => {
     if (!desktopMode || typeof window === "undefined" || typeof document === "undefined") return
     let blurTimer: number | null = null
@@ -463,6 +464,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
         setOnboardingOpen(true)
       },
       requestNormalFallbackConfirm,
+      setFullscreenExit,
       orchesEnabled,
       orchesAssistantEnabled,
       orchesSheetOpen: orchesAssistantEnabled && orchesSheetOpen,
@@ -520,6 +522,17 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
                     brand={newConvTopDevice ? <SingleDeviceTopLink device={newConvTopDevice} /> : undefined}
                     actions={
                       <GlassPillGroup aria-label={t("wb.search")}>
+                        {fullscreenExit && (
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={fullscreenExit.label}
+                            title={fullscreenExit.label}
+                            onClick={fullscreenExit.onExit}
+                          >
+                            <Minimize2Icon className="size-4" />
+                          </Button>
+                        )}
                         <Button
                           variant="ghost"
                           size="icon-sm"
@@ -547,6 +560,17 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
                     aria-label={orchesAssistantEnabled ? t("shell.quickAssistant") : t("wb.search")}
                     className="desktop-no-drag desktop-win-floating-end absolute top-[9px] right-4 z-30 hidden md:inline-flex"
                   >
+                    {fullscreenExit && (
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={fullscreenExit.label}
+                        title={fullscreenExit.label}
+                        onClick={fullscreenExit.onExit}
+                      >
+                        <Minimize2Icon className="size-4" />
+                      </Button>
+                    )}
                     <Button
                       variant="ghost"
                       size="icon-sm"
