@@ -2742,7 +2742,11 @@ export default function SessionWorkspacePage() {
     <>
       <div ref={rowRef} className="relative flex min-h-0 flex-1 overflow-hidden">
         <MessageScrollerProvider actionsRef={scrollerActionsRef}>
-        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" {...drop.handlers}>
+        <div
+          data-soft-edge-scroll-scope=""
+          className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+          {...drop.handlers}
+        >
           <DropOverlay show={drop.over} />
 
           {connectError?.code === "e2e_not_paired" || connectError?.code === "tunnel_revoked" ? (
@@ -2813,6 +2817,7 @@ export default function SessionWorkspacePage() {
                     )}
                     <MessageScrollerViewport
                       ref={setViewportRef}
+                      data-soft-edge-scroller=""
                       className={cn(
                         "scroll-pt-[calc(4.5rem+env(safe-area-inset-top,0px))] px-4 pt-[calc(4.5rem+env(safe-area-inset-top,0px))] sm:px-6",
                         preFillingFirstScreen && "pointer-events-none opacity-0"

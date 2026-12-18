@@ -308,7 +308,7 @@
 }
 
 @layer components {
-  /* Dual-scale iOS 27.2 `.soft` progressive edge theming (light vs dark halo weight & S-curve scrim). */
+  /* Three-scale iOS 27.2 `.soft` progressive edge theming (light vs dark halo weight & S-curve scrim). */
   [data-slot="progressive-blur"] [data-soft-edge-layer="halo"] {
     --soft-edge-halo-mask: var(--soft-edge-halo-mask-light);
   }
@@ -323,6 +323,81 @@
 
   .dark [data-slot="progressive-blur"] [data-soft-edge-layer="scrim"] {
     --soft-edge-scrim: var(--soft-edge-scrim-dark);
+  }
+
+  /* Pure gradient fallback when backdrop-filter is unsupported by the rendering engine. */
+  @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    [data-slot="progressive-blur"] [data-soft-edge-layer="fine"],
+    [data-slot="progressive-blur"] [data-soft-edge-layer="core"],
+    [data-slot="progressive-blur"] [data-soft-edge-layer="halo"] {
+      display: none;
+    }
+
+    [data-slot="progressive-blur"][data-direction="top"] [data-soft-edge-layer="scrim"] {
+      --soft-edge-scrim: var(--soft-edge-scrim-fallback-light, var(--soft-edge-scrim-light));
+    }
+
+    .dark [data-slot="progressive-blur"][data-direction="top"] [data-soft-edge-layer="scrim"] {
+      --soft-edge-scrim: var(--soft-edge-scrim-fallback-dark, var(--soft-edge-scrim-dark));
+    }
+  }
+
+  /* Keep the first line crisp at scrollTop = 0 and smoothly activate the soft edge over 0..16px of scroll.
+     Opacity animates on each sibling layer directly (never on their parent) so intermediate opacity < 1
+     never establishes a Backdrop Root that suppresses backdrop-filter during the fade-in. */
+  @keyframes aa-soft-edge-reveal {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @supports ((animation-timeline: scroll()) and (animation-range: 0px 16px) and (timeline-scope: --aa-soft-edge-scroll)) {
+    [data-soft-edge-scroll-scope] {
+      timeline-scope: --aa-soft-edge-scroll;
+    }
+
+    [data-soft-edge-scroller][data-soft-edge-scroller-active="true"] {
+      scroll-timeline: --aa-soft-edge-scroll block;
+    }
+
+    [data-soft-edge-scroll-scope]
+      [data-slot="progressive-blur"][data-direction="top"][data-scroll-reveal="true"]
+      [data-soft-edge-layer] {
+      opacity: 0;
+      animation: aa-soft-edge-reveal linear both;
+      animation-timeline: --aa-soft-edge-scroll;
+      animation-range: 0px 16px;
+    }
+
+    /* Respect reduced-motion preferences by switching cleanly between crisp (scrollTop = 0) and active (>= 1px)
+       without continuous opacity ramping. */
+    @media (prefers-reduced-motion: reduce) {
+      [data-soft-edge-scroll-scope]
+        [data-slot="progressive-blur"][data-direction="top"][data-scroll-reveal="true"]
+        [data-soft-edge-layer] {
+        animation-timing-function: steps(1, end);
+        animation-range: 0px 1px;
+      }
+    }
+
+    /* Reset stale finished timeline state whenever this blur root's owned scroller shrinks to non-scrollable,
+       switches to a short list, or is removed (scoped to the blur root itself so nested scopes never clash). */
+    [data-soft-edge-scroll-scope]
+      [data-slot="progressive-blur"][data-direction="top"][data-scroll-reveal="true"][data-soft-edge-scrollable="false"]
+      [data-soft-edge-layer] {
+      animation: none;
+      opacity: 0;
+    }
+  }
+
+  [data-soft-edge-scroll-scope]
+    [data-slot="progressive-blur"][data-direction="top"][data-scroll-reveal="true"][data-scroll-reveal-js="true"]
+    [data-soft-edge-layer] {
+    animation: none;
+    opacity: var(--soft-edge-reveal, 1);
   }
 }
 
@@ -1516,6 +1591,11 @@ html[data-mobile-embed="true"] body {
   font-family: var(--font-sans);
   overscroll-behavior-x: none;
   overflow-wrap: break-word;
+}
+
+/* Native iOS / Android shells own the top soft-edge chrome; suppress Web top blur inside mobile embed. */
+html[data-mobile-embed="true"] [data-slot="progressive-blur"][data-direction="top"] {
+  display: none;
 }
 
 html[data-mobile-embed="true"] button,
