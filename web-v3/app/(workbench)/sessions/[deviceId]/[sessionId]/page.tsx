@@ -543,6 +543,7 @@ export default function SessionWorkspacePage() {
     setDeviceSessionHidden,
     isLocalDevice,
     refreshSessions,
+    prependLocalSession,
     patchLocalSessionMeta,
   } = useWorkbench()
 
@@ -1325,12 +1326,25 @@ export default function SessionWorkspacePage() {
       if (!tunnelManager || !tunnelDevice) return
       void call(async () => {
         const forked = await tunnelManager.forkSession(tunnelDevice, sessionId, messageId)
+        const nowIso = new Date().toISOString()
+        prependLocalSession({
+          id: forked.id,
+          title: forked.title,
+          agent: forked.agent,
+          device_id: deviceId,
+          cwd: forked.cwd || cwd || "",
+          state: "idle",
+          unread: false,
+          pinned: false,
+          ...(forked.sort_key ? { sort_key: forked.sort_key } : {}),
+          updated_at: forked.updated_at && forked.updated_at > nowIso ? forked.updated_at : nowIso,
+        })
         toast.success(t("conv.forked"))
         void refreshSessions(deviceId)
         router.push(sessionHref(deviceId, forked.id))
       })
     },
-    [call, deviceId, refreshSessions, router, sessionId, t, tunnelDevice, tunnelManager]
+    [call, cwd, deviceId, prependLocalSession, refreshSessions, router, sessionId, t, tunnelDevice, tunnelManager]
   )
 
   const compact = useCallback(
@@ -1411,9 +1425,23 @@ export default function SessionWorkspacePage() {
         )
         if (activeSessionRef.current !== targetSessionId) return
         if (res.created_session) {
+          const created = res.created_session
+          const nowIso = new Date().toISOString()
+          prependLocalSession({
+            id: created.id,
+            title: created.title,
+            agent: created.agent,
+            device_id: deviceId,
+            cwd: created.cwd || cwd || "",
+            state: "idle",
+            unread: false,
+            pinned: false,
+            ...(created.sort_key ? { sort_key: created.sort_key } : {}),
+            updated_at: created.updated_at && created.updated_at > nowIso ? created.updated_at : nowIso,
+          })
           toast.success(t("conv.continuedWithProvider", { provider: providerName }))
           void refreshSessions(deviceId)
-          router.push(sessionHref(deviceId, res.created_session.id))
+          router.push(sessionHref(deviceId, created.id))
         }
       } catch (err) {
         if (activeSessionRef.current !== targetSessionId) return
@@ -1422,7 +1450,7 @@ export default function SessionWorkspacePage() {
         setContinuingProviderSessionId((prev) => (prev === targetSessionId ? null : prev))
       }
     },
-    [continuingProviderSessionId, deviceId, refreshSessions, router, sessionId, showError, t, transportReadOnly, tunnelDevice, tunnelManager]
+    [continuingProviderSessionId, cwd, deviceId, prependLocalSession, refreshSessions, router, sessionId, showError, t, transportReadOnly, tunnelDevice, tunnelManager]
   )
 
   const pollLockedSession = useCallback(

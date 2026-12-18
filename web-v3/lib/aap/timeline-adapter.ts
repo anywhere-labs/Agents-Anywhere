@@ -123,6 +123,10 @@ export function mapAapSession(
 ): Session {
   const layout = readSessionLayout(aap.ext?.["aa/layout"])
   const providerLock = readSessionProviderLock(aap.ext, aap.capabilities)
+  const sortKey =
+    typeof aap.ext?.["aa/sort_key"] === "string" && aap.ext["aa/sort_key"].trim()
+      ? aap.ext["aa/sort_key"]
+      : undefined
   return {
     id: aap.id,
     title: aap.title,
@@ -132,6 +136,7 @@ export function mapAapSession(
     ...(aap.branch ? { branch: aap.branch } : {}),
     created_at: aap.created_at,
     updated_at: aap.updated_at,
+    ...(sortKey ? { sort_key: sortKey } : {}),
     message_count: aap.turn_count ?? 0,
     config: mapAapSelectionsToConfig(aap.selections ?? []),
     ...(aap.capabilities ? { capabilities: aap.capabilities } : {}),

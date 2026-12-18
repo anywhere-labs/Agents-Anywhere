@@ -19,6 +19,7 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 修复通过任意入口（侧边栏新建项目、新建对话、分叉对话、切换模型供应方续聊、Orches/MCP 或本机 CLI 首次打开新目录）创建的新对话与新项目在手动排序、跨设备自定义排序或取消归档恢复时沉到底部的问题：全端（Connector、Web、Desktop、iOS 与 Android）现统一将新建/恢复的项目与对话优先置顶，启动时自动修复历史沉底项目排序键，并统一多端置顶排序与运行中项目的最新活跃破平规则。（[#1235](https://github.com/anywhere-labs/Agents-Anywhere/pull/1235)）
 - 升级服务端推送队列与设备端待办进度推送以配合 iOS 灵动岛自动展开并大幅降低后台更新延迟：服务端推送工作线程改为 Redis 阻塞拉取消除最高 2 秒的空闲轮询延迟，设备端待办进度上报节流从 2.5 秒缩短至 1 秒；服务端同步支持按客户端偏好在「等待确认」「回复完成」「执行出错」时触发灵动岛自动展开（完成与出错采用先展开、5 秒后按版本号校验安全收尾的两步推送，且自动跳过已由灵动岛覆盖的同一台 iPhone 重复普通通知横幅，其余设备照常提醒），并支持在开启「进度更新时展开灵动岛」时按 5 秒冷却附带无声展开提示（端到端加密设备严格保持无明文红线且兼容旧版 iOS）。（[#1230](https://github.com/anywhere-labs/Agents-Anywhere/pull/1230)）
 - 重做全端（Web、Desktop、iOS 与 Android）的「导出对话上下文」功能并迁移至设备端自动生成：打开弹窗即在设备端自动加载完整对话历史并智能生成最多 8 档最近轮数刻度（默认落在约 50% 中间档位，不再需要手动点击「加载全部历史」），主界面采用单右侧推子胶囊滑条配合精简实时统计，默认仅导出对话正文、修改文件列表（不含 Diff）与工具运行次数摘要，将思考过程、任务计划与工具详情程度等细项收进「高级筛选」二级弹窗/子页；连接尚未支持该能力的旧版设备端时会清晰提示升级。（[#1222](https://github.com/anywhere-labs/Agents-Anywhere/pull/1222)）
 - 修复 `docker/v3` 反向代理（Caddy）对 `/api/control/*` 下长连接 SSE 事件流默认启用 `zstd` 压缩导致每条长连接常驻 ~3–4 MiB 内存、并发用户增多时 Caddy 内存暴涨的问题：现仅对普通 JSON/文本响应启用压缩并跳过 `text/event-stream` 与 `/mcp` 流式路径。（[#1216](https://github.com/anywhere-labs/Agents-Anywhere/pull/1216)）

@@ -994,6 +994,8 @@ export interface Session {
   branch?: string
   created_at: Instant
   updated_at: Instant
+  /** Fractional sort key assigned by Connector (`aa/sort_key`), preserved on optimistic prepend. */
+  sort_key?: string
   message_count: number
   config: ConfigOption[]
   capabilities?: SessionCapabilitiesView
