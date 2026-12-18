@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 from dataclasses import dataclass
+from typing import Any
 from urllib.parse import urlparse
 
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -51,7 +53,128 @@ HIGH_PRIORITY_EVENTS: frozenset[PushEventType] = frozenset({"approval", "error"}
 # Live Activity-only events never fan out to alert push channels (APNs alert / JPush / Web Push).
 LIVE_ACTIVITY_ONLY_EVENTS: frozenset[PushEventType] = frozenset({"progress", "interrupted"})
 
+# Bundled 50 ms silent CAF audio in iOS app bundle root; required to expand Dynamic Island without ringing.
+LIVE_ACTIVITY_SILENT_SOUND = "aa-silent.caf"
+# Two-step terminal Live Activity flow: `update` with `aps.alert` expands the island first, then `end` follows +5s later.
+LIVE_ACTIVITY_DELAYED_END_SECONDS = 5.0
+# Per-activity cooldown between silent `progress` alert expansions so rapid todo updates don't block top-of-screen taps.
+LIVE_ACTIVITY_PROGRESS_ALERT_COOLDOWN_SECONDS = 5
+FALLBACK_ENCRYPTED_ALERT = "加密设备有新动态，请打开客户端查看。"
+
 PUSH_PAYLOAD_VERSION = 1
+
+
+def live_activity_session_hash(device_id: str, session_id: str) -> str:
+    """Compute an irreversible per-device session digest for mixed-mode Live Activity routing without storing plaintext."""
+    return hashlib.sha256(f"{device_id}:{session_id}".encode()).hexdigest()[:24]
+
+
+def sanitize_encrypted_push_job(job: dict[str, Any]) -> dict[str, Any]:
+    """Rebuild an encrypted push job (including nested `live_activity` and `fallback_alert_job`) from fixed constants.
+
+    Shared by `PushService` (before writing to Redis) and `PushRetryWorker` (before sending, retrying, or
+    dead-lettering) so plaintext never touches Redis or APNs even on mode-transition or malformed-job paths.
+    """
+    raw_la = job.get("live_activity") if isinstance(job.get("live_activity"), dict) else None
+    is_encrypted = bool(job.get("encrypted_device")) or bool(raw_la and raw_la.get("encrypted"))
+    if not is_encrypted:
+        return job
+
+    event_type = str(job.get("event_type") or "activity")
+    generic_body = GENERIC_ENCRYPTED_ALERTS.get(event_type, FALLBACK_ENCRYPTED_ALERT)  # type: ignore[arg-type]
+    sanitized: dict[str, Any] = {
+        "job_id": str(job.get("job_id") or ""),
+        "client_id": str(job.get("client_id") or ""),
+        "platform": str(job.get("platform") or ""),
+        "push_token": str(job.get("push_token") or ""),
+        "device_id": str(job.get("device_id") or ""),
+        "event_type": event_type,
+        "encrypted_device": True,
+        "title": ENCRYPTED_PUSH_TITLE,
+        "body": generic_body,
+        "session_id": None,
+        "agent_id": None,
+        "attempt": int(job.get("attempt", 0)),
+    }
+    if job.get("device_color") is not None:
+        sanitized["device_color"] = job.get("device_color")
+    if job.get("created_at") is not None:
+        sanitized["created_at"] = job.get("created_at")
+    if job.get("last_error") is not None:
+        sanitized["last_error"] = job.get("last_error")
+    if job.get("schema_version") is not None:
+        sanitized["schema_version"] = int(job["schema_version"])
+
+    if raw_la is not None:
+        apns_override = raw_la.get("apns_event_override")
+        clean_la: dict[str, Any] = {
+            "user_id": str(raw_la.get("user_id") or ""),
+            "activity_id": str(raw_la.get("activity_id") or ""),
+            "device_name": str(raw_la.get("device_name") or ""),
+            "encrypted": True,
+            "title": None,
+            "detail": None,
+            "started_at_epoch": float(raw_la.get("started_at_epoch") or 0.0),
+            "todo_done": 0,
+            "todo_total": 0,
+            "apns_environment": str(raw_la.get("apns_environment") or "production"),
+        }
+        if apns_override in ("update", "end"):
+            clean_la["apns_event_override"] = apns_override
+        if isinstance(raw_la.get("expected_activity_version"), str) and raw_la["expected_activity_version"]:
+            clean_la["expected_activity_version"] = raw_la["expected_activity_version"]
+        if bool(raw_la.get("require_absent")):
+            clean_la["require_absent"] = True
+        if bool(raw_la.get("delete_on_success")):
+            clean_la["delete_on_success"] = True
+        delayed_end = raw_la.get("delayed_end_after_seconds")
+        if isinstance(delayed_end, (int, float)) and delayed_end > 0:
+            clean_la["delayed_end_after_seconds"] = float(delayed_end)
+        raw_alert = raw_la.get("alert")
+        if (
+            event_type != "progress"
+            and apns_override != "end"
+            and isinstance(raw_alert, dict)
+            and raw_alert
+        ):
+            raw_sound = str(raw_alert.get("sound") or "").strip()
+            clean_la["alert"] = {
+                "title": ENCRYPTED_PUSH_TITLE,
+                "body": generic_body,
+                "sound": "default" if raw_sound == "default" else LIVE_ACTIVITY_SILENT_SOUND,
+            }
+        sanitized["live_activity"] = clean_la
+
+    raw_fallback = job.get("fallback_alert_job")
+    if isinstance(raw_fallback, dict):
+        fb = dict(raw_fallback)
+        fb["encrypted_device"] = True
+        sanitized["fallback_alert_job"] = sanitize_encrypted_push_job(fb)
+
+    if bool(job.get("fallback_only")):
+        sanitized["fallback_only"] = True
+    if bool(job.get("schedule_end_only")):
+        sanitized["schedule_end_only"] = True
+        if job.get("deliver_at_unix") is not None:
+            sanitized["deliver_at_unix"] = float(job["deliver_at_unix"])
+        raw_end = job.get("end_job")
+        if isinstance(raw_end, dict):
+            ej = dict(raw_end)
+            ej["encrypted_device"] = True
+            sanitized["end_job"] = sanitize_encrypted_push_job(ej)
+    if bool(job.get("schedule_retry_only")):
+        sanitized["schedule_retry_only"] = True
+        if job.get("deliver_at_unix") is not None:
+            sanitized["deliver_at_unix"] = float(job["deliver_at_unix"])
+        if job.get("retry_dedup_id") is not None:
+            sanitized["retry_dedup_id"] = str(job["retry_dedup_id"])
+        raw_retry = job.get("retry_job")
+        if isinstance(raw_retry, dict):
+            rj = dict(raw_retry)
+            rj["encrypted_device"] = True
+            sanitized["retry_job"] = sanitize_encrypted_push_job(rj)
+
+    return sanitized
 
 # Exact 16-swatch categorical palette shared with web-v3's `DEVICE_COLOR_PALETTE` / `resolveDeviceColor`.
 # The first 8 primary swatches are kept in fixed order for deterministic fallback hashing.

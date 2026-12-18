@@ -6151,6 +6151,11 @@
             ],
             "title": "Agent Name"
           },
+          "alert_sound_enabled": {
+            "default": true,
+            "title": "Alert Sound Enabled",
+            "type": "boolean"
+          },
           "apns_environment": {
             "default": "production",
             "enum": [
@@ -6193,6 +6198,49 @@
           "encrypted": {
             "default": false,
             "title": "Encrypted",
+            "type": "boolean"
+          },
+          "expand_on_alerts": {
+            "default": false,
+            "title": "Expand On Alerts",
+            "type": "boolean"
+          },
+          "expand_on_approval": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expand On Approval"
+          },
+          "expand_on_complete": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expand On Complete"
+          },
+          "expand_on_error": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expand On Error"
+          },
+          "expand_on_progress": {
+            "default": false,
+            "title": "Expand On Progress",
             "type": "boolean"
           },
           "push_token": {
