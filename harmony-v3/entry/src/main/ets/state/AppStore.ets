@@ -1,0 +1,760 @@
+import { common } from "@kit.AbilityKit";
+import { hilog } from "@kit.PerformanceAnalysisKit";
+import {
+  AgentsClient,
+  AgentsListResponseAgentInfo,
+  AuthSession,
+  AuthTokenResponse,
+  ControlHttpClient,
+  ControlPlaneClient,
+  DeviceRecord,
+  DeviceTunnelPool,
+  ListDevicesResponseDeviceRecord,
+  ListSessionsOnceResponseDeviceSessionResult,
+  PinnedDeviceRecord,
+  ResolvedControlServer,
+  SecretStore,
+  SessionSummary,
+  TrustStore,
+  UserView,
+  WatchDevicesEvent,
+} from "@aa/core";
+import { JsonObject, JsonValue, Mesh, ServerStream } from "meshcall";
+
+const LOG_DOMAIN: number = 0xAA02;
+const LOG_TAG: string = "AAStore";
+
+export const CLOUD_CONTROL_URL: string = "https://v3.agents-anywhere.com/api/control";
+export const HELP_CENTER_URL: string = "https://agents-anywhere.com/docs";
+
+export type AppearanceMode = "system" | "light" | "dark";
+export type DestinationKind = "newSession" | "drive" | "device" | "chat";
+
+export class MainDestination {
+  public readonly kind: DestinationKind;
+  public readonly deviceId: string;
+  public readonly sessionId: string;
+  public readonly drivePath: string;
+  public readonly presetCwd: string;
+
+  public constructor(
+    kind: DestinationKind,
+    deviceId: string = "",
+    sessionId: string = "",
+    drivePath: string = "/",
+    presetCwd: string = "",
+  ) {
+    this.kind = kind;
+    this.deviceId = deviceId;
+    this.sessionId = sessionId;
+    this.drivePath = drivePath;
+    this.presetCwd = presetCwd;
+  }
+
+  public static newSession(deviceId: string = "", presetCwd: string = ""): MainDestination {
+    return new MainDestination("newSession", deviceId, "", "/", presetCwd);
+  }
+
+  public static drive(path: string = "/"): MainDestination {
+    return new MainDestination("drive", "", "", path, "");
+  }
+
+  public static device(deviceId: string): MainDestination {
+    return new MainDestination("device", deviceId, "", "/", "");
+  }
+
+  public static chat(deviceId: string, sessionId: string): MainDestination {
+    return new MainDestination("chat", deviceId, sessionId, "/", "");
+  }
+
+  public key(): string {
+    return this.kind + "|" + this.deviceId + "|" + this.sessionId + "|" + this.drivePath;
+  }
+}
+
+export class MergedSessionItem {
+  public readonly deviceId: string;
+  public readonly sessionId: string;
+  public readonly title: string;
+  public readonly agent: string;
+  public readonly cwd: string;
+  public readonly state: string;
+  public readonly pinned: boolean;
+  public readonly unread: boolean;
+  public readonly updatedAt: string;
+
+  public constructor(
+    deviceId: string,
+    sessionId: string,
+    title: string,
+    agent: string,
+    cwd: string,
+    state: string,
+    pinned: boolean,
+    unread: boolean,
+    updatedAt: string,
+  ) {
+    this.deviceId = deviceId;
+    this.sessionId = sessionId;
+    this.title = title;
+    this.agent = agent;
+    this.cwd = cwd;
+    this.state = state;
+    this.pinned = pinned;
+    this.unread = unread;
+    this.updatedAt = updatedAt;
+  }
+
+  public key(): string {
+    return this.deviceId + ":" + this.sessionId;
+  }
+}
+
+const PREF_APPEARANCE: string = "aa_pref_appearance";
+const PREF_LOCALE: string = "aa_pref_locale";
+
+export class AppStore {
+  private static instance: AppStore | null = null;
+
+  public static getInstance(): AppStore {
+    if (AppStore.instance === null) {
+      AppStore.instance = new AppStore();
+    }
+    return AppStore.instance;
+  }
+
+  public abilityContext: common.UIAbilityContext | null = null;
+  public secrets: SecretStore | null = null;
+  public auth: AuthSession | null = null;
+  public trust: TrustStore | null = null;
+  public control: ControlPlaneClient | null = null;
+  public tunnels: DeviceTunnelPool | null = null;
+
+  public hydrated: boolean = false;
+  public isSignedIn: boolean = false;
+  public user: UserView | null = null;
+  public serverUrl: string = "";
+
+  public appearance: AppearanceMode = "system";
+  public locale: string = "zh-CN";
+
+  public devices: Array<ListDevicesResponseDeviceRecord> = [];
+  public devicesLoaded: boolean = false;
+  public devicesError: string = "";
+  public sessions: Array<MergedSessionItem> = [];
+  public sessionsLoading: boolean = false;
+
+  public destination: MainDestination = MainDestination.newSession();
+  public sidebarOpen: boolean = false;
+
+  // Sheet triggers
+  public showingSettings: boolean = false;
+  public showingAddDevice: boolean = false;
+  public showingLanConnect: boolean = false;
+  public pairingTarget: ListDevicesResponseDeviceRecord | null = null;
+  public deviceSettingsTarget: ListDevicesResponseDeviceRecord | null = null;
+
+  // Toast message
+  public toastText: string = "";
+
+  private watchRunning: boolean = false;
+  private watchStream: ServerStream<WatchDevicesEvent> | null = null;
+  private rev: number = 0;
+  private previewMode: boolean = false;
+
+  public init(context: common.UIAbilityContext, debugPreview: boolean = false): void {
+    this.abilityContext = context;
+    this.previewMode = debugPreview;
+    this.hydrate();
+  }
+
+  public async hydrate(): Promise<void> {
+    const ctx: common.UIAbilityContext | null = this.abilityContext;
+    if (ctx === null) {
+      return;
+    }
+    try {
+      if (this.secrets === null) {
+        const opened: SecretStore = await SecretStore.open(ctx);
+        this.secrets = opened;
+        this.auth = new AuthSession(opened);
+        this.trust = new TrustStore(opened);
+        this.control = new ControlPlaneClient(this.auth);
+        this.tunnels = new DeviceTunnelPool(this.control, this.auth, this.trust);
+      }
+      const savedAppearance: string | undefined = this.secrets.getString(PREF_APPEARANCE);
+      if (savedAppearance === "light" || savedAppearance === "dark" || savedAppearance === "system") {
+        this.appearance = savedAppearance;
+      }
+      const savedLocale: string | undefined = this.secrets.getString(PREF_LOCALE);
+      if (savedLocale !== undefined && savedLocale.length > 0) {
+        this.locale = savedLocale;
+      }
+      if (this.previewMode) {
+        this.seedDebugPreview();
+      } else if (this.auth !== null) {
+        this.isSignedIn = this.auth.isSignedIn;
+        this.user = this.auth.user;
+        this.serverUrl = this.auth.serverUrl;
+      }
+    } catch (err) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, "hydrate error: %{public}s", String(err));
+    }
+    this.hydrated = true;
+    this.bump();
+    this.onThemeChanged();
+
+    if (this.isSignedIn && !this.previewMode) {
+      this.startWorkspaceSync();
+    }
+  }
+
+  private seedDebugPreview(): void {
+    this.isSignedIn = true;
+    this.serverUrl = CLOUD_CONTROL_URL;
+    this.user = new UserView("u-preview", "t4wefan@agents-anywhere.com", "T4wefan", "owner", true);
+    this.devices = [
+      new ListDevicesResponseDeviceRecord(
+        "dev-macbook",
+        "MacBook Pro M4",
+        "emerald",
+        "darwin",
+        "3.2.0",
+        "normal",
+        "online",
+        "2026-12-01T00:00:00Z",
+        "2026-12-18T13:00:00Z",
+      ),
+      new ListDevicesResponseDeviceRecord(
+        "dev-linux",
+        "Ubuntu GPU Server",
+        "violet",
+        "linux",
+        "3.2.0",
+        "encrypted",
+        "online",
+        "2026-12-05T00:00:00Z",
+        "2026-12-18T13:00:00Z",
+      ),
+      new ListDevicesResponseDeviceRecord(
+        "dev-studio",
+        "Mac Studio",
+        "blue",
+        "darwin",
+        "3.1.8",
+        "normal",
+        "offline",
+        "2026-11-20T00:00:00Z",
+        "2026-12-17T08:00:00Z",
+      ),
+    ];
+    this.devicesLoaded = true;
+    this.sessions = [
+      new MergedSessionItem(
+        "dev-macbook",
+        "sess-1",
+        "HarmonyOS ArkTS SDK 与 Noise_IK 隧道联调",
+        "claude-code",
+        "~/code/github/Agents-Anywhere",
+        "idle",
+        true,
+        true,
+        "2026-12-18T13:20:00Z",
+      ),
+      new MergedSessionItem(
+        "dev-macbook",
+        "sess-2",
+        "排查 WebView 软键盘跟滚边界",
+        "codex",
+        "~/code/github/Agents-Anywhere/web-v3",
+        "idle",
+        false,
+        false,
+        "2026-12-18T11:45:00Z",
+      ),
+      new MergedSessionItem(
+        "dev-macbook",
+        "sess-3",
+        "重构 ControlPlaneClient 自动续期逻辑",
+        "gemini-cli",
+        "~/code/github/meshcall",
+        "idle",
+        false,
+        false,
+        "2026-12-17T22:10:00Z",
+      ),
+    ];
+  }
+
+  public bump(): void {
+    this.rev += 1;
+    AppStorage.setOrCreate<number>("aa_store_rev", this.rev);
+  }
+
+  public isDarkEffective(): boolean {
+    if (this.appearance === "dark") {
+      return true;
+    }
+    if (this.appearance === "light") {
+      return false;
+    }
+    const sys: boolean | undefined = AppStorage.get<boolean>("aa_system_dark");
+    return sys === true;
+  }
+
+  public onThemeChanged: () => void = () => {};
+
+  public async setAppearance(mode: AppearanceMode): Promise<void> {
+    this.appearance = mode;
+    if (this.secrets !== null) {
+      await this.secrets.setString(PREF_APPEARANCE, mode);
+    }
+    this.bump();
+    this.onThemeChanged();
+  }
+
+  public async setLocale(nextLocale: string): Promise<void> {
+    this.locale = nextLocale;
+    if (this.secrets !== null) {
+      await this.secrets.setString(PREF_LOCALE, nextLocale);
+    }
+    this.bump();
+  }
+
+  public showToast(msg: string): void {
+    this.toastText = msg;
+    this.bump();
+    setTimeout(() => {
+      if (this.toastText === msg) {
+        this.toastText = "";
+        this.bump();
+      }
+    }, 2600);
+  }
+
+  // MARK: - Auth Flows
+
+  public async completeAuthTokens(
+    serverUrl: string,
+    tokens: AuthTokenResponse,
+    activateImmediately: boolean = true,
+  ): Promise<void> {
+    if (this.auth === null) {
+      return;
+    }
+    await this.auth.applyAuthTokens(serverUrl, tokens);
+    this.user = this.auth.user;
+    this.serverUrl = this.auth.serverUrl;
+    if (activateImmediately) {
+      this.activateSignedInSession();
+    } else {
+      this.bump();
+    }
+  }
+
+  public activateSignedInSession(): void {
+    if (this.auth === null) {
+      return;
+    }
+    this.isSignedIn = this.auth.isSignedIn;
+    this.user = this.auth.user;
+    this.serverUrl = this.auth.serverUrl;
+    this.destination = MainDestination.newSession();
+    this.bump();
+    if (this.isSignedIn) {
+      this.startWorkspaceSync();
+    }
+  }
+
+  public async signOut(): Promise<void> {
+    this.stopWorkspaceSync();
+    if (this.tunnels !== null) {
+      this.tunnels.closeAll();
+    }
+    if (this.control !== null) {
+      this.control.close();
+    }
+    if (this.auth !== null) {
+      await this.auth.signOut();
+    }
+    this.isSignedIn = false;
+    this.user = null;
+    this.devices = [];
+    this.devicesLoaded = false;
+    this.devicesError = "";
+    this.sessions = [];
+    this.showingSettings = false;
+    this.showingAddDevice = false;
+    this.pairingTarget = null;
+    this.deviceSettingsTarget = null;
+    this.sidebarOpen = false;
+    this.destination = MainDestination.newSession();
+    this.bump();
+  }
+
+  // MARK: - Devices & Sessions Sync
+
+  public startWorkspaceSync(): void {
+    this.refreshDevicesAndSessions();
+    if (!this.watchRunning) {
+      this.runWatchDevicesLoop();
+    }
+  }
+
+  public stopWorkspaceSync(): void {
+    this.watchRunning = false;
+    if (this.watchStream !== null) {
+      this.watchStream.cancel();
+      this.watchStream = null;
+    }
+  }
+
+  public async refreshDevicesAndSessions(): Promise<void> {
+    if (this.control === null || !this.isSignedIn) {
+      return;
+    }
+    try {
+      const list: Array<ListDevicesResponseDeviceRecord> = await this.control.listDevices();
+      this.devices = list;
+      this.devicesLoaded = true;
+      this.devicesError = "";
+      this.bump();
+      await this.refreshSessions();
+    } catch (err) {
+      const msg: string = err instanceof Error ? err.message : String(err);
+      hilog.warn(LOG_DOMAIN, LOG_TAG, "listDevices failed: %{public}s", msg);
+      this.devicesLoaded = true;
+      this.devicesError = msg;
+      this.bump();
+    }
+  }
+
+  private async runWatchDevicesLoop(): Promise<void> {
+    if (this.watchRunning) {
+      return;
+    }
+    this.watchRunning = true;
+    let backoffMs: number = 1500;
+    while (this.watchRunning && this.isSignedIn && this.control !== null) {
+      try {
+        const stream: ServerStream<WatchDevicesEvent> = await this.control.watchDevices();
+        this.watchStream = stream;
+        backoffMs = 1500;
+        while (this.watchRunning) {
+          const ev: WatchDevicesEvent | null = await stream.next();
+          if (ev === null) {
+            break;
+          }
+          this.applyWatchEvent(ev);
+        }
+      } catch (err) {
+        hilog.warn(LOG_DOMAIN, LOG_TAG, "watchDevices stream ended: %{public}s", String(err));
+      } finally {
+        this.watchStream = null;
+      }
+      if (!this.watchRunning || !this.isSignedIn) {
+        break;
+      }
+      await this.sleep(backoffMs);
+      backoffMs = Math.min(backoffMs * 2, 15000);
+    }
+    this.watchRunning = false;
+  }
+
+  private applyWatchEvent(ev: WatchDevicesEvent): void {
+    if (ev.typeValue === "snapshot" && ev.devices !== undefined) {
+      this.devices = ev.devices;
+      this.devicesLoaded = true;
+      this.devicesError = "";
+      this.bump();
+      this.refreshSessions();
+      return;
+    }
+    if (ev.typeValue === "upsert" && ev.device !== undefined) {
+      const updated: ListDevicesResponseDeviceRecord = ev.device;
+      const next: Array<ListDevicesResponseDeviceRecord> = [];
+      let found: boolean = false;
+      for (let i = 0; i < this.devices.length; i++) {
+        if (this.devices[i].id === updated.id) {
+          next.push(updated);
+          found = true;
+        } else {
+          next.push(this.devices[i]);
+        }
+      }
+      if (!found) {
+        next.push(updated);
+      }
+      this.devices = next;
+      this.devicesLoaded = true;
+      this.bump();
+      return;
+    }
+    if (ev.typeValue === "delete" && ev.deviceId !== undefined) {
+      const removedId: string = ev.deviceId;
+      const next: Array<ListDevicesResponseDeviceRecord> = [];
+      for (let i = 0; i < this.devices.length; i++) {
+        if (this.devices[i].id !== removedId) {
+          next.push(this.devices[i]);
+        }
+      }
+      this.devices = next;
+      this.bump();
+    }
+  }
+
+  public async refreshSessions(): Promise<void> {
+    if (this.control === null || !this.isSignedIn) {
+      return;
+    }
+    const onlineNormalIds: Array<string> = [];
+    for (let i = 0; i < this.devices.length; i++) {
+      const d: ListDevicesResponseDeviceRecord = this.devices[i];
+      if (d.presence === "online" && d.modeHint !== "encrypted") {
+        onlineNormalIds.push(d.id);
+      }
+    }
+    if (onlineNormalIds.length === 0) {
+      return;
+    }
+    this.sessionsLoading = true;
+    this.bump();
+    try {
+      const results: Array<ListSessionsOnceResponseDeviceSessionResult> = await this.control.listSessionsOnce(
+        onlineNormalIds,
+        25,
+      );
+      const merged: Array<MergedSessionItem> = [];
+      for (let i = 0; i < results.length; i++) {
+        const res: ListSessionsOnceResponseDeviceSessionResult = results[i];
+        if (res.status === "ok" && res.value !== undefined) {
+          const list: Array<SessionSummary> = res.value.sessions ?? [];
+          for (let j = 0; j < list.length; j++) {
+            const s: SessionSummary = list[j];
+            if (s.archived === true || s.hidden === true) {
+              continue;
+            }
+            merged.push(
+              new MergedSessionItem(
+                res.deviceId,
+                s.id,
+                s.title.length > 0 ? s.title : "新对话",
+                s.agent,
+                s.cwd,
+                s.state,
+                s.pinned === true,
+                s.unread === true,
+                s.updatedAt,
+              ),
+            );
+          }
+        }
+      }
+      merged.sort((a: MergedSessionItem, b: MergedSessionItem): number => {
+        if (a.pinned !== b.pinned) {
+          return a.pinned ? -1 : 1;
+        }
+        return b.updatedAt.localeCompare(a.updatedAt);
+      });
+      this.sessions = merged;
+    } catch (err) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, "listSessionsOnce failed: %{public}s", String(err));
+    } finally {
+      this.sessionsLoading = false;
+      this.bump();
+    }
+  }
+
+  public isDevicePaired(deviceId: string): boolean {
+    return this.trust !== null && this.trust.isPaired(deviceId);
+  }
+
+  public isDeviceDowngraded(device: ListDevicesResponseDeviceRecord): boolean {
+    return device.modeHint !== "encrypted" && this.isDevicePaired(device.id);
+  }
+
+  public trustedDevices(): Array<PinnedDeviceRecord> {
+    if (this.trust === null) {
+      return [];
+    }
+    return this.trust.list();
+  }
+
+  public deviceById(deviceId: string): ListDevicesResponseDeviceRecord | null {
+    for (let i = 0; i < this.devices.length; i++) {
+      if (this.devices[i].id === deviceId) {
+        return this.devices[i];
+      }
+    }
+    return null;
+  }
+
+  public selectDestination(dest: MainDestination): void {
+    this.destination = dest;
+    this.sidebarOpen = false;
+    this.bump();
+  }
+
+  public async renameDevice(deviceId: string, name: string): Promise<DeviceRecord> {
+    if (this.control === null) {
+      throw new Error("控制面未初始化");
+    }
+    const updated: DeviceRecord = await this.control.renameDevice(deviceId, name);
+    await this.refreshDevicesAndSessions();
+    return updated;
+  }
+
+  public async setDeviceColor(deviceId: string, color: string | null): Promise<DeviceRecord> {
+    if (this.control === null) {
+      throw new Error("控制面未初始化");
+    }
+    const updated: DeviceRecord = await this.control.setDeviceColor(deviceId, color);
+    await this.refreshDevicesAndSessions();
+    return updated;
+  }
+
+  public async deleteDevice(deviceId: string): Promise<void> {
+    if (this.control === null) {
+      throw new Error("控制面未初始化");
+    }
+    await this.control.deleteDevice(deviceId);
+    if (this.tunnels !== null) {
+      this.tunnels.invalidate(deviceId);
+    }
+    if (this.trust !== null) {
+      await this.trust.unpin(deviceId);
+    }
+    if (this.destination.deviceId === deviceId) {
+      this.destination = MainDestination.newSession();
+    }
+    await this.refreshDevicesAndSessions();
+  }
+
+  public async unpairDevice(deviceId: string): Promise<void> {
+    if (this.tunnels !== null) {
+      this.tunnels.invalidate(deviceId);
+    }
+    if (this.trust !== null) {
+      await this.trust.unpin(deviceId);
+    }
+    this.bump();
+  }
+
+  public async listAgentsForDevice(deviceId: string): Promise<Array<AgentsListResponseAgentInfo>> {
+    if (this.tunnels === null) {
+      throw new Error("隧道池未初始化");
+    }
+    const mesh: Mesh = await this.tunnels.acquire(deviceId);
+    const client: AgentsClient = new AgentsClient(mesh, deviceId);
+    const resp = await client.list();
+    return resp.agents;
+  }
+
+  public async createSessionAndSend(
+    deviceId: string,
+    agentId: string,
+    cwd: string,
+    promptText: string,
+  ): Promise<string> {
+    if (this.tunnels === null) {
+      throw new Error("隧道池未初始化");
+    }
+    const createReq: JsonObject = new Map<string, JsonValue>();
+    createReq.set("agent", JsonValue.fromString(agentId));
+    if (cwd.length > 0) {
+      createReq.set("cwd", JsonValue.fromString(cwd));
+    }
+    const created: JsonValue = await this.tunnels.rawUnary(
+      deviceId,
+      "aap.v1.Sessions",
+      "create",
+      JsonValue.fromObject(createReq),
+    );
+    const createdObj: JsonObject | undefined = created.asObject();
+    const sessionId: string = createdObj?.get("session_id")?.asString() ?? createdObj?.get("id")?.asString() ?? "";
+    if (sessionId.length === 0) {
+      throw new Error("创建会话未返回 session_id");
+    }
+
+    if (promptText.trim().length > 0) {
+      const partObj: JsonObject = new Map<string, JsonValue>();
+      partObj.set("type", JsonValue.fromString("text"));
+      partObj.set("text", JsonValue.fromString(promptText));
+      const sendReq: JsonObject = new Map<string, JsonValue>();
+      sendReq.set("session_id", JsonValue.fromString(sessionId));
+      sendReq.set("content", JsonValue.fromArray([JsonValue.fromObject(partObj)]));
+      await this.tunnels.rawUnary(deviceId, "aap.v1.Sessions", "send", JsonValue.fromObject(sendReq));
+    }
+
+    this.selectDestination(MainDestination.chat(deviceId, sessionId));
+    this.refreshSessions();
+    return sessionId;
+  }
+
+  public openExternalUrl(url: string): void {
+    const ctx: common.UIAbilityContext | null = this.abilityContext;
+    if (ctx === null) {
+      return;
+    }
+    try {
+      ctx.openLink(url, { appLinkingOnly: false }).catch((err: Error) => {
+        hilog.warn(LOG_DOMAIN, LOG_TAG, "openLink failed: %{public}s", err.message);
+      });
+    } catch (err) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, "openLink exception: %{public}s", String(err));
+    }
+  }
+
+  public shutdown(): void {
+    this.stopWorkspaceSync();
+    if (this.tunnels !== null) {
+      this.tunnels.closeAll();
+    }
+    if (this.control !== null) {
+      this.control.close();
+    }
+  }
+
+  private sleep(ms: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      setTimeout(() => resolve(), ms);
+    });
+  }
+}
+
+export function probeControlServer(rawInput: string): Promise<ServerProbeResult> {
+  return probeControlServerImpl(rawInput);
+}
+
+export class ServerProbeResult {
+  public readonly baseUrl: string;
+  public readonly authMode: string;
+  public readonly oidcEnabled: boolean;
+  public readonly needsBootstrap: boolean;
+  public readonly allowRegister: boolean;
+
+  public constructor(
+    baseUrl: string,
+    authMode: string,
+    oidcEnabled: boolean,
+    needsBootstrap: boolean,
+    allowRegister: boolean,
+  ) {
+    this.baseUrl = baseUrl;
+    this.authMode = authMode;
+    this.oidcEnabled = oidcEnabled;
+    this.needsBootstrap = needsBootstrap;
+    this.allowRegister = allowRegister;
+  }
+}
+
+async function probeControlServerImpl(rawInput: string): Promise<ServerProbeResult> {
+  const resolved: ResolvedControlServer = await ControlHttpClient.resolveControlServer(rawInput, true);
+  return new ServerProbeResult(
+    resolved.serverUrl,
+    resolved.config.authMode,
+    resolved.config.oauthEnabled,
+    resolved.config.needsBootstrap,
+    resolved.config.registrationOpen,
+  );
+}

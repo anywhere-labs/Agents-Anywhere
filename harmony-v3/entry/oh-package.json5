@@ -1,0 +1,12 @@
+{
+  "name": "entry",
+  "version": "3.0.0",
+  "description": "Agents Anywhere v3 HarmonyOS Stage entry module.",
+  "main": "",
+  "author": "Agents Anywhere",
+  "license": "MIT",
+  "dependencies": {
+    "@aa/core": "file:../core",
+    "meshcall": "file:../vendor/meshcall-arkts/meshcall"
+  }
+}
