@@ -502,7 +502,9 @@
     [class*="rounded-full"],
     [data-slot="button"]:not([data-multiline]),
     [data-slot="input"],
-    [data-slot="input-group"]:not(:has(textarea)),
+    [data-slot="input-group"]:not(
+      :has(textarea, [contenteditable="true"], [data-composer-editor], [data-align="block-start"], [data-align="block-end"])
+    ),
     [data-slot="badge"],
     [data-slot="switch"],
     [data-slot="switch-thumb"],
@@ -522,6 +524,15 @@
      inherits `superellipse(1.35)` during scroll/re-paint in Chromium. */
   [data-user-bubble-shape="pill"] {
     corner-shape: round;
+  }
+
+  /* Composer outer shell: concentric with the 32px (`r=16px`) circular send/+ buttons inset by 8px + 1px border.
+     Circular fallback uses 25px (`16 + 8 + 1`); with `superellipse(1.35)` (`n ≈ 2.55`), the shallower diagonal cut
+     (`0.3369 * R` vs circular `0.4142 * R`) reaches optical concentricity (`7.8px` diagonal vs `8px` straight edges)
+     at `--radius-card` (`31.2px`). */
+  [data-composer-shell] {
+    border-radius: var(--radius-card);
+    corner-shape: superellipse(1.35);
   }
 }
 
