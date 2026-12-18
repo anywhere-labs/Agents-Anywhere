@@ -1758,6 +1758,150 @@ public typealias LanRelayTerminalInputFrame = [String: JSONValue]
 
 public typealias LanRelayTerminalOutputFrame = [String: JSONValue]
 
+public struct ExportToolCategories: Codable, Sendable, Hashable {
+    public var readSearch: Bool?
+    public var edit: Bool?
+    public var execute: Bool?
+    public var webOther: Bool?
+    public var subagent: Bool?
+
+    public init(readSearch: Bool? = nil, edit: Bool? = nil, execute: Bool? = nil, webOther: Bool? = nil, subagent: Bool? = nil) {
+        self.readSearch = readSearch
+        self.edit = edit
+        self.execute = execute
+        self.webOther = webOther
+        self.subagent = subagent
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case readSearch = "read_search"
+        case edit
+        case execute
+        case webOther = "web_other"
+        case subagent
+    }
+}
+
+public struct DeviceServiceExportSessionContextRequest: Codable, Sendable, Hashable {
+    public var sessionID: String
+    public var maxTurns: Int?
+    public var includeMetadata: Bool?
+    public var includeUserAttachments: Bool?
+    public var includeThinking: Bool?
+    public var includePlans: Bool?
+    public var includeCompactions: Bool?
+    public var includeTools: Bool?
+    public var toolDetail: String?
+    public var maxToolChars: Int?
+    public var toolCategories: ExportToolCategories?
+
+    public init(sessionID: String, maxTurns: Int? = nil, includeMetadata: Bool? = nil, includeUserAttachments: Bool? = nil, includeThinking: Bool? = nil, includePlans: Bool? = nil, includeCompactions: Bool? = nil, includeTools: Bool? = nil, toolDetail: String? = nil, maxToolChars: Int? = nil, toolCategories: ExportToolCategories? = nil) {
+        self.sessionID = sessionID
+        self.maxTurns = maxTurns
+        self.includeMetadata = includeMetadata
+        self.includeUserAttachments = includeUserAttachments
+        self.includeThinking = includeThinking
+        self.includePlans = includePlans
+        self.includeCompactions = includeCompactions
+        self.includeTools = includeTools
+        self.toolDetail = toolDetail
+        self.maxToolChars = maxToolChars
+        self.toolCategories = toolCategories
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case sessionID = "session_id"
+        case maxTurns = "max_turns"
+        case includeMetadata = "include_metadata"
+        case includeUserAttachments = "include_user_attachments"
+        case includeThinking = "include_thinking"
+        case includePlans = "include_plans"
+        case includeCompactions = "include_compactions"
+        case includeTools = "include_tools"
+        case toolDetail = "tool_detail"
+        case maxToolChars = "max_tool_chars"
+        case toolCategories = "tool_categories"
+    }
+}
+
+public struct ExportToolCounts: Codable, Sendable, Hashable {
+    public var readSearch: Int
+    public var edit: Int
+    public var execute: Int
+    public var webOther: Int
+    public var subagent: Int
+
+    public init(readSearch: Int, edit: Int, execute: Int, webOther: Int, subagent: Int) {
+        self.readSearch = readSearch
+        self.edit = edit
+        self.execute = execute
+        self.webOther = webOther
+        self.subagent = subagent
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case readSearch = "read_search"
+        case edit
+        case execute
+        case webOther = "web_other"
+        case subagent
+    }
+}
+
+public struct ExportSessionContextResponse: Codable, Sendable, Hashable {
+    public var sessionID: String
+    public var fileName: String
+    public var markdown: String
+    public var totalTurns: Int
+    public var includedTurns: Int
+    public var turnStops: [Int]
+    public var defaultStopIndex: Int
+    public var selectedStopIndex: Int
+    public var messageCount: Int
+    public var toolCount: Int
+    public var modifiedFiles: [String]
+    public var charCount: Int
+    public var estimatedTokens: Int
+    public var availableThinkingCount: Int
+    public var availableToolCounts: ExportToolCounts
+
+    public init(sessionID: String, fileName: String, markdown: String, totalTurns: Int, includedTurns: Int, turnStops: [Int], defaultStopIndex: Int, selectedStopIndex: Int, messageCount: Int, toolCount: Int, modifiedFiles: [String], charCount: Int, estimatedTokens: Int, availableThinkingCount: Int, availableToolCounts: ExportToolCounts) {
+        self.sessionID = sessionID
+        self.fileName = fileName
+        self.markdown = markdown
+        self.totalTurns = totalTurns
+        self.includedTurns = includedTurns
+        self.turnStops = turnStops
+        self.defaultStopIndex = defaultStopIndex
+        self.selectedStopIndex = selectedStopIndex
+        self.messageCount = messageCount
+        self.toolCount = toolCount
+        self.modifiedFiles = modifiedFiles
+        self.charCount = charCount
+        self.estimatedTokens = estimatedTokens
+        self.availableThinkingCount = availableThinkingCount
+        self.availableToolCounts = availableToolCounts
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case sessionID = "session_id"
+        case fileName = "file_name"
+        case markdown
+        case totalTurns = "total_turns"
+        case includedTurns = "included_turns"
+        case turnStops = "turn_stops"
+        case defaultStopIndex = "default_stop_index"
+        case selectedStopIndex = "selected_stop_index"
+        case messageCount = "message_count"
+        case toolCount = "tool_count"
+        case modifiedFiles = "modified_files"
+        case charCount = "char_count"
+        case estimatedTokens = "estimated_tokens"
+        case availableThinkingCount = "available_thinking_count"
+        case availableToolCounts = "available_tool_counts"
+    }
+}
+
 public struct DeviceServiceWatchRequest: Codable, Sendable, Hashable {
     public init() {}
 }
@@ -2172,6 +2316,13 @@ public struct DeviceClient: Sendable {
         var options = options
         options.instance = boundInstance
         return try await rpc.duplex(Self.serviceName, "lan_relay_terminal_attach", DeviceServiceLanRelayTerminalAttachRequest(peerDeviceID: peerDeviceID, terminalID: terminalID, mode: mode, cols: cols, rows: rows, resumeSeq: resumeSeq, label: label), input: LanRelayTerminalInputFrame.self, output: LanRelayTerminalOutputFrame.self, options: options)
+    }
+
+    /// Export filtered conversation context Markdown directly on this device host with smart adaptive turn stops.
+    public func exportSessionContext(sessionID: String, maxTurns: Int? = nil, includeMetadata: Bool? = nil, includeUserAttachments: Bool? = nil, includeThinking: Bool? = nil, includePlans: Bool? = nil, includeCompactions: Bool? = nil, includeTools: Bool? = nil, toolDetail: String? = nil, maxToolChars: Int? = nil, toolCategories: ExportToolCategories? = nil, options: CallOptions = CallOptions()) async throws -> ExportSessionContextResponse {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "export_session_context", DeviceServiceExportSessionContextRequest(sessionID: sessionID, maxTurns: maxTurns, includeMetadata: includeMetadata, includeUserAttachments: includeUserAttachments, includeThinking: includeThinking, includePlans: includePlans, includeCompactions: includeCompactions, includeTools: includeTools, toolDetail: toolDetail, maxToolChars: maxToolChars, toolCategories: toolCategories), as: ExportSessionContextResponse.self, options: options)
     }
 
     /// Stream live device state updates: an initial snapshot of device info, persistent projects, and (for owners) remote update state, followed by coalesced settings_updated, projects_updated, paired_clients_updated, and update_updated events.

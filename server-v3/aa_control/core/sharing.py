@@ -68,6 +68,7 @@ COLLABORATOR_TUNNEL_SERVICE_METHODS: dict[str, tuple[str, ...]] = {
         "reorder_session_tabs",
         "rename_session",
         "set_session_archived",
+        "export_session_context",
         "watch",
     ),
     # Read-only agent catalog & session refresh; denies all config, install, auth, provider & usage RPCs.

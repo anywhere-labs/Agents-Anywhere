@@ -2225,6 +2225,172 @@ export const LanRelayTerminalOutputFrameSchema: JsonSchema = {
   "additionalProperties": {}
 };
 
+export interface ExportToolCategories {
+  read_search?: boolean;
+  edit?: boolean;
+  execute?: boolean;
+  web_other?: boolean;
+  subagent?: boolean;
+}
+
+export interface DeviceServiceExportSessionContextRequest {
+  session_id: string;
+  max_turns?: number;
+  include_metadata?: boolean;
+  include_user_attachments?: boolean;
+  include_thinking?: boolean;
+  include_plans?: boolean;
+  include_compactions?: boolean;
+  include_tools?: boolean;
+  tool_detail?: "compact" | "summary" | "full";
+  max_tool_chars?: number;
+  tool_categories?: ExportToolCategories;
+}
+
+export interface ExportToolCounts {
+  read_search: number;
+  edit: number;
+  execute: number;
+  web_other: number;
+  subagent: number;
+}
+
+export interface ExportSessionContextResponse {
+  session_id: string;
+  file_name: string;
+  markdown: string;
+  total_turns: number;
+  included_turns: number;
+  turn_stops: Array<number>;
+  default_stop_index: number;
+  selected_stop_index: number;
+  message_count: number;
+  tool_count: number;
+  modified_files: Array<string>;
+  char_count: number;
+  estimated_tokens: number;
+  available_thinking_count: number;
+  available_tool_counts: ExportToolCounts;
+}
+
+export const ExportSessionContextResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "session_id": {
+      "type": "string"
+    },
+    "file_name": {
+      "type": "string"
+    },
+    "markdown": {
+      "type": "string"
+    },
+    "total_turns": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "included_turns": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "turn_stops": {
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "exclusiveMinimum": 0
+      }
+    },
+    "default_stop_index": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "selected_stop_index": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "message_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "tool_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "modified_files": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "char_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "estimated_tokens": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "available_thinking_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "available_tool_counts": {
+      "$ref": "#/$defs/ExportToolCounts"
+    }
+  },
+  "required": [
+    "session_id",
+    "file_name",
+    "markdown",
+    "total_turns",
+    "included_turns",
+    "turn_stops",
+    "default_stop_index",
+    "selected_stop_index",
+    "message_count",
+    "tool_count",
+    "modified_files",
+    "char_count",
+    "estimated_tokens",
+    "available_thinking_count",
+    "available_tool_counts"
+  ],
+  "$defs": {
+    "ExportToolCounts": {
+      "type": "object",
+      "properties": {
+        "read_search": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "edit": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "execute": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "web_other": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "subagent": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "read_search",
+        "edit",
+        "execute",
+        "web_other",
+        "subagent"
+      ]
+    }
+  }
+};
+
 export interface DeviceServiceWatchRequest {
 }
 
@@ -3542,6 +3708,43 @@ export class DeviceClient {
         label: label,
       },
       { ...options, instance: this.#instance, itemSchema: LanRelayTerminalOutputFrameSchema },
+    );
+  }
+
+  /**
+   * Export filtered conversation context Markdown directly on this device host with smart adaptive turn stops.
+   */
+  public export_session_context(
+    session_id: string,
+    max_turns?: number,
+    include_metadata?: boolean,
+    include_user_attachments?: boolean,
+    include_thinking?: boolean,
+    include_plans?: boolean,
+    include_compactions?: boolean,
+    include_tools?: boolean,
+    tool_detail?: "compact" | "summary" | "full",
+    max_tool_chars?: number,
+    tool_categories?: ExportToolCategories,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<ExportSessionContextResponse> {
+    return this.rpc.unary<DeviceServiceExportSessionContextRequest, ExportSessionContextResponse>(
+      "aa.v3.Device",
+      "export_session_context",
+      {
+        session_id: session_id,
+        max_turns: max_turns,
+        include_metadata: include_metadata,
+        include_user_attachments: include_user_attachments,
+        include_thinking: include_thinking,
+        include_plans: include_plans,
+        include_compactions: include_compactions,
+        include_tools: include_tools,
+        tool_detail: tool_detail,
+        max_tool_chars: max_tool_chars,
+        tool_categories: tool_categories,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: ExportSessionContextResponseSchema },
     );
   }
 

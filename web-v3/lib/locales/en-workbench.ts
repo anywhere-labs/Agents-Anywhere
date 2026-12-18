@@ -830,6 +830,14 @@ export const enWorkbench = {
   "exportContext.handoffPrompt": "Please read the attached conversation context first to catch up on the background and current state, then continue helping from there.",
   "exportContext.handoffAttached": "Attached {name}. Pick your target agent and send when ready.",
   "exportContext.largeWarning": "Estimated token count is large. Consider narrowing the turn range or reducing tool detail in Advanced Filters.",
+  "exportContext.loading": "Preparing conversation context…",
+  "exportContext.updating": "Updating…",
+  "exportContext.empty": "There are no conversation turns to export yet.",
+  "exportContext.unsupportedTitle": "Update Agents Anywhere on This Device",
+  "exportContext.unsupportedDesc": "This device is running an older version that doesn't support exporting conversation context yet. Update the app on that device and try again.",
+  "exportContext.loadFailed": "Couldn't export conversation context",
+  "exportContext.offlineDesc": "This device is offline. Reconnect to export conversation context.",
+  "exportContext.retry": "Retry",
 
   // Markdown & Streamdown viewer
   "md.close": "Close",

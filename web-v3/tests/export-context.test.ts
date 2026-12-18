@@ -13,11 +13,12 @@ import {
 import {
   buildExportContext,
   buildExportFileName,
+  buildExportTurnStops,
   DEFAULT_EXPORT_CONTEXT_OPTIONS,
+  defaultExportStopIndex,
   estimateTokens,
   resolveTurnRange,
 } from "@/lib/workbench/export-context"
-import { buildSliderDotRatios } from "@/components/conversation/turn-range-slider"
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -218,8 +219,6 @@ describe("Export context builder & handoff store", () => {
     expect(firstOnly.markdown).not.toContain("## Turn 2")
     expect(resolveTurnRange(10, { turnRange: [8, 3], maxTurns: null })).toEqual({ start: 3, end: 8 })
     expect(resolveTurnRange(4, { turnRange: [0, 99], maxTurns: null })).toEqual({ start: 1, end: 4 })
-    expect(buildSliderDotRatios(4)).toEqual([0, 1 / 3, 2 / 3, 1])
-    expect(buildSliderDotRatios(30)).toHaveLength(11)
 
     // Summary mode restores per-call tool titles without diffs/outputs
     const summaryMode = buildExportContext(msgs, meta, {
@@ -288,7 +287,22 @@ describe("Export context builder & handoff store", () => {
     expect(peekContextHandoff(id)).toBeNull()
   })
 
-  it("wires exportContext menu item, SessionPage dialog, NewConversation handoff, and locales", () => {
+  it("matches contracts/aa-v3/export-context-stops.json SSOT stop vectors and ~50% midpoint defaults", () => {
+    const ssotPath = path.resolve(root, "..", "contracts/aa-v3/export-context-stops.json")
+    const ssot = JSON.parse(readFileSync(ssotPath, "utf8")) as {
+      vectors: Array<{ total_turns: number; stops: number[]; default_stop_index: number }>
+    }
+    for (const vec of ssot.vectors) {
+      const stops = buildExportTurnStops(vec.total_turns)
+      expect(stops, `stops for total_turns=${vec.total_turns}`).toEqual(vec.stops)
+      expect(stops.length).toBeLessThanOrEqual(8)
+      expect(defaultExportStopIndex(stops), `default_stop_index for total_turns=${vec.total_turns}`).toBe(
+        vec.default_stop_index
+      )
+    }
+  })
+
+  it("wires exportContext menu item, backend RPC dialog, NewConversation handoff, and locales", () => {
     const header = readFileSync(path.join(root, "components/conversation/conversation-header.tsx"), "utf8")
     expect(header).toContain("actions.exportContext")
     expect(header).toContain('t("conv.exportContext")')
@@ -297,7 +311,8 @@ describe("Export context builder & handoff store", () => {
       path.join(root, "app/(workbench)/sessions/[deviceId]/[sessionId]/page.tsx"),
       "utf8"
     )
-    expect(sessionPage).toContain("<ConnectedExportContextDialog")
+    expect(sessionPage).toContain("<ExportContextDialog")
+    expect(sessionPage).toContain("exportSessionContext")
     expect(sessionPage).toContain("stashContextHandoff")
     expect(sessionPage).toContain('nextParams.set("handoff", handoffId)')
 
@@ -313,6 +328,8 @@ describe("Export context builder & handoff store", () => {
     )
     expect(dialogSrc).toContain("<TurnRangeSlider")
     expect(dialogSrc).toContain('data-slot="export-advanced-dialog"')
+    expect(dialogSrc).toContain('data-slot="export-unsupported-state"')
+    expect(dialogSrc).not.toContain("loadAllHistory")
     expect(dialogSrc).not.toContain('size="sm" checked')
     expect(dialogSrc).not.toContain("text-[11px]")
 
@@ -322,9 +339,12 @@ describe("Export context builder & handoff store", () => {
       "conv.exportContext",
       "exportContext.title",
       "exportContext.statsSummary",
-      "exportContext.rangeSpan",
       "exportContext.advancedTitle",
       "exportContext.toolDetailCompact",
+      "exportContext.unsupportedTitle",
+      "exportContext.unsupportedDesc",
+      "exportContext.loading",
+      "exportContext.empty",
       "exportContext.copy",
       "exportContext.handoff",
       "exportContext.handoffPrompt",

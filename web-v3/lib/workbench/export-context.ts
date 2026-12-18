@@ -84,6 +84,72 @@ export const DEFAULT_EXPORT_CONTEXT_OPTIONS: ExportContextOptions = {
   includeCompactions: false,
 }
 
+export type ExportContextFilters = Omit<ExportContextOptions, "maxTurns" | "turnRange">
+
+export const DEFAULT_EXPORT_CONTEXT_FILTERS: ExportContextFilters = {
+  includeMetadata: DEFAULT_EXPORT_CONTEXT_OPTIONS.includeMetadata,
+  includeUserAttachments: DEFAULT_EXPORT_CONTEXT_OPTIONS.includeUserAttachments,
+  includeThinking: DEFAULT_EXPORT_CONTEXT_OPTIONS.includeThinking,
+  includeTools: DEFAULT_EXPORT_CONTEXT_OPTIONS.includeTools,
+  toolCategories: { ...DEFAULT_EXPORT_CONTEXT_OPTIONS.toolCategories },
+  toolDetail: DEFAULT_EXPORT_CONTEXT_OPTIONS.toolDetail,
+  maxToolChars: DEFAULT_EXPORT_CONTEXT_OPTIONS.maxToolChars,
+  includePlans: DEFAULT_EXPORT_CONTEXT_OPTIONS.includePlans,
+  includeCompactions: DEFAULT_EXPORT_CONTEXT_OPTIONS.includeCompactions,
+}
+
+// Mirrors `contracts/aa-v3/export-context-stops.json` 1:1.
+const EXPORT_TURN_ANCHORS: readonly number[] = [
+  1, 2, 3, 5, 8, 10, 15, 20, 30, 40, 50, 80, 100, 150, 200, 300, 500,
+]
+const EXPORT_MAX_INTERIOR_STOPS = 6
+const EXPORT_FULL_ENUMERATE_THRESHOLD = 6
+const EXPORT_MIN_TAIL_GAP_RATIO = 0.15
+const EXPORT_MIN_TAIL_GAP_TURNS = 2
+
+export function buildExportTurnStops(totalTurns: number): number[] {
+  const total = Math.max(0, Math.floor(totalTurns))
+  if (total === 0) return []
+  if (total === 1) return [1]
+  if (total <= EXPORT_FULL_ENUMERATE_THRESHOLD) {
+    return Array.from({ length: total }, (_, i) => i + 1)
+  }
+  const minTailGap = Math.max(EXPORT_MIN_TAIL_GAP_TURNS, Math.round(total * EXPORT_MIN_TAIL_GAP_RATIO))
+  const interior = EXPORT_TURN_ANCHORS.filter((n) => n > 1 && n < total && total - n >= minTailGap)
+  if (interior.length <= EXPORT_MAX_INTERIOR_STOPS) {
+    return [1, ...interior, total]
+  }
+  const picked: number[] = []
+  const denom = EXPORT_MAX_INTERIOR_STOPS - 1
+  for (let i = 0; i < EXPORT_MAX_INTERIOR_STOPS; i++) {
+    const idx = Math.round((i * (interior.length - 1)) / denom)
+    const val = interior[idx]
+    if (picked.length === 0 || picked[picked.length - 1] !== val) {
+      picked.push(val)
+    }
+  }
+  return [1, ...picked, total]
+}
+
+export function defaultExportStopIndex(stops: readonly number[]): number {
+  if (stops.length <= 1) return 0
+  return Math.floor(stops.length / 2)
+}
+
+export function findClosestStopIndex(stops: readonly number[], value: number): number {
+  if (stops.length === 0) return 0
+  let bestIdx = 0
+  let bestDist = Math.abs(stops[0] - value)
+  for (let i = 1; i < stops.length; i++) {
+    const dist = Math.abs(stops[i] - value)
+    if (dist < bestDist) {
+      bestDist = dist
+      bestIdx = i
+    }
+  }
+  return bestIdx
+}
+
 export function resolveTurnRange(
   totalTurns: number,
   options: Pick<ExportContextOptions, "turnRange" | "maxTurns">

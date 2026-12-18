@@ -19,6 +19,7 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 重做全端（Web、Desktop、iOS 与 Android）的「导出对话上下文」功能并迁移至设备端自动生成：打开弹窗即在设备端自动加载完整对话历史并智能生成最多 8 档最近轮数刻度（默认落在约 50% 中间档位，不再需要手动点击「加载全部历史」），主界面采用单右侧推子胶囊滑条配合精简实时统计，默认仅导出对话正文、修改文件列表（不含 Diff）与工具运行次数摘要，将思考过程、任务计划与工具详情程度等细项收进「高级筛选」二级弹窗/子页；连接尚未支持该能力的旧版设备端时会清晰提示升级。
 - 修复 `docker/v3` 反向代理（Caddy）对 `/api/control/*` 下长连接 SSE 事件流默认启用 `zstd` 压缩导致每条长连接常驻 ~3–4 MiB 内存、并发用户增多时 Caddy 内存暴涨的问题：现仅对普通 JSON/文本响应启用压缩并跳过 `text/event-stream` 与 `/mcp` 流式路径。（[#1216](https://github.com/anywhere-labs/Agents-Anywhere/pull/1216)）
 - 按 OAuth 2.1 / RFC 8252 规范严格校验 MCP OAuth 回调地址协议与格式：服务端客户端注册、授权与换码流程及网页端授权确认页现仅接受 HTTPS、本机回环 HTTP（`localhost` / `127.0.0.1` / `[::1]`）及受支持的原生客户端自定义协议回调地址。（[#1212](https://github.com/anywhere-labs/Agents-Anywhere/pull/1212)）
 - 控制面支持可选的离线 Ed25519 无状态 JWT 签发模式（通过 `AA_CONTROL_ROUTER_JWT_PRIVATE_KEY` 等环境变量启用，同步将 `docker/v3` 内置 `aa-router` 升级至 `meshcall-router v0.5.2`）：签发设备与客户端路由令牌零 RPC、零 Router 令牌槽位占用、抗 Router 重启，删除设备时通过 `revoke_principal` 立即踢断并拦截已吊销令牌，未配置私钥时自动沿用续期复用模式并保持全端客户端零改动兼容。（[#1208](https://github.com/anywhere-labs/Agents-Anywhere/pull/1208)）

@@ -287,29 +287,6 @@ function DetailsMessageCount({ store, sessionCount }: { store: TimelineStore; se
   return <>{String(count)}</>
 }
 
-function ConnectedExportContextDialog({
-  store,
-  open,
-  ...props
-}: Omit<React.ComponentProps<typeof ExportContextDialog>, "messages" | "hasMore" | "loadingOlder"> & {
-  store: TimelineStore
-}) {
-  const snap = useSyncExternalStore(
-    open ? store.subscribe : noopSubscribe,
-    () => (open ? store.snapshot() : null),
-    () => null
-  )
-  return (
-    <ExportContextDialog
-      {...props}
-      open={open}
-      messages={snap?.messages ?? EMPTY_MESSAGES}
-      hasMore={snap?.has_more ?? false}
-      loadingOlder={snap?.loadingOlder ?? false}
-    />
-  )
-}
-
 const RECONNECT_PILL_DEBOUNCE_MS = 350
 const RECONNECTED_FLASH_MS = 1600
 
@@ -768,30 +745,6 @@ export default function SessionWorkspacePage() {
       return { ok: false, advanced: false }
     } finally {
       scrollerActionsRef.current?.endPrepend()
-    }
-  }, [sessionId, store, tunnelDevice, tunnelManager])
-
-  const loadAllOlder = useCallback(async () => {
-    if (!tunnelManager || !tunnelDevice) return
-    const MAX_PAGES = 30
-    for (let page = 0; page < MAX_PAGES; page++) {
-      const before = store.get()
-      if (!before.has_more) break
-      const prevCount = before.messages.length
-      try {
-        await store.loadOlder((beforeSeq) =>
-          tunnelManager.listMessages(tunnelDevice, {
-            id: sessionId,
-            before_seq: beforeSeq,
-            limit: 40,
-          })
-        )
-      } catch (err) {
-        toast.error(errorText(err))
-        break
-      }
-      const after = store.get()
-      if (!after.has_more || after.messages.length <= prevCount) break
     }
   }, [sessionId, store, tunnelDevice, tunnelManager])
 
@@ -3000,18 +2953,16 @@ export default function SessionWorkspacePage() {
         </DialogContent>
       </Dialog>
 
-      <ConnectedExportContextDialog
-        store={store}
+      <ExportContextDialog
         open={exportContextOpen}
         onOpenChange={setExportContextOpen}
-        onLoadAllOlder={!offline ? loadAllOlder : undefined}
-        meta={{
-          title,
-          sessionId,
-          agentName: agentName || agentId || undefined,
-          deviceName: device?.name ?? deviceId,
-          cwd: cwd || undefined,
-          branch: session?.branch ?? null,
+        sessionId={sessionId}
+        offline={offline || !tunnelManager || !tunnelDevice}
+        onExport={(params, signal) => {
+          if (!tunnelManager || !tunnelDevice) {
+            return Promise.reject(new Error(t("exportContext.offlineDesc")))
+          }
+          return tunnelManager.exportSessionContext(tunnelDevice, params, signal)
         }}
         onHandoff={({ file }) => {
           const handoffId = stashContextHandoff({

@@ -58,6 +58,7 @@
       "reorder_session_tabs",
       "rename_session",
       "set_session_archived",
+      "export_session_context",
       "watch"
     ],
     "aa.v3.Agents": [

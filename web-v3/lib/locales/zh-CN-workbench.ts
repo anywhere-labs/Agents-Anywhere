@@ -830,6 +830,14 @@ export const zhCNWorkbench: Record<keyof typeof enWorkbench, string> = {
   "exportContext.handoffPrompt": "请先阅读附件中的历史对话上下文，了解背景与当前进展后继续协助处理。",
   "exportContext.handoffAttached": "已附加历史上下文 {name}，选择目标 Agent 后即可发送。",
   "exportContext.largeWarning": "预估 Token 较大，建议缩小导出轮数范围或在高级筛选中精简工具详情。",
+  "exportContext.loading": "正在整理对话上下文…",
+  "exportContext.updating": "正在更新…",
+  "exportContext.empty": "这个对话里还没有可导出的内容。",
+  "exportContext.unsupportedTitle": "需要更新设备上的 Agents Anywhere",
+  "exportContext.unsupportedDesc": "这台设备上的版本较旧，暂不支持导出对话上下文。请先更新该设备上的应用后再试。",
+  "exportContext.loadFailed": "无法导出对话上下文",
+  "exportContext.offlineDesc": "当前设备已离线，恢复连接后即可导出对话上下文。",
+  "exportContext.retry": "重试",
 
   // Markdown 与 Streamdown 渲染器
   "md.close": "关闭",
