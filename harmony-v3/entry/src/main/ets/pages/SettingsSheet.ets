@@ -504,7 +504,7 @@ export struct AccountSettingsSheet {
             GroupedSection({
               header: "材质效果",
               footer:
-                "开启后使用自定义液态玻璃与柔和边缘效果，滚动时可能带来最多 1 帧额外延迟。关闭后使用系统原生的沉浸光感效果。",
+                "开启后使用自定义液态玻璃与柔和边缘效果，可能会略有发热或卡顿。关闭后使用系统原生的沉浸光感效果。",
               isDark: this.isDark(),
             }) {
               GroupedToggleRow({

@@ -111,6 +111,7 @@ export struct MainShellPage {
       hub.registerHost("detail", "aa_detail_backdrop", this.getUIContext(), this.isDark());
       this.syncDrawerBackdropFreeze();
       this.syncDetailBackdropSource();
+      hub.refreshFrozenUnifiedOnce("detail");
       hub.scheduleSettleCaptures("detail");
     } else {
       hub.setDirectSourceSurface("detail", "");
@@ -191,7 +192,10 @@ export struct MainShellPage {
     const darkNow: boolean = this.isDark();
     if (darkNow !== this.lastThemeDark) {
       this.lastThemeDark = darkNow;
-      LiquidGlassBackdropHub.getInstance().updateHostTheme("detail", darkNow);
+      this.webBridge.sendTheme(darkNow, AppStore.getInstance().locale);
+      const hub: LiquidGlassBackdropHub = LiquidGlassBackdropHub.getInstance();
+      hub.updateHostTheme("detail", darkNow);
+      hub.refreshFrozenUnifiedOnce("detail");
     }
   }
 
@@ -594,23 +598,19 @@ export struct MainShellPage {
         this.navigateTo(dest);
       },
       onOpenSettings: () => {
-        this.setDrawerOpen(false);
         this.activeSheet = "settings";
         this.sheetOpen = true;
       },
       onOpenAddDevice: () => {
-        this.setDrawerOpen(false);
         this.activeSheet = "addDevice";
         this.sheetOpen = true;
       },
       onOpenDeviceSettings: (dev: ListDevicesResponseDeviceRecord) => {
-        this.setDrawerOpen(false);
         this.deviceSettingsTarget = dev;
         this.activeSheet = "deviceSettings";
         this.sheetOpen = true;
       },
       onOpenPairing: (dev: ListDevicesResponseDeviceRecord) => {
-        this.setDrawerOpen(false);
         this.pairingDevice = dev;
         this.activeSheet = "pairing";
         this.sheetOpen = true;
@@ -642,14 +642,15 @@ export struct MainShellPage {
         Stack() {
           this.buildSidebar(false)
 
-          if (this.drawerProgress < 0.999) {
-            Column()
-              .width("100%")
-              .height("100%")
-              .backgroundColor(AppTheme.appBackground(this.isDark()))
-              .opacity(0.5 * (1.0 - this.drawerProgress))
-              .hitTestBehavior(HitTestMode.None)
-          }
+          // Always mounted so opening/closing animates veil opacity smoothly in lockstep with drawerProgress!
+          Column()
+            .width("100%")
+            .height("100%")
+            .backgroundColor(AppTheme.appBackground(this.isDark()))
+            .animation(null)
+            .opacity(0.5 * (1.0 - this.drawerProgress))
+            .animation(this.isDraggingDrawer ? null : { duration: 280, curve: Curve.FastOutSlowIn })
+            .hitTestBehavior(HitTestMode.None)
         }
         .width(this.drawerRevealWidth())
         .height("100%")
@@ -669,25 +670,28 @@ export struct MainShellPage {
           Stack() {
             this.buildDetailContent()
 
-            // Right-side card overlay scrim & hairline stroke (`SidebarDrawer.swift:856-866`, `UIKitTokens.kt:82,115`)
-            if (this.isDrawerCardRounded()) {
-              Column()
-                .width("100%")
-                .height("100%")
-                .backgroundColor(this.isDark() ? "#26FFFFFF" : "#14000000")
-                .borderRadius(this.drawerCardRadii())
-                .border({
-                  width: 0.8,
-                  color: AppTheme.drawerCardStroke(this.isDark()),
-                })
-                .animation(null)
-                .opacity(this.drawerProgress)
-                .animation(this.isDraggingDrawer ? null : { duration: 280, curve: Curve.FastOutSlowIn })
-                .zIndex(10)
-                .onClick(() => {
+            // Right-side card overlay scrim & hairline stroke (`SidebarDrawer.swift:856-866`, `UIKitTokens.kt:82,115`):
+            // ALWAYS mounted at opacity=drawerProgress so tapping the top-left menu button animates scrim opacity
+            // 0 -> 1 smoothly in exact lockstep with the slide animation instead of flashing dark on frame 0!
+            Column()
+              .width("100%")
+              .height("100%")
+              .backgroundColor(this.isDark() ? "#26FFFFFF" : "#14000000")
+              .borderRadius(this.drawerCardRadii())
+              .border({
+                width: 0.8,
+                color: AppTheme.drawerCardStroke(this.isDark()),
+              })
+              .animation(null)
+              .opacity(this.drawerProgress)
+              .animation(this.isDraggingDrawer ? null : { duration: 280, curve: Curve.FastOutSlowIn })
+              .hitTestBehavior(this.isDrawerCardRounded() ? HitTestMode.Default : HitTestMode.None)
+              .zIndex(10)
+              .onClick(() => {
+                if (this.isDrawerCardRounded()) {
                   this.setDrawerOpen(false);
-                })
-            }
+                }
+              })
           }
           .width("100%")
           .height("100%")

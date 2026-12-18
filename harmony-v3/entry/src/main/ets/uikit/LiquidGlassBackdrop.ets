@@ -930,6 +930,10 @@ export class LiquidGlassBackdropHub {
     this.layerToSlot.set(layerId, slotId);
 
     this.notifyTargetsSurfaceMode(st, layerId, layer.ready);
+    if (st.frozen && st.unifiedLayerId === layerId && this.isUnifiedDirectActive(st)) {
+      this.pushUnifiedLayout(st);
+      return;
+    }
     this.markSlotGpuDirty(st);
     if (st.frameSeq === 0 && st.uiContext !== null && !st.frozen) {
       this.requestCapture(slotId, false);
@@ -1047,6 +1051,19 @@ export class LiquidGlassBackdropHub {
       } else if (st.gpuDirty && st.frameSeq > 0) {
         this.ensureFrameClockStarted();
       }
+    }
+  }
+
+  public refreshFrozenUnifiedOnce(slotId: string): void {
+    if (!this.globalEnabled) {
+      return;
+    }
+    const st: BackdropSlotState | undefined = this.slots.get(slotId);
+    if (st === undefined || st.uiContext === null) {
+      return;
+    }
+    if (this.isUnifiedDirectActive(st)) {
+      this.pushUnifiedLayout(st);
     }
   }
 
