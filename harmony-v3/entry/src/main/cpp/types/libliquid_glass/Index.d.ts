@@ -1,24 +1,18 @@
 import { image } from "@kit.ImageKit";
 
-export declare function updateBackdrop(
+export declare function renderFrameAsync(
   slotId: string,
-  sharpPixelMap: image.PixelMap,
+  sharpPixelMap: image.PixelMap | null,
   defaultSigmaDp: number,
   density: number,
-): boolean;
-
-export declare function renderInterior(
-  slotId: string,
-  outPixelMap: image.PixelMap,
-  params: Float32Array,
-): boolean;
-
-export declare function renderSoftEdge(
-  slotId: string,
-  outPixelMap: image.PixelMap,
-  params: Float32Array,
-): boolean;
+  interiorTargets: Array<image.PixelMap>,
+  interiorParams: Float32Array,
+  softEdgeTargets: Array<image.PixelMap>,
+  softEdgeParams: Float32Array,
+): Promise<boolean>;
 
 export declare function releaseBackdrop(slotId: string): void;
 
 export declare function getBackendInfo(): string;
+
+export declare function getLastPerfStats(): string;

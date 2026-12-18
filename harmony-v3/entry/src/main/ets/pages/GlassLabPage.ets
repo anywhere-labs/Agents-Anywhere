@@ -20,6 +20,7 @@ export struct GlassLabPage {
   @StorageLink("aa_glass_lab_frost") frost: number = 0.50;
 
   @State private backendText: string = "";
+  private readonly scroller: Scroller = new Scroller();
 
   aboutToAppear(): void {
     const hub: LiquidGlassBackdropHub = LiquidGlassBackdropHub.getInstance();
@@ -154,7 +155,7 @@ export struct GlassLabPage {
   build() {
     Stack({ alignContent: Alignment.Top }) {
       // 1. Scrollable Backdrop Layer (snapshotted at 1/2 excluding all sibling glass controls!)
-      Scroll() {
+      Scroll(this.scroller) {
         Column({ space: 20 }) {
           Column().height(this.topInsetVp + 54)
           this.buildTextSpecimenBlock()
@@ -182,7 +183,12 @@ export struct GlassLabPage {
         LiquidGlassBackdropHub.getInstance().requestCapture("glasslab");
       })
       .onDidScroll((_x: number, _y: number) => {
-        LiquidGlassBackdropHub.getInstance().notifyMotion("glasslab", 260);
+        try {
+          const sy: number = Math.max(0, this.scroller.currentOffset().yOffset);
+          LiquidGlassBackdropHub.getInstance().notifyScrollPosition("glasslab", sy);
+        } catch (_e) {
+          LiquidGlassBackdropHub.getInstance().notifyMotion("glasslab", 200);
+        }
       })
 
       // 2. Floating Glass Specimens (Sibling overlay — never captured into backdrop!)

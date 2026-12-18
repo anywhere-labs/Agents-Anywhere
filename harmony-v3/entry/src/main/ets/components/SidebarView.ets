@@ -1196,7 +1196,7 @@ export struct SidebarView {
       } catch (_e) {
         // ignore
       }
-      LiquidGlassBackdropHub.getInstance().notifyMotion("sidebar", 240);
+      LiquidGlassBackdropHub.getInstance().notifyScrollPosition("sidebar", this.homeScrollYVp);
     })
   }
 
@@ -1404,7 +1404,7 @@ export struct SidebarView {
       } catch (_e) {
         // ignore
       }
-      LiquidGlassBackdropHub.getInstance().notifyMotion("sidebar", 240);
+      LiquidGlassBackdropHub.getInstance().notifyScrollPosition("sidebar", this.drillScrollYVp);
     })
   }
 

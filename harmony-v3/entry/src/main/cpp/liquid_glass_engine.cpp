@@ -6,9 +6,15 @@
 #include <hilog/log.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <cstdio>
 #include <cstring>
+#include <deque>
+#include <functional>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -618,10 +624,17 @@ struct BackdropSlot {
 }  // namespace
 
 struct LiquidGlassEngine::Impl {
-    std::mutex mu;
+    std::mutex qMu;
+    std::condition_variable qCv;
+    std::deque<std::function<void()>> tasks;
+    bool stopping = false;
+    std::thread glThread;
+
     bool initialized = false;
     bool useGl = false;
     std::string backendInfo = "uninitialized";
+    std::string lastPerfStats = "none";
+    std::mutex infoMu;
 
     EGLDisplay eglDisplay = EGL_NO_DISPLAY;
     EGLContext eglContext = EGL_NO_CONTEXT;
@@ -652,7 +665,62 @@ struct LiquidGlassEngine::Impl {
 
     std::unordered_map<std::string, BackdropSlot> slots;
 
+    Impl() {
+        glThread = std::thread([this]() { WorkerLoop(); });
+    }
+
     ~Impl() {
+        {
+            std::lock_guard<std::mutex> lock(qMu);
+            stopping = true;
+        }
+        qCv.notify_all();
+        if (glThread.joinable()) {
+            glThread.join();
+        }
+    }
+
+    void WorkerLoop() {
+        while (true) {
+            std::function<void()> fn;
+            {
+                std::unique_lock<std::mutex> lock(qMu);
+                qCv.wait(lock, [this]() { return stopping || !tasks.empty(); });
+                if (stopping && tasks.empty()) {
+                    break;
+                }
+                fn = std::move(tasks.front());
+                tasks.pop_front();
+            }
+            if (fn) {
+                fn();
+            }
+        }
+        ShutdownGlOnWorker();
+    }
+
+    void RunSyncOnGlThread(std::function<void()> fn) {
+        std::mutex doneMu;
+        std::condition_variable doneCv;
+        bool done = false;
+        {
+            std::lock_guard<std::mutex> lock(qMu);
+            if (stopping) return;
+            tasks.push_back([&]() {
+                fn();
+                {
+                    std::lock_guard<std::mutex> dLock(doneMu);
+                    done = true;
+                }
+                doneCv.notify_one();
+            });
+        }
+        qCv.notify_one();
+        std::unique_lock<std::mutex> dLock(doneMu);
+        doneCv.wait(dLock, [&]() { return done; });
+    }
+
+    void ShutdownGlOnWorker() {
         if (useGl && MakeCurrent()) {
             for (auto& kv : slots) {
                 kv.second.DestroyGl();
@@ -836,14 +904,20 @@ struct LiquidGlassEngine::Impl {
 
         const char* renderer = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
         const char* version = reinterpret_cast<const char*>(glGetString(GL_VERSION));
-        backendInfo = std::string("gles3:") + (renderer ? renderer : "unknown") + "|" + (version ? version : "unknown");
+        {
+            std::lock_guard<std::mutex> lock(infoMu);
+            backendInfo = std::string("gles3:") + (renderer ? renderer : "unknown") + "|" + (version ? version : "unknown");
+        }
         useGl = true;
-        OH_LOG_Print(LOG_APP, LOG_INFO, kLogDomain, kLogTag, "LiquidGlassEngine GPU ready: %{public}s", backendInfo.c_str());
+        OH_LOG_Print(LOG_APP, LOG_INFO, kLogDomain, kLogTag, "LiquidGlassEngine GL worker ready: %{public}s", backendInfo.c_str());
     }
 
     void FallbackCpu(const char* reason) {
         useGl = false;
-        backendInfo = std::string("cpu:") + reason;
+        {
+            std::lock_guard<std::mutex> lock(infoMu);
+            backendInfo = std::string("cpu:") + reason;
+        }
         OH_LOG_Print(LOG_APP, LOG_WARN, kLogDomain, kLogTag, "LiquidGlassEngine falling back to CPU: %{public}s", reason);
     }
 
@@ -988,6 +1062,22 @@ struct LiquidGlassEngine::Impl {
         slot.cpuCoreBlurSigmaKey = key;
         return &slot.cpuCoreBlur;
     }
+
+    bool UpdateBackdropOnWorker(
+        const std::string& slotId,
+        const RawImageView& sharpHalf,
+        float defaultSigmaDp,
+        float density);
+
+    bool RenderInteriorOnWorker(
+        const std::string& slotId,
+        const RawImageMutView& out,
+        const GlassRenderParams& params);
+
+    bool RenderSoftEdgeOnWorker(
+        const std::string& slotId,
+        const RawImageMutView& out,
+        const SoftEdgeRenderParams& params);
 };
 
 LiquidGlassEngine& LiquidGlassEngine::Instance() {
@@ -999,22 +1089,77 @@ LiquidGlassEngine::LiquidGlassEngine() : impl_(new Impl()) {}
 LiquidGlassEngine::~LiquidGlassEngine() { delete impl_; }
 
 std::string LiquidGlassEngine::GetBackendInfo() {
-    std::lock_guard<std::mutex> lock(impl_->mu);
-    impl_->InitOnce();
+    impl_->RunSyncOnGlThread([this]() { impl_->InitOnce(); });
+    std::lock_guard<std::mutex> lock(impl_->infoMu);
     return impl_->backendInfo;
 }
 
-void LiquidGlassEngine::ReleaseBackdrop(const std::string& slotId) {
-    std::lock_guard<std::mutex> lock(impl_->mu);
-    auto it = impl_->slots.find(slotId);
-    if (it == impl_->slots.end()) return;
-    if (impl_->useGl && impl_->MakeCurrent()) {
-        it->second.DestroyGl();
-    }
-    impl_->slots.erase(it);
+std::string LiquidGlassEngine::GetLastPerfStats() {
+    std::lock_guard<std::mutex> lock(impl_->infoMu);
+    return impl_->lastPerfStats;
 }
 
-bool LiquidGlassEngine::UpdateBackdrop(
+void LiquidGlassEngine::ReleaseBackdrop(const std::string& slotId) {
+    impl_->RunSyncOnGlThread([this, &slotId]() {
+        auto it = impl_->slots.find(slotId);
+        if (it == impl_->slots.end()) return;
+        if (impl_->useGl && impl_->MakeCurrent()) {
+            it->second.DestroyGl();
+        }
+        impl_->slots.erase(it);
+    });
+}
+
+bool LiquidGlassEngine::ExecuteBatchOnWorker(FrameBatchRequest& req, FrameBatchTiming* outTiming) {
+    bool allOk = false;
+    FrameBatchTiming timing;
+    impl_->RunSyncOnGlThread([&]() {
+        using Clock = std::chrono::steady_clock;
+        const auto t0 = Clock::now();
+        impl_->InitOnce();
+
+        bool bgOk = true;
+        if (req.hasBackdrop) {
+            bgOk = impl_->UpdateBackdropOnWorker(req.slotId, req.sharpHalf, req.defaultSigmaDp, req.density);
+        }
+        const auto t1 = Clock::now();
+
+        bool anyRendered = bgOk;
+        for (auto& job : req.interiors) {
+            job.ok = impl_->RenderInteriorOnWorker(req.slotId, job.out, job.params);
+            if (job.ok) anyRendered = true;
+        }
+        const auto t2 = Clock::now();
+
+        for (auto& job : req.softEdges) {
+            job.ok = impl_->RenderSoftEdgeOnWorker(req.slotId, job.out, job.params);
+            if (job.ok) anyRendered = true;
+        }
+        const auto t3 = Clock::now();
+
+        timing.uploadPyramidMs = std::chrono::duration<float, std::milli>(t1 - t0).count();
+        timing.interiorsMs = std::chrono::duration<float, std::milli>(t2 - t1).count();
+        timing.softEdgesMs = std::chrono::duration<float, std::milli>(t3 - t2).count();
+        timing.totalMs = std::chrono::duration<float, std::milli>(t3 - t0).count();
+
+        char buf[160];
+        std::snprintf(buf, sizeof(buf), "bg=%d pyr=%.2fms int(%zu)=%.2fms edge(%zu)=%.2fms tot=%.2fms",
+                      req.hasBackdrop ? 1 : 0, timing.uploadPyramidMs,
+                      req.interiors.size(), timing.interiorsMs,
+                      req.softEdges.size(), timing.softEdgesMs, timing.totalMs);
+        {
+            std::lock_guard<std::mutex> lock(impl_->infoMu);
+            impl_->lastPerfStats = buf;
+        }
+        allOk = bgOk && anyRendered;
+    });
+    if (outTiming) {
+        *outTiming = timing;
+    }
+    return allOk;
+}
+
+bool LiquidGlassEngine::Impl::UpdateBackdropOnWorker(
     const std::string& slotId,
     const RawImageView& sharpHalf,
     float defaultSigmaDp,
@@ -1022,10 +1167,8 @@ bool LiquidGlassEngine::UpdateBackdrop(
     if (!sharpHalf.data || sharpHalf.width < 2 || sharpHalf.height < 2) {
         return false;
     }
-    std::lock_guard<std::mutex> lock(impl_->mu);
-    impl_->InitOnce();
 
-    BackdropSlot& slot = impl_->slots[slotId];
+    BackdropSlot& slot = slots[slotId];
     slot.sharpW = sharpHalf.width;
     slot.sharpH = sharpHalf.height;
     slot.qW = std::max(1u, (slot.sharpW + 1u) / 2u);
@@ -1034,7 +1177,7 @@ bool LiquidGlassEngine::UpdateBackdrop(
     slot.eH = std::max(1u, (slot.qH + 1u) / 2u);
     slot.generation += 1;
 
-    if (impl_->useGl && impl_->MakeCurrent()) {
+    if (useGl && MakeCurrent()) {
         if (slot.texSharp == 0) {
             glGenTextures(1, &slot.texSharp);
         }
@@ -1044,7 +1187,6 @@ bool LiquidGlassEngine::UpdateBackdrop(
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        // Core GLES 3.00 swizzle handles BGRA_8888 without an extra CPU byte-swap pass!
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, sharpHalf.isBgra ? GL_BLUE : GL_RED);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_GREEN);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, sharpHalf.isBgra ? GL_RED : GL_BLUE);
@@ -1057,15 +1199,15 @@ bool LiquidGlassEngine::UpdateBackdrop(
         } else if ((sharpHalf.rowStride % 4) == 0) {
             glPixelStorei(GL_UNPACK_ROW_LENGTH, static_cast<GLint>(sharpHalf.rowStride / 4));
         } else {
-            impl_->scratchPack.resize(static_cast<size_t>(tightBytes) * sharpHalf.height);
+            scratchPack.resize(static_cast<size_t>(tightBytes) * sharpHalf.height);
             for (uint32_t y = 0; y < sharpHalf.height; ++y) {
                 std::memcpy(
-                    impl_->scratchPack.data() + static_cast<size_t>(y) * tightBytes,
+                    scratchPack.data() + static_cast<size_t>(y) * tightBytes,
                     sharpHalf.data + static_cast<size_t>(y) * sharpHalf.rowStride,
                     tightBytes);
             }
             glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-            uploadPtr = impl_->scratchPack.data();
+            uploadPtr = scratchPack.data();
         }
 
         if (slot.texSharpW != slot.sharpW || slot.texSharpH != slot.sharpH) {
@@ -1083,19 +1225,16 @@ bool LiquidGlassEngine::UpdateBackdrop(
             return false;
         }
 
-        // Progressive 1/2 -> 1/4 -> 1/8 bilinear pyramid
-        impl_->RunGlDownsample(slot.texSharp, slot.sharpW, slot.sharpH, slot.quarter);
-        impl_->RunGlDownsample(slot.quarter.tex, slot.qW, slot.qH, slot.eighth);
+        RunGlDownsample(slot.texSharp, slot.sharpW, slot.sharpH, slot.quarter);
+        RunGlDownsample(slot.quarter.tex, slot.qW, slot.qH, slot.eighth);
 
-        // Pre-warm primary wide blur layer for this frame
         if (defaultSigmaDp > 0.1f) {
-            impl_->EnsureGlWide(slot, defaultSigmaDp, density);
+            EnsureGlWide(slot, defaultSigmaDp, density);
         }
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         return true;
     }
 
-    // CPU fallback pyramid
     slot.cpuSharp.w = slot.sharpW;
     slot.cpuSharp.h = slot.sharpH;
     slot.cpuSharp.rgba.resize(static_cast<size_t>(slot.sharpW) * slot.sharpH * 4);
@@ -1117,23 +1256,21 @@ bool LiquidGlassEngine::UpdateBackdrop(
     Downsample2xCpu(slot.cpuSharp, slot.cpuQuarter);
     Downsample2xCpu(slot.cpuQuarter, slot.cpuEighth);
     if (defaultSigmaDp > 0.1f) {
-        impl_->EnsureCpuWide(slot, defaultSigmaDp, density);
+        EnsureCpuWide(slot, defaultSigmaDp, density);
     }
     return true;
 }
 
-bool LiquidGlassEngine::RenderInterior(
+bool LiquidGlassEngine::Impl::RenderInteriorOnWorker(
     const std::string& slotId,
     const RawImageMutView& out,
     const GlassRenderParams& params) {
     if (!out.data || out.width < 2 || out.height < 2) {
         return false;
     }
-    std::lock_guard<std::mutex> lock(impl_->mu);
-    impl_->InitOnce();
 
-    auto it = impl_->slots.find(slotId);
-    if (it == impl_->slots.end() || it->second.generation == 0) {
+    auto it = slots.find(slotId);
+    if (it == slots.end() || it->second.generation == 0) {
         return false;
     }
     BackdropSlot& slot = it->second;
@@ -1145,34 +1282,33 @@ bool LiquidGlassEngine::RenderInterior(
     const float bandPx = std::min(std::max(0.0f, params.lensBandDp * density), minHalfPx * 0.92f);
     const float reachPx = std::max(0.0f, params.lensReachDp * density);
 
-    if (impl_->useGl && impl_->MakeCurrent()) {
-        GlTextureFbo* wideFbo = impl_->EnsureGlWide(slot, params.wideSigmaDp, density);
+    if (useGl && MakeCurrent()) {
+        GlTextureFbo* wideFbo = EnsureGlWide(slot, params.wideSigmaDp, density);
         if (!wideFbo) return false;
         const bool useSoftDetail = params.detailSigmaDp > 0.35f;
-        GlTextureFbo* detailFbo = useSoftDetail ? impl_->EnsureGlWide(slot, params.detailSigmaDp, density) : nullptr;
+        GlTextureFbo* detailFbo = useSoftDetail ? EnsureGlWide(slot, params.detailSigmaDp, density) : nullptr;
         if (useSoftDetail && !detailFbo) return false;
-        if (!impl_->outputFbo.Ensure(out.width, out.height, false)) return false;
+        if (!outputFbo.Ensure(out.width, out.height, false)) return false;
 
-        glBindFramebuffer(GL_FRAMEBUFFER, impl_->outputFbo.fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, outputFbo.fbo);
         glViewport(0, 0, static_cast<GLsizei>(out.width), static_cast<GLsizei>(out.height));
-        glUseProgram(impl_->progInterior);
+        glUseProgram(progInterior);
 
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, useSoftDetail ? detailFbo->tex : slot.texSharp);
-        glUniform1i(impl_->locInSharp, 0);
+        glUniform1i(locInSharp, 0);
 
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, wideFbo->tex);
-        glUniform1i(impl_->locInWide, 1);
+        glUniform1i(locInWide, 1);
 
-        glUniform2f(impl_->locInSize, static_cast<float>(out.width), static_cast<float>(out.height));
-        glUniform2f(impl_->locInOrigin, params.ctrlOriginX, params.ctrlOriginY);
-        glUniform4f(impl_->locInRadii, params.rTL, params.rTR, params.rBR, params.rBL);
-        glUniform2f(impl_->locInLens, bandPx, reachPx);
-        glUniform2f(impl_->locInMode, params.isDark, ClampF(params.frost, 0.0f, 1.0f));
-        glUniform4f(impl_->locInTone, params.toneC0, params.toneC1, params.toneC2, params.toneSat);
+        glUniform2f(locInSize, static_cast<float>(out.width), static_cast<float>(out.height));
+        glUniform2f(locInOrigin, params.ctrlOriginX, params.ctrlOriginY);
+        glUniform4f(locInRadii, params.rTL, params.rTR, params.rBR, params.rBL);
+        glUniform2f(locInLens, bandPx, reachPx);
+        glUniform2f(locInMode, params.isDark, ClampF(params.frost, 0.0f, 1.0f));
+        glUniform4f(locInTone, params.toneC0, params.toneC1, params.toneC2, params.toneSat);
 
-        // Exact sub-pixel UV scale and half-texel bounds for both sharp (1/2 or soft 1/8) and wide (1/8)
         const float invBgW = 1.0f / bgFullW;
         const float invBgH = 1.0f / bgFullH;
         const float wideScaleX = (static_cast<float>(slot.sharpW) * invBgW * 0.25f) / static_cast<float>(slot.eW);
@@ -1185,35 +1321,35 @@ bool LiquidGlassEngine::RenderInterior(
         const float wideHiY = std::max(wideLoY, (validMaxY - 0.5f) / static_cast<float>(slot.eH));
 
         if (useSoftDetail) {
-            glUniform2f(impl_->locInSharpScale, wideScaleX, wideScaleY);
-            glUniform2f(impl_->locInSharpLo, wideLoX, wideLoY);
-            glUniform2f(impl_->locInSharpHi, wideHiX, wideHiY);
+            glUniform2f(locInSharpScale, wideScaleX, wideScaleY);
+            glUniform2f(locInSharpLo, wideLoX, wideLoY);
+            glUniform2f(locInSharpHi, wideHiX, wideHiY);
         } else {
             const float sharpLoX = 0.5f / static_cast<float>(slot.sharpW);
             const float sharpLoY = 0.5f / static_cast<float>(slot.sharpH);
-            glUniform2f(impl_->locInSharpScale, invBgW, invBgH);
-            glUniform2f(impl_->locInSharpLo, sharpLoX, sharpLoY);
-            glUniform2f(impl_->locInSharpHi, 1.0f - sharpLoX, 1.0f - sharpLoY);
+            glUniform2f(locInSharpScale, invBgW, invBgH);
+            glUniform2f(locInSharpLo, sharpLoX, sharpLoY);
+            glUniform2f(locInSharpHi, 1.0f - sharpLoX, 1.0f - sharpLoY);
         }
-        glUniform2f(impl_->locInWideScale, wideScaleX, wideScaleY);
-        glUniform2f(impl_->locInWideLo, wideLoX, wideLoY);
-        glUniform2f(impl_->locInWideHi, wideHiX, wideHiY);
-        glUniform1f(impl_->locInSwapOutRB, out.isBgra ? 1.0f : 0.0f);
+        glUniform2f(locInWideScale, wideScaleX, wideScaleY);
+        glUniform2f(locInWideLo, wideLoX, wideLoY);
+        glUniform2f(locInWideHi, wideHiX, wideHiY);
+        glUniform1f(locInSwapOutRB, out.isBgra ? 1.0f : 0.0f);
 
-        impl_->DrawFullscreen();
+        DrawFullscreen();
 
         const uint32_t tightRowBytes = out.width * 4;
         if (out.rowStride == tightRowBytes) {
             glReadPixels(0, 0, static_cast<GLsizei>(out.width), static_cast<GLsizei>(out.height),
                          GL_RGBA, GL_UNSIGNED_BYTE, out.data);
         } else {
-            impl_->scratchRead.resize(static_cast<size_t>(tightRowBytes) * out.height);
+            scratchRead.resize(static_cast<size_t>(tightRowBytes) * out.height);
             glReadPixels(0, 0, static_cast<GLsizei>(out.width), static_cast<GLsizei>(out.height),
-                         GL_RGBA, GL_UNSIGNED_BYTE, impl_->scratchRead.data());
+                         GL_RGBA, GL_UNSIGNED_BYTE, scratchRead.data());
             for (uint32_t y = 0; y < out.height; ++y) {
                 std::memcpy(
                     out.data + static_cast<size_t>(y) * out.rowStride,
-                    impl_->scratchRead.data() + static_cast<size_t>(y) * tightRowBytes,
+                    scratchRead.data() + static_cast<size_t>(y) * tightRowBytes,
                     tightRowBytes);
             }
         }
@@ -1221,11 +1357,10 @@ bool LiquidGlassEngine::RenderInterior(
         return true;
     }
 
-    // CPU fallback synthesis (bit-identical math)
-    CpuImage* wideImg = impl_->EnsureCpuWide(slot, params.wideSigmaDp, density);
+    CpuImage* wideImg = EnsureCpuWide(slot, params.wideSigmaDp, density);
     if (!wideImg) return false;
     const bool useSoftDetailCpu = params.detailSigmaDp > 0.35f;
-    CpuImage* detailImg = useSoftDetailCpu ? impl_->EnsureCpuWide(slot, params.detailSigmaDp, density) : &slot.cpuSharp;
+    CpuImage* detailImg = useSoftDetailCpu ? EnsureCpuWide(slot, params.detailSigmaDp, density) : &slot.cpuSharp;
     if (!detailImg) return false;
 
     const float halfW = static_cast<float>(out.width) * 0.5f;
@@ -1318,18 +1453,16 @@ bool LiquidGlassEngine::RenderInterior(
     return true;
 }
 
-bool LiquidGlassEngine::RenderSoftEdge(
+bool LiquidGlassEngine::Impl::RenderSoftEdgeOnWorker(
     const std::string& slotId,
     const RawImageMutView& out,
     const SoftEdgeRenderParams& params) {
     if (!out.data || out.width < 2 || out.height < 2) {
         return false;
     }
-    std::lock_guard<std::mutex> lock(impl_->mu);
-    impl_->InitOnce();
 
-    auto it = impl_->slots.find(slotId);
-    if (it == impl_->slots.end() || it->second.generation == 0) {
+    auto it = slots.find(slotId);
+    if (it == slots.end() || it->second.generation == 0) {
         return false;
     }
     BackdropSlot& slot = it->second;
@@ -1340,38 +1473,38 @@ bool LiquidGlassEngine::RenderSoftEdge(
     constexpr float kCoreSigmaDp = 2.5f;
     constexpr float kHaloSigmaDp = 30.0f;
 
-    if (impl_->useGl && impl_->MakeCurrent()) {
-        GlTextureFbo* coreFbo = impl_->EnsureGlCoreBlur(slot, kCoreSigmaDp, density);
-        GlTextureFbo* haloFbo = impl_->EnsureGlWide(slot, kHaloSigmaDp, density);
+    if (useGl && MakeCurrent()) {
+        GlTextureFbo* coreFbo = EnsureGlCoreBlur(slot, kCoreSigmaDp, density);
+        GlTextureFbo* haloFbo = EnsureGlWide(slot, kHaloSigmaDp, density);
         if (!coreFbo || !haloFbo) return false;
-        if (!impl_->outputFbo.Ensure(out.width, out.height, false)) return false;
+        if (!outputFbo.Ensure(out.width, out.height, false)) return false;
 
-        glBindFramebuffer(GL_FRAMEBUFFER, impl_->outputFbo.fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, outputFbo.fbo);
         glViewport(0, 0, static_cast<GLsizei>(out.width), static_cast<GLsizei>(out.height));
-        glUseProgram(impl_->progSoftEdge);
+        glUseProgram(progSoftEdge);
 
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, coreFbo->tex);
-        glUniform1i(impl_->locSeCore, 0);
+        glUniform1i(locSeCore, 0);
 
         glActiveTexture(GL_TEXTURE1);
         glBindTexture(GL_TEXTURE_2D, haloFbo->tex);
-        glUniform1i(impl_->locSeHalo, 1);
+        glUniform1i(locSeHalo, 1);
 
-        glUniform2f(impl_->locSeOutSize, static_cast<float>(out.width), static_cast<float>(out.height));
-        glUniform2f(impl_->locSeOrigin, params.stripOriginX, params.stripOriginY);
-        glUniform2f(impl_->locSeFullSize, std::max(1.0f, params.stripFullWidth), std::max(1.0f, params.stripFullHeight));
-        glUniform1f(impl_->locSeSafe, params.safeInsetPx);
-        glUniform2f(impl_->locSeFlags, params.isDark, params.fromBottom);
-        glUniform4f(impl_->locSeScrim, params.scrimR, params.scrimG, params.scrimB, params.visibilityAlpha);
+        glUniform2f(locSeOutSize, static_cast<float>(out.width), static_cast<float>(out.height));
+        glUniform2f(locSeOrigin, params.stripOriginX, params.stripOriginY);
+        glUniform2f(locSeFullSize, std::max(1.0f, params.stripFullWidth), std::max(1.0f, params.stripFullHeight));
+        glUniform1f(locSeSafe, params.safeInsetPx);
+        glUniform2f(locSeFlags, params.isDark, params.fromBottom);
+        glUniform4f(locSeScrim, params.scrimR, params.scrimG, params.scrimB, params.visibilityAlpha);
 
         const float invBgW = 1.0f / bgFullW;
         const float invBgH = 1.0f / bgFullH;
         const float coreLoX = 0.5f / static_cast<float>(slot.sharpW);
         const float coreLoY = 0.5f / static_cast<float>(slot.sharpH);
-        glUniform2f(impl_->locSeCoreScale, invBgW, invBgH);
-        glUniform2f(impl_->locSeCoreLo, coreLoX, coreLoY);
-        glUniform2f(impl_->locSeCoreHi, 1.0f - coreLoX, 1.0f - coreLoY);
+        glUniform2f(locSeCoreScale, invBgW, invBgH);
+        glUniform2f(locSeCoreLo, coreLoX, coreLoY);
+        glUniform2f(locSeCoreHi, 1.0f - coreLoX, 1.0f - coreLoY);
 
         const float haloScaleX = (static_cast<float>(slot.sharpW) * invBgW * 0.25f) / static_cast<float>(slot.eW);
         const float haloScaleY = (static_cast<float>(slot.sharpH) * invBgH * 0.25f) / static_cast<float>(slot.eH);
@@ -1379,26 +1512,26 @@ bool LiquidGlassEngine::RenderSoftEdge(
         const float haloLoY = 0.5f / static_cast<float>(slot.eH);
         const float validMaxX = std::min(static_cast<float>(slot.eW), static_cast<float>(slot.sharpW) * 0.25f);
         const float validMaxY = std::min(static_cast<float>(slot.eH), static_cast<float>(slot.sharpH) * 0.25f);
-        glUniform2f(impl_->locSeHaloScale, haloScaleX, haloScaleY);
-        glUniform2f(impl_->locSeHaloLo, haloLoX, haloLoY);
-        glUniform2f(impl_->locSeHaloHi, std::max(haloLoX, (validMaxX - 0.5f) / static_cast<float>(slot.eW)),
+        glUniform2f(locSeHaloScale, haloScaleX, haloScaleY);
+        glUniform2f(locSeHaloLo, haloLoX, haloLoY);
+        glUniform2f(locSeHaloHi, std::max(haloLoX, (validMaxX - 0.5f) / static_cast<float>(slot.eW)),
                     std::max(haloLoY, (validMaxY - 0.5f) / static_cast<float>(slot.eH)));
-        glUniform1f(impl_->locSeSwapOutRB, out.isBgra ? 1.0f : 0.0f);
+        glUniform1f(locSeSwapOutRB, out.isBgra ? 1.0f : 0.0f);
 
-        impl_->DrawFullscreen();
+        DrawFullscreen();
 
         const uint32_t tightRowBytes = out.width * 4;
         if (out.rowStride == tightRowBytes) {
             glReadPixels(0, 0, static_cast<GLsizei>(out.width), static_cast<GLsizei>(out.height),
                          GL_RGBA, GL_UNSIGNED_BYTE, out.data);
         } else {
-            impl_->scratchRead.resize(static_cast<size_t>(tightRowBytes) * out.height);
+            scratchRead.resize(static_cast<size_t>(tightRowBytes) * out.height);
             glReadPixels(0, 0, static_cast<GLsizei>(out.width), static_cast<GLsizei>(out.height),
-                         GL_RGBA, GL_UNSIGNED_BYTE, impl_->scratchRead.data());
+                         GL_RGBA, GL_UNSIGNED_BYTE, scratchRead.data());
             for (uint32_t y = 0; y < out.height; ++y) {
                 std::memcpy(
                     out.data + static_cast<size_t>(y) * out.rowStride,
-                    impl_->scratchRead.data() + static_cast<size_t>(y) * tightRowBytes,
+                    scratchRead.data() + static_cast<size_t>(y) * tightRowBytes,
                     tightRowBytes);
             }
         }
@@ -1406,9 +1539,8 @@ bool LiquidGlassEngine::RenderSoftEdge(
         return true;
     }
 
-    // CPU fallback mirror of IOSSoftEdge
-    CpuImage* coreImg = impl_->EnsureCpuCoreBlur(slot, kCoreSigmaDp, density);
-    CpuImage* haloImg = impl_->EnsureCpuWide(slot, kHaloSigmaDp, density);
+    CpuImage* coreImg = EnsureCpuCoreBlur(slot, kCoreSigmaDp, density);
+    CpuImage* haloImg = EnsureCpuWide(slot, kHaloSigmaDp, density);
     if (!coreImg || !haloImg) return false;
 
     const bool dark = params.isDark > 0.5f;

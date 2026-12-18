@@ -1,6 +1,6 @@
 import { image } from "@kit.ImageKit";
 import { GlassKind, GlassMaterial, supportsImmersiveGlass } from "./GlassMaterial";
-import { BackdropFrameListener, LiquidGlassBackdropHub } from "./LiquidGlassBackdrop";
+import { InteriorRenderTarget, LiquidGlassBackdropHub } from "./LiquidGlassBackdrop";
 import { LiquidGlassDrawModifier } from "./LiquidGlassDrawModifier";
 import { RimVariant } from "./LiquidGlassRimCache";
 
@@ -14,9 +14,9 @@ function areaLenToNumber(val: Length | undefined): number {
 /**
  * Reusable circular Liquid Glass button frame (44vp toolbar / sheet chrome, 48vp composer `+`, Sidebar Avatar):
  * - Real HarmonyOS 7 flagship hardware: native `uiMaterial.ImmersiveMaterial`
- * - When bound to a live `backdropSlot`: GPU GLSL ES 3.00 dual-layer `sharp` (refracted) + `wide`
- *   (1/8 Gaussian) + 3-line channel mix + quadratic tone + 9-patch `Rim.agsl` contour (`liquid-glass.md`).
- * - Otherwise: clean Static or fallback `.backgroundEffect` + `LiquidGlassDrawModifier` rim + `vp2px` shadow.
+ * - When bound to a live `backdropSlot`: double-buffered off-thread GLES 3.00 dual-layer `sharp` (refracted)
+ *   + `wide` (1/8 Gaussian) + 3-line channel mix + quadratic tone + 9-patch `Rim.agsl` contour (`liquid-glass.md`),
+ *   with ZERO UI-thread GL blocking and live scroll-offset prediction.
  */
 @Component
 export struct LiquidGlassCircleFrame {
@@ -33,18 +33,12 @@ export struct LiquidGlassCircleFrame {
   @State private pressed: boolean = false;
   @State private hasLiveInterior: boolean = false;
   private density: number = 3.0;
-  private winXpx: number = 0;
-  private winYpx: number = 0;
-  private boxWpx: number = 0;
-  private boxHpx: number = 0;
-  private interiorPm: image.PixelMap | null = null;
-  private interiorW: number = 0;
-  private interiorH: number = 0;
   private subscribedSlot: string = "";
   private readonly glassModifier: LiquidGlassDrawModifier = new LiquidGlassDrawModifier();
-  private readonly onFrameListener: BackdropFrameListener = (_seq: number) => {
-    this.redrawLiveInterior();
-  };
+  private readonly renderTarget: InteriorRenderTarget = new InteriorRenderTarget((pm: image.PixelMap) => {
+    this.hasLiveInterior = true;
+    this.glassModifier.setInteriorPixelMap(pm);
+  });
 
   aboutToAppear(): void {
     try {
@@ -52,53 +46,59 @@ export struct LiquidGlassCircleFrame {
     } catch (_e) {
       this.density = 3.0;
     }
+    this.syncTargetParams();
     this.syncModifier();
     this.attachBackdropSlot();
   }
 
   aboutToDisappear(): void {
     this.detachBackdropSlot();
-    this.releaseInterior();
-  }
-
-  private releaseInterior(): void {
     this.glassModifier.setInteriorPixelMap(null);
-    if (this.interiorPm !== null) {
-      this.interiorPm.release().catch(() => {});
-      this.interiorPm = null;
-    }
-    this.interiorW = 0;
-    this.interiorH = 0;
+    this.renderTarget.releaseBuffers();
     this.hasLiveInterior = false;
   }
 
+  private syncTargetParams(): void {
+    this.renderTarget.density = this.density;
+    this.renderTarget.cornerRadiusVp = this.diameter * 0.5;
+    this.renderTarget.isDark = this.isDark;
+    this.renderTarget.frost = this.frost;
+    this.renderTarget.isSheet = false;
+    this.renderTarget.active = this.backdropSlot.length > 0 && !this.staticBackdrop && !supportsImmersiveGlass();
+  }
+
   private attachBackdropSlot(): void {
-    if (this.subscribedSlot === this.backdropSlot) {
+    const desired: string = !this.staticBackdrop && !supportsImmersiveGlass() ? this.backdropSlot : "";
+    if (this.subscribedSlot === desired) {
       return;
     }
     this.detachBackdropSlot();
-    if (this.backdropSlot.length > 0 && !this.staticBackdrop && !supportsImmersiveGlass()) {
-      this.subscribedSlot = this.backdropSlot;
-      const seq: number = LiquidGlassBackdropHub.getInstance().subscribe(this.backdropSlot, this.onFrameListener);
-      if (seq > 0) {
-        this.redrawLiveInterior();
-      }
+    if (desired.length > 0) {
+      this.subscribedSlot = desired;
+      LiquidGlassBackdropHub.getInstance().registerInterior(desired, this.renderTarget);
     }
   }
 
   private detachBackdropSlot(): void {
     if (this.subscribedSlot.length > 0) {
-      LiquidGlassBackdropHub.getInstance().unsubscribe(this.subscribedSlot, this.onFrameListener);
+      LiquidGlassBackdropHub.getInstance().unregisterInterior(this.subscribedSlot, this.renderTarget);
       this.subscribedSlot = "";
     }
   }
 
   private onBackdropPropChanged(): void {
+    this.syncTargetParams();
     this.attachBackdropSlot();
-    this.redrawLiveInterior();
+    if (this.subscribedSlot.length > 0) {
+      LiquidGlassBackdropHub.getInstance().requestFastRedraw(this.subscribedSlot);
+    } else if (this.hasLiveInterior) {
+      this.glassModifier.setInteriorPixelMap(null);
+      this.hasLiveInterior = false;
+    }
   }
 
   private syncModifier(): void {
+    this.syncTargetParams();
     this.glassModifier.sync(
       this.density,
       this.diameter * 0.5,
@@ -106,52 +106,8 @@ export struct LiquidGlassCircleFrame {
       RimVariant.GLASS,
       true,
     );
-    this.redrawLiveInterior();
-  }
-
-  private redrawLiveInterior(): void {
-    if (this.backdropSlot.length === 0 || this.staticBackdrop || supportsImmersiveGlass()) {
-      if (this.hasLiveInterior) {
-        this.releaseInterior();
-      }
-      return;
-    }
-    if (this.boxWpx < 2 || this.boxHpx < 2) {
-      return;
-    }
-    const hub: LiquidGlassBackdropHub = LiquidGlassBackdropHub.getInstance();
-    if (hub.getFrameSeq(this.backdropSlot) === 0) {
-      return;
-    }
-    const tw: number = Math.max(2, Math.round(this.boxWpx));
-    const th: number = Math.max(2, Math.round(this.boxHpx));
-    if (this.interiorPm === null || this.interiorW !== tw || this.interiorH !== th) {
-      if (this.interiorPm !== null) {
-        this.interiorPm.release().catch(() => {});
-      }
-      this.interiorPm = hub.createInteriorPixelMap(tw, th);
-      this.interiorW = tw;
-      this.interiorH = th;
-    }
-    if (this.interiorPm === null) {
-      return;
-    }
-    const ok: boolean = hub.renderControlInterior(
-      this.backdropSlot,
-      this.interiorPm,
-      this.winXpx,
-      this.winYpx,
-      tw,
-      th,
-      (this.diameter * 0.5) * this.density,
-      this.density,
-      this.isDark,
-      this.frost,
-      false,
-    );
-    if (ok) {
-      this.hasLiveInterior = true;
-      this.glassModifier.setInteriorPixelMap(this.interiorPm);
+    if (this.subscribedSlot.length > 0) {
+      LiquidGlassBackdropHub.getInstance().requestFastRedraw(this.subscribedSlot);
     }
   }
 
@@ -198,7 +154,6 @@ export struct LiquidGlassCircleFrame {
           .backgroundColor(GlassMaterial.staticFillColor(GlassKind.THIN, this.isDark))
           .drawModifier(this.glassModifier)
         } else if (this.hasLiveInterior) {
-          // Pure live shader backdrop (no redundant `.backgroundEffect` blur or wash!)
           Stack({ alignContent: Alignment.Center }) {
             this.content()
           }
@@ -238,16 +193,18 @@ export struct LiquidGlassCircleFrame {
         const nw: number = areaLenToNumber(newArea.width) * this.density;
         const nh: number = areaLenToNumber(newArea.height) * this.density;
         if (
-          Math.abs(nx - this.winXpx) > 0.25 ||
-          Math.abs(ny - this.winYpx) > 0.25 ||
-          Math.abs(nw - this.boxWpx) > 0.5 ||
-          Math.abs(nh - this.boxHpx) > 0.5
+          Math.abs(nx - this.renderTarget.winXpx) > 0.25 ||
+          Math.abs(ny - this.renderTarget.winYpx) > 0.25 ||
+          Math.abs(nw - this.renderTarget.widthPx) > 0.5 ||
+          Math.abs(nh - this.renderTarget.heightPx) > 0.5
         ) {
-          this.winXpx = nx;
-          this.winYpx = ny;
-          this.boxWpx = nw;
-          this.boxHpx = nh;
-          this.redrawLiveInterior();
+          this.renderTarget.winXpx = nx;
+          this.renderTarget.winYpx = ny;
+          this.renderTarget.widthPx = nw;
+          this.renderTarget.heightPx = nh;
+          if (this.subscribedSlot.length > 0) {
+            LiquidGlassBackdropHub.getInstance().requestFastRedraw(this.subscribedSlot);
+          }
         }
       })
       .onTouch((event: TouchEvent) => this.handleTouch(event))
@@ -263,8 +220,7 @@ export struct LiquidGlassCircleFrame {
 /**
  * Auto-sizing Liquid Glass container for capsules, toolbar button groups, floating Composer cards,
  * slash-command popovers, and toasts.
- * When `backdropSlot` is provided, renders the exact dual-layer refracted & wide-blurred interior
- * from `libliquid_glass.so` underneath the 9-patch `Rim.agsl` contour and foreground content.
+ * Double-buffered & off-thread GLES 3.00 rendered when `backdropSlot` is provided.
  */
 @Component
 export struct LiquidGlassContainer {
@@ -284,18 +240,12 @@ export struct LiquidGlassContainer {
 
   @State private hasLiveInterior: boolean = false;
   private density: number = 3.0;
-  private winXpx: number = 0;
-  private winYpx: number = 0;
-  private boxWpx: number = 0;
-  private boxHpx: number = 0;
-  private interiorPm: image.PixelMap | null = null;
-  private interiorW: number = 0;
-  private interiorH: number = 0;
   private subscribedSlot: string = "";
   private readonly glassModifier: LiquidGlassDrawModifier = new LiquidGlassDrawModifier();
-  private readonly onFrameListener: BackdropFrameListener = (_seq: number) => {
-    this.redrawLiveInterior();
-  };
+  private readonly renderTarget: InteriorRenderTarget = new InteriorRenderTarget((pm: image.PixelMap) => {
+    this.hasLiveInterior = true;
+    this.glassModifier.setInteriorPixelMap(pm);
+  });
 
   aboutToAppear(): void {
     try {
@@ -303,53 +253,59 @@ export struct LiquidGlassContainer {
     } catch (_e) {
       this.density = 3.0;
     }
+    this.syncTargetParams();
     this.syncModifier();
     this.attachBackdropSlot();
   }
 
   aboutToDisappear(): void {
     this.detachBackdropSlot();
-    this.releaseInterior();
-  }
-
-  private releaseInterior(): void {
     this.glassModifier.setInteriorPixelMap(null);
-    if (this.interiorPm !== null) {
-      this.interiorPm.release().catch(() => {});
-      this.interiorPm = null;
-    }
-    this.interiorW = 0;
-    this.interiorH = 0;
+    this.renderTarget.releaseBuffers();
     this.hasLiveInterior = false;
   }
 
+  private syncTargetParams(): void {
+    this.renderTarget.density = this.density;
+    this.renderTarget.cornerRadiusVp = this.cornerRadiusVp;
+    this.renderTarget.isDark = this.isDark;
+    this.renderTarget.frost = this.frost;
+    this.renderTarget.isSheet = this.isSheet;
+    this.renderTarget.active = this.backdropSlot.length > 0 && !this.staticBackdrop && !supportsImmersiveGlass();
+  }
+
   private attachBackdropSlot(): void {
-    if (this.subscribedSlot === this.backdropSlot) {
+    const desired: string = !this.staticBackdrop && !supportsImmersiveGlass() ? this.backdropSlot : "";
+    if (this.subscribedSlot === desired) {
       return;
     }
     this.detachBackdropSlot();
-    if (this.backdropSlot.length > 0 && !this.staticBackdrop && !supportsImmersiveGlass()) {
-      this.subscribedSlot = this.backdropSlot;
-      const seq: number = LiquidGlassBackdropHub.getInstance().subscribe(this.backdropSlot, this.onFrameListener);
-      if (seq > 0) {
-        this.redrawLiveInterior();
-      }
+    if (desired.length > 0) {
+      this.subscribedSlot = desired;
+      LiquidGlassBackdropHub.getInstance().registerInterior(desired, this.renderTarget);
     }
   }
 
   private detachBackdropSlot(): void {
     if (this.subscribedSlot.length > 0) {
-      LiquidGlassBackdropHub.getInstance().unsubscribe(this.subscribedSlot, this.onFrameListener);
+      LiquidGlassBackdropHub.getInstance().unregisterInterior(this.subscribedSlot, this.renderTarget);
       this.subscribedSlot = "";
     }
   }
 
   private onBackdropPropChanged(): void {
+    this.syncTargetParams();
     this.attachBackdropSlot();
-    this.redrawLiveInterior();
+    if (this.subscribedSlot.length > 0) {
+      LiquidGlassBackdropHub.getInstance().requestFastRedraw(this.subscribedSlot);
+    } else if (this.hasLiveInterior) {
+      this.glassModifier.setInteriorPixelMap(null);
+      this.hasLiveInterior = false;
+    }
   }
 
   private syncModifier(): void {
+    this.syncTargetParams();
     this.glassModifier.sync(
       this.density,
       this.cornerRadiusVp,
@@ -357,57 +313,13 @@ export struct LiquidGlassContainer {
       RimVariant.GLASS,
       true,
     );
-    this.redrawLiveInterior();
+    if (this.subscribedSlot.length > 0) {
+      LiquidGlassBackdropHub.getInstance().requestFastRedraw(this.subscribedSlot);
+    }
   }
 
   private syncPress(): void {
     this.glassModifier.setPress(this.pressed ? 1.0 : 0.0, this.touchXvp, this.touchYvp);
-  }
-
-  private redrawLiveInterior(): void {
-    if (this.backdropSlot.length === 0 || this.staticBackdrop || supportsImmersiveGlass()) {
-      if (this.hasLiveInterior) {
-        this.releaseInterior();
-      }
-      return;
-    }
-    if (this.boxWpx < 2 || this.boxHpx < 2) {
-      return;
-    }
-    const hub: LiquidGlassBackdropHub = LiquidGlassBackdropHub.getInstance();
-    if (hub.getFrameSeq(this.backdropSlot) === 0) {
-      return;
-    }
-    const tw: number = Math.max(2, Math.round(this.boxWpx));
-    const th: number = Math.max(2, Math.round(this.boxHpx));
-    if (this.interiorPm === null || this.interiorW !== tw || this.interiorH !== th) {
-      if (this.interiorPm !== null) {
-        this.interiorPm.release().catch(() => {});
-      }
-      this.interiorPm = hub.createInteriorPixelMap(tw, th);
-      this.interiorW = tw;
-      this.interiorH = th;
-    }
-    if (this.interiorPm === null) {
-      return;
-    }
-    const ok: boolean = hub.renderControlInterior(
-      this.backdropSlot,
-      this.interiorPm,
-      this.winXpx,
-      this.winYpx,
-      tw,
-      th,
-      this.cornerRadiusVp * this.density,
-      this.density,
-      this.isDark,
-      this.frost,
-      this.isSheet,
-    );
-    if (ok) {
-      this.hasLiveInterior = true;
-      this.glassModifier.setInteriorPixelMap(this.interiorPm);
-    }
   }
 
   build() {
@@ -430,7 +342,6 @@ export struct LiquidGlassContainer {
           .backgroundColor(GlassMaterial.staticFillColor(this.kind, this.isDark))
           .drawModifier(this.glassModifier)
         } else if (this.hasLiveInterior) {
-          // Live GLES3 / C++ dual-layer refracted & wide-blurred interior (no redundant system blur!)
           Column() {
             this.content()
           }
@@ -463,16 +374,18 @@ export struct LiquidGlassContainer {
         const nw: number = areaLenToNumber(newArea.width) * this.density;
         const nh: number = areaLenToNumber(newArea.height) * this.density;
         if (
-          Math.abs(nx - this.winXpx) > 0.25 ||
-          Math.abs(ny - this.winYpx) > 0.25 ||
-          Math.abs(nw - this.boxWpx) > 0.5 ||
-          Math.abs(nh - this.boxHpx) > 0.5
+          Math.abs(nx - this.renderTarget.winXpx) > 0.25 ||
+          Math.abs(ny - this.renderTarget.winYpx) > 0.25 ||
+          Math.abs(nw - this.renderTarget.widthPx) > 0.5 ||
+          Math.abs(nh - this.renderTarget.heightPx) > 0.5
         ) {
-          this.winXpx = nx;
-          this.winYpx = ny;
-          this.boxWpx = nw;
-          this.boxHpx = nh;
-          this.redrawLiveInterior();
+          this.renderTarget.winXpx = nx;
+          this.renderTarget.winYpx = ny;
+          this.renderTarget.widthPx = nw;
+          this.renderTarget.heightPx = nh;
+          if (this.subscribedSlot.length > 0) {
+            LiquidGlassBackdropHub.getInstance().requestFastRedraw(this.subscribedSlot);
+          }
         }
       })
     }

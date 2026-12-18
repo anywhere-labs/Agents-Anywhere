@@ -176,6 +176,7 @@ export class EmbeddedWebController {
   public onScrollAtBottom: (atBottom: boolean) => void = () => {};
   public onWebReady: () => void = () => {};
   public onContentVisualUpdate: (isMotion: boolean) => void = () => {};
+  public onContentScrollY: (scrollYVp: number) => void = () => {};
 
   public constructor() {
     this.outbound = new BridgeOutboundQueue((payloadJson: string) => {
@@ -235,9 +236,17 @@ export class EmbeddedWebController {
   public installScrollTickObserver(): void {
     const script: string =
       "(function(){if(window.__aaHmScrollHook)return;window.__aaHmScrollHook=true;" +
-      "var scheduled=false;function tick(){scheduled=false;if(window.AndroidAA&&window.AndroidAA.postMessage){" +
-      "try{window.AndroidAA.postMessage(JSON.stringify({v:3,type:'ui.scroll_tick'}));}catch(e){}}}" +
-      "window.addEventListener('scroll',function(){if(!scheduled){scheduled=true;requestAnimationFrame(tick);}},{passive:true,capture:true});" +
+      "var scheduled=false;var lastY=-1;" +
+      "function tick(){scheduled=false;if(window.AndroidAA&&window.AndroidAA.postMessage){" +
+      "try{window.AndroidAA.postMessage(JSON.stringify({v:3,type:'ui.scroll_tick',scroll_y:lastY}));}catch(e){}}}" +
+      "window.addEventListener('scroll',function(ev){" +
+      "var t=ev&&ev.target;var y=0;" +
+      "if(t===document||t===window){y=window.scrollY||document.documentElement.scrollTop||0;}" +
+      "else if(t&&t.scrollHeight>t.clientHeight+2&&typeof t.scrollTop==='number'){y=t.scrollTop;}" +
+      "else{return;}" +
+      "if(Math.abs(y-lastY)<0.25)return;" +
+      "lastY=y;if(!scheduled){scheduled=true;requestAnimationFrame(tick);}" +
+      "},{passive:true,capture:true});" +
       "})();";
     try {
       this.webController.runJavaScript(script);
@@ -464,7 +473,12 @@ export class EmbeddedWebController {
       return;
     }
     if (msgType === "ui.scroll_tick") {
-      this.onContentVisualUpdate(true);
+      const sy: number | undefined = obj.get("scroll_y")?.asNumber();
+      if (sy !== undefined && isFinite(sy)) {
+        this.onContentScrollY(sy);
+      } else {
+        this.onContentVisualUpdate(true);
+      }
       return;
     }
     if (msgType === "haptic") {
@@ -772,7 +786,7 @@ export struct EmbeddedWebHost {
 
   build() {
     Stack() {
-      Web({ src: EMBED_ENTRY_URL, controller: this.bridge.webController, renderMode: RenderMode.SYNC_RENDER })
+      Web({ src: EMBED_ENTRY_URL, controller: this.bridge.webController, renderMode: RenderMode.ASYNC_RENDER })
         .javaScriptAccess(true)
         .domStorageAccess(true)
         .fileAccess(false)
@@ -819,13 +833,15 @@ export struct EmbeddedWebHost {
           this.bridge.sendRoute(store.destination);
           this.bridge.onContentVisualUpdate(false);
         })
-        .onScroll((_event) => {
-          this.bridge.onContentVisualUpdate(true);
+        .onScroll((event) => {
+          if (event !== undefined && isFinite(event.yOffset)) {
+            this.bridge.onContentScrollY(event.yOffset);
+          } else {
+            this.bridge.onContentVisualUpdate(true);
+          }
         })
         .onTouch((event: TouchEvent) => {
-          if (event.type === TouchType.Move) {
-            this.bridge.onContentVisualUpdate(true);
-          } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+          if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
             this.bridge.onContentVisualUpdate(true);
           }
         })

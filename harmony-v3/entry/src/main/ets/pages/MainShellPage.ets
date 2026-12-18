@@ -109,10 +109,13 @@ export struct MainShellPage {
     };
     this.webBridge.onContentVisualUpdate = (isMotion: boolean) => {
       if (isMotion) {
-        LiquidGlassBackdropHub.getInstance().notifyMotion("detail", 320);
+        LiquidGlassBackdropHub.getInstance().notifyMotion("detail", 200);
       } else {
         LiquidGlassBackdropHub.getInstance().scheduleSettleCaptures("detail");
       }
+    };
+    this.webBridge.onContentScrollY = (scrollYVp: number) => {
+      LiquidGlassBackdropHub.getInstance().notifyScrollPosition("detail", scrollYVp);
     };
     LiquidGlassBackdropHub.getInstance().registerHost(
       "detail",
@@ -125,6 +128,7 @@ export struct MainShellPage {
     } catch (_e) {
       this.density = 3.0;
     }
+    this.syncDrawerBackdropFreeze();
     LiquidGlassBackdropHub.getInstance().scheduleSettleCaptures("detail");
   }
 
@@ -157,6 +161,14 @@ export struct MainShellPage {
     return Math.min(324, Math.round(this.windowWidthVp * AppMetrics.SIDEBAR_REVEAL_FRACTION));
   }
 
+  private syncDrawerBackdropFreeze(): void {
+    const hub: LiquidGlassBackdropHub = LiquidGlassBackdropHub.getInstance();
+    const detailObscured: boolean = !this.isWideLayout() && this.isDrawerCardRounded();
+    hub.setFrozen("detail", detailObscured);
+    const sidebarHidden: boolean = !this.isWideLayout() && !this.isDrawerCardRounded();
+    hub.setFrozen("sidebar", sidebarHidden);
+  }
+
   private setDrawerOpen(open: boolean): void {
     if (this.drawerCloseTimer >= 0) {
       clearTimeout(this.drawerCloseTimer);
@@ -169,14 +181,17 @@ export struct MainShellPage {
     if (!open && wasVisible) {
       // Keep full device corner radius & scrim visible while the 280ms closing slide completes
       this.drawerClosingVisual = true;
+      this.syncDrawerBackdropFreeze();
       this.drawerCloseTimer = setTimeout(() => {
         this.drawerCloseTimer = -1;
         if (!this.drawerOpen && !this.isDraggingDrawer) {
           this.drawerClosingVisual = false;
+          this.syncDrawerBackdropFreeze();
         }
       }, 290);
     } else {
       this.drawerClosingVisual = false;
+      this.syncDrawerBackdropFreeze();
     }
   }
 
@@ -291,7 +306,9 @@ export struct MainShellPage {
     this.webActions = [];
     this.atBottom = true;
     this.webBridge.sendRoute(dest);
-    LiquidGlassBackdropHub.getInstance().scheduleSettleCaptures("detail");
+    const hub: LiquidGlassBackdropHub = LiquidGlassBackdropHub.getInstance();
+    hub.resetScrollAnchor("detail");
+    hub.scheduleSettleCaptures("detail");
   }
 
   private async sendChatMessage(): Promise<void> {
@@ -645,6 +662,7 @@ export struct MainShellPage {
               this.drawerClosingVisual = false;
               this.isDraggingDrawer = true;
               this.dragStartProgress = this.drawerProgress;
+              this.syncDrawerBackdropFreeze();
             })
             .onActionUpdate((event: GestureEvent) => {
               if (!this.isDraggingDrawer) {
@@ -653,6 +671,7 @@ export struct MainShellPage {
                 }
                 this.isDraggingDrawer = true;
                 this.dragStartProgress = this.drawerProgress;
+                this.syncDrawerBackdropFreeze();
               }
               const reveal: number = Math.max(1, this.drawerRevealWidth());
               const next: number = Math.max(0, Math.min(1, this.dragStartProgress + event.offsetX / reveal));
