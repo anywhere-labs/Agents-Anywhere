@@ -5,6 +5,7 @@ import { UnderlinedTextField } from "../components/UnderlinedTextField";
 import { AppearanceMode, AppStore, HELP_CENTER_URL } from "../state/AppStore";
 import { AppMetrics, AppTheme } from "../theme/AppTheme";
 import { AppGlassButton } from "../uikit/GlassButtons";
+import { STORAGE_KEY_CUSTOM_LIQUID_GLASS } from "../uikit/GlassMaterial";
 import {
   GroupedDivider,
   GroupedNavigationRow,
@@ -26,6 +27,7 @@ import { PillStopSlider } from "../uikit/PillStopSlider";
 export struct AccountSettingsSheet {
   @StorageLink("aa_store_rev") storeRev: number = 0;
   @StorageLink("aa_system_dark") systemDark: boolean = false;
+  @StorageLink(STORAGE_KEY_CUSTOM_LIQUID_GLASS) customLiquidGlass: boolean = true;
   onDismiss: () => void = () => {};
 
   private readonly navStack: NavPathStack = new NavPathStack();
@@ -453,8 +455,8 @@ export struct AccountSettingsSheet {
         })
 
         Scroll() {
-          Column() {
-            GroupedSection({ isDark: this.isDark() }) {
+          Column({ space: 14 }) {
+            GroupedSection({ header: "主题", isDark: this.isDark() }) {
               ForEach(
                 ["system", "light", "dark"] as Array<AppearanceMode>,
                 (mode: AppearanceMode, idx: number) => {
@@ -497,6 +499,23 @@ export struct AccountSettingsSheet {
                 },
                 (mode: AppearanceMode) => mode,
               )
+            }
+
+            GroupedSection({
+              header: "材质效果",
+              footer:
+                "开启后使用自定义液态玻璃与柔和边缘效果，滚动时可能带来最多 1 帧额外延迟。关闭后使用系统原生的沉浸光感效果。",
+              isDark: this.isDark(),
+            }) {
+              GroupedToggleRow({
+                title: "液态玻璃",
+                symbol: "sparkles",
+                checked: this.customLiquidGlass,
+                isDark: this.isDark(),
+                onToggle: (v: boolean) => {
+                  AppStore.getInstance().setCustomLiquidGlass(v);
+                },
+              })
             }
           }
           .width("100%")

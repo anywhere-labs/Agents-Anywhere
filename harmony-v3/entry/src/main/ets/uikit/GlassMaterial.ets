@@ -4,20 +4,20 @@ import { hilog } from "@kit.PerformanceAnalysisKit";
 
 const LOG_DOMAIN: number = 0xAA03;
 const LOG_TAG: string = "AAGlass";
-let cachedImmersiveSupport: boolean | null = null;
+export const STORAGE_KEY_CUSTOM_LIQUID_GLASS: string = "aa_custom_liquid_glass";
+let cachedHardwareImmersiveSupport: boolean | null = null;
 
 /**
- * Runtime check for HarmonyOS 7 native Liquid Glass (`uiMaterial.ImmersiveMaterial`, API 26+).
+ * Hardware capability check for HarmonyOS 7 native immersive glass (`uiMaterial.ImmersiveMaterial`, API 26+).
  * - Real HarmonyOS 7 flagship devices (`productModel !== "emulator"`) where
  *   `info.state !== DISABLE`, `isImmersiveMaterialSupported() === true`, and `MaterialLevel !== SMOOTH`
- *   use native `.systemMaterial(new uiMaterial.ImmersiveMaterial(...))`.
- * - On the macOS/Windows emulator (where the `ImmersiveMaterial` shader pass renders 0 pixels)
- *   and API 12–25 / SMOOTH devices, we run our 1:1 port of `android-v3/ui-kit`'s verified
- *   `IOSLiquidGlass` (`Static` / `Live` / `Prominent` + `LiquidGlassDrawModifier`).
+ *   support native `.systemMaterial(new uiMaterial.ImmersiveMaterial(...))`.
+ * - On the macOS/Windows emulator (where `ImmersiveMaterial` renders 0 pixels) and API 12–25 / SMOOTH
+ *   devices, native mode falls back to clean system ArkUI `.backgroundEffect(...)`.
  */
-export function supportsImmersiveGlass(): boolean {
-  if (cachedImmersiveSupport !== null) {
-    return cachedImmersiveSupport;
+export function isHardwareImmersiveSupported(): boolean {
+  if (cachedHardwareImmersiveSupport !== null) {
+    return cachedHardwareImmersiveSupport;
   }
   try {
     const model: string = (deviceInfo.productModel ?? "").toLowerCase();
@@ -26,21 +26,44 @@ export function supportsImmersiveGlass(): boolean {
     const info: uiMaterial.MaterialInfo = uiMaterial.getMaterialInfo();
     const stateEnabled: boolean = info.state !== uiMaterial.MaterialState.DISABLE;
     const isEmulator: boolean = model === "emulator" || model.includes("emulator");
-    cachedImmersiveSupport = !isEmulator && stateEnabled && supported && level !== uiMaterial.MaterialLevel.SMOOTH;
+    cachedHardwareImmersiveSupport = !isEmulator && stateEnabled && supported && level !== uiMaterial.MaterialLevel.SMOOTH;
     hilog.info(
       LOG_DOMAIN,
       LOG_TAG,
-      "supportsImmersiveGlass=%{public}s (model=%{public}s supported=%{public}s level=%{public}d state=%{public}d)",
-      String(cachedImmersiveSupport),
+      "isHardwareImmersiveSupported=%{public}s (model=%{public}s supported=%{public}s level=%{public}d state=%{public}d)",
+      String(cachedHardwareImmersiveSupport),
       model,
       String(supported),
       level,
       info.state,
     );
   } catch (_err) {
-    cachedImmersiveSupport = false;
+    cachedHardwareImmersiveSupport = false;
   }
-  return cachedImmersiveSupport;
+  return cachedHardwareImmersiveSupport;
+}
+
+/**
+ * User preference: whether custom Liquid Glass (`libliquid_glass.so` GLES 3.00 refraction + SoftEdge)
+ * is enabled. When `false`, the app uses system native effects (HarmonyOS 7 `ImmersiveMaterial` on
+ * supported flagship hardware, or native ArkUI `.backgroundEffect(...)` elsewhere) with zero custom
+ * compositor overhead and zero extra frame latency.
+ */
+export function isCustomLiquidGlassEnabled(): boolean {
+  const val: boolean | undefined = AppStorage.get<boolean>(STORAGE_KEY_CUSTOM_LIQUID_GLASS);
+  return val !== false;
+}
+
+/**
+ * True when controls should attach HarmonyOS 7 native `uiMaterial.ImmersiveMaterial`:
+ * custom Liquid Glass switch is OFF and hardware supports native immersive glass.
+ */
+export function useNativeImmersiveGlass(customLiquidGlass: boolean = isCustomLiquidGlassEnabled()): boolean {
+  return !customLiquidGlass && isHardwareImmersiveSupported();
+}
+
+export function supportsImmersiveGlass(): boolean {
+  return useNativeImmersiveGlass();
 }
 
 export enum GlassKind {
@@ -133,6 +156,10 @@ export class GlassMaterial {
       adaptiveColor: AdaptiveColor.DEFAULT,
       policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
     };
+  }
+
+  public static nativeFallbackBorderColor(isDark: boolean): string {
+    return isDark ? "#29FFFFFF" : "#1A000000";
   }
 
   /**

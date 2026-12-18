@@ -7,6 +7,7 @@ import { DeviceStatusIcon, SessionAgentBadge } from "./DeviceStatusIcon";
 import { SoftEdgeOverlay } from "./SoftEdgeOverlay";
 import { AppStore, MainDestination, MergedSessionItem } from "../state/AppStore";
 import { AppMetrics, AppTheme } from "../theme/AppTheme";
+import { STORAGE_KEY_CUSTOM_LIQUID_GLASS } from "../uikit/GlassMaterial";
 import { LiquidGlassBackdropHub } from "../uikit/LiquidGlassBackdrop";
 import { LiquidGlassCircleFrame } from "../uikit/LiquidGlassSurface";
 
@@ -102,6 +103,7 @@ export struct SidebarView {
   @StorageLink("aa_top_inset_vp") topInsetVp: number = 44;
   @StorageLink("aa_bottom_inset_vp") bottomInsetVp: number = 28;
   @StorageLink("aa_system_dark") systemDark: boolean = false;
+  @StorageLink(STORAGE_KEY_CUSTOM_LIQUID_GLASS) @Watch("onCustomGlassChanged") customLiquidGlass: boolean = true;
   @Prop isSplitWide: boolean = false;
 
   @State private devicesExpanded: boolean = true;
@@ -125,17 +127,29 @@ export struct SidebarView {
   onOpenPairing: (device: ListDevicesResponseDeviceRecord) => void = () => {};
 
   aboutToAppear(): void {
-    LiquidGlassBackdropHub.getInstance().registerHost(
-      "sidebar",
-      "aa_sidebar_backdrop",
-      this.getUIContext(),
-      this.isDark(),
-    );
-    LiquidGlassBackdropHub.getInstance().scheduleSettleCaptures("sidebar");
+    if (this.customLiquidGlass) {
+      LiquidGlassBackdropHub.getInstance().registerHost(
+        "sidebar",
+        "aa_sidebar_backdrop",
+        this.getUIContext(),
+        this.isDark(),
+      );
+      LiquidGlassBackdropHub.getInstance().scheduleSettleCaptures("sidebar");
+    }
   }
 
   aboutToDisappear(): void {
     LiquidGlassBackdropHub.getInstance().unregisterHost("sidebar", "aa_sidebar_backdrop");
+  }
+
+  private onCustomGlassChanged(): void {
+    const hub: LiquidGlassBackdropHub = LiquidGlassBackdropHub.getInstance();
+    if (this.customLiquidGlass) {
+      hub.registerHost("sidebar", "aa_sidebar_backdrop", this.getUIContext(), this.isDark());
+      hub.scheduleSettleCaptures("sidebar");
+    } else {
+      hub.unregisterHost("sidebar", "aa_sidebar_backdrop");
+    }
   }
 
   private isDark(): boolean {

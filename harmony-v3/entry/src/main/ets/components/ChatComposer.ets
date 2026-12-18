@@ -11,7 +11,7 @@ import {
 import { AppStore } from "../state/AppStore";
 import { AppMetrics, AppTheme } from "../theme/AppTheme";
 import { GlassCapsule } from "../uikit/GlassButtons";
-import { GlassKind } from "../uikit/GlassMaterial";
+import { GlassKind, STORAGE_KEY_CUSTOM_LIQUID_GLASS } from "../uikit/GlassMaterial";
 import { GlassTextureLayer } from "../uikit/GlassTextureLayer";
 import { LiquidGlassCircleFrame, LiquidGlassContainer } from "../uikit/LiquidGlassSurface";
 import { SoftEdgeOverlay } from "../uikit/SoftEdgeOverlay";
@@ -61,6 +61,7 @@ export struct ChatComposer {
   @Prop backdropSlot: string = "";
   @Prop surfaceLayerId: string = "";
   @StorageLink("aa_store_rev") storeRev: number = 0;
+  @StorageLink(STORAGE_KEY_CUSTOM_LIQUID_GLASS) customLiquidGlass: boolean = true;
 
   onSend: () => void = () => {};
   onStop: () => void = () => {};
@@ -569,7 +570,7 @@ export struct ChatComposer {
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
       // Mount own local layer only if parent didn't supply a unified shared layer
-      if (this.backdropSlot.length > 0 && this.surfaceLayerId.length === 0) {
+      if (this.customLiquidGlass && this.backdropSlot.length > 0 && this.surfaceLayerId.length === 0) {
         GlassTextureLayer({
           slotId: this.backdropSlot,
           layerId: this.bottomLayerId(),

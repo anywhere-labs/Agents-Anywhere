@@ -1,5 +1,10 @@
 import { image } from "@kit.ImageKit";
-import { GlassKind, GlassMaterial, supportsImmersiveGlass } from "./GlassMaterial";
+import {
+  GlassKind,
+  GlassMaterial,
+  isHardwareImmersiveSupported,
+  STORAGE_KEY_CUSTOM_LIQUID_GLASS,
+} from "./GlassMaterial";
 import { InteriorRenderTarget, LiquidGlassBackdropHub } from "./LiquidGlassBackdrop";
 import { LiquidGlassDrawModifier } from "./LiquidGlassDrawModifier";
 import { RimVariant } from "./LiquidGlassRimCache";
@@ -31,6 +36,7 @@ export struct LiquidGlassCircleFrame {
   onPress: () => void = () => {};
   @BuilderParam content: () => void;
 
+  @StorageLink(STORAGE_KEY_CUSTOM_LIQUID_GLASS) @Watch("onGlassModeChanged") customLiquidGlass: boolean = true;
   @State private pressed: boolean = false;
   @State private hasLiveInterior: boolean = false;
   @State private usingSurfaceLayer: boolean = false;
@@ -38,6 +44,9 @@ export struct LiquidGlassCircleFrame {
   private subscribedSlot: string = "";
   private readonly glassModifier: LiquidGlassDrawModifier = new LiquidGlassDrawModifier();
   private readonly renderTarget: InteriorRenderTarget = new InteriorRenderTarget((pm: image.PixelMap) => {
+    if (!this.customLiquidGlass) {
+      return;
+    }
     this.hasLiveInterior = true;
     this.glassModifier.setInteriorPixelMap(pm);
   });
@@ -49,7 +58,7 @@ export struct LiquidGlassCircleFrame {
       this.density = 3.0;
     }
     this.renderTarget.onSurfaceModeChanged = (usingSurf: boolean) => {
-      this.usingSurfaceLayer = usingSurf && !this.staticBackdrop && !supportsImmersiveGlass();
+      this.usingSurfaceLayer = usingSurf && !this.staticBackdrop && this.customLiquidGlass;
       if (this.usingSurfaceLayer && this.hasLiveInterior) {
         this.glassModifier.setInteriorPixelMap(null);
         this.hasLiveInterior = false;
@@ -68,6 +77,19 @@ export struct LiquidGlassCircleFrame {
     this.usingSurfaceLayer = false;
   }
 
+  private onGlassModeChanged(): void {
+    this.syncTargetParams();
+    this.attachBackdropSlot();
+    if (!this.customLiquidGlass) {
+      this.glassModifier.setInteriorPixelMap(null);
+      this.renderTarget.resetBuffers();
+      this.hasLiveInterior = false;
+      this.usingSurfaceLayer = false;
+    } else {
+      this.syncModifier();
+    }
+  }
+
   private syncTargetParams(): void {
     this.renderTarget.density = this.density;
     this.renderTarget.cornerRadiusVp = this.diameter * 0.5;
@@ -75,14 +97,14 @@ export struct LiquidGlassCircleFrame {
     this.renderTarget.frost = this.frost;
     this.renderTarget.isSheet = false;
     this.renderTarget.surfaceLayerId =
-      !this.staticBackdrop && !supportsImmersiveGlass() ? this.surfaceLayerId : "";
+      !this.staticBackdrop && this.customLiquidGlass ? this.surfaceLayerId : "";
     this.renderTarget.includeLightInnerBevel = true;
     this.renderTarget.drawShadow = true;
-    this.renderTarget.active = this.backdropSlot.length > 0 && !this.staticBackdrop && !supportsImmersiveGlass();
+    this.renderTarget.active = this.backdropSlot.length > 0 && !this.staticBackdrop && this.customLiquidGlass;
   }
 
   private attachBackdropSlot(): void {
-    const desired: string = !this.staticBackdrop && !supportsImmersiveGlass() ? this.backdropSlot : "";
+    const desired: string = !this.staticBackdrop && this.customLiquidGlass ? this.backdropSlot : "";
     if (this.subscribedSlot === desired) {
       if (desired.length > 0 && this.renderTarget.surfaceLayerId.length > 0) {
         this.usingSurfaceLayer = LiquidGlassBackdropHub.getInstance().isSurfaceLayerReady(
@@ -164,8 +186,29 @@ export struct LiquidGlassCircleFrame {
     }
   }
 
+  private handleCircleAreaChange(newArea: Area): void {
+    const nx: number = areaLenToNumber(newArea.globalPosition.x) * this.density;
+    const ny: number = areaLenToNumber(newArea.globalPosition.y) * this.density;
+    const nw: number = areaLenToNumber(newArea.width) * this.density;
+    const nh: number = areaLenToNumber(newArea.height) * this.density;
+    if (
+      Math.abs(nx - this.renderTarget.winXpx) > 0.25 ||
+      Math.abs(ny - this.renderTarget.winYpx) > 0.25 ||
+      Math.abs(nw - this.renderTarget.widthPx) > 0.5 ||
+      Math.abs(nh - this.renderTarget.heightPx) > 0.5
+    ) {
+      this.renderTarget.winXpx = nx;
+      this.renderTarget.winYpx = ny;
+      this.renderTarget.widthPx = nw;
+      this.renderTarget.heightPx = nh;
+      if (this.customLiquidGlass && this.subscribedSlot.length > 0) {
+        LiquidGlassBackdropHub.getInstance().requestFastRedraw(this.subscribedSlot);
+      }
+    }
+  }
+
   build() {
-    if (supportsImmersiveGlass()) {
+    if (!this.customLiquidGlass && isHardwareImmersiveSupported()) {
       Button({ type: ButtonType.Circle, stateEffect: false }) {
         this.content()
       }
@@ -174,6 +217,51 @@ export struct LiquidGlassCircleFrame {
       .systemMaterial(GlassMaterial.immersiveFor(GlassKind.THIN, this.isDark, !this.disabledBtn))
       .opacity(this.disabledBtn ? 0.4 : 1.0)
       .enabled(!this.disabledBtn)
+      .onAreaChange((_oldArea: Area, newArea: Area) => this.handleCircleAreaChange(newArea))
+      .onClick(() => {
+        if (this.emitClick && !this.disabledBtn) {
+          this.onPress();
+        }
+      })
+    } else if (!this.customLiquidGlass) {
+      // Native ArkUI system blur fallback when custom Liquid Glass is OFF on emulator / API 12–25 / SMOOTH devices
+      Column() {
+        if (this.staticBackdrop) {
+          Stack({ alignContent: Alignment.Center }) {
+            this.content()
+          }
+          .width(this.diameter)
+          .height(this.diameter)
+          .borderRadius(this.diameter / 2)
+          .clip(true)
+          .backgroundColor(GlassMaterial.staticFillColor(GlassKind.THIN, this.isDark))
+          .border({ width: 0.6, color: GlassMaterial.nativeFallbackBorderColor(this.isDark) })
+        } else {
+          Stack({ alignContent: Alignment.Center }) {
+            this.content()
+          }
+          .width(this.diameter)
+          .height(this.diameter)
+          .borderRadius(this.diameter / 2)
+          .clip(true)
+          .backgroundColor(Color.Transparent)
+          .backgroundEffect(
+            GlassMaterial.liveBackdropEffect(GlassKind.THIN, this.isDark),
+            { disableSystemAdaptation: true },
+          )
+          .border({ width: 0.6, color: GlassMaterial.nativeFallbackBorderColor(this.isDark) })
+        }
+      }
+      .width(this.diameter)
+      .height(this.diameter)
+      .borderRadius(this.diameter / 2)
+      .shadow(GlassMaterial.shadow(GlassKind.THIN, this.isDark, this.density))
+      .opacity(this.disabledBtn ? 0.4 : 1.0)
+      .scale(this.pressed && !this.disabledBtn ? { x: 0.94, y: 0.94 } : { x: 1.0, y: 1.0 })
+      .animation({ duration: 140, curve: Curve.FastOutSlowIn })
+      .enabled(!this.disabledBtn)
+      .onAreaChange((_oldArea: Area, newArea: Area) => this.handleCircleAreaChange(newArea))
+      .onTouch((event: TouchEvent) => this.handleTouch(event))
       .onClick(() => {
         if (this.emitClick && !this.disabledBtn) {
           this.onPress();
@@ -238,26 +326,7 @@ export struct LiquidGlassCircleFrame {
       .scale(this.pressed && !this.disabledBtn ? { x: 0.94, y: 0.94 } : { x: 1.0, y: 1.0 })
       .animation({ duration: 140, curve: Curve.FastOutSlowIn })
       .enabled(!this.disabledBtn)
-      .onAreaChange((_oldArea: Area, newArea: Area) => {
-        const nx: number = areaLenToNumber(newArea.globalPosition.x) * this.density;
-        const ny: number = areaLenToNumber(newArea.globalPosition.y) * this.density;
-        const nw: number = areaLenToNumber(newArea.width) * this.density;
-        const nh: number = areaLenToNumber(newArea.height) * this.density;
-        if (
-          Math.abs(nx - this.renderTarget.winXpx) > 0.25 ||
-          Math.abs(ny - this.renderTarget.winYpx) > 0.25 ||
-          Math.abs(nw - this.renderTarget.widthPx) > 0.5 ||
-          Math.abs(nh - this.renderTarget.heightPx) > 0.5
-        ) {
-          this.renderTarget.winXpx = nx;
-          this.renderTarget.winYpx = ny;
-          this.renderTarget.widthPx = nw;
-          this.renderTarget.heightPx = nh;
-          if (this.subscribedSlot.length > 0) {
-            LiquidGlassBackdropHub.getInstance().requestFastRedraw(this.subscribedSlot);
-          }
-        }
-      })
+      .onAreaChange((_oldArea: Area, newArea: Area) => this.handleCircleAreaChange(newArea))
       .onTouch((event: TouchEvent) => this.handleTouch(event))
       .onClick(() => {
         if (this.emitClick && !this.disabledBtn) {
@@ -291,12 +360,16 @@ export struct LiquidGlassContainer {
   @Prop isSheet: boolean = false;
   @BuilderParam content: () => void;
 
+  @StorageLink(STORAGE_KEY_CUSTOM_LIQUID_GLASS) @Watch("onGlassModeChanged") customLiquidGlass: boolean = true;
   @State private hasLiveInterior: boolean = false;
   @State private usingSurfaceLayer: boolean = false;
   private density: number = 3.0;
   private subscribedSlot: string = "";
   private readonly glassModifier: LiquidGlassDrawModifier = new LiquidGlassDrawModifier();
   private readonly renderTarget: InteriorRenderTarget = new InteriorRenderTarget((pm: image.PixelMap) => {
+    if (!this.customLiquidGlass) {
+      return;
+    }
     this.hasLiveInterior = true;
     this.glassModifier.setInteriorPixelMap(pm);
   });
@@ -308,7 +381,7 @@ export struct LiquidGlassContainer {
       this.density = 3.0;
     }
     this.renderTarget.onSurfaceModeChanged = (usingSurf: boolean) => {
-      this.usingSurfaceLayer = usingSurf && !this.staticBackdrop && !supportsImmersiveGlass();
+      this.usingSurfaceLayer = usingSurf && !this.staticBackdrop && this.customLiquidGlass;
       if (this.usingSurfaceLayer && this.hasLiveInterior) {
         this.glassModifier.setInteriorPixelMap(null);
         this.hasLiveInterior = false;
@@ -327,6 +400,19 @@ export struct LiquidGlassContainer {
     this.usingSurfaceLayer = false;
   }
 
+  private onGlassModeChanged(): void {
+    this.syncTargetParams();
+    this.attachBackdropSlot();
+    if (!this.customLiquidGlass) {
+      this.glassModifier.setInteriorPixelMap(null);
+      this.renderTarget.resetBuffers();
+      this.hasLiveInterior = false;
+      this.usingSurfaceLayer = false;
+    } else {
+      this.syncModifier();
+    }
+  }
+
   private syncTargetParams(): void {
     this.renderTarget.density = this.density;
     this.renderTarget.cornerRadiusVp = this.cornerRadiusVp;
@@ -334,14 +420,14 @@ export struct LiquidGlassContainer {
     this.renderTarget.frost = this.frost;
     this.renderTarget.isSheet = this.isSheet;
     this.renderTarget.surfaceLayerId =
-      !this.staticBackdrop && !supportsImmersiveGlass() ? this.surfaceLayerId : "";
+      !this.staticBackdrop && this.customLiquidGlass ? this.surfaceLayerId : "";
     this.renderTarget.includeLightInnerBevel = true;
     this.renderTarget.drawShadow = true;
-    this.renderTarget.active = this.backdropSlot.length > 0 && !this.staticBackdrop && !supportsImmersiveGlass();
+    this.renderTarget.active = this.backdropSlot.length > 0 && !this.staticBackdrop && this.customLiquidGlass;
   }
 
   private attachBackdropSlot(): void {
-    const desired: string = !this.staticBackdrop && !supportsImmersiveGlass() ? this.backdropSlot : "";
+    const desired: string = !this.staticBackdrop && this.customLiquidGlass ? this.backdropSlot : "";
     if (this.subscribedSlot === desired) {
       if (desired.length > 0 && this.renderTarget.surfaceLayerId.length > 0) {
         this.usingSurfaceLayer = LiquidGlassBackdropHub.getInstance().isSurfaceLayerReady(
@@ -407,14 +493,67 @@ export struct LiquidGlassContainer {
     }
   }
 
+  private handleContainerAreaChange(newArea: Area): void {
+    const nx: number = areaLenToNumber(newArea.globalPosition.x) * this.density;
+    const ny: number = areaLenToNumber(newArea.globalPosition.y) * this.density;
+    const nw: number = areaLenToNumber(newArea.width) * this.density;
+    const nh: number = areaLenToNumber(newArea.height) * this.density;
+    if (
+      Math.abs(nx - this.renderTarget.winXpx) > 0.25 ||
+      Math.abs(ny - this.renderTarget.winYpx) > 0.25 ||
+      Math.abs(nw - this.renderTarget.widthPx) > 0.5 ||
+      Math.abs(nh - this.renderTarget.heightPx) > 0.5
+    ) {
+      this.renderTarget.winXpx = nx;
+      this.renderTarget.winYpx = ny;
+      this.renderTarget.widthPx = nw;
+      this.renderTarget.heightPx = nh;
+      if (this.customLiquidGlass && this.subscribedSlot.length > 0) {
+        LiquidGlassBackdropHub.getInstance().requestFastRedraw(this.subscribedSlot);
+      }
+    }
+  }
+
   build() {
-    if (supportsImmersiveGlass()) {
+    if (!this.customLiquidGlass && isHardwareImmersiveSupported()) {
       Column() {
         this.content()
       }
       .width(this.fillWidth ? "100%" : "auto")
       .borderRadius(this.cornerRadiusVp)
       .systemMaterial(GlassMaterial.immersiveFor(this.kind, this.isDark, this.interactive))
+      .onAreaChange((_oldArea: Area, newArea: Area) => this.handleContainerAreaChange(newArea))
+    } else if (!this.customLiquidGlass) {
+      // Native ArkUI system blur fallback when custom Liquid Glass is OFF on emulator / API 12–25 / SMOOTH devices
+      Column() {
+        if (this.staticBackdrop) {
+          Column() {
+            this.content()
+          }
+          .width(this.fillWidth ? "100%" : "auto")
+          .borderRadius(this.cornerRadiusVp)
+          .clip(true)
+          .backgroundColor(GlassMaterial.staticFillColor(this.kind, this.isDark))
+          .border({ width: 0.6, color: GlassMaterial.nativeFallbackBorderColor(this.isDark) })
+        } else {
+          Column() {
+            this.content()
+          }
+          .width(this.fillWidth ? "100%" : "auto")
+          .borderRadius(this.cornerRadiusVp)
+          .clip(true)
+          .backgroundColor(Color.Transparent)
+          .backgroundEffect(
+            GlassMaterial.liveBackdropEffect(this.kind, this.isDark),
+            { disableSystemAdaptation: true },
+          )
+          .border({ width: 0.6, color: GlassMaterial.nativeFallbackBorderColor(this.isDark) })
+        }
+      }
+      .width(this.fillWidth ? "100%" : "auto")
+      .borderRadius(this.cornerRadiusVp)
+      .shadow(GlassMaterial.shadow(this.kind, this.isDark, this.density))
+      .onAreaChange((_oldArea: Area, newArea: Area) => this.handleContainerAreaChange(newArea))
     } else {
       Column() {
         if (this.staticBackdrop) {
@@ -466,26 +605,7 @@ export struct LiquidGlassContainer {
           ? { radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 }
           : GlassMaterial.shadow(this.kind, this.isDark, this.density),
       )
-      .onAreaChange((_oldArea: Area, newArea: Area) => {
-        const nx: number = areaLenToNumber(newArea.globalPosition.x) * this.density;
-        const ny: number = areaLenToNumber(newArea.globalPosition.y) * this.density;
-        const nw: number = areaLenToNumber(newArea.width) * this.density;
-        const nh: number = areaLenToNumber(newArea.height) * this.density;
-        if (
-          Math.abs(nx - this.renderTarget.winXpx) > 0.25 ||
-          Math.abs(ny - this.renderTarget.winYpx) > 0.25 ||
-          Math.abs(nw - this.renderTarget.widthPx) > 0.5 ||
-          Math.abs(nh - this.renderTarget.heightPx) > 0.5
-        ) {
-          this.renderTarget.winXpx = nx;
-          this.renderTarget.winYpx = ny;
-          this.renderTarget.widthPx = nw;
-          this.renderTarget.heightPx = nh;
-          if (this.subscribedSlot.length > 0) {
-            LiquidGlassBackdropHub.getInstance().requestFastRedraw(this.subscribedSlot);
-          }
-        }
-      })
+      .onAreaChange((_oldArea: Area, newArea: Area) => this.handleContainerAreaChange(newArea))
     }
   }
 }

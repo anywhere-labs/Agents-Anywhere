@@ -40,6 +40,7 @@ export default class EntryAbility extends UIAbility {
 
     const isDark: boolean = this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
     AppStorage.setOrCreate<boolean>("aa_system_dark", isDark);
+    AppStorage.setOrCreate<boolean>("aa_custom_liquid_glass", true);
     AppStorage.setOrCreate<number>("aa_top_inset_vp", 44);
     AppStorage.setOrCreate<number>("aa_bottom_inset_vp", 28);
     AppStorage.setOrCreate<number>("aa_keyboard_vp", 0);

@@ -1,5 +1,5 @@
 import { AppTheme } from "../theme/AppTheme";
-import { GlassKind } from "../uikit/GlassMaterial";
+import { GlassKind, STORAGE_KEY_CUSTOM_LIQUID_GLASS } from "../uikit/GlassMaterial";
 import { LiquidGlassBackdropHub } from "../uikit/LiquidGlassBackdrop";
 import { LiquidGlassCircleFrame, LiquidGlassContainer } from "../uikit/LiquidGlassSurface";
 import { AppSymbol } from "../components/AppSymbol";
@@ -23,7 +23,9 @@ export struct GlassLabPage {
   private readonly scroller: Scroller = new Scroller();
 
   aboutToAppear(): void {
+    AppStorage.setOrCreate<boolean>(STORAGE_KEY_CUSTOM_LIQUID_GLASS, true);
     const hub: LiquidGlassBackdropHub = LiquidGlassBackdropHub.getInstance();
+    hub.setGlobalEnabled(true);
     this.backendText = hub.getBackendInfo();
     hub.registerHost("glasslab", "aa_glasslab_backdrop", this.getUIContext(), this.isDark);
     hub.scheduleSettleCaptures("glasslab");

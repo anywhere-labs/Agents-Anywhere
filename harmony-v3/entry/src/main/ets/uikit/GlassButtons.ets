@@ -1,6 +1,11 @@
 import { AppSymbol } from "../components/AppSymbol";
 import { AppMetrics, AppTheme } from "../theme/AppTheme";
-import { GlassKind, GlassMaterial, supportsImmersiveGlass } from "./GlassMaterial";
+import {
+  GlassKind,
+  GlassMaterial,
+  isHardwareImmersiveSupported,
+  STORAGE_KEY_CUSTOM_LIQUID_GLASS,
+} from "./GlassMaterial";
 import { LiquidGlassDrawModifier } from "./LiquidGlassDrawModifier";
 import { RimVariant } from "./LiquidGlassRimCache";
 import { LiquidGlassCircleFrame, LiquidGlassContainer } from "./LiquidGlassSurface";
@@ -29,6 +34,7 @@ export struct AppGlassButton {
   @Prop frost: number = 0.50;
   onPress: () => void = () => {};
 
+  @StorageLink(STORAGE_KEY_CUSTOM_LIQUID_GLASS) customLiquidGlass: boolean = true;
   @State private pressed: boolean = false;
   @State private touchXvp: number = -1;
   @State private touchYvp: number = -1;
@@ -152,7 +158,7 @@ export struct AppGlassButton {
   }
 
   build() {
-    if (supportsImmersiveGlass()) {
+    if (!this.customLiquidGlass && isHardwareImmersiveSupported()) {
       Button({ type: ButtonType.Capsule, stateEffect: false }) {
         this.buildLabel()
       }
@@ -167,17 +173,28 @@ export struct AppGlassButton {
         }
       })
     } else if (this.prominent) {
-      // Exact port of `android-v3/ui-kit/Glass.kt` `prominentLiquidGlass`
+      // Prominent capsule: custom Liquid Glass rim when ON, clean native capsule when OFF
       Column() {
-        Column() {
-          this.buildLabel()
+        if (this.customLiquidGlass) {
+          Column() {
+            this.buildLabel()
+          }
+          .width(this.fullWidth ? "100%" : "auto")
+          .height(this.btnHeight())
+          .borderRadius(this.btnHeight() / 2)
+          .clip(true)
+          .backgroundColor(this.prominentBg())
+          .drawModifier(this.prominentModifier)
+        } else {
+          Column() {
+            this.buildLabel()
+          }
+          .width(this.fullWidth ? "100%" : "auto")
+          .height(this.btnHeight())
+          .borderRadius(this.btnHeight() / 2)
+          .clip(true)
+          .backgroundColor(this.prominentBg())
         }
-        .width(this.fullWidth ? "100%" : "auto")
-        .height(this.btnHeight())
-        .borderRadius(this.btnHeight() / 2)
-        .clip(true)
-        .backgroundColor(this.prominentBg())
-        .drawModifier(this.prominentModifier)
       }
       .width(this.fullWidth ? "100%" : "auto")
       .height(this.btnHeight())

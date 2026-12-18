@@ -1,5 +1,6 @@
 import { common2D } from "@kit.ArkGraphics2D";
 import { image } from "@kit.ImageKit";
+import { STORAGE_KEY_CUSTOM_LIQUID_GLASS } from "./GlassMaterial";
 import { LiquidGlassBackdropHub, SoftEdgeRenderTarget } from "./LiquidGlassBackdrop";
 
 function areaNum(v: Length | undefined): number {
@@ -47,12 +48,16 @@ export struct SoftEdgeOverlay {
   @Prop @Watch("onSlotChanged") surfaceLayerId: string = "";
   @Prop @Watch("onParamsChanged") visibilityAlpha: number = 1.0;
 
+  @StorageLink(STORAGE_KEY_CUSTOM_LIQUID_GLASS) @Watch("onGlassModeChanged") customLiquidGlass: boolean = true;
   @State private hasLiveBlur: boolean = false;
   @State private usingSurfaceLayer: boolean = false;
   private density: number = 3.0;
   private subscribedSlot: string = "";
   private readonly edgeModifier: SoftEdgeDrawModifier = new SoftEdgeDrawModifier();
   private readonly edgeTarget: SoftEdgeRenderTarget = new SoftEdgeRenderTarget((pm: image.PixelMap) => {
+    if (!this.customLiquidGlass) {
+      return;
+    }
     this.hasLiveBlur = true;
     this.edgeModifier.setPixelMap(pm);
   });
@@ -64,7 +69,7 @@ export struct SoftEdgeOverlay {
       this.density = 3.0;
     }
     this.edgeTarget.onSurfaceModeChanged = (usingSurf: boolean) => {
-      this.usingSurfaceLayer = usingSurf && this.surfaceLayerId.length > 0;
+      this.usingSurfaceLayer = usingSurf && this.surfaceLayerId.length > 0 && this.customLiquidGlass;
       if (this.usingSurfaceLayer && this.hasLiveBlur) {
         this.edgeModifier.setPixelMap(null);
         this.hasLiveBlur = false;
@@ -80,6 +85,19 @@ export struct SoftEdgeOverlay {
     this.edgeTarget.releaseBuffers();
     this.hasLiveBlur = false;
     this.usingSurfaceLayer = false;
+  }
+
+  private onGlassModeChanged(): void {
+    this.syncTargetParams();
+    this.attachSlot();
+    if (!this.customLiquidGlass) {
+      this.edgeModifier.setPixelMap(null);
+      this.edgeTarget.resetBuffers();
+      this.hasLiveBlur = false;
+      this.usingSurfaceLayer = false;
+    } else if (this.subscribedSlot.length > 0) {
+      LiquidGlassBackdropHub.getInstance().requestFastRedraw(this.subscribedSlot);
+    }
   }
 
   private baseRgbHex(): string {
@@ -101,19 +119,20 @@ export struct SoftEdgeOverlay {
     this.edgeTarget.scrimG = isNaN(g) ? (this.isDark ? 0 : 1) : g;
     this.edgeTarget.scrimB = isNaN(b) ? (this.isDark ? 0 : 1) : b;
     this.edgeTarget.visibilityAlpha = this.visibilityAlpha;
-    this.edgeTarget.surfaceLayerId = this.surfaceLayerId;
+    this.edgeTarget.surfaceLayerId = this.customLiquidGlass ? this.surfaceLayerId : "";
     this.edgeTarget.safeInsetPx =
       this.safeInsetVp >= 0
         ? this.safeInsetVp * this.density
         : this.edgeTarget.fullHpx * Math.max(0.0, Math.min(0.8, this.safePlateauRatio));
-    this.edgeTarget.active = this.backdropSlot.length > 0 && this.visibilityAlpha > 0.005;
+    this.edgeTarget.active = this.customLiquidGlass && this.backdropSlot.length > 0 && this.visibilityAlpha > 0.005;
   }
 
   private attachSlot(): void {
-    if (this.subscribedSlot === this.backdropSlot) {
-      if (this.backdropSlot.length > 0 && this.surfaceLayerId.length > 0) {
+    const desired: string = this.customLiquidGlass ? this.backdropSlot : "";
+    if (this.subscribedSlot === desired) {
+      if (desired.length > 0 && this.surfaceLayerId.length > 0) {
         this.usingSurfaceLayer = LiquidGlassBackdropHub.getInstance().isSurfaceLayerReady(
-          this.backdropSlot,
+          desired,
           this.surfaceLayerId,
         );
       } else {
@@ -122,9 +141,9 @@ export struct SoftEdgeOverlay {
       return;
     }
     this.detachSlot();
-    if (this.backdropSlot.length > 0) {
-      this.subscribedSlot = this.backdropSlot;
-      LiquidGlassBackdropHub.getInstance().registerSoftEdge(this.backdropSlot, this.edgeTarget);
+    if (desired.length > 0) {
+      this.subscribedSlot = desired;
+      LiquidGlassBackdropHub.getInstance().registerSoftEdge(desired, this.edgeTarget);
     } else {
       this.usingSurfaceLayer = false;
     }
@@ -177,8 +196,9 @@ export struct SoftEdgeOverlay {
       this.safeInsetVp >= 0 && this.totalHeightVp > 0
         ? Math.max(0.0, Math.min(0.75, this.safeInsetVp / this.totalHeightVp))
         : Math.max(0.05, Math.min(0.75, this.safePlateauRatio));
-    const peak: number = (this.isDark ? 0.86 : 0.84) * Math.max(0, Math.min(1, this.visibilityAlpha));
-    const gamma: number = this.isDark ? 0.90 : 0.86;
+    const plateauFrac: number = Math.min(0.78, safeFrac + 0.14);
+    const peak: number = (this.isDark ? 0.94 : 0.94) * Math.max(0, Math.min(1, this.visibilityAlpha));
+    const gamma: number = this.isDark ? 0.85 : 0.82;
     const stops: Array<[ResourceColor, number]> = [];
     stops.push([this.colorWithAlpha(peak), 0.0]);
     const steps: number = 8;
@@ -186,7 +206,7 @@ export struct SoftEdgeOverlay {
       const u: number = i / steps;
       const c: number = 0.5 * (1.0 + Math.cos(Math.PI * u));
       const a: number = peak * Math.pow(Math.max(0, c), gamma);
-      const pos: number = safeFrac + (1.0 - safeFrac) * u;
+      const pos: number = plateauFrac + (1.0 - plateauFrac) * u;
       stops.push([this.colorWithAlpha(a), pos]);
     }
     return stops;

@@ -4,7 +4,7 @@ import { AppSymbol } from "./AppSymbol";
 import { SessionAgentBadge } from "./DeviceStatusIcon";
 import { AppMetrics, AppTheme } from "../theme/AppTheme";
 import { AppGlassCircleButton } from "../uikit/GlassButtons";
-import { GlassKind } from "../uikit/GlassMaterial";
+import { GlassKind, STORAGE_KEY_CUSTOM_LIQUID_GLASS } from "../uikit/GlassMaterial";
 import { GlassTextureLayer } from "../uikit/GlassTextureLayer";
 import { LiquidGlassCircleFrame, LiquidGlassContainer } from "../uikit/LiquidGlassSurface";
 import { SoftEdgeOverlay } from "../uikit/SoftEdgeOverlay";
@@ -41,6 +41,7 @@ export struct FloatingTopBar {
   @Prop isDark: boolean = false;
   @Prop backdropSlot: string = "";
   @Prop surfaceLayerId: string = "";
+  @StorageLink(STORAGE_KEY_CUSTOM_LIQUID_GLASS) customLiquidGlass: boolean = true;
 
   onToggleSidebar: () => void = () => {};
   onTriggerAction: (actionId: string) => void = () => {};
@@ -111,7 +112,7 @@ export struct FloatingTopBar {
   build() {
     Stack({ alignContent: Alignment.Top }) {
       // Mount own local layer only if parent didn't supply a unified shared layer
-      if (this.backdropSlot.length > 0 && this.surfaceLayerId.length === 0) {
+      if (this.customLiquidGlass && this.backdropSlot.length > 0 && this.surfaceLayerId.length === 0) {
         GlassTextureLayer({
           slotId: this.backdropSlot,
           layerId: this.resolvedLayerId(),

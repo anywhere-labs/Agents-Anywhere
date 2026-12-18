@@ -20,6 +20,8 @@ import {
   WatchDevicesEvent,
 } from "@aa/core";
 import { JsonObject, JsonValue, Mesh, ServerStream } from "meshcall";
+import { STORAGE_KEY_CUSTOM_LIQUID_GLASS } from "../uikit/GlassMaterial";
+import { LiquidGlassBackdropHub } from "../uikit/LiquidGlassBackdrop";
 
 const LOG_DOMAIN: number = 0xAA02;
 const LOG_TAG: string = "AAStore";
@@ -112,6 +114,7 @@ export class MergedSessionItem {
 
 const PREF_APPEARANCE: string = "aa_pref_appearance";
 const PREF_LOCALE: string = "aa_pref_locale";
+const PREF_CUSTOM_LIQUID_GLASS: string = "aa_pref_custom_liquid_glass";
 
 export class AppStore {
   private static instance: AppStore | null = null;
@@ -137,6 +140,7 @@ export class AppStore {
 
   public appearance: AppearanceMode = "system";
   public locale: string = "zh-CN";
+  public customLiquidGlass: boolean = true;
 
   public devices: Array<ListDevicesResponseDeviceRecord> = [];
   public devicesLoaded: boolean = false;
@@ -205,6 +209,14 @@ export class AppStore {
       if (savedLocale !== undefined && savedLocale.length > 0) {
         this.locale = savedLocale;
       }
+      const savedLiquidGlass: string | undefined = this.secrets.getString(PREF_CUSTOM_LIQUID_GLASS);
+      if (savedLiquidGlass === "0") {
+        this.customLiquidGlass = false;
+      } else if (savedLiquidGlass === "1") {
+        this.customLiquidGlass = true;
+      }
+      AppStorage.setOrCreate<boolean>(STORAGE_KEY_CUSTOM_LIQUID_GLASS, this.customLiquidGlass);
+      LiquidGlassBackdropHub.getInstance().setGlobalEnabled(this.customLiquidGlass);
       if (this.previewMode) {
         this.seedDebugPreview();
       } else if (this.auth !== null) {
@@ -438,6 +450,19 @@ export class AppStore {
     }
     this.bump();
     this.onThemeChanged();
+  }
+
+  public async setCustomLiquidGlass(enabled: boolean): Promise<void> {
+    if (this.customLiquidGlass === enabled) {
+      return;
+    }
+    this.customLiquidGlass = enabled;
+    LiquidGlassBackdropHub.getInstance().setGlobalEnabled(enabled);
+    AppStorage.setOrCreate<boolean>(STORAGE_KEY_CUSTOM_LIQUID_GLASS, enabled);
+    if (this.secrets !== null) {
+      await this.secrets.setString(PREF_CUSTOM_LIQUID_GLASS, enabled ? "1" : "0");
+    }
+    this.bump();
   }
 
   public async setLocale(nextLocale: string): Promise<void> {

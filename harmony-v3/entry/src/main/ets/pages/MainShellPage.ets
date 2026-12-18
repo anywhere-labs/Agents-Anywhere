@@ -4,6 +4,7 @@ import { ChatComposer, FloatingTopBar } from "../components/ConversationChrome";
 import { SidebarView } from "../components/SidebarView";
 import { AppStore, MainDestination, MergedSessionItem } from "../state/AppStore";
 import { AppMetrics, AppTheme } from "../theme/AppTheme";
+import { STORAGE_KEY_CUSTOM_LIQUID_GLASS } from "../uikit/GlassMaterial";
 import { GlassTextureLayer } from "../uikit/GlassTextureLayer";
 import { LiquidGlassBackdropHub } from "../uikit/LiquidGlassBackdrop";
 import { EmbeddedWebController, EmbeddedWebHost } from "../web/EmbeddedWebHost";
@@ -52,6 +53,7 @@ export struct MainShellPage {
   @StorageLink("aa_screen_corner_br") screenCornerBR: number = 44;
   @StorageLink("aa_screen_corner_bl") screenCornerBL: number = 44;
   @StorageLink("aa_system_dark") @Watch("onThemeOrStoreChanged") systemDark: boolean = false;
+  @StorageLink(STORAGE_KEY_CUSTOM_LIQUID_GLASS) @Watch("onCustomGlassChanged") customLiquidGlass: boolean = true;
 
   private readonly webBridge: EmbeddedWebController = new EmbeddedWebController();
 
@@ -91,9 +93,25 @@ export struct MainShellPage {
 
   private syncDetailBackdropSource(): void {
     const hub: LiquidGlassBackdropHub = LiquidGlassBackdropHub.getInstance();
+    if (!this.customLiquidGlass) {
+      hub.setDirectSourceSurface("detail", "");
+      return;
+    }
     const isWebDest: boolean = this.currentDestination().kind !== "newSession";
     if (isWebDest && this.verifiedWebSurfaceId.length > 0) {
       hub.setDirectSourceSurface("detail", this.verifiedWebSurfaceId);
+    } else {
+      hub.setDirectSourceSurface("detail", "");
+    }
+  }
+
+  private onCustomGlassChanged(): void {
+    const hub: LiquidGlassBackdropHub = LiquidGlassBackdropHub.getInstance();
+    if (this.customLiquidGlass) {
+      hub.registerHost("detail", "aa_detail_backdrop", this.getUIContext(), this.isDark());
+      this.syncDrawerBackdropFreeze();
+      this.syncDetailBackdropSource();
+      hub.scheduleSettleCaptures("detail");
     } else {
       hub.setDirectSourceSurface("detail", "");
     }
@@ -141,19 +159,23 @@ export struct MainShellPage {
       LiquidGlassBackdropHub.getInstance().wakeUnifiedPump("detail", durationMs);
     };
     this.lastThemeDark = this.isDark();
-    LiquidGlassBackdropHub.getInstance().registerHost(
-      "detail",
-      "aa_detail_backdrop",
-      this.getUIContext(),
-      this.lastThemeDark,
-    );
+    if (this.customLiquidGlass) {
+      LiquidGlassBackdropHub.getInstance().registerHost(
+        "detail",
+        "aa_detail_backdrop",
+        this.getUIContext(),
+        this.lastThemeDark,
+      );
+    }
     try {
       this.density = Math.max(1.0, this.getUIContext().vp2px(1));
     } catch (_e) {
       this.density = 3.0;
     }
     this.syncDrawerBackdropFreeze();
-    LiquidGlassBackdropHub.getInstance().scheduleSettleCaptures("detail");
+    if (this.customLiquidGlass) {
+      LiquidGlassBackdropHub.getInstance().scheduleSettleCaptures("detail");
+    }
   }
 
   aboutToDisappear(): void {
@@ -448,12 +470,15 @@ export struct MainShellPage {
 
       // Single unified full-screen XComponent(TEXTURE) rendering ArkWeb Draw 0 + 0.25x Top/Bottom SoftEdge +
       // ALL Top/Bottom Liquid Glass controls in ONE atomic eglSwapBuffers pass (0.000ms relative lag!).
-      GlassTextureLayer({
-        slotId: "detail",
-        layerId: "detail_unified",
-        fillParent: true,
-        unified: true,
-      })
+      // Completely unmounted when custom Liquid Glass is OFF so native system effects run with zero overhead.
+      if (this.customLiquidGlass) {
+        GlassTextureLayer({
+          slotId: "detail",
+          layerId: "detail_unified",
+          fillParent: true,
+          unified: true,
+        })
+      }
 
       FloatingTopBar({
         title: this.resolvedHeaderTitle(),

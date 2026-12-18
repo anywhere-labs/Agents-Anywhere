@@ -262,8 +262,7 @@ export class InteriorRenderTarget {
     }
   }
 
-  public releaseBuffers(): void {
-    this.disposed = true;
+  public resetBuffers(): void {
     this.targetGeneration += 1;
     this.retireOrRelease(this.pm0);
     this.retireOrRelease(this.pm1);
@@ -274,6 +273,11 @@ export class InteriorRenderTarget {
     if (this.inFlightCount === 0) {
       this.drainRetired();
     }
+  }
+
+  public releaseBuffers(): void {
+    this.disposed = true;
+    this.resetBuffers();
   }
 }
 
@@ -386,8 +390,7 @@ export class SoftEdgeRenderTarget {
     }
   }
 
-  public releaseBuffers(): void {
-    this.disposed = true;
+  public resetBuffers(): void {
     this.targetGeneration += 1;
     this.retireOrRelease(this.pm0);
     this.retireOrRelease(this.pm1);
@@ -398,6 +401,11 @@ export class SoftEdgeRenderTarget {
     if (this.inFlightCount === 0) {
       this.drainRetired();
     }
+  }
+
+  public releaseBuffers(): void {
+    this.disposed = true;
+    this.resetBuffers();
   }
 }
 
@@ -490,6 +498,7 @@ export class LiquidGlassBackdropHub {
   private readonly layerToSlot: Map<string, string> = new Map<string, string>();
   private loggedBackend: boolean = false;
   private perfLogCounter: number = 0;
+  private globalEnabled: boolean = true;
   public snapshotScale: number = 0.5;
 
   // Shared on-demand VSync clock
@@ -546,7 +555,52 @@ export class LiquidGlassBackdropHub {
     return st;
   }
 
+  public isGlobalEnabled(): boolean {
+    return this.globalEnabled;
+  }
+
+  /**
+   * Globally enables or disables the custom Liquid Glass backdrop pipeline.
+   * When disabled, stops `DisplaySync`, cancels all settle timers, clears unified layouts,
+   * and releases GPU backdrop memory so native system effects run with zero overhead.
+   */
+  public setGlobalEnabled(enabled: boolean): void {
+    if (this.globalEnabled === enabled) {
+      return;
+    }
+    this.globalEnabled = enabled;
+    hilog.info(LOG_DOMAIN, LOG_TAG, "LiquidGlassBackdropHub setGlobalEnabled=%{public}s", String(enabled));
+    if (!enabled) {
+      this.stopFrameClock();
+      this.slots.forEach((st: BackdropSlotState, slotId: string) => {
+        this.clearSlotTimers(st);
+        st.gpuDirty = false;
+        st.snapDirty = false;
+        st.unifiedLayoutDirty = false;
+        st.directSurfaceBackdropDirty = false;
+        st.unifiedPumpUntilMs = 0;
+        st.frameSeq = 0;
+        st.scrollSamples.length = 0;
+        st.scrollAnchorValid = false;
+        st.directSourceSurfaceId = "";
+        if (st.pendingSharpPm !== null) {
+          st.pendingSharpPm.release().catch(() => {});
+          st.pendingSharpPm = null;
+        }
+        try {
+          liquidGlassNative.clearUnifiedLayout(slotId);
+          liquidGlassNative.releaseBackdrop(slotId);
+        } catch (_e) {
+          // ignore cleanup errors
+        }
+      });
+    }
+  }
+
   private ensureFrameClockStarted(): void {
+    if (!this.globalEnabled) {
+      return;
+    }
     this.idleTickCount = 0;
     if (this.frameSyncRunning) {
       return;
@@ -600,6 +654,9 @@ export class LiquidGlassBackdropHub {
   }
 
   private flushAllDirtySlots(nowMs: number, framePeriodMs: number): boolean {
+    if (!this.globalEnabled) {
+      return false;
+    }
     let anyActive: boolean = false;
     this.slots.forEach((st: BackdropSlotState) => {
       if (st.frozen || st.uiContext === null) {
@@ -678,6 +735,9 @@ export class LiquidGlassBackdropHub {
    * composites ArkWeb + SoftEdge + Glass in ONE atomic frame with 0.000ms relative lag!
    */
   public wakeUnifiedPump(slotId: string, durationMs: number = 700): void {
+    if (!this.globalEnabled) {
+      return;
+    }
     const st: BackdropSlotState | undefined = this.slots.get(slotId);
     if (st === undefined || st.frozen || st.uiContext === null) {
       return;
@@ -828,16 +888,21 @@ export class LiquidGlassBackdropHub {
    */
   public setDirectSourceSurface(slotId: string, surfaceId: string): void {
     const st: BackdropSlotState = this.ensureSlot(slotId);
-    if (st.directSourceSurfaceId === surfaceId) {
+    const effectiveId: string = this.globalEnabled ? surfaceId : "";
+    if (st.directSourceSurfaceId === effectiveId) {
       return;
     }
-    st.directSourceSurfaceId = surfaceId;
+    st.directSourceSurfaceId = effectiveId;
     st.directSurfaceFailedCount = 0;
-    st.directSurfaceBackdropDirty = surfaceId.length > 0;
+    st.directSurfaceBackdropDirty = effectiveId.length > 0;
     st.unifiedLayoutDirty = true;
-    if (surfaceId.length > 0 && !st.frozen && st.uiContext !== null) {
+    if (!this.globalEnabled) {
+      st.unifiedPumpUntilMs = 0;
+      return;
+    }
+    if (effectiveId.length > 0 && !st.frozen && st.uiContext !== null) {
       this.wakeUnifiedPump(slotId, 900);
-    } else if (surfaceId.length === 0 && !st.frozen && st.uiContext !== null) {
+    } else if (effectiveId.length === 0 && !st.frozen && st.uiContext !== null) {
       st.unifiedPumpUntilMs = 0;
       if (st.unifiedLayerId.length > 0) {
         // Immediately clear opaque ArkWeb Draw 0 back to transparent overlay (e.g. switching to NewSession)!
@@ -1116,6 +1181,9 @@ export class LiquidGlassBackdropHub {
   }
 
   public requestFastRedraw(slotId: string): void {
+    if (!this.globalEnabled) {
+      return;
+    }
     const st: BackdropSlotState | undefined = this.slots.get(slotId);
     if (st === undefined || st.frozen) {
       return;
@@ -1137,6 +1205,9 @@ export class LiquidGlassBackdropHub {
    * zero-readback GPU update, and triggers background snapshot refresh + single cancellable settle capture.
    */
   public notifyScrollPosition(slotId: string, scrollYVp: number): void {
+    if (!this.globalEnabled) {
+      return;
+    }
     const st: BackdropSlotState | undefined = this.slots.get(slotId);
     if (st === undefined || st.frozen || st.uiContext === null) {
       return;
@@ -1216,6 +1287,9 @@ export class LiquidGlassBackdropHub {
    * so backdrop refreshes smoothly at ~18Hz without polling when idle!
    */
   public notifyContentDirty(slotId: string): void {
+    if (!this.globalEnabled) {
+      return;
+    }
     const st: BackdropSlotState | undefined = this.slots.get(slotId);
     if (st === undefined || st.frozen || st.uiContext === null) {
       return;
@@ -1259,6 +1333,9 @@ export class LiquidGlassBackdropHub {
   }
 
   public notifyMotion(slotId: string, durationMs: number = 220): void {
+    if (!this.globalEnabled) {
+      return;
+    }
     const st: BackdropSlotState | undefined = this.slots.get(slotId);
     if (st === undefined || st.frozen || st.uiContext === null) {
       return;
@@ -1282,6 +1359,9 @@ export class LiquidGlassBackdropHub {
    * Single cancellable settle sequence (fixes timer pile-up on rapid route/theme switches).
    */
   public scheduleSettleCaptures(slotId: string): void {
+    if (!this.globalEnabled) {
+      return;
+    }
     const st: BackdropSlotState | undefined = this.slots.get(slotId);
     if (st === undefined) {
       return;
@@ -1310,6 +1390,9 @@ export class LiquidGlassBackdropHub {
   }
 
   public requestCapture(slotId: string, isSettle: boolean = false): void {
+    if (!this.globalEnabled) {
+      return;
+    }
     const st: BackdropSlotState | undefined = this.slots.get(slotId);
     if (st === undefined || st.uiContext === null || st.componentId.length === 0) {
       return;
