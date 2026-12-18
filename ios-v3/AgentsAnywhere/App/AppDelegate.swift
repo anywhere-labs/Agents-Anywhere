@@ -146,6 +146,19 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                 finish([])
                 return
             }
+            if model.liveActivitiesEnabled,
+               let dest = parsedDest,
+               ["approval", "activity", "error"].contains(rawEvent),
+               model.liveActivity.isCoveringSessionOnIsland(
+                   deviceID: dest.deviceID,
+                   sessionID: dest.sessionID,
+                   encrypted: dest.encryptedDevice
+               )
+            {
+                // Avoid stacking a regular notification banner over an active/expanded Dynamic Island for the same session.
+                finish([.badge])
+                return
+            }
             if model.notifyOnlyWhenBackground {
                 finish([.badge, .list])
                 return

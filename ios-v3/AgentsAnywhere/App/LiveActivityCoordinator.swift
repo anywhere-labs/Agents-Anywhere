@@ -16,6 +16,7 @@ import AAClientCore
 import ActivityKit
 import Foundation
 import Observation
+import UIKit
 
 @MainActor
 @Observable
@@ -34,6 +35,11 @@ final class LiveActivityCoordinator {
         var updatedAtEpoch: Double
     }
 
+    private struct AlertSuppressionRecord {
+        let reason: LiveActivityAlertReason
+        let recordedAt: Date
+    }
+
     @ObservationIgnored private let auth: AuthSession
     @ObservationIgnored private var activeActivityID: String?
     @ObservationIgnored private var activeContext: SessionActivityStaticContext?
@@ -44,6 +50,8 @@ final class LiveActivityCoordinator {
     @ObservationIgnored private var activeStateTask: Task<Void, Never>?
     @ObservationIgnored private var activityUpdatesTask: Task<Void, Never>?
     @ObservationIgnored private var pendingThrottledUpdate: Task<Void, Never>?
+    @ObservationIgnored private var deferredEndTask: Task<Void, Never>?
+    @ObservationIgnored private var deferredEndActivityID: String?
     @ObservationIgnored private var transitionTask: Task<Void, Never>?
     @ObservationIgnored private var pendingDesiredRequest: PendingActivityRequest?
     @ObservationIgnored private var pendingEndingIDs: [String] = []
@@ -51,12 +59,20 @@ final class LiveActivityCoordinator {
     @ObservationIgnored private var registeredPushToken: String?
     @ObservationIgnored private var lastServerPayloadSignature: String?
     @ObservationIgnored private var lastUpdateSentAt: Date = .distantPast
+    @ObservationIgnored private var lastProgressAlertEpoch: Double?
+    @ObservationIgnored private var alertPreferences = LiveActivityAlertPreferences()
+    @ObservationIgnored private var notifyOnlyWhenBackground: Bool = false
+    @ObservationIgnored private var recentlyAlertedByKey: [String: AlertSuppressionRecord] = [:]
+    @ObservationIgnored private var backgroundFlushTaskID: UIBackgroundTaskIdentifier = .invalid
+    @ObservationIgnored private var backgroundFlushTimer: Task<Void, Never>?
     @ObservationIgnored private var turnStartEpochs: [String: Double] = [:]
     @ObservationIgnored private var lastOpenedEpochs: [String: Double] = [:]
     @ObservationIgnored private var cachedProgressByKey: [String: CachedSessionProgress] = [:]
     @ObservationIgnored private var isAppForeground: Bool = true
 
     private static let maxTrackedOpenedSessions = 64
+    private static let alertSuppressionWindowSeconds: TimeInterval = 12.0
+    private static let completionIslandExpandHoldSeconds: Double = 5.0
 
     private(set) var activeSessionKey: String?
     private(set) var pinnedSessionKey: String?
@@ -83,6 +99,7 @@ final class LiveActivityCoordinator {
     func setAppForeground(_ foreground: Bool, destination: MainDestination) {
         isAppForeground = foreground
         if foreground {
+            endBackgroundFlushAssertion()
             reconcileWithSystemActivities()
             if case .conversation(let deviceID, let sessionID) = destination {
                 let key = "\(deviceID):\(sessionID)"
@@ -94,6 +111,137 @@ final class LiveActivityCoordinator {
             if pendingDesiredRequest != nil {
                 drainLifecycleTransitions()
             }
+        } else {
+            beginBackgroundFlushAssertionIfNeeded()
+        }
+    }
+
+    /// Returns `true` when this coordinator JUST expanded the Dynamic Island for the same session
+    /// & notification kind (within 12s), allowing `AppModel` to suppress duplicate local banners
+    /// without dropping alerts for sessions not covered by an island expansion.
+    func didAlertOnIslandRecently(
+        deviceID: String,
+        sessionID: String?,
+        encrypted: Bool,
+        kind: SessionNotificationKind
+    ) -> Bool {
+        pruneExpiredAlertSuppressions()
+        let expectedReason: LiveActivityAlertReason
+        switch kind {
+        case .approval: expectedReason = .waitingApproval
+        case .complete: expectedReason = .completed
+        case .error: expectedReason = .error
+        }
+        let keys = alertSuppressionKeys(deviceID: deviceID, sessionID: sessionID, encrypted: encrypted)
+        return keys.contains { key in
+            recentlyAlertedByKey[key]?.reason == expectedReason
+        }
+    }
+
+    /// Returns `true` when this iPhone already covers `(deviceID, sessionID)` via an active or
+    /// just-alerted Live Activity on the Dynamic Island (used by `AppDelegate.willPresent` to
+    /// avoid double-displaying a regular push banner on top of the expanded island).
+    func isCoveringSessionOnIsland(
+        deviceID: String,
+        sessionID: String?,
+        encrypted: Bool
+    ) -> Bool {
+        guard !isDemoActivity else { return false }
+        pruneExpiredAlertSuppressions()
+        let keys = alertSuppressionKeys(deviceID: deviceID, sessionID: sessionID, encrypted: encrypted)
+        if keys.contains(where: { recentlyAlertedByKey[$0] != nil }) {
+            return true
+        }
+        guard let state = activeState, let context = activeContext, activeActivityID != nil else {
+            return false
+        }
+        let rows = state.resolvedSessions(fallback: context)
+        return rows.contains { row in
+            guard row.deviceID == deviceID else { return false }
+            if encrypted || row.encrypted {
+                return true
+            }
+            guard let sessionID, !sessionID.isEmpty else { return false }
+            return row.sessionID == sessionID
+        }
+    }
+
+    private func alertSuppressionKeys(deviceID: String, sessionID: String?, encrypted: Bool) -> [String] {
+        var keys = ["\(deviceID):*"]
+        if !encrypted, let sessionID, !sessionID.isEmpty {
+            keys.insert("\(deviceID):\(sessionID)", at: 0)
+        }
+        return keys
+    }
+
+    private func recordIslandAlertSuppression(_ decision: LiveActivityAlertDecision) {
+        guard decision.reason != .progress else { return }
+        let record = AlertSuppressionRecord(reason: decision.reason, recordedAt: Date())
+        let key: String
+        if decision.targetEncrypted {
+            key = "\(decision.targetDeviceID):*"
+        } else if let sid = decision.targetSessionID, !sid.isEmpty {
+            key = "\(decision.targetDeviceID):\(sid)"
+        } else {
+            key = "\(decision.targetDeviceID):*"
+        }
+        recentlyAlertedByKey[key] = record
+        pruneExpiredAlertSuppressions()
+    }
+
+    private func pruneExpiredAlertSuppressions() {
+        let now = Date()
+        for (key, record) in recentlyAlertedByKey {
+            if now.timeIntervalSince(record.recordedAt) > Self.alertSuppressionWindowSeconds {
+                recentlyAlertedByKey.removeValue(forKey: key)
+            }
+        }
+    }
+
+    private func cancelDeferredEndIfMatches(_ activityID: String?) {
+        guard let activityID, deferredEndActivityID == activityID else { return }
+        deferredEndTask?.cancel()
+        deferredEndTask = nil
+        deferredEndActivityID = nil
+    }
+
+    private func beginBackgroundFlushAssertionIfNeeded() {
+        let needsRegistrationFlush = (activeActivityID != nil && registeredActivityID != activeActivityID)
+            || transitionTask != nil
+            || deferredEndTask != nil
+            || pendingThrottledUpdate != nil
+        guard needsRegistrationFlush, backgroundFlushTaskID == .invalid else { return }
+
+        backgroundFlushTaskID = UIApplication.shared.beginBackgroundTask(withName: "AgentsAnywhereLiveActivityFlush") { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.endBackgroundFlushAssertion()
+            }
+        }
+        backgroundFlushTimer?.cancel()
+        backgroundFlushTimer = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            self?.endBackgroundFlushAssertion()
+        }
+    }
+
+    private func endBackgroundFlushAssertion() {
+        backgroundFlushTimer?.cancel()
+        backgroundFlushTimer = nil
+        if backgroundFlushTaskID != .invalid {
+            let taskID = backgroundFlushTaskID
+            backgroundFlushTaskID = .invalid
+            UIApplication.shared.endBackgroundTask(taskID)
+        }
+    }
+
+    private func releaseBackgroundFlushIfIdle() {
+        guard backgroundFlushTaskID != .invalid else { return }
+        let stillBusy = (activeActivityID != nil && registeredActivityID != activeActivityID)
+            || transitionTask != nil
+            || deferredEndTask != nil
+            || pendingThrottledUpdate != nil
+        if !stillBusy {
+            endBackgroundFlushAssertion()
         }
     }
 
@@ -125,6 +273,7 @@ final class LiveActivityCoordinator {
         guard !isDemoActivity else { return }
 
         if retainedEndedSessionKey == key, let retainedID = retainedEndedActivityID {
+            cancelDeferredEndIfMatches(retainedID)
             retainedEndedActivityID = nil
             retainedEndedSessionKey = nil
             enqueueImmediateDismissal(ids: [retainedID])
@@ -189,8 +338,13 @@ final class LiveActivityCoordinator {
         observedConversation: ConversationModel?,
         notifySharedActivity: Bool = false,
         currentUserID: String? = nil,
+        alertPreferences: LiveActivityAlertPreferences = LiveActivityAlertPreferences(),
+        notifyOnlyWhenBackground: Bool = false,
         isSessionManuallyInterrupted: ((String, String) -> Bool)? = nil
     ) {
+        self.alertPreferences = alertPreferences
+        self.notifyOnlyWhenBackground = notifyOnlyWhenBackground
+
         guard enabled else {
             pinnedSessionKey = nil
             if activeActivityID != nil || retainedEndedActivityID != nil || pendingDesiredRequest != nil {
@@ -315,13 +469,44 @@ final class LiveActivityCoordinator {
             ) {
                 let rowSetChanged = activeState?.sessions.map(\.id) != state.sessions.map(\.id)
                 let rowPhasesChanged = activeState?.sessions.map(\.phase) != state.sessions.map(\.phase)
+                let todoCountersChanged = activeState?.sessions.map { "\($0.todoDone)/\($0.todoTotal)" }
+                    != state.sessions.map { "\($0.todoDone)/\($0.todoTotal)" }
                 let overflowChanged = activeState?.totalActiveCount != state.totalActiveCount
+
+                let plannedAlert = LiveActivityAlertPlanner.evaluate(
+                    previousState: activeState,
+                    nextState: state,
+                    fallbackContext: context,
+                    preferences: alertPreferences,
+                    nowEpoch: now,
+                    lastProgressAlertEpoch: lastProgressAlertEpoch
+                )
+                let effectiveAlert = filterAlertForCurrentVisibility(
+                    plannedAlert,
+                    currentDestination: currentDestination
+                )
+                if let effectiveAlert {
+                    if effectiveAlert.reason == .progress {
+                        lastProgressAlertEpoch = now
+                    } else {
+                        recordIslandAlertSuppression(effectiveAlert)
+                    }
+                }
+
                 let immediate = activeState?.phase != state.phase
                     || activeSessionKey != primary.key
                     || rowSetChanged
                     || rowPhasesChanged
+                    || todoCountersChanged
                     || overflowChanged
-                startOrUpdate(key: primary.key, context: context, state: state, immediate: immediate)
+                    || effectiveAlert != nil
+                startOrUpdate(
+                    key: primary.key,
+                    context: context,
+                    state: state,
+                    immediate: immediate,
+                    alert: effectiveAlert
+                )
             }
             return
         }
@@ -390,7 +575,7 @@ final class LiveActivityCoordinator {
             let conv: ConversationModel? = (observedConversation?.deviceID == devID && observedConversation?.sessionID == sessID)
                 ? observedConversation
                 : nil
-            let (_, terminalState) = buildPayload(
+            let (terminalContext, terminalState) = buildPayload(
                 deviceID: devID,
                 sessionID: sessID,
                 device: dev,
@@ -400,14 +585,57 @@ final class LiveActivityCoordinator {
                 startedAt: trackedContext.startedAtEpoch,
                 updatedAt: now
             )
-            finishActivityWithRetention(trackedKey: trackedKey, finalState: terminalState)
+            let plannedTerminalAlert = LiveActivityAlertPlanner.evaluate(
+                previousState: prevState,
+                nextState: terminalState,
+                fallbackContext: terminalContext,
+                preferences: alertPreferences,
+                nowEpoch: now,
+                lastProgressAlertEpoch: lastProgressAlertEpoch
+            )
+            let effectiveTerminalAlert = filterAlertForCurrentVisibility(
+                plannedTerminalAlert,
+                currentDestination: currentDestination
+            )
+            if let effectiveTerminalAlert {
+                recordIslandAlertSuppression(effectiveTerminalAlert)
+            }
+            finishActivityWithRetention(
+                trackedKey: trackedKey,
+                finalState: terminalState,
+                alert: effectiveTerminalAlert
+            )
         }
+    }
+
+    private func filterAlertForCurrentVisibility(
+        _ decision: LiveActivityAlertDecision?,
+        currentDestination: MainDestination
+    ) -> LiveActivityAlertDecision? {
+        guard let decision else { return nil }
+        if !isAppForeground {
+            return decision
+        }
+        if notifyOnlyWhenBackground {
+            return nil
+        }
+        if case .conversation(let curDev, let curSess) = currentDestination {
+            if decision.targetEncrypted {
+                if curDev == decision.targetDeviceID { return nil }
+            } else if curDev == decision.targetDeviceID && curSess == decision.targetSessionID {
+                return nil
+            }
+        }
+        return decision
     }
 
     func endAll() {
         pinnedSessionKey = nil
         isDemoActivity = false
         pendingDesiredRequest = nil
+        deferredEndTask?.cancel()
+        deferredEndTask = nil
+        deferredEndActivityID = nil
         clearActiveTracking()
         retainedEndedActivityID = nil
         retainedEndedSessionKey = nil
@@ -767,18 +995,40 @@ final class LiveActivityCoordinator {
     }
 
     /// Reconciles local tracked IDs against ActivityKit's live list so activities ended while suspended
-    /// (e.g. via APNs `event: "end"` after a cross-device interrupt or user swipe-dismiss) never linger as zombies.
+    /// (e.g. via APNs `event: "end"` after a cross-device interrupt or user swipe-dismiss) never linger as zombies,
+    /// AND merges fresher APNs-pushed Todo progress back into local cache so foreground `sync()` never overwrites it.
     func reconcileWithSystemActivities() {
         let liveActivities = Activity<SessionActivityAttributes>.activities
         if let activeID = activeActivityID {
             let liveAct = liveActivities.first(where: { $0.id == activeID })
             if liveAct == nil || liveAct?.activityState != .active {
                 handleActivityTerminatedExternally(activityID: activeID, dismissed: liveAct == nil || liveAct?.activityState == .dismissed)
+            } else if let liveAct {
+                let sysState = liveAct.content.state
+                if sysState.updatedAtEpoch > (activeState?.updatedAtEpoch ?? 0) {
+                    activeState = sysState
+                    let rows = sysState.resolvedSessions(fallback: liveAct.attributes.staticContext)
+                    for row in rows where !row.encrypted && row.phase == .running && row.todoTotal > 0 {
+                        guard let sid = row.sessionID, !sid.isEmpty else { continue }
+                        let key = "\(row.deviceID):\(sid)"
+                        if let existing = cachedProgressByKey[key], existing.updatedAtEpoch >= sysState.updatedAtEpoch {
+                            continue
+                        }
+                        cachedProgressByKey[key] = CachedSessionProgress(
+                            todoDone: row.todoDone,
+                            todoTotal: row.todoTotal,
+                            activeDetail: row.detail,
+                            waitingDetail: nil,
+                            updatedAtEpoch: sysState.updatedAtEpoch
+                        )
+                    }
+                }
             }
         }
         if let retainedID = retainedEndedActivityID {
             let retainedAct = liveActivities.first(where: { $0.id == retainedID })
             if retainedAct == nil || retainedAct?.activityState == .dismissed {
+                cancelDeferredEndIfMatches(retainedID)
                 retainedEndedActivityID = nil
                 retainedEndedSessionKey = nil
             }
@@ -831,7 +1081,8 @@ final class LiveActivityCoordinator {
         key: String,
         context: SessionActivityStaticContext,
         state: SessionActivityState,
-        immediate: Bool
+        immediate: Bool,
+        alert: LiveActivityAlertDecision? = nil
     ) {
         reconcileWithSystemActivities()
 
@@ -859,7 +1110,8 @@ final class LiveActivityCoordinator {
                 key: key,
                 context: context,
                 state: state,
-                immediate: immediate
+                immediate: immediate,
+                alert: alert
             )
 
         case .replaceAndRequest(let idsToEnd):
@@ -867,6 +1119,7 @@ final class LiveActivityCoordinator {
                 clearActiveTracking()
             }
             if let retID = retainedEndedActivityID, idsToEnd.contains(retID) {
+                cancelDeferredEndIfMatches(retID)
                 retainedEndedActivityID = nil
                 retainedEndedSessionKey = nil
             }
@@ -879,6 +1132,7 @@ final class LiveActivityCoordinator {
                 clearActiveTracking()
             }
             if let retID = retainedEndedActivityID, idsToEnd.contains(retID) {
+                cancelDeferredEndIfMatches(retID)
                 retainedEndedActivityID = nil
                 retainedEndedSessionKey = nil
             }
@@ -904,12 +1158,16 @@ final class LiveActivityCoordinator {
     private func drainLifecycleTransitions() {
         guard transitionTask == nil else { return }
         transitionTask = Task { @MainActor [weak self] in
-            defer { self?.transitionTask = nil }
+            defer {
+                self?.transitionTask = nil
+                self?.releaseBackgroundFlushIfIdle()
+            }
             while let self {
                 if !self.pendingEndingIDs.isEmpty {
                     let batch = self.pendingEndingIDs
                     self.pendingEndingIDs.removeAll()
                     for id in batch {
+                        self.cancelDeferredEndIfMatches(id)
                         await self.unregisterServerToken(activityID: id)
                         await Self.endActivity(id: id, finalState: nil, dismissalPolicy: .immediate)
                     }
@@ -977,12 +1235,16 @@ final class LiveActivityCoordinator {
         key: String,
         context: SessionActivityStaticContext,
         state: SessionActivityState,
-        immediate: Bool
+        immediate: Bool,
+        alert: LiveActivityAlertDecision? = nil
     ) {
         if activeSessionKey == key,
+           alert == nil,
            let activeState,
            activeState.hasSameVisibleContent(as: state)
         {
+            // Even if visual state is unchanged, sync server metadata if preferences (e.g. expandOnProgress) toggled.
+            syncServerTokenMetadataIfNeeded(activityID: activityID, context: context, state: state)
             return
         }
         activeSessionKey = key
@@ -991,14 +1253,14 @@ final class LiveActivityCoordinator {
 
         let now = Date()
         let elapsed = now.timeIntervalSince(lastUpdateSentAt)
-        let needsImmediate = immediate || elapsed >= 1.5
+        let needsImmediate = immediate || alert != nil || elapsed >= 1.5
         if needsImmediate {
             pendingThrottledUpdate?.cancel()
             pendingThrottledUpdate = nil
             lastUpdateSentAt = now
             let staleDate = now.addingTimeInterval(3600)
             Task {
-                await Self.updateActivity(id: activityID, state: state, staleDate: staleDate)
+                await Self.updateActivity(id: activityID, state: state, staleDate: staleDate, alert: alert)
             }
             syncServerTokenMetadataIfNeeded(activityID: activityID, context: context, state: state)
         } else if pendingThrottledUpdate == nil {
@@ -1013,24 +1275,52 @@ final class LiveActivityCoordinator {
                 else { return }
                 self.pendingThrottledUpdate = nil
                 self.lastUpdateSentAt = Date()
-                await Self.updateActivity(id: activityID, state: latestState, staleDate: Date().addingTimeInterval(3600))
+                await Self.updateActivity(id: activityID, state: latestState, staleDate: Date().addingTimeInterval(3600), alert: nil)
                 self.syncServerTokenMetadataIfNeeded(activityID: activityID, context: latestContext, state: latestState)
+                self.releaseBackgroundFlushIfIdle()
             }
         }
     }
 
-    private func finishActivityWithRetention(trackedKey: String, finalState: SessionActivityState) {
+    private func finishActivityWithRetention(
+        trackedKey: String,
+        finalState: SessionActivityState,
+        alert: LiveActivityAlertDecision? = nil
+    ) {
         guard let activityID = activeActivityID else { return }
         pendingDesiredRequest = nil
-        // Immediately detach from active tracking: once `act.end(..., dismissalPolicy: .after(...))` runs,
-        // the Activity enters `.ended` permanently and can never accept future `update()` calls.
+        // Immediately detach from active tracking: any brand-new turn started during the
+        // 5s expanded-alert hold or 5m Lock Screen retention will cancel `deferredEndTask`,
+        // dismiss `retainedEndedActivityID`, and request a fresh Activity cleanly.
         clearActiveTracking()
+        deferredEndTask?.cancel()
         retainedEndedActivityID = activityID
         retainedEndedSessionKey = trackedKey
 
         let dismissalDate = Date().addingTimeInterval(LiveActivityPrivacy.postCompletionRetentionSeconds)
-        Task { [weak self] in
+        deferredEndActivityID = activityID
+        deferredEndTask = Task { @MainActor [weak self] in
+            let bgID = UIApplication.shared.beginBackgroundTask(withName: "AgentsAnywhereLiveActivityFinish")
+            defer {
+                if self?.deferredEndActivityID == activityID {
+                    self?.deferredEndActivityID = nil
+                    self?.deferredEndTask = nil
+                }
+                self?.releaseBackgroundFlushIfIdle()
+                if bgID != .invalid {
+                    UIApplication.shared.endBackgroundTask(bgID)
+                }
+            }
             await self?.unregisterServerToken(activityID: activityID)
+            if let alert {
+                // Two-step Dynamic Island completion expansion:
+                // ActivityKit `end(...)` ignores alerts and immediately removes the island pill,
+                // so first `update(..., alertConfiguration:)` expands the Dynamic Island briefly,
+                // then after ~5 seconds `end(..., dismissalPolicy: .after(5m))` moves it to Lock Screen retention.
+                await Self.updateActivity(id: activityID, state: finalState, staleDate: dismissalDate, alert: alert)
+                try? await Task.sleep(for: .seconds(Self.completionIslandExpandHoldSeconds))
+                guard !Task.isCancelled else { return }
+            }
             await Self.endActivity(id: activityID, finalState: finalState, dismissalPolicy: .after(dismissalDate))
         }
     }
@@ -1043,6 +1333,7 @@ final class LiveActivityCoordinator {
         clearActiveTracking()
 
         if let retID = retainedEndedActivityID {
+            cancelDeferredEndIfMatches(retID)
             retainedEndedActivityID = nil
             retainedEndedSessionKey = nil
             idsToDismiss.append(retID)
@@ -1070,12 +1361,26 @@ final class LiveActivityCoordinator {
     private nonisolated static func updateActivity(
         id: String,
         state: SessionActivityState,
-        staleDate: Date
+        staleDate: Date,
+        alert: LiveActivityAlertDecision? = nil
     ) async {
         guard let act = Activity<SessionActivityAttributes>.activities.first(where: { $0.id == id }),
               act.activityState == .active
         else { return }
-        await act.update(ActivityContent(state: state, staleDate: staleDate))
+        let content = ActivityContent(state: state, staleDate: staleDate)
+        if let alert {
+            let sound: AlertConfiguration.AlertSound = alert.playsDefaultSound
+                ? .default
+                : .named(LiveActivityAlertSoundName.silent)
+            let config = AlertConfiguration(
+                title: LocalizedStringResource(stringLiteral: alert.title),
+                body: LocalizedStringResource(stringLiteral: alert.body),
+                sound: sound
+            )
+            await act.update(content, alertConfiguration: config)
+        } else {
+            await act.update(content)
+        }
     }
 
     private nonisolated static func endActivity(
@@ -1185,8 +1490,20 @@ final class LiveActivityCoordinator {
         context: SessionActivityStaticContext,
         state: SessionActivityState
     ) async {
-        let signature = "\(activityID)|\(pushToken)|\(context.deviceID)|\(context.sessionID ?? "")|\(context.encrypted)|\(context.deviceName)|\(context.deviceColor ?? "")|\(state.title)|\(state.todoDone)/\(state.todoTotal)|\(state.sessions.count)/\(state.totalActiveCount)"
+        let expandOnProgress = alertPreferences.expandOnProgress
+        let expandOnAlerts = true
+        let soundEnabled = alertPreferences.soundEnabled
+        let signature = "\(activityID)|\(pushToken)|\(context.deviceID)|\(context.sessionID ?? "")|\(context.encrypted)|\(context.deviceName)|\(context.deviceColor ?? "")|\(state.title)|\(state.todoDone)/\(state.todoTotal)|\(state.sessions.count)/\(state.totalActiveCount)|p:\(expandOnProgress)|a:\(expandOnAlerts)|s:\(soundEnabled)"
         if lastServerPayloadSignature == signature { return }
+
+        let bgID = UIApplication.shared.beginBackgroundTask(withName: "AgentsAnywhereLiveActivityRegister")
+        defer {
+            if bgID != .invalid {
+                UIApplication.shared.endBackgroundTask(bgID)
+            }
+            releaseBackgroundFlushIfIdle()
+        }
+
         do {
             let clientID = try await auth.clientID()
             let accessToken = try await auth.validAccessToken()
@@ -1197,7 +1514,10 @@ final class LiveActivityCoordinator {
                 pushToken: pushToken,
                 context: context,
                 state: state,
-                apnsEnvironment: apnsEnvironment
+                apnsEnvironment: apnsEnvironment,
+                expandOnProgress: expandOnProgress,
+                expandOnAlerts: expandOnAlerts,
+                alertSoundEnabled: soundEnabled
             )
             _ = try await http.putLiveActivityToken(accessToken: accessToken, payload: payload)
             lastServerPayloadSignature = signature

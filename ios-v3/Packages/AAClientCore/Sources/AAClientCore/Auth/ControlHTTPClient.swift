@@ -477,13 +477,27 @@ public struct ControlHTTPClient: Sendable {
         accessToken: String,
         payload: PutLiveActivityTokenRequest
     ) async throws -> PutLiveActivityTokenResponse {
-        try await requestJSON(
-            method: "PUT",
-            path: "/push/live-activity",
-            accessToken: accessToken,
-            body: payload,
-            as: PutLiveActivityTokenResponse.self
-        )
+        do {
+            return try await requestJSON(
+                method: "PUT",
+                path: "/push/live-activity",
+                accessToken: accessToken,
+                body: payload,
+                as: PutLiveActivityTokenResponse.self
+            )
+        } catch ControlHTTPError.serverError(let status, _, _)
+            where (status == 422 || status == 400) && payload.hasExtendedFields
+        {
+            // Older `server-v3` (<= beta.11) uses `extra="forbid"` on `PutLiveActivityTokenRequest`.
+            // Strip newly added optional expansion preference fields and retry once transparently.
+            return try await requestJSON(
+                method: "PUT",
+                path: "/push/live-activity",
+                accessToken: accessToken,
+                body: payload.strippingExtendedFields(),
+                as: PutLiveActivityTokenResponse.self
+            )
+        }
     }
 
     public func deleteLiveActivityToken(

@@ -1652,6 +1652,14 @@ private struct NotificationsSettingsPage: View {
                 }
                 .appToggleTint()
 
+                if model.liveActivitiesEnabled {
+                    Toggle(isOn: $model.liveActivityExpandOnProgress) {
+                        SettingsRow(title: "进度更新时展开灵动岛", symbol: "list.clipboard")
+                    }
+                    .appToggleTint()
+                    .accessibilityIdentifier("settings.notifications.liveActivityExpandOnProgressToggle")
+                }
+
                 if model.liveActivitiesEnabled && !model.pushState.liveActivityPushEnabled {
                     SettingsRow(title: "后台实时更新", symbol: "cloud", value: "暂不可用")
                 }
@@ -1671,7 +1679,7 @@ private struct NotificationsSettingsPage: View {
                 if !model.pushState.liveActivityPushEnabled {
                     Text("当前服务器未开启苹果推送，灵动岛仅在应用打开时同步状态，切到后台后不会自动刷新。端到端加密设备不显示对话标题。")
                 } else {
-                    Text("在灵动岛和锁屏上实时查看任务状态与待确认提醒。端到端加密设备不显示对话标题。")
+                    Text("已上岛的对话在等待确认、完成或出错时会自动展开灵动岛，不再重复弹出通知横幅。开启「进度更新时展开灵动岛」后，待办步骤推进时也会静默展开提示。端到端加密设备不显示对话标题。")
                 }
             }
 
