@@ -215,10 +215,15 @@ enum class DeviceSettingsSection(val wire: String, val title: String, val symbol
     companion object {
         fun fromWire(raw: String?): DeviceSettingsSection? {
             val clean = raw?.trim()?.lowercase() ?: return null
-            if (clean == "lan" || clean == "lan_connection" || clean == "local-network" || clean == "network") {
-                return LAN_CONNECTION
+            return when (clean) {
+                "general" -> GENERAL
+                "lan", "lan_connection", "local-network", "network" -> LAN_CONNECTION
+                "encryption", "remote", "security" -> ENCRYPTION
+                "permissions", "mcp", "external" -> PERMISSIONS
+                "sharing", "share", "collaborators" -> SHARING
+                "hidden", "archived" -> HIDDEN
+                else -> entries.firstOrNull { it.wire.equals(clean, ignoreCase = true) }
             }
-            return entries.firstOrNull { it.wire.equals(clean, ignoreCase = true) }
         }
     }
 }
@@ -498,6 +503,8 @@ class AppState(
     var complexWebSheet by mutableStateOf<ComplexWebSheetState?>(null)
     var deviceSettingsRequest by mutableStateOf<DeviceSettingsRequest?>(null)
     var settingsOpen by mutableStateOf(false)
+    /** Optional target section when opening Settings via an `aa://settings/<section>` navigation link. */
+    var pendingSettingsSection by mutableStateOf<String?>(null)
     /** Active `SettingsSheet` navigation handler for embedded Model Gateway / Sync PIN routes. */
     var onSettingsWebNav: ((tab: String, path: String?, slotId: String?) -> Boolean)? = null
     var updateSheetOpen by mutableStateOf(false)
@@ -613,7 +620,7 @@ class AppState(
         }
     }
 
-    fun resolveHelpCenterUrl(): String {
+    fun resolveHelpCenterUrl(slug: String? = null): String {
         val signedIn = authState as? AuthState.SignedIn
         val activeWebOrigin = if (signedIn != null && probedWebOriginServerUrl == signedIn.serverUrl) {
             serverWebOrigin
@@ -623,6 +630,7 @@ class AppState(
         return HelpCenterUrls.resolveHelpUrl(
             serverUrl = signedIn?.serverUrl,
             webOrigin = activeWebOrigin,
+            slug = slug,
         )
     }
 
@@ -5206,11 +5214,61 @@ class AppState(
             is WebToNativeMessage.NavDownloadFile -> {
                 downloadAndShareDeviceFile(msg.deviceId, msg.path, msg.filename)
             }
-            is WebToNativeMessage.NavOpenSession -> openConversation(msg.deviceId, msg.sessionId)
-            is WebToNativeMessage.NavOpenNewSession -> openNewConversation(msg.deviceId, msg.agentId, msg.cwd)
-            is WebToNativeMessage.NavOpenDeviceSettings -> openDeviceSettings(msg.deviceId, DeviceSettingsSection.fromWire(msg.section))
+            is WebToNativeMessage.NavOpenSession -> {
+                panelSheet = null
+                complexWebSheet = null
+                openConversation(msg.deviceId, msg.sessionId)
+            }
+            is WebToNativeMessage.NavOpenNewSession -> {
+                panelSheet = null
+                complexWebSheet = null
+                openNewConversation(msg.deviceId, msg.agentId, msg.cwd)
+            }
+            is WebToNativeMessage.NavOpenDeviceSettings -> {
+                panelSheet = null
+                complexWebSheet = null
+                openDeviceSettings(msg.deviceId, DeviceSettingsSection.fromWire(msg.section))
+            }
             is WebToNativeMessage.NavPairDevice -> {
+                panelSheet = null
+                complexWebSheet = null
                 sasPairingSheet = SasPairingUiState.Ready(msg.deviceId, resolveDeviceName(msg.deviceId))
+            }
+            is WebToNativeMessage.NavOpenRoute -> {
+                when (msg.kind) {
+                    "device" -> {
+                        val devId = msg.deviceId?.takeIf { it.isNotBlank() } ?: return
+                        panelSheet = null
+                        complexWebSheet = null
+                        val settingsSection = DeviceSettingsSection.fromWire(msg.section)
+                        if (settingsSection != null) {
+                            openDeviceSettings(devId, settingsSection)
+                            return
+                        }
+                        val normalizedTab = msg.tab?.trim()?.lowercase()
+                        val validTab = when (normalizedTab) {
+                            "overview", "conversations", "terminals", "files", "previews", "logs" -> normalizedTab
+                            "sessions" -> "conversations"
+                            else -> null
+                        }
+                        openDevice(devId, tab = validTab)
+                    }
+                    "orches" -> {
+                        panelSheet = null
+                        complexWebSheet = null
+                        openOrches()
+                    }
+                    "settings" -> {
+                        panelSheet = null
+                        complexWebSheet = null
+                        pendingSettingsSection = msg.section
+                        settingsOpen = true
+                    }
+                    "help" -> {
+                        CustomTabsLauncher.open(app, resolveHelpCenterUrl(msg.slug))
+                    }
+                    else -> Unit
+                }
             }
             is WebToNativeMessage.NavOpenSheet -> {
                 val route = BridgeRoute(
@@ -5230,7 +5288,15 @@ class AppState(
             }
             is WebToNativeMessage.NavOpenPreview -> CustomTabsLauncher.open(app, msg.url)
             is WebToNativeMessage.NavOpenLink -> CustomTabsLauncher.open(app, msg.url)
-            is WebToNativeMessage.NavOpenDrive -> openDrive(msg.refOrPath)
+            is WebToNativeMessage.NavOpenDrive -> {
+                if (!isSignedInCloud) {
+                    showToast("云盘需要登录云端账号后使用。", "info")
+                } else {
+                    panelSheet = null
+                    complexWebSheet = null
+                    openDrive(msg.refOrPath)
+                }
+            }
             else -> Unit
         }
     }

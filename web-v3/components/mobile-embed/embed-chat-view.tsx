@@ -25,6 +25,7 @@ import { useI18n } from "@/components/i18n-provider"
 import { useMobileEmbed } from "@/components/mobile-embed/mobile-embed-providers"
 import { Button } from "@/components/ui/button"
 import { resolveOpenTarget } from "@/lib/file-refs"
+import { dispatchAppRouteToMobileBridge } from "@/lib/nav-links"
 import type { AapChatController } from "@/lib/mobile-embed/aap-chat-controller"
 import type { BridgeRoute } from "@/lib/mobile-embed/protocol"
 import { useWorkbench } from "@/lib/state/workbench-context"
@@ -302,7 +303,12 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
       },
       open: (target: OpenTarget) => {
         const resolved = resolveOpenTarget(target, sessionMetaCwd)
-        if (resolved.kind === "url") {
+        if (resolved.kind === "app_route") {
+          bridge.haptic("light")
+          dispatchAppRouteToMobileBridge(bridge, resolved.route, {
+            unsupportedMessage: t("nav.updateAppForLink"),
+          })
+        } else if (resolved.kind === "url") {
           remoteLoopback.openUrl(resolved.url)
         } else if (resolved.kind === "drive") {
           bridge.navOpenDrive(resolved.ref)

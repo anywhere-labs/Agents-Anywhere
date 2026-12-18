@@ -3,11 +3,16 @@
 import { createContext, useContext } from 'react'
 import type { ControlsConfig } from 'streamdown'
 import type { SlotSnapshot, SlotWatchEvent } from '@/lib/aap/web-client'
+import type { AppNavRoute } from '@/lib/nav-links'
 import type { Session } from '@/lib/types/v3'
 import type { ComposerMention } from '@/lib/workbench/composer-mentions'
 
-/** `drive`: a `drive:/…` reference from a reply (assistant-and-files-proposal §6.3); the web app opens its drive page. */
-export type OpenTarget = { kind: 'url'; url: string } | { kind: 'file'; path: string; line?: number } | { kind: 'drive'; ref: string }
+/** `drive`: a `drive:/…` reference from a reply (assistant-and-files-proposal §6.3); `app_route`: validated `aa://…` / app route. */
+export type OpenTarget =
+  | { kind: 'url'; url: string }
+  | { kind: 'file'; path: string; line?: number }
+  | { kind: 'drive'; ref: string }
+  | { kind: 'app_route'; route: AppNavRoute }
 
 export interface ThreadEnv {
   /** The reader's account name: answers by them read "你". */

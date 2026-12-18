@@ -209,6 +209,7 @@ public enum NativeToWebMessage: Sendable, Hashable {
             obj["font_scale"] = .double(theme.fontScale)
             obj["reduce_motion"] = .bool(theme.reduceMotion)
             obj["high_contrast"] = .bool(theme.highContrast)
+            obj["host_capabilities"] = .array([.string("nav.open_route")])
 
         case .chromeLocale(let locale):
             obj["type"] = .string("chrome.locale")
@@ -343,6 +344,7 @@ public enum WebToNativeMessage: Sendable, Hashable {
     case navOpenNewSession(deviceID: String?, agentID: String?, cwd: String?)
     case navOpenDeviceSettings(deviceID: String, section: String?)
     case navPairDevice(deviceID: String)
+    case navOpenRoute(kind: String, deviceID: String?, tab: String?, section: String?, slug: String?, canonicalURL: String?)
     case uiConfirm(reqID: String, title: String, message: String?, confirmLabel: String, cancelLabel: String?, destructive: Bool, anchor: BridgeAnchorRect? = nil)
     case uiMenu(reqID: String, title: String?, options: [NativeMenuOption], anchor: BridgeAnchorRect? = nil)
     case uiPrompt(reqID: String, title: String, message: String?, placeholder: String?, initialValue: String?, confirmLabel: String?)
@@ -468,6 +470,17 @@ public enum WebToNativeMessage: Sendable, Hashable {
         case "nav.pair_device":
             guard let deviceID = raw["device_id"]?.stringValue else { return nil }
             return .navPairDevice(deviceID: deviceID)
+
+        case "nav.open_route":
+            guard let kind = raw["kind"]?.stringValue, !kind.isEmpty else { return nil }
+            return .navOpenRoute(
+                kind: kind,
+                deviceID: raw["device_id"]?.stringValue,
+                tab: raw["tab"]?.stringValue,
+                section: raw["section"]?.stringValue,
+                slug: raw["slug"]?.stringValue,
+                canonicalURL: raw["canonical_url"]?.stringValue
+            )
 
         case "ui.confirm":
             guard let reqID = raw["req_id"]?.stringValue, let title = raw["title"]?.stringValue else { return nil }

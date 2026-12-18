@@ -697,12 +697,17 @@ test("TS Orches CLI supports short handles, list index, implicit last session, w
   const endpoint = `http://127.0.0.1:${addr.port}/mcp`;
   const baseArgs = ["--data-dir", dataDir, "--endpoint", endpoint, "--token", "tok_test"];
 
-  // 1. sessions list prints handles s1..s3 and shortened IDs; --json preserves full ID
+  // 1. sessions list prints handles s1..s3, shortened IDs, and canonical aa:// links; --json preserves full ID
   const lsIo = createMemoryIo();
   assert.equal(await runOrchesCli([...baseArgs, "sessions"], lsIo), 0, lsIo.err());
   assert.match(lsIo.out(), /\bs1\b/);
-  assert.match(lsIo.out(), /antigravity:d916ffa1/);
-  assert.equal(lsIo.out().includes("d916ffa1-e0f3-46f2"), false);
+  assert.match(lsIo.out(), /antigravity:d916ffa1\b/);
+  assert.equal(
+    lsIo.out().includes(`aa://sessions/${devMac}/${encodeURIComponent(sid1)}`),
+    true,
+  );
+  // Display SESSION column stays shortened (only the canonical aa:// link carries the full encoded UUID)
+  assert.equal(lsIo.out().includes(sid1), false);
 
   const lsJsonIo = createMemoryIo();
   assert.equal(await runOrchesCli([...baseArgs, "sessions", "--json"], lsJsonIo), 0);

@@ -366,7 +366,7 @@ function DeviceWorkbenchPageInner() {
     [localPins]
   )
 
-  const deviceId = decodeURIComponent(params.deviceId ?? "")
+  const deviceId = params.deviceId ?? ""
   const { device, tunnelDevice, trust, encrypted, info, reload, tunnelManager } = useDevice(deviceId)
   const isLocal = Boolean(device?.is_local || isLocalDevice(deviceId))
   const isLan = Boolean(device && isLanDevice(device))

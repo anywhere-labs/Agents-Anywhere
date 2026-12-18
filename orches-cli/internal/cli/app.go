@@ -736,7 +736,7 @@ Subcommands:
 Subcommands:
   status                             Check where the agents-anywhere Skill is installed
   print [--ref skill|tools]          Print SKILL.md or references/tools.md
-  install [--target all|agents|claude|codex|cursor|opencode] [--dir PATH] [--dry-run]
+  install [--target all|agents|claude|codex|cursor|opencode|gemini|qwen|workbuddy|codebuddy|pi|omp|kimi|copilot] [--dir PATH] [--dry-run]
 `
 	case "tools":
 		return `Usage: orches tools [tool_name] [--schema] [--json]

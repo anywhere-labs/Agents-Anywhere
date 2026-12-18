@@ -1,6 +1,9 @@
 package format
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -168,13 +171,93 @@ func TestShortSessionIDAndSlimTranscript(t *testing.T) {
 		"turns": []any{},
 	}, Style{Color: false})
 
-	if !strings.Contains(out, "session: s1 (antigravity:d916ffa1), device: mac") {
+	lines := strings.Split(out, "\n")
+	if len(lines) < 2 {
+		t.Fatalf("expected header + Link line:\n%s", out)
+	}
+	if !strings.Contains(lines[0], "session: s1 (antigravity:d916ffa1), device: mac") {
 		t.Fatalf("expected slim header with handle and device name:\n%s", out)
 	}
-	if strings.Contains(out, "d916ffa1-e0f3-46f2") {
-		t.Fatalf("default natural output should not echo full UUID:\n%s", out)
+	if strings.Contains(lines[0], "d916ffa1-e0f3-46f2") {
+		t.Fatalf("header line should not echo full UUID:\n%s", lines[0])
+	}
+	wantLink := "Link: aa://sessions/11111111-1111-4111-8111-111111111111/antigravity%3Ad916ffa1-e0f3-46f2-8df5-4aa01d95b54e"
+	if lines[1] != wantLink {
+		t.Fatalf("expected canonical Link line %q, got %q", wantLink, lines[1])
 	}
 	if !strings.Contains(out, "`orches sessions send s1 \"<message>\" --wait`") {
 		t.Fatalf("expected Next hint to use short handle s1:\n%s", out)
+	}
+}
+
+func TestNavLinkHelpersAndFormatting(t *testing.T) {
+	// Verify byte-for-byte parity against shared SSOT encoding vectors (`contracts/aa-v3/nav-links.json`).
+	rawContract, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "aa-v3", "nav-links.json"))
+	if err != nil {
+		t.Fatalf("read shared nav-links.json contract: %v", err)
+	}
+	var contract struct {
+		Vectors struct {
+			SessionEncoding []struct {
+				DeviceID  string  `json:"deviceId"`
+				SessionID string  `json:"sessionId"`
+				Expected  *string `json:"expected"`
+			} `json:"sessionEncoding"`
+		} `json:"vectors"`
+	}
+	if err := json.Unmarshal(rawContract, &contract); err != nil {
+		t.Fatalf("parse shared nav-links.json contract: %v", err)
+	}
+	if len(contract.Vectors.SessionEncoding) < 8 {
+		t.Fatalf("expected >=8 shared sessionEncoding vectors, got %d", len(contract.Vectors.SessionEncoding))
+	}
+	for _, vec := range contract.Vectors.SessionEncoding {
+		got := SessionNavLink(vec.DeviceID, vec.SessionID)
+		want := ""
+		if vec.Expected != nil {
+			want = *vec.Expected
+		}
+		if got != want {
+			t.Fatalf("SessionNavLink(%q, %q) = %q, want %q", vec.DeviceID, vec.SessionID, got, want)
+		}
+	}
+
+	if got := SessionNavLink("dev-1", "codex:01a289"); got != "aa://sessions/dev-1/codex%3A01a289" {
+		t.Fatalf("unexpected SessionNavLink: %q", got)
+	}
+	if got := DeviceNavLink("dev-1"); got != "aa://devices/dev-1" {
+		t.Fatalf("unexpected DeviceNavLink: %q", got)
+	}
+	if got := SessionNavLink("..", "codex:1"); got != "" {
+		t.Fatalf("expected traversal deviceID rejected, got %q", got)
+	}
+	if got := SessionNavLink("dev-1", "bad/id"); got != "" {
+		t.Fatalf("expected slash sessionID rejected, got %q", got)
+	}
+
+	devOut := Devices(map[string]any{
+		"devices": []any{
+			map[string]any{"id": "dev-mac", "name": "MacBook", "platform": "macos", "presence": "online"},
+		},
+	}, Style{Color: false})
+	if !strings.Contains(devOut, "aa://devices/dev-mac") {
+		t.Fatalf("expected Devices output to include aa://devices link:\n%s", devOut)
+	}
+
+	sessOut := Sessions(map[string]any{
+		"sessions": []any{
+			map[string]any{
+				"id":          "codex:01a289",
+				"device_id":   "dev-mac",
+				"device_name": "MacBook",
+				"handle":      "s1",
+				"title":       "aa 审查",
+				"agent":       "codex",
+				"state":       "idle",
+			},
+		},
+	}, Style{Color: false})
+	if !strings.Contains(sessOut, "aa://sessions/dev-mac/codex%3A01a289") {
+		t.Fatalf("expected Sessions output to include aa://sessions link:\n%s", sessOut)
 	}
 }

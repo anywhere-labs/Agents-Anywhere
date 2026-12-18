@@ -81,7 +81,7 @@ export interface BridgeTheme {
 
 export type BridgeRouteKind = "chat" | "device" | "device_settings" | "drive" | "orches" | "panel" | "providers"
 
-export type DeviceSettingsSection = "general" | "lan" | "permissions" | "encryption"
+export type DeviceSettingsSection = "general" | "lan" | "permissions" | "encryption" | "sharing" | "hidden"
 
 export interface BridgeRoute {
   kind: BridgeRouteKind
@@ -135,6 +135,8 @@ export interface BatchMessage {
 export interface ChromeThemeMessage extends BridgeTheme {
   v: 3
   type: "chrome.theme"
+  /** Optional list of bridge features supported by the native host shell (e.g. `"nav.open_route"`). */
+  host_capabilities?: string[]
 }
 
 export interface ChromeLocaleMessage {
@@ -439,6 +441,17 @@ export interface NavPairDeviceMessage {
   device_id: string
 }
 
+export interface NavOpenRouteMessage {
+  v: 3
+  type: "nav.open_route"
+  kind: "device" | "orches" | "settings" | "help"
+  device_id?: string
+  tab?: string
+  section?: string
+  slug?: string
+  canonical_url?: string
+}
+
 export interface BridgeAnchorRect {
   x: number
   y: number
@@ -559,6 +572,7 @@ export type WebToNativeMessage =
   | NavOpenNewSessionMessage
   | NavOpenDeviceSettingsMessage
   | NavPairDeviceMessage
+  | NavOpenRouteMessage
   | UiConfirmMessage
   | UiMenuMessage
   | UiPromptMessage

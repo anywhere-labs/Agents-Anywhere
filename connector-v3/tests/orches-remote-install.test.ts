@@ -22,6 +22,14 @@ import {
   type OrchesSetupStatus,
   type OrchesSkillInstallResponse,
 } from "../src/cli/orches-installer.js";
+import {
+  deviceNavLink,
+  formatDevices,
+  formatSessionTranscript,
+  formatSessions,
+  sessionNavLink,
+} from "../src/cli/orches-format.js";
+import { ORCHES_SKILL_TARGETS } from "../src/cli/orches-skill.js";
 import { inheritedEnv } from "../src/common/child-env.js";
 import {
   DeviceGate,
@@ -888,4 +896,73 @@ test("Round 2 regressions: ancestor symlinks/hardlinks, external binary in binDi
   assert.equal(capRes.ok, false);
   assert.match(capRes.error ?? "", /exceed 1 MiB/i);
   assert.equal(readFileSync(capZshrc, "utf8").length, 1024 * 1024, "1 MiB profile must not be mutated past read limit");
+});
+
+test("orches expanded skill targets cover all major built-in agents and CLI formatters emit canonical aa:// nav links", async (t) => {
+  const root = makeTempDir(t, "aa-orches-skill-targets-");
+  const homeDir = path.join(root, "home");
+  const cliEntry = path.join(root, "cli.js");
+  writeFileSync(cliEntry, "#!/usr/bin/env node\n", "utf8");
+  for (const rel of [".workbuddy", ".codebuddy", ".qwen", ".gemini", path.join(".pi", "agent"), ".omp", ".kimi-code", ".copilot"]) {
+    mkdirSync(path.join(homeDir, rel), { recursive: true });
+  }
+
+  const targetIds = ORCHES_SKILL_TARGETS.map((entry) => entry.id);
+  for (const required of ["agents", "claude", "codex", "cursor", "opencode", "gemini", "qwen", "workbuddy", "codebuddy", "pi", "omp", "kimi", "copilot"]) {
+    assert.ok(targetIds.includes(required as (typeof targetIds)[number]), `Missing skill target ${required}`);
+  }
+
+  const res = await installOrchesSkillsOnHost({
+    execPath: process.execPath,
+    cliEntry,
+    orchesBin: null,
+    useElectronNode: false,
+    platform: "darwin",
+    homeDir,
+  });
+  assert.equal(res.ok, true);
+  const installedIds = new Set(res.entries.map((e) => e.id));
+  for (const expected of ["agents", "workbuddy", "codebuddy", "qwen", "gemini", "pi", "omp", "kimi", "copilot"]) {
+    assert.ok(installedIds.has(expected), `Expected ${expected} to be auto-installed`);
+  }
+  assert.equal(installedIds.has("cursor"), false, "Undetected agent dir must not be auto-installed");
+
+  // Nav links emitted by TS CLI formatter match contracts/aa-v3/nav-links.json shared SSOT encoding vectors byte-for-byte
+  const navContract = JSON.parse(
+    readFileSync(path.resolve(process.cwd(), "..", "contracts", "aa-v3", "nav-links.json"), "utf8"),
+  ) as { vectors: { sessionEncoding: Array<{ deviceId: string; sessionId: string; expected: string | null }> } };
+  assert.ok(navContract.vectors.sessionEncoding.length >= 8);
+  for (const vec of navContract.vectors.sessionEncoding) {
+    assert.equal(
+      sessionNavLink(vec.deviceId, vec.sessionId),
+      vec.expected,
+      `sessionNavLink mismatch for ${JSON.stringify(vec)}`,
+    );
+  }
+  assert.equal(sessionNavLink("dev-1", "codex:01a289"), "aa://sessions/dev-1/codex%3A01a289");
+  assert.equal(sessionNavLink("..", "codex:1"), null);
+  assert.equal(deviceNavLink("dev-1"), "aa://devices/dev-1");
+  const devTable = formatDevices(
+    { devices: [{ id: "dev-mac", name: "MacBook", platform: "macos", presence: "online" }] },
+    undefined,
+    { color: false },
+  );
+  assert.ok(devTable.includes("aa://devices/dev-mac"));
+  const sessTable = formatSessions(
+    {
+      sessions: [
+        { id: "codex:01a289", device_id: "dev-mac", device_name: "MacBook", handle: "s1", title: "aa 审查", agent: "codex", state: "idle" },
+      ],
+    },
+    { color: false },
+  );
+  assert.ok(sessTable.includes("aa://sessions/dev-mac/codex%3A01a289"));
+  const transcript = formatSessionTranscript(
+    {
+      session: { id: "codex:01a289", device_id: "dev-mac", device_name: "MacBook", handle: "s1", title: "aa 审查", agent: "codex", status: "idle" },
+      turns: [],
+    },
+    { color: false },
+  );
+  assert.ok(transcript.includes("Link: aa://sessions/dev-mac/codex%3A01a289"));
 });

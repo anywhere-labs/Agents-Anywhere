@@ -277,6 +277,45 @@ final class AppModel {
         HelpURLResolver.resolveHelpURL(webOrigin: serverWebOrigin, serverURL: serverURLText)
     }
 
+    /// Resolves a Help Center URL with an optional validated kebab-case slug (e.g. `orches`, `agents/codex`).
+    func helpCenterURL(slug: String?) -> URL {
+        guard let slug = Self.validatedHelpSlug(slug) else {
+            return helpCenterURL
+        }
+        return HelpURLResolver.resolveHelpURL(webOrigin: serverWebOrigin, serverURL: serverURLText, path: "/help/\(slug)")
+    }
+
+    static func validatedHelpSlug(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let parts = trimmed.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 1 || parts.count == 2 else { return nil }
+        for part in parts {
+            guard !part.isEmpty, part.count <= 64,
+                  let first = part.first, (first.isASCII && (first.isLowercase || first.isNumber)),
+                  part.allSatisfy({ $0.isASCII && ($0.isLowercase || $0.isNumber || $0 == "-") })
+            else { return nil }
+        }
+        return parts.map(String.init).joined(separator: "/")
+    }
+
+    static func validatedDeviceTab(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let key = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch key {
+        case "overview", "conversations", "terminals", "files", "previews", "logs":
+            return key
+        case "sessions":
+            return "conversations"
+        default:
+            return nil
+        }
+    }
+
+    /// Pending initial tab requested for `.device(deviceID:)` via `aa://devices/<id>?tab=<tab>`.
+    @ObservationIgnored var pendingDeviceTab: (deviceID: String, tab: String)?
+
     /// Resolves `currentUser.avatarURL` (supporting both absolute OIDC avatar URLs and server-relative paths).
     var currentUserAvatarURL: URL? {
         guard let raw = currentUser?.avatarURL?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -351,6 +390,8 @@ final class AppModel {
     }
     let subscriptionUsageStore = SubscriptionUsageStore()
     var showingSettings = false
+    /// Optional target section when opening Settings via an `aa://settings/<section>` navigation link.
+    var pendingSettingsSection: String? = nil
     var showingAddDevice = false
     var showingUpdateSheet = false
     var updateState: AppUpdateState

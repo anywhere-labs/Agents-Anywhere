@@ -266,6 +266,43 @@ private actor FakePushRegistrar: PushTokenRegistrar {
     ]))
     #expect(pairDev == .navPairDevice(deviceID: "dev_enc"))
 
+    let openRoute = WebToNativeMessage.parse(.object([
+        "v": .int(3),
+        "type": .string("nav.open_route"),
+        "kind": .string("device"),
+        "device_id": .string("dev_1"),
+        "tab": .string("previews"),
+        "canonical_url": .string("aa://devices/dev_1?tab=previews"),
+    ]))
+    #expect(openRoute == .navOpenRoute(
+        kind: "device",
+        deviceID: "dev_1",
+        tab: "previews",
+        section: nil,
+        slug: nil,
+        canonicalURL: "aa://devices/dev_1?tab=previews"
+    ))
+
+    let openOrchesRoute = WebToNativeMessage.parse(.object([
+        "v": .int(3),
+        "type": .string("nav.open_route"),
+        "kind": .string("orches"),
+    ]))
+    #expect(openOrchesRoute == .navOpenRoute(
+        kind: "orches",
+        deviceID: nil,
+        tab: nil,
+        section: nil,
+        slug: nil,
+        canonicalURL: nil
+    ))
+
+    let missingKindRoute = WebToNativeMessage.parse(.object([
+        "v": .int(3),
+        "type": .string("nav.open_route"),
+    ]))
+    #expect(missingKindRoute == nil)
+
     let route = NativeToWebMessage.chromeRoute(BridgeRoute(
         kind: "device",
         deviceID: "dev_enc",

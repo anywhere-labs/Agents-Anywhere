@@ -208,6 +208,25 @@ class BridgeProtocolTest {
             ),
         )
         assertEquals("dev-1", dlWithoutName.deviceId)
+
+        // `nav.open_route` supports optional device/tab/section/slug/canonical_url fields and rejects missing kind.
+        val navDeviceRoute = assertIs<WebToNativeMessage.NavOpenRoute>(
+            WebToNativeMessage.parseJson(
+                """{"v":3,"type":"nav.open_route","kind":"device","device_id":"dev-1","tab":"previews","canonical_url":"aa://devices/dev-1?tab=previews"}""",
+            ),
+        )
+        assertEquals("device", navDeviceRoute.kind)
+        assertEquals("dev-1", navDeviceRoute.deviceId)
+        assertEquals("previews", navDeviceRoute.tab)
+        assertEquals("aa://devices/dev-1?tab=previews", navDeviceRoute.canonicalUrl)
+
+        val navOrchesRoute = assertIs<WebToNativeMessage.NavOpenRoute>(
+            WebToNativeMessage.parseJson("""{"v":3,"type":"nav.open_route","kind":"orches"}"""),
+        )
+        assertEquals("orches", navOrchesRoute.kind)
+        assertNull(navOrchesRoute.deviceId)
+
+        assertNull(WebToNativeMessage.parseJson("""{"v":3,"type":"nav.open_route"}"""))
         assertEquals("/work/notes.txt", dlWithoutName.path)
         assertNull(dlWithoutName.filename)
 

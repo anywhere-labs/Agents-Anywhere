@@ -5,6 +5,13 @@
 // link/image handlers open the file in the side panel or render the image over the device tunnel.
 
 import {
+  APP_NAV_HREF_PREFIX,
+  appNavHref,
+  appNavLinkOfHref,
+  parseAppNavLink,
+  type AppNavRoute,
+} from "@/lib/nav-links"
+import {
   isAbsoluteDevicePath,
   isUncPath,
   isWindowsPath,
@@ -97,7 +104,13 @@ function codexReviewTargetOfUrl(url: string): { file?: FileRef; externalUrl?: st
  */
 function pathRefOfUrl(url: string): FileRef | null {
   if (!url || url.startsWith("#")) return null
-  if (url.startsWith("/codex-citation?") || url.startsWith("/codex-followup?")) return null
+  if (
+    url.startsWith("/codex-citation?") ||
+    url.startsWith("/codex-followup?") ||
+    url.startsWith(APP_NAV_HREF_PREFIX)
+  ) {
+    return null
+  }
 
   const hash = url.indexOf("#")
   const target = (hash >= 0 ? url.slice(0, hash) : url).split("?")[0] ?? ""
@@ -120,19 +133,21 @@ export type ResolvableOpenTarget =
   | { kind: "url"; url: string }
   | { kind: "file"; path: string; line?: number }
   | { kind: "drive"; ref: string }
+  | { kind: "app_route"; route: AppNavRoute }
 
 /**
  * Resolve an `OpenTarget` from Markdown/thread interactions against an optional conversation `cwd`.
- * - `drive` targets pass through untouched.
+ * - `drive` and `app_route` targets pass through untouched.
  * - `file` targets resolve relative paths against `cwd` across POSIX & Windows.
- * - `url` targets unwrap `file://` URIs, synthetic `/file?path=…` hrefs, Windows drive/UNC paths,
- *   and bare relative file paths into resolved `file` targets while leaving web/mailto/in-page URLs intact.
+ * - `url` targets unwrap `/aa-nav?to=…` / `aa://…` app links first, then `file://` URIs, synthetic `/file?path=…`
+ *   hrefs, Windows drive/UNC paths, and bare relative file paths into resolved `file` targets while leaving
+ *   web/mailto/in-page URLs intact.
  */
 export function resolveOpenTarget(
   target: ResolvableOpenTarget,
   cwd?: string | null
 ): ResolvableOpenTarget {
-  if (target.kind === "drive") return target
+  if (target.kind === "drive" || target.kind === "app_route") return target
   if (target.kind === "file") {
     const resolved = resolveDevicePath(target.path, cwd)
     return {
@@ -143,6 +158,10 @@ export function resolveOpenTarget(
   }
 
   const url = target.url
+  const appNav = appNavLinkOfHref(url) ?? parseAppNavLink(url)
+  if (appNav) {
+    return { kind: "app_route", route: appNav }
+  }
   const fileRef = fileRefOfUrl(url) ?? fileRefOfHref(url)
   if (fileRef) {
     return {
@@ -192,8 +211,9 @@ export function resolveMarkdownLinkTarget(
 ):
   | { kind: "url"; url: string }
   | { kind: "drive"; ref: string }
+  | { kind: "app_route"; route: AppNavRoute }
   | { kind: "file"; path: string; line?: number; docRelativePath?: string } {
-  if (target.kind === "drive") return target
+  if (target.kind === "drive" || target.kind === "app_route") return target
 
   let rawPath: string
   let line: number | undefined
@@ -269,9 +289,16 @@ export function normalizeLinkTargetUrl(
   rawUrl: string,
   options?: { upgradeProtocolRelative?: boolean }
 ): string | null {
+  if (/[\u0000-\u001F\u007F]/u.test(rawUrl)) return null
   const url = rawUrl.trim()
   if (!url || url.startsWith("#")) return null
-  if (url.startsWith("/file?") || url.startsWith("/drive?")) return null
+  if (url.startsWith("/file?") || url.startsWith("/drive?") || url.startsWith(APP_NAV_HREF_PREFIX)) {
+    return null
+  }
+  const appNav = parseAppNavLink(rawUrl)
+  if (appNav) {
+    return appNavHref(appNav)
+  }
   if (PROTOCOL_RELATIVE_WEB_URL.test(url)) {
     return options?.upgradeProtocolRelative ? `https:${url}` : null
   }

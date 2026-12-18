@@ -147,7 +147,7 @@ export function OrchesWorkspace({
   const router = useRouter()
   const isMobile = useIsMobile()
   const { state: sidebarState } = useSidebar()
-  const { openSettings } = useWorkbenchUi()
+  const { navigateAppRoute, openSettings } = useWorkbenchUi()
   const { activeAccount, desktopState, preferences, refreshDesktopState, updatePreferences } = useWorkbench()
   const [prefs] = useLocalPrefs(activeAccount?.accountId)
 
@@ -771,7 +771,11 @@ export function OrchesWorkspace({
       },
       copy: copyText,
       open: (target) => {
-        if (target.kind === "drive") {
+        if (target.kind === "app_route") {
+          onClose?.()
+          navigateAppRoute(target.route)
+        } else if (target.kind === "drive") {
+          onClose?.()
           router.push(driveRefHref(target.ref))
         } else if (target.kind === "file") {
           openPanelFile(target.path)
@@ -822,6 +826,8 @@ export function OrchesWorkspace({
       effectiveId,
       injectInput,
       isRunning,
+      navigateAppRoute,
+      onClose,
       openPanelFile,
       retryLastTurn,
       rewindBeforeMessage,

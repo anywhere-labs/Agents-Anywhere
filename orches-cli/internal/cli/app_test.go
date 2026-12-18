@@ -618,13 +618,17 @@ func TestShortHandlesImplicitLastIdempotencyAndWriteSafety(t *testing.T) {
 		return code, stdout.String(), stderr.String()
 	}
 
-	// 1. `sessions` assigns s1/s2/s3 and prints shortened 8-char IDs, while `--json` keeps full IDs
+	// 1. `sessions` assigns s1/s2/s3, prints shortened 8-char IDs and canonical aa:// links, while `--json` keeps full IDs
 	code, out, stderr := runWithStdin("", "sessions")
 	if code != 0 || stderr != "" {
 		t.Fatalf("sessions failed: code=%d stderr=%q", code, stderr)
 	}
-	if !strings.Contains(out, "1. [s1]") || !strings.Contains(out, "(antigravity:d916ffa1)") || strings.Contains(out, "d916ffa1-e0f3-46f2") {
-		t.Fatalf("expected slim sessions list with s1 handle and 8-char prefix:\n%s", out)
+	wantLink1 := "aa://sessions/" + devMac + "/antigravity%3Ad916ffa1-e0f3-46f2-8df5-4aa01d95b54e"
+	if !strings.Contains(out, "1. [s1]") || !strings.Contains(out, "(antigravity:d916ffa1)") || !strings.Contains(out, wantLink1) {
+		t.Fatalf("expected slim sessions list with s1 handle, 8-char prefix, and canonical aa:// link:\n%s", out)
+	}
+	if strings.Contains(out, "("+sid1+")") {
+		t.Fatalf("expected shortened display ID in parens, got full ID:\n%s", out)
 	}
 	code, jsonOut, _ := runWithStdin("", "sessions", "--json")
 	if code != 0 || !strings.Contains(jsonOut, sid1) || !strings.Contains(jsonOut, `"handle":"s1"`) {

@@ -4,6 +4,7 @@ import { createContext, useContext } from "react"
 
 import type { RegisterDeviceMethod } from "@/components/workbench/register-device-dialog"
 import type { SettingsSection } from "@/components/workbench/settings-dialog"
+import type { AppNavRoute } from "@/lib/nav-links"
 
 export interface TopbarFullscreenExitAction {
   label: string
@@ -16,6 +17,8 @@ export interface WorkbenchUi {
   openRegisterDevice: (method?: RegisterDeviceMethod) => void
   openAddLanDevice: () => void
   openSettings: (section?: SettingsSection) => void
+  /** Navigate to a validated in-app `aa://` / allowlisted route (opens Settings in-place or routes via Next router). */
+  navigateAppRoute: (route: AppNavRoute) => void
   openSignIn: (opts?: { addAccount?: boolean }) => void
   openMobileLoginQr: () => void
   openOnboarding: () => void
@@ -38,6 +41,7 @@ export const WorkbenchUiContext = createContext<WorkbenchUi>({
   openRegisterDevice: noop,
   openAddLanDevice: noop,
   openSettings: noop,
+  navigateAppRoute: noop,
   openSignIn: noop,
   openMobileLoginQr: noop,
   openOnboarding: noop,

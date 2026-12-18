@@ -130,6 +130,7 @@ sealed interface NativeToWebMessage {
             put("font_scale", theme.fontScale)
             put("reduce_motion", theme.reduceMotion)
             put("high_contrast", theme.highContrast)
+            put("host_capabilities", JsonArray(listOf(JsonPrimitive("nav.open_route"))))
         }
     }
 
@@ -398,6 +399,14 @@ sealed interface WebToNativeMessage {
 
     data class NavOpenDeviceSettings(val deviceId: String, val section: String? = null) : WebToNativeMessage
     data class NavPairDevice(val deviceId: String) : WebToNativeMessage
+    data class NavOpenRoute(
+        val kind: String,
+        val deviceId: String? = null,
+        val tab: String? = null,
+        val section: String? = null,
+        val slug: String? = null,
+        val canonicalUrl: String? = null,
+    ) : WebToNativeMessage
 
     data class UiConfirm(
         val reqId: String,
@@ -579,6 +588,17 @@ sealed interface WebToNativeMessage {
                 "nav.pair_device" -> {
                     val deviceId = raw["device_id"].str ?: return null
                     NavPairDevice(deviceId)
+                }
+                "nav.open_route" -> {
+                    val kind = raw["kind"].str?.takeIf { it.isNotEmpty() } ?: return null
+                    NavOpenRoute(
+                        kind = kind,
+                        deviceId = raw["device_id"].str,
+                        tab = raw["tab"].str,
+                        section = raw["section"].str,
+                        slug = raw["slug"].str,
+                        canonicalUrl = raw["canonical_url"].str,
+                    )
                 }
                 "ui.confirm" -> {
                     val reqId = raw["req_id"].str ?: return null

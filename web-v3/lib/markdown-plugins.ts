@@ -7,6 +7,7 @@ import {
   normalizeLinkTargetUrl,
   remarkFileRefs,
 } from "@/lib/file-refs"
+import { APP_NAV_HREF_PREFIX, parseAppNavLink, remarkAppNavLinks } from "@/lib/nav-links"
 
 interface HastNode {
   type: string
@@ -42,7 +43,7 @@ export function normalizeHashHref(rawHash: string): string | null {
  */
 function rehypeNormalizeLinksAndImages() {
   return (tree: HastNode) => {
-    const walk = (node: HastNode) => {
+    const walk = (node: HastNode, inProtectedAncestor: boolean) => {
       if (node.type === "element" && node.properties) {
         if (node.tagName === "img") {
           const rawSrc = node.properties.src
@@ -61,7 +62,9 @@ function rehypeNormalizeLinksAndImages() {
           }
         } else if (node.tagName === "a") {
           const rawHref = node.properties.href
-          const trimmed = typeof rawHref === "string" ? rawHref.trim() : ""
+          const rawStr = typeof rawHref === "string" ? rawHref : ""
+          const hasControl = /[\u0000-\u001F\u007F]/u.test(rawStr)
+          const trimmed = rawStr.trim()
           if (!trimmed) {
             // Pure HTML anchor target (`<a id="top"></a>` or `<a name="sec"></a>`) without a navigable href.
             node.tagName = "span"
@@ -69,6 +72,18 @@ function rehypeNormalizeLinksAndImages() {
             if (!node.properties.id && typeof node.properties.name === "string" && node.properties.name.trim()) {
               node.properties.id = node.properties.name.trim()
             }
+          } else if (
+            inProtectedAncestor &&
+            (/^aa:\/\//iu.test(trimmed) ||
+              trimmed.startsWith(APP_NAV_HREF_PREFIX) ||
+              (!hasControl && parseAppNavLink(rawStr) !== null))
+          ) {
+            // Inside raw HTML `<code>`, `<pre>`, or an outer `<a>`, never convert `aa://` / app-nav anchors
+            // into interactive buttons — downgrade quietly to plain inline text (`<span>`).
+            node.tagName = "span"
+            delete node.properties.href
+          } else if (hasControl) {
+            // Never trim away raw control characters (e.g. `&#9;` / `\n`) before `rehype-sanitize` / `rehype-harden`.
           } else if (trimmed.startsWith("#")) {
             const normalizedHash = normalizeHashHref(trimmed)
             if (normalizedHash) {
@@ -77,7 +92,7 @@ function rehypeNormalizeLinksAndImages() {
           } else if (isDriveRef(trimmed)) {
             node.properties.href = driveRefHref(trimmed)
           } else {
-            const normalized = normalizeLinkTargetUrl(trimmed, { upgradeProtocolRelative: true })
+            const normalized = normalizeLinkTargetUrl(rawStr, { upgradeProtocolRelative: true })
             if (normalized) {
               node.properties.href = normalized
             } else if (/^https?:\/\//i.test(trimmed) && /\s/.test(trimmed)) {
@@ -86,11 +101,15 @@ function rehypeNormalizeLinksAndImages() {
           }
         }
       }
+      const nextProtected =
+        inProtectedAncestor ||
+        (node.type === "element" &&
+          (node.tagName === "code" || node.tagName === "pre" || node.tagName === "a"))
       if (Array.isArray(node.children)) {
-        for (const child of node.children) walk(child)
+        for (const child of node.children) walk(child, nextProtected)
       }
     }
-    walk(tree)
+    walk(tree, false)
   }
 }
 
@@ -156,11 +175,14 @@ function buildHardenWithQuietFallback(hardenPlugin: Pluggable | undefined): Plug
 
 /**
  * Remark plugins for conversation and preview Markdown:
- * Streamdown defaults (GFM, code fence meta), then file refs (links + images), then Drive refs (links + images).
- * Files run before Drive so bare paths become `/file?…` and are not mistaken for Drive refs.
+ * Streamdown defaults (GFM, code fence meta), then app nav links (`aa://…` and allowlisted app routes),
+ * then file refs (links + images), then Drive refs (links + images).
+ * App nav links run before file refs so `/sessions/…`, `/devices/…`, `aa://…` become `/aa-nav?to=…`
+ * while arbitrary POSIX file paths (`/Users/…`) stay handled by `remarkFileRefs`.
  */
 export const markdownRemarkPlugins: PluggableList = [
   ...Object.values(defaultRemarkPlugins),
+  remarkAppNavLinks,
   remarkFileRefs,
   remarkDriveRefs,
 ]

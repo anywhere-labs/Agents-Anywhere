@@ -1,175 +1,105 @@
 ---
 name: agents-anywhere
 description: |
-  Orchestrate coding agents (Claude Code, Codex, Antigravity, DSH, and custom ACP/AAP agents), read/write device files, transfer files to Cloud Drive, run one-shot shell commands, and drive persistent interactive terminals across connected machines using the native `orches` CLI (also available via `anywhere-cli orches`) — a fast, zero-dependency CLI proxy over Agents Anywhere MCP sharing Connector credentials — or native Agents Anywhere MCP. Use when the user asks to inspect connected devices, projects, files, terminals, or coding sessions, read or summarize agent history, dispatch tasks to remote or local agents, run commands or interactive shells on a device, transfer files to Cloud Drive, wait for agent runs to finish, stop running turns, or handle pending approvals/interactions.
+  Call, delegate to, coordinate, or inspect another coding agent or conversation (Codex/GPT, Claude Code, Antigravity, Gemini, DSH, WorkBuddy, Cursor, OpenCode, Pi, etc.) on this machine or any connected device — plus devices, projects, files, terminals, and Cloud Drive — via `orches` (Agents Anywhere).
+  Trigger whenever the user asks to consult/invoke another agent or model, open or continue a named/visible session, sync across sessions or devices, run remote commands/terminals, transfer files to Cloud Drive, wait/stop turns, or answer approvals ("ask Codex/Claude/GPT to...", "open a chat for...", "send to the other session", "让 GPT/Codex/Claude 审一下", "开个对话让他做", "发给隔壁对话", "调用另一个 Agent", "同步进度").
+  Always use `orches` instead of raw `codex`/`claude`/`gemini` CLI calls or anonymous subagents when another coding agent, visible session, or remote device is requested.
 ---
 
-# Agents Anywhere Orchestration (`orches` CLI)
+# Agents Anywhere Orchestration (`orches`)
 
-Use the **`orches`** CLI (also available as `anywhere-cli orches`) to orchestrate coding agents, files, Cloud Drive transfers, shell commands, and persistent terminals across connected machines.
+Route all agent-to-agent, session-to-session, and cross-device orchestration through **`orches`** (fallback: `anywhere-cli orches`). It reuses local Connector credentials (`~/.agents-anywhere/connector-v3`), takes loopback `127.0.0.1` for local calls (~10–25ms) and Cloud `/mcp` for other devices/Cloud Drive, and outputs low-token natural language with exact handles and clickable `aa://` links.
 
-`orches` shares your local Agents Anywhere Connector credentials (`~/.agents-anywhere/connector-v3`):
-- **Default Natural Language output (recommended for agents)**: concise, low-token summaries with exact inline IDs/paths, explicit read-only/approval constraints, and ready-to-run `Next:` CLI commands. Omit `--json` unless you explicitly need strict JSON for a shell pipeline (`jq`).
-- **Smart transport routing (`auto`, default)**: routes local-machine calls directly over loopback `127.0.0.1` Local MCP (~10–25ms, also available on encrypted devices when local MCP is explicitly enabled on that machine) and cross-device / Cloud Drive calls over Cloud `/mcp` using cached OAuth tokens (encrypted devices are strictly excluded from Cloud `/mcp` by design). Force either channel with `--local` or `--cloud`.
+## Hard Rules (Read First)
 
-## 0. Preflight Check
+1. **Never bypass `orches` when invoking another coding agent or session.**
+   - When the user asks to consult, review with, hand off to, or open a conversation with another agent (Codex/GPT, Claude Code, Antigravity, DSH, Gemini, WorkBuddy, Cursor, etc.) — even on the **same local machine** — use `orches sessions create` / `send` / `read` / `wait`.
+   - Do **not** spawn raw `codex exec`, `claude -p`, `gemini`, etc. directly in shell, and do **not** substitute an anonymous subagent when the user asked for a specific coding agent, a visible Agents Anywhere conversation, an existing named session, or another device.
+2. **Search and reuse named sessions before creating new ones.**
+   - If the user refers to an existing or named thread (e.g., "aa 审查", "review chat", "隔壁对话"), run `orches sessions --query "<name>"` first and send to that session instead of spawning duplicates.
+3. **Include clickable in-app `aa://` links in your replies.**
+   - `orches` prints ready-to-use `aa://...` (and `drive:/...`) links. Whenever referencing a session, device, or Cloud Drive file in your response, format it as a clickable Markdown link so the user can jump straight there on Web, Desktop, iOS, and Android:
+     - Session: `[Session Title](aa://sessions/<device_id>/<session_id>)` (percent-encode `:` as `%3A`)
+     - Device / tab: `[MacBook](aa://devices/<device_id>)`, `aa://devices/<device_id>?tab=previews`
+     - New chat / Orches / Settings / Help / Drive: `aa://new?device=<id>&cwd=<cwd>`, `aa://orches`, `aa://settings/<section>`, `aa://help/<slug>`, `drive:/...`
+4. **Discover before acting; respect read-only locks and approvals.**
+   - Verify readiness with `orches status`, then discover via `orches devices --presence online`, `orches agents <dev>`, and `orches projects <dev>`. Never guess device IDs, agent IDs, or project paths.
+   - Encrypted (E2EE) devices are excluded from Cloud `/mcp` by design (local `--local` works only if explicitly enabled on that host). Never ask for encryption keys.
+   - If `sessions read`/`wait` reports `Constraint: Read-only (locked_by_other_writer)`, do **not** call `sessions send`; summarize its state and offer to open a new session.
+   - If `Action required` lists pending approvals/questions, summarize them and confirm with the user before calling `orches sessions approve` unless pre-authorized.
+5. **Use safe stdin piping, `--wait`, and idempotent retries.**
+   - For multi-line or quote/backtick-heavy messages, ALWAYS pipe a single-quoted heredoc via `-` / `--stdin` (`orches sessions send s1 - <<'EOF' ... EOF`) or pass `--prompt-file <path>` on `create`. Never stuff rich text into shell args.
+   - Pass `-w/--wait --timeout 120` (or `orches sessions wait [session] --timeout 120`) instead of polling `sessions read` in a loop. On exit code `124` (timeout), wait again or report progress.
+   - If a `create`/`send` times out with uncertain delivery, retry with the printed `--idempotency-key req_...` / `--client-msg-id msg_...` (deduplicated for 15 min).
 
-Before acting, verify that `orches` is available and authenticated:
+## Fast Playbooks
 
+### 1. Preflight & Discover
 ```bash
 orches status
-```
-
-- If `orches` is not found in `PATH`, check `anywhere-cli orches status` or ask the user to install the CLI from **Agents Anywhere Desktop → Orches** (one-click install to PATH) or via `npm install -g anywhere-cli`.
-- If status reports `not signed in` or `local` only when cross-device access is needed, ask the user to sign in via **Agents Anywhere Desktop** or run `orches login` (pass `--server <url>` for self-hosted deployments; signs in with `full` access and shares credentials with Connector).
-
-## Core Principles
-
-1. **Discover before acting — never guess IDs or paths.**
-   - Run `orches devices --presence online` first to get authorized online device names/IDs.
-   - Run `orches agents <device>` and `orches projects <device>` before creating sessions or running commands.
-   - Encrypted (E2EE) devices are intentionally excluded from Cloud `/mcp` and never appear in cross-device cloud listings; on the local machine itself, `--local` / loopback Local MCP works only if the owner explicitly enabled local MCP in Device Settings. Never ask for encryption keys.
-
-2. **Prefer default Natural Language output and short session handles to keep context compact.**
-   - Filter `orches sessions` with `--agent`, `--cwd`, `--query`, `--state`, `--updated-after`, and `-n/--limit` / `--offset` (default 20). Never dump every session at once.
-   - `orches sessions` assigns stable short handles (`s1`, `s2`, …) and numbered indices (`1`, `2`, …) stored in `orches-cache.json`. You can address any session by:
-     - **Implicit last session**: after `read`, `wait`, `create`, or `send`, omit `<session>` altogether (e.g. `orches sessions send --stdin` or `orches sessions wait`).
-     - **Short handle**: `s1`, `s2`, … (recommended — stable across list refreshes).
-     - **List index**: `1`, `2`, … from the most recent `orches sessions` output.
-     - **ID prefix or title**: unique 8-char prefix (`antigravity:d916ffa1` or `d916ffa1`) or session title.
-     - **Write safety**: write commands (`send`, `stop`, `approve`, `files write`, `term write`) reject ambiguous targets and always echo the resolved device name, session title, short handle, and short ID.
-   - Use `orches sessions read [session]` with safe defaults (`--max-turns 6`, `--max-chars 24000`, tool details & thinking omitted). Paginate older history with `--before-turn <seq>`.
-   - Only pass `--include-tool-details` (with a small `--max-turns`, e.g. 2–3) when diagnosing a specific failing command or patch.
-   - Pass `--json` only when piping structured output into scripts or `jq` (`{ "ok": true, "data": ... }`; `--json` preserves full unshortened IDs).
-
-3. **Dispatch safely: use `--stdin` / `-` / `--prompt-file` for rich text, reuse idempotency keys on retry, and wait cleanly.**
-   - **Multi-line / quoted text**: NEVER stuff multi-line text, quotes, apostrophes, or backticks into shell arguments or `$(cat ...)`! Pipe a single-quoted heredoc via **`--stdin` or `-`** (`orches sessions send s1 - <<'EOF' ... EOF`, or omit `s1` for the last session), or pass **`--prompt-file <path>`** on `sessions create`.
-   - **Idempotent retries**: `sessions send` and `sessions create` automatically generate and print an idempotency key (`client_msg_id: msg_...` / `idempotency_key: req_...`). If a send or create call is interrupted or times out with uncertain delivery, inspect or retry with the **same** `--client-msg-id <key>` / `--idempotency-key <key>` — the server and Connector deduplicate within 15 minutes instead of creating duplicate turns or sessions.
-   - Pass `-p/--prompt "..."` (or `--prompt-file <path>` / `--stdin`) to `orches sessions create` to create a session and start turn 1 in a single call. Omit `-C/--cwd` only when the user wants a temporary scratch workspace.
-   - Pass `-w/--wait --timeout 120` on `sessions create` or `sessions send` (or call `orches sessions wait [session] --after-turn <seq> --timeout 30`) so you block cleanly until the turn settles (`idle`, `waiting`, `error`, or `read_only`).
-   - If `wait` exits with code `124` (timed out), either wait again or report intermediate progress — never spam `sessions read` in a tight loop.
-
-4. **Respect read-only locks (`locked_by_other_writer`).**
-   - When `sessions read` / `sessions wait` reports `Constraint: Read-only (locked_by_other_writer)` (for example another Codex CLI/app process holds the writer lock), **do not run `sessions send`**. Report the read-only state, summarize the latest turns, and offer to open a fresh session.
-
-5. **Handle pending approvals and questions safely.**
-   - When `Action required` lists pending approvals/questions, inspect each interaction's title, summary, and options.
-   - Unless the user explicitly pre-authorized answering approvals, summarize the pending request and confirm with the user before running `orches sessions approve`.
-   - Pass `--action <option_id>` (exact ID from the pending interaction's actions). For structured form questions pass `--answers '{"field":"value"}'`; for text feedback or denial explanation pass `--reason "..."`.
-
-6. **Choose the right file, Cloud Drive, shell, or terminal command.**
-   - Direct file work: `orches files ls`, `orches files search`, `orches files read` (bounded UTF-8 chunks; paginate via `--offset-bytes`, or `--all -o <local>`), and `orches files write`.
-   - Binary files return metadata only in `files read`. Use `orches drive save <device> <file_path>` (Cloud mode) to stream binaries, archives, screenshots, or reports directly to Cloud Drive and return a `drive:/...` reference.
-   - One-shot non-interactive commands (builds, tests, `git`, probes): prefer `orches exec <device> -C <dir> -- <command>`.
-   - Persistent interactive PTYs (dev servers, REPLs, SSH, TUI, or inspecting an existing user terminal): use `orches term ls/open/read/write/close`. Close temporary terminals you opened when finished unless the user wants them left running.
-
-## Playbooks
-
-### A. Summarize Recent Activity Across Devices / Projects
-```bash
-orches devices --presence online
-# Optional: save a default device (name or ID prefix) so you can omit <device> on later commands
-orches use macbook
-orches sessions --query "<keyword>" -n 20
-# Address by stable handle (s1), list index (1), ID prefix, or unique title:
-orches sessions read s1 --max-turns 6
-```
-Synthesize outcomes in plain language (refer to devices, projects, and session titles rather than dumping raw IDs).
-
-### B. Delegate a Coding Task End-to-End
-```bash
 orches devices --presence online
 orches agents <device>
 orches projects <device> --query "<repo>"
-# Short prompt inline, or use --prompt-file task.md / --stdin for multi-line prompts:
+```
+*(If `orches` is missing, try `anywhere-cli orches` or tell the user to install from **Agents Anywhere → Orches**; if not signed in, run `orches login`.)*
+
+### 2. Delegate to a New Agent Conversation (Same Machine or Remote)
+```bash
 orches sessions create <device> <agent> \
   -C "<project_cwd>" \
   -t "<concise title>" \
-  --prompt-file ./task.md \
-  --wait --timeout 120
-# If interrupted with uncertain delivery, retry with the printed --idempotency-key req_...
+  --stdin --wait --timeout 120 <<'EOF'
+<clear task instructions>
+EOF
 ```
-Handle the settled status:
-- `idle`: summarize the agent's result.
-- `waiting` (`Action required`): ask the user how to respond (or run `orches sessions approve` if pre-authorized), then run `orches sessions wait` (defaults to the last session).
-- Timed out (exit code `124`): either wait again or ask the user whether to keep waiting or run `orches sessions stop`.
+*(Pass `-m <model>` or `--selection key=val` when requested; omit `-C` only for temporary scratch tasks.)*
 
-### C. Follow Up on an Existing Session
+### 3. Find & Continue an Existing / Named Session
 ```bash
+orches sessions --query "<name or keyword>" -n 20
 orches sessions read s1 --max-turns 4
-# Check read-only constraints, pending interactions, and latest turn number.
-# Preferred for multi-line / quoted text (bash 3.2 safe; omit s1 to target the session you just read):
-orches sessions send - --delivery auto --wait --timeout 120 <<'EOF'
-Please check the failing test and keep quotes/`backticks` intact.
-EOF
-# If delivery is uncertain (network drop / timeout), retry safely with the printed key:
-orches sessions send s1 --client-msg-id msg_... --stdin <<'EOF'
-...
+# Address by short handle (s1), index (1), ID prefix, or omit to target the last session:
+orches sessions send s1 - --delivery auto --wait --timeout 120 <<'EOF'
+<follow-up instructions>
 EOF
 ```
+*(Use `--max-chars 50000 --role assistant` if a long assistant reply is truncated; use `--before-turn <seq>` to paginate older turns.)*
 
-### D. Inspect/Edit Files or Export Artifacts to Cloud Drive
+### 4. Files, Cloud Drive, One-Shot Shell & Persistent Terminals
 ```bash
+# Files & Cloud Drive
 orches files ls <device> "<path>"
 orches files search <device> "<cwd>" "<query>"
 orches files read <device> "<path>" --offset-bytes 0 --max-bytes 32768
-# Download a full text file cleanly with auto-pagination:
-orches files read <device> "<path>" --all -o ./downloaded.txt
 orches files write <device> "<path>" --from ./local-file.txt
-orches drive save <device> "<file_path>" --folder "/Exports"
-orches drive ls "/Exports"
-```
+orches drive save <device> "<file_path>" --folder "/Exports"   # returns drive:/...
 
-### E. One-Shot Shell vs Persistent Interactive Terminals
-```bash
-# One-shot non-interactive command (streams stdout/stderr and propagates exit code by default)
+# One-shot command (preferred for builds, tests, git, diagnostics)
 orches exec <device> -C "<cwd>" --timeout 30 -- git status -sb
 
-# Persistent interactive PTY (also visible in Workbench)
+# Persistent interactive PTY (dev servers, REPLs, TUI; close when done)
 orches term open <device> -C "<cwd>" -t "dev-server" --command "yarn dev"
-orches term read <device> <terminal_id> --mode screen --wait-ms 1000
-orches term write <device> <terminal_id> "help" --enter --wait-ms 600
-# Send Ctrl-C via generic call or escaped control byte:
-orches call terminal_write '{"device_id":"<id>","terminal_id":"<tid>","data":"\u0003","wait_ms":600}'
-orches term close <device> <terminal_id>
+orches term read <device> <tid> --mode screen --wait-ms 1000
+orches term write <device> <tid> "help" --enter --wait-ms 600
+orches term close <device> <tid>
 ```
 
-### F. Generic MCP Passthrough (Any Current or Future Tool)
-Because `orches` is a direct MCP proxy, you can inspect any tool's live schema and call it with JSON, `key=value` / `key:=json` pairs, `@file`, or stdin (`-`):
+### 5. Approvals & Raw MCP Passthrough
 ```bash
-orches tools
-orches tools create_session
-orches call list_devices presence=online limit:=10
-orches call <tool_name> '{"device_id":"..."}' --json
-echo '{"device_id":"..."}' | orches call <tool_name> - --json
+orches sessions approve s1 <approval_id> --action <option_id> [--answers '{...}'] [--reason "..."]
+orches sessions stop s1
+orches tools && orches call <tool_name> key=value --json
 ```
 
-## CLI ↔ MCP Quick Reference
+## Quick Command Map
 
-| Orches CLI Command | Underlying MCP Tool | Mode | Purpose |
-| --- | --- | --- | --- |
-| `orches devices` | `list_devices` | Read | List authorized normal-mode devices (excludes encrypted) |
-| `orches agents <dev>` | `list_agents` | Read | List enabled coding agents & ready/auth status |
-| `orches projects <dev>` | `list_projects` | Read | List registered project directories & `default_cwd` |
-| `orches sessions` | `list_sessions` | Read | Filter & paginate sessions across online devices |
-| `orches sessions read [dev] [session]` | `read_session` | Read | Context-bounded recent turns, lock state & approvals (accepts `s1`, `1`, prefix, title, or omit for last session) |
-| `orches sessions wait [dev] [session]` | `wait_session` | Read | Bounded wait until a running turn settles |
-| `orches sessions create [dev] <agent>` | `create_session` | Write | Create a session (`-p`, `--prompt-file`, `--stdin`, `--idempotency-key`, `--wait`) |
-| `orches sessions send [dev] [session] [text\|-]` | `send_message` | Write | Send a user message (`--stdin`/`-`, `--delivery`, `--client-msg-id`, `--wait`) |
-| `orches sessions stop [dev] [session]` | `stop_session` | Write | Interrupt an active turn |
-| `orches sessions approve [dev] [session] <aid>` | `answer_approval` | Write | Respond to pending approvals or form questions |
-| `orches files ls <dev> <path>` | `list_files` | Read | List directory entries on a device |
-| `orches files search <dev> <cwd> <query>` | `search_files` | Read | Search files by name (skips `node_modules`/`.git`) |
-| `orches files read <dev> <path>` | `read_file` | Read | Read bounded UTF-8 text slices (metadata for binary; `--all -o`) |
-| `orches files write <dev> <path>` | `write_file` | Write | Atomically write UTF-8 or base64 file content |
-| `orches drive ls [folder]` | `list_drive_files` | Read | List Cloud Drive folders/files & quota (Cloud) |
-| `orches drive save <dev> <file>` | `save_to_drive` | Write | Stream a device file to Cloud Drive (`drive:/...`) (Cloud) |
-| `orches exec <dev> -- <cmd>` | `run_shell` | Write | Run a one-shot non-interactive shell command |
-| `orches term ls <dev>` | `list_terminals` | Read | List active & recently exited persistent terminals |
-| `orches term open <dev>` | `open_terminal` | Write | Create a persistent interactive PTY terminal |
-| `orches term read <dev> <tid>` | `terminal_read` | Read | Read rendered screen text or ANSI-stripped delta |
-| `orches term write <dev> <tid> <data>` | `terminal_write` | Write | Send text or control keys to a persistent terminal |
-| `orches term close <dev> <tid>` | `close_terminal` | Write | Terminate a persistent terminal and its process tree |
-| `orches tools` / `orches call <tool> <json>` | `tools/list` / `tools/call` | Any | Direct MCP discovery and raw JSON tool passthrough |
+| Intent | Command |
+| --- | --- |
+| Devices / Agents / Projects | `orches devices` · `orches agents <dev>` · `orches projects <dev>` |
+| List / Read / Wait sessions | `orches sessions [-q Q] [-a AGENT]` · `orches sessions read [s1] [--max-turns N]` · `orches sessions wait [s1]` |
+| Create / Send / Stop / Approve | `orches sessions create <dev> <agent> ...` · `orches sessions send [s1] -` · `orches sessions stop [s1]` · `orches sessions approve [s1] <aid> --action <id>` |
+| Files / Cloud Drive | `orches files ls\|search\|read\|write` · `orches drive ls\|save` |
+| Shell / Terminals | `orches exec <dev> -C <dir> -- <cmd>` · `orches term ls\|open\|read\|write\|close` |
+| Default device / Skill | `orches use <dev>` · `orches skill status\|install` |
 
-For full parameter schemas, response shapes, and native MCP (Cloud OAuth 2.1 / Local Connector stdio) fallback configuration, read [references/tools.md](references/tools.md).
+For full 22-tool parameter schemas, clickable `aa://` link grammar, exit codes, and native MCP setup, read [references/tools.md](references/tools.md).

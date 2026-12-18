@@ -23,7 +23,8 @@ function EmbedDriveContent({ route }: { route: BridgeRoute }) {
   const serverUrl = activeAccount?.serverUrl ?? "/api/control"
 
   const rawPath = route.path ?? DRIVE_ROOT
-  const isDriveRef = rawPath.startsWith("drive:")
+  const isDriveRef = /^drive:/iu.test(rawPath)
+  const normalizedRef = isDriveRef ? `drive:${rawPath.slice(6)}` : rawPath
 
   const [folderPath, setFolderPath] = useState<string>(() =>
     isDriveRef ? DRIVE_ROOT : normalizeDrivePath(rawPath)
@@ -41,7 +42,7 @@ function EmbedDriveContent({ route }: { route: BridgeRoute }) {
     void (async () => {
       try {
         const resolved = await resolveDrivePath(serverUrl, await getFreshAccessToken(), {
-          ref: rawPath,
+          ref: normalizedRef,
         })
         if (!alive) return
         if (resolved.kind === "file" && resolved.file) {
