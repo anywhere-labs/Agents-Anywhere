@@ -4,6 +4,7 @@ import { ChatComposer, FloatingTopBar } from "../components/ConversationChrome";
 import { SidebarView } from "../components/SidebarView";
 import { AppStore, MainDestination, MergedSessionItem } from "../state/AppStore";
 import { AppMetrics, AppTheme } from "../theme/AppTheme";
+import { GlassTextureLayer } from "../uikit/GlassTextureLayer";
 import { LiquidGlassBackdropHub } from "../uikit/LiquidGlassBackdrop";
 import { EmbeddedWebController, EmbeddedWebHost } from "../web/EmbeddedWebHost";
 import { NewSessionView } from "./NewSessionView";
@@ -85,6 +86,18 @@ export struct MainShellPage {
   ];
 
   private density: number = 3.0;
+  private lastThemeDark: boolean = false;
+  private verifiedWebSurfaceId: string = "";
+
+  private syncDetailBackdropSource(): void {
+    const hub: LiquidGlassBackdropHub = LiquidGlassBackdropHub.getInstance();
+    const isWebDest: boolean = this.currentDestination().kind !== "newSession";
+    if (isWebDest && this.verifiedWebSurfaceId.length > 0) {
+      hub.setDirectSourceSurface("detail", this.verifiedWebSurfaceId);
+    } else {
+      hub.setDirectSourceSurface("detail", "");
+    }
+  }
 
   aboutToAppear(): void {
     this.webBridge.onChromeTitle = (title: string, subtitle: string) => {
@@ -117,11 +130,22 @@ export struct MainShellPage {
     this.webBridge.onContentScrollY = (scrollYVp: number) => {
       LiquidGlassBackdropHub.getInstance().notifyScrollPosition("detail", scrollYVp);
     };
+    this.webBridge.onContentDirty = () => {
+      LiquidGlassBackdropHub.getInstance().notifyContentDirty("detail");
+    };
+    this.webBridge.onSurfaceIdReady = (surfaceId: string) => {
+      this.verifiedWebSurfaceId = surfaceId;
+      this.syncDetailBackdropSource();
+    };
+    this.webBridge.onTouchInteraction = (durationMs: number) => {
+      LiquidGlassBackdropHub.getInstance().wakeUnifiedPump("detail", durationMs);
+    };
+    this.lastThemeDark = this.isDark();
     LiquidGlassBackdropHub.getInstance().registerHost(
       "detail",
       "aa_detail_backdrop",
       this.getUIContext(),
-      this.isDark(),
+      this.lastThemeDark,
     );
     try {
       this.density = Math.max(1.0, this.getUIContext().vp2px(1));
@@ -142,9 +166,11 @@ export struct MainShellPage {
   }
 
   private onThemeOrStoreChanged(): void {
-    const hub: LiquidGlassBackdropHub = LiquidGlassBackdropHub.getInstance();
-    hub.updateHostTheme("detail", this.isDark());
-    hub.scheduleSettleCaptures("detail");
+    const darkNow: boolean = this.isDark();
+    if (darkNow !== this.lastThemeDark) {
+      this.lastThemeDark = darkNow;
+      LiquidGlassBackdropHub.getInstance().updateHostTheme("detail", darkNow);
+    }
   }
 
   private isDark(): boolean {
@@ -308,6 +334,7 @@ export struct MainShellPage {
     this.webBridge.sendRoute(dest);
     const hub: LiquidGlassBackdropHub = LiquidGlassBackdropHub.getInstance();
     hub.resetScrollAnchor("detail");
+    this.syncDetailBackdropSource();
     hub.scheduleSettleCaptures("detail");
   }
 
@@ -417,7 +444,15 @@ export struct MainShellPage {
         const w: number = typeof newArea.width === "number" ? newArea.width : 0;
         const h: number = typeof newArea.height === "number" ? newArea.height : 0;
         LiquidGlassBackdropHub.getInstance().updateHostGeometry("detail", ox, oy, w, h, d);
-        LiquidGlassBackdropHub.getInstance().requestCapture("detail");
+      })
+
+      // Single unified full-screen XComponent(TEXTURE) rendering ArkWeb Draw 0 + 0.25x Top/Bottom SoftEdge +
+      // ALL Top/Bottom Liquid Glass controls in ONE atomic eglSwapBuffers pass (0.000ms relative lag!).
+      GlassTextureLayer({
+        slotId: "detail",
+        layerId: "detail_unified",
+        fillParent: true,
+        unified: true,
       })
 
       FloatingTopBar({
@@ -436,6 +471,7 @@ export struct MainShellPage {
         topInsetVp: this.topInsetVp,
         isDark: this.isDark(),
         backdropSlot: "detail",
+        surfaceLayerId: "detail_unified",
         onToggleSidebar: () => {
           this.setDrawerOpen(!this.drawerOpen);
         },
@@ -489,6 +525,7 @@ export struct MainShellPage {
             keyboardVp: this.keyboardVp,
             isDark: this.isDark(),
             backdropSlot: "detail",
+            surfaceLayerId: "detail_unified",
             onSend: () => {
               this.sendChatMessage();
             },

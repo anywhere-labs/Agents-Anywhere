@@ -1074,6 +1074,8 @@ export struct SidebarView {
                 .onClick(() => {
                   if (this.isIsolatedDevice(device)) {
                     this.drillDeviceId = device.id;
+                    LiquidGlassBackdropHub.getInstance().resetScrollAnchor("sidebar");
+                    LiquidGlassBackdropHub.getInstance().scheduleSettleCaptures("sidebar");
                   } else {
                     this.onSelectDestination(MainDestination.device(device.id));
                   }
@@ -1191,12 +1193,14 @@ export struct SidebarView {
     .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.Spring)
     .onDidScroll((_xOffset: number, _yOffset: number) => {
+      let rawY: number = 0;
       try {
-        this.homeScrollYVp = Math.max(0, this.homeScroller.currentOffset().yOffset);
+        rawY = this.homeScroller.currentOffset().yOffset;
+        this.homeScrollYVp = Math.max(0, rawY);
       } catch (_e) {
         // ignore
       }
-      LiquidGlassBackdropHub.getInstance().notifyScrollPosition("sidebar", this.homeScrollYVp);
+      LiquidGlassBackdropHub.getInstance().notifyScrollPosition("sidebar", rawY);
     })
   }
 
@@ -1225,6 +1229,8 @@ export struct SidebarView {
         .alignItems(VerticalAlign.Center)
         .onClick(() => {
           this.drillDeviceId = "";
+          LiquidGlassBackdropHub.getInstance().resetScrollAnchor("sidebar");
+          LiquidGlassBackdropHub.getInstance().scheduleSettleCaptures("sidebar");
         })
 
         if (this.drillDevice() !== null) {
@@ -1399,12 +1405,14 @@ export struct SidebarView {
     .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.Spring)
     .onDidScroll((_xOffset: number, _yOffset: number) => {
+      let rawY: number = 0;
       try {
-        this.drillScrollYVp = Math.max(0, this.drillScroller.currentOffset().yOffset);
+        rawY = this.drillScroller.currentOffset().yOffset;
+        this.drillScrollYVp = Math.max(0, rawY);
       } catch (_e) {
         // ignore
       }
-      LiquidGlassBackdropHub.getInstance().notifyScrollPosition("sidebar", this.drillScrollYVp);
+      LiquidGlassBackdropHub.getInstance().notifyScrollPosition("sidebar", rawY);
     })
   }
 
@@ -1446,7 +1454,6 @@ export struct SidebarView {
         const w: number = typeof newArea.width === "number" ? newArea.width : 0;
         const h: number = typeof newArea.height === "number" ? newArea.height : 0;
         LiquidGlassBackdropHub.getInstance().updateHostGeometry("sidebar", ox, oy, w, h, d);
-        LiquidGlassBackdropHub.getInstance().requestCapture("sidebar");
       })
 
       // Top dual-scale `.soft` edge blur + floating `AAWordmark(24)` (`SidebarEdgePolicy`: 0 alpha at scrollY=0!)

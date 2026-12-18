@@ -5,6 +5,7 @@ import { SessionAgentBadge } from "./DeviceStatusIcon";
 import { AppMetrics, AppTheme } from "../theme/AppTheme";
 import { AppGlassCircleButton } from "../uikit/GlassButtons";
 import { GlassKind } from "../uikit/GlassMaterial";
+import { GlassTextureLayer } from "../uikit/GlassTextureLayer";
 import { LiquidGlassCircleFrame, LiquidGlassContainer } from "../uikit/LiquidGlassSurface";
 import { SoftEdgeOverlay } from "../uikit/SoftEdgeOverlay";
 
@@ -14,10 +15,13 @@ export { ChatComposer } from "./ChatComposer";
  * Page 3 (Top Floating Liquid Glass NavBar + Soft Edge) — 1:1 port of
  * `ios-v3/AgentsAnywhere/Conversation/ConversationChrome.swift` (`PageLeadingTitleView`)
  * & `android-v3/ui-kit/GlassToolbarGroup`:
+ * - Backed by a single shared transparent `XComponent(TEXTURE)` (`detail_top`) rendering
+ *   Top `IOSSoftEdge` + all circular/pill Liquid Glass buttons (`Shadow + Interior.agsl + PressGlow + Rim.agsl`)
+ *   in ONE zero-readback GPU pass!
  * - Left `44vp` circular Liquid Glass sidebar trigger
- * - Brand `AAWordmark(24)` on NewSession, OR `SessionAgentBadge` (Agent SVG + 6vp device color dot)
- *   + single-line bold title + secondary subtitle on Conversation / Device / Drive
- * - Right `44vp` circular Liquid Glass button or merged pill `GlassToolbarGroup` (`panel.bottom` + `ellipsis`)
+ * - Brand `AAWordmark(24)` on NewSession, OR `SessionAgentBadge` + title/subtitle on Chat,
+ *   OR clean blank middle on Device / Cloud Drive
+ * - Right `44vp` circular Liquid Glass button or merged pill `GlassToolbarGroup`
  */
 @Component
 export struct FloatingTopBar {
@@ -36,10 +40,22 @@ export struct FloatingTopBar {
   @Prop topInsetVp: number = 44;
   @Prop isDark: boolean = false;
   @Prop backdropSlot: string = "";
+  @Prop surfaceLayerId: string = "";
 
   onToggleSidebar: () => void = () => {};
   onTriggerAction: (actionId: string) => void = () => {};
   onOpenSettings: () => void = () => {};
+
+  private resolvedLayerId(): string {
+    if (this.surfaceLayerId.length > 0) {
+      return this.surfaceLayerId;
+    }
+    return this.backdropSlot.length > 0 ? (this.backdropSlot + "_top") : "";
+  }
+
+  private topEdgeHeightVp(): number {
+    return this.topInsetVp + AppMetrics.TOOLBAR_HEIGHT + AppMetrics.TOP_EDGE_SKIRT;
+  }
 
   private symbolName(symbol: string): string {
     if (symbol === "slider.horizontal.2" || symbol === "sliders.horizontal") {
@@ -94,14 +110,23 @@ export struct FloatingTopBar {
 
   build() {
     Stack({ alignContent: Alignment.Top }) {
+      // Mount own local layer only if parent didn't supply a unified shared layer
+      if (this.backdropSlot.length > 0 && this.surfaceLayerId.length === 0) {
+        GlassTextureLayer({
+          slotId: this.backdropSlot,
+          layerId: this.resolvedLayerId(),
+          layerHeightVp: this.topEdgeHeightVp(),
+        })
+      }
+
       SoftEdgeOverlay({
         edge: "top",
-        totalHeightVp: this.topInsetVp + AppMetrics.TOOLBAR_HEIGHT + AppMetrics.TOP_EDGE_SKIRT,
+        totalHeightVp: this.topEdgeHeightVp(),
         safeInsetVp: this.topInsetVp,
-        safePlateauRatio:
-          this.topInsetVp / (this.topInsetVp + AppMetrics.TOOLBAR_HEIGHT + AppMetrics.TOP_EDGE_SKIRT),
+        safePlateauRatio: this.topInsetVp / this.topEdgeHeightVp(),
         isDark: this.isDark,
         backdropSlot: this.backdropSlot,
+        surfaceLayerId: this.resolvedLayerId(),
       })
 
       Row({ space: 10 }) {
@@ -112,6 +137,7 @@ export struct FloatingTopBar {
             diameter: AppMetrics.TOOLBAR_BUTTON_DIAMETER,
             isDark: this.isDark,
             backdropSlot: this.backdropSlot,
+            surfaceLayerId: this.resolvedLayerId(),
             onPress: () => this.onToggleSidebar(),
           })
         }
@@ -119,6 +145,7 @@ export struct FloatingTopBar {
         if (this.showWordmark) {
           AAWordmark({ wordSize: 24, isDark: this.isDark })
             .layoutWeight(1)
+            .hitTestBehavior(HitTestMode.None)
         } else if (this.showTitle) {
           Row({ space: 9 }) {
             if (this.showIdentityMark && this.agentId.length > 0) {
@@ -153,9 +180,11 @@ export struct FloatingTopBar {
           }
           .layoutWeight(1)
           .alignItems(VerticalAlign.Center)
+          .hitTestBehavior(HitTestMode.None)
         } else {
           // Device & Cloud Drive pages render their own in-page header (1:1 iOS `syncTitleView(nil)`)
           Blank()
+            .hitTestBehavior(HitTestMode.None)
         }
 
         if (this.showAccountAvatar) {
@@ -163,6 +192,7 @@ export struct FloatingTopBar {
             diameter: AppMetrics.TOOLBAR_BUTTON_DIAMETER,
             isDark: this.isDark,
             backdropSlot: this.backdropSlot,
+            surfaceLayerId: this.resolvedLayerId(),
             onPress: () => this.onOpenSettings(),
           }) {
             Column() {
@@ -187,6 +217,7 @@ export struct FloatingTopBar {
             disabledBtn: this.actions[0].disabled,
             isDark: this.isDark,
             backdropSlot: this.backdropSlot,
+            surfaceLayerId: this.resolvedLayerId(),
             onPress: () => this.onTriggerAction(this.actions[0].id),
           })
         } else if (this.actions.length > 1) {
@@ -197,6 +228,7 @@ export struct FloatingTopBar {
             interactive: true,
             fillWidth: false,
             backdropSlot: this.backdropSlot,
+            surfaceLayerId: this.resolvedLayerId(),
           }) {
             Row({ space: 4 }) {
               this.buildGroupActionButtons()
@@ -215,7 +247,9 @@ export struct FloatingTopBar {
         bottom: 8,
       })
       .alignItems(VerticalAlign.Center)
+      .hitTestBehavior(HitTestMode.Transparent)
     }
     .width("100%")
+    .hitTestBehavior(HitTestMode.Transparent)
   }
 }

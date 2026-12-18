@@ -30,9 +30,10 @@ class SoftEdgeDrawModifier extends DrawModifier {
 
 /**
  * 1:1 port of iOS 27.2 `scrollEdgeEffectStyle(.soft)` and `android-v3/ui-kit/SoftEdge.kt` (`IOSSoftEdge`):
- * - Double-buffered quarter-resolution (`0.25×`) off-thread GLES 3.00 dual-scale progressive blur
- *   (`σ_core = 2.5vp` + `σ_halo = 30.0vp` + breathing cosine S-curve scrim) batched with Liquid Glass controls!
- * - Zero UI-thread GL stalls and automatic scroll-offset prediction.
+ * - When `surfaceLayerId` is bound to a shared transparent `XComponent(TEXTURE)`: renders directly in the
+ *   SAME zero-readback GPU pass as the glass controls (`0 glReadPixels`, `0 PixelMaps`!).
+ * - Fallback: double-buffered `0.25×` off-thread GLES 3.00 dual-scale progressive blur
+ *   (`σ_core = 2.5vp` + `σ_halo = 30.0vp` + breathing cosine S-curve scrim).
  */
 @Component
 export struct SoftEdgeOverlay {
@@ -43,9 +44,11 @@ export struct SoftEdgeOverlay {
   @Prop @Watch("onParamsChanged") isDark: boolean = false;
   @Prop @Watch("onParamsChanged") surfaceHex: string = "";
   @Prop @Watch("onSlotChanged") backdropSlot: string = "";
+  @Prop @Watch("onSlotChanged") surfaceLayerId: string = "";
   @Prop @Watch("onParamsChanged") visibilityAlpha: number = 1.0;
 
   @State private hasLiveBlur: boolean = false;
+  @State private usingSurfaceLayer: boolean = false;
   private density: number = 3.0;
   private subscribedSlot: string = "";
   private readonly edgeModifier: SoftEdgeDrawModifier = new SoftEdgeDrawModifier();
@@ -60,6 +63,13 @@ export struct SoftEdgeOverlay {
     } catch (_e) {
       this.density = 3.0;
     }
+    this.edgeTarget.onSurfaceModeChanged = (usingSurf: boolean) => {
+      this.usingSurfaceLayer = usingSurf && this.surfaceLayerId.length > 0;
+      if (this.usingSurfaceLayer && this.hasLiveBlur) {
+        this.edgeModifier.setPixelMap(null);
+        this.hasLiveBlur = false;
+      }
+    };
     this.syncTargetParams();
     this.attachSlot();
   }
@@ -69,6 +79,7 @@ export struct SoftEdgeOverlay {
     this.edgeModifier.setPixelMap(null);
     this.edgeTarget.releaseBuffers();
     this.hasLiveBlur = false;
+    this.usingSurfaceLayer = false;
   }
 
   private baseRgbHex(): string {
@@ -90,6 +101,7 @@ export struct SoftEdgeOverlay {
     this.edgeTarget.scrimG = isNaN(g) ? (this.isDark ? 0 : 1) : g;
     this.edgeTarget.scrimB = isNaN(b) ? (this.isDark ? 0 : 1) : b;
     this.edgeTarget.visibilityAlpha = this.visibilityAlpha;
+    this.edgeTarget.surfaceLayerId = this.surfaceLayerId;
     this.edgeTarget.safeInsetPx =
       this.safeInsetVp >= 0
         ? this.safeInsetVp * this.density
@@ -99,12 +111,22 @@ export struct SoftEdgeOverlay {
 
   private attachSlot(): void {
     if (this.subscribedSlot === this.backdropSlot) {
+      if (this.backdropSlot.length > 0 && this.surfaceLayerId.length > 0) {
+        this.usingSurfaceLayer = LiquidGlassBackdropHub.getInstance().isSurfaceLayerReady(
+          this.backdropSlot,
+          this.surfaceLayerId,
+        );
+      } else {
+        this.usingSurfaceLayer = false;
+      }
       return;
     }
     this.detachSlot();
     if (this.backdropSlot.length > 0) {
       this.subscribedSlot = this.backdropSlot;
       LiquidGlassBackdropHub.getInstance().registerSoftEdge(this.backdropSlot, this.edgeTarget);
+    } else {
+      this.usingSurfaceLayer = false;
     }
   }
 
@@ -129,6 +151,9 @@ export struct SoftEdgeOverlay {
       if (this.hasLiveBlur) {
         this.edgeModifier.setPixelMap(null);
         this.hasLiveBlur = false;
+      }
+      if (this.usingSurfaceLayer && this.subscribedSlot.length > 0) {
+        LiquidGlassBackdropHub.getInstance().requestFastRedraw(this.subscribedSlot);
       }
       return;
     }
@@ -190,7 +215,15 @@ export struct SoftEdgeOverlay {
   }
 
   build() {
-    if (this.hasLiveBlur) {
+    if (this.usingSurfaceLayer) {
+      // Zero-readback XComponent(TEXTURE) underneath renders dual-scale SoftEdge directly!
+      Column()
+        .width("100%")
+        .height(this.totalHeightVp)
+        .backgroundColor(Color.Transparent)
+        .hitTestBehavior(HitTestMode.None)
+        .onAreaChange((_oldArea: Area, newArea: Area) => this.handleAreaChange(newArea))
+    } else if (this.hasLiveBlur) {
       Column()
         .width("100%")
         .height(this.totalHeightVp)

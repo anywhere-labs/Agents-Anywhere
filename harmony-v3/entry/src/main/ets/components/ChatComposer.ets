@@ -12,6 +12,7 @@ import { AppStore } from "../state/AppStore";
 import { AppMetrics, AppTheme } from "../theme/AppTheme";
 import { GlassCapsule } from "../uikit/GlassButtons";
 import { GlassKind } from "../uikit/GlassMaterial";
+import { GlassTextureLayer } from "../uikit/GlassTextureLayer";
 import { LiquidGlassCircleFrame, LiquidGlassContainer } from "../uikit/LiquidGlassSurface";
 import { SoftEdgeOverlay } from "../uikit/SoftEdgeOverlay";
 
@@ -58,6 +59,7 @@ export struct ChatComposer {
   @Prop keyboardVp: number = 0;
   @Prop isDark: boolean = false;
   @Prop backdropSlot: string = "";
+  @Prop surfaceLayerId: string = "";
   @StorageLink("aa_store_rev") storeRev: number = 0;
 
   onSend: () => void = () => {};
@@ -88,6 +90,32 @@ export struct ChatComposer {
 
   private bottomPad(): number {
     return this.keyboardVp > 0 ? this.keyboardVp + 10 : Math.max(12, this.bottomInsetVp);
+  }
+
+  private bottomLayerId(): string {
+    if (this.surfaceLayerId.length > 0) {
+      return this.surfaceLayerId;
+    }
+    return this.backdropSlot.length > 0 ? (this.backdropSlot + "_bottom") : "";
+  }
+
+  /**
+   * Compact fixed-height transparent XComponent(TEXTURE) surface covering SoftEdge + Composer +
+   * Scroll-to-Bottom + Slash Popover + shadows (lifted cleanly above the system keyboard via margin
+   * so we never shade pixels hidden behind the keyboard or reallocate EGLSurface during 240ms morph!).
+   */
+  private bottomLayerHeightVp(): number {
+    const safeBase: number = this.keyboardVp > 0 ? 12 : Math.max(12, this.bottomInsetVp);
+    return safeBase + 250;
+  }
+
+  private bottomSoftEdgeHeightVp(): number {
+    const safeBase: number = this.keyboardVp > 0 ? 10 : Math.max(12, this.bottomInsetVp);
+    return safeBase + (this.isExpanded() ? 132 : 82);
+  }
+
+  private bottomSoftEdgeSafeInsetVp(): number {
+    return this.keyboardVp > 0 ? 10 : Math.max(12, this.bottomInsetVp);
   }
 
   private currentModel(): ModelOptionItem {
@@ -474,6 +502,7 @@ export struct ChatComposer {
       interactive: false,
       fillWidth: true,
       backdropSlot: this.backdropSlot,
+      surfaceLayerId: this.bottomLayerId(),
     }) {
       Column({ space: 2 }) {
         ForEach(
@@ -539,14 +568,26 @@ export struct ChatComposer {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
+      // Mount own local layer only if parent didn't supply a unified shared layer
+      if (this.backdropSlot.length > 0 && this.surfaceLayerId.length === 0) {
+        GlassTextureLayer({
+          slotId: this.backdropSlot,
+          layerId: this.bottomLayerId(),
+          layerHeightVp: this.bottomLayerHeightVp(),
+        })
+          .margin({ bottom: this.keyboardVp })
+      }
+
       SoftEdgeOverlay({
         edge: "bottom",
-        totalHeightVp: this.bottomPad() + (this.isExpanded() ? 132 : 82),
-        safeInsetVp: this.bottomPad(),
+        totalHeightVp: this.bottomSoftEdgeHeightVp(),
+        safeInsetVp: this.bottomSoftEdgeSafeInsetVp(),
         safePlateauRatio: 0.34,
         isDark: this.isDark,
         backdropSlot: this.backdropSlot,
+        surfaceLayerId: this.bottomLayerId(),
       })
+        .margin({ bottom: this.keyboardVp })
 
       Column({ space: 8 }) {
         // Floating Scroll-to-Bottom Liquid Glass Pill (1:1 iOS `TodoDockPill.swift`)
@@ -557,6 +598,7 @@ export struct ChatComposer {
             horizontalPadVp: 14,
             interactive: true,
             backdropSlot: this.backdropSlot,
+            surfaceLayerId: this.bottomLayerId(),
           }) {
             Row({ space: 5 }) {
               AppSymbol({
@@ -592,6 +634,7 @@ export struct ChatComposer {
               interactive: false,
               fillWidth: true,
               backdropSlot: this.backdropSlot,
+              surfaceLayerId: this.bottomLayerId(),
             }) {
               this.buildCardInner()
             }
@@ -624,6 +667,7 @@ export struct ChatComposer {
                 isDark: this.isDark,
                 emitClick: false,
                 backdropSlot: this.backdropSlot,
+                surfaceLayerId: this.bottomLayerId(),
               }) {
                 AppSymbol({
                   name: "plus",
@@ -636,13 +680,15 @@ export struct ChatComposer {
           }
         }
         .width("100%")
+        .hitTestBehavior(HitTestMode.Transparent)
       }
       .width("100%")
       .padding({ left: 14, right: 14, bottom: this.bottomPad() })
       .alignItems(HorizontalAlign.Center)
-      .hitTestBehavior(HitTestMode.Default)
+      .hitTestBehavior(HitTestMode.Transparent)
     }
     .width("100%")
+    .hitTestBehavior(HitTestMode.Transparent)
     .bindSheet($$this.showOptionsSheet, this.buildOptionsSheetContent(), {
       detents: [SheetSize.MEDIUM, SheetSize.LARGE],
       dragBar: true,

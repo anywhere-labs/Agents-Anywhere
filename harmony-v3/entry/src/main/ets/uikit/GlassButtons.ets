@@ -240,6 +240,7 @@ export struct AppGlassCircleButton {
   @Prop isDark: boolean = false;
   @Prop staticBackdrop: boolean = false;
   @Prop backdropSlot: string = "";
+  @Prop surfaceLayerId: string = "";
   @Prop frost: number = 0.50;
   onPress: () => void = () => {};
 
@@ -257,6 +258,7 @@ export struct AppGlassCircleButton {
       disabledBtn: this.disabledBtn,
       staticBackdrop: this.staticBackdrop,
       backdropSlot: this.backdropSlot,
+      surfaceLayerId: this.surfaceLayerId,
       frost: this.frost,
       onPress: () => {
         this.onPress();
@@ -281,6 +283,7 @@ export struct GlassCapsule {
   @Prop horizontalPadVp: number = 14;
   @Prop interactive: boolean = false;
   @Prop backdropSlot: string = "";
+  @Prop surfaceLayerId: string = "";
   @Prop frost: number = 0.50;
   @BuilderParam content: () => void;
 
@@ -301,6 +304,7 @@ export struct GlassCapsule {
         fillWidth: false,
         staticBackdrop: false,
         backdropSlot: this.backdropSlot,
+        surfaceLayerId: this.surfaceLayerId,
         frost: this.frost,
       }) {
         Row() {

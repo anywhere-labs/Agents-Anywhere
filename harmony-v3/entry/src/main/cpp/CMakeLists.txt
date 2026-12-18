@@ -16,6 +16,7 @@ target_link_libraries(liquid_glass PUBLIC
     libace_napi.z.so
     libhilog_ndk.z.so
     libpixelmap.so
+    libnative_window.so
     libEGL.so
     libGLESv3.so
     m

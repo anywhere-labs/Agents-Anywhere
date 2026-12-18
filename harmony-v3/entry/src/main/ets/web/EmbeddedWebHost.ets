@@ -1,4 +1,5 @@
-import { pasteboard } from "@kit.BasicServicesKit";
+import { pasteboard, systemDateTime } from "@kit.BasicServicesKit";
+import { image } from "@kit.ImageKit";
 import { hilog } from "@kit.PerformanceAnalysisKit";
 import { vibrator } from "@kit.SensorServiceKit";
 import { webview } from "@kit.ArkWeb";
@@ -14,6 +15,7 @@ import {
 import { JsonObject, JsonValue, ServerStream } from "meshcall";
 import { AppStore, MainDestination } from "../state/AppStore";
 import { AppTheme } from "../theme/AppTheme";
+import { LiquidGlassBackdropHub } from "../uikit/LiquidGlassBackdrop";
 
 const LOG_DOMAIN: number = 0xAA03;
 const LOG_TAG: string = "AAWebBridge";
@@ -177,6 +179,26 @@ export class EmbeddedWebController {
   public onWebReady: () => void = () => {};
   public onContentVisualUpdate: (isMotion: boolean) => void = () => {};
   public onContentScrollY: (scrollYVp: number) => void = () => {};
+  public onContentDirty: () => void = () => {};
+  public onSurfaceIdReady: (surfaceId: string) => void = () => {};
+  public onTouchInteraction: (durationMs: number) => void = () => {};
+  private probedSurface: boolean = false;
+  private cachedSurfaceId: string = "";
+
+  public getWebSurfaceId(): string {
+    if (this.cachedSurfaceId.length > 0) {
+      return this.cachedSurfaceId;
+    }
+    try {
+      const sid: string = this.webController.getSurfaceId();
+      if (sid.length > 0) {
+        this.cachedSurfaceId = sid;
+      }
+    } catch (_e) {
+      // Not initialized yet
+    }
+    return this.cachedSurfaceId;
+  }
 
   public constructor() {
     this.outbound = new BridgeOutboundQueue((payloadJson: string) => {
@@ -233,26 +255,73 @@ export class EmbeddedWebController {
     }
   }
 
-  public installScrollTickObserver(): void {
+  /**
+   * Observes DOM content mutations & layout resizes inside `[data-embed-thread]` (streaming markdown,
+   * images loading, code blocks expanding) and sends rAF-coalesced `ui.content_dirty` signals.
+   * Global scrolling is tracked exclusively by native `Web.onScroll` (in vp) to avoid duplicate
+   * conflicting CSS-px vs vp scroll races!
+   */
+  public installContentDirtyObserver(): void {
     const script: string =
-      "(function(){if(window.__aaHmScrollHook)return;window.__aaHmScrollHook=true;" +
-      "var scheduled=false;var lastY=-1;" +
-      "function tick(){scheduled=false;if(window.AndroidAA&&window.AndroidAA.postMessage){" +
-      "try{window.AndroidAA.postMessage(JSON.stringify({v:3,type:'ui.scroll_tick',scroll_y:lastY}));}catch(e){}}}" +
-      "window.addEventListener('scroll',function(ev){" +
-      "var t=ev&&ev.target;var y=0;" +
-      "if(t===document||t===window){y=window.scrollY||document.documentElement.scrollTop||0;}" +
-      "else if(t&&t.scrollHeight>t.clientHeight+2&&typeof t.scrollTop==='number'){y=t.scrollTop;}" +
-      "else{return;}" +
-      "if(Math.abs(y-lastY)<0.25)return;" +
-      "lastY=y;if(!scheduled){scheduled=true;requestAnimationFrame(tick);}" +
-      "},{passive:true,capture:true});" +
+      "(function(){if(window.__aaHmContentObserver)return;window.__aaHmContentObserver=true;" +
+      "var scheduled=false;" +
+      "function notify(){scheduled=false;if(window.AndroidAA&&window.AndroidAA.postMessage){" +
+      "try{window.AndroidAA.postMessage(JSON.stringify({v:3,type:'ui.content_dirty'}));}catch(e){}}}" +
+      "function markDirty(){if(!scheduled){scheduled=true;requestAnimationFrame(notify);}}" +
+      "var root=document.querySelector('[data-embed-thread]')||document.body||document.documentElement;" +
+      "if(typeof MutationObserver==='function'&&root){" +
+      "new MutationObserver(markDirty).observe(root,{childList:true,characterData:true,subtree:true});}" +
+      "if(typeof ResizeObserver==='function'&&root){" +
+      "new ResizeObserver(markDirty).observe(root);}" +
       "})();";
     try {
       this.webController.runJavaScript(script);
     } catch (_e) {
       // Ignore if web page not ready yet
     }
+  }
+
+  /**
+   * One-shot runtime capability probe for ArkWeb `getSurfaceId()` -> `GetLastFlushedBufferV2` / `EGLImageKHR`
+   * and `image.createPixelMapFromSurface(surfaceId, region)` latency.
+   */
+  public probeArkWebSurfaceOnce(): void {
+    if (this.probedSurface) {
+      return;
+    }
+    this.probedSurface = true;
+    setTimeout(() => {
+      try {
+        const sid: string = this.getWebSurfaceId();
+        if (sid.length === 0) {
+          hilog.info(LOG_DOMAIN, LOG_TAG, "ArkWeb getSurfaceId returned empty string");
+          return;
+        }
+        LiquidGlassBackdropHub.getInstance()
+          .probeSurfaceBuffer(sid)
+          .then((res: string) => {
+            hilog.info(LOG_DOMAIN, LOG_TAG, "ArkWeb surfaceId=%{public}s nativeProbe=%{public}s", sid, res);
+            if (res.startsWith("ok:") && res.includes("eglImg=1") && res.includes("extProg=1")) {
+              this.onSurfaceIdReady(sid);
+            }
+          })
+          .catch(() => {});
+
+        const t0: number = systemDateTime.getUptime(systemDateTime.TimeType.ACTIVE, false);
+        image
+          .createPixelMapFromSurface(sid, { x: 0, y: 0, size: { width: 640, height: 320 } })
+          .then((pm: image.PixelMap) => {
+            const dt: number = systemDateTime.getUptime(systemDateTime.TimeType.ACTIVE, false) - t0;
+            hilog.info(LOG_DOMAIN, LOG_TAG, "ArkWeb createPixelMapFromSurface(640x320) ok in %{public}dms", Math.round(dt));
+            pm.release().catch(() => {});
+          })
+          .catch((err: Error) => {
+            hilog.info(LOG_DOMAIN, LOG_TAG, "ArkWeb createPixelMapFromSurface failed: %{public}s", String(err));
+          });
+      } catch (err) {
+        hilog.info(LOG_DOMAIN, LOG_TAG, "ArkWeb surface probe threw: %{public}s", String(err));
+      }
+    }, 350);
   }
 
   public sendInsets(insets: BridgeInsets): void {
@@ -469,16 +538,10 @@ export class EmbeddedWebController {
     if (msgType === "scroll_state") {
       const atBottom: boolean = obj.get("at_bottom")?.asBool() ?? true;
       this.onScrollAtBottom(atBottom);
-      this.onContentVisualUpdate(true);
       return;
     }
-    if (msgType === "ui.scroll_tick") {
-      const sy: number | undefined = obj.get("scroll_y")?.asNumber();
-      if (sy !== undefined && isFinite(sy)) {
-        this.onContentScrollY(sy);
-      } else {
-        this.onContentVisualUpdate(true);
-      }
+    if (msgType === "ui.content_dirty") {
+      this.onContentDirty();
       return;
     }
     if (msgType === "haptic") {
@@ -824,7 +887,8 @@ export struct EmbeddedWebHost {
         .onPageEnd(() => {
           const store: AppStore = AppStore.getInstance();
           this.bridge.applyCanvasBackground(store.isDarkEffective());
-          this.bridge.installScrollTickObserver();
+          this.bridge.installContentDirtyObserver();
+          this.bridge.probeArkWebSurfaceOnce();
           this.bridge.sendTheme(
             store.isDarkEffective(),
             store.locale,
@@ -841,7 +905,10 @@ export struct EmbeddedWebHost {
           }
         })
         .onTouch((event: TouchEvent) => {
-          if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+          if (event.type === TouchType.Down || event.type === TouchType.Move) {
+            this.bridge.onTouchInteraction(450);
+          } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+            this.bridge.onTouchInteraction(1000);
             this.bridge.onContentVisualUpdate(true);
           }
         })

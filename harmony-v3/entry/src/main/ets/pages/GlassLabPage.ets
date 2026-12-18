@@ -27,6 +27,9 @@ export struct GlassLabPage {
     this.backendText = hub.getBackendInfo();
     hub.registerHost("glasslab", "aa_glasslab_backdrop", this.getUIContext(), this.isDark);
     hub.scheduleSettleCaptures("glasslab");
+    setTimeout(() => {
+      this.backendText = hub.getBackendInfo();
+    }, 220);
   }
 
   aboutToDisappear(): void {
@@ -180,11 +183,10 @@ export struct GlassLabPage {
         const w: number = typeof newArea.width === "number" ? newArea.width : 0;
         const h: number = typeof newArea.height === "number" ? newArea.height : 0;
         LiquidGlassBackdropHub.getInstance().updateHostGeometry("glasslab", ox, oy, w, h, d);
-        LiquidGlassBackdropHub.getInstance().requestCapture("glasslab");
       })
       .onDidScroll((_x: number, _y: number) => {
         try {
-          const sy: number = Math.max(0, this.scroller.currentOffset().yOffset);
+          const sy: number = this.scroller.currentOffset().yOffset;
           LiquidGlassBackdropHub.getInstance().notifyScrollPosition("glasslab", sy);
         } catch (_e) {
           LiquidGlassBackdropHub.getInstance().notifyMotion("glasslab", 200);
