@@ -678,7 +678,7 @@ function OnboardingFlow({
       <div className="onboarding-shell">
         <header className="desktop-drag desktop-mac-sidebar-header desktop-win-header-end flex h-14 shrink-0 flex-col justify-center px-2 py-0">
           <div className="flex h-9 items-center justify-between gap-2 pl-3 pr-1">
-            <BrandWordmark size="sm" className="text-foreground" />
+            {page > 0 ? <BrandWordmark size="sm" className="text-foreground" /> : <span aria-hidden="true" />}
             <Button
               type="button"
               variant="ghost"
@@ -705,20 +705,32 @@ function OnboardingFlow({
               {page === 0 && (
                 <SlideFrame
                   id="welcome"
-                  title={t("onboarding.welcomeTitle")}
+                  title={t("onboarding.welcomeHeading")}
+                  titleBrand={<BrandWordmark className="onboarding-welcome-wordmark text-foreground" />}
                   description={t("onboarding.welcomeDesc")}
                   sideContent={
                     <figure className="onboarding-welcome-media">
-                      <img
-                        src="/onboarding/mac-preview.webp"
-                        alt={t("onboarding.welcomePreviewAlt")}
-                        width={1600}
-                        height={966}
-                        fetchPriority="high"
-                        decoding="async"
-                        draggable={false}
-                        className="onboarding-welcome-shot"
-                      />
+                      <div className="onboarding-welcome-stage">
+                        <img
+                          src="/onboarding/mac-preview.webp"
+                          alt={t("onboarding.welcomePreviewAlt")}
+                          width={1600}
+                          height={966}
+                          fetchPriority="high"
+                          decoding="async"
+                          draggable={false}
+                          className="onboarding-welcome-mac"
+                        />
+                        <img
+                          src="/onboarding/duo-preview.webp"
+                          alt={t("onboarding.welcomeDuoPreviewAlt")}
+                          width={1500}
+                          height={1090}
+                          decoding="async"
+                          draggable={false}
+                          className="onboarding-welcome-duo"
+                        />
+                      </div>
                     </figure>
                   }
                   actions={

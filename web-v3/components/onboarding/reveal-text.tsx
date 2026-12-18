@@ -39,7 +39,7 @@ export function RevealText({
   suffix,
 }: {
   text: string
-  as?: "h1" | "p"
+  as?: "h1" | "p" | "span"
   id?: string
   className?: string
   delay?: number

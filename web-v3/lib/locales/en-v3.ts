@@ -1166,8 +1166,10 @@ export const enV3 = {
   "onboarding.step.account": "Sign in",
   "onboarding.step.complete": "All set",
   "onboarding.welcomeTitle": "Welcome to\nAgents Anywhere",
+  "onboarding.welcomeHeading": "Welcome to",
   "onboarding.welcomeDesc": "A simpler way to work with agents.\nReady on this computer, available anywhere.",
   "onboarding.welcomePreviewAlt": "Agents Anywhere desktop workbench on MacBook Pro",
+  "onboarding.welcomeDuoPreviewAlt": "Agents Anywhere mobile workspace on a foldable screen",
   "onboarding.supportedAgents": "Supported agents",
   "onboarding.startSetup": "Get started",
   "onboarding.skip": "Skip",
@@ -1193,8 +1195,8 @@ export const enV3 = {
   "onboarding.agentReady": "Installed and ready",
   "onboarding.curatedNpmDesc": "Managed npm install (fastest mirror)",
   "onboarding.curatedNpmAction": "Install via npm",
-  "onboarding.curatedDshDesc": "Direct download from dshdesktop.cn",
-  "onboarding.curatedDshAction": "Download",
+  "onboarding.curatedDshDesc": "Download from dshdesktop.cn",
+  "onboarding.curatedDshAction": "Visit website",
   "onboarding.curatedDshOpenedHint": "After installing, turn on the Agents Anywhere switch in DSH Next Plugins to connect automatically.",
   "onboarding.curatedAgyDesc": "Official one-click install script",
   "onboarding.curatedAgyAction": "Install",
@@ -1304,8 +1306,8 @@ export const enV3 = {
 
   // DSH direct download helpers
   "install.dsh.downloadTitle": "Download DeepSeek Harness Desktop",
-  "install.dsh.downloadDesc": "Download the desktop installer directly, then enable the Agents Anywhere switch in DSH Next Plugins.",
-  "install.dsh.downloadAction": "Direct download",
+  "install.dsh.downloadDesc": "Visit the official website to download the desktop installer, then enable the Agents Anywhere switch in DSH Next Plugins.",
+  "install.dsh.downloadAction": "Open website",
 
   // Unified loading / error / retry states
   "devices.connectFailed": "Could not reach this device",
