@@ -2,7 +2,11 @@ import { defaultRehypePlugins, defaultRemarkPlugins } from "streamdown"
 import type { Pluggable, PluggableList } from "unified"
 
 import { driveRefHref, isDriveRef, remarkDriveRefs } from "@/lib/drive/refs"
-import { normalizeImageTargetUrl, remarkFileRefs } from "@/lib/file-refs"
+import {
+  normalizeImageTargetUrl,
+  normalizeLinkTargetUrl,
+  remarkFileRefs,
+} from "@/lib/file-refs"
 
 interface HastNode {
   type: string
@@ -12,23 +16,72 @@ interface HastNode {
 }
 
 /**
- * Rewrites local device paths (`file://`, Windows paths, POSIX absolute/relative paths), `drive:/…` refs,
- * and protocol-relative CDN URLs (`//cdn.example.com/…`) on HTML `<img>` elements BEFORE `rehype-sanitize`
- * so raw HTML `<img>` tags get the same treatment as Markdown `![alt](src)` images.
+ * Normalize a `#fragment` anchor to match WHATWG `new URL(hash, base).hash` verbatim so
+ * `rehype-harden` never falsely blocks CJK / Unicode / spaced heading links such as
+ * `[兼容测试](#多版本-android-system-webview-兼容性测试)`.
  */
-function rehypeRewriteImageSrc() {
+export function normalizeHashHref(rawHash: string): string | null {
+  const trimmed = rawHash.trim()
+  if (!trimmed.startsWith("#") || trimmed.length <= 1) return null
+  try {
+    const encoded = new URL(trimmed, "http://example.com").hash
+    return encoded && encoded.startsWith("#") ? encoded : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Normalize raw HTML `<img src>` and `<a href>` attributes BEFORE `rehype-sanitize`:
+ * - Rewrites local device paths (`file://`, Windows/POSIX/relative paths), `drive:/…` refs, and
+ *   protocol-relative web URLs (`//cdn.example.com/…`) consistently across both Markdown and raw HTML.
+ * - Percent-encodes `#fragment` anchors (including CJK/Unicode) so `rehype-harden` accepts them.
+ * - Converts bare named anchors (`<a id="top"></a>` / `<a name="sec"></a>` without `href`) into
+ *   `<span id="…">` so `rehype-harden` never replaces them with spurious ` [blocked]` text.
+ * - Strips whitespace inside `http(s)://` URLs so valid external URLs aren't rejected by `new URL()`.
+ */
+function rehypeNormalizeLinksAndImages() {
   return (tree: HastNode) => {
     const walk = (node: HastNode) => {
-      if (node.type === "element" && node.tagName === "img" && node.properties) {
-        const rawSrc = node.properties.src
-        if (typeof rawSrc === "string") {
-          const trimmed = rawSrc.trim()
-          if (isDriveRef(trimmed)) {
-            node.properties.src = driveRefHref(trimmed)
+      if (node.type === "element" && node.properties) {
+        if (node.tagName === "img") {
+          const rawSrc = node.properties.src
+          if (typeof rawSrc === "string") {
+            const trimmed = rawSrc.trim()
+            if (isDriveRef(trimmed)) {
+              node.properties.src = driveRefHref(trimmed)
+            } else {
+              const normalized = normalizeImageTargetUrl(trimmed)
+              if (normalized) {
+                node.properties.src = normalized
+              } else if (/^https?:\/\//i.test(trimmed) && /\s/.test(trimmed)) {
+                node.properties.src = trimmed.replace(/\s+/g, "%20")
+              }
+            }
+          }
+        } else if (node.tagName === "a") {
+          const rawHref = node.properties.href
+          const trimmed = typeof rawHref === "string" ? rawHref.trim() : ""
+          if (!trimmed) {
+            // Pure HTML anchor target (`<a id="top"></a>` or `<a name="sec"></a>`) without a navigable href.
+            node.tagName = "span"
+            delete node.properties.href
+            if (!node.properties.id && typeof node.properties.name === "string" && node.properties.name.trim()) {
+              node.properties.id = node.properties.name.trim()
+            }
+          } else if (trimmed.startsWith("#")) {
+            const normalizedHash = normalizeHashHref(trimmed)
+            if (normalizedHash) {
+              node.properties.href = normalizedHash
+            }
+          } else if (isDriveRef(trimmed)) {
+            node.properties.href = driveRefHref(trimmed)
           } else {
-            const normalized = normalizeImageTargetUrl(trimmed)
+            const normalized = normalizeLinkTargetUrl(trimmed, { upgradeProtocolRelative: true })
             if (normalized) {
-              node.properties.src = normalized
+              node.properties.href = normalized
+            } else if (/^https?:\/\//i.test(trimmed) && /\s/.test(trimmed)) {
+              node.properties.href = trimmed.replace(/\s+/g, "%20")
             }
           }
         }
@@ -85,6 +138,22 @@ function buildSanitizeWithDataImages(sanitizePlugin: Pluggable | undefined): Plu
   return [fn, nextSchema, ...rest] as Pluggable
 }
 
+function buildHardenWithQuietFallback(hardenPlugin: Pluggable | undefined): Pluggable | null {
+  if (!hardenPlugin) return null
+  if (!Array.isArray(hardenPlugin) || hardenPlugin.length < 2) return hardenPlugin
+  const [fn, rawOpts, ...rest] = hardenPlugin
+  if (!rawOpts || typeof rawOpts !== "object") return hardenPlugin
+  // Still blocks all dangerous schemes (`javascript:`, `vbscript:`, non-image `data:`, malformed URLs)
+  // by stripping interactivity, but falls back cleanly to plain text (`text-only`) instead of injecting
+  // raw English `[blocked]` / `[Image blocked: …]` badges into documents.
+  const nextOpts = {
+    ...(rawOpts as Record<string, unknown>),
+    linkBlockPolicy: "text-only",
+    imageBlockPolicy: "text-only",
+  }
+  return [fn, nextOpts, ...rest] as Pluggable
+}
+
 /**
  * Remark plugins for conversation and preview Markdown:
  * Streamdown defaults (GFM, code fence meta), then file refs (links + images), then Drive refs (links + images).
@@ -99,22 +168,23 @@ export const markdownRemarkPlugins: PluggableList = [
 /**
  * Rehype plugins for conversation and preview Markdown:
  * - Parses raw HTML (`defaultRehypePlugins.raw`)
- * - Rewrites raw HTML `<img src>` local/file/drive/protocol-relative targets before sanitization
+ * - Normalizes raw HTML `<img src>`, `<a href>`, `#unicode-anchors`, and bare `<a id/name>` before sanitization
  * - Runs `rehype-sanitize` with `data` allowed on `src` (never `href`) so `data:image/*` is not stripped
  *   before `rehype-harden` validates it
- * - Runs `undoubleClobberPrefix` and `rehype-harden` (which blocks non-image `data:` and unsafe URLs)
+ * - Runs `undoubleClobberPrefix` and `rehype-harden` (blocking unsafe URLs cleanly with `text-only` fallback)
  * - Tags linked images (`<a><img /></a>`) with `data-in-link="true"`
  */
 export function createMarkdownRehypePlugins(): PluggableList {
   const plugins: PluggableList = []
   if (defaultRehypePlugins.raw) plugins.push(defaultRehypePlugins.raw)
-  plugins.push(rehypeRewriteImageSrc)
+  plugins.push(rehypeNormalizeLinksAndImages)
   const sanitize = buildSanitizeWithDataImages(defaultRehypePlugins.sanitize)
   if (sanitize) plugins.push(sanitize)
   if (defaultRehypePlugins.undoubleClobberPrefix) {
     plugins.push(defaultRehypePlugins.undoubleClobberPrefix)
   }
-  if (defaultRehypePlugins.harden) plugins.push(defaultRehypePlugins.harden)
+  const harden = buildHardenWithQuietFallback(defaultRehypePlugins.harden)
+  if (harden) plugins.push(harden)
   for (const [key, plugin] of Object.entries(defaultRehypePlugins)) {
     if (key === "raw" || key === "sanitize" || key === "undoubleClobberPrefix" || key === "harden") {
       continue

@@ -215,6 +215,7 @@
 
 ### Web 与 Desktop 界面
 
+- 修复 Markdown 预览与对话中中文/Unicode 页内锚点（`#标题`）、无 `href` 的 HTML 锚点标签（`<a id="...">`）与原生 HTML 相对/本地链接被误拦截显示 `[blocked]` 的问题，支持渲染 ```` ```carousel ```` 轮播代码块（含切换与一键展开全部），并在点击远程设备对话或 Markdown 中的 `localhost` / `127.0.0.1` 链接且服务端已开启端口预览时，弹窗询问一键开启私密端口转发并默认在右侧工作区浏览器打开（移动端直接跳转外部浏览器）。（[#1226](https://github.com/anywhere-labs/Agents-Anywhere/pull/1226)）
 - 修复对话输入框未能应用连续圆角（`superellipse`）且圆角半径被压缩导致右下角发送按钮与外框不同心的问题：恢复多行富文本输入框的连续圆角曲率，并按发送按钮尺寸与内边距精确校准外框圆角，使其在支持连续圆角与不支持的浏览器上均呈现同心贴合效果。（[#1224](https://github.com/anywhere-labs/Agents-Anywhere/pull/1224)）
 - 优化首次启动引导欢迎页视觉布局，并将 DeepSeek Harness（DSH Next）下载入口统一改为打开官网：欢迎页隐藏左上角小号标志并在「欢迎来到」下方以手写体展示 `Agents Anywhere`，右侧 MacBook 预览向右延展并在左下角叠放 iPhone Duo 界面预览（窄屏自动居中回落）；引导页与安装弹窗点击下载 DeepSeek Harness 时现直接打开 `dshdesktop.cn` 官网。（[#1218](https://github.com/anywhere-labs/Agents-Anywhere/pull/1218)）
 - 优化全端对话中用户消息气泡的圆角形态与协作者消息排布：单行用户消息（含排队中消息）现在显示为胶囊形态（Pill），多行用户消息采用更柔和饱满的大圆角并与单行胶囊自然衔接（窗口缩放或横竖屏切换时自动切换无跳动）；共享对话中来自协作者的消息改为显示在屏幕左侧，自己从其他设备发出的消息仍保持右侧对齐。（[#1202](https://github.com/anywhere-labs/Agents-Anywhere/pull/1202)）
