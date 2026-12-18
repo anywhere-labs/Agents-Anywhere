@@ -1,10 +1,10 @@
 import { DevicePalette } from "@aa/core";
-import { AppSymbol } from "./AppSymbol";
+import { AppSymbol, SessionAgentIcon } from "./AppSymbol";
 import { AppTheme } from "../theme/AppTheme";
 
 /**
  * 1:1 port of `ios-v3/AgentsAnywhere/Components/DevicePalette.swift` (`DeviceStatusIconView`),
- * using crisp HarmonyOS `SymbolGlyph` vectors and SDK-12+ rounded dot primitives.
+ * backed by the unified Lucide SVG template icon library (`AppSymbol`).
  */
 @Component
 export struct DeviceStatusIcon {
@@ -118,7 +118,8 @@ export struct DeviceStatusIcon {
 }
 
 /**
- * Monochrome agent badge with optional 7vp device semantic dot (`SessionAgentBadgedIcon`).
+ * 1:1 port of `SessionAgentBadgedIcon` in `ios-v3/AgentsAnywhere/Components/DevicePalette.swift`:
+ * Real Agent vector brand mark (`16vp`) + optional bottom-trailing 6vp semantic device color dot.
  */
 @Component
 export struct SessionAgentBadge {
@@ -128,46 +129,13 @@ export struct SessionAgentBadge {
   @Prop showDeviceDot: boolean = true;
   @Prop isDark: boolean = false;
 
-  private agentGlyph(): string {
-    const lower: string = this.agentId.toLowerCase();
-    if (lower.includes("claude")) {
-      return "C";
-    }
-    if (lower.includes("codex") || lower.includes("openai")) {
-      return "X";
-    }
-    if (lower.includes("gemini") || lower.includes("antigravity") || lower.includes("agy")) {
-      return "G";
-    }
-    if (lower.includes("dsh") || lower.includes("deepseek")) {
-      return "D";
-    }
-    if (lower.includes("opencode")) {
-      return "O";
-    }
-    if (lower.includes("cursor")) {
-      return "K";
-    }
-    if (this.agentId.length > 0) {
-      return this.agentId.charAt(0).toUpperCase();
-    }
-    return "A";
-  }
-
   build() {
     Stack({ alignContent: Alignment.BottomEnd }) {
-      Column() {
-        Text(this.agentGlyph())
-          .fontSize(11)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(AppTheme.secondaryText(this.isDark))
-      }
-      .width(20)
-      .height(20)
-      .borderRadius(6)
-      .backgroundColor(AppTheme.secondaryFill(this.isDark))
-      .justifyContent(FlexAlign.Center)
-      .alignItems(HorizontalAlign.Center)
+      SessionAgentIcon({
+        agent: this.agentId,
+        iconSize: 17,
+        iconColor: AppTheme.secondaryText(this.isDark),
+      })
 
       if (this.showDeviceDot && this.deviceId.length > 0) {
         Row()
@@ -180,10 +148,10 @@ export struct SessionAgentBadge {
             ),
           )
           .border({ width: 1.5, color: AppTheme.sidebarBackground(this.isDark) })
-          .offset({ x: 2, y: 2 })
+          .offset({ x: 2.5, y: 2.5 })
       }
     }
-    .width(22)
-    .height(22)
+    .width(20)
+    .height(20)
   }
 }

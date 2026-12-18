@@ -1,11 +1,11 @@
 import { AgentsListResponseAgentInfo, ListDevicesResponseDeviceRecord } from "@aa/core";
-import { AppSymbol } from "../components/AppSymbol";
+import { AppSymbol, SessionAgentIcon } from "../components/AppSymbol";
 import { FloatingChatComposer } from "../components/ConversationChrome";
 import { DeviceStatusIcon } from "../components/DeviceStatusIcon";
 import { SheetHeader } from "../components/SheetHeader";
 import { UnderlinedTextField } from "../components/UnderlinedTextField";
 import { AppStore } from "../state/AppStore";
-import { AppTheme } from "../theme/AppTheme";
+import { AppMetrics, AppTheme } from "../theme/AppTheme";
 
 /**
  * Page 4 — 1:1 port of `ios-v3/AgentsAnywhere/Views/NewSessionView.swift`:
@@ -87,6 +87,14 @@ export struct NewSessionView {
     this.agentsError = "";
     const dev: ListDevicesResponseDeviceRecord | null = AppStore.getInstance().deviceById(deviceId);
     if (dev === null || dev.presence !== "online") {
+      return;
+    }
+    const previewAgents: Array<AgentsListResponseAgentInfo> | null = AppStore.getInstance().previewAgentsIfEnabled();
+    if (previewAgents !== null) {
+      this.agents = previewAgents;
+      if (this.agents.length > 0) {
+        this.selectedAgentId = this.agents[0].agentId;
+      }
       return;
     }
     this.loadingAgents = true;
@@ -212,7 +220,6 @@ export struct NewSessionView {
                       name: "checkmark",
                       iconSize: 16,
                       iconColor: AppTheme.primaryText(this.isDark()),
-                      iconWeight: FontWeight.Bold,
                     })
                   }
                 }
@@ -282,6 +289,11 @@ export struct NewSessionView {
               this.agents,
               (ag: AgentsListResponseAgentInfo) => {
                 Row({ space: 12 }) {
+                  SessionAgentIcon({
+                    agent: ag.agentId,
+                    iconSize: 18,
+                    iconColor: AppTheme.primaryText(this.isDark()),
+                  })
                   Column({ space: 2 }) {
                     Text(ag.name)
                       .fontSize(15)
@@ -299,7 +311,6 @@ export struct NewSessionView {
                       name: "checkmark",
                       iconSize: 16,
                       iconColor: AppTheme.primaryText(this.isDark()),
-                      iconWeight: FontWeight.Bold,
                     })
                   }
                 }
@@ -443,36 +454,121 @@ export struct NewSessionView {
         }
         .alignItems(HorizontalAlign.Center)
 
-        // Monochrome wireframe capsules (`设备` · `Agent` · `工作目录`)
+        // Monochrome wireframe capsules (`设备` · `Agent` · `工作目录`) with real icons (1:1 iOS NewSessionView)
         Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Center, alignItems: ItemAlign.Center }) {
-          Column() {
-            this.buildWireframeCapsule(
-              "设备",
-              this.selectedDevice()?.name ?? "选择设备",
-              () => {
-                this.activePicker = "device";
-                this.pickerOpen = true;
-              },
-            )
-          }
-          .margin(4)
-
-          Column() {
-            this.buildWireframeCapsule("Agent", this.selectedAgentLabel(), () => {
-              this.activePicker = "agent";
-              this.pickerOpen = true;
+          Row({ space: 6 }) {
+            if (this.selectedDevice() !== null) {
+              DeviceStatusIcon({
+                deviceId: this.selectedDevice()!.id,
+                customColor: this.selectedDevice()!.color ?? "",
+                presence: this.selectedDevice()!.presence,
+                modeHint: this.selectedDevice()!.modeHint,
+                isPaired: AppStore.getInstance().isDevicePaired(this.selectedDevice()!.id),
+                isDowngraded: AppStore.getInstance().isDeviceDowngraded(this.selectedDevice()!),
+                isDark: this.isDark(),
+              })
+            } else {
+              AppSymbol({
+                name: "desktopcomputer",
+                iconSize: 14,
+                iconColor: AppTheme.secondaryText(this.isDark()),
+              })
+            }
+            Text(this.selectedDevice()?.name ?? "选择设备")
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(AppTheme.primaryText(this.isDark()))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({ maxWidth: 160 })
+            AppSymbol({
+              name: "chevron.down",
+              iconSize: 13,
+              iconColor: AppTheme.tertiaryText(this.isDark()),
             })
           }
+          .height(36)
+          .padding({ left: 12, right: 12 })
           .margin(4)
+          .borderRadius(18)
+          .backgroundColor(Color.Transparent)
+          .border({ width: 1, color: AppTheme.borderStrong(this.isDark()) })
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => {
+            this.activePicker = "device";
+            this.pickerOpen = true;
+          })
 
-          Column() {
-            this.buildWireframeCapsule("目录", this.selectedCwd.length > 0 ? this.selectedCwd : "默认", () => {
-              this.customDirInput = this.selectedCwd;
-              this.activePicker = "dir";
-              this.pickerOpen = true;
+          Row({ space: 6 }) {
+            if (this.selectedAgentId.length > 0) {
+              SessionAgentIcon({
+                agent: this.selectedAgentId,
+                iconSize: 15,
+                iconColor: AppTheme.primaryText(this.isDark()),
+              })
+            } else {
+              AppSymbol({
+                name: "sparkles",
+                iconSize: 14,
+                iconColor: AppTheme.secondaryText(this.isDark()),
+              })
+            }
+            Text(this.selectedAgentLabel())
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(AppTheme.primaryText(this.isDark()))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({ maxWidth: 150 })
+            AppSymbol({
+              name: "chevron.down",
+              iconSize: 13,
+              iconColor: AppTheme.tertiaryText(this.isDark()),
             })
           }
+          .height(36)
+          .padding({ left: 12, right: 12 })
           .margin(4)
+          .borderRadius(18)
+          .backgroundColor(Color.Transparent)
+          .border({ width: 1, color: AppTheme.borderStrong(this.isDark()) })
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => {
+            this.activePicker = "agent";
+            this.pickerOpen = true;
+          })
+
+          Row({ space: 6 }) {
+            AppSymbol({
+              name: "folder",
+              iconSize: 14,
+              iconColor: AppTheme.secondaryText(this.isDark()),
+            })
+            Text(this.selectedCwd.length > 0 ? this.selectedCwd : "工作目录")
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(AppTheme.primaryText(this.isDark()))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({ maxWidth: 150 })
+            AppSymbol({
+              name: "chevron.down",
+              iconSize: 13,
+              iconColor: AppTheme.tertiaryText(this.isDark()),
+            })
+          }
+          .height(36)
+          .padding({ left: 12, right: 12 })
+          .margin(4)
+          .borderRadius(18)
+          .backgroundColor(Color.Transparent)
+          .border({ width: 1, color: AppTheme.borderStrong(this.isDark()) })
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => {
+            this.customDirInput = this.selectedCwd;
+            this.activePicker = "dir";
+            this.pickerOpen = true;
+          })
         }
         .width("100%")
         .constraintSize({ maxWidth: 460 })
@@ -513,6 +609,11 @@ export struct NewSessionView {
       detents: [SheetSize.MEDIUM, SheetSize.LARGE],
       dragBar: true,
       showClose: false,
+      radius: {
+        topLeft: AppMetrics.SHEET_PHONE_CORNER_RADIUS,
+        topRight: AppMetrics.SHEET_PHONE_CORNER_RADIUS,
+      },
+      maskColor: this.isDark() ? "#B0000000" : "#44000000",
       backgroundColor: AppTheme.appBackground(this.isDark()),
       onDisappear: () => {
         this.pickerOpen = false;

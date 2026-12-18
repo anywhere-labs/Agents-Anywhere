@@ -1,8 +1,10 @@
-import { AppSymbol } from "./AppSymbol";
-import { AppTheme } from "../theme/AppTheme";
+import { AppGlassCircleButton } from "./AppGlassButton";
+import { AppMetrics, AppTheme } from "../theme/AppTheme";
 
 /**
- * Consistent iOS-style Sheet top navigation header (optional back button, title, glass close button).
+ * 1:1 port of iOS 26 / Android `:ui-kit` concentric sheet header:
+ * - Concentric `44vp` circular Liquid Glass Back & Close buttons at `16vp` margin (`38 - 44/2 = 16vp`)
+ * - Optional Large Title (`32fp` bold) below the toolbar row, or Inline centered `17fp` semibold title.
  */
 @Component
 export struct SheetHeader {
@@ -14,23 +16,18 @@ export struct SheetHeader {
   onClose: () => void = () => {};
 
   build() {
-    Column({ space: this.largeTitle ? 8 : 0 }) {
+    Column({ space: this.largeTitle ? 10 : 0 }) {
       Row() {
         if (this.showBack) {
-          Button({ type: ButtonType.Circle }) {
-            AppSymbol({
-              name: "chevron.left",
-              iconSize: 18,
-              iconColor: AppTheme.primaryText(this.isDark),
-              iconWeight: FontWeight.Medium,
-            })
-          }
-          .width(34)
-          .height(34)
-          .backgroundColor(AppTheme.cardFill(this.isDark))
-          .onClick(() => this.onBack())
+          AppGlassCircleButton({
+            iconSymbol: "chevron.left",
+            iconSize: 21,
+            diameter: AppMetrics.TOOLBAR_BUTTON_DIAMETER,
+            isDark: this.isDark,
+            onPress: () => this.onBack(),
+          })
         } else {
-          Blank().width(34)
+          Blank().width(AppMetrics.TOOLBAR_BUTTON_DIAMETER)
         }
 
         if (!this.largeTitle) {
@@ -46,33 +43,33 @@ export struct SheetHeader {
           Blank().layoutWeight(1)
         }
 
-        Button({ type: ButtonType.Circle }) {
-          AppSymbol({
-            name: "xmark",
-            iconSize: 15,
-            iconColor: AppTheme.secondaryText(this.isDark),
-            iconWeight: FontWeight.Medium,
-          })
-        }
-        .width(34)
-        .height(34)
-        .backgroundColor(AppTheme.cardFill(this.isDark))
-        .onClick(() => this.onClose())
+        AppGlassCircleButton({
+          iconSymbol: "xmark",
+          iconSize: 20,
+          diameter: AppMetrics.TOOLBAR_BUTTON_DIAMETER,
+          isDark: this.isDark,
+          onPress: () => this.onClose(),
+        })
       }
       .width("100%")
-      .height(48)
+      .height(52)
       .alignItems(VerticalAlign.Center)
 
       if (this.largeTitle && this.title.length > 0) {
         Text(this.title)
-          .fontSize(30)
+          .fontSize(32)
           .fontWeight(FontWeight.Bold)
           .fontColor(AppTheme.primaryText(this.isDark))
           .width("100%")
-          .padding({ top: 4, bottom: 2 })
+          .padding({ left: 4, top: 2, bottom: 2 })
       }
     }
     .width("100%")
-    .padding({ left: 20, right: 20, top: 10, bottom: 4 })
+    .padding({
+      left: AppMetrics.SHEET_BUTTON_INSET,
+      right: AppMetrics.SHEET_BUTTON_INSET,
+      top: 12,
+      bottom: 6,
+    })
   }
 }

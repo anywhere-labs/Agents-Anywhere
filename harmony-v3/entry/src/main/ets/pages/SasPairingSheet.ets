@@ -164,10 +164,9 @@ export struct SasPairingSheet {
         Column({ space: 24 }) {
           Column({ space: 12 }) {
             AppSymbol({
-              name: "shield.check",
+              name: "checkmark.shield",
               iconSize: 44,
               iconColor: AppTheme.STATUS_POSITIVE,
-              iconWeight: FontWeight.Regular,
             })
             Text("与「" + (this.device !== null ? this.device.name : "设备") + "」建立端到端加密")
               .fontSize(20)
@@ -243,7 +242,7 @@ export struct SasPairingSheet {
 
               AppGlassButton({
                 title: "安全码一致，允许连接",
-                iconSymbol: "shield.check",
+                iconSymbol: "checkmark.shield",
                 prominent: true,
                 isDark: this.isDark,
                 onPress: () => {

@@ -1,6 +1,7 @@
 import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from "@kit.AbilityKit";
 import { hilog } from "@kit.PerformanceAnalysisKit";
-import { window } from "@kit.ArkUI";
+import { uiMaterial, window } from "@kit.ArkUI";
+import { hdsMaterial } from "@kit.UIDesignKit";
 import { webview } from "@kit.ArkWeb";
 import { AppStore } from "../state/AppStore";
 
@@ -9,9 +10,28 @@ const LOG_TAG: string = "AAEntry";
 
 export default class EntryAbility extends UIAbility {
   private mainWindow: window.Window | null = null;
+  private lastAppliedColorMode: ConfigurationConstant.ColorMode | null = null;
 
   public onCreate(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(LOG_DOMAIN, LOG_TAG, "EntryAbility onCreate");
+    try {
+      const supported: boolean = uiMaterial.isImmersiveMaterialSupported();
+      const level: uiMaterial.MaterialLevel = uiMaterial.getGlobalMaterialLevel();
+      const info: uiMaterial.MaterialInfo = uiMaterial.getMaterialInfo();
+      const hdsTypes: Array<hdsMaterial.MaterialType> = hdsMaterial.getSystemMaterialTypes();
+      hilog.info(
+        LOG_DOMAIN,
+        LOG_TAG,
+        "UIMaterial probe: supported=%{public}s level=%{public}d state=%{public}d type=%{public}d hds=%{public}s",
+        String(supported),
+        level,
+        info.state,
+        info.type,
+        JSON.stringify(hdsTypes),
+      );
+    } catch (matErr) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, "UIMaterial probe failed: %{public}s", String(matErr));
+    }
     try {
       webview.WebviewController.initializeWebEngine();
     } catch (err) {
@@ -27,11 +47,14 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate<number>("aa_store_rev", 0);
 
     const previewFlag: boolean = want.parameters !== undefined && want.parameters["debugPreview"] === "1";
+    const previewThemeRaw: Object | undefined =
+      previewFlag && want.parameters !== undefined ? want.parameters["debugTheme"] : undefined;
+    const previewTheme: string = typeof previewThemeRaw === "string" ? previewThemeRaw : "";
     const store: AppStore = AppStore.getInstance();
     store.onThemeChanged = () => {
       this.applySystemBarStyle();
     };
-    store.init(this.context, previewFlag);
+    store.init(this.context, previewFlag, previewTheme);
   }
 
   public onDestroy(): void {
@@ -125,11 +148,27 @@ export default class EntryAbility extends UIAbility {
   }
 
   private applySystemBarStyle(): void {
+    const store: AppStore = AppStore.getInstance();
+    const targetMode: ConfigurationConstant.ColorMode =
+      store.appearance === "dark"
+        ? ConfigurationConstant.ColorMode.COLOR_MODE_DARK
+        : (store.appearance === "light"
+            ? ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT
+            : ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
+    if (this.lastAppliedColorMode !== targetMode) {
+      this.lastAppliedColorMode = targetMode;
+      try {
+        this.context.getApplicationContext().setColorMode(targetMode);
+      } catch (err) {
+        hilog.warn(LOG_DOMAIN, LOG_TAG, "setColorMode failed: %{public}s", String(err));
+      }
+    }
+
     const win: window.Window | null = this.mainWindow;
     if (win === null) {
       return;
     }
-    const isDark: boolean = AppStore.getInstance().isDarkEffective();
+    const isDark: boolean = store.isDarkEffective();
     const props: window.SystemBarProperties = {
       statusBarColor: "#00000000",
       navigationBarColor: "#00000000",

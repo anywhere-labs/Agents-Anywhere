@@ -161,10 +161,12 @@ export class AppStore {
   private watchStream: ServerStream<WatchDevicesEvent> | null = null;
   private rev: number = 0;
   private previewMode: boolean = false;
+  private previewThemeOverride: string = "";
 
-  public init(context: common.UIAbilityContext, debugPreview: boolean = false): void {
+  public init(context: common.UIAbilityContext, debugPreview: boolean = false, debugTheme: string = ""): void {
     this.abilityContext = context;
     this.previewMode = debugPreview;
+    this.previewThemeOverride = debugTheme;
     this.hydrate();
   }
 
@@ -185,6 +187,14 @@ export class AppStore {
       const savedAppearance: string | undefined = this.secrets.getString(PREF_APPEARANCE);
       if (savedAppearance === "light" || savedAppearance === "dark" || savedAppearance === "system") {
         this.appearance = savedAppearance;
+      }
+      if (
+        this.previewMode &&
+        (this.previewThemeOverride === "light" ||
+          this.previewThemeOverride === "dark" ||
+          this.previewThemeOverride === "system")
+      ) {
+        this.appearance = this.previewThemeOverride as AppearanceMode;
       }
       const savedLocale: string | undefined = this.secrets.getString(PREF_LOCALE);
       if (savedLocale !== undefined && savedLocale.length > 0) {
@@ -276,7 +286,7 @@ export class AppStore {
         "dev-macbook",
         "sess-3",
         "重构 ControlPlaneClient 自动续期逻辑",
-        "gemini-cli",
+        "antigravity",
         "~/code/github/meshcall",
         "idle",
         false,
@@ -638,6 +648,18 @@ export class AppStore {
       await this.trust.unpin(deviceId);
     }
     this.bump();
+  }
+
+  public previewAgentsIfEnabled(): Array<AgentsListResponseAgentInfo> | null {
+    if (!this.previewMode) {
+      return null;
+    }
+    return [
+      new AgentsListResponseAgentInfo("claude", "Claude Code", "builtin", "aap", true, "running", false, false, null, 1, null, null, 3, true, "claude", null, "1.0.32", null, null, [], undefined, false, false, [], [], null, true, true, true),
+      new AgentsListResponseAgentInfo("codex", "Codex", "builtin", "aap", true, "running", false, false, null, 1, null, null, 2, true, "codex", null, "0.24.0", null, null, [], undefined, false, false, [], [], null, true, false, false),
+      new AgentsListResponseAgentInfo("antigravity", "Antigravity", "builtin", "aap", true, "running", false, false, null, 1, null, null, 1, true, "agy", null, "2.0.0", null, null, [], undefined, false, false, [], [], null, true, false, false),
+      new AgentsListResponseAgentInfo("dsh", "DeepSeek Harness", "builtin", "aap", true, "running", false, false, null, 1, null, null, 1, true, "dsh", null, "1.2.0", null, null, [], undefined, false, false, [], [], null, true, false, false),
+    ];
   }
 
   public async listAgentsForDevice(deviceId: string): Promise<Array<AgentsListResponseAgentInfo>> {

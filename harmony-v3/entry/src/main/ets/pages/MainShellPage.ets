@@ -3,19 +3,20 @@ import { JsonObject, JsonValue } from "meshcall";
 import { FloatingChatComposer, FloatingTopBar } from "../components/ConversationChrome";
 import { SidebarView } from "../components/SidebarView";
 import { AppStore, MainDestination } from "../state/AppStore";
-import { AppTheme } from "../theme/AppTheme";
+import { AppMetrics, AppTheme } from "../theme/AppTheme";
 import { EmbeddedWebController, EmbeddedWebHost } from "../web/EmbeddedWebHost";
 import { NewSessionView } from "./NewSessionView";
 import { AddDeviceGuideSheet, SasPairingSheet } from "./SasPairingSheet";
 import { AccountSettingsSheet, DeviceSettingsSheet } from "./SettingsSheet";
 
 /**
- * Page 2 + 3 Main Shell — 1:1 port of `ios-v3/AgentsAnywhere/Shell/ShellViewController.swift`:
- * - Responsive split-pane on foldable/tablet (`windowWidthVp >= 720`), smooth overlay drawer on phone
- * - Single persistent `EmbeddedWebHost` (`ArkWeb` + `HarmonyAA` `aa.native/3` bridge) beneath floating Liquid Glass chrome
- * - Native `NewSessionView` when on `.newSession` route
- * - Native `FloatingChatComposer` synced with active `.chat` route
- * - Modal sheets for `AccountSettingsSheet`, `DeviceSettingsSheet`, `SasPairingSheet`, `AddDeviceGuideSheet`
+ * Page 2 + 3 Main Shell — 1:1 port of `ios-v3/Shell/ShellViewController.swift`
+ * and `android-v3/ui-kit/AdaptiveSplitShell.kt`:
+ * - **Wide / unfolded foldable** (`windowWidthVp >= 720`): 2-column split layout (`312vp` sidebar in
+ *   iOS `#F3F3F5`/`#202020` grey, ZERO vertical divider against pure `#FFFFFF`/`#000000` content).
+ * - **Compact phone**: Sidebar sits underneath in pure monochrome `#FFFFFF`/`#000000`; detail content
+ *   slides right as a `44vp` continuous rounded card with **real-time finger-tracking `PanGesture`**,
+ *   velocity-aware fling settlement, hairline card rim, and tap-to-close dim scrim.
  */
 @Component
 export struct MainShellPage {
@@ -29,6 +30,10 @@ export struct MainShellPage {
   private readonly webBridge: EmbeddedWebController = new EmbeddedWebController();
 
   @State private drawerOpen: boolean = false;
+  @State private drawerProgress: number = 0;
+  @State private isDraggingDrawer: boolean = false;
+  private dragStartProgress: number = 0;
+
   @State private webTitle: string = "";
   @State private webSubtitle: string = "";
   @State private webActions: Array<NativeBarAction> = [];
@@ -75,6 +80,16 @@ export struct MainShellPage {
     return this.windowWidthVp >= 720;
   }
 
+  private drawerRevealWidth(): number {
+    return Math.min(324, Math.round(this.windowWidthVp * AppMetrics.SIDEBAR_REVEAL_FRACTION));
+  }
+
+  private setDrawerOpen(open: boolean): void {
+    this.isDraggingDrawer = false;
+    this.drawerOpen = open;
+    this.drawerProgress = open ? 1.0 : 0.0;
+  }
+
   private currentDestination(): MainDestination {
     const _r: number = this.storeRev;
     return AppStore.getInstance().destination;
@@ -109,7 +124,7 @@ export struct MainShellPage {
 
   private navigateTo(dest: MainDestination): void {
     AppStore.getInstance().selectDestination(dest);
-    this.drawerOpen = false;
+    this.setDrawerOpen(false);
     this.webTitle = "";
     this.webSubtitle = "";
     this.webActions = [];
@@ -143,8 +158,6 @@ export struct MainShellPage {
       this.chatSending = false;
     }
   }
-
-  // MARK: - Modal Sheet Builders
 
   @Builder
   private buildActiveSheet() {
@@ -189,12 +202,9 @@ export struct MainShellPage {
     }
   }
 
-  // MARK: - Detail Content Stack
-
   @Builder
   private buildDetailContent() {
     Stack({ alignContent: Alignment.Top }) {
-      // Persistent ArkWeb layer (kept mounted & warm, hidden behind NewSessionView when on newSession)
       EmbeddedWebHost({
         bridge: this.webBridge,
         isDark: this.isDark(),
@@ -204,12 +214,10 @@ export struct MainShellPage {
       })
         .visibility(this.currentDestination().kind === "newSession" ? Visibility.Hidden : Visibility.Visible)
 
-      // Native NewSessionView when destination is newSession
       if (this.currentDestination().kind === "newSession") {
         NewSessionView()
       }
 
-      // Floating Liquid Glass top bar
       FloatingTopBar({
         title: this.resolvedHeaderTitle(),
         subtitle: this.resolvedHeaderSubtitle(),
@@ -219,14 +227,13 @@ export struct MainShellPage {
         topInsetVp: this.topInsetVp,
         isDark: this.isDark(),
         onToggleSidebar: () => {
-          this.drawerOpen = !this.drawerOpen;
+          this.setDrawerOpen(!this.drawerOpen);
         },
         onTriggerAction: (actionId: string) => {
           this.webBridge.triggerAction(actionId);
         },
       })
 
-      // Bottom Floating Liquid Glass Composer on `.chat` route
       if (this.currentDestination().kind === "chat") {
         Column() {
           Blank()
@@ -244,6 +251,9 @@ export struct MainShellPage {
             onScrollToBottom: () => {
               this.webBridge.scrollToBottom();
             },
+            onAttachmentPress: () => {
+              AppStore.getInstance().showToast("文件与图片附件选择器即将接入");
+            },
           })
         }
         .width("100%")
@@ -257,29 +267,30 @@ export struct MainShellPage {
   }
 
   @Builder
-  private buildSidebar() {
+  private buildSidebar(isWide: boolean) {
     SidebarView({
+      isSplitWide: isWide,
       onSelectDestination: (dest: MainDestination) => {
         this.navigateTo(dest);
       },
       onOpenSettings: () => {
-        this.drawerOpen = false;
+        this.setDrawerOpen(false);
         this.activeSheet = "settings";
         this.sheetOpen = true;
       },
       onOpenAddDevice: () => {
-        this.drawerOpen = false;
+        this.setDrawerOpen(false);
         this.activeSheet = "addDevice";
         this.sheetOpen = true;
       },
       onOpenDeviceSettings: (dev: ListDevicesResponseDeviceRecord) => {
-        this.drawerOpen = false;
+        this.setDrawerOpen(false);
         this.deviceSettingsTarget = dev;
         this.activeSheet = "deviceSettings";
         this.sheetOpen = true;
       },
       onOpenPairing: (dev: ListDevicesResponseDeviceRecord) => {
-        this.drawerOpen = false;
+        this.setDrawerOpen(false);
         this.pairingDevice = dev;
         this.activeSheet = "pairing";
         this.sheetOpen = true;
@@ -290,19 +301,12 @@ export struct MainShellPage {
   build() {
     Stack({ alignContent: Alignment.Start }) {
       if (this.isWideLayout()) {
-        // Tablet / Unfolded Foldable Split View
         Row() {
           Column() {
-            this.buildSidebar()
+            this.buildSidebar(true)
           }
-          .width(292)
+          .width(312)
           .height("100%")
-
-          Divider()
-            .vertical(true)
-            .strokeWidth(0.5)
-            .color(AppTheme.border(this.isDark()))
-            .height("100%")
 
           Column() {
             this.buildDetailContent()
@@ -313,40 +317,101 @@ export struct MainShellPage {
         .width("100%")
         .height("100%")
       } else {
-        // Phone Portrait / Compact Overlay Drawer
-        this.buildDetailContent()
-
-        if (this.drawerOpen) {
-          Column()
-            .width("100%")
-            .height("100%")
-            .backgroundColor(AppTheme.scrim(this.isDark()))
-            .transition(TransitionEffect.OPACITY.animation({ duration: 220, curve: Curve.EaseOut }))
-            .onClick(() => {
-              this.drawerOpen = false;
-            })
-
-          Column() {
-            this.buildSidebar()
-          }
-          .width("82%")
-          .constraintSize({ maxWidth: 320 })
-          .height("100%")
-          .shadow({ radius: 24, color: "#44000000", offsetX: 6, offsetY: 0 })
-          .transition(
-            TransitionEffect.translate({ x: -320 }).animation({ duration: 240, curve: Curve.FastOutSlowIn }),
-          )
+        // Underlying Sidebar (live scale + opacity tracking `drawerProgress`)
+        Column() {
+          this.buildSidebar(false)
         }
+        .width(this.drawerRevealWidth())
+        .height("100%")
+        .opacity(0.15 + 0.85 * this.drawerProgress)
+        .scale({
+          x: 0.96 + 0.04 * this.drawerProgress,
+          y: 0.96 + 0.04 * this.drawerProgress,
+        })
+        .animation(this.isDraggingDrawer ? null : { duration: 280, curve: Curve.FastOutSlowIn })
+
+        // Slide-over 44vp rounded detail card with continuous finger-tracking PanGesture
+        Stack() {
+          this.buildDetailContent()
+
+          if (this.drawerProgress > 0.01) {
+            Column()
+              .width("100%")
+              .height("100%")
+              .backgroundColor(this.isDark() ? "#42000000" : "#18000000")
+              .opacity(this.drawerProgress)
+              .onClick(() => {
+                this.setDrawerOpen(false);
+              })
+          }
+        }
+        .width("100%")
+        .height("100%")
+        .borderRadius(AppMetrics.SIDEBAR_CARD_CORNER_RADIUS * this.drawerProgress)
+        .clip(true)
+        .border({
+          width: this.drawerProgress > 0.02 ? 0.8 : 0,
+          color: this.drawerProgress > 0.02 ? AppTheme.drawerCardStroke(this.isDark()) : Color.Transparent,
+        })
+        .shadow(
+          this.drawerProgress > 0.02
+            ? {
+                radius: 28 * this.drawerProgress,
+                color: this.isDark() ? "#88000000" : "#26000000",
+                offsetX: -6 * this.drawerProgress,
+                offsetY: 0,
+              }
+            : { radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 },
+        )
+        .translate({ x: this.drawerRevealWidth() * this.drawerProgress })
+        .animation(this.isDraggingDrawer ? null : { duration: 280, curve: Curve.FastOutSlowIn })
+        .gesture(
+          PanGesture({ direction: PanDirection.Horizontal, distance: 12 })
+            .onActionStart(() => {
+              this.isDraggingDrawer = true;
+              this.dragStartProgress = this.drawerProgress;
+            })
+            .onActionUpdate((event: GestureEvent) => {
+              const reveal: number = Math.max(1, this.drawerRevealWidth());
+              const next: number = Math.max(0, Math.min(1, this.dragStartProgress + event.offsetX / reveal));
+              this.drawerProgress = next;
+            })
+            .onActionEnd((event: GestureEvent) => {
+              const reveal: number = Math.max(1, this.drawerRevealWidth());
+              const velocityX: number = event.velocityX;
+              let targetOpen: boolean;
+              if (velocityX > 360) {
+                targetOpen = true;
+              } else if (velocityX < -360) {
+                targetOpen = false;
+              } else {
+                const projected: number = this.drawerProgress + (velocityX * 0.18) / reveal;
+                targetOpen = projected >= (this.drawerOpen ? 0.62 : 0.38);
+              }
+              this.setDrawerOpen(targetOpen);
+            })
+            .onActionCancel(() => {
+              this.setDrawerOpen(this.drawerProgress >= 0.5);
+            }),
+        )
       }
     }
     .width("100%")
     .height("100%")
-    .backgroundColor(AppTheme.appBackground(this.isDark()))
+    .backgroundColor(AppTheme.sidebarBackground(this.isDark(), this.isWideLayout()))
     .bindSheet($$this.sheetOpen, this.buildActiveSheet(), {
       detents: [SheetSize.LARGE],
       dragBar: true,
       showClose: false,
-      backgroundColor: AppTheme.appBackground(this.isDark()),
+      radius: {
+        topLeft: AppMetrics.SHEET_PHONE_CORNER_RADIUS,
+        topRight: AppMetrics.SHEET_PHONE_CORNER_RADIUS,
+      },
+      maskColor: this.isDark() ? "#B0000000" : "#44000000",
+      backgroundColor:
+        this.activeSheet === "settings"
+          ? AppTheme.groupedCanvas(this.isDark())
+          : AppTheme.appBackground(this.isDark()),
       onDisappear: () => {
         this.sheetOpen = false;
       },

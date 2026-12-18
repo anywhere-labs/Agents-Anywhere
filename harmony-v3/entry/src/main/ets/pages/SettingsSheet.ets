@@ -1,15 +1,27 @@
 import { DevicePalette, DeviceSwatch, ListDevicesResponseDeviceRecord, PinnedDeviceRecord } from "@aa/core";
-import { AppGlassButton } from "../components/AppGlassButton";
 import { AppSymbol } from "../components/AppSymbol";
 import { DeviceStatusIcon } from "../components/DeviceStatusIcon";
 import { SheetHeader } from "../components/SheetHeader";
 import { UnderlinedTextField } from "../components/UnderlinedTextField";
 import { AppearanceMode, AppStore, HELP_CENTER_URL } from "../state/AppStore";
-import { AppTheme } from "../theme/AppTheme";
+import { AppMetrics, AppTheme } from "../theme/AppTheme";
+import { AppGlassButton } from "../uikit/GlassButtons";
+import {
+  GroupedDivider,
+  GroupedNavigationRow,
+  GroupedSection,
+  GroupedToggleRow,
+} from "../uikit/InsetGroupedList";
+import { PillStopSlider } from "../uikit/PillStopSlider";
 
 /**
- * Page 6 — 1:1 port of `ios-v3/AgentsAnywhere/Views/AccountSettingsSheet.swift`:
- * Grouped inset cards: Account hero, 外观 (跟随系统 / 浅色 / 深色), 语言, 加密与信任, 帮助与关于, 退出登录.
+ * Page 6 — 1:1 iOS `.insetGrouped` + native HarmonyOS `Navigation(NavPathStack)` port of
+ * `ios-v3/AgentsAnywhere/Views/AccountSettingsSheet.swift`:
+ * - Uses native `Navigation` + `NavDestination` for genuine system push/pop slide transitions
+ *   and swipe-back gestures across all subpages (`account`, `general`, `appearance`, `language`,
+ *   `encryption`, `about`, `privacy`).
+ * - `#F3F3F5` (light) / `#000000` (dark) inset-grouped canvas with `24vp` `#FFFFFF`/`#141414` cards
+ *   via `uikit/InsetGroupedList` + native monochrome `Toggle` + concentric `PillStopSlider`.
  */
 @Component
 export struct AccountSettingsSheet {
@@ -17,7 +29,13 @@ export struct AccountSettingsSheet {
   @StorageLink("aa_system_dark") systemDark: boolean = false;
   onDismiss: () => void = () => {};
 
+  private readonly navStack: NavPathStack = new NavPathStack();
   @State private signingOut: boolean = false;
+  @State private hapticsEnabled: boolean = true;
+  @State private sendOnEnter: boolean = true;
+  @State private defaultEffortIndex: number = 2;
+
+  private readonly effortLabels: Array<string> = ["低", "中", "高", "极高"];
 
   private isDark(): boolean {
     const _r: number = this.storeRev;
@@ -35,6 +53,10 @@ export struct AccountSettingsSheet {
     return "跟随系统";
   }
 
+  private localeLabel(loc: string): string {
+    return loc === "en" ? "English" : "简体中文";
+  }
+
   private userInitial(): string {
     const u = AppStore.getInstance().user;
     if (u !== null) {
@@ -43,259 +65,719 @@ export struct AccountSettingsSheet {
     return "A";
   }
 
-  @Builder
-  private buildGroupTitle(title: string) {
-    Text(title)
-      .fontSize(12)
-      .fontWeight(600)
-      .fontColor(AppTheme.secondaryText(this.isDark()))
-      .width("100%")
-      .padding({ left: 12, top: 8, bottom: 4 })
+  private push(name: string): void {
+    this.navStack.pushPath({ name: name });
   }
 
-  build() {
+  @Builder
+  private buildRootPage() {
     Column() {
       SheetHeader({
         title: "设置",
-        largeTitle: false,
+        largeTitle: true,
+        showBack: false,
         isDark: this.isDark(),
         onClose: () => this.onDismiss(),
       })
 
       Scroll() {
-        Column({ space: 12 }) {
+        Column({ space: 14 }) {
           // Account Hero Card
           Row({ space: 14 }) {
             Column() {
               Text(this.userInitial())
-                .fontSize(24)
+                .fontSize(22)
                 .fontWeight(600)
                 .fontColor(AppTheme.primaryControlForeground(this.isDark()))
             }
-            .width(56)
-            .height(56)
-            .borderRadius(28)
+            .width(52)
+            .height(52)
+            .borderRadius(26)
             .backgroundColor(AppTheme.primaryControlBackground(this.isDark()))
             .justifyContent(FlexAlign.Center)
             .alignItems(HorizontalAlign.Center)
 
-            Column({ space: 3 }) {
+            Column({ space: 2 }) {
               Text(AppStore.getInstance().user?.label ?? "工作区账号")
-                .fontSize(18)
-                .fontWeight(FontWeight.Bold)
+                .fontSize(20)
+                .fontWeight(600)
                 .fontColor(AppTheme.primaryText(this.isDark()))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
               Text(AppStore.getInstance().user?.email ?? "")
-                .fontSize(13)
+                .fontSize(14)
                 .fontColor(AppTheme.secondaryText(this.isDark()))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
               Text(AppStore.getInstance().serverUrl)
-                .fontSize(11)
+                .fontSize(12)
                 .fontColor(AppTheme.tertiaryText(this.isDark()))
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
             }
             .layoutWeight(1)
             .alignItems(HorizontalAlign.Start)
-          }
-          .width("100%")
-          .padding(16)
-          .borderRadius(20)
-          .backgroundColor(AppTheme.cardFill(this.isDark()))
 
-          // Appearance Section
-          this.buildGroupTitle("外观")
-          Row({ space: 8 }) {
-            ForEach(
-              ["system", "light", "dark"] as Array<AppearanceMode>,
-              (mode: AppearanceMode) => {
-                Button(this.appearanceLabel(mode), { type: ButtonType.Capsule })
-                  .height(38)
-                  .layoutWeight(1)
-                  .fontSize(14)
-                  .fontWeight(FontWeight.Medium)
-                  .backgroundColor(
-                    AppStore.getInstance().appearance === mode
-                      ? AppTheme.primaryControlBackground(this.isDark())
-                      : AppTheme.cardFill(this.isDark()),
-                  )
-                  .fontColor(
-                    AppStore.getInstance().appearance === mode
-                      ? AppTheme.primaryControlForeground(this.isDark())
-                      : AppTheme.primaryText(this.isDark()),
-                  )
-                  .onClick(() => {
-                    AppStore.getInstance().setAppearance(mode);
-                  })
-              },
-              (mode: AppearanceMode) => mode,
-            )
-          }
-          .width("100%")
-
-          // Language Section
-          this.buildGroupTitle("界面语言")
-          Row({ space: 8 }) {
-            Button("简体中文", { type: ButtonType.Capsule })
-              .height(38)
-              .layoutWeight(1)
-              .fontSize(14)
-              .fontWeight(FontWeight.Medium)
-              .backgroundColor(
-                AppStore.getInstance().locale === "zh-CN"
-                  ? AppTheme.primaryControlBackground(this.isDark())
-                  : AppTheme.cardFill(this.isDark()),
-              )
-              .fontColor(
-                AppStore.getInstance().locale === "zh-CN"
-                  ? AppTheme.primaryControlForeground(this.isDark())
-                  : AppTheme.primaryText(this.isDark()),
-              )
-              .onClick(() => {
-                AppStore.getInstance().setLocale("zh-CN");
-              })
-
-            Button("English", { type: ButtonType.Capsule })
-              .height(38)
-              .layoutWeight(1)
-              .fontSize(14)
-              .fontWeight(FontWeight.Medium)
-              .backgroundColor(
-                AppStore.getInstance().locale === "en"
-                  ? AppTheme.primaryControlBackground(this.isDark())
-                  : AppTheme.cardFill(this.isDark()),
-              )
-              .fontColor(
-                AppStore.getInstance().locale === "en"
-                  ? AppTheme.primaryControlForeground(this.isDark())
-                  : AppTheme.primaryText(this.isDark()),
-              )
-              .onClick(() => {
-                AppStore.getInstance().setLocale("en");
-              })
-          }
-          .width("100%")
-
-          // Encryption & Trust Section
-          this.buildGroupTitle("加密与信任")
-          Column({ space: 8 }) {
-            if (AppStore.getInstance().trustedDevices().length === 0) {
-              Text("尚未配对端到端加密设备。配对后，设备的公钥指纹会保存在此。")
-                .fontSize(13)
-                .fontColor(AppTheme.secondaryText(this.isDark()))
-                .width("100%")
-            } else {
-              ForEach(
-                AppStore.getInstance().trustedDevices(),
-                (rec: PinnedDeviceRecord) => {
-                  Row({ space: 10 }) {
-                    Column({ space: 2 }) {
-                      Text(AppStore.getInstance().deviceById(rec.deviceId)?.name ?? rec.deviceId)
-                        .fontSize(14)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(AppTheme.primaryText(this.isDark()))
-                      Text(rec.devicePub.slice(0, 20) + "…")
-                        .fontSize(11)
-                        .fontColor(AppTheme.tertiaryText(this.isDark()))
-                    }
-                    .layoutWeight(1)
-                    .alignItems(HorizontalAlign.Start)
-
-                    Button("取消配对", { type: ButtonType.Capsule })
-                      .height(30)
-                      .fontSize(12)
-                      .backgroundColor(AppTheme.secondaryFill(this.isDark()))
-                      .fontColor(AppTheme.danger(this.isDark()))
-                      .onClick(() => {
-                        AppStore.getInstance().unpairDevice(rec.deviceId);
-                      })
-                  }
-                  .width("100%")
-                  .alignItems(VerticalAlign.Center)
-                },
-                (rec: PinnedDeviceRecord) => rec.deviceId,
-              )
-            }
-          }
-          .width("100%")
-          .padding(16)
-          .borderRadius(18)
-          .backgroundColor(AppTheme.cardFill(this.isDark()))
-
-          // About & Help
-          this.buildGroupTitle("关于")
-          Column() {
-            Row() {
-              Text("帮助中心")
-                .fontSize(15)
-                .fontColor(AppTheme.primaryText(this.isDark()))
-                .layoutWeight(1)
-              AppSymbol({
-                name: "arrow.up.right",
-                iconSize: 14,
-                iconColor: AppTheme.secondaryText(this.isDark()),
-              })
-            }
-            .width("100%")
-            .height(46)
-            .padding({ left: 16, right: 16 })
-            .onClick(() => {
-              AppStore.getInstance().openExternalUrl(HELP_CENTER_URL);
+            AppSymbol({
+              name: "chevron.right",
+              iconSize: 15,
+              iconColor: AppTheme.tertiaryText(this.isDark()),
             })
-
-            Divider().strokeWidth(0.5).color(AppTheme.border(this.isDark())).margin({ left: 16 })
-
-            Row() {
-              Text("客户端版本")
-                .fontSize(15)
-                .fontColor(AppTheme.primaryText(this.isDark()))
-                .layoutWeight(1)
-              Text("3.0.0-harmony")
-                .fontSize(14)
-                .fontColor(AppTheme.secondaryText(this.isDark()))
-            }
-            .width("100%")
-            .height(46)
-            .padding({ left: 16, right: 16 })
           }
           .width("100%")
-          .borderRadius(18)
-          .backgroundColor(AppTheme.cardFill(this.isDark()))
+          .padding({ left: 16, right: 16, top: 14, bottom: 14 })
+          .borderRadius(AppMetrics.SHEET_CARD_CORNER_RADIUS)
+          .backgroundColor(AppTheme.groupedCard(this.isDark()))
+          .onClick(() => this.push("account"))
 
-          // Sign out
-          Column() {
-            Button(this.signingOut ? "正在退出…" : "退出登录", { type: ButtonType.Capsule })
+          // Group 1: 账号与云端
+          GroupedSection({ header: "账号与云端", isDark: this.isDark() }) {
+            GroupedNavigationRow({
+              title: "模型网关",
+              symbol: "layers",
+              isDark: this.isDark(),
+              onPress: () => {
+                AppStore.getInstance().showToast("请在已连接工作区后使用网页内嵌模型网关设置");
+              },
+            })
+            GroupedDivider({ isDark: this.isDark() })
+            GroupedNavigationRow({
+              title: "云端服务",
+              symbol: "cloud",
+              isDark: this.isDark(),
+              onPress: () => {
+                AppStore.getInstance().showToast("云盘存储配额将在连接控制面后显示");
+              },
+            })
+            GroupedDivider({ isDark: this.isDark() })
+            GroupedNavigationRow({
+              title: "授权应用",
+              symbol: "key",
+              isDark: this.isDark(),
+              onPress: () => {
+                AppStore.getInstance().showToast("已授权应用列表将在连接控制面后加载");
+              },
+            })
+            GroupedDivider({ isDark: this.isDark() })
+            GroupedNavigationRow({
+              title: "同步加密（PIN）",
+              symbol: "lock",
+              isDark: this.isDark(),
+              onPress: () => {
+                AppStore.getInstance().showToast("可在 Web / 桌面端配置云端同步口令");
+              },
+            })
+          }
+
+          // Group 2: 此应用
+          GroupedSection({ header: "此应用", isDark: this.isDark() }) {
+            GroupedNavigationRow({
+              title: "通用",
+              symbol: "sliders.horizontal",
+              isDark: this.isDark(),
+              onPress: () => this.push("general"),
+            })
+            GroupedDivider({ isDark: this.isDark() })
+            GroupedNavigationRow({
+              title: "高级",
+              symbol: "wrench",
+              value:
+                AppStore.getInstance().trustedDevices().length > 0
+                  ? AppStore.getInstance().trustedDevices().length.toString() + " 台已批准"
+                  : "",
+              isDark: this.isDark(),
+              onPress: () => this.push("encryption"),
+            })
+            GroupedDivider({ isDark: this.isDark() })
+            GroupedNavigationRow({
+              title: "帮助中心",
+              symbol: "checkmark.circle.badge.questionmark",
+              trailingSymbol: "arrow.up.right",
+              isDark: this.isDark(),
+              onPress: () => {
+                AppStore.getInstance().openExternalUrl(HELP_CENTER_URL);
+              },
+            })
+            GroupedDivider({ isDark: this.isDark() })
+            GroupedNavigationRow({
+              title: "关于",
+              symbol: "info.circle",
+              value: "3.0.0-harmony",
+              isDark: this.isDark(),
+              onPress: () => this.push("about"),
+            })
+          }
+
+          Text("Agents Anywhere · 3.0.0-harmony")
+            .fontSize(13)
+            .fontColor(AppTheme.tertiaryText(this.isDark()))
+            .width("100%")
+            .textAlign(TextAlign.Center)
+            .padding({ top: 10, bottom: 24 })
+        }
+        .width("100%")
+        .padding({ left: 16, right: 16, top: 6, bottom: 24 })
+      }
+      .align(Alignment.TopStart)
+      .layoutWeight(1)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+    }
+    .width("100%")
+    .height("100%")
+    .backgroundColor(AppTheme.groupedCanvas(this.isDark()))
+  }
+
+  @Builder
+  private buildAccountDest() {
+    NavDestination() {
+      Column() {
+        SheetHeader({
+          title: "账号",
+          showBack: true,
+          isDark: this.isDark(),
+          onBack: () => {
+            this.navStack.pop();
+          },
+          onClose: () => this.onDismiss(),
+        })
+
+        Scroll() {
+          Column({ space: 18 }) {
+            GroupedSection({ isDark: this.isDark() }) {
+              GroupedNavigationRow({
+                title: "显示名称",
+                symbol: "person",
+                value: AppStore.getInstance().user?.label ?? "-",
+                trailingSymbol: "",
+                isDark: this.isDark(),
+              })
+              GroupedDivider({ isDark: this.isDark() })
+              GroupedNavigationRow({
+                title: "邮箱",
+                symbol: "envelope",
+                value: AppStore.getInstance().user?.email ?? "-",
+                trailingSymbol: "",
+                isDark: this.isDark(),
+              })
+              GroupedDivider({ isDark: this.isDark() })
+              GroupedNavigationRow({
+                title: "服务器",
+                symbol: "server.rack",
+                value: AppStore.getInstance().serverUrl,
+                trailingSymbol: "",
+                isDark: this.isDark(),
+              })
+            }
+
+            GroupedSection({ isDark: this.isDark() }) {
+              Row({ space: 10 }) {
+                AppSymbol({
+                  name: "rectangle.portrait.and.arrow.forward",
+                  iconSize: 18,
+                  iconColor: AppTheme.danger(this.isDark()),
+                })
+                Text(this.signingOut ? "正在退出…" : "退出登录")
+                  .fontSize(16)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(AppTheme.danger(this.isDark()))
+              }
               .width("100%")
-              .height(48)
-              .fontSize(15)
-              .fontWeight(600)
-              .backgroundColor(AppTheme.cardFill(this.isDark()))
-              .fontColor(AppTheme.danger(this.isDark()))
-              .enabled(!this.signingOut)
+              .height(50)
+              .justifyContent(FlexAlign.Center)
+              .alignItems(VerticalAlign.Center)
               .onClick(() => {
+                if (this.signingOut) {
+                  return;
+                }
                 this.signingOut = true;
                 AppStore.getInstance().signOut().finally(() => {
                   this.signingOut = false;
                   this.onDismiss();
                 });
               })
+            }
           }
           .width("100%")
-          .padding({ top: 10 })
-
-          Text("Agents Anywhere · HarmonyOS")
-            .fontSize(12)
-            .fontColor(AppTheme.tertiaryText(this.isDark()))
-            .padding({ top: 8, bottom: 20 })
+          .padding({ left: 16, right: 16, top: 8, bottom: 32 })
         }
-        .width("100%")
-        .padding({ left: 18, right: 18, top: 6, bottom: 32 })
-        .alignItems(HorizontalAlign.Center)
+        .align(Alignment.TopStart)
+        .layoutWeight(1)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
       }
-      .align(Alignment.TopStart)
-      .layoutWeight(1)
+      .width("100%")
+      .height("100%")
+      .backgroundColor(AppTheme.groupedCanvas(this.isDark()))
     }
+    .hideTitleBar(true)
+    .backgroundColor(AppTheme.groupedCanvas(this.isDark()))
+  }
+
+  @Builder
+  private buildGeneralDest() {
+    NavDestination() {
+      Column() {
+        SheetHeader({
+          title: "通用",
+          showBack: true,
+          isDark: this.isDark(),
+          onBack: () => {
+            this.navStack.pop();
+          },
+          onClose: () => this.onDismiss(),
+        })
+
+        Scroll() {
+          Column({ space: 14 }) {
+            GroupedSection({ header: "显示与语言", isDark: this.isDark() }) {
+              GroupedNavigationRow({
+                title: "外观",
+                symbol: "circle.lefthalf.filled",
+                value: this.appearanceLabel(AppStore.getInstance().appearance),
+                isDark: this.isDark(),
+                onPress: () => this.push("appearance"),
+              })
+              GroupedDivider({ isDark: this.isDark() })
+              GroupedNavigationRow({
+                title: "界面语言",
+                symbol: "globe",
+                value: this.localeLabel(AppStore.getInstance().locale),
+                isDark: this.isDark(),
+                onPress: () => this.push("language"),
+              })
+            }
+
+            GroupedSection({ header: "交互体验", isDark: this.isDark() }) {
+              GroupedToggleRow({
+                title: "触感反馈",
+                symbol: "bolt",
+                checked: this.hapticsEnabled,
+                isDark: this.isDark(),
+                onToggle: (v: boolean) => {
+                  this.hapticsEnabled = v;
+                },
+              })
+              GroupedDivider({ isDark: this.isDark() })
+              GroupedToggleRow({
+                title: "外接键盘回车发送",
+                symbol: "bubble.left",
+                checked: this.sendOnEnter,
+                isDark: this.isDark(),
+                onToggle: (v: boolean) => {
+                  this.sendOnEnter = v;
+                },
+              })
+            }
+
+            GroupedSection({
+              header: "默认推理强度",
+              footer: "新建对话时默认使用的模型思考档位，可在对话面板中随时调整。",
+              isDark: this.isDark(),
+            }) {
+              Column({ space: 12 }) {
+                Row() {
+                  Text("思考深度")
+                    .fontSize(15)
+                    .fontColor(AppTheme.primaryText(this.isDark()))
+                  Blank()
+                  Text(this.effortLabels[this.defaultEffortIndex])
+                    .fontSize(14)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(AppTheme.secondaryText(this.isDark()))
+                }
+                .width("100%")
+
+                PillStopSlider({
+                  stopCount: this.effortLabels.length,
+                  selectedIndex: this.defaultEffortIndex,
+                  leadingLabel: "快速",
+                  trailingLabel: "深度",
+                  isDark: this.isDark(),
+                  onScrubIndex: (idx: number) => {
+                    this.defaultEffortIndex = idx;
+                  },
+                  onCommitIndex: (idx: number) => {
+                    this.defaultEffortIndex = idx;
+                  },
+                })
+              }
+              .width("100%")
+              .padding(16)
+            }
+          }
+          .width("100%")
+          .padding({ left: 16, right: 16, top: 6, bottom: 32 })
+        }
+        .align(Alignment.TopStart)
+        .layoutWeight(1)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+      }
+      .width("100%")
+      .height("100%")
+      .backgroundColor(AppTheme.groupedCanvas(this.isDark()))
+    }
+    .hideTitleBar(true)
+    .backgroundColor(AppTheme.groupedCanvas(this.isDark()))
+  }
+
+  @Builder
+  private buildAppearanceDest() {
+    NavDestination() {
+      Column() {
+        SheetHeader({
+          title: "外观",
+          showBack: true,
+          isDark: this.isDark(),
+          onBack: () => {
+            this.navStack.pop();
+          },
+          onClose: () => this.onDismiss(),
+        })
+
+        Scroll() {
+          Column() {
+            GroupedSection({ isDark: this.isDark() }) {
+              ForEach(
+                ["system", "light", "dark"] as Array<AppearanceMode>,
+                (mode: AppearanceMode, idx: number) => {
+                  Column() {
+                    if (idx > 0) {
+                      GroupedDivider({ isDark: this.isDark() })
+                    }
+                    Row({ space: 12 }) {
+                      Column() {
+                        AppSymbol({
+                          name: mode === "light" ? "sun.max" : (mode === "dark" ? "moon" : "circle.lefthalf.filled"),
+                          iconSize: 18,
+                          iconColor: AppTheme.mutedForeground(this.isDark()),
+                        })
+                      }
+                      .width(22)
+                      .alignItems(HorizontalAlign.Center)
+
+                      Text(this.appearanceLabel(mode))
+                        .fontSize(16)
+                        .fontColor(AppTheme.primaryText(this.isDark()))
+                        .layoutWeight(1)
+
+                      if (AppStore.getInstance().appearance === mode) {
+                        AppSymbol({
+                          name: "checkmark",
+                          iconSize: 18,
+                          iconColor: AppTheme.primaryText(this.isDark()),
+                        })
+                      }
+                    }
+                    .width("100%")
+                    .height(50)
+                    .padding({ left: 16, right: 16 })
+                    .alignItems(VerticalAlign.Center)
+                    .onClick(() => {
+                      AppStore.getInstance().setAppearance(mode);
+                    })
+                  }
+                },
+                (mode: AppearanceMode) => mode,
+              )
+            }
+          }
+          .width("100%")
+          .padding({ left: 16, right: 16, top: 8, bottom: 32 })
+        }
+        .align(Alignment.TopStart)
+        .layoutWeight(1)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+      }
+      .width("100%")
+      .height("100%")
+      .backgroundColor(AppTheme.groupedCanvas(this.isDark()))
+    }
+    .hideTitleBar(true)
+    .backgroundColor(AppTheme.groupedCanvas(this.isDark()))
+  }
+
+  @Builder
+  private buildLanguageDest() {
+    NavDestination() {
+      Column() {
+        SheetHeader({
+          title: "界面语言",
+          showBack: true,
+          isDark: this.isDark(),
+          onBack: () => {
+            this.navStack.pop();
+          },
+          onClose: () => this.onDismiss(),
+        })
+
+        Scroll() {
+          Column() {
+            GroupedSection({ isDark: this.isDark() }) {
+              ForEach(
+                ["zh-CN", "en"],
+                (loc: string, idx: number) => {
+                  Column() {
+                    if (idx > 0) {
+                      GroupedDivider({ indentVp: 16, isDark: this.isDark() })
+                    }
+                    Row() {
+                      Text(this.localeLabel(loc))
+                        .fontSize(16)
+                        .fontColor(AppTheme.primaryText(this.isDark()))
+                        .layoutWeight(1)
+                      if (AppStore.getInstance().locale === loc) {
+                        AppSymbol({
+                          name: "checkmark",
+                          iconSize: 18,
+                          iconColor: AppTheme.primaryText(this.isDark()),
+                        })
+                      }
+                    }
+                    .width("100%")
+                    .height(50)
+                    .padding({ left: 16, right: 16 })
+                    .alignItems(VerticalAlign.Center)
+                    .onClick(() => {
+                      AppStore.getInstance().setLocale(loc);
+                    })
+                  }
+                },
+                (loc: string) => loc,
+              )
+            }
+          }
+          .width("100%")
+          .padding({ left: 16, right: 16, top: 8, bottom: 32 })
+        }
+        .align(Alignment.TopStart)
+        .layoutWeight(1)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+      }
+      .width("100%")
+      .height("100%")
+      .backgroundColor(AppTheme.groupedCanvas(this.isDark()))
+    }
+    .hideTitleBar(true)
+    .backgroundColor(AppTheme.groupedCanvas(this.isDark()))
+  }
+
+  @Builder
+  private buildEncryptionDest() {
+    NavDestination() {
+      Column() {
+        SheetHeader({
+          title: "高级",
+          showBack: true,
+          isDark: this.isDark(),
+          onBack: () => {
+            this.navStack.pop();
+          },
+          onClose: () => this.onDismiss(),
+        })
+
+        Scroll() {
+          Column() {
+            GroupedSection({ header: "已配对的端到端加密设备", isDark: this.isDark() }) {
+              Column({ space: 10 }) {
+                if (AppStore.getInstance().trustedDevices().length === 0) {
+                  Text("尚未配对端到端加密设备。配对后，设备的 X25519 公钥指纹会固定保存在本机受保护存储中。")
+                    .fontSize(14)
+                    .lineHeight(20)
+                    .fontColor(AppTheme.secondaryText(this.isDark()))
+                    .width("100%")
+                } else {
+                  ForEach(
+                    AppStore.getInstance().trustedDevices(),
+                    (rec: PinnedDeviceRecord) => {
+                      Row({ space: 10 }) {
+                        AppSymbol({
+                          name: "checkmark.shield",
+                          iconSize: 18,
+                          iconColor: AppTheme.STATUS_POSITIVE,
+                        })
+                        Column({ space: 2 }) {
+                          Text(AppStore.getInstance().deviceById(rec.deviceId)?.name ?? rec.deviceId)
+                            .fontSize(15)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(AppTheme.primaryText(this.isDark()))
+                          Text(rec.devicePub.slice(0, 22) + "…")
+                            .fontSize(12)
+                            .fontColor(AppTheme.tertiaryText(this.isDark()))
+                        }
+                        .layoutWeight(1)
+                        .alignItems(HorizontalAlign.Start)
+
+                        Button("取消配对", { type: ButtonType.Capsule })
+                          .height(32)
+                          .fontSize(13)
+                          .backgroundColor(AppTheme.secondaryFill(this.isDark()))
+                          .fontColor(AppTheme.danger(this.isDark()))
+                          .onClick(() => {
+                            AppStore.getInstance().unpairDevice(rec.deviceId);
+                          })
+                      }
+                      .width("100%")
+                      .alignItems(VerticalAlign.Center)
+                    },
+                    (rec: PinnedDeviceRecord) => rec.deviceId,
+                  )
+                }
+              }
+              .width("100%")
+              .padding(16)
+            }
+          }
+          .width("100%")
+          .padding({ left: 16, right: 16, top: 6, bottom: 32 })
+        }
+        .align(Alignment.TopStart)
+        .layoutWeight(1)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+      }
+      .width("100%")
+      .height("100%")
+      .backgroundColor(AppTheme.groupedCanvas(this.isDark()))
+    }
+    .hideTitleBar(true)
+    .backgroundColor(AppTheme.groupedCanvas(this.isDark()))
+  }
+
+  @Builder
+  private buildAboutDest() {
+    NavDestination() {
+      Column() {
+        SheetHeader({
+          title: "关于",
+          showBack: true,
+          isDark: this.isDark(),
+          onBack: () => {
+            this.navStack.pop();
+          },
+          onClose: () => this.onDismiss(),
+        })
+
+        Scroll() {
+          Column() {
+            GroupedSection({ isDark: this.isDark() }) {
+              GroupedNavigationRow({
+                title: "版本号",
+                symbol: "info.circle",
+                value: "3.0.0-harmony",
+                trailingSymbol: "",
+                isDark: this.isDark(),
+              })
+              GroupedDivider({ isDark: this.isDark() })
+              GroupedNavigationRow({
+                title: "隐私政策",
+                symbol: "shield",
+                isDark: this.isDark(),
+                onPress: () => this.push("privacy"),
+              })
+              GroupedDivider({ isDark: this.isDark() })
+              GroupedNavigationRow({
+                title: "开源仓库",
+                symbol: "arrow.up.right.square",
+                value: "GitHub",
+                trailingSymbol: "arrow.up.right",
+                isDark: this.isDark(),
+                onPress: () => {
+                  AppStore.getInstance().openExternalUrl("https://github.com/anywhere-labs/Agents-Anywhere");
+                },
+              })
+            }
+          }
+          .width("100%")
+          .padding({ left: 16, right: 16, top: 8, bottom: 32 })
+        }
+        .align(Alignment.TopStart)
+        .layoutWeight(1)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+      }
+      .width("100%")
+      .height("100%")
+      .backgroundColor(AppTheme.groupedCanvas(this.isDark()))
+    }
+    .hideTitleBar(true)
+    .backgroundColor(AppTheme.groupedCanvas(this.isDark()))
+  }
+
+  @Builder
+  private buildPrivacyDest() {
+    NavDestination() {
+      Column() {
+        SheetHeader({
+          title: "隐私政策",
+          showBack: true,
+          isDark: this.isDark(),
+          onBack: () => {
+            this.navStack.pop();
+          },
+          onClose: () => this.onDismiss(),
+        })
+
+        Scroll() {
+          Column() {
+            GroupedSection({ isDark: this.isDark() }) {
+              Text("本政策说明 Agents Anywhere 的 HarmonyOS 客户端如何处理信息。登录令牌、本机 X25519 身份密钥与已配对设备信任记录仅保存在本机受保护存储中，绝不暴露给内嵌网页。")
+                .fontSize(15)
+                .lineHeight(22)
+                .fontColor(AppTheme.primaryText(this.isDark()))
+                .width("100%")
+                .padding(16)
+            }
+          }
+          .width("100%")
+          .padding({ left: 16, right: 16, top: 8, bottom: 32 })
+        }
+        .align(Alignment.TopStart)
+        .layoutWeight(1)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+      }
+      .width("100%")
+      .height("100%")
+      .backgroundColor(AppTheme.groupedCanvas(this.isDark()))
+    }
+    .hideTitleBar(true)
+    .backgroundColor(AppTheme.groupedCanvas(this.isDark()))
+  }
+
+  @Builder
+  private buildNavDestination(name: string) {
+    if (name === "account") {
+      this.buildAccountDest()
+    } else if (name === "general") {
+      this.buildGeneralDest()
+    } else if (name === "appearance") {
+      this.buildAppearanceDest()
+    } else if (name === "language") {
+      this.buildLanguageDest()
+    } else if (name === "encryption") {
+      this.buildEncryptionDest()
+    } else if (name === "about") {
+      this.buildAboutDest()
+    } else {
+      this.buildPrivacyDest()
+    }
+  }
+
+  build() {
+    Navigation(this.navStack) {
+      this.buildRootPage()
+    }
+    .hideTitleBar(true)
+    .hideToolBar(true)
+    .mode(NavigationMode.Stack)
+    .navDestination(this.buildNavDestination)
     .width("100%")
     .height("100%")
-    .backgroundColor(AppTheme.appBackground(this.isDark()))
+    .backgroundColor(AppTheme.groupedCanvas(this.isDark()))
   }
 }
 
@@ -355,6 +837,7 @@ export struct DeviceSettingsSheet {
     Column() {
       SheetHeader({
         title: "设备设置",
+        largeTitle: true,
         isDark: this.isDark,
         onClose: () => this.onDismiss(),
       })
@@ -362,23 +845,22 @@ export struct DeviceSettingsSheet {
       Scroll() {
         Column({ space: 20 }) {
           if (this.device !== null) {
-          // Device status header
-          Row({ space: 10 }) {
-            DeviceStatusIcon({
-              deviceId: this.device.id,
-              customColor: this.selectedColor,
-              presence: this.device.presence,
-              modeHint: this.device.modeHint,
-              isPaired: AppStore.getInstance().isDevicePaired(this.device.id),
-              isDowngraded: AppStore.getInstance().isDeviceDowngraded(this.device),
-              isDark: this.isDark,
-            })
-            Text(this.device.platform + " · Connector " + this.device.connectorVersion)
-              .fontSize(13)
-              .fontColor(AppTheme.secondaryText(this.isDark))
-          }
-          .width("100%")
-          .alignItems(VerticalAlign.Center)
+            Row({ space: 10 }) {
+              DeviceStatusIcon({
+                deviceId: this.device.id,
+                customColor: this.selectedColor,
+                presence: this.device.presence,
+                modeHint: this.device.modeHint,
+                isPaired: AppStore.getInstance().isDevicePaired(this.device.id),
+                isDowngraded: AppStore.getInstance().isDeviceDowngraded(this.device),
+                isDark: this.isDark,
+              })
+              Text(this.device.platform + " · Connector " + this.device.connectorVersion)
+                .fontSize(14)
+                .fontColor(AppTheme.secondaryText(this.isDark))
+            }
+            .width("100%")
+            .alignItems(VerticalAlign.Center)
           }
 
           UnderlinedTextField({
@@ -448,17 +930,17 @@ export struct DeviceSettingsSheet {
 
           if (this.device !== null && this.device.modeHint === "encrypted") {
             if (AppStore.getInstance().isDevicePaired(this.device.id)) {
-              Button("取消端到端配对", { type: ButtonType.Capsule })
-                .width("100%")
-                .height(44)
-                .backgroundColor(AppTheme.cardFill(this.isDark))
-                .fontColor(AppTheme.warning(this.isDark))
-                .onClick(() => {
+              AppGlassButton({
+                title: "取消端到端配对",
+                destructive: true,
+                isDark: this.isDark,
+                onPress: () => {
                   if (this.device !== null) {
                     AppStore.getInstance().unpairDevice(this.device.id);
                   }
                   this.onDismiss();
-                })
+                },
+              })
             } else if (this.device.presence === "online") {
               AppGlassButton({
                 title: "核对 8 位安全码配对",
@@ -476,12 +958,11 @@ export struct DeviceSettingsSheet {
             }
           }
 
-          Button("移除设备", { type: ButtonType.Capsule })
-            .width("100%")
-            .height(44)
-            .backgroundColor(AppTheme.cardFill(this.isDark))
-            .fontColor(AppTheme.danger(this.isDark))
-            .onClick(() => {
+          AppGlassButton({
+            title: "移除设备",
+            destructive: true,
+            isDark: this.isDark,
+            onPress: () => {
               if (this.device === null) {
                 return;
               }
@@ -491,13 +972,16 @@ export struct DeviceSettingsSheet {
               }).catch((err: Error) => {
                 this.errorMsg = err.message;
               });
-            })
+            },
+          })
         }
         .width("100%")
         .padding({ left: 22, right: 22, top: 8, bottom: 36 })
       }
       .align(Alignment.TopStart)
       .layoutWeight(1)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
     }
     .width("100%")
     .height("100%")

@@ -1,6 +1,7 @@
 import { AAWordmark } from "../components/AAWordmark";
 import { AppStore } from "../state/AppStore";
 import { AppTheme } from "../theme/AppTheme";
+import { GlassToastOverlay } from "../uikit/GlassToast";
 import { MainShellPage } from "./MainShellPage";
 import { SignInPage } from "./SignInPage";
 
@@ -9,6 +10,7 @@ import { SignInPage } from "./SignInPage";
 struct Index {
   @StorageLink("aa_store_rev") storeRev: number = 0;
   @StorageLink("aa_system_dark") systemDark: boolean = false;
+  @StorageLink("aa_top_inset_vp") topInsetVp: number = 44;
 
   private isDark(): boolean {
     const _rev: number = this.storeRev;
@@ -26,8 +28,13 @@ struct Index {
     return AppStore.getInstance().isSignedIn;
   }
 
+  private currentToast(): string {
+    const _rev: number = this.storeRev;
+    return AppStore.getInstance().toastText;
+  }
+
   build() {
-    Stack({ alignContent: Alignment.Center }) {
+    Stack({ alignContent: Alignment.Top }) {
       if (!this.isHydrated()) {
         Column({ space: 18 }) {
           AAWordmark({ wordSize: 38, isDark: this.isDark() })
@@ -47,22 +54,12 @@ struct Index {
         MainShellPage()
       }
 
-      if (AppStore.getInstance().toastText.length > 0 && this.storeRev >= 0) {
-        Column() {
-          Text(AppStore.getInstance().toastText)
-            .fontSize(14)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(AppTheme.primaryControlForeground(this.isDark()))
-            .padding({ left: 18, right: 18, top: 10, bottom: 10 })
-            .borderRadius(22)
-            .backgroundColor(AppTheme.primaryControlBackground(this.isDark()))
-            .shadow({ radius: 16, color: "#33000000", offsetX: 0, offsetY: 6 })
-        }
-        .position({ x: 0, y: 88 })
-        .width("100%")
-        .alignItems(HorizontalAlign.Center)
-        .hitTestBehavior(HitTestMode.None)
-      }
+      GlassToastOverlay({
+        message: this.currentToast(),
+        tone: "neutral",
+        topInsetVp: this.topInsetVp,
+        isDark: this.isDark(),
+      })
     }
     .width("100%")
     .height("100%")

@@ -497,13 +497,17 @@ export class EmbeddedWebController {
 @Component
 export struct EmbeddedWebHost {
   bridge: EmbeddedWebController = new EmbeddedWebController();
-  @Prop isDark: boolean = false;
+  @Prop @Watch("onThemePropChanged") isDark: boolean = false;
   @Prop topInsetVp: number = 96;
   @Prop bottomInsetVp: number = 90;
   @Prop destinationKey: string = "";
 
   @State private loadError: string = "";
   private jsProxy: HarmonyJsProxy | null = null;
+
+  private onThemePropChanged(): void {
+    this.bridge.sendTheme(this.isDark, AppStore.getInstance().locale);
+  }
 
   aboutToAppear(): void {
     this.jsProxy = this.bridge.createJsProxy();

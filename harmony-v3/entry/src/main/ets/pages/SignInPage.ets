@@ -19,7 +19,7 @@ import {
   probeControlServer,
   ServerProbeResult,
 } from "../state/AppStore";
-import { AppTheme } from "../theme/AppTheme";
+import { AppMetrics, AppTheme } from "../theme/AppTheme";
 
 type ManualStep = "chooser" | "server" | "credentials" | "deviceFlow" | "success";
 
@@ -324,7 +324,7 @@ export struct SignInPage {
 
               AppGlassButton({
                 title: "连接自托管服务器",
-                iconSymbol: "server",
+                iconSymbol: "server.rack",
                 prominent: false,
                 disabledBtn: this.manualLoading,
                 isDark: this.isDark(),
@@ -653,7 +653,6 @@ export struct SignInPage {
               name: "checkmark.circle",
               iconSize: 56,
               iconColor: AppTheme.STATUS_POSITIVE,
-              iconWeight: FontWeight.Regular,
             })
             Text("登录成功")
               .fontSize(32)
@@ -736,7 +735,7 @@ export struct SignInPage {
             Column() {
               AppGlassButton({
                 title: "从剪贴板粘贴",
-                iconSymbol: "clipboard",
+                iconSymbol: "list.clipboard",
                 prominent: false,
                 compact: true,
                 isDark: this.isDark(),
@@ -1031,6 +1030,11 @@ export struct SignInPage {
       detents: [SheetSize.LARGE],
       dragBar: true,
       showClose: false,
+      radius: {
+        topLeft: AppMetrics.SHEET_PHONE_CORNER_RADIUS,
+        topRight: AppMetrics.SHEET_PHONE_CORNER_RADIUS,
+      },
+      maskColor: this.isDark() ? "#B0000000" : "#44000000",
       backgroundColor: AppTheme.appBackground(this.isDark()),
       onDisappear: () => {
         this.pollCancelled = true;
