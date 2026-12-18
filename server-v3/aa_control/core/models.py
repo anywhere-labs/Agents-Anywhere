@@ -491,6 +491,12 @@ class PutLiveActivityTokenRequest(BaseModel):
     todo_done: int = Field(default=0, ge=0, le=10000)
     todo_total: int = Field(default=0, ge=0, le=10000)
     apns_environment: LiveActivityApnsEnvironment = "production"
+    expand_on_progress: bool = False
+    expand_on_alerts: bool = False
+    expand_on_approval: bool | None = None
+    expand_on_complete: bool | None = None
+    expand_on_error: bool | None = None
+    alert_sound_enabled: bool = True
 
 
 class PutLiveActivityTokenResponse(BaseModel):
