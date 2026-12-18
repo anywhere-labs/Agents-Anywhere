@@ -1,8 +1,11 @@
 "use client"
 
-// Export conversation context modal: lets users slice turn count, pick which content & tool categories
-// (and tool verbosity/truncation) to include, inspect live char & token estimates + Markdown preview,
-// and either copy to clipboard, download `.md`, or hand off directly to `/new` with an auto-attached `.md` file.
+// Export conversation context modal:
+//   - Main view stays minimal and focused: single-thumb pill slider for recent turns (matching
+//     EffortSlider), compact live metrics, a single "Advanced Filters ›" row opening a nested
+//     dialog for granular switches/tool verbosity, and collapsible Markdown preview.
+//   - Default export includes conversation text, modified file path list (no diffs), and per-turn
+//     tool usage counts (no tool inputs/outputs).
 import { useMemo, useState } from "react"
 import {
   AlertTriangleIcon,
@@ -13,9 +16,11 @@ import {
   DownloadIcon,
   HistoryIcon,
   LoaderCircleIcon,
+  SlidersHorizontalIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { TurnRangeSlider } from "@/components/conversation/turn-range-slider"
 import { useI18n } from "@/components/i18n-provider"
 import { Button } from "@/components/ui/button"
 import {
@@ -26,7 +31,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import type { Message } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
@@ -39,12 +43,31 @@ import {
   type ExportToolDetail,
 } from "@/lib/workbench/export-context"
 
-const TURN_PRESETS: readonly (number | null)[] = [3, 5, 10, 20, null]
 const TOOL_CHAR_LIMITS: readonly number[] = [500, 1500, 4000, 0]
 const LARGE_TOKEN_THRESHOLD = 40_000
 
 function formatCompactCount(n: number): string {
   return n.toLocaleString("en-US")
+}
+
+function areFiltersDefault(options: ExportContextOptions): boolean {
+  const def = DEFAULT_EXPORT_CONTEXT_OPTIONS
+  if (
+    options.includeMetadata !== def.includeMetadata ||
+    options.includeUserAttachments !== def.includeUserAttachments ||
+    options.includeThinking !== def.includeThinking ||
+    options.includeTools !== def.includeTools ||
+    options.toolDetail !== def.toolDetail ||
+    options.maxToolChars !== def.maxToolChars ||
+    options.includePlans !== def.includePlans ||
+    options.includeCompactions !== def.includeCompactions
+  ) {
+    return false
+  }
+  for (const key of Object.keys(def.toolCategories) as ExportToolCategory[]) {
+    if (options.toolCategories[key] !== def.toolCategories[key]) return false
+  }
+  return true
 }
 
 export function ExportContextDialog({
@@ -66,9 +89,9 @@ export function ExportContextDialog({
   meta: ExportContextMetadata
   onHandoff: (payload: { file: File; markdown: string; fileName: string; estimatedTokens: number }) => void
 }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const [options, setOptions] = useState<ExportContextOptions>(DEFAULT_EXPORT_CONTEXT_OPTIONS)
-  const [customTurnsInput, setCustomTurnsInput] = useState("")
+  const [advancedOpen, setAdvancedOpen] = useState(false)
   const [copiedJustNow, setCopiedJustNow] = useState(false)
   const [loadingAll, setLoadingAll] = useState(false)
 
@@ -96,9 +119,41 @@ export function ExportContextDialog({
     [t]
   )
 
-  const isPresetTurn = TURN_PRESETS.includes(options.maxTurns)
   const emptyExport = !result || result.charCount === 0
   const largeTokens = Boolean(result && result.estimatedTokens >= LARGE_TOKEN_THRESHOLD)
+  const isAllTurns = !result || result.totalTurns === 0 || result.includedTurns >= result.totalTurns
+  const filtersDefault = areFiltersDefault(options)
+
+  const formatRecentLabel = (count: number) =>
+    count === 1 ? t("exportContext.scopeRecentOne") : t("exportContext.scopeRecent", { count })
+
+  const rangeHeadline = useMemo(() => {
+    if (!result || result.totalTurns === 0) return t("exportContext.rangeAll", { total: 0 })
+    if (isAllTurns) return t("exportContext.rangeAll", { total: result.totalTurns })
+    return result.includedTurns === 1
+      ? t("exportContext.scopeRecentOne")
+      : t("exportContext.scopeRecent", { count: result.includedTurns })
+  }, [isAllTurns, result, t])
+
+  const filterSummary = useMemo(() => {
+    if (filtersDefault) return t("exportContext.summaryDefault")
+    const parts: string[] = []
+    if (options.includeTools) {
+      if (options.toolDetail === "compact") {
+        if (options.toolCategories.edit) parts.push(t("exportContext.summaryModifiedFiles"))
+        parts.push(t("exportContext.summaryToolCounts"))
+      } else if (options.toolDetail === "summary") {
+        parts.push(t("exportContext.summaryToolsTitles"))
+      } else {
+        parts.push(t("exportContext.summaryToolsFull"))
+      }
+    }
+    if (options.includeThinking) parts.push(t("exportContext.summaryThinking"))
+    if (options.includePlans || options.includeCompactions) parts.push(t("exportContext.summaryPlans"))
+    if (parts.length === 0) return t("exportContext.summaryConversationOnly")
+    const sep = locale === "zh-CN" ? "、" : ", "
+    return parts.join(sep)
+  }, [filtersDefault, locale, options, t])
 
   const toggleToolCategory = (cat: ExportToolCategory) => {
     setOptions((prev) => ({
@@ -110,11 +165,30 @@ export function ExportContextDialog({
     }))
   }
 
+  const resetFilters = () => {
+    setOptions((prev) => ({
+      ...DEFAULT_EXPORT_CONTEXT_OPTIONS,
+      turnRange: prev.turnRange,
+      maxTurns: prev.maxTurns,
+    }))
+  }
+
+  const handleRecentTurnsChange = (count: number) => {
+    if (!result || result.totalTurns <= 0) return
+    setOptions((prev) => ({
+      ...prev,
+      turnRange: null,
+      maxTurns: count >= result.totalTurns ? null : count,
+    }))
+  }
+
   const handleLoadAll = async () => {
     if (!onLoadAllOlder || loadingAll) return
     setLoadingAll(true)
     try {
       await onLoadAllOlder()
+      // Include newly loaded earlier turns in the range immediately.
+      setOptions((prev) => ({ ...prev, maxTurns: null, turnRange: null }))
     } finally {
       setLoadingAll(false)
     }
@@ -150,6 +224,7 @@ export function ExportContextDialog({
     const file = new File([result.markdown], result.fileName, {
       type: "text/markdown;charset=utf-8",
     })
+    setAdvancedOpen(false)
     onOpenChange(false)
     onHandoff({
       file,
@@ -160,287 +235,163 @@ export function ExportContextDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[min(88dvh,46rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-xl">
-        <DialogHeader className="shrink-0 px-6 pt-5 pb-3">
+    <Dialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) setAdvancedOpen(false)
+        onOpenChange(nextOpen)
+      }}
+    >
+      <DialogContent className="flex max-h-[min(86dvh,42rem)] flex-col gap-5 overflow-hidden sm:max-w-xl">
+        <DialogHeader className="shrink-0 pr-8">
           <DialogTitle>{t("exportContext.title")}</DialogTitle>
           <DialogDescription>{t("exportContext.description")}</DialogDescription>
         </DialogHeader>
 
         {result && (
-          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-6 py-2">
-            {/* Live metrics bar */}
-            <div className="grid grid-cols-3 gap-2 rounded-2xl bg-card p-3">
-              <div className="space-y-0.5">
-                <p className="text-xs text-muted-foreground">{t("exportContext.statTurns")}</p>
-                <p className="text-sm font-semibold text-foreground tabular-nums">
-                  {result.includedTurns}
-                  <span className="font-normal text-muted-foreground"> / {result.totalTurns}</span>
-                </p>
-              </div>
-              <div className="space-y-0.5">
-                <p className="text-xs text-muted-foreground">{t("exportContext.statChars")}</p>
-                <p className="text-sm font-semibold text-foreground tabular-nums">
-                  {formatCompactCount(result.charCount)}
-                </p>
-              </div>
-              <div className="space-y-0.5">
-                <p className="text-xs text-muted-foreground">{t("exportContext.statTokens")}</p>
-                <p
-                  className={cn(
-                    "text-sm font-semibold tabular-nums",
-                    largeTokens ? "text-warning" : "text-foreground"
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain">
+            {/* Recent turns slider card (EffortSlider pill-in-pill language) */}
+            <section
+              data-slot="export-range-card"
+              className="space-y-3.5 rounded-2xl bg-card p-4 dark:bg-secondary/45"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-sm font-medium text-foreground">
+                  {t("exportContext.turnScope")}
+                </span>
+                <div className="flex items-center gap-2">
+                  {!isAllTurns && (
+                    <button
+                      type="button"
+                      onClick={() => setOptions((prev) => ({ ...prev, maxTurns: null, turnRange: null }))}
+                      className="cursor-pointer text-xs text-muted-foreground transition-colors hover:text-foreground"
+                    >
+                      {t("exportContext.rangeReset")}
+                    </button>
                   )}
-                >
-                  ~{formatCompactCount(result.estimatedTokens)}
-                </p>
+                  <span
+                    data-slot="export-range-readout"
+                    className="text-sm font-medium text-foreground tabular-nums"
+                  >
+                    {rangeHeadline}
+                  </span>
+                </div>
               </div>
+
+              <div className="space-y-2">
+                <TurnRangeSlider
+                  totalTurns={result.totalTurns}
+                  value={result.includedTurns}
+                  onChange={handleRecentTurnsChange}
+                  ariaLabel={t("exportContext.turnScope")}
+                  formatValue={(count) =>
+                    count >= result.totalTurns
+                      ? t("exportContext.rangeAll", { total: result.totalTurns })
+                      : formatRecentLabel(count)
+                  }
+                />
+                {result.totalTurns > 1 && (
+                  <div className="flex items-center justify-between text-xs text-muted-foreground tabular-nums">
+                    <span>{t("exportContext.scopeRecentOne")}</span>
+                    <span>{t("exportContext.rangeAll", { total: result.totalTurns })}</span>
+                  </div>
+                )}
+              </div>
+
+              {hasMore && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
+                  <span className="inline-flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+                    <HistoryIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>{t("exportContext.hasMoreHint", { loaded: result.totalTurns })}</span>
+                  </span>
+                  {onLoadAllOlder && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      disabled={loadingAll || loadingOlder}
+                      onClick={() => void handleLoadAll()}
+                    >
+                      {(loadingAll || loadingOlder) && <LoaderCircleIcon className="size-3 animate-spin" />}
+                      {loadingAll || loadingOlder
+                        ? t("exportContext.loadingHistory")
+                        : t("exportContext.loadAllHistory")}
+                    </Button>
+                  )}
+                </div>
+              )}
+            </section>
+
+            {/* Compact live estimate + Advanced Filters entry */}
+            <div className="divide-y divide-border/60 overflow-hidden rounded-2xl bg-card dark:bg-secondary/45">
+              <div
+                data-slot="export-stats-row"
+                className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs tabular-nums"
+              >
+                <span className={cn(largeTokens ? "font-medium text-warning" : "text-muted-foreground")}>
+                  {t("exportContext.statsSummary", {
+                    turns: result.includedTurns,
+                    chars: formatCompactCount(result.charCount),
+                    tokens: formatCompactCount(result.estimatedTokens),
+                  })}
+                </span>
+                {result.modifiedFiles.length > 0 && options.includeTools && options.toolCategories.edit && (
+                  <span className="text-muted-foreground">
+                    {t("exportContext.statsModifiedFiles", { count: result.modifiedFiles.length })}
+                  </span>
+                )}
+              </div>
+
+              <button
+                type="button"
+                data-slot="export-advanced-trigger"
+                onClick={() => setAdvancedOpen(true)}
+                className="flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-surface-hover/50 focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-medium text-foreground">
+                      {t("exportContext.contentSection")}
+                    </span>
+                    {!filtersDefault && (
+                      <span className="rounded-full bg-secondary px-2 py-0.5 text-xs text-muted-foreground">
+                        {t("exportContext.advancedCustomized")}
+                      </span>
+                    )}
+                  </div>
+                  <p className="truncate text-xs text-muted-foreground">{filterSummary}</p>
+                </div>
+                <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-muted-foreground">
+                  <SlidersHorizontalIcon className="size-3.5" aria-hidden="true" />
+                  <span>{t("exportContext.advancedTitle")}</span>
+                  <ChevronRightIcon className="size-3.5" aria-hidden="true" />
+                </span>
+              </button>
             </div>
 
             {largeTokens && (
-              <div className="flex items-start gap-2 rounded-2xl bg-warning/10 px-3.5 py-2.5 text-xs text-warning">
-                <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+              <div className="flex items-start gap-2 rounded-2xl bg-warning/10 px-4 py-3 text-xs text-warning">
+                <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
                 <span className="leading-relaxed">{t("exportContext.largeWarning")}</span>
               </div>
             )}
 
-            {hasMore && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-card px-3.5 py-2.5 text-xs text-muted-foreground">
-                <span className="inline-flex min-w-0 items-center gap-1.5">
-                  <HistoryIcon className="size-3.5 shrink-0" aria-hidden />
-                  <span>{t("exportContext.hasMoreHint", { loaded: result.totalTurns })}</span>
-                </span>
-                {onLoadAllOlder && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    disabled={loadingAll || loadingOlder}
-                    onClick={() => void handleLoadAll()}
-                  >
-                    {(loadingAll || loadingOlder) && <LoaderCircleIcon className="size-3 animate-spin" />}
-                    {loadingAll || loadingOlder
-                      ? t("exportContext.loadingHistory")
-                      : t("exportContext.loadAllHistory")}
-                  </Button>
-                )}
-              </div>
-            )}
-
-            {/* Turn scope selector */}
-            <section className="space-y-2">
-              <p className="text-xs font-medium text-foreground-secondary">{t("exportContext.turnScope")}</p>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {TURN_PRESETS.map((preset) => {
-                  const selected = options.maxTurns === preset
-                  return (
-                    <button
-                      key={preset === null ? "all" : preset}
-                      type="button"
-                      aria-pressed={selected}
-                      onClick={() => {
-                        setCustomTurnsInput("")
-                        setOptions((prev) => ({ ...prev, maxTurns: preset }))
-                      }}
-                      className={cn(
-                        "h-7 cursor-pointer rounded-full border px-3 text-xs font-medium transition-colors",
-                        selected
-                          ? "border-foreground bg-foreground text-background"
-                          : "border-border bg-transparent text-muted-foreground hover:border-border-strong hover:text-foreground"
-                      )}
-                    >
-                      {preset === null
-                        ? t("exportContext.scopeAll")
-                        : t("exportContext.scopeRecent", { count: preset })}
-                    </button>
-                  )
-                })}
-                <div className="inline-flex items-center gap-1.5">
-                  <Input
-                    type="number"
-                    min={1}
-                    max={Math.max(1, result.totalTurns)}
-                    inputMode="numeric"
-                    value={customTurnsInput || (!isPresetTurn && options.maxTurns ? String(options.maxTurns) : "")}
-                    placeholder={t("exportContext.scopeCustomPlaceholder")}
-                    aria-label={t("exportContext.scopeCustom")}
-                    onChange={(e) => {
-                      const raw = e.target.value
-                      setCustomTurnsInput(raw)
-                      const parsed = Number.parseInt(raw, 10)
-                      if (Number.isFinite(parsed) && parsed > 0) {
-                        setOptions((prev) => ({ ...prev, maxTurns: parsed }))
-                      } else if (raw === "") {
-                        setOptions((prev) => ({ ...prev, maxTurns: null }))
-                      }
-                    }}
-                    className="h-7 w-20 rounded-full px-2.5 text-xs tabular-nums"
-                  />
-                </div>
-              </div>
-            </section>
-
-            {/* Content toggles */}
-            <section className="space-y-2">
-              <p className="text-xs font-medium text-foreground-secondary">{t("exportContext.contentSection")}</p>
-              <div className="divide-y divide-border/60 rounded-2xl bg-card">
-                <ToggleRow
-                  label={t("exportContext.includeMetadata")}
-                  hint={t("exportContext.includeMetadataHint")}
-                  checked={options.includeMetadata}
-                  onCheckedChange={(v) => setOptions((prev) => ({ ...prev, includeMetadata: v }))}
-                />
-                <ToggleRow
-                  label={t("exportContext.includeAttachments")}
-                  checked={options.includeUserAttachments}
-                  onCheckedChange={(v) => setOptions((prev) => ({ ...prev, includeUserAttachments: v }))}
-                />
-                <ToggleRow
-                  label={t("exportContext.includeThinking")}
-                  hint={
-                    result.availableThinkingCount > 0
-                      ? `${t("exportContext.includeThinkingHint")} · ${result.availableThinkingCount}`
-                      : t("exportContext.includeThinkingHint")
-                  }
-                  checked={options.includeThinking}
-                  onCheckedChange={(v) => setOptions((prev) => ({ ...prev, includeThinking: v }))}
-                />
-                <ToggleRow
-                  label={t("exportContext.includePlans")}
-                  checked={options.includePlans && options.includeCompactions}
-                  onCheckedChange={(v) =>
-                    setOptions((prev) => ({ ...prev, includePlans: v, includeCompactions: v }))
-                  }
-                />
-                <div className="space-y-3 px-3.5 py-2.5">
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-xs font-medium text-foreground">
-                      {t("exportContext.includeTools")}
-                    </span>
-                    <Switch
-                      size="sm"
-                      checked={options.includeTools}
-                      onCheckedChange={(v) => setOptions((prev) => ({ ...prev, includeTools: v }))}
-                    />
-                  </div>
-
-                  {options.includeTools && (
-                    <div className="space-y-3 border-t border-border/60 pt-2.5">
-                      <div className="space-y-1.5">
-                        <p className="text-xs text-muted-foreground">
-                          {t("exportContext.toolCategories")}
-                        </p>
-                        <div className="flex flex-wrap gap-1.5">
-                          {toolCategoryDefs.map(({ id, label }) => {
-                            const active = options.toolCategories[id]
-                            const count = result.availableToolCounts[id]
-                            return (
-                              <button
-                                key={id}
-                                type="button"
-                                aria-pressed={active}
-                                onClick={() => toggleToolCategory(id)}
-                                className={cn(
-                                  "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs transition-colors",
-                                  active
-                                    ? "border-foreground/80 bg-foreground/[0.08] font-medium text-foreground dark:bg-foreground/[0.14]"
-                                    : "border-border bg-transparent text-muted-foreground hover:text-foreground"
-                                )}
-                              >
-                                <span>{label}</span>
-                                <span className="text-xs text-muted-foreground tabular-nums">
-                                  {count}
-                                </span>
-                              </button>
-                            )
-                          })}
-                        </div>
-                      </div>
-
-                      <div className="space-y-1.5">
-                        <p className="text-xs text-muted-foreground">
-                          {t("exportContext.toolDetail")}
-                        </p>
-                        <div className="inline-flex rounded-full border border-border/80 bg-background/70 p-0.5">
-                          {(
-                            [
-                              ["summary", t("exportContext.toolDetailSummary")],
-                              ["full", t("exportContext.toolDetailFull")],
-                            ] as [ExportToolDetail, string][]
-                          ).map(([mode, label]) => {
-                            const selected = options.toolDetail === mode
-                            return (
-                              <button
-                                key={mode}
-                                type="button"
-                                aria-pressed={selected}
-                                onClick={() => setOptions((prev) => ({ ...prev, toolDetail: mode }))}
-                                className={cn(
-                                  "h-6 cursor-pointer rounded-full px-3 text-xs font-medium transition-colors",
-                                  selected
-                                    ? "bg-foreground text-background"
-                                    : "text-muted-foreground hover:text-foreground"
-                                )}
-                              >
-                                {label}
-                              </button>
-                            )
-                          })}
-                        </div>
-                      </div>
-
-                      {options.toolDetail === "full" && (
-                        <div className="space-y-1.5">
-                          <p className="text-xs text-muted-foreground">
-                            {t("exportContext.maxToolChars")}
-                          </p>
-                          <div className="flex flex-wrap gap-1.5">
-                            {TOOL_CHAR_LIMITS.map((limit) => {
-                              const selected = options.maxToolChars === limit
-                              return (
-                                <button
-                                  key={limit}
-                                  type="button"
-                                  aria-pressed={selected}
-                                  onClick={() => setOptions((prev) => ({ ...prev, maxToolChars: limit }))}
-                                  className={cn(
-                                    "h-6 cursor-pointer rounded-full border px-2.5 text-xs font-medium tabular-nums transition-colors",
-                                    selected
-                                      ? "border-foreground bg-foreground text-background"
-                                      : "border-border text-muted-foreground hover:text-foreground"
-                                  )}
-                                >
-                                  {limit === 0
-                                    ? t("exportContext.unlimited")
-                                    : t("exportContext.charsUnit", { count: formatCompactCount(limit) })}
-                                </button>
-                              )
-                            })}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </section>
-
             {/* Collapsible Markdown preview */}
-            <details className="aa-disclosure group/preview rounded-2xl bg-card px-3.5 py-2.5">
-              <summary className="flex cursor-pointer items-center gap-1.5 text-xs font-medium text-muted-foreground select-none transition-colors hover:text-foreground">
-                <ChevronRightIcon className="size-3.5 shrink-0 transition-transform duration-150 group-open/preview:rotate-90" />
+            <details className="aa-disclosure group/preview rounded-2xl bg-card px-4 py-3 dark:bg-secondary/45">
+              <summary className="flex cursor-pointer items-center gap-2 text-sm text-muted-foreground select-none transition-colors hover:text-foreground">
+                <ChevronRightIcon className="size-4 shrink-0 transition-transform duration-150 group-open/preview:rotate-90" />
                 <span className="min-w-0 truncate">
                   {t("exportContext.previewLabel", { name: result.fileName })}
                 </span>
               </summary>
-              <pre className="mt-2.5 max-h-56 overflow-auto rounded-xl bg-muted/70 p-3 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap text-muted-foreground">
+              <pre className="mt-3 max-h-56 overflow-auto rounded-xl bg-background/80 p-3.5 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap text-muted-foreground">
                 {result.markdown}
               </pre>
             </details>
           </div>
         )}
 
-        <DialogFooter className="shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border/60 px-6 py-4 sm:justify-between">
+        <DialogFooter className="shrink-0 flex-wrap items-center justify-between gap-2 pt-1 sm:justify-between">
           <Button
             type="button"
             variant="ghost"
@@ -448,7 +399,7 @@ export function ExportContextDialog({
             disabled={emptyExport}
             onClick={handleDownload}
           >
-            <DownloadIcon className="size-3.5" />
+            <DownloadIcon className="size-4" />
             {t("exportContext.downloadMd")}
           </Button>
           <div className="flex flex-wrap items-center gap-2">
@@ -459,7 +410,7 @@ export function ExportContextDialog({
               disabled={emptyExport}
               onClick={handleCopy}
             >
-              {copiedJustNow ? <CheckIcon className="size-3.5 text-success" /> : <CopyIcon className="size-3.5" />}
+              {copiedJustNow ? <CheckIcon className="size-4 text-success" /> : <CopyIcon className="size-4" />}
               {t("exportContext.copy")}
             </Button>
             <Button
@@ -469,10 +420,190 @@ export function ExportContextDialog({
               onClick={handleHandoff}
             >
               {t("exportContext.handoff")}
-              <ArrowRightIcon className="size-3.5" />
+              <ArrowRightIcon className="size-4" />
             </Button>
           </div>
         </DialogFooter>
+
+        {/* Nested sub-dialog: Advanced Filters */}
+        <Dialog open={advancedOpen} onOpenChange={setAdvancedOpen}>
+          <DialogContent
+            data-slot="export-advanced-dialog"
+            className="flex max-h-[min(90dvh,48rem)] flex-col gap-4 overflow-hidden sm:max-w-xl"
+          >
+            <DialogHeader className="shrink-0 pr-8">
+              <DialogTitle>{t("exportContext.advancedTitle")}</DialogTitle>
+              <DialogDescription>{t("exportContext.advancedDesc")}</DialogDescription>
+            </DialogHeader>
+
+            {result && (
+              <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain">
+                <div className="divide-y divide-border/60 rounded-2xl bg-card dark:bg-secondary/45">
+                  <ToggleRow
+                    label={t("exportContext.includeMetadata")}
+                    hint={t("exportContext.includeMetadataHint")}
+                    checked={options.includeMetadata}
+                    onCheckedChange={(v) => setOptions((prev) => ({ ...prev, includeMetadata: v }))}
+                  />
+                  <ToggleRow
+                    label={t("exportContext.includeAttachments")}
+                    checked={options.includeUserAttachments}
+                    onCheckedChange={(v) => setOptions((prev) => ({ ...prev, includeUserAttachments: v }))}
+                  />
+                  <ToggleRow
+                    label={t("exportContext.includeThinking")}
+                    hint={
+                      result.availableThinkingCount > 0
+                        ? `${t("exportContext.includeThinkingHint")} · ${result.availableThinkingCount}`
+                        : t("exportContext.includeThinkingHint")
+                    }
+                    checked={options.includeThinking}
+                    onCheckedChange={(v) => setOptions((prev) => ({ ...prev, includeThinking: v }))}
+                  />
+                  <ToggleRow
+                    label={t("exportContext.includePlans")}
+                    checked={options.includePlans && options.includeCompactions}
+                    onCheckedChange={(v) =>
+                      setOptions((prev) => ({ ...prev, includePlans: v, includeCompactions: v }))
+                    }
+                  />
+                  <ToggleRow
+                    label={t("exportContext.includeTools")}
+                    hint={t("exportContext.includeToolsHint")}
+                    checked={options.includeTools}
+                    onCheckedChange={(v) => setOptions((prev) => ({ ...prev, includeTools: v }))}
+                  />
+                </div>
+
+                {options.includeTools && (
+                  <div className="space-y-3.5 rounded-2xl bg-card p-3.5 dark:bg-secondary/45">
+                    <div className="space-y-2">
+                      <p className="text-sm font-medium text-foreground">
+                        {t("exportContext.toolDetail")}
+                      </p>
+                      <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label={t("exportContext.toolDetail")}>
+                        {(
+                          [
+                            ["compact", t("exportContext.toolDetailCompact")],
+                            ["summary", t("exportContext.toolDetailSummary")],
+                            ["full", t("exportContext.toolDetailFull")],
+                          ] as [ExportToolDetail, string][]
+                        ).map(([mode, label]) => {
+                          const selected = options.toolDetail === mode
+                          return (
+                            <button
+                              key={mode}
+                              type="button"
+                              role="radio"
+                              aria-checked={selected}
+                              onClick={() => setOptions((prev) => ({ ...prev, toolDetail: mode }))}
+                              className={cn(
+                                "h-7 cursor-pointer rounded-full px-3 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none",
+                                selected
+                                  ? "bg-foreground text-background"
+                                  : "bg-secondary text-muted-foreground hover:text-foreground dark:bg-popover"
+                              )}
+                            >
+                              {label}
+                            </button>
+                          )
+                        })}
+                      </div>
+                      {options.toolDetail === "compact" && (
+                        <p className="text-xs text-muted-foreground">
+                          {t("exportContext.toolDetailCompactHint")}
+                        </p>
+                      )}
+                    </div>
+
+                    {options.toolDetail === "full" && (
+                      <div className="space-y-2 border-t border-border/60 pt-3">
+                        <p className="text-sm font-medium text-foreground">
+                          {t("exportContext.maxToolChars")}
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {TOOL_CHAR_LIMITS.map((limit) => {
+                            const selected = options.maxToolChars === limit
+                            return (
+                              <button
+                                key={limit}
+                                type="button"
+                                aria-pressed={selected}
+                                onClick={() => setOptions((prev) => ({ ...prev, maxToolChars: limit }))}
+                                className={cn(
+                                  "h-7 cursor-pointer rounded-full px-3 text-xs font-medium tabular-nums transition-colors focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none",
+                                  selected
+                                    ? "bg-foreground text-background"
+                                    : "bg-secondary text-muted-foreground hover:text-foreground dark:bg-popover"
+                                )}
+                              >
+                                {limit === 0
+                                  ? t("exportContext.unlimited")
+                                  : t("exportContext.charsUnit", { count: formatCompactCount(limit) })}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="space-y-2 border-t border-border/60 pt-3">
+                      <p className="text-sm font-medium text-foreground">
+                        {t("exportContext.toolCategories")}
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {toolCategoryDefs.map(({ id, label }) => {
+                          const active = options.toolCategories[id]
+                          const count = result.availableToolCounts[id]
+                          return (
+                            <button
+                              key={id}
+                              type="button"
+                              aria-pressed={active}
+                              onClick={() => toggleToolCategory(id)}
+                              className={cn(
+                                "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none",
+                                active
+                                  ? "bg-foreground text-background"
+                                  : "bg-secondary text-muted-foreground hover:text-foreground dark:bg-popover",
+                                count === 0 && !active && "opacity-60"
+                              )}
+                            >
+                              <span>{label}</span>
+                              <span
+                                className={cn(
+                                  "tabular-nums",
+                                  active ? "text-background/70" : "text-muted-foreground"
+                                )}
+                              >
+                                {count}
+                              </span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <DialogFooter className="shrink-0 flex-wrap items-center justify-between gap-2 pt-1 sm:justify-between">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={filtersDefault}
+                onClick={resetFilters}
+              >
+                {t("exportContext.advancedReset")}
+              </Button>
+              <Button type="button" size="sm" onClick={() => setAdvancedOpen(false)}>
+                {t("exportContext.advancedDone")}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       </DialogContent>
     </Dialog>
   )
@@ -490,12 +621,12 @@ function ToggleRow({
   onCheckedChange: (checked: boolean) => void
 }) {
   return (
-    <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-      <div className="min-w-0">
-        <p className="text-xs font-medium text-foreground">{label}</p>
-        {hint && <p className="text-[11px] text-muted-foreground">{hint}</p>}
+    <div className="flex items-center justify-between gap-4 px-4 py-2.5">
+      <div className="min-w-0 space-y-0.5">
+        <p className="text-sm font-medium text-foreground">{label}</p>
+        {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
       </div>
-      <Switch size="sm" checked={checked} onCheckedChange={onCheckedChange} />
+      <Switch checked={checked} onCheckedChange={onCheckedChange} />
     </div>
   )
 }

@@ -15,7 +15,9 @@ import {
   buildExportFileName,
   DEFAULT_EXPORT_CONTEXT_OPTIONS,
   estimateTokens,
+  resolveTurnRange,
 } from "@/lib/workbench/export-context"
+import { buildSliderDotRatios } from "@/components/conversation/turn-range-slider"
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -163,7 +165,7 @@ describe("Export context builder & handoff store", () => {
     expect(buildExportFileName("   ", "ses_abc")).toBe("handoff-ses_abc.md")
   })
 
-  it("respects maxTurns, thinking toggle, tool category filters, and tool detail truncation", () => {
+  it("defaults to conversation + modified file paths (no diffs) + tool count summary, and supports turnRange, summary, and full modes", () => {
     const msgs = sampleMessages()
     const meta = {
       title: "修复 index 报错",
@@ -175,10 +177,13 @@ describe("Export context builder & handoff store", () => {
       exportedAt: "2026-12-10T00:05:00Z",
     }
 
-    // Default options: all turns, thinking off, tools on in summary mode
+    // Default options: all turns, thinking/plans off, tools in compact mode (modified files + tool counts only)
     const def = buildExportContext(msgs, meta, DEFAULT_EXPORT_CONTEXT_OPTIONS)
     expect(def.totalTurns).toBe(2)
     expect(def.includedTurns).toBe(2)
+    expect(def.rangeStart).toBe(1)
+    expect(def.rangeEnd).toBe(2)
+    expect(def.modifiedFiles).toEqual(["src/index.ts"])
     expect(def.availableThinkingCount).toBe(1)
     expect(def.availableToolCounts).toEqual({
       read_search: 1,
@@ -189,13 +194,44 @@ describe("Export context builder & handoff store", () => {
     })
     expect(def.markdown).toContain("# Conversation Context: 修复 index 报错")
     expect(def.markdown).toContain("[file_ref] `/repo/app/src/index.ts`")
-    expect(def.markdown).toContain("[tool:read] **Read src/index.ts**")
-    expect(def.markdown).toContain("[tool:execute] **yarn test**")
-    expect(def.markdown).toContain("[subagent] **Verify build**")
+    expect(def.markdown).toContain("- **Modified files**: `src/index.ts`")
+    expect(def.markdown).toContain("- **Tools used**: 1 read/search, 1 shell command")
+    expect(def.markdown).toContain("- **Tools used**: 1 file edit, 1 subagent")
+    // Default compact mode excludes per-call titles, tool inputs/outputs, diffs, and thinking
+    expect(def.markdown).not.toContain("[tool:read] **Read src/index.ts**")
+    expect(def.markdown).not.toContain("[tool:execute] **yarn test**")
+    expect(def.markdown).not.toContain("[subagent] **Verify build**")
+    expect(def.markdown).not.toContain("const a = 2")
     expect(def.markdown).not.toContain("先读取 src/index.ts")
     expect(def.markdown).not.toContain("export const answer = 42")
 
-    // Limit to last 1 turn, enable thinking, disable tools completely
+    // Arbitrary inclusive turnRange [1, 1] slices Turn 1 only and clamps safely
+    const firstOnly = buildExportContext(msgs, meta, {
+      ...DEFAULT_EXPORT_CONTEXT_OPTIONS,
+      turnRange: [1, 1],
+    })
+    expect(firstOnly.includedTurns).toBe(1)
+    expect(firstOnly.rangeStart).toBe(1)
+    expect(firstOnly.rangeEnd).toBe(1)
+    expect(firstOnly.markdown).toContain("Turns Included**: 1–1 (1 / 2)")
+    expect(firstOnly.markdown).toContain("## Turn 1")
+    expect(firstOnly.markdown).not.toContain("## Turn 2")
+    expect(resolveTurnRange(10, { turnRange: [8, 3], maxTurns: null })).toEqual({ start: 3, end: 8 })
+    expect(resolveTurnRange(4, { turnRange: [0, 99], maxTurns: null })).toEqual({ start: 1, end: 4 })
+    expect(buildSliderDotRatios(4)).toEqual([0, 1 / 3, 2 / 3, 1])
+    expect(buildSliderDotRatios(30)).toHaveLength(11)
+
+    // Summary mode restores per-call tool titles without diffs/outputs
+    const summaryMode = buildExportContext(msgs, meta, {
+      ...DEFAULT_EXPORT_CONTEXT_OPTIONS,
+      toolDetail: "summary",
+    })
+    expect(summaryMode.markdown).toContain("[tool:read] **Read src/index.ts**")
+    expect(summaryMode.markdown).toContain("[tool:execute] **yarn test**")
+    expect(summaryMode.markdown).toContain("[subagent] **Verify build**")
+    expect(summaryMode.markdown).not.toContain("export const answer = 42")
+
+    // Limit to last 1 turn via legacy maxTurns, disable metadata & tools completely
     const compact = buildExportContext(msgs, meta, {
       ...DEFAULT_EXPORT_CONTEXT_OPTIONS,
       maxTurns: 1,
@@ -204,10 +240,14 @@ describe("Export context builder & handoff store", () => {
     })
     expect(compact.totalTurns).toBe(2)
     expect(compact.includedTurns).toBe(1)
+    expect(compact.rangeStart).toBe(2)
+    expect(compact.rangeEnd).toBe(2)
     expect(compact.toolCount).toBe(0)
     expect(compact.markdown).not.toContain("## Turn 1")
     expect(compact.markdown).toContain("## Turn 2")
     expect(compact.markdown).toContain("请把修复应用上去")
+    expect(compact.markdown).not.toContain("**Modified files**")
+    expect(compact.markdown).not.toContain("**Tools used**")
     expect(compact.markdown).not.toContain("[tool:edit]")
     expect(compact.markdown).not.toContain("[subagent]")
 
@@ -267,14 +307,24 @@ describe("Export context builder & handoff store", () => {
     expect(newConv).toContain("drafts.add([payload.file])")
     expect(newConv).toContain("inject={inject}")
 
+    const dialogSrc = readFileSync(
+      path.join(root, "components/conversation/export-context-dialog.tsx"),
+      "utf8"
+    )
+    expect(dialogSrc).toContain("<TurnRangeSlider")
+    expect(dialogSrc).toContain('data-slot="export-advanced-dialog"')
+    expect(dialogSrc).not.toContain('size="sm" checked')
+    expect(dialogSrc).not.toContain("text-[11px]")
+
     const zh = readFileSync(path.join(root, "lib/locales/zh-CN-workbench.ts"), "utf8")
     const en = readFileSync(path.join(root, "lib/locales/en-workbench.ts"), "utf8")
     for (const key of [
       "conv.exportContext",
       "exportContext.title",
-      "exportContext.statTurns",
-      "exportContext.statChars",
-      "exportContext.statTokens",
+      "exportContext.statsSummary",
+      "exportContext.rangeSpan",
+      "exportContext.advancedTitle",
+      "exportContext.toolDetailCompact",
       "exportContext.copy",
       "exportContext.handoff",
       "exportContext.handoffPrompt",

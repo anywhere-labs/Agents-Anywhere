@@ -15,11 +15,13 @@ import type {
 } from "@/lib/types/v3"
 
 export type ExportToolCategory = "read_search" | "edit" | "execute" | "web_other" | "subagent"
-export type ExportToolDetail = "summary" | "full"
+export type ExportToolDetail = "compact" | "summary" | "full"
 
 export interface ExportContextOptions {
-  /** `null` exports all available turns; a positive integer exports the most recent N turns. */
+  /** Legacy tail-count limit; used only when `turnRange` is null/undefined. */
   maxTurns: number | null
+  /** 1-based inclusive `[start, end]` turn range; `null` exports all available turns. */
+  turnRange?: [number, number] | null
   includeMetadata: boolean
   includeUserAttachments: boolean
   includeThinking: boolean
@@ -47,8 +49,13 @@ export interface ExportContextResult {
   fileName: string
   includedTurns: number
   totalTurns: number
+  /** 1-based inclusive range of exported turns (`0` when `totalTurns === 0`). */
+  rangeStart: number
+  rangeEnd: number
   messageCount: number
   toolCount: number
+  /** Deduplicated paths of files modified/deleted/moved within the selected turn window. */
+  modifiedFiles: string[]
   charCount: number
   estimatedTokens: number
   /** Counts of each tool category present in the selected turn window (regardless of category toggles). */
@@ -59,6 +66,7 @@ export interface ExportContextResult {
 
 export const DEFAULT_EXPORT_CONTEXT_OPTIONS: ExportContextOptions = {
   maxTurns: null,
+  turnRange: null,
   includeMetadata: true,
   includeUserAttachments: true,
   includeThinking: false,
@@ -70,10 +78,29 @@ export const DEFAULT_EXPORT_CONTEXT_OPTIONS: ExportContextOptions = {
     web_other: true,
     subagent: true,
   },
-  toolDetail: "summary",
+  toolDetail: "compact",
   maxToolChars: 1500,
-  includePlans: true,
-  includeCompactions: true,
+  includePlans: false,
+  includeCompactions: false,
+}
+
+export function resolveTurnRange(
+  totalTurns: number,
+  options: Pick<ExportContextOptions, "turnRange" | "maxTurns">
+): { start: number; end: number } {
+  if (totalTurns <= 0) return { start: 0, end: 0 }
+  if (options.turnRange) {
+    const [rawA, rawB] = options.turnRange
+    const a = Number.isFinite(rawA) ? Math.round(rawA) : 1
+    const b = Number.isFinite(rawB) ? Math.round(rawB) : totalTurns
+    const start = Math.max(1, Math.min(totalTurns, Math.min(a, b)))
+    const end = Math.max(start, Math.min(totalTurns, Math.max(a, b)))
+    return { start, end }
+  }
+  if (options.maxTurns !== null && options.maxTurns > 0 && totalTurns > options.maxTurns) {
+    return { start: totalTurns - options.maxTurns + 1, end: totalTurns }
+  }
+  return { start: 1, end: totalTurns }
 }
 
 export function toolCategoryOfKind(kind: ToolKind): Exclude<ExportToolCategory, "subagent"> {
@@ -224,6 +251,62 @@ function formatSubagentBlock(
   return lines.join("\n")
 }
 
+const COMPACT_CATEGORY_LABELS: readonly {
+  id: ExportToolCategory
+  singular: string
+  plural: string
+}[] = [
+  { id: "read_search", singular: "read/search", plural: "read/search" },
+  { id: "edit", singular: "file edit", plural: "file edits" },
+  { id: "execute", singular: "shell command", plural: "shell commands" },
+  { id: "web_other", singular: "web/other tool", plural: "web/other tools" },
+  { id: "subagent", singular: "subagent", plural: "subagents" },
+]
+
+function extractModifiedFilePaths(part: ToolPart): string[] {
+  const paths: string[] = []
+  const push = (raw: unknown) => {
+    if (typeof raw !== "string") return
+    const trimmed = raw.trim()
+    if (trimmed && !paths.includes(trimmed)) paths.push(trimmed)
+  }
+  if (part.diffs?.length) {
+    for (const d of part.diffs) push(d.path)
+  }
+  const isMutationKind = part.kind === "edit" || part.kind === "delete" || part.kind === "move"
+  if (isMutationKind) {
+    if (part.locations?.length) {
+      for (const loc of part.locations) push(loc.path)
+    }
+    if (paths.length === 0 && part.input && typeof part.input === "object" && !Array.isArray(part.input)) {
+      const rec = part.input as Record<string, unknown>
+      for (const key of ["file_path", "path", "target_file", "target_path", "filename"]) {
+        push(rec[key])
+      }
+    }
+  }
+  return paths
+}
+
+function formatCompactToolSummary(
+  counts: Record<ExportToolCategory, number>,
+  modifiedFiles: readonly string[]
+): string | null {
+  const lines: string[] = []
+  if (modifiedFiles.length > 0) {
+    lines.push(`- **Modified files**: ${modifiedFiles.map((p) => `\`${p}\``).join(", ")}`)
+  }
+  const parts: string[] = []
+  for (const { id, singular, plural } of COMPACT_CATEGORY_LABELS) {
+    const n = counts[id]
+    if (n > 0) parts.push(`${n} ${n === 1 ? singular : plural}`)
+  }
+  if (parts.length > 0) {
+    lines.push(`- **Tools used**: ${parts.join(", ")}`)
+  }
+  return lines.length > 0 ? lines.join("\n") : null
+}
+
 export function buildExportContext(
   messages: readonly Message[],
   meta: ExportContextMetadata,
@@ -231,10 +314,8 @@ export function buildExportContext(
 ): ExportContextResult {
   const { turns: allTurns } = turnsOf([...messages], [])
   const totalTurns = allTurns.length
-  const selectedTurns =
-    options.maxTurns !== null && options.maxTurns > 0 && allTurns.length > options.maxTurns
-      ? allTurns.slice(-options.maxTurns)
-      : allTurns
+  const { start: rangeStart, end: rangeEnd } = resolveTurnRange(totalTurns, options)
+  const selectedTurns = totalTurns > 0 ? allTurns.slice(rangeStart - 1, rangeEnd) : []
 
   const availableToolCounts: Record<ExportToolCategory, number> = {
     read_search: 0,
@@ -244,6 +325,7 @@ export function buildExportContext(
     subagent: 0,
   }
   let availableThinkingCount = 0
+  const allModifiedFiles: string[] = []
 
   for (const turn of selectedTurns) {
     for (const item of turn.items) {
@@ -253,6 +335,9 @@ export function buildExportContext(
         availableThinkingCount++
       } else if (part.type === "tool") {
         availableToolCounts[toolCategoryOfKind(part.kind)]++
+        for (const p of extractModifiedFilePaths(part)) {
+          if (!allModifiedFiles.includes(p)) allModifiedFiles.push(p)
+        }
       } else if (part.type === "subagent") {
         availableToolCounts.subagent++
       }
@@ -271,13 +356,17 @@ export function buildExportContext(
     if (meta.cwd) metaRows.push(`- **Working Directory**: \`${meta.cwd}\``)
     if (meta.branch) metaRows.push(`- **Git Branch**: \`${meta.branch}\``)
     metaRows.push(`- **Session ID**: \`${meta.sessionId}\``)
-    metaRows.push(`- **Turns Included**: ${selectedTurns.length} / ${totalTurns}`)
+    const turnsSummary =
+      totalTurns > 0 && (rangeStart !== 1 || rangeEnd !== totalTurns)
+        ? `${rangeStart}–${rangeEnd} (${selectedTurns.length} / ${totalTurns})`
+        : `${selectedTurns.length} / ${totalTurns}`
+    metaRows.push(`- **Turns Included**: ${turnsSummary}`)
     if (meta.exportedAt) metaRows.push(`- **Exported At**: ${meta.exportedAt}`)
     headerLines.push("", ...metaRows)
     blocks.push(headerLines.join("\n"))
   }
 
-  const startTurnNumber = totalTurns - selectedTurns.length + 1
+  const startTurnNumber = rangeStart > 0 ? rangeStart : 1
   for (let i = 0; i < selectedTurns.length; i++) {
     const turn = selectedTurns[i]
     const turnLines: string[] = [`## Turn ${startTurnNumber + i}`]
@@ -300,8 +389,27 @@ export function buildExportContext(
     }
 
     const assistantBlocks: string[] = []
+    const compactCounts: Record<ExportToolCategory, number> = {
+      read_search: 0,
+      edit: 0,
+      execute: 0,
+      web_other: 0,
+      subagent: 0,
+    }
+    const compactModifiedFiles: string[] = []
+
+    const flushCompactTools = () => {
+      const summary = formatCompactToolSummary(compactCounts, compactModifiedFiles)
+      if (summary) {
+        assistantBlocks.push(summary)
+        for (const key of Object.keys(compactCounts) as ExportToolCategory[]) compactCounts[key] = 0
+        compactModifiedFiles.length = 0
+      }
+    }
+
     for (const item of turn.items) {
       if (item.role === "user") {
+        flushCompactTools()
         const sText = userText(item).trim()
         const sAttachments = options.includeUserAttachments ? formatUserAttachments(item) : []
         if (sText || sAttachments.length > 0) {
@@ -319,6 +427,7 @@ export function buildExportContext(
         case "text": {
           const text = part.text.trim()
           if (text) {
+            flushCompactTools()
             messageCount++
             assistantBlocks.push(`### Assistant\n\n${text}`)
           }
@@ -335,19 +444,33 @@ export function buildExportContext(
           const cat = toolCategoryOfKind(part.kind)
           if (options.includeTools && options.toolCategories[cat]) {
             toolCount++
-            assistantBlocks.push(formatToolBlock(part, options))
+            if (options.toolDetail === "compact") {
+              compactCounts[cat]++
+              if (options.toolCategories.edit) {
+                for (const p of extractModifiedFilePaths(part)) {
+                  if (!compactModifiedFiles.includes(p)) compactModifiedFiles.push(p)
+                }
+              }
+            } else {
+              assistantBlocks.push(formatToolBlock(part, options))
+            }
           }
           break
         }
         case "subagent": {
           if (options.includeTools && options.toolCategories.subagent) {
             toolCount++
-            assistantBlocks.push(formatSubagentBlock(part, turn.sub.get(part.id), options))
+            if (options.toolDetail === "compact") {
+              compactCounts.subagent++
+            } else {
+              assistantBlocks.push(formatSubagentBlock(part, turn.sub.get(part.id), options))
+            }
           }
           break
         }
         case "plan": {
           if (options.includePlans && part.entries.length > 0) {
+            flushCompactTools()
             const planLines = [
               "#### Plan",
               ...part.entries.map((e) => {
@@ -361,12 +484,14 @@ export function buildExportContext(
         }
         case "compaction": {
           if (options.includeCompactions && part.summary?.trim()) {
+            flushCompactTools()
             assistantBlocks.push(`#### Context Compaction Summary\n\n${part.summary.trim()}`)
           }
           break
         }
       }
     }
+    flushCompactTools()
 
     if (assistantBlocks.length > 0) {
       hasTurnContent = true
@@ -384,8 +509,11 @@ export function buildExportContext(
     fileName: buildExportFileName(meta.title, meta.sessionId),
     includedTurns: selectedTurns.length,
     totalTurns,
+    rangeStart,
+    rangeEnd,
     messageCount,
     toolCount,
+    modifiedFiles: allModifiedFiles,
     charCount: markdown.length,
     estimatedTokens: estimateTokens(markdown),
     availableToolCounts,
