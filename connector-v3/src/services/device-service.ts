@@ -740,7 +740,11 @@ export class DeviceService {
     this.assertWriteAllowed(ctx);
     try {
       const resolved = canonicalizePath(resolveUserPath(cwd));
-      const record = this.stateDb.ensureProjectForCwd(resolved, name, { unarchive: true, manual: true });
+      const record = this.stateDb.ensureProjectForCwd(resolved, name, {
+        unarchive: true,
+        manual: true,
+        insertAt: "start",
+      });
       this.notifyProjectsChanged();
       if (this.onProjectsChanged) {
         await this.onProjectsChanged();

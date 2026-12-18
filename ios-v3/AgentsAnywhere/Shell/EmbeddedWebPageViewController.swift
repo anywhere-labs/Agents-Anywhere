@@ -1415,6 +1415,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             guard let self, let conv = self.conversationModel else { return }
             Task {
                 if let forked = await conv.forkSession() {
+                    self.model.prependSession(forked, deviceID: deviceID)
                     self.model.destination = .conversation(deviceID: deviceID, sessionID: forked.id)
                     self.configure(for: self.model.destination)
                 }

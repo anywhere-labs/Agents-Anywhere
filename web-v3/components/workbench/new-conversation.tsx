@@ -359,6 +359,7 @@ function NewConversationInner() {
         state: canSingleRpc ? "running" : "idle",
         unread: false,
         pinned: false,
+        ...(session.sort_key ? { sort_key: session.sort_key } : {}),
         updated_at: session.updated_at && session.updated_at > nowIso ? session.updated_at : nowIso,
       }, titleFromMessage(fallbackText))
       setPrefs((p) => ({

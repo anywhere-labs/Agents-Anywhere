@@ -373,6 +373,10 @@
         "updated_at": {
           "$ref": "#/definitions/Instant"
         },
+        "sort_key": {
+          "type": "string",
+          "description": "Fractional sort key assigned by Connector (`aa/sort_key`), preserved on optimistic prepend."
+        },
         "message_count": {
           "type": "number"
         },

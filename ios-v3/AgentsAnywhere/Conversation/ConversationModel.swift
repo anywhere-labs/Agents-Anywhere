@@ -1061,8 +1061,16 @@ final class ConversationModel {
                 actionID: "continue_with_provider",
                 input: providerID
             )
-            if let createdID = res.objectValue?["created_session"]?.objectValue?["id"]?.stringValue,
-               !createdID.isEmpty {
+            if let createdRaw = res.objectValue?["created_session"],
+               let data = try? JSONEncoder().encode(createdRaw),
+               let createdSession = try? JSONDecoder().decode(AAPSession.self, from: data),
+               !createdSession.id.isEmpty {
+                appModel.prependSession(createdSession, deviceID: deviceID)
+                appModel.refreshSessionLists()
+                onNotice?("已使用 \(providerName) 创建续聊", "success")
+                onOpenContinuedSession?(createdSession.id)
+            } else if let createdID = res.objectValue?["created_session"]?.objectValue?["id"]?.stringValue,
+                      !createdID.isEmpty {
                 appModel.refreshSessionLists()
                 onNotice?("已使用 \(providerName) 创建续聊", "success")
                 onOpenContinuedSession?(createdID)

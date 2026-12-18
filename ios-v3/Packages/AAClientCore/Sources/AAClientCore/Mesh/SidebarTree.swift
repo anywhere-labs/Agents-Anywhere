@@ -571,10 +571,11 @@ public enum SidebarTree {
     ) -> [MergedSessionItem] {
         sessions.sorted { a, b in
             if a.pinned != b.pinned { return a.pinned && !b.pinned }
-            if sortMode == .manual {
+            if a.pinned || sortMode == .manual {
                 let sa = a.sortKey ?? ""
                 let sb = b.sortKey ?? ""
                 if !sa.isEmpty && !sb.isEmpty && sa != sb { return sa < sb }
+                // Ranked items with a valid sortKey always precede legacy/unranked items lacking one.
                 if !sa.isEmpty && sb.isEmpty { return true }
                 if sa.isEmpty && !sb.isEmpty { return false }
             }
@@ -739,6 +740,7 @@ public enum SidebarTree {
         }
 
         var visible: [ResolvedSidebarProject] = []
+        var emptyManualKeys = Set<String>()
         for draft in byKey.values {
             if filterDeviceID != "all" && draft.deviceID != filterDeviceID { continue }
             let matchingAll = filterAgentID == "all"
@@ -757,6 +759,9 @@ public enum SidebarTree {
                 s.updatedAt > acc ? s.updatedAt : acc
             }
             let effectiveUpdated = latestMatching.isEmpty ? (draft.updatedAt.isEmpty ? draft.fallbackUpdatedAt : draft.updatedAt) : latestMatching
+            if draft.manuallyCreated && matchingAll.isEmpty {
+                emptyManualKeys.insert(draft.key)
+            }
 
             visible.append(ResolvedSidebarProject(
                 id: draft.key,
@@ -787,7 +792,7 @@ public enum SidebarTree {
 
         func compare(_ a: ResolvedSidebarProject, _ b: ResolvedSidebarProject) -> Bool {
             if a.pinned != b.pinned { return a.pinned && !b.pinned }
-            if effectiveProjectSortMode == .manual {
+            if a.pinned || effectiveProjectSortMode == .manual {
                 if !a.sortKey.isEmpty && !b.sortKey.isEmpty && a.sortKey != b.sortKey {
                     return a.sortKey < b.sortKey
                 }
@@ -795,9 +800,12 @@ public enum SidebarTree {
                 if a.sortKey.isEmpty && !b.sortKey.isEmpty { return false }
             }
             if a.hasRunning != b.hasRunning { return a.hasRunning && !b.hasRunning }
-            if a.hasRunning { return a.id < b.id }
-            let aEmptyManual = a.manuallyCreated && a.sessions.isEmpty
-            let bEmptyManual = b.manuallyCreated && b.sessions.isEmpty
+            if a.hasRunning {
+                if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
+                return a.id < b.id
+            }
+            let aEmptyManual = emptyManualKeys.contains(a.id)
+            let bEmptyManual = emptyManualKeys.contains(b.id)
             if aEmptyManual != bEmptyManual { return aEmptyManual && !bEmptyManual }
             if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
             let cmp = a.name.localizedCaseInsensitiveCompare(b.name)

@@ -3093,14 +3093,26 @@ class AppState(
     fun restoreProject(deviceId: String, projectId: String, restorePinned: Boolean = false) {
         scope.launch {
             try {
-                if (!debugDemoActive) {
+                val updatedRecord = if (!debugDemoActive) {
                     tunnelPool.withDeviceClient(deviceId) {
                         it.updateProject(id = projectId, pinned = if (restorePinned) true else null, archived = false)
                     }
+                } else {
+                    null
                 }
+                val fallbackNow = java.time.Instant.now().toString()
                 projectsByDevice = projectsByDevice + (
                     deviceId to projectsByDevice[deviceId].orEmpty().map {
-                        if (it.id == projectId) it.copy(archived = false, pinned = if (restorePinned) true else it.pinned) else it
+                        if (it.id == projectId) {
+                            it.copy(
+                                archived = false,
+                                pinned = updatedRecord?.pinned ?: if (restorePinned) true else it.pinned,
+                                sortKey = updatedRecord?.sortKey ?: it.sortKey,
+                                updatedAt = updatedRecord?.updatedAt?.takeIf { u -> u.isNotBlank() } ?: fallbackNow,
+                            )
+                        } else {
+                            it
+                        }
                     }
                 )
                 showToast("已恢复项目显示", "success")
@@ -3146,27 +3158,43 @@ class AppState(
         scope.launch {
             try {
                 if (hiddenParent != null) {
-                    if (!debugDemoActive) {
+                    val updatedParent = if (!debugDemoActive) {
                         tunnelPool.withDeviceClient(deviceId) { it.updateProject(id = hiddenParent.id, archived = false) }
+                    } else {
+                        null
                     }
+                    val fallbackNow = java.time.Instant.now().toString()
                     projectsByDevice = projectsByDevice + (
                         deviceId to projectsByDevice[deviceId].orEmpty().map {
-                            if (it.id == hiddenParent.id) it.copy(archived = false) else it
+                            if (it.id == hiddenParent.id) {
+                                it.copy(
+                                    archived = false,
+                                    pinned = updatedParent?.pinned ?: it.pinned,
+                                    sortKey = updatedParent?.sortKey ?: it.sortKey,
+                                    updatedAt = updatedParent?.updatedAt?.takeIf { u -> u.isNotBlank() } ?: fallbackNow,
+                                )
+                            } else {
+                                it
+                            }
                         }
                     )
                 }
-                if (!debugDemoActive) {
+                val restoredMeta = if (!debugDemoActive) {
                     tunnelPool.withDeviceClient(deviceId) { client ->
-                        client.setSessionArchived(sessionId, archived = false)
-                        if (restorePinned) client.setSessionPinned(sessionId, true)
+                        val unarchived = client.setSessionArchived(sessionId, archived = false)
+                        if (restorePinned) client.setSessionPinned(sessionId, true) else unarchived
                     }
+                } else {
+                    null
                 }
                 mergeState = SessionMerge.patchSessionMeta(
                     mergeState,
                     deviceId,
                     sessionId,
-                    pinned = if (restorePinned) true else null,
+                    pinned = restoredMeta?.pinned ?: if (restorePinned) true else null,
                     archived = false,
+                    sortKey = restoredMeta?.sortKey?.takeIf { it.isNotBlank() },
+                    updatedAt = restoredMeta?.updatedAt?.takeIf { it.isNotBlank() } ?: java.time.Instant.now().toString(),
                 )
                 scheduleSlicePersist(deviceId)
                 val msg = if (hiddenParent != null) {
@@ -3290,9 +3318,10 @@ class AppState(
                     sortKey = record?.sortKey ?: "",
                     archived = false,
                     manual = true,
+                    updatedAt = record?.updatedAt?.takeIf { it.isNotBlank() } ?: java.time.Instant.now().toString(),
                 )
                 projectsByDevice = projectsByDevice + (
-                    deviceId to (projectsByDevice[deviceId].orEmpty().filterNot { it.id == resolvedId } + entry)
+                    deviceId to (listOf(entry) + projectsByDevice[deviceId].orEmpty().filterNot { it.id == resolvedId })
                 )
                 showToast("已添加项目「$resolvedName」", "success")
             } catch (err: Throwable) {
@@ -4121,6 +4150,9 @@ class AppState(
         scope.launch {
             try {
                 val forked = tunnelPool.withAapSessions(conv.deviceId) { it.fork(sessionId = conv.sessionId) }
+                val summary = SessionMerge.fromAapSession(conv.deviceId, forked)
+                mergeState = SessionMerge.prependSession(mergeState, summary)
+                scheduleSlicePersist(conv.deviceId)
                 showToast("已创建分叉对话", "success")
                 openConversation(conv.deviceId, forked.id)
             } catch (err: Throwable) {
@@ -4144,8 +4176,19 @@ class AppState(
                 }
                 val createdObj = (res as? kotlinx.serialization.json.JsonObject)?.get("created_session")
                     as? kotlinx.serialization.json.JsonObject
-                val newSessionId = (createdObj?.get("id") as? kotlinx.serialization.json.JsonPrimitive)?.content
+                val createdSession = createdObj?.let {
+                    runCatching {
+                        dev.agentsanywhere.v3.core.AAJson.decodeFromJsonElement(AapSession.serializer(), it)
+                    }.getOrNull()
+                }
+                val newSessionId = createdSession?.id?.takeIf { it.isNotBlank() }
+                    ?: (createdObj?.get("id") as? kotlinx.serialization.json.JsonPrimitive)?.content
                 if (!newSessionId.isNullOrBlank()) {
+                    if (createdSession != null) {
+                        val summary = SessionMerge.fromAapSession(conv.deviceId, createdSession)
+                        mergeState = SessionMerge.prependSession(mergeState, summary)
+                        scheduleSlicePersist(conv.deviceId)
+                    }
                     showToast("已使用 $providerName 创建续聊", "success")
                     openConversation(conv.deviceId, newSessionId)
                 }

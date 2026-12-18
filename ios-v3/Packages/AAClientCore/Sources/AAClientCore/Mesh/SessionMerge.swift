@@ -462,8 +462,14 @@ public struct SessionMerger: Sendable {
                 return lhs.pinned && !rhs.pinned
             }
             let useManualKey = (sortMode == .manual) || lhs.pinned
-            if useManualKey, let lk = lhs.sortKey, let rk = rhs.sortKey, lk != rk {
-                return lk < rk
+            if useManualKey {
+                let lk = lhs.sortKey ?? ""
+                let rk = rhs.sortKey ?? ""
+                if !lk.isEmpty && !rk.isEmpty && lk != rk {
+                    return lk < rk
+                }
+                if !lk.isEmpty && rk.isEmpty { return true }
+                if lk.isEmpty && !rk.isEmpty { return false }
             }
             if lhs.updatedAt != rhs.updatedAt {
                 return lhs.updatedAt > rhs.updatedAt

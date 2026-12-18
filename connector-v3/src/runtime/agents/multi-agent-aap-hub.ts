@@ -438,6 +438,10 @@ export class MultiAgentAapHub implements AapHandler {
   private readonly recentlyInterrupted = new Map<string, number>();
   private readonly lastInterruptedAtBySession = new Map<string, string>();
   private readonly lastActorBySession = new Map<string, { role: CallerRole; userId?: string }>();
+  /** Per-session ISO timestamp floor for live created/forked/sent/restored sessions so stale adapter upserts never move them backwards. */
+  private readonly sessionFreshnessFloor = new Map<string, string>();
+  /** Refcounted newly targeted project cwds while `createSession`/`forkSession`/`runSessionAction` is in flight, so racing watch upserts insert at top. */
+  private readonly pendingNewProjectCwds = new Map<string, number>();
   private readonly createIdempotency: TtlIdempotencyCache<CreateSessionResponse>;
   private readonly sendIdempotency: TtlIdempotencyCache<SendResult>;
   private readonly progressWatcher: SessionProgressWatcher;
@@ -1252,14 +1256,38 @@ export class MultiAgentAapHub implements AapHandler {
     return { ...s, created_at: createdAt, updated_at: updatedAt };
   }
 
+  private beginPendingNewProjectCreate(agentId: string, hintCwd?: string): {
+    preExistingProjectCwds: Set<string>;
+    release: () => void;
+  } {
+    const preExistingProjectCwds = new Set(this.stateDb.listProjects({ includeArchived: true }).map((p) => p.cwd));
+    const projectCwd = hintCwd ? this.resolveProjectCwd(agentId, hintCwd) : null;
+    const trackedCwd = projectCwd && !preExistingProjectCwds.has(projectCwd) ? projectCwd : null;
+    if (trackedCwd) {
+      this.pendingNewProjectCwds.set(trackedCwd, (this.pendingNewProjectCwds.get(trackedCwd) ?? 0) + 1);
+    }
+    let released = false;
+    return {
+      preExistingProjectCwds,
+      release: () => {
+        if (released || !trackedCwd) return;
+        released = true;
+        const next = (this.pendingNewProjectCwds.get(trackedCwd) ?? 1) - 1;
+        if (next <= 0) this.pendingNewProjectCwds.delete(trackedCwd);
+        else this.pendingNewProjectCwds.set(trackedCwd, next);
+      },
+    };
+  }
+
   private persistChildSession(
     agentId: string,
     raw: Session,
     batch = false,
-    opts?: { insertAt?: "start" | "end" },
+    opts?: { insertAt?: "start" | "end"; promoteAutoProject?: boolean },
   ): void {
-    const s = this.normalizeSessionTimestamps(raw);
-    const composite = this.composite(agentId, s.id);
+    const composite = this.composite(agentId, raw.id);
+    const floor = this.sessionFreshnessFloor.get(composite);
+    const s = this.normalizeSessionTimestamps(raw, floor);
     const cwd = canonicalizePath(s.cwd ?? this.defaultCwd());
     const existing = this.stateDb.getSessionMeta(composite);
     const forkedFrom = s.forked_from ? this.composite(agentId, s.forked_from.session_id) : null;
@@ -1270,7 +1298,7 @@ export class MultiAgentAapHub implements AapHandler {
       existing.updated_at === s.updated_at &&
       existing.created_at <= s.updated_at &&
       (existing.forked_from ?? null) === forkedFrom;
-    if (!sameShape || opts?.insertAt === "start") {
+    if (!sameShape || opts?.insertAt === "start" || opts?.promoteAutoProject) {
       this.stateDb.upsertSessionMeta({
         id: composite,
         nativeSessionId: s.id,
@@ -1285,9 +1313,17 @@ export class MultiAgentAapHub implements AapHandler {
       });
       const projectCwd = this.resolveProjectCwd(agentId, cwd);
       if (projectCwd) {
-        const existed = this.stateDb.getProjectByCwd(projectCwd) !== null;
-        this.stateDb.ensureProjectForCwd(projectCwd, undefined, { updatedAt: s.updated_at });
-        if (!existed) this.onProjectsChanged?.();
+        const prevProject = this.stateDb.getProjectByCwd(projectCwd);
+        const shouldInsertTop = opts?.insertAt === "start" || this.pendingNewProjectCwds.has(projectCwd);
+        const ensured = this.stateDb.ensureProjectForCwd(projectCwd, undefined, {
+          updatedAt: s.updated_at,
+          insertAt: shouldInsertTop ? "start" : "chronological",
+          bumpUpdatedAt: true,
+          ...(opts?.promoteAutoProject ? { promoteAutoProject: true } : {}),
+        });
+        if (!prevProject || prevProject.sort_key !== ensured.sort_key) {
+          this.onProjectsChanged?.();
+        }
       }
     }
     if (!batch) {
@@ -1709,6 +1745,7 @@ export class MultiAgentAapHub implements AapHandler {
     this.lastSummaryViewJson.delete(composite);
     this.lastInterruptedAtBySession.delete(composite);
     this.lastActorBySession.delete(composite);
+    this.sessionFreshnessFloor.delete(composite);
     this.legacyForwardedSlotIds.delete(composite);
     this.sessionsBus.emit({ event: { type: "session_deleted", session_id: composite }, agentId, cwd: meta?.cwd });
     this.metaBus.emit({ composite, session: null });
@@ -2380,15 +2417,26 @@ export class MultiAgentAapHub implements AapHandler {
       const { initial_send: initialSend, agent: _agent, title, ...rest } = params;
       void _agent;
       const cwd = this.resolveExplicitCwd(params.cwd) ?? allocateScratchWorkspaceSync(this.dataDir, this.now);
-      const created = await this.needingAuth(rt, () => handler.createSession({ ...rest, agent: agentId, cwd, selections: explicit }, ctx));
+      const pendingProject = this.beginPendingNewProjectCreate(agentId, cwd);
+      let created: CreateSessionResponse;
+      try {
+        created = await this.needingAuth(rt, () => handler.createSession({ ...rest, agent: agentId, cwd, selections: explicit }, ctx));
+      } finally {
+        pendingProject.release();
+      }
       const createdNow = new Date(this.now()).toISOString();
       const initialSession = this.normalizeSessionTimestamps(created.session, createdNow);
       const childId = initialSession.id;
       const composite = this.composite(agentId, childId);
+      const resolvedCreatedProject = this.resolveProjectCwd(agentId, canonicalizePath(initialSession.cwd ?? cwd));
+      const promoteAutoProject = Boolean(
+        resolvedCreatedProject && !pendingProject.preExistingProjectCwds.has(resolvedCreatedProject),
+      );
+      this.sessionFreshnessFloor.set(composite, createdNow);
       this.stateDb.undismissSession(composite);
       rt.aligned.add(childId);
       rt.childSessions.set(childId, initialSession);
-      this.persistChildSession(agentId, initialSession, false, { insertAt: "start" });
+      this.persistChildSession(agentId, initialSession, false, { insertAt: "start", promoteAutoProject });
       this.recordSessionActor(composite);
       // Explicit API / CLI names belong to AA. Record them before the first send, without naming the native thread.
       if (title?.trim() && this.stateDb.canAutoTitleSession(composite)) {
@@ -2560,6 +2608,13 @@ export class MultiAgentAapHub implements AapHandler {
     }
     const updated = this.stateDb.updateSessionMeta(params.session_id, { archived: params.archived });
     if (!updated) throw new AapError("not_found", `Session not found: ${params.session_id}`);
+    if (!params.archived && meta.archived) {
+      this.sessionFreshnessFloor.set(params.session_id, updated.updated_at);
+      const projectCwd = this.resolveProjectCwd(updated.agent_id, updated.cwd);
+      if (projectCwd) {
+        this.stateDb.touchProjectUpdatedAt(projectCwd, updated.updated_at);
+      }
+    }
     this.notifySessionMetaChanged(params.session_id);
     return { session: this.viewOfMeta(updated) };
   }
@@ -2593,13 +2648,28 @@ export class MultiAgentAapHub implements AapHandler {
     ctx: CallOptions,
   ): Promise<{ session: Session }> {
     return this.scoped(params.session_id, async (handler, childId, rt) => {
-      const res = await handler.forkSession({ ...params, session_id: childId }, ctx);
-      rt.aligned.add(res.session.id);
-      rt.childSessions.set(res.session.id, res.session);
-      this.persistChildSession(rt.id, res.session, false, { insertAt: "start" });
-      this.recordSessionActor(this.composite(rt.id, res.session.id));
-      this.broadcastSession(rt.id, res.session);
-      return { session: this.mapSession(rt.id, res.session) };
+      const hintCwd = rt.childSessions.get(childId)?.cwd ?? this.stateDb.getSessionMeta(params.session_id)?.cwd;
+      const pendingProject = this.beginPendingNewProjectCreate(rt.id, hintCwd);
+      let res: { session: Session };
+      try {
+        res = await handler.forkSession({ ...params, session_id: childId }, ctx);
+      } finally {
+        pendingProject.release();
+      }
+      const createdNow = new Date(this.now()).toISOString();
+      const forkedSession = this.normalizeSessionTimestamps(res.session, createdNow);
+      const composite = this.composite(rt.id, forkedSession.id);
+      const resolvedForkProject = this.resolveProjectCwd(rt.id, canonicalizePath(forkedSession.cwd ?? this.defaultCwd()));
+      const promoteAutoProject = Boolean(
+        resolvedForkProject && !pendingProject.preExistingProjectCwds.has(resolvedForkProject),
+      );
+      this.sessionFreshnessFloor.set(composite, createdNow);
+      rt.aligned.add(forkedSession.id);
+      rt.childSessions.set(forkedSession.id, forkedSession);
+      this.persistChildSession(rt.id, forkedSession, false, { insertAt: "start", promoteAutoProject });
+      this.recordSessionActor(composite);
+      this.broadcastSession(rt.id, forkedSession);
+      return { session: this.mapSession(rt.id, forkedSession) };
     });
   }
 
@@ -2615,17 +2685,33 @@ export class MultiAgentAapHub implements AapHandler {
     ctx: CallOptions,
   ): Promise<RunSessionActionResponse> {
     return this.scoped(params.session_id, async (handler, childId, rt) => {
-      const res = await handler.runSessionAction({ ...params, session_id: childId }, ctx);
+      const hintCwd = rt.childSessions.get(childId)?.cwd ?? this.stateDb.getSessionMeta(params.session_id)?.cwd;
+      const pendingProject = this.beginPendingNewProjectCreate(rt.id, hintCwd);
+      let res: RunSessionActionResponse;
+      try {
+        res = await handler.runSessionAction({ ...params, session_id: childId }, ctx);
+      } finally {
+        pendingProject.release();
+      }
       if (res.deleted) {
         rt.childSessions.delete(childId);
         this.removeSessionLocal(rt.id, childId);
       }
+      let createdSession: Session | undefined;
       if (res.created_session) {
-        rt.aligned.add(res.created_session.id);
-        rt.childSessions.set(res.created_session.id, res.created_session);
-        this.persistChildSession(rt.id, res.created_session, false, { insertAt: "start" });
-        this.recordSessionActor(this.composite(rt.id, res.created_session.id));
-        this.broadcastSession(rt.id, res.created_session);
+        const createdNow = new Date(this.now()).toISOString();
+        createdSession = this.normalizeSessionTimestamps(res.created_session, createdNow);
+        const composite = this.composite(rt.id, createdSession.id);
+        const resolvedCreatedProject = this.resolveProjectCwd(rt.id, canonicalizePath(createdSession.cwd ?? this.defaultCwd()));
+        const promoteAutoProject = Boolean(
+          resolvedCreatedProject && !pendingProject.preExistingProjectCwds.has(resolvedCreatedProject),
+        );
+        this.sessionFreshnessFloor.set(composite, createdNow);
+        rt.aligned.add(createdSession.id);
+        rt.childSessions.set(createdSession.id, createdSession);
+        this.persistChildSession(rt.id, createdSession, false, { insertAt: "start", promoteAutoProject });
+        this.recordSessionActor(composite);
+        this.broadcastSession(rt.id, createdSession);
       }
       if (res.session) {
         rt.childSessions.set(res.session.id, res.session);
@@ -2634,7 +2720,7 @@ export class MultiAgentAapHub implements AapHandler {
       return {
         ...res,
         ...(res.session ? { session: this.mapSession(rt.id, res.session) } : {}),
-        ...(res.created_session ? { created_session: this.mapSession(rt.id, res.created_session) } : {}),
+        ...(createdSession ? { created_session: this.mapSession(rt.id, createdSession) } : {}),
       };
     });
   }
@@ -2980,8 +3066,16 @@ export class MultiAgentAapHub implements AapHandler {
         // Keep backend updated_at current immediately on send so recent ordering reflects user activity without waiting for turn end.
         const existing = this.stateDb.getSessionMeta(params.session_id);
         const cached = rt.childSessions.get(childId);
+        const prevFloor = this.sessionFreshnessFloor.get(params.session_id);
+        if (!prevFloor || sentNow > prevFloor) {
+          this.sessionFreshnessFloor.set(params.session_id, sentNow);
+        }
         if (existing && existing.updated_at < sentNow) {
           this.stateDb.updateSessionMeta(params.session_id, { updatedAt: sentNow });
+          const projectCwd = this.resolveProjectCwd(rt.id, existing.cwd);
+          if (projectCwd) {
+            this.stateDb.touchProjectUpdatedAt(projectCwd, sentNow);
+          }
           if (cached) {
             const bumped = this.normalizeSessionTimestamps(cached, sentNow);
             rt.childSessions.set(childId, bumped);
