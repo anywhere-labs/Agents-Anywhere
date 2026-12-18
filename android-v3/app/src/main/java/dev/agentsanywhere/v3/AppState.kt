@@ -65,7 +65,10 @@ import dev.agentsanywhere.v3.core.composer.AapChecklistProgress
 import dev.agentsanywhere.v3.core.composer.InteractionToolContext
 import dev.agentsanywhere.v3.core.composer.QueuedMessageRecall
 import dev.agentsanywhere.v3.core.composer.RecalledQueuedDraft
+import dev.agentsanywhere.v3.core.composer.ExportContextFilters
+import dev.agentsanywhere.v3.core.composer.ExportSessionContextCallResult
 import dev.agentsanywhere.v3.core.composer.SessionExportArtifact
+import dev.agentsanywhere.v3.core.composer.exportSessionContext
 import dev.agentsanywhere.v3.core.composer.SessionExportBuilder
 import dev.anywherelabs.uikit.MenuRequest
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
@@ -4148,6 +4151,19 @@ class AppState(
         }
         shareExportArtifact(artifact, mimeType = "application/json")
     }
+
+    suspend fun exportSessionContext(
+        deviceId: String,
+        sessionId: String,
+        maxTurns: Int?,
+        filters: ExportContextFilters,
+    ): ExportSessionContextCallResult =
+        tunnelPool.exportSessionContext(
+            deviceId = deviceId,
+            sessionId = sessionId,
+            maxTurns = maxTurns,
+            filters = filters,
+        )
 
     fun shareExportArtifact(artifact: SessionExportArtifact, mimeType: String = "text/markdown") {
         scope.launch {

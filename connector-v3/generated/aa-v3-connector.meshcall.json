@@ -22077,6 +22077,233 @@
           "duplex_reason": "Interactive terminal I/O requires concurrent low-latency interleaving of input and PTY output frames."
         },
         {
+          "name": "export_session_context",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceServiceExportSessionContextRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "session_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "max_turns": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "include_metadata": {
+                  "type": "boolean"
+                },
+                "include_user_attachments": {
+                  "type": "boolean"
+                },
+                "include_thinking": {
+                  "type": "boolean"
+                },
+                "include_plans": {
+                  "type": "boolean"
+                },
+                "include_compactions": {
+                  "type": "boolean"
+                },
+                "include_tools": {
+                  "type": "boolean"
+                },
+                "tool_detail": {
+                  "type": "string",
+                  "enum": [
+                    "compact",
+                    "summary",
+                    "full"
+                  ]
+                },
+                "max_tool_chars": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "tool_categories": {
+                  "$ref": "#/$defs/ExportToolCategories"
+                }
+              },
+              "required": [
+                "session_id"
+              ],
+              "$defs": {
+                "ExportToolCategories": {
+                  "type": "object",
+                  "properties": {
+                    "read_search": {
+                      "type": "boolean"
+                    },
+                    "edit": {
+                      "type": "boolean"
+                    },
+                    "execute": {
+                      "type": "boolean"
+                    },
+                    "web_other": {
+                      "type": "boolean"
+                    },
+                    "subagent": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "parameters": [
+            "session_id",
+            "max_turns",
+            "include_metadata",
+            "include_user_attachments",
+            "include_thinking",
+            "include_plans",
+            "include_compactions",
+            "include_tools",
+            "tool_detail",
+            "max_tool_chars",
+            "tool_categories"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "ExportSessionContextResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "session_id": {
+                  "type": "string"
+                },
+                "file_name": {
+                  "type": "string"
+                },
+                "markdown": {
+                  "type": "string"
+                },
+                "total_turns": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "included_turns": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "turn_stops": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0
+                  }
+                },
+                "default_stop_index": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "selected_stop_index": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "message_count": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "tool_count": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "modified_files": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "char_count": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "estimated_tokens": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "available_thinking_count": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "available_tool_counts": {
+                  "$ref": "#/$defs/ExportToolCounts"
+                }
+              },
+              "required": [
+                "session_id",
+                "file_name",
+                "markdown",
+                "total_turns",
+                "included_turns",
+                "turn_stops",
+                "default_stop_index",
+                "selected_stop_index",
+                "message_count",
+                "tool_count",
+                "modified_files",
+                "char_count",
+                "estimated_tokens",
+                "available_thinking_count",
+                "available_tool_counts"
+              ],
+              "$defs": {
+                "ExportToolCounts": {
+                  "type": "object",
+                  "properties": {
+                    "read_search": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "edit": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "execute": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "web_other": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "subagent": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "read_search",
+                    "edit",
+                    "execute",
+                    "web_other",
+                    "subagent"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Export filtered conversation context Markdown directly on this device host with smart adaptive turn stops.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
           "name": "watch",
           "stream": "server_stream",
           "request": {

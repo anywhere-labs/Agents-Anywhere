@@ -912,6 +912,14 @@ export class DeviceTunnelManager {
     return deviceApi.setSessionLayout(this.rpcHost, device, sessionId, layout)
   }
 
+  exportSessionContext(
+    device: TunnelDeviceRef,
+    params: deviceApi.ExportSessionContextParams,
+    signal?: AbortSignal
+  ) {
+    return deviceApi.exportSessionContext(this.rpcHost, device, params, signal)
+  }
+
   openSessionTab(device: TunnelDeviceRef, sessionId: string, tab: SessionLayoutTab, options?: OpenSessionTabOptions) {
     return deviceApi.openSessionTab(this.rpcHost, device, sessionId, tab, options)
   }

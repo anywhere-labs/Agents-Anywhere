@@ -69,6 +69,19 @@ import {
   type SortMode,
 } from "../contracts/timeline-types.js";
 import {
+  ExportSessionContextResponseSchema,
+  ExportToolCategoriesSchema,
+  ExportToolDetailSchema,
+  type ExportSessionContextRequest,
+  type ExportSessionContextResponse,
+} from "../runtime/agents/session-export.js";
+export {
+  ExportSessionContextResponseSchema,
+  ExportToolCategoriesSchema,
+  ExportToolDetailSchema,
+};
+export type { ExportSessionContextRequest, ExportSessionContextResponse };
+import {
   devicePlatform,
   fetchDriveFile,
   fsList,
@@ -372,6 +385,12 @@ export interface DeviceServiceOptions {
   onSessionArchive?: (sessionId: string, archived: boolean, alsoAgent: boolean) => void | Promise<void>;
   /** Rename a session in AA; `alsoAgent` also renames it in the agent. */
   onSessionRename?: (sessionId: string, title: string, alsoAgent: boolean) => void | Promise<void>;
+  /** Build filtered conversation context Markdown directly on this device host. */
+  onExportSessionContext?: (
+    request: ExportSessionContextRequest,
+    deviceName: string | undefined,
+    ctx: { signal?: AbortSignal },
+  ) => Promise<ExportSessionContextResponse>;
   onSettingsChanged?: (changed?: DeviceSettingsChangeHints) => void | Promise<void>;
   onProjectsChanged?: () => void | Promise<void>;
   getRemoteUpdateState?: () => DeviceRemoteUpdateState;
@@ -425,6 +444,11 @@ export class DeviceService {
     title: string,
     alsoAgent: boolean,
   ) => void | Promise<void>;
+  private readonly onExportSessionContext?: (
+    request: ExportSessionContextRequest,
+    deviceName: string | undefined,
+    ctx: { signal?: AbortSignal },
+  ) => Promise<ExportSessionContextResponse>;
   private readonly onSettingsChanged?: (changed?: DeviceSettingsChangeHints) => void | Promise<void>;
   private readonly onProjectsChanged?: () => void | Promise<void>;
   private readonly getRemoteUpdateStateFn?: () => DeviceRemoteUpdateState;
@@ -452,6 +476,7 @@ export class DeviceService {
     this.onSessionMetaChanged = options.onSessionMetaChanged;
     this.onSessionArchive = options.onSessionArchive;
     this.onSessionRename = options.onSessionRename;
+    this.onExportSessionContext = options.onExportSessionContext;
     this.onSettingsChanged = options.onSettingsChanged;
     this.onProjectsChanged = options.onProjectsChanged;
     this.getRemoteUpdateStateFn = options.getRemoteUpdateState;
@@ -1852,6 +1877,64 @@ export class DeviceService {
       channel,
       signal: ctx.signal,
     });
+  }
+
+  @query({
+    description:
+      "Export filtered conversation context Markdown directly on this device host with smart adaptive turn stops.",
+    input: {
+      session_id: z.string().min(1),
+      max_turns: z.number().int().nonnegative().optional(),
+      include_metadata: z.boolean().optional(),
+      include_user_attachments: z.boolean().optional(),
+      include_thinking: z.boolean().optional(),
+      include_plans: z.boolean().optional(),
+      include_compactions: z.boolean().optional(),
+      include_tools: z.boolean().optional(),
+      tool_detail: ExportToolDetailSchema.optional(),
+      max_tool_chars: z.number().int().nonnegative().optional(),
+      tool_categories: ExportToolCategoriesSchema.optional(),
+    },
+    output: ExportSessionContextResponseSchema,
+  })
+  async export_session_context(
+    session_id: string,
+    max_turns: number | undefined,
+    include_metadata: boolean | undefined,
+    include_user_attachments: boolean | undefined,
+    include_thinking: boolean | undefined,
+    include_plans: boolean | undefined,
+    include_compactions: boolean | undefined,
+    include_tools: boolean | undefined,
+    tool_detail: ExportSessionContextRequest["tool_detail"],
+    max_tool_chars: number | undefined,
+    tool_categories: ExportSessionContextRequest["tool_categories"],
+    ctx: RpcContext,
+  ) {
+    const caller = this.assertWriteAllowed(ctx);
+    if (!this.onExportSessionContext) {
+      throw new MeshCallError("unimplemented", "Session context export is unavailable on this host.", {
+        retryable: false,
+      });
+    }
+    const info = this.buildInfo(caller);
+    return this.onExportSessionContext(
+      {
+        session_id,
+        ...(max_turns !== undefined ? { max_turns } : {}),
+        ...(include_metadata !== undefined ? { include_metadata } : {}),
+        ...(include_user_attachments !== undefined ? { include_user_attachments } : {}),
+        ...(include_thinking !== undefined ? { include_thinking } : {}),
+        ...(include_plans !== undefined ? { include_plans } : {}),
+        ...(include_compactions !== undefined ? { include_compactions } : {}),
+        ...(include_tools !== undefined ? { include_tools } : {}),
+        ...(tool_detail !== undefined ? { tool_detail } : {}),
+        ...(max_tool_chars !== undefined ? { max_tool_chars } : {}),
+        ...(tool_categories !== undefined ? { tool_categories } : {}),
+      },
+      info.device_name,
+      { signal: ctx.signal },
+    );
   }
 
   @stream({

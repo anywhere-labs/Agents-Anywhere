@@ -798,6 +798,8 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       onSessionRename: async (sessionId, title, alsoAgent) => {
         await this.#hub.renameSession({ session_id: sessionId, title, also_agent: alsoAgent }, {});
       },
+      onExportSessionContext: (request, deviceName, ctx) =>
+        this.#hub.exportSessionContext(request, deviceName, ctx),
       onSettingsChanged: (changed) => {
         if (changed?.deviceNameChanged && this.#stateDb.getSettings().deviceName === null) {
           const fallbackName = resolveOnlineDeviceName({

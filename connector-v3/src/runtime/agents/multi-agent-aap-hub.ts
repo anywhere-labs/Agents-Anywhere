@@ -75,6 +75,13 @@ import {
 import type { SortMode } from "../../contracts/timeline-types.js";
 import { compactToolDiffs } from "./compact-diff.js";
 import {
+  buildSessionExportResponse,
+  loadSessionExportSource,
+  SessionExportCache,
+  type ExportSessionContextRequest,
+  type ExportSessionContextResponse,
+} from "./session-export.js";
+import {
   HISTORY_PAGE_TAIL_BUDGET,
   INITIAL_SNAPSHOT_DEFAULT_TURNS,
   SNAPSHOT_TAIL_BUDGET,
@@ -2651,6 +2658,33 @@ export class MultiAgentAapHub implements AapHandler {
         ...(params.slot_kinds !== undefined ? { slotKinds: params.slot_kinds } : {}),
       });
     });
+  }
+
+  private readonly exportCache = new SessionExportCache();
+
+  async exportSessionContext(
+    request: ExportSessionContextRequest,
+    deviceName: string | undefined,
+    ctx: CallOptions,
+  ): Promise<ExportSessionContextResponse> {
+    const compositeId = request.session_id;
+    let source = this.exportCache.get(compositeId);
+    if (!source) {
+      source = await this.scoped(compositeId, (handler, childId, rt) =>
+        loadSessionExportSource({
+          handler,
+          compositeSessionId: compositeId,
+          childSessionId: childId,
+          mapSession: (raw) => this.mapSession(rt.id, raw),
+          mapTurn: (raw) => this.mapTurn(compositeId, raw),
+          onObservedSession: (raw) => this.rememberObservedCaps(rt, raw),
+          deviceName,
+          ctx,
+        }),
+      );
+      this.exportCache.set(compositeId, source);
+    }
+    return buildSessionExportResponse(source, request);
   }
 
   async getTimeline(

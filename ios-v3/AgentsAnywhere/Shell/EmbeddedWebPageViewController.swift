@@ -1460,7 +1460,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             title: "导出上下文",
             image: AppSymbolImage.named("file.output", pointSize: 18)
         ) { [weak self] _ in
-            self?.presentExportContextSheet(deviceID: deviceID)
+            self?.presentExportContextSheet(deviceID: deviceID, sessionID: sessionID)
         }
 
         let exportJSONAction = UIAction(
@@ -1520,13 +1520,12 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         present(host, animated: true)
     }
 
-    private func presentExportContextSheet(deviceID: String) {
+    private func presentExportContextSheet(deviceID: String, sessionID: String) {
         editorController.finishEditing()
-        let deviceName = model.devices.first(where: { $0.id == deviceID })?.name
         let sheet = ExportContextSheet(
-            snapshot: conversationModel?.latestRawSnapshot,
-            session: conversationModel?.session,
-            deviceName: deviceName,
+            deviceID: deviceID,
+            sessionID: sessionID,
+            tunnels: model.tunnels,
             onCopyMarkdown: { [weak self] artifact in
                 UIPasteboard.general.string = artifact.content
                 self?.overlays.presentToast(message: "已复制上下文（约 \(artifact.estimatedTokens) tokens）", tone: "success")
