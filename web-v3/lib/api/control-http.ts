@@ -192,6 +192,21 @@ export function fetchAuthConfig(serverUrl: string): Promise<AuthConfigResponse> 
   return requestJson<AuthConfigResponse>(serverUrl, "/auth/config")
 }
 
+export interface ServerHealthResponse {
+  status?: string
+  previews_enabled?: boolean
+}
+
+export function fetchServerHealth(
+  serverUrl: string,
+  signal?: AbortSignal
+): Promise<ServerHealthResponse> {
+  return requestJson<ServerHealthResponse>(serverUrl, "/healthz", {
+    cache: "no-store",
+    signal,
+  })
+}
+
 export interface PublicAnnouncement {
   markdown: string
   published_at: string

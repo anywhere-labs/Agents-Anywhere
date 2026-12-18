@@ -15,8 +15,10 @@ import {
 } from "react"
 import type * as React from "react"
 import { LoaderCircleIcon } from "lucide-react"
+import { toast } from "sonner"
 
 import { ThreadEnvContext, type OpenTarget, type ThreadEnv } from "@/components/conversation/env"
+import { RemoteLoopbackDialog, useRemoteLoopbackLink } from "@/components/conversation/remote-loopback-dialog"
 import { Thread, type ThreadItem } from "@/components/conversation/thread"
 import { ScrollRootContext, threadMemory, useWindowTrimmer } from "@/components/conversation/virtual"
 import { useI18n } from "@/components/i18n-provider"
@@ -32,6 +34,8 @@ import { isOtherUserMessage, resolveMessageAuthorLabel, type ClientAuthorPlatfor
 import { bytesOfReadResult } from "@/lib/workbench/file-preview-utils"
 import { mimeOfPath } from "@/lib/workbench/file-lang"
 import { useLocalPrefs } from "@/lib/workbench/local-prefs"
+import { resolvePreviewOpenUrl } from "@/lib/workbench/preview-auth"
+import { mergePreviewUrlWithSourcePath } from "@/lib/workbench/remote-loopback"
 import { resolveDevicePath } from "@/lib/workbench/tree"
 
 const AT_BOTTOM_PX = 48
@@ -92,7 +96,7 @@ function distanceFromBottom(): number {
 export default function EmbedChatView({ route }: { route: BridgeRoute }) {
   const { t } = useI18n()
   const { bridge, theme, chatController: controller } = useMobileEmbed()
-  const { tunnelManager, activeAccount, devices } = useWorkbench()
+  const { tunnelManager, activeAccount, devices, getFreshAccessToken } = useWorkbench()
   const [localPrefs] = useLocalPrefs(activeAccount?.accountId ?? "mobile::native")
 
   const deviceId = route.device_id ?? ""
@@ -146,12 +150,46 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
   )
 
   const currentPlatform = useMemo(() => detectNativeEmbedPlatform(), [])
-  const sharedDevice = useMemo(() => {
-    const dev =
+  const deviceRecord = useMemo(
+    () =>
       route.devices?.find((d) => d.id === deviceId) ??
-      devices.find((d) => d.id === deviceId)
-    return Boolean(dev && isSharedDevice(dev))
-  }, [deviceId, devices, route.devices])
+      devices.find((d) => d.id === deviceId),
+    [deviceId, devices, route.devices]
+  )
+  const sharedDevice = Boolean(deviceRecord && isSharedDevice(deviceRecord))
+  const deviceDisplayName = deviceRecord?.name ?? deviceId
+
+  const openMobilePreviewLink = useCallback(
+    async (
+      preview: { preview_id: string; url: string; visibility: "public" | "private" },
+      sourceUrl: string
+    ) => {
+      const merged = mergePreviewUrlWithSourcePath(preview.url, sourceUrl)
+      const targetUrl =
+        preview.visibility === "private"
+          ? await resolvePreviewOpenUrl({
+              preview,
+              serverUrl: activeAccount?.serverUrl,
+              getFreshAccessToken,
+              nextPath: merged.nextPath,
+            }).catch(() => merged.displayUrl)
+          : merged.displayUrl
+      bridge.navOpenLink(targetUrl)
+    },
+    [activeAccount?.serverUrl, bridge, getFreshAccessToken]
+  )
+
+  const remoteLoopback = useRemoteLoopbackLink({
+    deviceName: deviceDisplayName,
+    isLocalDevice: false,
+    deviceOnline: true,
+    serverUrl: activeAccount?.serverUrl,
+    tunnelManager,
+    tunnelDevice,
+    onOpenOriginal: (url) => bridge.navOpenLink(url),
+    onOpenPreview: openMobilePreviewLink,
+    onNotifyExisting: (name) => toast.success(t("loopbackPrompt.openedExisting", { device: name })),
+  })
   const sessionMetaId = state.session?.id
   const sessionMetaAgent = state.session?.agent
   const sessionMetaCwd = state.session?.cwd
@@ -262,7 +300,7 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
       open: (target: OpenTarget) => {
         const resolved = resolveOpenTarget(target, sessionMetaCwd)
         if (resolved.kind === "url") {
-          bridge.navOpenLink(resolved.url)
+          remoteLoopback.openUrl(resolved.url)
         } else if (resolved.kind === "drive") {
           bridge.navOpenDrive(resolved.ref)
         } else if (deviceId && resolved.path) {
@@ -316,6 +354,7 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
       sessionMetaTitle,
       t,
       sharedDevice,
+      remoteLoopback.openUrl,
       tunnelDevice,
       tunnelManager,
     ]
@@ -391,6 +430,17 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
             )}
           </div>
         </main>
+        <RemoteLoopbackDialog
+          target={remoteLoopback.pending}
+          deviceName={deviceDisplayName}
+          serverUrl={activeAccount?.serverUrl}
+          opensInSideBrowser={false}
+          onOpenChange={(open) => {
+            if (!open) remoteLoopback.setPending(null)
+          }}
+          onStartForward={remoteLoopback.startForward}
+          onOpenOriginal={(url) => bridge.navOpenLink(url)}
+        />
       </ScrollRootContext.Provider>
     </ThreadEnvContext.Provider>
   )

@@ -40,6 +40,11 @@ async def healthz(request: Request) -> dict:
         "status": "ok",
         "service": "aa-control-plane",
         "version": APP_VERSION,
+        "previews_enabled": bool(
+            request.app.state.settings.previews.enabled
+            and request.app.state.settings.previews.domain
+            and request.app.state.settings.previews.frp_server_addr
+        ),
         "server_time": utc_now_iso(),
     }
     # Desktop falls back to the connected server when its own update feed is unreachable.

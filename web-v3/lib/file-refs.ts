@@ -260,6 +260,33 @@ export function fileRefOfHref(href: string): FileRef | null {
 const PROTOCOL_RELATIVE_WEB_URL = /^\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(?:\/|$)/i
 
 /**
+ * Normalize a Markdown/HTML link `href` before sanitization so `file://`, Codex review links, local device
+ * paths (Windows/POSIX/UNC/relative), and protocol-relative web URLs (`//example.com/…`) become safe
+ * navigable targets (`/file?path=…` or `https://…`) instead of being blocked by `rehype-harden`.
+ * Returns `null` when `rawUrl` should stay untouched.
+ */
+export function normalizeLinkTargetUrl(
+  rawUrl: string,
+  options?: { upgradeProtocolRelative?: boolean }
+): string | null {
+  const url = rawUrl.trim()
+  if (!url || url.startsWith("#")) return null
+  if (url.startsWith("/file?") || url.startsWith("/drive?")) return null
+  if (PROTOCOL_RELATIVE_WEB_URL.test(url)) {
+    return options?.upgradeProtocolRelative ? `https:${url}` : null
+  }
+  const codexReview = codexReviewTargetOfUrl(url)
+  if (codexReview?.file) {
+    return fileRefHref(codexReview.file.path, codexReview.file.line)
+  }
+  if (codexReview?.externalUrl) {
+    return codexReview.externalUrl
+  }
+  const ref = fileRefOfUrl(url) ?? pathRefOfUrl(url)
+  return ref ? fileRefHref(ref.path, ref.line) : null
+}
+
+/**
  * Normalize a Markdown/HTML image `src` before sanitization so local device paths (`file://`, Windows drive paths,
  * UNC shares, POSIX absolute/relative paths) become `/file?path=…` and protocol-relative CDN URLs (`//cdn.example.com/…`)
  * become `https://…` instead of being stripped or blocked by `rehype-harden`.
@@ -293,15 +320,8 @@ export function remarkFileRefs() {
 function rewrite(node: MdNode): void {
   if (node.type === "link" || node.type === "definition") {
     if (node.url) {
-      const codexReview = codexReviewTargetOfUrl(node.url)
-      if (codexReview?.file) {
-        node.url = fileRefHref(codexReview.file.path, codexReview.file.line)
-      } else if (codexReview?.externalUrl) {
-        node.url = codexReview.externalUrl
-      } else {
-        const ref = fileRefOfUrl(node.url) ?? pathRefOfUrl(node.url)
-        if (ref) node.url = fileRefHref(ref.path, ref.line)
-      }
+      const normalized = normalizeLinkTargetUrl(node.url)
+      if (normalized) node.url = normalized
     }
   } else if (node.type === "image") {
     if (node.url) {

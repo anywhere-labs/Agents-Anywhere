@@ -30,6 +30,7 @@ import { ExportContextDialog } from "@/components/conversation/export-context-di
 import { ThreadEnvContext, type ThreadEnv } from "@/components/conversation/env"
 import { LockedSessionBar, ProviderLockedSessionBar } from "@/components/conversation/locked-session-bar"
 import { QueueRows } from "@/components/conversation/queue-rows"
+import { RemoteLoopbackDialog, useRemoteLoopbackLink } from "@/components/conversation/remote-loopback-dialog"
 import { SidePanel, type PanelTabSpec, type PanelViewKind } from "@/components/conversation/side-panel"
 import { ConversationFloatingBottomRow } from "@/components/conversation/todo-pill"
 import { Thread, type ThreadItem } from "@/components/conversation/thread"
@@ -2118,12 +2119,32 @@ export default function SessionWorkspacePage() {
     },
     [runTabMutation, sessionId, setLocalPanelFocus, tunnelDevice, tunnelManager]
   )
-  // Keep stable refs for ThreadEnv callbacks so opening files/subagents from the thread always reads fresh tabs
+  const remoteLoopback = useRemoteLoopbackLink({
+    deviceName: device?.name ?? deviceId,
+    isLocalDevice: Boolean(device?.is_local || isLocalDevice(deviceId)),
+    deviceOnline: !offline,
+    serverUrl: activeAccount?.serverUrl,
+    tunnelManager,
+    tunnelDevice,
+    onOpenOriginal: openExternalUrl,
+    onOpenPreview: (_preview, sourceUrl) => openBrowserUrlInPanel(sourceUrl),
+    onNotifyExisting: (name) => toast.success(t("loopbackPrompt.openedExisting", { device: name })),
+  })
+
+  // Keep stable refs for ThreadEnv callbacks so opening files/subagents/links from the thread always reads fresh tabs
   // without forcing the entire thread to re-memoize whenever panel tabs change.
-  const panelOpenRef = useRef({ openPath: openPathInPanel, openSubagent: openSubagentInPanel })
+  const panelOpenRef = useRef({
+    openPath: openPathInPanel,
+    openSubagent: openSubagentInPanel,
+    openUrl: remoteLoopback.openUrl,
+  })
   useEffect(() => {
-    panelOpenRef.current = { openPath: openPathInPanel, openSubagent: openSubagentInPanel }
-  }, [openPathInPanel, openSubagentInPanel])
+    panelOpenRef.current = {
+      openPath: openPathInPanel,
+      openSubagent: openSubagentInPanel,
+      openUrl: remoteLoopback.openUrl,
+    }
+  }, [openPathInPanel, openSubagentInPanel, remoteLoopback.openUrl])
 
   const caps = session?.capabilities
   const canRename = caps?.rename ? caps.rename.available : true
@@ -2198,7 +2219,7 @@ export default function SessionWorkspacePage() {
           return
         }
         if (resolved.kind === "url") {
-          openExternalUrl(resolved.url)
+          panelOpenRef.current.openUrl(resolved.url)
           return
         }
         if (resolved.path) {
@@ -3045,6 +3066,18 @@ export default function SessionWorkspacePage() {
         }}
         deviceNameHint={device?.name}
         deviceId={device?.id}
+      />
+
+      <RemoteLoopbackDialog
+        target={remoteLoopback.pending}
+        deviceName={device?.name ?? deviceId}
+        serverUrl={activeAccount?.serverUrl}
+        opensInSideBrowser
+        onOpenChange={(open) => {
+          if (!open) remoteLoopback.setPending(null)
+        }}
+        onStartForward={remoteLoopback.startForward}
+        onOpenOriginal={openExternalUrl}
       />
     </>
   )

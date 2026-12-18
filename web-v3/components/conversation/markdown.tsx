@@ -30,12 +30,64 @@ import { cn } from '@/lib/utils'
 import { useI18n } from '@/components/i18n-provider'
 import { CodexDirectiveBlock, CodexFileCitationInline, CodexFollowupChip } from './codex-directives'
 import { useThreadEnv } from './env'
+import { MarkdownCarousel } from './markdown-carousel'
 import { MarkdownImage } from './markdown-image'
 import {
   MarkdownTable,
   MarkdownTableControlsContext,
   type MarkdownTableControls,
 } from './markdown-table'
+
+interface MarkdownRenderContextValue {
+  size: MarkdownSize
+  imageComponent?: React.ComponentType<React.ComponentProps<'img'> & ExtraProps>
+  inCarousel: boolean
+}
+
+const MarkdownRenderContext = createContext<MarkdownRenderContextValue>({
+  size: 'reading',
+  inCarousel: false,
+})
+
+function githubHeadingSlug(text: string): string {
+  return text
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s-]/gu, '')
+    .replace(/\s+/g, '-')
+}
+
+function scrollToMarkdownAnchor(sourceEl: HTMLElement | null, rawHref: string): boolean {
+  const hash = rawHref.startsWith('#') ? rawHref.slice(1) : rawHref
+  if (!hash) return false
+  let decoded = hash
+  try {
+    decoded = decodeURIComponent(hash)
+  } catch {
+    decoded = hash
+  }
+  const needle = decoded.toLowerCase()
+  const scope: ParentNode = sourceEl?.closest('.aa-md') ?? document
+
+  const candidates = scope.querySelectorAll<HTMLElement>('[id]')
+  for (const el of candidates) {
+    const id = el.id.toLowerCase()
+    if (id === needle || id === `user-content-${needle}`) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      return true
+    }
+  }
+
+  const headings = scope.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6')
+  for (const h of headings) {
+    const slug = githubHeadingSlug(h.textContent ?? '')
+    if (slug && slug === needle) {
+      h.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      return true
+    }
+  }
+  return false
+}
 
 /**
  * Math (KaTeX) and Mermaid are loaded the first time a reply has a formula or a diagram, not at start-up (they are
@@ -190,6 +242,8 @@ const DefaultCode = defaultComponents.code as React.ComponentType<React.Componen
 function MarkdownCode(props: React.ComponentProps<'code'> & ExtraProps) {
   const { node: _node, className, children, ...rest } = props
   void _node
+  const renderCtx = useContext(MarkdownRenderContext)
+  const incomplete = useIsCodeFenceIncomplete()
   // Streamdown marks fenced code with data-block. Everything else is inline.
   if (!('data-block' in rest)) {
     return (
@@ -198,9 +252,28 @@ function MarkdownCode(props: React.ComponentProps<'code'> & ExtraProps) {
       </code>
     )
   }
-  const language = /language-(\S+)/.exec(className ?? '')?.[1] ?? ''
+  const language = (/language-(\S+)/.exec(className ?? '')?.[1] ?? '').toLowerCase()
   if (language === CODEX_DIRECTIVE_FENCE_LANG) {
     return <CodexDirectiveBlock raw={typeof children === 'string' ? children : ''} />
+  }
+  if (language === 'carousel' && !renderCtx.inCarousel) {
+    return (
+      <MarkdownCarousel
+        raw={typeof children === 'string' ? children : ''}
+        incomplete={incomplete}
+        renderSlide={(slideMd) => (
+          <MarkdownRenderContext.Provider value={{ ...renderCtx, inCarousel: true }}>
+            <Markdown
+              size={renderCtx.size}
+              animate={false}
+              imageComponent={renderCtx.imageComponent}
+            >
+              {slideMd}
+            </Markdown>
+          </MarkdownRenderContext.Provider>
+        )}
+      />
+    )
   }
   if (language === 'mermaid') return <DefaultCode {...props} />
   return <MarkdownCodeBlock code={typeof children === 'string' ? children : ''} language={language} />
@@ -280,6 +353,10 @@ function MarkdownLink({ href, children, node: _node, ...rest }: React.ComponentP
       onClick={(e) => {
         e.preventDefault()
         if (!href) return
+        if (href.startsWith('#')) {
+          scrollToMarkdownAnchor(e.currentTarget, href)
+          return
+        }
         const ref = driveRefOfHref(href)
         env.open(ref !== null ? { kind: 'drive', ref } : { kind: 'url', url: href })
       }}
@@ -441,25 +518,36 @@ function MarkdownImpl({
     () => (imageComponent ? { ...components, img: imageComponent } : components),
     [imageComponent]
   )
+  const parentRenderCtx = useContext(MarkdownRenderContext)
+  const renderCtxValue = useMemo<MarkdownRenderContextValue>(
+    () => ({
+      size,
+      imageComponent: imageComponent ?? parentRenderCtx.imageComponent,
+      inCarousel: parentRenderCtx.inCarousel,
+    }),
+    [imageComponent, parentRenderCtx.imageComponent, parentRenderCtx.inCarousel, size]
+  )
   const animated = !env.reduceMotion && animate && !suppressedOnMount
   return (
-    <MarkdownTableControlsContext.Provider value={tableControls}>
-      <Streamdown
-        className={cn('aa-md min-w-0', size === 'compact' && 'aa-md-compact', className)}
-        mode={mountedStatic ? 'static' : 'streaming'}
-        plugins={plugins}
-        remarkPlugins={markdownRemarkPlugins}
-        rehypePlugins={markdownRehypePlugins}
-        components={resolvedComponents}
-        translations={streamdownTranslations}
-        animated={animated}
-        isAnimating={streaming}
-        lineNumbers={false}
-        controls={controls}
-      >
-        {content}
-      </Streamdown>
-    </MarkdownTableControlsContext.Provider>
+    <MarkdownRenderContext.Provider value={renderCtxValue}>
+      <MarkdownTableControlsContext.Provider value={tableControls}>
+        <Streamdown
+          className={cn('aa-md min-w-0', size === 'compact' && 'aa-md-compact', className)}
+          mode={mountedStatic ? 'static' : 'streaming'}
+          plugins={plugins}
+          remarkPlugins={markdownRemarkPlugins}
+          rehypePlugins={markdownRehypePlugins}
+          components={resolvedComponents}
+          translations={streamdownTranslations}
+          animated={animated}
+          isAnimating={streaming}
+          lineNumbers={false}
+          controls={controls}
+        >
+          {content}
+        </Streamdown>
+      </MarkdownTableControlsContext.Provider>
+    </MarkdownRenderContext.Provider>
   )
 }
 
