@@ -734,29 +734,35 @@ function useDocumentChatScroller({
     const existing = anchorRef.current
     if (existing && existing.node.isConnected) {
       const rect = existing.node.getBoundingClientRect()
-      const turnEl = existing.blockId
-        ? existing.node.closest<HTMLElement>("[data-turn-id]")
-        : existing.node
-      const isFirstTurnAtTop =
-        turnEl !== null &&
-        rect.top > thresholdTop + 2 &&
-        !(turnEl.previousElementSibling?.matches("[data-turn-id]") ?? false)
-      if ((rect.top <= thresholdTop + 2 || isFirstTurnAtTop) && rect.bottom > thresholdTop + 1) {
-        if (existing.blockId) {
-          anchorRef.current = {
-            ...existing,
-            turnContentTop: turnEl
-              ? turnEl.getBoundingClientRect().top - containerTop
-              : existing.turnContentTop,
-            blockContentTop: rect.top - containerTop,
+      const viewportHeight = typeof window !== "undefined" && window.innerHeight > 0 ? window.innerHeight : 800
+      // If a turn-level anchor hydrated into a tall multi-segment turn, fall through to refine to
+      // its leaf `[data-virtual-anchor]` so shifts above the reader inside the same turn compensate 1:1.
+      const shouldRefineTallTurn = !existing.blockId && rect.height > viewportHeight * 0.6
+      if (!shouldRefineTallTurn) {
+        const turnEl = existing.blockId
+          ? existing.node.closest<HTMLElement>("[data-turn-id]")
+          : existing.node
+        const isFirstTurnAtTop =
+          turnEl !== null &&
+          rect.top > thresholdTop + 2 &&
+          !(turnEl.previousElementSibling?.matches("[data-turn-id]") ?? false)
+        if ((rect.top <= thresholdTop + 2 || isFirstTurnAtTop) && rect.bottom > thresholdTop + 1) {
+          if (existing.blockId) {
+            anchorRef.current = {
+              ...existing,
+              turnContentTop: turnEl
+                ? turnEl.getBoundingClientRect().top - containerTop
+                : existing.turnContentTop,
+              blockContentTop: rect.top - containerTop,
+            }
+          } else {
+            anchorRef.current = {
+              ...existing,
+              turnContentTop: rect.top - containerTop,
+            }
           }
-        } else {
-          anchorRef.current = {
-            ...existing,
-            turnContentTop: rect.top - containerTop,
-          }
+          return
         }
-        return
       }
     }
 
@@ -1152,13 +1158,20 @@ function useDocumentChatScroller({
   // never on in-session watch reconnect `epoch` bumps (1:1 with Web v3 `MessageScroller`).
   // Registered BEFORE `settle()` so switching sessions resets `threadMemory` and `stickRef` first.
   useLayoutEffect(() => {
-    threadMemory.reset()
+    threadMemory.reset(sessionKey)
     cancelSmoothTracking()
     programmaticWindowRef.current = null
     setStick(true)
     const el = scroller()
     writeScrollTop(el, el.scrollHeight)
   }, [cancelSmoothTracking, sessionKey, setStick, writeScrollTop])
+
+  useEffect(() => {
+    const scope = sessionKey
+    return () => {
+      threadMemory.releaseScope(scope)
+    }
+  }, [sessionKey])
 
   useLayoutEffect(() => {
     settle()
@@ -1298,7 +1311,12 @@ function useDocumentChatScroller({
         captureAnchor()
         controller.requestLoadOlder()
       } else if (!isProgrammatic && !stickRef.current && !smoothScrollingToEndRef.current && !suppressIntent) {
-        scheduleAnchorCapture()
+        if (!anchorRef.current) {
+          cancelAnchorCapture()
+          captureAnchor()
+        } else {
+          scheduleAnchorCapture()
+        }
       }
     }
     window.addEventListener("touchstart", onTouchStart, { passive: true })

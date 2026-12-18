@@ -337,6 +337,7 @@ internal class OlderPrependDeferralTracker {
 
     val hasPending: Boolean get() = queue.isNotEmpty()
     val pendingCount: Int get() = queue.size
+    val isTouching: Boolean get() = touching
 
     fun shouldDefer(nowMs: Long): Boolean {
         if (touching) return true
@@ -555,6 +556,9 @@ class NativeWebViewBridge(
     private var frameScheduled = false
     private var pendingOlderSettleRunnable: Runnable? = null
     private var pendingOlderRecheckRunnable: Runnable? = null
+    private var jsNativeScrollActive: Boolean = false
+    private var jsNativeTouchHeld: Boolean = false
+    private var nativeScrollIdleRunnable: Runnable? = null
     private val scrollVisibility = ScrollToBottomVisibilityMachine()
     private var pendingScrollShowRunnable: Runnable? = null
     private var lastSuppressIntentSentMs: Long = 0L
@@ -582,6 +586,60 @@ class NativeWebViewBridge(
     private fun clearPendingOlderDeliveries() {
         cancelPendingOlderTimers()
         olderDeferral.clear()
+    }
+
+    private fun cancelNativeScrollIdleCheck() {
+        nativeScrollIdleRunnable?.let { main.removeCallbacks(it) }
+        nativeScrollIdleRunnable = null
+    }
+
+    private fun resetNativeScrollActivityState(notifyJS: Boolean) {
+        cancelNativeScrollIdleCheck()
+        val wasActive = jsNativeScrollActive
+        val wasHeld = jsNativeTouchHeld
+        jsNativeScrollActive = false
+        jsNativeTouchHeld = false
+        if (notifyJS && (wasActive || wasHeld) && isReady) {
+            webView?.evaluateJavascript(
+                "window.__aaNativeScrollActive=false;window.__aaNativeTouchHeld=false;window.dispatchEvent(new Event('aa:native-scroll-idle'));",
+                null,
+            )
+        }
+    }
+
+    private fun syncNativeScrollActiveToJS(active: Boolean, touchHeld: Boolean? = null) {
+        val view = webView
+        if (!isReady || view == null) {
+            jsNativeScrollActive = false
+            jsNativeTouchHeld = false
+            return
+        }
+        val nextHeld = if (active) (touchHeld ?: jsNativeTouchHeld) else false
+        if (jsNativeScrollActive == active && jsNativeTouchHeld == nextHeld) return
+        jsNativeScrollActive = active
+        jsNativeTouchHeld = nextHeld
+        val js = if (active) {
+            "window.__aaNativeScrollActive=true;window.__aaNativeTouchHeld=$nextHeld;"
+        } else {
+            "window.__aaNativeScrollActive=false;window.__aaNativeTouchHeld=false;window.dispatchEvent(new Event('aa:native-scroll-idle'));"
+        }
+        view.evaluateJavascript(js, null)
+    }
+
+    private fun scheduleNativeScrollIdleCheck(delayMs: Long = 140L) {
+        if (!jsNativeScrollActive) return
+        cancelNativeScrollIdleCheck()
+        val r = Runnable {
+            nativeScrollIdleRunnable = null
+            if (!jsNativeScrollActive) return@Runnable
+            if (olderDeferral.shouldDefer(SystemClock.uptimeMillis())) {
+                scheduleNativeScrollIdleCheck(120L)
+            } else {
+                syncNativeScrollActiveToJS(false)
+            }
+        }
+        nativeScrollIdleRunnable = r
+        main.postDelayed(r, delayMs)
     }
 
     private fun cancelPendingScrollShow() {
@@ -662,6 +720,7 @@ class NativeWebViewBridge(
             cancelSendFollowToBottom()
             cancelPendingScrollShow()
             clearPendingOlderDeliveries()
+            resetNativeScrollActivityState(notifyJS = false)
             olderDeferral.resetAll()
             deliveryGate.resetEpoch()
             readyTimeoutRunnable?.let { main.removeCallbacks(it) }
@@ -700,6 +759,8 @@ class NativeWebViewBridge(
         view.onScrollChangedCallback = { _, t, _, oldt ->
             if (t != oldt) {
                 olderDeferral.onScrollChanged(SystemClock.uptimeMillis())
+                syncNativeScrollActiveToJS(true, touchHeld = olderDeferral.isTouching)
+                scheduleNativeScrollIdleCheck(140L)
                 if (olderDeferral.hasPending) {
                     pendingOlderSettleRunnable?.let { main.removeCallbacks(it) }
                     pendingOlderSettleRunnable = null
@@ -720,6 +781,8 @@ class NativeWebViewBridge(
                     downY = ev.y
                     dragNotified = false
                     olderDeferral.onTouchDown()
+                    cancelNativeScrollIdleCheck()
+                    syncNativeScrollActiveToJS(true, touchHeld = true)
                     if (olderDeferral.hasPending) {
                         pendingOlderSettleRunnable?.let { main.removeCallbacks(it) }
                         pendingOlderSettleRunnable = null
@@ -736,6 +799,10 @@ class NativeWebViewBridge(
                     downY = Float.NaN
                     dragNotified = false
                     olderDeferral.onTouchEnd()
+                    if (jsNativeScrollActive) {
+                        syncNativeScrollActiveToJS(true, touchHeld = false)
+                    }
+                    scheduleNativeScrollIdleCheck(140L)
                     if (olderDeferral.hasPending) {
                         schedulePendingOlderRecheck()
                         if (!olderDeferral.shouldDefer(SystemClock.uptimeMillis())) {
@@ -804,6 +871,7 @@ class NativeWebViewBridge(
         resetHorizontalGestureLock()
         cancelSendFollowToBottom()
         clearPendingOlderDeliveries()
+        resetNativeScrollActivityState(notifyJS = false)
         olderDeferral.resetAll()
         deliveryGate.resetEpoch()
         readyTimeoutRunnable?.let { main.removeCallbacks(it) }
@@ -907,7 +975,10 @@ class NativeWebViewBridge(
             lastRoute?.sessionId == route.sessionId
         if (!isSameChat) {
             cancelSendFollowToBottom()
-            runOnMainSyncOrPost { clearPendingOlderDeliveries() }
+            runOnMainSyncOrPost {
+                clearPendingOlderDeliveries()
+                resetNativeScrollActivityState(notifyJS = true)
+            }
         }
         lastRoute = route
         activeRoute = route
@@ -1336,8 +1407,13 @@ class NativeWebViewBridge(
                 Log.i(tag, "bridge ready: protocol=${msg.protocolName} bundle=${msg.version} caps=${msg.capabilities.size}")
                 resetHorizontalGestureLock()
                 clearPendingOlderDeliveries()
+                resetNativeScrollActivityState(notifyJS = false)
                 deliveryGate.resetEpoch()
                 phase = Phase.Ready
+                if (olderDeferral.shouldDefer(SystemClock.uptimeMillis())) {
+                    syncNativeScrollActiveToJS(true, touchHeld = olderDeferral.isTouching)
+                    scheduleNativeScrollIdleCheck(140L)
+                }
                 outbox.reset(dropPending = true)
                 outbox.enqueue(NativeToWebMessage.ChromeTheme(lastTheme))
                 outbox.enqueue(NativeToWebMessage.ChromeLocale(lastLocale))

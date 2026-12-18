@@ -12,6 +12,7 @@ import { useRouter } from "next/navigation"
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -563,10 +564,12 @@ export default function SessionWorkspacePage() {
   const timelineMeta = useTimelineMeta(store)
 
   const viewportRef = useRef<HTMLDivElement | null>(null)
+  const [viewportEl, setViewportEl] = useState<HTMLDivElement | null>(null)
   const scrollerActionsRef = useRef<MessageScrollerHandle | null>(null)
   const viewportWidthRoRef = useRef<ResizeObserver | null>(null)
   const setViewportRef = useCallback((node: HTMLDivElement | null) => {
     viewportRef.current = node
+    setViewportEl((prev) => (prev === node ? prev : node))
     viewportWidthRoRef.current?.disconnect()
     viewportWidthRoRef.current = null
     if (node && typeof ResizeObserver !== "undefined") {
@@ -620,13 +623,22 @@ export default function SessionWorkspacePage() {
   // protocol is snapshot-then-replace, so a re-watch is the whole reconnect); pairing problems stop it.
   // A new conversation starts empty; the device going offline or coming back keeps what is shown (a re-watch is
   // snapshot-then-replace anyway).
-  useEffect(() => {
-    threadMemory.reset()
+  // Reset remembered turn/block heights synchronously in `useLayoutEffect` scoped to the new
+  // session so departing turns' unmount snapshots can never pollute the incoming session.
+  // Passive cleanup releases memory ONLY if this session still owns `activeScope` (PathKeyed-safe).
+  useLayoutEffect(() => {
+    threadMemory.reset(`${deviceId}:${sessionId}`)
     return () => {
       store.reset()
-      threadMemory.reset()
     }
   }, [deviceId, sessionId, store])
+
+  useEffect(() => {
+    const scope = `${deviceId}:${sessionId}`
+    return () => {
+      threadMemory.releaseScope(scope)
+    }
+  }, [deviceId, sessionId])
 
   useEffect(() => {
     const abort = new AbortController()
@@ -728,6 +740,7 @@ export default function SessionWorkspacePage() {
   const [scrollRestState, setScrollRestState] = useState<ScrollRestState>({
     movingOrHeld: false,
     holdingTop: false,
+    pointerHeld: false,
   })
   const [revealedFillKey, setRevealedFillKey] = useState<string | null>(null)
 
@@ -807,25 +820,47 @@ export default function SessionWorkspacePage() {
 
   // Older pages fetch early as the reader nears the top (180 px), then wait until scroll velocity reaches 0
   // (`scrollend` + release + out of top overscroll) before committing into DOM to prevent bounce/momentum jumps.
+  // Lifecycle is bound strictly to `viewportEl` (never recreated on `connecting` / `has_more` / `loadOlder`
+  // changes) so mid-scroll state updates never tear down the monitor or emit false idle events.
+  const loadOlderRef = useRef(loadOlder)
+  loadOlderRef.current = loadOlder
+  const preFillingFirstScreenRef = useRef(preFillingFirstScreen)
+  preFillingFirstScreenRef.current = preFillingFirstScreen
+
   useEffect(() => {
-    const el = viewportRef.current
+    const el = viewportEl
     if (!el) return
+    let wasMoving = false
+    const syncScrollActive = (next: ScrollRestState) => {
+      el.dataset.scrollActive = next.movingOrHeld ? "true" : "false"
+      el.dataset.scrollHeld = next.pointerHeld ? "true" : "false"
+      if (wasMoving && !next.movingOrHeld) {
+        el.dispatchEvent(new Event("aa:scroll-idle"))
+      }
+      wasMoving = next.movingOrHeld
+    }
     const monitor = createScrollRestMonitor(el, {
-      onStateChange: (next) => setScrollRestState(next),
+      onStateChange: (next) => {
+        setScrollRestState(next)
+        syncScrollActive(next)
+      },
     })
+    syncScrollActive(monitor.getState())
     scrollRestMonitorRef.current = monitor
     const onScroll = () => {
-      if (preFillingFirstScreen) return
-      if (el.scrollTop < 180) void loadOlder({ deferUntilRest: true })
+      if (preFillingFirstScreenRef.current) return
+      if (el.scrollTop < 180) void loadOlderRef.current({ deferUntilRest: true })
     }
     el.addEventListener("scroll", onScroll, { passive: true })
     return () => {
       el.removeEventListener("scroll", onScroll)
       monitor.dispose()
       if (scrollRestMonitorRef.current === monitor) scrollRestMonitorRef.current = null
-      setScrollRestState({ movingOrHeld: false, holdingTop: false })
+      delete el.dataset.scrollActive
+      delete el.dataset.scrollHeld
+      setScrollRestState({ movingOrHeld: false, holdingTop: false, pointerHeld: false })
     }
-  }, [loadOlder, connecting, deviceId, preFillingFirstScreen, sessionId, timelineMeta.hasMessages, timelineMeta.has_more])
+  }, [viewportEl])
 
   useEffect(() => {
     if (autoFillStateRef.current.key !== autoFillKey) {

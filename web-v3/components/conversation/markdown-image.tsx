@@ -31,6 +31,7 @@ import { mimeOfPath } from "@/lib/workbench/file-lang"
 import { appendCacheBustQuery } from "@/lib/workbench/file-preview-utils"
 import { resolveDevicePath } from "@/lib/workbench/tree"
 import { useThreadEnv } from "./env"
+import { threadMemory } from "./virtual"
 
 interface DeviceImageLoadState {
   key: string
@@ -52,6 +53,32 @@ function isNativeDeviceImageUrl(url: string): boolean {
 
 function isHttpUrl(url: string): boolean {
   return /^https?:\/\//i.test(url)
+}
+
+/**
+ * Compact, bounded cache key for `threadMemory.imageDims` so inline Base64 `data:image/*` payloads
+ * or long signed URLs are never retained as full Map keys in memory.
+ */
+export function stableImageDimsKey(prefix: string, raw: string): string {
+  if (!raw.startsWith("data:") && raw.length <= 256) {
+    return `${prefix}:${raw}`
+  }
+  let h1 = 0x811c9dc5
+  let h2 = 0x01000193
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw.charCodeAt(i)
+    h1 = Math.imul(h1 ^ ch, 0x01000193)
+    h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b)
+  }
+  return `${prefix}:h:${raw.length}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`
+}
+
+function cachedImageBoxStyle(dims: { w: number; h: number } | null, maxHeightRem: number): React.CSSProperties | undefined {
+  if (!dims) return undefined
+  return {
+    aspectRatio: `${dims.w} / ${dims.h}`,
+    width: `min(${dims.w}px, calc(${maxHeightRem}rem * ${dims.w} / ${dims.h}))`,
+  }
 }
 
 function LinkedMarkdownImage({
@@ -136,12 +163,15 @@ function DeviceMarkdownImage({
   const mime = mimeOfPath(resolvedPath) || "image/png"
   const isLocalDesktop = isDesktopLocalTarget({ explicitIsLocal: env.isLocalDevice })
 
+  const dimsCacheKey = stableImageDimsKey("md-dev", resolvedPath || filePath)
   const invalidatedRev = useDeviceImageRevision(resolvedPath || null)
   const [retryToken, setRetryToken] = useState(0)
   const [fetched, setFetched] = useState<DeviceImageLoadState | null>(null)
   const [brokenKey, setBrokenKey] = useState<string | null>(null)
   const [zoomed, setZoomed] = useState(false)
-  const [dims, setDims] = useState<{ w: number; h: number } | null>(null)
+  const [dims, setDims] = useState<{ w: number; h: number } | null>(
+    () => threadMemory.imageDims.get(dimsCacheKey) ?? null
+  )
 
   const refreshToken = retryToken + (env.imageRefreshEpoch ?? 0) + invalidatedRev
   const immediateSrc =
@@ -205,6 +235,7 @@ function DeviceMarkdownImage({
 
   const retryLoad = () => {
     setBrokenKey(null)
+    threadMemory.imageDims.delete(dimsCacheKey)
     setDims(null)
     setFetched(null)
     setRetryToken((n) => n + 1)
@@ -244,6 +275,22 @@ function DeviceMarkdownImage({
   }
 
   if (isLoading) {
+    if (dims) {
+      return (
+        <span className="my-2 inline-flex max-w-full flex-col items-start gap-1">
+          <span
+            role="status"
+            aria-busy="true"
+            data-md-image="device-loading"
+            style={cachedImageBoxStyle(dims, 28)}
+            className="inline-flex max-h-[28rem] max-w-full items-center justify-center gap-2 rounded-xl border border-border/60 bg-muted/40 px-3 text-xs text-muted-foreground"
+          >
+            <LoaderCircleIcon aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
+            <span className="truncate">{displayLabel}</span>
+          </span>
+        </span>
+      )
+    }
     return (
       <span
         role="status"
@@ -303,16 +350,20 @@ function DeviceMarkdownImage({
           <img
             src={effectiveSrc}
             alt={alt || fileName}
+            width={dims?.w}
+            height={dims?.h}
             loading="lazy"
             decoding="async"
             onLoad={(e) => {
               const img = e.currentTarget
               if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                threadMemory.setImageDims(dimsCacheKey, img.naturalWidth, img.naturalHeight)
                 setDims({ w: img.naturalWidth, h: img.naturalHeight })
               }
             }}
             onError={() => setBrokenKey(requestKey)}
-            className={cn("block max-h-[28rem] w-auto max-w-full object-contain select-none", className)}
+            style={cachedImageBoxStyle(dims, 28)}
+            className={cn("block h-auto max-h-[28rem] w-auto max-w-full object-contain select-none", className)}
           />
         </button>
       </span>
@@ -394,10 +445,13 @@ function RemoteMarkdownImage({
 }) {
   const env = useThreadEnv()
   const { t } = useI18n()
+  const dimsCacheKey = stableImageDimsKey("md-rem", src)
   const [retryToken, setRetryToken] = useState(0)
   const [failedKey, setFailedKey] = useState<string | null>(null)
   const [zoomed, setZoomed] = useState(false)
-  const [dims, setDims] = useState<{ w: number; h: number } | null>(null)
+  const [dims, setDims] = useState<{ w: number; h: number } | null>(
+    () => threadMemory.imageDims.get(dimsCacheKey) ?? null
+  )
 
   const refreshToken = retryToken + (env.imageRefreshEpoch ?? 0)
   const renderKey = `${src}::${refreshToken}`
@@ -468,17 +522,21 @@ function RemoteMarkdownImage({
             key={renderKey}
             src={effectiveSrc}
             alt={alt}
+            width={dims?.w}
+            height={dims?.h}
             referrerPolicy="no-referrer"
             loading="lazy"
             decoding="async"
             onLoad={(e) => {
               const img = e.currentTarget
               if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                threadMemory.setImageDims(dimsCacheKey, img.naturalWidth, img.naturalHeight)
                 setDims({ w: img.naturalWidth, h: img.naturalHeight })
               }
             }}
             onError={() => setFailedKey(renderKey)}
-            className={cn("block max-h-[28rem] w-auto max-w-full object-contain select-none", className)}
+            style={cachedImageBoxStyle(dims, 28)}
+            className={cn("block h-auto max-h-[28rem] w-auto max-w-full object-contain select-none", className)}
           />
         </button>
       </span>
@@ -525,6 +583,7 @@ function RemoteMarkdownImage({
                     title={t("common.refresh")}
                     onClick={() => {
                       setFailedKey(null)
+                      threadMemory.imageDims.delete(dimsCacheKey)
                       setDims(null)
                       setRetryToken((n) => n + 1)
                     }}

@@ -156,6 +156,58 @@ describe("createScrollRestMonitor", () => {
     expect(states.some((s) => s.holdingTop)).toBe(true)
     monitor.dispose()
   })
+
+  it("keeps pointerHeld true across pointercancel during touch-scroll handoff until touchend", async () => {
+    vi.useFakeTimers()
+    const fakeWin = new EventTarget()
+    vi.stubGlobal("window", fakeWin)
+    try {
+      const el = new MockScroller()
+      el.scrollTop = 240
+      const monitor = createScrollRestMonitor(el as unknown as HTMLElement, {
+        supportsScrollEnd: true,
+        fallbackIdleMs: 120,
+      })
+
+      // Mobile browsers emit pointerdown + touchstart, then pointercancel once native scroll takes over.
+      el.dispatchEvent(new Event("pointerdown"))
+      el.dispatchEvent(new Event("touchstart"))
+      expect(monitor.getState().pointerHeld).toBe(true)
+      expect(monitor.isAtRest()).toBe(false)
+
+      el.dispatchEvent(new Event("scroll"))
+      fakeWin.dispatchEvent(new Event("pointercancel"))
+      // Finger is still held on the glass even after pointercancel and even if scroll momentarily stops.
+      el.dispatchEvent(new Event("scrollend"))
+      await vi.advanceTimersByTimeAsync(500)
+      expect(monitor.getState().pointerHeld).toBe(true)
+      expect(monitor.isAtRest()).toBe(false)
+
+      let resolved = false
+      const waitPromise = monitor.waitUntilRest().then(() => {
+        resolved = true
+      })
+      await Promise.resolve()
+      expect(resolved).toBe(false)
+
+      // Multi-touch: lifting one finger while another remains down must not release yet.
+      const partialTouchEnd = Object.assign(new Event("touchend"), { touches: [{}] })
+      fakeWin.dispatchEvent(partialTouchEnd)
+      await Promise.resolve()
+      expect(monitor.getState().pointerHeld).toBe(true)
+      expect(resolved).toBe(false)
+
+      // Lifting the final finger releases pointerHeld and settles waiters.
+      fakeWin.dispatchEvent(new Event("touchend"))
+      await waitPromise
+      expect(monitor.getState().pointerHeld).toBe(false)
+      expect(monitor.isAtRest()).toBe(true)
+      expect(resolved).toBe(true)
+      monitor.dispose()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })
 
 describe("TimelineStore.loadOlder rest-deferred commit", () => {
