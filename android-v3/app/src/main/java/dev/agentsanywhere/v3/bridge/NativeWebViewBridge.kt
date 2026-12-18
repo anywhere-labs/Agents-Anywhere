@@ -921,6 +921,13 @@ class NativeWebViewBridge(
         send(NativeToWebMessage.ChromeRoute(route))
     }
 
+    /** Refreshes route metadata (e.g. late-arriving `isShared` / `sharedOwnerName`) without resetting scroll or bar state. */
+    fun syncRouteMetadata(route: BridgeRoute) {
+        lastRoute = route
+        activeRoute = route
+        send(NativeToWebMessage.ChromeRoute(route))
+    }
+
     /** Current live physical vertical scroll offset (`px`) of the underlying Chromium WebView. */
     fun currentScrollYPx(): Int = webView?.scrollY ?: 0
 

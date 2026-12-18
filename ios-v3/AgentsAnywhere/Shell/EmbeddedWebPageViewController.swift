@@ -391,6 +391,9 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     private var lastSyncedDeviceRoutePaired: Bool?
     private var lastSyncedDeviceRouteTrustRevision: UInt64 = 0
     private var lastSyncedDeviceRouteLanRevision: UInt64 = 0
+    private var lastSyncedChatRouteKey: String?
+    private var lastSyncedChatRouteIsShared: Bool?
+    private var lastSyncedChatRouteOwnerName: String?
     private var lastConversationTrustRevision: UInt64 = 0
 
     private func encodedDevicesJSON() -> JSONValue? {
@@ -432,29 +435,58 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     }
 
     private func syncActiveDeviceRouteIfNeeded() {
-        guard case .device(let deviceID) = currentDestination else { return }
-        let device = model.devices.first(where: { $0.id == deviceID })
-        let isEncrypted = device?.modeHint == "encrypted"
-        let paired: Bool? = isEncrypted ? model.isDevicePaired(deviceID) : nil
-        let trustRev = model.trustRevision
-        let lanRev = model.lanRevision
-        guard device != lastSyncedDeviceRouteRecord
-            || paired != lastSyncedDeviceRoutePaired
-            || trustRev != lastSyncedDeviceRouteTrustRevision
-            || lanRev != lastSyncedDeviceRouteLanRevision
-        else { return }
-        lastSyncedDeviceRouteRecord = device
-        lastSyncedDeviceRoutePaired = paired
-        lastSyncedDeviceRouteTrustRevision = trustRev
-        lastSyncedDeviceRouteLanRevision = lanRev
-        webHost.send(.chromeRoute(BridgeRoute(
-            kind: "device",
-            deviceID: deviceID,
-            encrypted: isEncrypted,
-            paired: paired,
-            userID: model.currentUser?.id,
-            devices: encodedDevicesJSON()
-        )))
+        switch currentDestination {
+        case .conversation(let deviceID, let sessionID):
+            let device = model.devices.first(where: { $0.id == deviceID })
+            let routeKey = "\(deviceID):\(sessionID)"
+            let isShared: Bool? = device?.isShared
+            let ownerName: String? = isShared == true ? device?.ownerDisplayName : nil
+            guard routeKey != lastSyncedChatRouteKey
+                || isShared != lastSyncedChatRouteIsShared
+                || ownerName != lastSyncedChatRouteOwnerName
+            else { return }
+            lastSyncedChatRouteKey = routeKey
+            lastSyncedChatRouteIsShared = isShared
+            lastSyncedChatRouteOwnerName = ownerName
+            let isEncrypted = device?.modeHint == "encrypted"
+            webHost.send(.chromeRoute(BridgeRoute(
+                kind: "chat",
+                deviceID: deviceID,
+                sessionID: sessionID,
+                encrypted: isEncrypted,
+                paired: isEncrypted ? model.isDevicePaired(deviceID) : nil,
+                me: model.currentUser?.label,
+                userID: model.currentUser?.id,
+                isShared: isShared,
+                sharedOwnerName: ownerName
+            )))
+            return
+        case .device(let deviceID):
+            let device = model.devices.first(where: { $0.id == deviceID })
+            let isEncrypted = device?.modeHint == "encrypted"
+            let paired: Bool? = isEncrypted ? model.isDevicePaired(deviceID) : nil
+            let trustRev = model.trustRevision
+            let lanRev = model.lanRevision
+            guard device != lastSyncedDeviceRouteRecord
+                || paired != lastSyncedDeviceRoutePaired
+                || trustRev != lastSyncedDeviceRouteTrustRevision
+                || lanRev != lastSyncedDeviceRouteLanRevision
+            else { return }
+            lastSyncedDeviceRouteRecord = device
+            lastSyncedDeviceRoutePaired = paired
+            lastSyncedDeviceRouteTrustRevision = trustRev
+            lastSyncedDeviceRouteLanRevision = lanRev
+            webHost.send(.chromeRoute(BridgeRoute(
+                kind: "device",
+                deviceID: deviceID,
+                encrypted: isEncrypted,
+                paired: paired,
+                userID: model.currentUser?.id,
+                devices: encodedDevicesJSON()
+            )))
+        default:
+            return
+        }
     }
 
     override func viewIsAppearing(_ animated: Bool) {
@@ -607,6 +639,11 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             }
             let device = model.devices.first(where: { $0.id == deviceID })
             let isEncrypted = device?.modeHint == "encrypted"
+            let isShared: Bool? = device?.isShared
+            let ownerName: String? = isShared == true ? device?.ownerDisplayName : nil
+            lastSyncedChatRouteKey = "\(deviceID):\(sessionID)"
+            lastSyncedChatRouteIsShared = isShared
+            lastSyncedChatRouteOwnerName = ownerName
             webHost.send(.chromeRoute(BridgeRoute(
                 kind: "chat",
                 deviceID: deviceID,
@@ -614,7 +651,9 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 encrypted: isEncrypted,
                 paired: isEncrypted ? model.isDevicePaired(deviceID) : nil,
                 me: model.currentUser?.label,
-                userID: model.currentUser?.id
+                userID: model.currentUser?.id,
+                isShared: isShared,
+                sharedOwnerName: ownerName
             )))
 
         case .device(let deviceID):

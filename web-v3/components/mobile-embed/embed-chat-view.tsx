@@ -156,7 +156,8 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
       devices.find((d) => d.id === deviceId),
     [deviceId, devices, route.devices]
   )
-  const sharedDevice = Boolean(deviceRecord && isSharedDevice(deviceRecord))
+  const sharedDevice = route.is_shared ?? Boolean(deviceRecord && isSharedDevice(deviceRecord))
+  const sharedOwnerName = sharedDevice ? (route.shared_owner_name ?? deviceRecord?.owner_display_name ?? null) : null
   const deviceDisplayName = deviceRecord?.name ?? deviceId
 
   const openMobilePreviewLink = useCallback(
@@ -206,6 +207,8 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
           authorName,
           currentPlatform,
           myUserId: route.user_id ?? null,
+          isSharedDevice: sharedDevice,
+          sharedOwnerName,
           t,
         }),
       isOtherUser: (author, authorUserId) =>
@@ -354,6 +357,7 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
       sessionMetaTitle,
       t,
       sharedDevice,
+      sharedOwnerName,
       remoteLoopback.openUrl,
       tunnelDevice,
       tunnelManager,

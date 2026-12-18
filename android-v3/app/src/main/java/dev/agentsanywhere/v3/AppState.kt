@@ -2248,7 +2248,13 @@ class AppState(
             }
         }
         syncDeviceWatchers(forceRebuild = false)
-        if (transition.appearanceChanged || prevDev == null || prevDev.presence != nextDev.presence || prevDev.modeHint != nextDev.modeHint) {
+        if (transition.appearanceChanged ||
+            prevDev == null ||
+            prevDev.presence != nextDev.presence ||
+            prevDev.modeHint != nextDev.modeHint ||
+            prevDev.ownership != nextDev.ownership ||
+            prevDev.ownerDisplayName != nextDev.ownerDisplayName
+        ) {
             pushDevicesToActiveWebViews()
             refreshLiveUpdatesForDeviceChange()
         }
@@ -3366,22 +3372,54 @@ class AppState(
 
     private fun pushDevicesToActiveWebViews() {
         val dest = destination
-        if (dest is PrimaryDestination.Device && webPool.main.isReady) {
-            val isEnc = tunnelPool.requiresE2ee(dest.deviceId)
-            webPool.main.send(
-                NativeToWebMessage.ChromeRoute(
-                    BridgeRoute(
-                        kind = "device",
-                        deviceId = dest.deviceId,
-                        tab = dest.initialTab,
-                        encrypted = isEnc,
-                        paired = if (isEnc) isDevicePaired(dest.deviceId) else null,
-                        me = auth.currentUser?.label,
-                        userId = auth.currentUser?.id,
-                        devices = devicesJsonForBridge(),
+        if (!webPool.main.isReady) return
+        when (dest) {
+            is PrimaryDestination.Device -> {
+                val isEnc = tunnelPool.requiresE2ee(dest.deviceId)
+                webPool.main.send(
+                    NativeToWebMessage.ChromeRoute(
+                        BridgeRoute(
+                            kind = "device",
+                            deviceId = dest.deviceId,
+                            tab = dest.initialTab,
+                            encrypted = isEnc,
+                            paired = if (isEnc) isDevicePaired(dest.deviceId) else null,
+                            me = auth.currentUser?.label,
+                            userId = auth.currentUser?.id,
+                            devices = devicesJsonForBridge(),
+                        ),
                     ),
-                ),
-            )
+                )
+            }
+            is PrimaryDestination.Conversation -> {
+                val dev = devices.firstOrNull { it.id == dest.deviceId } ?: return
+                val shared = DeviceSync.isSharedDevice(dev)
+                val ownerName = if (shared) dev.ownerDisplayName else null
+                val current = webPool.main.activeRoute
+                if (
+                    current != null &&
+                    current.kind == "chat" &&
+                    current.deviceId == dest.deviceId &&
+                    current.sessionId == dest.sessionId &&
+                    (current.isShared != shared || current.sharedOwnerName != ownerName)
+                ) {
+                    val isEnc = tunnelPool.requiresE2ee(dest.deviceId)
+                    webPool.main.syncRouteMetadata(
+                        BridgeRoute(
+                            kind = "chat",
+                            deviceId = dest.deviceId,
+                            sessionId = dest.sessionId,
+                            encrypted = isEnc,
+                            paired = if (isEnc) isDevicePaired(dest.deviceId) else null,
+                            me = auth.currentUser?.label,
+                            userId = auth.currentUser?.id,
+                            isShared = shared,
+                            sharedOwnerName = ownerName,
+                        ),
+                    )
+                }
+            }
+            else -> Unit
         }
     }
 
@@ -3413,6 +3451,8 @@ class AppState(
             }
         }
         val isEncrypted = tunnelPool.requiresE2ee(deviceId)
+        val dev = devices.firstOrNull { it.id == deviceId }
+        val shared: Boolean? = dev?.let(DeviceSync::isSharedDevice)
         webPool.main.navigate(
             BridgeRoute(
                 kind = "chat",
@@ -3422,6 +3462,8 @@ class AppState(
                 paired = if (isEncrypted) isDevicePaired(deviceId) else null,
                 me = auth.currentUser?.label,
                 userId = auth.currentUser?.id,
+                isShared = shared,
+                sharedOwnerName = if (shared == true) dev.ownerDisplayName else null,
             ),
         )
         if (!debugDemoActive) {
@@ -3521,6 +3563,8 @@ class AppState(
             is PrimaryDestination.NewSession -> Unit
             is PrimaryDestination.Conversation -> {
                 val isEnc = tunnelPool.requiresE2ee(d.deviceId)
+                val dev = devices.firstOrNull { it.id == d.deviceId }
+                val shared: Boolean? = dev?.let(DeviceSync::isSharedDevice)
                 webPool.main.navigate(
                     BridgeRoute(
                         kind = "chat",
@@ -3530,6 +3574,8 @@ class AppState(
                         paired = if (isEnc) isDevicePaired(d.deviceId) else null,
                         me = auth.currentUser?.label,
                         userId = auth.currentUser?.id,
+                        isShared = shared,
+                        sharedOwnerName = if (shared == true) dev.ownerDisplayName else null,
                     ),
                 )
                 activeSnapshotRaw?.let { snap ->

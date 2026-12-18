@@ -75,6 +75,8 @@ data class BridgeRoute(
     val paired: Boolean? = null,
     val me: String? = null,
     @SerialName("user_id") val userId: String? = null,
+    @SerialName("is_shared") val isShared: Boolean? = null,
+    @SerialName("shared_owner_name") val sharedOwnerName: String? = null,
     val devices: JsonElement? = null,
 )
 
@@ -162,6 +164,8 @@ sealed interface NativeToWebMessage {
             route.paired?.let { put("paired", it) }
             route.me?.let { put("me", it) }
             route.userId?.let { put("user_id", it) }
+            route.isShared?.let { put("is_shared", it) }
+            route.sharedOwnerName?.let { put("shared_owner_name", it) }
             route.devices?.let { put("devices", it) }
         }
     }

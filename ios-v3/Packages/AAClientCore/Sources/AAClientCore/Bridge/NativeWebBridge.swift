@@ -72,6 +72,8 @@ public struct BridgeRoute: Codable, Sendable, Hashable {
     public var paired: Bool?
     public var me: String?
     public var userID: String?
+    public var isShared: Bool?
+    public var sharedOwnerName: String?
     public var devices: JSONValue?
 
     enum CodingKeys: String, CodingKey {
@@ -81,6 +83,8 @@ public struct BridgeRoute: Codable, Sendable, Hashable {
         case slotID = "slot_id"
         case terminalID = "terminal_id"
         case userID = "user_id"
+        case isShared = "is_shared"
+        case sharedOwnerName = "shared_owner_name"
     }
 
     public init(
@@ -96,6 +100,8 @@ public struct BridgeRoute: Codable, Sendable, Hashable {
         paired: Bool? = nil,
         me: String? = nil,
         userID: String? = nil,
+        isShared: Bool? = nil,
+        sharedOwnerName: String? = nil,
         devices: JSONValue? = nil
     ) {
         self.kind = kind
@@ -110,6 +116,8 @@ public struct BridgeRoute: Codable, Sendable, Hashable {
         self.paired = paired
         self.me = me
         self.userID = userID
+        self.isShared = isShared
+        self.sharedOwnerName = sharedOwnerName
         self.devices = devices
     }
 }
@@ -221,6 +229,8 @@ public enum NativeToWebMessage: Sendable, Hashable {
             if let v = route.paired { obj["paired"] = .bool(v) }
             if let v = route.me { obj["me"] = .string(v) }
             if let v = route.userID { obj["user_id"] = .string(v) }
+            if let v = route.isShared { obj["is_shared"] = .bool(v) }
+            if let v = route.sharedOwnerName { obj["shared_owner_name"] = .string(v) }
             if let v = route.devices { obj["devices"] = v }
 
         case .chromeActionTrigger(let actionID):

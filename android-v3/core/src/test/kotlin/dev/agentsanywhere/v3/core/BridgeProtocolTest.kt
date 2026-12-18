@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -30,6 +31,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class BridgeProtocolTest {
+    private val compatJson = Json { ignoreUnknownKeys = true }
 
     @Test
     fun nativeToWebMessagesMatchIosWireFieldNamesByteForByte() {
@@ -59,6 +61,29 @@ class BridgeProtocolTest {
         assertEquals("dev-1", route["device_id"].str)
         assertEquals("claude:s1", route["session_id"].str)
         assertEquals(true, route["encrypted"].bool)
+        assertNull(route["is_shared"])
+
+        val sharedChatRoute = NativeToWebMessage.ChromeRoute(
+            BridgeRoute(
+                kind = "chat",
+                deviceId = "dev-shared",
+                sessionId = "claude:s2",
+                userId = "usr-collab",
+                isShared = true,
+                sharedOwnerName = "Alice",
+            ),
+        ).toJsonObject()
+        assertEquals(true, sharedChatRoute["is_shared"].bool)
+        assertEquals("Alice", sharedChatRoute["shared_owner_name"].str)
+
+        // Backward-compatibility: legacy BridgeRoute JSON omitting `is_shared` / `shared_owner_name` decodes cleanly.
+        val legacyDecoded = compatJson.decodeFromString(
+            BridgeRoute.serializer(),
+            """{"kind":"chat","device_id":"dev-1","session_id":"s1"}""",
+        )
+        assertEquals("chat", legacyDecoded.kind)
+        assertNull(legacyDecoded.isShared)
+        assertNull(legacyDecoded.sharedOwnerName)
 
         val cached = NativeToWebMessage.AapCached("dev-1", "s1", buildJsonObject { put("epoch", "e1") }).toJsonObject()
         assertEquals("aap.cached", cached["type"].str)
