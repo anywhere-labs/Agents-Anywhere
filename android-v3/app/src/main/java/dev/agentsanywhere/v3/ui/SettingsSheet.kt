@@ -15,9 +15,13 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -78,14 +82,10 @@ import dev.anywherelabs.uikit.GlassSwitch
 import dev.anywherelabs.uikit.UIKitText
 import dev.agentsanywhere.v3.design.AAWordmark
 import dev.agentsanywhere.v3.design.AccountAvatar
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.anywherelabs.uikit.GlassButton
-import dev.anywherelabs.uikit.GlassMode
 import dev.anywherelabs.uikit.GlassSettings
 import dev.anywherelabs.uikit.LocalDark
-import dev.anywherelabs.uikit.LocalGlassFrost
-import dev.anywherelabs.uikit.LocalGlassMode
+import dev.anywherelabs.uikit.LocalSheetCornerMetrics
 import dev.anywherelabs.uikit.LocalWebBackdrop
 import dev.anywherelabs.uikit.Press
 import dev.anywherelabs.uikit.SheetLargeTitleHeader
@@ -94,7 +94,6 @@ import dev.anywherelabs.uikit.ContinuousCapsule
 import dev.anywherelabs.uikit.continuousRect
 import dev.anywherelabs.uikit.GlassConfirmDialog
 import dev.anywherelabs.uikit.GlassProgressBar
-import dev.anywherelabs.uikit.GlassSlider
 import dev.anywherelabs.uikit.GroupedCheckRow
 import dev.anywherelabs.uikit.GroupedDivider
 import dev.anywherelabs.uikit.GroupedNavigationRow
@@ -105,7 +104,6 @@ import dev.anywherelabs.uikit.InsetGroupedList
 import dev.anywherelabs.uikit.SheetNavigationStack
 import dev.anywherelabs.uikit.localizedFrostDescription
 import dev.anywherelabs.uikit.rememberNavigationStack
-import dev.anywherelabs.uikit.glass
 import dev.anywherelabs.uikit.pressable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -132,6 +130,7 @@ internal sealed interface SettingsPage {
     data object General : SettingsPage { override val title = "通用" }
     data object Appearance : SettingsPage { override val title = "显示与亮度" }
     data object LiquidGlass : SettingsPage { override val title = "液态玻璃" }
+    data object LiquidGlassMore : SettingsPage { override val title = "更多选项" }
     data object ChatFontSize : SettingsPage { override val title = "聊天字体大小" }
     data object NewSessionComposer : SettingsPage { override val title = "新对话输入框位置" }
     data object ChatDetail : SettingsPage { override val title = "步骤展开程度" }
@@ -169,6 +168,17 @@ internal fun resolveSettingsSheetInitialStack(
         mapped != null -> listOf(SettingsPage.Root, mapped)
         debugInitialAbout -> listOf(SettingsPage.Root, SettingsPage.About)
         debugInitialPage == "general" -> listOf(SettingsPage.Root, SettingsPage.General)
+        debugInitialPage == "liquid_glass" -> listOf(
+            SettingsPage.Root,
+            SettingsPage.General,
+            SettingsPage.LiquidGlass,
+        )
+        debugInitialPage == "liquid_glass_more" -> listOf(
+            SettingsPage.Root,
+            SettingsPage.General,
+            SettingsPage.LiquidGlass,
+            SettingsPage.LiquidGlassMore,
+        )
         debugInitialPage == "subagent_detail" -> listOf(
             SettingsPage.Root,
             SettingsPage.General,
@@ -377,7 +387,7 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
         ) { page ->
             if (page == SettingsPage.Root) {
                 SheetLargeTitleHeader(title = page.title, showCloseButton = false)
-            } else {
+            } else if (page != SettingsPage.LiquidGlass) {
                 val liveForPage = isLiveBridgeRouteFor(page)
                 val isEditorPage = page is SettingsPage.ProviderNewCustom || page is SettingsPage.ProviderEdit
                 val resolvedTitle = if (liveForPage && isEditorPage) {
@@ -465,7 +475,13 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
 
                 SettingsPage.Appearance -> SettingsAppearancePage(state = state)
 
-                SettingsPage.LiquidGlass -> SettingsLiquidGlassPage(glass = glass)
+                SettingsPage.LiquidGlass -> SettingsLiquidGlassPage(
+                    glass = glass,
+                    onBack = { stack.pop() },
+                    onOpenMore = { stack.push(SettingsPage.LiquidGlassMore) },
+                )
+
+                SettingsPage.LiquidGlassMore -> SettingsLiquidGlassMorePage(glass = glass)
 
                 SettingsPage.ChatFontSize -> SettingsChatFontSizePage(state = state)
 
@@ -1284,16 +1300,79 @@ private fun SettingsAppearancePage(
     }
 }
 
-// ── Dedicated Android Liquid Glass Subpage (`通用 › 显示与外观 › 液态玻璃`) ──
+// ── Dedicated Android Liquid Glass Subpage (`设置 › 通用 › 液态玻璃`) ──
 
 @Composable
 private fun SettingsLiquidGlassPage(
     glass: GlassSettings,
+    onBack: () -> Unit,
+    onOpenMore: () -> Unit,
 ) {
-    val c = UIKit.colors
-    val dark = LocalDark.current
     val haptics = LocalHapticFeedback.current
-    val effectiveOn = glass.supported && glass.enabled && (!glass.powerSave || glass.ignorePowerSaver)
+    val corners = LocalSheetCornerMetrics.current
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    LiquidGlassShowcaseStage(
+        glass = glass,
+        topEdgeSafeInset = corners.buttonRowTopInset + 10.dp,
+        bottomEdgeSafeInset = navBottom + 24.dp,
+        topChrome = {
+            SheetSubpageHeader(
+                title = "液态玻璃",
+                onBack = onBack,
+            )
+        },
+        bottomChrome = {
+            Column(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 16.dp),
+            ) {
+                GroupedSection(
+                    footer = when {
+                        !glass.supported -> "当前系统版本不支持液态玻璃，已使用实色表面。"
+                        glass.enabled -> "偏「透明」更通透，偏「色调」更易读。"
+                        else -> "关闭后界面改用高对比实色表面。"
+                    },
+                ) {
+                    if (glass.supported && glass.enabled) {
+                        LiquidGlassIntensitySlider(
+                            glass = glass,
+                            showHeader = true,
+                            showFootnote = false,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
+                        )
+                        GroupedDivider(indent = 18.dp)
+                    }
+                    GroupedToggleRow(
+                        title = "液态玻璃",
+                        checked = glass.enabled && glass.supported,
+                        enabled = glass.supported,
+                        onCheckedChange = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            glass.updateEnabled(it)
+                        },
+                    )
+                    if (glass.supported) {
+                        GroupedDivider(indent = 18.dp)
+                        GroupedNavigationRow(
+                            title = "更多选项",
+                            onClick = onOpenMore,
+                        )
+                    }
+                }
+            }
+        },
+    )
+}
+
+@Composable
+private fun SettingsLiquidGlassMorePage(glass: GlassSettings) {
+    val c = UIKit.colors
+    val haptics = LocalHapticFeedback.current
 
     Column(
         Modifier
@@ -1302,172 +1381,12 @@ private fun SettingsLiquidGlassPage(
             .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        // Real live optical Liquid Glass preview on a calm monochrome AA conversation canvas
-        GroupedSection(header = "效果预览") {
-            val previewBackdrop = rememberLayerBackdrop()
-            val previewMode = if (effectiveOn) GlassMode.Blur else GlassMode.Off
-            val previewCanvas = c.background
-            val previewBubbleFill = c.groupedFill
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(176.dp)
-                    .background(previewCanvas),
-            ) {
-                // Authentic monochrome AA conversation backdrop recorded into `previewBackdrop`
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .then(if (effectiveOn) Modifier.layerBackdrop(previewBackdrop) else Modifier)
-                        .background(previewCanvas)
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                ) {
-                    Column(
-                        Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(9.dp),
-                    ) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            Box(
-                                Modifier
-                                    .clip(continuousRect(14.dp))
-                                    .background(previewBubbleFill)
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                            ) {
-                                UIKitText("帮我整理今天的发布检查清单", font = UIKitFonts.footnote, color = c.label, maxLines = 1)
-                            }
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            UIKitText(
-                                "已完成核对，以下 3 项已就绪：",
-                                font = UIKitFonts.footnote,
-                                weight = 500,
-                                color = c.label,
-                                maxLines = 1,
-                            )
-                            UIKitText(
-                                "1. 核心单测与安装包构建已全部通过，可以随时进入发版流程。",
-                                font = UIKitFonts.caption,
-                                color = c.secondaryLabel,
-                                maxLines = 1,
-                            )
-                        }
-                        // Crisp monochrome code block rising right behind the floating glass composer bar
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(continuousRect(12.dp))
-                                .background(previewBubbleFill)
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            UIKitSymbol("SquareTerminal", size = 14.dp, tint = c.secondaryLabel)
-                            UIKitText(
-                                "git status -sb · 全部检查通过",
-                                font = UIKitFonts.caption,
-                                color = c.label,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-
-                // Live soft-edge top fade preview reflecting「柔和边缘效果」
-                if (glass.softEdge) {
-                    Box(
-                        Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth()
-                            .height(34.dp)
-                            .background(
-                                androidx.compose.ui.graphics.Brush.verticalGradient(
-                                    0f to previewCanvas.copy(alpha = 0.92f),
-                                    0.55f to previewCanvas.copy(alpha = 0.35f),
-                                    1f to Color.Transparent,
-                                ),
-                            ),
-                    )
-                }
-
-                // Real floating Liquid Glass controls refracting and blurring the live conversation backdrop
-                CompositionLocalProvider(
-                    LocalGlassMode provides previewMode,
-                    LocalGlassFrost provides glass.frost,
-                    LocalWebBackdrop provides (if (effectiveOn) previewBackdrop else null),
-                ) {
-                    Row(
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(9.dp),
-                    ) {
-                        Box(
-                            Modifier
-                                .size(44.dp)
-                                .glass(CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            UIKitSymbol("Plus", size = 18.dp, tint = c.label)
-                        }
-                        Row(
-                            Modifier
-                                .weight(1f)
-                                .height(44.dp)
-                                .glass(ContinuousCapsule)
-                                .padding(horizontal = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            UIKitSymbol("Sparkles", size = 16.dp, tint = c.label)
-                            UIKitText(
-                                if (effectiveOn) "液态玻璃 · ${glass.localizedFrostDescription()} (${(glass.frost * 100).roundToInt()}%)" else "实色质感表面",
-                                font = UIKitFonts.subheadline,
-                                weight = 500,
-                                color = c.label,
-                                maxLines = 1,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Box(
-                                Modifier
-                                    .size(28.dp)
-                                    .clip(CircleShape)
-                                    .background(c.primaryControlBackground),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                UIKitSymbol("ArrowUp", size = 14.dp, tint = c.primaryControlForeground)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Master switch + iOS-27-aligned Tint Amount slider
-        GroupedSection(header = "外观与色调") {
-            GroupedToggleRow(
-                title = "液态玻璃效果",
-                subtitle = when {
-                    !glass.supported -> "当前设备系统低于 Android 12，已自动使用实色表面"
-                    Build.VERSION.SDK_INT >= 33 -> "Android 13+ 实时动态模糊与边缘折射"
-                    else -> "Android 12 实时动态模糊表面"
-                },
-                checked = glass.enabled && glass.supported,
-                enabled = glass.supported,
-                onCheckedChange = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    glass.updateEnabled(it)
-                },
-            )
-            GroupedDivider(indent = 18.dp)
+        GroupedSection(
+            footer = "在系统无障碍中开启「减少透明度」或关闭动画时，此应用会自动切换为高对比实色表面。",
+        ) {
             GroupedToggleRow(
                 title = "柔和边缘效果",
-                subtitle = if (glass.softEdge) {
-                    "顶栏与侧栏边缘启用渐变模糊与柔和淡出"
-                } else {
-                    "关闭后保持清晰边界，滚动时更省电"
-                },
+                subtitle = "顶栏与侧栏边缘柔和过渡，文字不生硬截断",
                 checked = glass.softEdge,
                 enabled = true,
                 onCheckedChange = {
@@ -1475,72 +1394,11 @@ private fun SettingsLiquidGlassPage(
                     glass.updateSoftEdge(it)
                 },
             )
-            if (glass.supported && glass.enabled) {
+            if (glass.enabled) {
                 GroupedDivider(indent = 18.dp)
-                Column(
-                    Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        UIKitText("色调值", font = UIKitFonts.body, color = c.label)
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            UIKitText(
-                                "${glass.localizedFrostDescription()} · ${(glass.frost * 100).roundToInt()}%",
-                                font = UIKitFonts.subheadline,
-                                color = c.secondaryLabel,
-                                tabularNums = true,
-                            )
-                            if (!glass.isDefaultFrost) {
-                                UIKitText(
-                                    "恢复默认",
-                                    font = UIKitFonts.footnote,
-                                    weight = 500,
-                                    color = c.label,
-                                    modifier = Modifier
-                                        .clip(ContinuousCapsule)
-                                        .background(if (dark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.06f))
-                                        .pressable(Press.Dim) {
-                                            haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                                            glass.resetFrost()
-                                        }
-                                        .padding(horizontal = 9.dp, vertical = 3.dp),
-                                )
-                            }
-                        }
-                    }
-                    GlassSlider(
-                        value = glass.frost,
-                        defaultTick = GlassSettings.DEFAULT_FROST,
-                        onValueChange = { glass.updateFrost(it) },
-                    )
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        UIKitText("透明", font = UIKitFonts.caption2, color = c.secondaryLabel)
-                        UIKitText("默认", font = UIKitFonts.caption2, color = if (glass.isDefaultFrost) c.label else c.secondaryLabel)
-                        UIKitText("色调", font = UIKitFonts.caption2, color = c.secondaryLabel)
-                    }
-                    UIKitText(
-                        "「透明」更通透，「色调」可增加不透明度，提升内容与控制项的对比度。",
-                        font = UIKitFonts.caption,
-                        color = c.secondaryLabel,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
-                }
-            }
-        }
-
-        // Granular options
-        if (glass.supported && glass.enabled) {
-            GroupedSection(header = "性能与功耗") {
                 GroupedToggleRow(
-                    title = "面板和菜单的玻璃",
-                    subtitle = "关闭后弹窗与菜单改用实色背景，更省电；顶栏与输入框保持不变",
+                    title = "弹窗与菜单使用玻璃",
+                    subtitle = "关闭后弹窗与菜单改用实色表面，更省电",
                     checked = glass.sheetGlass,
                     enabled = true,
                     onCheckedChange = {
@@ -1550,8 +1408,8 @@ private fun SettingsLiquidGlassPage(
                 )
                 GroupedDivider(indent = 18.dp)
                 GroupedToggleRow(
-                    title = "省电模式下保持玻璃",
-                    subtitle = if (glass.powerSave) "系统当前处于省电模式，开启后将继续渲染实时模糊" else "系统开启省电模式时默认自动降级为实色以节省电量",
+                    title = "省电模式下保持开启",
+                    subtitle = "系统省电模式下默认暂停玻璃效果以省电",
                     checked = glass.ignorePowerSaver,
                     enabled = true,
                     onCheckedChange = {
@@ -1561,13 +1419,6 @@ private fun SettingsLiquidGlassPage(
                 )
             }
         }
-
-        UIKitText(
-            "液态玻璃会在顶栏、输入框、排队条、侧边栏底部栏与弹出菜单实时折射下方内容。开启系统「减少透明度」或关闭动画时将自动回退为高对比实色。",
-            font = UIKitFonts.footnote,
-            color = c.secondaryLabel,
-            modifier = Modifier.padding(horizontal = 12.dp),
-        )
         Spacer(Modifier.height(16.dp))
     }
 }
