@@ -76,7 +76,7 @@ class BridgeProtocolTest {
         assertEquals(true, sharedChatRoute["is_shared"].bool)
         assertEquals("Alice", sharedChatRoute["shared_owner_name"].str)
 
-        // Backward-compatibility: legacy BridgeRoute JSON omitting `is_shared` / `shared_owner_name` decodes cleanly.
+        // Backward-compatibility: legacy BridgeRoute JSON omitting `is_shared` / `shared_owner_name` / `paired_device_ids` decodes cleanly.
         val legacyDecoded = compatJson.decodeFromString(
             BridgeRoute.serializer(),
             """{"kind":"chat","device_id":"dev-1","session_id":"s1"}""",
@@ -84,6 +84,20 @@ class BridgeProtocolTest {
         assertEquals("chat", legacyDecoded.kind)
         assertNull(legacyDecoded.isShared)
         assertNull(legacyDecoded.sharedOwnerName)
+        assertNull(legacyDecoded.pairedDeviceIds)
+
+        val orchesRoute = NativeToWebMessage.ChromeRoute(
+            BridgeRoute(
+                kind = "orches",
+                userId = "usr-1",
+                pairedDeviceIds = listOf("dev-enc-1", "dev-enc-2"),
+            ),
+        ).toJsonObject()
+        assertEquals("orches", orchesRoute["kind"].str)
+        assertEquals("usr-1", orchesRoute["user_id"].str)
+        val pairedIds = orchesRoute["paired_device_ids"] as? kotlinx.serialization.json.JsonArray
+        assertNotNull(pairedIds)
+        assertEquals(listOf("dev-enc-1", "dev-enc-2"), pairedIds.map { it.str })
 
         val cached = NativeToWebMessage.AapCached("dev-1", "s1", buildJsonObject { put("epoch", "e1") }).toJsonObject()
         assertEquals("aap.cached", cached["type"].str)

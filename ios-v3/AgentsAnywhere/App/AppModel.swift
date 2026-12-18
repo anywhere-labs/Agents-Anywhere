@@ -163,6 +163,7 @@ enum MainDestination: Hashable {
     case conversation(deviceID: String, sessionID: String)
     case device(deviceID: String)
     case drive(path: String)
+    case orches
 }
 
 struct SidebarProjectGroup: Identifiable, Hashable {

@@ -13,6 +13,9 @@ import {
   type FsMkdirResponse,
   type FsWriteResponse,
   type LanRelayedPeerInfo,
+  type OrchesCliInstallResponse,
+  type OrchesSetupStatus,
+  type OrchesSkillInstallResponse,
   type ProjectRecord,
   type SessionLayout,
   type SessionLayoutTab,
@@ -263,6 +266,41 @@ export function installDeviceUpdate(
   device: TunnelDeviceRef
 ): Promise<{ accepted: true; state: DeviceRemoteUpdateState }> {
   return host.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).install_update())
+}
+
+// ── Remote Orches CLI & Agent Skill Setup (owner-only) ──
+
+export type { OrchesCliInstallResponse, OrchesSetupStatus, OrchesSkillInstallResponse }
+
+export function getOrchesSetupStatus(
+  host: TunnelRpcHost,
+  device: TunnelDeviceTarget
+): Promise<OrchesSetupStatus> {
+  return host.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).get_orches_setup_status())
+}
+
+export function installOrchesCli(
+  host: TunnelRpcHost,
+  device: TunnelDeviceTarget
+): Promise<OrchesCliInstallResponse> {
+  return host.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).install_orches_cli())
+}
+
+export function uninstallOrchesCli(
+  host: TunnelRpcHost,
+  device: TunnelDeviceTarget
+): Promise<OrchesCliInstallResponse> {
+  return host.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).uninstall_orches_cli())
+}
+
+export function installOrchesSkills(
+  host: TunnelRpcHost,
+  device: TunnelDeviceTarget,
+  targets?: string[]
+): Promise<OrchesSkillInstallResponse> {
+  return host.withRefresh(device, (mesh) =>
+    new DeviceClient(mesh, device.id).install_orches_skills(targets)
+  )
 }
 
 // ── Projects & Session Metadata / Side-Panel Tabs ──

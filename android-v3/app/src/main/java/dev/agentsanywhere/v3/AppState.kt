@@ -186,6 +186,7 @@ sealed interface PrimaryDestination {
     data class Conversation(val deviceId: String, val sessionId: String) : PrimaryDestination
     data class Device(val deviceId: String, val initialTab: String? = null) : PrimaryDestination
     data class Drive(val path: String = "/") : PrimaryDestination
+    data object Orches : PrimaryDestination
 }
 
 data class PanelSheetState(
@@ -3399,6 +3400,9 @@ class AppState(
         return kotlinx.serialization.json.JsonArray(elements)
     }
 
+    private fun pairedDeviceIdsForBridge(): List<String> =
+        devices.filter { isDevicePaired(it.id) }.map { it.id }
+
     private fun pushDevicesToActiveWebViews() {
         val dest = destination
         if (!webPool.main.isReady) return
@@ -3416,6 +3420,19 @@ class AppState(
                             me = auth.currentUser?.label,
                             userId = auth.currentUser?.id,
                             devices = devicesJsonForBridge(),
+                        ),
+                    ),
+                )
+            }
+            is PrimaryDestination.Orches -> {
+                webPool.main.send(
+                    NativeToWebMessage.ChromeRoute(
+                        BridgeRoute(
+                            kind = "orches",
+                            me = auth.currentUser?.label,
+                            userId = auth.currentUser?.id,
+                            devices = devicesJsonForBridge(),
+                            pairedDeviceIds = pairedDeviceIdsForBridge(),
                         ),
                     ),
                 )
@@ -3546,6 +3563,22 @@ class AppState(
         )
     }
 
+    fun openOrches() {
+        activeMenu = null
+        drawerOpen = false
+        stopConversationWatch(clearState = true)
+        destination = PrimaryDestination.Orches
+        webPool.main.navigate(
+            BridgeRoute(
+                kind = "orches",
+                me = auth.currentUser?.label,
+                userId = auth.currentUser?.id,
+                devices = devicesJsonForBridge(),
+                pairedDeviceIds = pairedDeviceIdsForBridge(),
+            ),
+        )
+    }
+
     fun openNewConversation(deviceId: String? = null, agentId: String? = null, cwd: String? = null) {
         activeMenu = null
         drawerOpen = false
@@ -3627,6 +3660,17 @@ class AppState(
             }
             is PrimaryDestination.Drive -> {
                 webPool.main.navigate(BridgeRoute(kind = "drive", path = d.path, userId = auth.currentUser?.id))
+            }
+            PrimaryDestination.Orches -> {
+                webPool.main.navigate(
+                    BridgeRoute(
+                        kind = "orches",
+                        me = auth.currentUser?.label,
+                        userId = auth.currentUser?.id,
+                        devices = devicesJsonForBridge(),
+                        pairedDeviceIds = pairedDeviceIdsForBridge(),
+                    ),
+                )
             }
         }
     }

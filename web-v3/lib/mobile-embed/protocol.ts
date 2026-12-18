@@ -79,7 +79,7 @@ export interface BridgeTheme {
   high_contrast: boolean
 }
 
-export type BridgeRouteKind = "chat" | "device" | "device_settings" | "drive" | "panel" | "providers"
+export type BridgeRouteKind = "chat" | "device" | "device_settings" | "drive" | "orches" | "panel" | "providers"
 
 export type DeviceSettingsSection = "general" | "lan" | "permissions" | "encryption"
 
@@ -101,6 +101,8 @@ export interface BridgeRoute {
   /** Display name of the device owner when `is_shared` is true. */
   shared_owner_name?: string
   devices?: DeviceRecord[]
+  /** Device IDs already paired for E2EE on this native client (used by multi-device routes like `orches`). */
+  paired_device_ids?: string[]
 }
 
 export interface NativeBarAction {

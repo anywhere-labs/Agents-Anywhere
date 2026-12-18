@@ -516,6 +516,17 @@ fun Root(
                                     },
                                 )
                             }
+
+                            PrimaryDestination.Orches -> {
+                                EmbeddedWebPage(
+                                    state = state,
+                                    ownerKey = "orches",
+                                    defaultTitle = "Orches",
+                                    showTitle = true,
+                                    isSplitLayout = isSplitLayout,
+                                    onOpenDrawer = toggleSidebar,
+                                )
+                            }
                         }
                     }
 

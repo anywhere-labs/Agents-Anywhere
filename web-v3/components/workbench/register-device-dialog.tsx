@@ -64,9 +64,10 @@ import type {
   MobileLoginStatus,
   RegisterDeviceResponse,
 } from "@/lib/types/v3"
+import { DESKTOP_DOWNLOAD_URL } from "@/lib/platform/download-url"
 import { cn } from "@/lib/utils"
 
-export const DESKTOP_DOWNLOAD_URL = "https://github.com/anywhere-labs/Agents-Anywhere/releases/latest"
+export { DESKTOP_DOWNLOAD_URL }
 const HANDOFF_POLL_INTERVAL_MS = 1500
 
 export type RegisterDeviceMethod = "choose" | "desktop" | "cli"

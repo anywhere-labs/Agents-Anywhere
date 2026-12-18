@@ -21539,6 +21539,827 @@
           "duplex_reason": null
         },
         {
+          "name": "get_orches_setup_status",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceServiceGetOrchesSetupStatusRequest",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "parameters": [],
+          "response": {
+            "module": "typescript",
+            "qualname": "OrchesSetupStatus",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "platform": {
+                  "type": "string",
+                  "enum": [
+                    "macos",
+                    "linux",
+                    "windows"
+                  ]
+                },
+                "host_kind": {
+                  "type": "string",
+                  "enum": [
+                    "desktop",
+                    "cli"
+                  ]
+                },
+                "can_install_cli": {
+                  "type": "boolean"
+                },
+                "bin_dir": {
+                  "type": "string"
+                },
+                "in_path": {
+                  "type": "boolean"
+                },
+                "cli_installed": {
+                  "type": "boolean"
+                },
+                "cli_managed": {
+                  "type": "boolean"
+                },
+                "cli_up_to_date": {
+                  "type": "boolean"
+                },
+                "needs_shell_restart": {
+                  "type": "boolean"
+                },
+                "path_export_line": {
+                  "type": "string"
+                },
+                "orches_command": {
+                  "$ref": "#/$defs/OrchesCliCommandStatus"
+                },
+                "anywhere_cli_command": {
+                  "$ref": "#/$defs/OrchesCliCommandStatus"
+                },
+                "skill_targets": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/OrchesSkillTargetStatus"
+                  }
+                }
+              },
+              "required": [
+                "platform",
+                "host_kind",
+                "can_install_cli",
+                "bin_dir",
+                "in_path",
+                "cli_installed",
+                "cli_managed",
+                "cli_up_to_date",
+                "needs_shell_restart",
+                "path_export_line",
+                "orches_command",
+                "anywhere_cli_command",
+                "skill_targets"
+              ],
+              "$defs": {
+                "OrchesCliCommandStatus": {
+                  "type": "object",
+                  "properties": {
+                    "command": {
+                      "type": "string",
+                      "enum": [
+                        "orches",
+                        "anywhere-cli"
+                      ]
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "installed": {
+                      "type": "boolean"
+                    },
+                    "managed": {
+                      "type": "boolean"
+                    },
+                    "up_to_date": {
+                      "type": "boolean"
+                    },
+                    "conflict": {
+                      "type": "boolean"
+                    },
+                    "external_path": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "command",
+                    "path",
+                    "installed",
+                    "managed",
+                    "up_to_date",
+                    "conflict"
+                  ]
+                },
+                "OrchesSkillTargetStatus": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "dir": {
+                      "type": "string"
+                    },
+                    "detected": {
+                      "type": "boolean"
+                    },
+                    "installed": {
+                      "type": "boolean"
+                    },
+                    "up_to_date": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "label",
+                    "dir",
+                    "detected",
+                    "installed",
+                    "up_to_date"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Inspect `orches` / `anywhere-cli` PATH shim installation and bundled Agent Skill sync status on this device (owner-only).",
+          "annotations": {
+            "idempotent": true,
+            "read_only": true,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "install_orches_cli",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceServiceInstallOrchesCliRequest",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "parameters": [],
+          "response": {
+            "module": "typescript",
+            "qualname": "OrchesCliInstallResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "ok": {
+                  "type": "boolean"
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "updated_shell_profile": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "status": {
+                  "$ref": "#/$defs/OrchesSetupStatus"
+                }
+              },
+              "required": [
+                "ok",
+                "status"
+              ],
+              "$defs": {
+                "OrchesSetupStatus": {
+                  "type": "object",
+                  "properties": {
+                    "platform": {
+                      "type": "string",
+                      "enum": [
+                        "macos",
+                        "linux",
+                        "windows"
+                      ]
+                    },
+                    "host_kind": {
+                      "type": "string",
+                      "enum": [
+                        "desktop",
+                        "cli"
+                      ]
+                    },
+                    "can_install_cli": {
+                      "type": "boolean"
+                    },
+                    "bin_dir": {
+                      "type": "string"
+                    },
+                    "in_path": {
+                      "type": "boolean"
+                    },
+                    "cli_installed": {
+                      "type": "boolean"
+                    },
+                    "cli_managed": {
+                      "type": "boolean"
+                    },
+                    "cli_up_to_date": {
+                      "type": "boolean"
+                    },
+                    "needs_shell_restart": {
+                      "type": "boolean"
+                    },
+                    "path_export_line": {
+                      "type": "string"
+                    },
+                    "orches_command": {
+                      "$ref": "#/$defs/OrchesCliCommandStatus"
+                    },
+                    "anywhere_cli_command": {
+                      "$ref": "#/$defs/OrchesCliCommandStatus"
+                    },
+                    "skill_targets": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/OrchesSkillTargetStatus"
+                      }
+                    }
+                  },
+                  "required": [
+                    "platform",
+                    "host_kind",
+                    "can_install_cli",
+                    "bin_dir",
+                    "in_path",
+                    "cli_installed",
+                    "cli_managed",
+                    "cli_up_to_date",
+                    "needs_shell_restart",
+                    "path_export_line",
+                    "orches_command",
+                    "anywhere_cli_command",
+                    "skill_targets"
+                  ]
+                },
+                "OrchesCliCommandStatus": {
+                  "type": "object",
+                  "properties": {
+                    "command": {
+                      "type": "string",
+                      "enum": [
+                        "orches",
+                        "anywhere-cli"
+                      ]
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "installed": {
+                      "type": "boolean"
+                    },
+                    "managed": {
+                      "type": "boolean"
+                    },
+                    "up_to_date": {
+                      "type": "boolean"
+                    },
+                    "conflict": {
+                      "type": "boolean"
+                    },
+                    "external_path": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "command",
+                    "path",
+                    "installed",
+                    "managed",
+                    "up_to_date",
+                    "conflict"
+                  ]
+                },
+                "OrchesSkillTargetStatus": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "dir": {
+                      "type": "string"
+                    },
+                    "detected": {
+                      "type": "boolean"
+                    },
+                    "installed": {
+                      "type": "boolean"
+                    },
+                    "up_to_date": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "label",
+                    "dir",
+                    "detected",
+                    "installed",
+                    "up_to_date"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Install or update managed `orches` and `anywhere-cli` PATH shims on this device without overwriting non-managed binaries (owner-only).",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "uninstall_orches_cli",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceServiceUninstallOrchesCliRequest",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "parameters": [],
+          "response": {
+            "module": "typescript",
+            "qualname": "OrchesCliInstallResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "ok": {
+                  "type": "boolean"
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "updated_shell_profile": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "status": {
+                  "$ref": "#/$defs/OrchesSetupStatus"
+                }
+              },
+              "required": [
+                "ok",
+                "status"
+              ],
+              "$defs": {
+                "OrchesSetupStatus": {
+                  "type": "object",
+                  "properties": {
+                    "platform": {
+                      "type": "string",
+                      "enum": [
+                        "macos",
+                        "linux",
+                        "windows"
+                      ]
+                    },
+                    "host_kind": {
+                      "type": "string",
+                      "enum": [
+                        "desktop",
+                        "cli"
+                      ]
+                    },
+                    "can_install_cli": {
+                      "type": "boolean"
+                    },
+                    "bin_dir": {
+                      "type": "string"
+                    },
+                    "in_path": {
+                      "type": "boolean"
+                    },
+                    "cli_installed": {
+                      "type": "boolean"
+                    },
+                    "cli_managed": {
+                      "type": "boolean"
+                    },
+                    "cli_up_to_date": {
+                      "type": "boolean"
+                    },
+                    "needs_shell_restart": {
+                      "type": "boolean"
+                    },
+                    "path_export_line": {
+                      "type": "string"
+                    },
+                    "orches_command": {
+                      "$ref": "#/$defs/OrchesCliCommandStatus"
+                    },
+                    "anywhere_cli_command": {
+                      "$ref": "#/$defs/OrchesCliCommandStatus"
+                    },
+                    "skill_targets": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/OrchesSkillTargetStatus"
+                      }
+                    }
+                  },
+                  "required": [
+                    "platform",
+                    "host_kind",
+                    "can_install_cli",
+                    "bin_dir",
+                    "in_path",
+                    "cli_installed",
+                    "cli_managed",
+                    "cli_up_to_date",
+                    "needs_shell_restart",
+                    "path_export_line",
+                    "orches_command",
+                    "anywhere_cli_command",
+                    "skill_targets"
+                  ]
+                },
+                "OrchesCliCommandStatus": {
+                  "type": "object",
+                  "properties": {
+                    "command": {
+                      "type": "string",
+                      "enum": [
+                        "orches",
+                        "anywhere-cli"
+                      ]
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "installed": {
+                      "type": "boolean"
+                    },
+                    "managed": {
+                      "type": "boolean"
+                    },
+                    "up_to_date": {
+                      "type": "boolean"
+                    },
+                    "conflict": {
+                      "type": "boolean"
+                    },
+                    "external_path": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "command",
+                    "path",
+                    "installed",
+                    "managed",
+                    "up_to_date",
+                    "conflict"
+                  ]
+                },
+                "OrchesSkillTargetStatus": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "dir": {
+                      "type": "string"
+                    },
+                    "detected": {
+                      "type": "boolean"
+                    },
+                    "installed": {
+                      "type": "boolean"
+                    },
+                    "up_to_date": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "label",
+                    "dir",
+                    "detected",
+                    "installed",
+                    "up_to_date"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Remove managed `orches` and `anywhere-cli` PATH shims previously installed by Agents Anywhere on this device (owner-only).",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "install_orches_skills",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "DeviceServiceInstallOrchesSkillsRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "targets": {
+                  "maxItems": 32,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 32
+                  }
+                }
+              }
+            }
+          },
+          "parameters": [
+            "targets"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "OrchesSkillInstallResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "ok": {
+                  "type": "boolean"
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "entries": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/OrchesSkillInstallEntry"
+                  }
+                },
+                "status": {
+                  "$ref": "#/$defs/OrchesSetupStatus"
+                }
+              },
+              "required": [
+                "ok",
+                "entries",
+                "status"
+              ],
+              "$defs": {
+                "OrchesSkillInstallEntry": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "dir": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "label",
+                    "dir",
+                    "status"
+                  ]
+                },
+                "OrchesSetupStatus": {
+                  "type": "object",
+                  "properties": {
+                    "platform": {
+                      "type": "string",
+                      "enum": [
+                        "macos",
+                        "linux",
+                        "windows"
+                      ]
+                    },
+                    "host_kind": {
+                      "type": "string",
+                      "enum": [
+                        "desktop",
+                        "cli"
+                      ]
+                    },
+                    "can_install_cli": {
+                      "type": "boolean"
+                    },
+                    "bin_dir": {
+                      "type": "string"
+                    },
+                    "in_path": {
+                      "type": "boolean"
+                    },
+                    "cli_installed": {
+                      "type": "boolean"
+                    },
+                    "cli_managed": {
+                      "type": "boolean"
+                    },
+                    "cli_up_to_date": {
+                      "type": "boolean"
+                    },
+                    "needs_shell_restart": {
+                      "type": "boolean"
+                    },
+                    "path_export_line": {
+                      "type": "string"
+                    },
+                    "orches_command": {
+                      "$ref": "#/$defs/OrchesCliCommandStatus"
+                    },
+                    "anywhere_cli_command": {
+                      "$ref": "#/$defs/OrchesCliCommandStatus"
+                    },
+                    "skill_targets": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/OrchesSkillTargetStatus"
+                      }
+                    }
+                  },
+                  "required": [
+                    "platform",
+                    "host_kind",
+                    "can_install_cli",
+                    "bin_dir",
+                    "in_path",
+                    "cli_installed",
+                    "cli_managed",
+                    "cli_up_to_date",
+                    "needs_shell_restart",
+                    "path_export_line",
+                    "orches_command",
+                    "anywhere_cli_command",
+                    "skill_targets"
+                  ]
+                },
+                "OrchesCliCommandStatus": {
+                  "type": "object",
+                  "properties": {
+                    "command": {
+                      "type": "string",
+                      "enum": [
+                        "orches",
+                        "anywhere-cli"
+                      ]
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "installed": {
+                      "type": "boolean"
+                    },
+                    "managed": {
+                      "type": "boolean"
+                    },
+                    "up_to_date": {
+                      "type": "boolean"
+                    },
+                    "conflict": {
+                      "type": "boolean"
+                    },
+                    "external_path": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "command",
+                    "path",
+                    "installed",
+                    "managed",
+                    "up_to_date",
+                    "conflict"
+                  ]
+                },
+                "OrchesSkillTargetStatus": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "dir": {
+                      "type": "string"
+                    },
+                    "detected": {
+                      "type": "boolean"
+                    },
+                    "installed": {
+                      "type": "boolean"
+                    },
+                    "up_to_date": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "label",
+                    "dir",
+                    "detected",
+                    "installed",
+                    "up_to_date"
+                  ]
+                }
+              }
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Install or update the bundled `agents-anywhere` Agent Skill across detected or explicitly requested agent skill directories on this device (owner-only).",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
           "name": "lan_list_peers",
           "stream": "unary",
           "request": {

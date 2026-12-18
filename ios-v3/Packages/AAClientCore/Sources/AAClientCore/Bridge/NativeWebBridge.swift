@@ -60,7 +60,7 @@ public struct BridgeTheme: Codable, Sendable, Hashable {
 }
 
 public struct BridgeRoute: Codable, Sendable, Hashable {
-    public var kind: String // "chat" | "device" | "drive" | "panel" | "providers"
+    public var kind: String // "chat" | "device" | "drive" | "orches" | "panel" | "providers"
     public var deviceID: String?
     public var sessionID: String?
     public var tab: String?
@@ -75,6 +75,7 @@ public struct BridgeRoute: Codable, Sendable, Hashable {
     public var isShared: Bool?
     public var sharedOwnerName: String?
     public var devices: JSONValue?
+    public var pairedDeviceIDs: [String]?
 
     enum CodingKeys: String, CodingKey {
         case kind, tab, path, readonly, encrypted, paired, me, devices
@@ -85,6 +86,7 @@ public struct BridgeRoute: Codable, Sendable, Hashable {
         case userID = "user_id"
         case isShared = "is_shared"
         case sharedOwnerName = "shared_owner_name"
+        case pairedDeviceIDs = "paired_device_ids"
     }
 
     public init(
@@ -102,7 +104,8 @@ public struct BridgeRoute: Codable, Sendable, Hashable {
         userID: String? = nil,
         isShared: Bool? = nil,
         sharedOwnerName: String? = nil,
-        devices: JSONValue? = nil
+        devices: JSONValue? = nil,
+        pairedDeviceIDs: [String]? = nil
     ) {
         self.kind = kind
         self.deviceID = deviceID
@@ -119,6 +122,7 @@ public struct BridgeRoute: Codable, Sendable, Hashable {
         self.isShared = isShared
         self.sharedOwnerName = sharedOwnerName
         self.devices = devices
+        self.pairedDeviceIDs = pairedDeviceIDs
     }
 }
 
@@ -232,6 +236,7 @@ public enum NativeToWebMessage: Sendable, Hashable {
             if let v = route.isShared { obj["is_shared"] = .bool(v) }
             if let v = route.sharedOwnerName { obj["shared_owner_name"] = .string(v) }
             if let v = route.devices { obj["devices"] = v }
+            if let v = route.pairedDeviceIDs { obj["paired_device_ids"] = .array(v.map { .string($0) }) }
 
         case .chromeActionTrigger(let actionID):
             obj["type"] = .string("chrome.action_trigger")

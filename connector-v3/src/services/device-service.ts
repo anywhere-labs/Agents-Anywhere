@@ -18,6 +18,46 @@ import os from "node:os";
 import { MeshCallError, mutates, query, service, stream, z, type DuplexChannel, type RpcContext } from "meshcall";
 
 import {
+  getOrchesSetupStatus,
+  installOrchesCli,
+  installOrchesSkillsOnHost,
+  OrchesCliCommandNameSchema,
+  OrchesCliCommandStatusSchema,
+  OrchesCliInstallResponseSchema,
+  OrchesSetupStatusSchema,
+  OrchesSkillInstallEntrySchema,
+  OrchesSkillInstallResponseSchema,
+  OrchesSkillTargetStatusSchema,
+  uninstallOrchesCli,
+  type OrchesCliCommandName,
+  type OrchesCliCommandStatus,
+  type OrchesCliInstallResponse,
+  type OrchesInstallerOptions,
+  type OrchesSetupStatus,
+  type OrchesSkillInstallEntry,
+  type OrchesSkillInstallResponse,
+  type OrchesSkillTargetStatus,
+} from "../cli/orches-installer.js";
+export {
+  OrchesCliCommandNameSchema,
+  OrchesCliCommandStatusSchema,
+  OrchesCliInstallResponseSchema,
+  OrchesSetupStatusSchema,
+  OrchesSkillInstallEntrySchema,
+  OrchesSkillInstallResponseSchema,
+  OrchesSkillTargetStatusSchema,
+};
+export type {
+  OrchesCliCommandName,
+  OrchesCliCommandStatus,
+  OrchesCliInstallResponse,
+  OrchesInstallerOptions,
+  OrchesSetupStatus,
+  OrchesSkillInstallEntry,
+  OrchesSkillInstallResponse,
+  OrchesSkillTargetStatus,
+};
+import {
   collaboratorForbiddenError,
   defaultResolveCaller,
   lanRelayHopLimitError,
@@ -407,6 +447,8 @@ export interface DeviceServiceOptions {
   lanPeers?: LanPeerPool;
   /** Optional getter for active LAN advertised endpoints (included in `Device/info` over `LanMesh`). */
   getLanEndpoints?: () => LanEndpointSpec[];
+  /** Optional installer option supplier for remote `orches` CLI & Skill setup RPCs (primarily for tests). */
+  getOrchesInstallerOptions?: () => OrchesInstallerOptions;
   fetchImpl?: typeof fetch;
 }
 
@@ -463,8 +505,11 @@ export class DeviceService {
   }) => void;
   private readonly lanPeers?: LanPeerPool;
   private readonly getLanEndpointsFn?: () => LanEndpointSpec[];
+  private readonly getOrchesInstallerOptionsFn?: () => OrchesInstallerOptions;
   private readonly fetchImpl?: typeof fetch;
   private readonly watchers = new Set<DeviceWatcher>();
+  private orchesSetupChain: Promise<void> = Promise.resolve();
+  private inFlightOrchesStatus: Promise<OrchesSetupStatus> | null = null;
 
   constructor(options: DeviceServiceOptions) {
     this.stateDb = options.stateDb;
@@ -484,7 +529,21 @@ export class DeviceService {
     this.onDriveUploadProgressFn = options.onDriveUploadProgress;
     this.lanPeers = options.lanPeers;
     this.getLanEndpointsFn = options.getLanEndpoints;
+    this.getOrchesInstallerOptionsFn = options.getOrchesInstallerOptions;
     this.fetchImpl = options.fetchImpl;
+  }
+
+  private runSerializedOrchesSetup<T>(work: () => Promise<T>): Promise<T> {
+    this.inFlightOrchesStatus = null;
+    const prev = this.orchesSetupChain;
+    let release!: () => void;
+    this.orchesSetupChain = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return prev.then(work).finally(() => {
+      this.inFlightOrchesStatus = null;
+      release();
+    });
   }
 
   /** Push the latest device info & settings to all active `aa.v3.Device/watch` subscribers. */
@@ -1601,6 +1660,96 @@ export class DeviceService {
     this.assertOwnerWriteAllowed(ctx, "install_update");
     const state = await this.dispatchUpdateCommand("install");
     return { accepted: true as const, state };
+  }
+
+  // ── Remote Orches CLI & Agent Skill setup (owner-only; denied to collaborators, MCP, and control plane) ──
+
+  @query({
+    description:
+      "Inspect `orches` / `anywhere-cli` PATH shim installation and bundled Agent Skill sync status on this device (owner-only).",
+    output: OrchesSetupStatusSchema,
+  })
+  async get_orches_setup_status(ctx: RpcContext): Promise<OrchesSetupStatus> {
+    this.assertOwnerWriteAllowed(ctx, "get_orches_setup_status");
+    if (this.inFlightOrchesStatus) {
+      return this.inFlightOrchesStatus;
+    }
+    const probe = (async () => {
+      try {
+        return await getOrchesSetupStatus(this.getOrchesInstallerOptionsFn?.());
+      } catch (err) {
+        throw toDeviceMeshCallError(err);
+      }
+    })().finally(() => {
+      if (this.inFlightOrchesStatus === probe) {
+        this.inFlightOrchesStatus = null;
+      }
+    });
+    this.inFlightOrchesStatus = probe;
+    return probe;
+  }
+
+  @mutates({
+    description:
+      "Install or update managed `orches` and `anywhere-cli` PATH shims on this device without overwriting non-managed binaries (owner-only).",
+    idempotent: true,
+    output: OrchesCliInstallResponseSchema,
+  })
+  async install_orches_cli(ctx: RpcContext): Promise<OrchesCliInstallResponse> {
+    this.assertOwnerWriteAllowed(ctx, "install_orches_cli");
+    return this.runSerializedOrchesSetup(async () => {
+      try {
+        return await installOrchesCli(this.getOrchesInstallerOptionsFn?.());
+      } catch (err) {
+        throw toDeviceMeshCallError(err);
+      }
+    });
+  }
+
+  @mutates({
+    description:
+      "Remove managed `orches` and `anywhere-cli` PATH shims previously installed by Agents Anywhere on this device (owner-only).",
+    idempotent: true,
+    output: OrchesCliInstallResponseSchema,
+  })
+  async uninstall_orches_cli(ctx: RpcContext): Promise<OrchesCliInstallResponse> {
+    this.assertOwnerWriteAllowed(ctx, "uninstall_orches_cli");
+    return this.runSerializedOrchesSetup(async () => {
+      try {
+        return await uninstallOrchesCli(this.getOrchesInstallerOptionsFn?.());
+      } catch (err) {
+        throw toDeviceMeshCallError(err);
+      }
+    });
+  }
+
+  @mutates({
+    description:
+      "Install or update the bundled `agents-anywhere` Agent Skill across detected or explicitly requested agent skill directories on this device (owner-only).",
+    idempotent: true,
+    input: {
+      targets: z.array(z.string().min(1).max(32)).max(32).optional(),
+    },
+    output: OrchesSkillInstallResponseSchema,
+  })
+  async install_orches_skills(
+    targets: string[] | undefined,
+    ctx: RpcContext,
+  ): Promise<OrchesSkillInstallResponse> {
+    this.assertOwnerWriteAllowed(ctx, "install_orches_skills");
+    return this.runSerializedOrchesSetup(async () => {
+      try {
+        return await installOrchesSkillsOnHost(this.getOrchesInstallerOptionsFn?.(), targets);
+      } catch (err) {
+        if (err instanceof Error && err.message.startsWith("Unknown skill target")) {
+          throw new MeshCallError("invalid_argument", err.message, {
+            retryable: false,
+            details: { field: "targets", reason: "unknown_skill_target" },
+          });
+        }
+        throw toDeviceMeshCallError(err);
+      }
+    });
   }
 
   // ── 1-hop LAN / Cloud-Account jump relay (local Desktop UI, owner Cloud tunnel, and direct hop=0 LanMesh clients) ──
