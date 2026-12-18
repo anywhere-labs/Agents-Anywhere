@@ -32,7 +32,7 @@ import { UserMessageContent } from './mention-pill'
 import { DetailProvider, StepGroup, type DetailMode, type StepContext } from './steps'
 import { formatBytes, formatTokens } from './text'
 import { replyText, segmentsOf, TurnCache, userText, type Segment, type TurnData } from './turns'
-import { LazyBlock, LazyTurn, threadMemory, useViewportWidthEpoch } from './virtual'
+import { LazyBlock, LazyTurn, ThreadScopeContext, threadMemory, useViewportWidthEpoch } from './virtual'
 
 const EMPTY_STRING_SET = new Set<string>()
 
@@ -125,10 +125,12 @@ export function Thread({
   const isMobileEmbed =
     typeof document !== 'undefined' && document.documentElement.dataset.mobileEmbed === 'true'
   const rem = typeof document !== 'undefined' ? parseFloat(document.documentElement.style.fontSize) || 16 : 16
-  // Measure the initial tail window eagerly so LazyTurn's first IntersectionObserver pass caches
-  // exact 0.01px heights before off-screen turns dehydrate (eliminating mid-scroll estimate jumps).
-  const initialNearTail = isMobileEmbed ? 16 : 12
+  // Measure the initial tail window eagerly so LazyTurn + inner LazyBlocks cache exact 0.01px heights
+  // on initial load before off-screen turns dehydrate (eliminating mid-scroll estimate jumps).
+  const initialNearTail = isMobileEmbed ? 24 : 20
+  const sessionScope = state.session ? `${state.session.device?.id ?? ''}:${state.session.id}` : undefined
   return (
+    <ThreadScopeContext.Provider value={sessionScope}>
     <InitialSnapshotIdsContext.Provider value={state.initialMessageIds}>
     <DetailProvider detail={detail}>
     <>
@@ -136,6 +138,7 @@ export function Thread({
         const last = i === turns.length - 1
         const live = last && running
         const pinned = live || (waiting.size > 0 && t.items.some((m) => waiting.has(m.id)))
+        const isInitialTail = i >= turns.length - initialNearTail
         // Mount newly prepended older turns eagerly on frame 0 across both Desktop/Web and mobile-embed
         // so `settle()` measures their exact real height in the same layout pass (eliminating blank
         // placeholder flashes and 1-frame-later IntersectionObserver height jumps).
@@ -148,7 +151,7 @@ export function Thread({
               id={t.key}
               firstSeq={t.firstSeq}
               pinned={pinned}
-              initiallyNear={i >= turns.length - initialNearTail || isRecentlyPrepended}
+              initiallyNear={isInitialTail || isRecentlyPrepended}
               estimate={threadMemory.heights.get(t.key) ?? estimateHeight(t, rem)}
             >
               <Turn
@@ -158,6 +161,7 @@ export function Thread({
                 control={last ? control : null}
                 ctx={ctx}
                 eagerSegments={isRecentlyPrepended}
+                eagerInitial={isInitialTail}
               />
             </LazyTurn>
           </Item>
@@ -172,6 +176,7 @@ export function Thread({
     </>
     </DetailProvider>
     </InitialSnapshotIdsContext.Provider>
+    </ThreadScopeContext.Provider>
   )
 }
 
@@ -215,6 +220,7 @@ const Turn = memo(function Turn({
   control,
   ctx,
   eagerSegments = false,
+  eagerInitial = false,
 }: {
   turn: TurnData
   live: boolean
@@ -222,13 +228,22 @@ const Turn = memo(function Turn({
   control: Control | null
   ctx: StepContext
   eagerSegments?: boolean
+  eagerInitial?: boolean
 }) {
   const showReply = turn.items.length > 0 || live || (last && control?.state === 'error')
   return (
     <div className="flex min-w-0 flex-col gap-6">
       {turn.user && <UserTurn message={turn.user} outgoing={turn.outgoing} />}
       {showReply && (
-        <AgentTurn turn={turn} live={live} last={last} control={control} ctx={ctx} eagerSegments={eagerSegments} />
+        <AgentTurn
+          turn={turn}
+          live={live}
+          last={last}
+          control={control}
+          ctx={ctx}
+          eagerSegments={eagerSegments}
+          eagerInitial={eagerInitial}
+        />
       )}
     </div>
   )
@@ -327,8 +342,12 @@ function UserTurn({
   // Desktop keeps character/newline heuristic AND measures rendered height so wrapped CJK / narrow-pane
   // messages exceeding max-h-64 (256px) fold cleanly too; mobile embed measures exact rendered lines
   // (> 6 rendered lines folds cleanly to 5 visible lines so long prompts never swallow the screen).
+  const foldCacheKey = message.id
   const desktopHeuristicLong = !isMobileEmbed && (displayText.length > 900 || displayText.split('\n').length > 14)
-  const [desktopMeasuredLong, setDesktopMeasuredLong] = useState(false)
+  const [desktopMeasuredLong, setDesktopMeasuredLong] = useState<boolean>(() => {
+    if (isMobileEmbed) return false
+    return threadMemory.userFold.get(foldCacheKey)?.long ?? false
+  })
   // Short messages (<= 100 chars and <= 4 explicit newlines) cannot wrap past 6 lines on any phone/tablet;
   // skipping DOM measurement & ResizeObserver eliminates forced synchronous layouts while scrolling.
   const newlineCount = isMobileEmbed ? displayText.split('\n').length - 1 : 0
@@ -338,7 +357,6 @@ function UserTurn({
   // collapses a frame later (which otherwise makes the browser clamp `scrollTop` straight to the bottom).
   const mobileHeuristicLong =
     mayNeedMobileFold && (displayText.length > 260 || newlineCount >= MOBILE_USER_FOLD_TRIGGER_LINES)
-  const foldCacheKey = message.id
   const [mobileFoldMetrics, setMobileFoldMetrics] = useState<{ long: boolean; collapsedMaxPx: number }>(() => {
     if (!mayNeedMobileFold) return { long: false, collapsedMaxPx: 145 }
     return threadMemory.userFold.get(foldCacheKey) ?? { long: mobileHeuristicLong, collapsedMaxPx: 145 }
@@ -351,7 +369,17 @@ function UserTurn({
   })
   const textMeasureRef = useRef<HTMLDivElement | null>(null)
   const viewportWidthEpoch = useViewportWidthEpoch()
-  const [expanded, setExpanded] = useState(false)
+  const userExpandKey = `user-expand:${foldCacheKey}`
+  // Persist manual expand/collapse across LazyTurn virtual unmounts so scrolling back up to an
+  // expanded long prompt remounts at its exact expanded height instead of snapping back collapsed.
+  const [expanded, setExpandedState] = useState<boolean>(() => threadMemory.opened.get(userExpandKey) ?? false)
+  const setExpanded = (updater: boolean | ((prev: boolean) => boolean)) => {
+    setExpandedState((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater
+      threadMemory.setOpened(userExpandKey, next)
+      return next
+    })
+  }
   const expandedRef = useRef(expanded)
   expandedRef.current = expanded
 
@@ -397,6 +425,17 @@ function UserTurn({
         )
       } else {
         const isLong = el.scrollHeight > DESKTOP_USER_FOLD_TRIGGER_PX
+        const shouldFoldNow = !expandedRef.current && (desktopHeuristicLong || isLong)
+        // Mirror mobile's synchronous DOM clamp so parent `MessageScroller.settle()` sees the exact
+        // folded height on frame 0 (no 1-frame uncollapsed -> collapsed snap on wrapped CJK prompts).
+        if (shouldFoldNow) {
+          el.style.maxHeight = `${DESKTOP_USER_FOLD_MAX_PX}px`
+          el.style.overflow = 'hidden'
+        } else {
+          el.style.maxHeight = ''
+          el.style.overflow = ''
+        }
+        threadMemory.setUserFold(foldCacheKey, { long: isLong, collapsedMaxPx: DESKTOP_USER_FOLD_MAX_PX })
         setDesktopMeasuredLong((prev) => (prev === isLong ? prev : isLong))
       }
     }
@@ -406,7 +445,7 @@ function UserTurn({
     const ro = new ResizeObserver(measure)
     ro.observe(el)
     return () => ro.disconnect()
-  }, [expanded, foldCacheKey, hasExplicitNewline, isMobileEmbed, mayNeedMobileFold, text, viewportWidthEpoch])
+  }, [desktopHeuristicLong, expanded, foldCacheKey, hasExplicitNewline, isMobileEmbed, mayNeedMobileFold, text, viewportWidthEpoch])
 
   const long = isMobileEmbed ? mobileFoldMetrics.long : desktopHeuristicLong || desktopMeasuredLong
   const isSingleLine = !hasExplicitNewline && !long && singleLine
@@ -808,6 +847,7 @@ function AgentTurn({
   control,
   ctx: base,
   eagerSegments = false,
+  eagerInitial = false,
 }: {
   turn: TurnData
   live: boolean
@@ -815,6 +855,7 @@ function AgentTurn({
   control: Control | null
   ctx: StepContext
   eagerSegments?: boolean
+  eagerInitial?: boolean
 }) {
   const env = useThreadEnv()
   const { t } = useI18n()
@@ -874,6 +915,7 @@ function AgentTurn({
     >
       <MessageContent className="gap-4">
         {segments.map((s, segIdx) => {
+          const mountAllSegments = eagerSegments || (eagerInitial && segments.length <= 24)
           let content: React.ReactNode
           let segPinned = false
           let segAnchorable = true
@@ -893,7 +935,14 @@ function AgentTurn({
               segAnchorable = s.steps.length <= 10
               content = (
                 <Trace key={s.key}>
-                  <StepGroup steps={s.steps} groupKey={s.key} live={groupLive} turnMs={s === lastGroup ? turnMs : undefined} ctx={ctx} />
+                  <StepGroup
+                    steps={s.steps}
+                    groupKey={s.key}
+                    live={groupLive}
+                    turnMs={s === lastGroup ? turnMs : undefined}
+                    eager={mountAllSegments}
+                    ctx={ctx}
+                  />
                 </Trace>
               )
               break
@@ -920,7 +969,7 @@ function AgentTurn({
               id={segId}
               virtualize={virtualizeSegments}
               pinned={segPinned || (live && segIdx === segments.length - 1)}
-              initiallyNear={eagerSegments || !virtualizeSegments || segIdx < 2 || segIdx >= segments.length - 3}
+              initiallyNear={mountAllSegments || !virtualizeSegments || segIdx < 2 || segIdx >= segments.length - 3}
               anchorable={segAnchorable}
               estimate={estimateSegmentHeight(s, remPx)}
             >

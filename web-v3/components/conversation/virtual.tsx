@@ -21,15 +21,19 @@ const NEAR = { normal: 2.0, warning: 0.75, critical: 0.2 } as const
 const MAX_OPENED_ENTRIES = 1000
 /** Maximum number of remembered block/turn heights before evicting oldest entries. */
 const MAX_HEIGHT_ENTRIES = 4000
+/** Maximum number of remembered image natural dimension entries before evicting oldest entries. */
+const MAX_IMAGE_DIMS_ENTRIES = 256
 
 /** What is remembered about turns/blocks no longer drawn: their heights, and step groups/steps toggled by hand. */
 export const threadMemory = {
   level: 'normal' as PressureLevel,
+  activeScope: '',
   widthBucket: 0,
   heights: new Map<string, number>(),
   opened: new Map<string, boolean>(),
   userFold: new Map<string, { long: boolean; collapsedMaxPx: number }>(),
   userSingleLine: new Map<string, boolean>(),
+  imageDims: new Map<string, { w: number; h: number }>(),
   listeners: new Set<() => void>(),
   /** Invalidate cached turn/block heights & user-fold measurements when container width changes meaningfully (e.g. side panel toggle or orientation change). */
   syncContainerWidth(widthPx: number) {
@@ -42,8 +46,9 @@ export const threadMemory = {
     }
     this.widthBucket = nextBucket
   },
-  setHeight(key: string, value: number) {
+  setHeight(key: string, value: number, scope?: string) {
     if (!(value > 0)) return
+    if (scope !== undefined && this.activeScope !== '' && scope !== this.activeScope) return
     if (this.heights.has(key)) this.heights.delete(key)
     // Keep 0.01px precision so @3x subpixel blocks unmount/remount at exact height without cumulative rounding drift.
     this.heights.set(key, Math.round(value * 100) / 100)
@@ -76,12 +81,28 @@ export const threadMemory = {
       if (oldest !== undefined) this.userSingleLine.delete(oldest)
     }
   },
-  reset() {
+  setImageDims(key: string, w: number, h: number) {
+    if (!(w > 0) || !(h > 0)) return
+    if (this.imageDims.has(key)) this.imageDims.delete(key)
+    this.imageDims.set(key, { w: Math.round(w), h: Math.round(h) })
+    if (this.imageDims.size > MAX_IMAGE_DIMS_ENTRIES) {
+      const oldest = this.imageDims.keys().next().value
+      if (oldest !== undefined) this.imageDims.delete(oldest)
+    }
+  },
+  reset(nextScope = '') {
+    this.activeScope = nextScope
     this.widthBucket = 0
     this.heights.clear()
     this.opened.clear()
     this.userFold.clear()
     this.userSingleLine.clear()
+    this.imageDims.clear()
+  },
+  /** Ownership-safe scope release: clears memory ONLY if `scope` is still the active session scope. */
+  releaseScope(scope: string) {
+    if (!scope || this.activeScope !== scope) return
+    this.reset('')
   },
   setLevel(level: PressureLevel) {
     this.level = level
@@ -135,10 +156,246 @@ export function useViewportWidthEpoch(): number {
 /** The element that scrolls the thread (the web's Message Scroller viewport); null: the document (the renderer). */
 export const ScrollRootContext = createContext<() => Element | null>(() => null)
 
-type Watch = (near: boolean, height: number) => void
+/** Active session scope propagated by Thread so unmount height snapshots from a departing session never pollute the next session. Undefined outside scoped Threads (e.g. sidebar, side panel, subagent view) so those lists keep full height caching. */
+export const ThreadScopeContext = createContext<string | undefined>(undefined)
+
+/** Safety fallback after scroll events completely cease without an explicit idle event (never fires during active scrolling). */
+const DEFERRED_SCROLL_INACTIVITY_MS = 1200
+
+function aboveViewportHydrationBuffer(viewportHeight: number): number {
+  const safeVh = viewportHeight > 0 ? viewportHeight : 800
+  return Math.min(96, Math.max(48, Math.round(safeVh * 0.12)))
+}
+
+interface NativeScrollActivityWindow extends Window {
+  __aaNativeScrollActive?: boolean
+  __aaNativeTouchHeld?: boolean
+}
+
+function isScrollActiveForRoot(root: Element | null): boolean {
+  if (root instanceof HTMLElement) {
+    return root.dataset.scrollActive === 'true'
+  }
+  if (typeof window !== 'undefined') {
+    return Boolean((window as NativeScrollActivityWindow).__aaNativeScrollActive)
+  }
+  return false
+}
+
+function isPointerHeldForRoot(root: Element | null): boolean {
+  if (root instanceof HTMLElement) {
+    return root.dataset.scrollHeld === 'true'
+  }
+  if (typeof window !== 'undefined') {
+    return Boolean((window as NativeScrollActivityWindow).__aaNativeTouchHeld)
+  }
+  return false
+}
+
+function viewportBoundsForRoot(root: Element | null): { top: number; height: number } {
+  if (root) {
+    const rect = root.getBoundingClientRect()
+    return { top: rect.top, height: rect.height || root.clientHeight || 800 }
+  }
+  return {
+    top: 0,
+    height: typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 800,
+  }
+}
+
+/**
+ * Pure policy for deciding whether to defer hydrating an off-screen virtual block above the viewport
+ * until active drag / inertial deceleration reaches velocity 0:
+ * - Already-measured blocks (`hasMeasuredHeight === true`) hydrate immediately with ~0px height delta.
+ * - Blocks at or below the viewport never shift visible content and hydrate immediately.
+ * - Unmeasured blocks strictly above the viewport (> min(96px, 12% vh) above top) defer during active
+ *   scroll so WebKit/Blink UIProcess never applies an expanded layer tree while dropping JS `scrollTop`
+ *   compensation.
+ */
+export function shouldDeferAboveViewportHydration(params: {
+  isNear: boolean
+  alreadyDrawn: boolean
+  hasMeasuredHeight: boolean
+  scrollActive: boolean
+  rectBottom: number
+  viewportTop: number
+  viewportHeight: number
+}): boolean {
+  if (!params.isNear || params.alreadyDrawn || params.hasMeasuredHeight || !params.scrollActive) {
+    return false
+  }
+  const safeBuffer = aboveViewportHydrationBuffer(params.viewportHeight)
+  return params.rectBottom < params.viewportTop - safeBuffer
+}
+
+export interface DeferredHydrationController {
+  readonly size: number
+  defer: (el: Element, hydrate: () => void) => void
+  cancel: (el: Element) => void
+  flush: () => void
+  dispose: () => void
+}
+
+/**
+ * Coordinates deferred hydration of unmeasured above-viewport virtual blocks while scrolling is active:
+ * - Flushes immediately when `aa:scroll-idle` / `aa:native-scroll-idle` signals velocity == 0.
+ * - While scrolling continues (even >2.5s continuously), each `scroll` event re-arms the inactivity
+ *   fallback timer so far-above blocks are NEVER force-flushed mid-scroll, while any block approaching
+ *   within `min(96px, 12% vh)` of the visible top edge hydrates just-in-time to prevent blank flashes.
+ * - If scroll events completely cease for `inactivityMs` without an idle event, flushes cleanly as a safety net.
+ */
+export function createDeferredHydrationController(options: {
+  root: Element | null
+  eventTarget: EventTarget | null
+  idleEventName: string
+  isScrollActive: () => boolean
+  isPointerHeld?: () => boolean
+  getViewportBounds: () => { top: number; height: number }
+  inactivityMs?: number
+}): DeferredHydrationController {
+  const { root, eventTarget, idleEventName, isScrollActive, isPointerHeld, getViewportBounds } = options
+  const inactivityMs = options.inactivityMs ?? DEFERRED_SCROLL_INACTIVITY_MS
+  const deferred = new Map<Element, () => void>()
+  let scrollListening = false
+  let scrollCheckRaf: number | null = null
+  let safetyTimer: ReturnType<typeof setTimeout> | null = null
+
+  const stopDeferredListeners = () => {
+    if (safetyTimer !== null) {
+      clearTimeout(safetyTimer)
+      safetyTimer = null
+    }
+    if (scrollCheckRaf !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(scrollCheckRaf)
+      scrollCheckRaf = null
+    }
+    if (scrollListening && eventTarget) {
+      scrollListening = false
+      eventTarget.removeEventListener('scroll', onScrollProximity)
+    }
+  }
+
+  const flush = () => {
+    if (deferred.size === 0) {
+      stopDeferredListeners()
+      return
+    }
+    const pending = [...deferred.values()]
+    deferred.clear()
+    stopDeferredListeners()
+    for (const hydrate of pending) hydrate()
+  }
+
+  const checkProximity = () => {
+    scrollCheckRaf = null
+    if (deferred.size === 0) {
+      stopDeferredListeners()
+      return
+    }
+    if (!isScrollActive()) {
+      flush()
+      return
+    }
+    const vp = getViewportBounds()
+    const safeBuffer = aboveViewportHydrationBuffer(vp.height)
+    const ready: Array<[Element, () => void]> = []
+    for (const [el, hydrate] of deferred) {
+      if (!el.isConnected || el.getBoundingClientRect().bottom >= vp.top - safeBuffer) {
+        ready.push([el, hydrate])
+      }
+    }
+    for (const [el, hydrate] of ready) {
+      deferred.delete(el)
+      if (el.isConnected) hydrate()
+    }
+    if (deferred.size === 0) {
+      stopDeferredListeners()
+    }
+  }
+
+  const rearmInactivitySafetyTimer = () => {
+    if (safetyTimer !== null) {
+      clearTimeout(safetyTimer)
+      safetyTimer = null
+    }
+    if (deferred.size === 0) return
+    safetyTimer = setTimeout(() => {
+      safetyTimer = null
+      // Never force-flush while the user's finger/pointer is still physically held on the screen
+      // (e.g. holding stationary mid-drag >1.2s while UIKit `isTracking` or Android `touching` is active).
+      if (isPointerHeld?.()) {
+        rearmInactivitySafetyTimer()
+        return
+      }
+      flush()
+    }, inactivityMs)
+  }
+
+  const onScrollProximity = () => {
+    if (deferred.size === 0) {
+      stopDeferredListeners()
+      return
+    }
+    rearmInactivitySafetyTimer()
+    if (typeof requestAnimationFrame !== 'function') {
+      checkProximity()
+      return
+    }
+    if (scrollCheckRaf === null) {
+      scrollCheckRaf = requestAnimationFrame(checkProximity)
+    }
+  }
+
+  const ensureDeferredListeners = () => {
+    if (!scrollListening && eventTarget) {
+      scrollListening = true
+      eventTarget.addEventListener('scroll', onScrollProximity, { passive: true })
+    }
+    rearmInactivitySafetyTimer()
+  }
+
+  const onIdleEvent = () => {
+    flush()
+  }
+
+  void root
+  eventTarget?.addEventListener(idleEventName, onIdleEvent)
+
+  return {
+    get size() {
+      return deferred.size
+    },
+    defer: (el, hydrate) => {
+      deferred.set(el, hydrate)
+      ensureDeferredListeners()
+    },
+    cancel: (el) => {
+      deferred.delete(el)
+      if (deferred.size === 0) stopDeferredListeners()
+    },
+    flush,
+    dispose: () => {
+      deferred.clear()
+      stopDeferredListeners()
+      eventTarget?.removeEventListener(idleEventName, onIdleEvent)
+    },
+  }
+}
+
+type Watch = (near: boolean, height: number, rectBottom: number) => void
+
+interface SharedObserver {
+  key: string
+  root: Element | null
+  io: IntersectionObserver
+  watchers: Map<Element, Watch>
+  defer: (el: Element, hydrate: () => void) => void
+  cancelDefer: (el: Element) => void
+  cleanupDeferredInfra: () => void
+}
 
 /** One IntersectionObserver per scroll root and level, shared by every turn. */
-const observers = new Map<string, { key: string; io: IntersectionObserver; watchers: Map<Element, Watch> }>()
+const observers = new Map<string, SharedObserver>()
 const roots = new WeakMap<Element, number>()
 let rootIds = 0
 
@@ -147,13 +404,22 @@ export function activeObserverCount(): number {
   return observers.size
 }
 
-function observerFor(root: Element | null, level: PressureLevel) {
+function observerFor(root: Element | null, level: PressureLevel): SharedObserver {
   const rootKey = root ? (roots.get(root) ?? (roots.set(root, ++rootIds), rootIds)) : 0
   const key = `${rootKey}:${level}`
   let o = observers.get(key)
   if (!o) {
     const watchers = new Map<Element, Watch>()
     const m = `${Math.round(NEAR[level] * 100)}%`
+    const controller = createDeferredHydrationController({
+      root,
+      eventTarget: root ?? (typeof window !== 'undefined' ? window : null),
+      idleEventName: root ? 'aa:scroll-idle' : 'aa:native-scroll-idle',
+      isScrollActive: () => isScrollActiveForRoot(root),
+      isPointerHeld: () => isPointerHeldForRoot(root),
+      getViewportBounds: () => viewportBoundsForRoot(root),
+    })
+
     const io = new IntersectionObserver(
       (entries) => {
         for (const e of entries) {
@@ -161,19 +427,28 @@ function observerFor(root: Element | null, level: PressureLevel) {
           if (!e.isIntersecting && e.rootBounds && e.rootBounds.width === 0 && e.rootBounds.height === 0) {
             continue
           }
-          watchers.get(e.target)?.(e.isIntersecting, e.boundingClientRect.height)
+          watchers.get(e.target)?.(e.isIntersecting, e.boundingClientRect.height, e.boundingClientRect.bottom)
         }
       },
       { root, rootMargin: `${m} 0px ${m} 0px` },
     )
-    o = { key, io, watchers }
+    o = {
+      key,
+      root,
+      io,
+      watchers,
+      defer: controller.defer,
+      cancelDefer: controller.cancel,
+      cleanupDeferredInfra: controller.dispose,
+    }
     observers.set(key, o)
   }
   return o
 }
 
-function releaseObserver(o: { key: string; io: IntersectionObserver; watchers: Map<Element, Watch> }) {
+function releaseObserver(o: SharedObserver) {
   if (o.watchers.size === 0 && observers.get(o.key) === o) {
+    o.cleanupDeferredInfra()
     o.io.disconnect()
     observers.delete(o.key)
   }
@@ -191,26 +466,26 @@ function useLevel() {
 
 /** Shared ResizeObserver for pinned turns (at most 1-2 live/waiting turns) so height is cached without forced reflows. */
 let pinnedRo: ResizeObserver | null = null
-const pinnedResizeIds = new WeakMap<Element, string>()
+const pinnedResizeMeta = new WeakMap<Element, { id: string; scope: string | undefined }>()
 let pinnedRoCount = 0
 
-function observePinnedHeight(el: Element, id: string): () => void {
+function observePinnedHeight(el: Element, id: string, scope: string | undefined): () => void {
   if (typeof ResizeObserver === 'undefined') return () => {}
   if (!pinnedRo) {
     pinnedRo = new ResizeObserver((entries) => {
       for (const e of entries) {
-        const turnId = pinnedResizeIds.get(e.target)
+        const meta = pinnedResizeMeta.get(e.target)
         const h = e.borderBoxSize?.[0]?.blockSize ?? e.contentRect.height
-        if (turnId && h > 0) threadMemory.setHeight(turnId, h)
+        if (meta && h > 0) threadMemory.setHeight(meta.id, h, meta.scope)
       }
     })
   }
-  pinnedResizeIds.set(el, id)
+  pinnedResizeMeta.set(el, { id, scope })
   pinnedRo.observe(el)
   pinnedRoCount++
   return () => {
     pinnedRo?.unobserve(el)
-    pinnedResizeIds.delete(el)
+    pinnedResizeMeta.delete(el)
     pinnedRoCount = Math.max(0, pinnedRoCount - 1)
     if (pinnedRoCount === 0 && pinnedRo) {
       pinnedRo.disconnect()
@@ -241,6 +516,7 @@ export const LazyTurn = memo(function LazyTurn({
 }) {
   const ref = useRef<HTMLDivElement>(null)
   const getRoot = useContext(ScrollRootContext)
+  const scope = useContext(ThreadScopeContext)
   const level = useLevel()
   const [near, setNear] = useState(initiallyNear)
   const drawn = pinned || near
@@ -251,25 +527,60 @@ export const LazyTurn = memo(function LazyTurn({
   useLayoutEffect(() => {
     const el = ref.current
     if (!el || typeof IntersectionObserver === 'undefined') return
-    const o = observerFor(getRoot(), level)
-    o.watchers.set(el, (isNear, height) => {
-      // Only cache height when the turn was actually drawn — never poison `threadMemory` with an
-      // unmeasured rough `estimate` on an initial non-intersecting observer callback.
-      if (!isNear && drawnRef.current && height > 0) threadMemory.setHeight(id, height)
-      setNear(isNear)
+    const root = getRoot()
+    const o = observerFor(root, level)
+    o.watchers.set(el, (isNear, height, rectBottom) => {
+      // Cache real laid-out height whenever the turn is currently drawn (both entering and leaving
+      // the margin) — never poison `threadMemory` with an unmeasured rough `estimate`.
+      if (drawnRef.current && height > 0) threadMemory.setHeight(id, height, scope)
+      if (!isNear) {
+        o.cancelDefer(el)
+        setNear(false)
+        return
+      }
+      if (drawnRef.current) {
+        o.cancelDefer(el)
+        setNear(true)
+        return
+      }
+      const scrollActive = isScrollActiveForRoot(root)
+      if (scrollActive && !threadMemory.heights.has(id)) {
+        const vp = viewportBoundsForRoot(root)
+        if (
+          shouldDeferAboveViewportHydration({
+            isNear,
+            alreadyDrawn: false,
+            hasMeasuredHeight: false,
+            scrollActive,
+            rectBottom,
+            viewportTop: vp.top,
+            viewportHeight: vp.height,
+          })
+        ) {
+          o.defer(el, () => setNear(true))
+          return
+        }
+      }
+      o.cancelDefer(el)
+      setNear(true)
     })
     o.io.observe(el)
     return () => {
+      if (drawnRef.current && el.isConnected) {
+        const h = el.getBoundingClientRect().height
+        if (h > 0) threadMemory.setHeight(id, h, scope)
+      }
+      o.cancelDefer(el)
       o.io.unobserve(el)
       o.watchers.delete(el)
       releaseObserver(o)
     }
-  }, [id, getRoot, level])
+  }, [id, getRoot, level, scope])
   // Track pinned turn height asynchronously post-layout (no forced synchronous offsetHeight reflow).
   useEffect(() => {
     if (!pinned || !ref.current) return
-    return observePinnedHeight(ref.current, id)
-  }, [id, pinned])
+    return observePinnedHeight(ref.current, id, scope)
+  }, [id, pinned, scope])
   return (
     <div
       ref={ref}
@@ -313,6 +624,7 @@ export const LazyBlock = memo(function LazyBlock({
 }) {
   const ref = useRef<HTMLDivElement & HTMLLIElement>(null)
   const getRoot = useContext(ScrollRootContext)
+  const scope = useContext(ThreadScopeContext)
   const level = useLevel()
   // If mounted while `virtualize === false`, start `near = true` so enabling virtualization later
   // (e.g. crossing segment 6 -> 7 or step 10 -> 11 mid-stream) never collapses already-visible
@@ -328,23 +640,62 @@ export const LazyBlock = memo(function LazyBlock({
     if (!virtualize) return
     const el = ref.current
     if (!el || typeof IntersectionObserver === 'undefined') return
-    const o = observerFor(getRoot(), level)
-    o.watchers.set(el, (isNear, height) => {
-      if (!isNear && drawnRef.current && height > 0) threadMemory.setHeight(id, height)
-      setNear(isNear)
+    const root = getRoot()
+    const o = observerFor(root, level)
+    o.watchers.set(el, (isNear, height, rectBottom) => {
+      // Cache real laid-out height whenever the block is drawn (both entering and leaving), so
+      // an ancestor `LazyTurn` dehydration can never lose inner `LazyBlock` measurements.
+      if (drawnRef.current && height > 0) threadMemory.setHeight(id, height, scope)
+      if (!isNear) {
+        o.cancelDefer(el)
+        setNear(false)
+        return
+      }
+      if (drawnRef.current) {
+        o.cancelDefer(el)
+        setNear(true)
+        return
+      }
+      const scrollActive = isScrollActiveForRoot(root)
+      if (scrollActive && !threadMemory.heights.has(id)) {
+        const vp = viewportBoundsForRoot(root)
+        if (
+          shouldDeferAboveViewportHydration({
+            isNear,
+            alreadyDrawn: false,
+            hasMeasuredHeight: false,
+            scrollActive,
+            rectBottom,
+            viewportTop: vp.top,
+            viewportHeight: vp.height,
+          })
+        ) {
+          o.defer(el, () => setNear(true))
+          return
+        }
+      }
+      o.cancelDefer(el)
+      setNear(true)
     })
     o.io.observe(el)
     return () => {
+      // Snapshot exact rendered height right before React detaches this block (e.g. when an outer
+      // `LazyTurn` dehydrates off-screen), ensuring 0.00px height delta upon future remount.
+      if (drawnRef.current && el.isConnected) {
+        const h = el.getBoundingClientRect().height
+        if (h > 0) threadMemory.setHeight(id, h, scope)
+      }
+      o.cancelDefer(el)
       o.io.unobserve(el)
       o.watchers.delete(el)
       releaseObserver(o)
     }
-  }, [id, getRoot, level, virtualize])
+  }, [id, getRoot, level, scope, virtualize])
 
   useEffect(() => {
     if (!virtualize || !pinned || !ref.current) return
-    return observePinnedHeight(ref.current, id)
-  }, [id, pinned, virtualize])
+    return observePinnedHeight(ref.current, id, scope)
+  }, [id, pinned, scope, virtualize])
 
   const props = {
     ref,
@@ -399,7 +750,7 @@ export function VirtualChunkList<T>({
   threshold?: number
   itemEstimatePx?: number
   /** Which end(s) start eagerly mounted on first paint before IntersectionObserver fires. */
-  initialAnchor?: 'top' | 'bottom' | 'both'
+  initialAnchor?: 'top' | 'bottom' | 'both' | 'all'
   anchorable?: boolean
   /** Keep identical chunk wrappers below and above `threshold` (toggling only `LazyBlock.virtualize`) so live growing lists never remount existing items when crossing `threshold`. */
   stableChunks?: boolean
@@ -432,6 +783,7 @@ export function VirtualChunkList<T>({
     const nearBottom = chunkIdx >= chunks.length - 2
     const initiallyNear =
       !virtualize ||
+      initialAnchor === 'all' ||
       (initialAnchor === 'both'
         ? nearTop || nearBottom
         : initialAnchor === 'bottom'
@@ -574,5 +926,8 @@ export function useWindowTrimmer(store: TimelineStore, getRoot: () => Element | 
 export function memoryPressure(level: 'warning' | 'critical') {
   const next = level === 'critical' || threadMemory.level === 'critical' ? 'critical' : 'warning'
   clearDiffMemo()
+  if (next === 'critical') {
+    threadMemory.imageDims.clear()
+  }
   threadMemory.setLevel(next)
 }

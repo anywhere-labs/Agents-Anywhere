@@ -14,6 +14,8 @@ export interface ScrollRestState {
   movingOrHeld: boolean
   /** True specifically when pulled into negative top overscroll (`scrollTop < 0`) or holding near the top edge. */
   holdingTop: boolean
+  /** True while a touch or pointer gesture is actively held down on the scroller (even if stationary). */
+  pointerHeld: boolean
 }
 
 export interface ScrollRestMonitor {
@@ -50,6 +52,7 @@ export function createScrollRestMonitor(
     options?.supportsScrollEnd ?? (typeof window !== "undefined" && "onscrollend" in window)
 
   let disposed = false
+  let touchActive = false
   let pointerActive = false
   let moving = false
   let sawTopOverscroll = el.scrollTop < 0
@@ -58,24 +61,28 @@ export function createScrollRestMonitor(
   let lastState: ScrollRestState = {
     movingOrHeld: el.scrollTop < 0,
     holdingTop: el.scrollTop < 0,
+    pointerHeld: false,
   }
 
   const waiters = new Set<() => void>()
 
-  const isAtRest = () => !pointerActive && !moving && el.scrollTop >= 0
+  const isHeld = () => touchActive || pointerActive
+  const isAtRest = () => !isHeld() && !moving && el.scrollTop >= 0
 
   const computeState = (): ScrollRestState => {
+    const held = isHeld()
     const overscrollTop = el.scrollTop < 0
-    const movingOrHeld = pointerActive || moving || overscrollTop
-    const holdingTop = overscrollTop || (pointerActive && el.scrollTop <= 36)
-    return { movingOrHeld, holdingTop }
+    const movingOrHeld = held || moving || overscrollTop
+    const holdingTop = overscrollTop || (held && el.scrollTop <= 36)
+    return { movingOrHeld, holdingTop, pointerHeld: held }
   }
 
   const emitStateIfChanged = () => {
     const next = computeState()
     if (
       next.movingOrHeld !== lastState.movingOrHeld ||
-      next.holdingTop !== lastState.holdingTop
+      next.holdingTop !== lastState.holdingTop ||
+      next.pointerHeld !== lastState.pointerHeld
     ) {
       lastState = next
       options?.onStateChange?.(next)
@@ -162,6 +169,22 @@ export function createScrollRestMonitor(
     markScrollEnded()
   }
 
+  const onTouchStart = () => {
+    if (disposed) return
+    touchActive = true
+    clearQuietTimer()
+    emitStateIfChanged()
+  }
+
+  const onTouchEnd = (ev?: Event) => {
+    if (disposed) return
+    if (!touchActive) return
+    const touches = (ev as TouchEvent | undefined)?.touches
+    if (ev?.type === "touchend" && touches && touches.length > 0) return
+    touchActive = false
+    trySettle()
+  }
+
   const onPointerDown = () => {
     if (disposed) return
     pointerActive = true
@@ -180,11 +203,11 @@ export function createScrollRestMonitor(
   if (nativeScrollEnd) {
     el.addEventListener("scrollend", onScrollEnd, { passive: true })
   }
-  el.addEventListener("touchstart", onPointerDown, { passive: true })
+  el.addEventListener("touchstart", onTouchStart, { passive: true })
   el.addEventListener("pointerdown", onPointerDown, { passive: true })
   if (typeof window !== "undefined") {
-    window.addEventListener("touchend", onPointerUp, { passive: true })
-    window.addEventListener("touchcancel", onPointerUp, { passive: true })
+    window.addEventListener("touchend", onTouchEnd, { passive: true })
+    window.addEventListener("touchcancel", onTouchEnd, { passive: true })
     window.addEventListener("pointerup", onPointerUp, { passive: true })
     window.addEventListener("pointercancel", onPointerUp, { passive: true })
   }
@@ -225,11 +248,11 @@ export function createScrollRestMonitor(
     if (nativeScrollEnd) {
       el.removeEventListener("scrollend", onScrollEnd)
     }
-    el.removeEventListener("touchstart", onPointerDown)
+    el.removeEventListener("touchstart", onTouchStart)
     el.removeEventListener("pointerdown", onPointerDown)
     if (typeof window !== "undefined") {
-      window.removeEventListener("touchend", onPointerUp)
-      window.removeEventListener("touchcancel", onPointerUp)
+      window.removeEventListener("touchend", onTouchEnd)
+      window.removeEventListener("touchcancel", onTouchEnd)
       window.removeEventListener("pointerup", onPointerUp)
       window.removeEventListener("pointercancel", onPointerUp)
     }
