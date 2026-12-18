@@ -14,7 +14,6 @@ import { GlassCapsule } from "../uikit/GlassButtons";
 import { GlassKind, STORAGE_KEY_CUSTOM_LIQUID_GLASS } from "../uikit/GlassMaterial";
 import { GlassTextureLayer } from "../uikit/GlassTextureLayer";
 import { LiquidGlassCircleFrame, LiquidGlassContainer } from "../uikit/LiquidGlassSurface";
-import { SoftEdgeOverlay } from "../uikit/SoftEdgeOverlay";
 
 class SlashCommandItem {
   public readonly name: string;
@@ -101,22 +100,13 @@ export struct ChatComposer {
   }
 
   /**
-   * Compact fixed-height transparent XComponent(TEXTURE) surface covering SoftEdge + Composer +
+   * Compact fixed-height transparent XComponent(TEXTURE) surface covering Composer +
    * Scroll-to-Bottom + Slash Popover + shadows (lifted cleanly above the system keyboard via margin
    * so we never shade pixels hidden behind the keyboard or reallocate EGLSurface during 240ms morph!).
    */
   private bottomLayerHeightVp(): number {
     const safeBase: number = this.keyboardVp > 0 ? 12 : Math.max(12, this.bottomInsetVp);
     return safeBase + 250;
-  }
-
-  private bottomSoftEdgeHeightVp(): number {
-    const safeBase: number = this.keyboardVp > 0 ? 10 : Math.max(12, this.bottomInsetVp);
-    return safeBase + (this.isExpanded() ? 132 : 82);
-  }
-
-  private bottomSoftEdgeSafeInsetVp(): number {
-    return this.keyboardVp > 0 ? 10 : Math.max(12, this.bottomInsetVp);
   }
 
   private currentModel(): ModelOptionItem {
@@ -579,17 +569,8 @@ export struct ChatComposer {
           .margin({ bottom: this.keyboardVp })
       }
 
-      SoftEdgeOverlay({
-        edge: "bottom",
-        totalHeightVp: this.bottomSoftEdgeHeightVp(),
-        safeInsetVp: this.bottomSoftEdgeSafeInsetVp(),
-        safePlateauRatio: 0.34,
-        isDark: this.isDark,
-        backdropSlot: this.backdropSlot,
-        surfaceLayerId: this.bottomLayerId(),
-      })
-        .margin({ bottom: this.keyboardVp })
-
+      // 1:1 iOS (`WebViewPool.swift:233` `bottomEdgeEffect.isHidden = true`) & Android (`ConversationScreen.kt`):
+      // No bottom SoftEdge haze — scrolling content stays crisp right up to and behind the floating Composer glass.
       Column({ space: 8 }) {
         // Floating Scroll-to-Bottom Liquid Glass Pill (1:1 iOS `TodoDockPill.swift`)
         if (this.showScrollToBottom) {
