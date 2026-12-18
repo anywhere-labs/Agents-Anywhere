@@ -719,8 +719,9 @@ export const Composer = memo(function Composer({
         }}
       >
         <InputGroup
+          data-composer-shell=""
           className={cn(
-            "@container/composer h-auto overflow-hidden rounded-card transition-shadow has-[[data-slot=input-group-control]:focus-visible]:border-input has-[[data-slot=input-group-control]:focus-visible]:ring-2 has-[[data-slot=input-group-control]:focus-visible]:ring-ring/25",
+            "@container/composer h-auto overflow-hidden rounded-[25px] has-data-[align=block-end]:rounded-[25px] has-data-[align=block-start]:rounded-[25px] transition-shadow has-[[data-slot=input-group-control]:focus-visible]:border-input has-[[data-slot=input-group-control]:focus-visible]:ring-2 has-[[data-slot=input-group-control]:focus-visible]:ring-ring/25",
             FLOATING_SURFACE,
             "group-has-[[data-slot=queue-tray]]/composer-dock:bg-card dark:group-has-[[data-slot=queue-tray]]/composer-dock:bg-card",
             dragging && "ring-2 ring-ring/40"
