@@ -4,6 +4,7 @@ import { ChatComposer, FloatingTopBar } from "../components/ConversationChrome";
 import { SidebarView } from "../components/SidebarView";
 import { AppStore, MainDestination, MergedSessionItem } from "../state/AppStore";
 import { AppMetrics, AppTheme } from "../theme/AppTheme";
+import { LiquidGlassBackdropHub } from "../uikit/LiquidGlassBackdrop";
 import { EmbeddedWebController, EmbeddedWebHost } from "../web/EmbeddedWebHost";
 import { NewSessionView } from "./NewSessionView";
 import { AddDeviceGuideSheet, SasPairingSheet } from "./SasPairingSheet";
@@ -40,19 +41,25 @@ function agentDisplayName(agentId: string): string {
  */
 @Component
 export struct MainShellPage {
-  @StorageLink("aa_store_rev") storeRev: number = 0;
+  @StorageLink("aa_store_rev") @Watch("onThemeOrStoreChanged") storeRev: number = 0;
   @StorageLink("aa_top_inset_vp") topInsetVp: number = 44;
   @StorageLink("aa_bottom_inset_vp") bottomInsetVp: number = 28;
   @StorageLink("aa_keyboard_vp") keyboardVp: number = 0;
   @StorageLink("aa_window_width_vp") windowWidthVp: number = 390;
-  @StorageLink("aa_system_dark") systemDark: boolean = false;
+  @StorageLink("aa_screen_corner_tl") screenCornerTL: number = 44;
+  @StorageLink("aa_screen_corner_tr") screenCornerTR: number = 44;
+  @StorageLink("aa_screen_corner_br") screenCornerBR: number = 44;
+  @StorageLink("aa_screen_corner_bl") screenCornerBL: number = 44;
+  @StorageLink("aa_system_dark") @Watch("onThemeOrStoreChanged") systemDark: boolean = false;
 
   private readonly webBridge: EmbeddedWebController = new EmbeddedWebController();
 
   @State private drawerOpen: boolean = false;
   @State private drawerProgress: number = 0;
   @State private isDraggingDrawer: boolean = false;
+  @State private drawerClosingVisual: boolean = false;
   private dragStartProgress: number = 0;
+  private drawerCloseTimer: number = -1;
 
   @State private webTitle: string = "";
   @State private webSubtitle: string = "";
@@ -71,6 +78,13 @@ export struct MainShellPage {
     new NativeBarAction("panel", "工作区面板", "panel.bottom", false, false),
     new NativeBarAction("more", "更多操作", "ellipsis", false, false),
   ];
+
+  private readonly defaultDriveActions: Array<NativeBarAction> = [
+    new NativeBarAction("drive.new_folder", "新建文件夹", "folder.badge.plus", false, false),
+    new NativeBarAction("drive.upload", "上传", "arrow.up.to.line", false, false),
+  ];
+
+  private density: number = 3.0;
 
   aboutToAppear(): void {
     this.webBridge.onChromeTitle = (title: string, subtitle: string) => {
@@ -91,11 +105,42 @@ export struct MainShellPage {
         new BridgeInsets(this.topInsetVp + 56, this.bottomInsetVp + 82, 0, 0),
       );
       this.webBridge.sendRoute(store.destination);
+      LiquidGlassBackdropHub.getInstance().scheduleSettleCaptures("detail");
     };
+    this.webBridge.onContentVisualUpdate = (isMotion: boolean) => {
+      if (isMotion) {
+        LiquidGlassBackdropHub.getInstance().notifyMotion("detail", 320);
+      } else {
+        LiquidGlassBackdropHub.getInstance().scheduleSettleCaptures("detail");
+      }
+    };
+    LiquidGlassBackdropHub.getInstance().registerHost(
+      "detail",
+      "aa_detail_backdrop",
+      this.getUIContext(),
+      this.isDark(),
+    );
+    try {
+      this.density = Math.max(1.0, this.getUIContext().vp2px(1));
+    } catch (_e) {
+      this.density = 3.0;
+    }
+    LiquidGlassBackdropHub.getInstance().scheduleSettleCaptures("detail");
   }
 
   aboutToDisappear(): void {
+    if (this.drawerCloseTimer >= 0) {
+      clearTimeout(this.drawerCloseTimer);
+      this.drawerCloseTimer = -1;
+    }
+    LiquidGlassBackdropHub.getInstance().unregisterHost("detail", "aa_detail_backdrop");
     this.webBridge.dispose();
+  }
+
+  private onThemeOrStoreChanged(): void {
+    const hub: LiquidGlassBackdropHub = LiquidGlassBackdropHub.getInstance();
+    hub.updateHostTheme("detail", this.isDark());
+    hub.scheduleSettleCaptures("detail");
   }
 
   private isDark(): boolean {
@@ -113,9 +158,26 @@ export struct MainShellPage {
   }
 
   private setDrawerOpen(open: boolean): void {
+    if (this.drawerCloseTimer >= 0) {
+      clearTimeout(this.drawerCloseTimer);
+      this.drawerCloseTimer = -1;
+    }
     this.isDraggingDrawer = false;
+    const wasVisible: boolean = this.drawerProgress > 0.001 || this.drawerOpen;
     this.drawerOpen = open;
     this.drawerProgress = open ? 1.0 : 0.0;
+    if (!open && wasVisible) {
+      // Keep full device corner radius & scrim visible while the 280ms closing slide completes
+      this.drawerClosingVisual = true;
+      this.drawerCloseTimer = setTimeout(() => {
+        this.drawerCloseTimer = -1;
+        if (!this.drawerOpen && !this.isDraggingDrawer) {
+          this.drawerClosingVisual = false;
+        }
+      }, 290);
+    } else {
+      this.drawerClosingVisual = false;
+    }
   }
 
   private currentDestination(): MainDestination {
@@ -133,12 +195,10 @@ export struct MainShellPage {
 
   private resolvedHeaderTitle(): string {
     const dest: MainDestination = this.currentDestination();
-    if (dest.kind === "drive") {
-      return "云盘";
-    }
-    if (dest.kind === "device") {
-      const dev = AppStore.getInstance().deviceById(dest.deviceId);
-      return dev !== null ? dev.name : "设备";
+    // 1:1 iOS `EmbeddedWebPageViewController.swift:1196-1215` & Android `Root.kt:442,475`:
+    // Device and Cloud Drive render their own rich in-page headers and NEVER show a native top title.
+    if (dest.kind === "drive" || dest.kind === "device" || dest.kind === "newSession") {
+      return "";
     }
     if (this.webTitle.length > 0) {
       return this.webTitle;
@@ -171,13 +231,56 @@ export struct MainShellPage {
   }
 
   private resolvedHeaderActions(): Array<NativeBarAction> {
+    const dest: MainDestination = this.currentDestination();
+    if (dest.kind === "newSession") {
+      return [];
+    }
+    if (dest.kind === "device") {
+      // 1:1 iOS `EmbeddedWebPageViewController.swift:1207` & Android `Root.kt:447`:
+      // Top-right merged Liquid Glass pill `[+ 新对话 | 设备设置]`
+      const dev = AppStore.getInstance().deviceById(dest.deviceId);
+      const canCreate: boolean = dev === null || dev.presence === "online";
+      return [
+        new NativeBarAction("device.new_session", "新对话", "plus", false, !canCreate),
+        new NativeBarAction("device.settings", "设备设置", "slider.horizontal.2", false, false),
+      ];
+    }
+    if (dest.kind === "drive") {
+      // 1:1 iOS `EmbeddedWebPageViewController.swift:1227` & Android `Root.kt:479`:
+      // Top-right merged Liquid Glass pill `[新建文件夹 | 上传]`
+      if (this.webActions.length > 0) {
+        return this.webActions;
+      }
+      return this.defaultDriveActions;
+    }
     if (this.webActions.length > 0) {
       return this.webActions;
     }
-    if (this.currentDestination().kind === "chat") {
+    if (dest.kind === "chat") {
       return this.defaultChatActions;
     }
     return [];
+  }
+
+  private userInitial(): string {
+    const u = AppStore.getInstance().user;
+    return u !== null ? u.initials : "A";
+  }
+
+  private isDrawerCardRounded(): boolean {
+    return this.drawerProgress > 0.001 || this.isDraggingDrawer || this.drawerClosingVisual;
+  }
+
+  private drawerCardRadii(): BorderRadiuses {
+    if (!this.isDrawerCardRounded()) {
+      return { topLeft: 0, topRight: 0, bottomLeft: 0, bottomRight: 0 };
+    }
+    return {
+      topLeft: this.screenCornerTL,
+      topRight: this.screenCornerTR,
+      bottomLeft: this.screenCornerBL,
+      bottomRight: this.screenCornerBR,
+    };
   }
 
   private navigateTo(dest: MainDestination): void {
@@ -188,6 +291,7 @@ export struct MainShellPage {
     this.webActions = [];
     this.atBottom = true;
     this.webBridge.sendRoute(dest);
+    LiquidGlassBackdropHub.getInstance().scheduleSettleCaptures("detail");
   }
 
   private async sendChatMessage(): Promise<void> {
@@ -271,23 +375,41 @@ export struct MainShellPage {
   @Builder
   private buildDetailContent() {
     Stack({ alignContent: Alignment.Top }) {
-      EmbeddedWebHost({
-        bridge: this.webBridge,
-        isDark: this.isDark(),
-        topInsetVp: this.topInsetVp + 56,
-        bottomInsetVp: this.currentDestination().kind === "chat" ? this.bottomInsetVp + 82 : this.bottomInsetVp + 16,
-        destinationKey: this.currentDestination().key(),
-      })
-        .visibility(this.currentDestination().kind === "newSession" ? Visibility.Hidden : Visibility.Visible)
+      // Dedicated backdrop host subtree (siblings FloatingTopBar & ChatComposer are excluded from snapshot!)
+      Stack() {
+        EmbeddedWebHost({
+          bridge: this.webBridge,
+          isDark: this.isDark(),
+          topInsetVp: this.topInsetVp + 56,
+          bottomInsetVp: this.currentDestination().kind === "chat" ? this.bottomInsetVp + 82 : this.bottomInsetVp + 16,
+          destinationKey: this.currentDestination().key(),
+        })
+          .visibility(this.currentDestination().kind === "newSession" ? Visibility.Hidden : Visibility.Visible)
 
-      if (this.currentDestination().kind === "newSession") {
-        NewSessionView()
+        if (this.currentDestination().kind === "newSession") {
+          NewSessionView()
+        }
       }
+      .id("aa_detail_backdrop")
+      .width("100%")
+      .height("100%")
+      .onAreaChange((_oldArea: Area, newArea: Area) => {
+        const d: number = Math.max(1.0, this.getUIContext().vp2px(1));
+        const ox: number = typeof newArea.globalPosition.x === "number" ? newArea.globalPosition.x : 0;
+        const oy: number = typeof newArea.globalPosition.y === "number" ? newArea.globalPosition.y : 0;
+        const w: number = typeof newArea.width === "number" ? newArea.width : 0;
+        const h: number = typeof newArea.height === "number" ? newArea.height : 0;
+        LiquidGlassBackdropHub.getInstance().updateHostGeometry("detail", ox, oy, w, h, d);
+        LiquidGlassBackdropHub.getInstance().requestCapture("detail");
+      })
 
       FloatingTopBar({
         title: this.resolvedHeaderTitle(),
         subtitle: this.resolvedHeaderSubtitle(),
-        showWordmark: this.currentDestination().kind === "newSession",
+        showTitle: this.currentDestination().kind === "chat",
+        showWordmark: this.currentDestination().kind === "newSession" && !this.isWideLayout(),
+        showAccountAvatar: this.currentDestination().kind === "newSession" && !this.isWideLayout(),
+        userInitial: this.userInitial(),
         showIdentityMark: this.currentDestination().kind === "chat",
         agentId: this.activeChatSession()?.agent ?? "",
         deviceId: this.currentDestination().deviceId,
@@ -296,14 +418,37 @@ export struct MainShellPage {
         actions: this.resolvedHeaderActions(),
         topInsetVp: this.topInsetVp,
         isDark: this.isDark(),
+        backdropSlot: "detail",
         onToggleSidebar: () => {
           this.setDrawerOpen(!this.drawerOpen);
         },
+        onOpenSettings: () => {
+          this.activeSheet = "settings";
+          this.sheetOpen = true;
+        },
         onTriggerAction: (actionId: string) => {
+          const dest: MainDestination = this.currentDestination();
+          if (actionId === "device.new_session" && dest.kind === "device") {
+            this.navigateTo(MainDestination.newSession(dest.deviceId));
+            return;
+          }
+          if (actionId === "device.settings" && dest.kind === "device") {
+            const dev = AppStore.getInstance().deviceById(dest.deviceId);
+            if (dev !== null) {
+              this.deviceSettingsTarget = dev;
+              this.activeSheet = "deviceSettings";
+              this.sheetOpen = true;
+            }
+            return;
+          }
           if (this.webActions.length > 0) {
             this.webBridge.triggerAction(actionId);
           } else if (actionId === "panel") {
             AppStore.getInstance().showToast("文件、终端与待办面板需连接在线设备");
+          } else if (actionId === "drive.new_folder") {
+            this.webBridge.triggerAction("drive.new_folder");
+          } else if (actionId === "drive.upload") {
+            AppStore.getInstance().showToast("文件与相册上传已就绪");
           } else {
             AppStore.getInstance().showToast("会话菜单操作");
           }
@@ -326,6 +471,7 @@ export struct MainShellPage {
             bottomInsetVp: this.bottomInsetVp,
             keyboardVp: this.keyboardVp,
             isDark: this.isDark(),
+            backdropSlot: "detail",
             onSend: () => {
               this.sendChatMessage();
             },
@@ -412,68 +558,110 @@ export struct MainShellPage {
         .width("100%")
         .height("100%")
       } else {
-        // Underlying Sidebar: hidden when closed so hit-test / accessibility tree never leaks underneath
-        Column() {
-          this.buildSidebar(false)
-        }
-        .width(this.drawerRevealWidth())
-        .height("100%")
-        .visibility(this.drawerProgress > 0.005 ? Visibility.Visible : Visibility.Hidden)
-        .hitTestBehavior(this.drawerProgress > 0.05 ? HitTestMode.Default : HitTestMode.None)
-        .opacity(0.15 + 0.85 * this.drawerProgress)
-        .scale({
-          x: 0.96 + 0.04 * this.drawerProgress,
-          y: 0.96 + 0.04 * this.drawerProgress,
-        })
-        .animation(this.isDraggingDrawer ? null : { duration: 280, curve: Curve.FastOutSlowIn })
-
-        // Slide-over 44vp rounded detail card with continuous finger-tracking PanGesture
+        // Underlying Sidebar: hidden when closed so hit-test / accessibility tree never leaks underneath.
+        // Scales `0.94 -> 1.0` from leading edge with fading background veil (`SidebarDrawer.swift:825`, `AdaptiveSplitShell.kt:631`).
         Stack() {
-          this.buildDetailContent()
+          this.buildSidebar(false)
 
-          if (this.drawerProgress > 0.01) {
+          if (this.drawerProgress < 0.999) {
             Column()
               .width("100%")
               .height("100%")
-              .backgroundColor(this.isDark() ? "#42000000" : "#18000000")
-              .opacity(this.drawerProgress)
-              .onClick(() => {
-                this.setDrawerOpen(false);
-              })
+              .backgroundColor(AppTheme.appBackground(this.isDark()))
+              .opacity(0.5 * (1.0 - this.drawerProgress))
+              .hitTestBehavior(HitTestMode.None)
           }
+        }
+        .width(this.drawerRevealWidth())
+        .height("100%")
+        .visibility(this.isDrawerCardRounded() ? Visibility.Visible : Visibility.Hidden)
+        .hitTestBehavior(this.drawerProgress > 0.05 ? HitTestMode.Default : HitTestMode.None)
+        .animation(null)
+        .scale({
+          x: 0.94 + 0.06 * this.drawerProgress,
+          y: 0.94 + 0.06 * this.drawerProgress,
+          centerX: 0,
+        })
+        .animation(this.isDraggingDrawer ? null : { duration: 280, curve: Curve.FastOutSlowIn })
+
+        // Slide-over detail card: immediately snaps to device's reported full screen corner radii on frame 0
+        // (`SidebarDrawer.swift:787`, `AdaptiveSplitShell.kt:669`), NEVER animates 0->44.
+        Column() {
+          Stack() {
+            this.buildDetailContent()
+
+            // Right-side card overlay scrim & hairline stroke (`SidebarDrawer.swift:856-866`, `UIKitTokens.kt:82,115`)
+            if (this.isDrawerCardRounded()) {
+              Column()
+                .width("100%")
+                .height("100%")
+                .backgroundColor(this.isDark() ? "#26FFFFFF" : "#14000000")
+                .borderRadius(this.drawerCardRadii())
+                .border({
+                  width: 0.8,
+                  color: AppTheme.drawerCardStroke(this.isDark()),
+                })
+                .animation(null)
+                .opacity(this.drawerProgress)
+                .animation(this.isDraggingDrawer ? null : { duration: 280, curve: Curve.FastOutSlowIn })
+                .zIndex(10)
+                .onClick(() => {
+                  this.setDrawerOpen(false);
+                })
+            }
+          }
+          .width("100%")
+          .height("100%")
+          .borderRadius(this.drawerCardRadii())
+          .clip(this.isDrawerCardRounded())
+          .animation(null)
         }
         .width("100%")
         .height("100%")
-        .borderRadius(AppMetrics.SIDEBAR_CARD_CORNER_RADIUS * this.drawerProgress)
-        .clip(true)
-        .border({
-          width: this.drawerProgress > 0.02 ? 0.8 : 0,
-          color: this.drawerProgress > 0.02 ? AppTheme.drawerCardStroke(this.isDark()) : Color.Transparent,
-        })
+        .borderRadius(this.drawerCardRadii())
         .shadow(
-          this.drawerProgress > 0.02
+          this.isDrawerCardRounded()
             ? {
-                radius: 28 * this.drawerProgress,
-                color: this.isDark() ? "#88000000" : "#26000000",
-                offsetX: -6 * this.drawerProgress,
+                radius: Math.round(18 * this.density),
+                color: this.isDark() ? "#78000000" : "#28000000",
+                offsetX: Math.round(-4 * this.density),
                 offsetY: 0,
               }
             : { radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 },
         )
+        .animation(null)
         .translate({ x: this.drawerRevealWidth() * this.drawerProgress })
         .animation(this.isDraggingDrawer ? null : { duration: 280, curve: Curve.FastOutSlowIn })
         .gesture(
           PanGesture({ direction: PanDirection.Horizontal, distance: 12 })
-            .onActionStart(() => {
+            .onActionStart((event: GestureEvent) => {
+              if (!this.drawerOpen && event.offsetX <= 0) {
+                return;
+              }
+              if (this.drawerCloseTimer >= 0) {
+                clearTimeout(this.drawerCloseTimer);
+                this.drawerCloseTimer = -1;
+              }
+              this.drawerClosingVisual = false;
               this.isDraggingDrawer = true;
               this.dragStartProgress = this.drawerProgress;
             })
             .onActionUpdate((event: GestureEvent) => {
+              if (!this.isDraggingDrawer) {
+                if (!this.drawerOpen && event.offsetX <= 0) {
+                  return;
+                }
+                this.isDraggingDrawer = true;
+                this.dragStartProgress = this.drawerProgress;
+              }
               const reveal: number = Math.max(1, this.drawerRevealWidth());
               const next: number = Math.max(0, Math.min(1, this.dragStartProgress + event.offsetX / reveal));
               this.drawerProgress = next;
             })
             .onActionEnd((event: GestureEvent) => {
+              if (!this.isDraggingDrawer) {
+                return;
+              }
               const reveal: number = Math.max(1, this.drawerRevealWidth());
               const velocityX: number = event.velocityX;
               let targetOpen: boolean;
@@ -488,6 +676,9 @@ export struct MainShellPage {
               this.setDrawerOpen(targetOpen);
             })
             .onActionCancel(() => {
+              if (!this.isDraggingDrawer) {
+                return;
+              }
               this.setDrawerOpen(this.drawerProgress >= 0.5);
             }),
         )

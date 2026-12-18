@@ -2,6 +2,7 @@ import { AAWordmark } from "../components/AAWordmark";
 import { AppStore } from "../state/AppStore";
 import { AppTheme } from "../theme/AppTheme";
 import { GlassToastOverlay } from "../uikit/GlassToast";
+import { GlassLabPage } from "./GlassLabPage";
 import { MainShellPage } from "./MainShellPage";
 import { SignInPage } from "./SignInPage";
 
@@ -11,6 +12,7 @@ struct Index {
   @StorageLink("aa_store_rev") storeRev: number = 0;
   @StorageLink("aa_system_dark") systemDark: boolean = false;
   @StorageLink("aa_top_inset_vp") topInsetVp: number = 44;
+  @StorageLink("aa_glass_lab") glassLab: boolean = false;
 
   private isDark(): boolean {
     const _rev: number = this.storeRev;
@@ -35,7 +37,9 @@ struct Index {
 
   build() {
     Stack({ alignContent: Alignment.Top }) {
-      if (!this.isHydrated()) {
+      if (this.glassLab) {
+        GlassLabPage()
+      } else if (!this.isHydrated()) {
         Column({ space: 18 }) {
           AAWordmark({ wordSize: 38, isDark: this.isDark() })
           LoadingProgress()

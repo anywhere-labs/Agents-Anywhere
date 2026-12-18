@@ -57,6 +57,7 @@ export struct ChatComposer {
   @Prop bottomInsetVp: number = 28;
   @Prop keyboardVp: number = 0;
   @Prop isDark: boolean = false;
+  @Prop backdropSlot: string = "";
   @StorageLink("aa_store_rev") storeRev: number = 0;
 
   onSend: () => void = () => {};
@@ -472,6 +473,7 @@ export struct ChatComposer {
       isDark: this.isDark,
       interactive: false,
       fillWidth: true,
+      backdropSlot: this.backdropSlot,
     }) {
       Column({ space: 2 }) {
         ForEach(
@@ -540,8 +542,10 @@ export struct ChatComposer {
       SoftEdgeOverlay({
         edge: "bottom",
         totalHeightVp: this.bottomPad() + (this.isExpanded() ? 132 : 82),
+        safeInsetVp: this.bottomPad(),
         safePlateauRatio: 0.34,
         isDark: this.isDark,
+        backdropSlot: this.backdropSlot,
       })
 
       Column({ space: 8 }) {
@@ -552,6 +556,7 @@ export struct ChatComposer {
             minHeightVp: 36,
             horizontalPadVp: 14,
             interactive: true,
+            backdropSlot: this.backdropSlot,
           }) {
             Row({ space: 5 }) {
               AppSymbol({
@@ -586,6 +591,7 @@ export struct ChatComposer {
               isDark: this.isDark,
               interactive: false,
               fillWidth: true,
+              backdropSlot: this.backdropSlot,
             }) {
               this.buildCardInner()
             }
@@ -617,6 +623,7 @@ export struct ChatComposer {
                 diameter: this.DIAMETER,
                 isDark: this.isDark,
                 emitClick: false,
+                backdropSlot: this.backdropSlot,
               }) {
                 AppSymbol({
                   name: "plus",

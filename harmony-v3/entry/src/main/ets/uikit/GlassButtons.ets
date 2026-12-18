@@ -25,6 +25,8 @@ export struct AppGlassButton {
   @Prop @Watch("syncProminentModifier") compact: boolean = false;
   @Prop fullWidth: boolean = true;
   @Prop staticBackdrop: boolean = true;
+  @Prop backdropSlot: string = "";
+  @Prop frost: number = 0.50;
   onPress: () => void = () => {};
 
   @State private pressed: boolean = false;
@@ -204,6 +206,8 @@ export struct AppGlassButton {
           interactive: !this.isDisabled(),
           fillWidth: this.fullWidth,
           staticBackdrop: this.staticBackdrop,
+          backdropSlot: this.backdropSlot,
+          frost: this.frost,
         }) {
           this.buildLabel()
         }
@@ -235,6 +239,8 @@ export struct AppGlassCircleButton {
   @Prop disabledBtn: boolean = false;
   @Prop isDark: boolean = false;
   @Prop staticBackdrop: boolean = false;
+  @Prop backdropSlot: string = "";
+  @Prop frost: number = 0.50;
   onPress: () => void = () => {};
 
   private resolvedColor(): string {
@@ -250,6 +256,8 @@ export struct AppGlassCircleButton {
       isDark: this.isDark,
       disabledBtn: this.disabledBtn,
       staticBackdrop: this.staticBackdrop,
+      backdropSlot: this.backdropSlot,
+      frost: this.frost,
       onPress: () => {
         this.onPress();
       },
@@ -272,6 +280,8 @@ export struct GlassCapsule {
   @Prop minHeightVp: number = 38;
   @Prop horizontalPadVp: number = 14;
   @Prop interactive: boolean = false;
+  @Prop backdropSlot: string = "";
+  @Prop frost: number = 0.50;
   @BuilderParam content: () => void;
 
   @State private pressed: boolean = false;
@@ -290,6 +300,8 @@ export struct GlassCapsule {
         interactive: this.interactive,
         fillWidth: false,
         staticBackdrop: false,
+        backdropSlot: this.backdropSlot,
+        frost: this.frost,
       }) {
         Row() {
           this.content()

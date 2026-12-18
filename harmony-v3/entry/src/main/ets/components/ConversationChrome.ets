@@ -5,7 +5,7 @@ import { SessionAgentBadge } from "./DeviceStatusIcon";
 import { AppMetrics, AppTheme } from "../theme/AppTheme";
 import { AppGlassCircleButton } from "../uikit/GlassButtons";
 import { GlassKind } from "../uikit/GlassMaterial";
-import { LiquidGlassContainer } from "../uikit/LiquidGlassSurface";
+import { LiquidGlassCircleFrame, LiquidGlassContainer } from "../uikit/LiquidGlassSurface";
 import { SoftEdgeOverlay } from "../uikit/SoftEdgeOverlay";
 
 export { ChatComposer } from "./ChatComposer";
@@ -23,7 +23,10 @@ export { ChatComposer } from "./ChatComposer";
 export struct FloatingTopBar {
   @Prop title: string = "";
   @Prop subtitle: string = "";
+  @Prop showTitle: boolean = true;
   @Prop showWordmark: boolean = false;
+  @Prop showAccountAvatar: boolean = false;
+  @Prop userInitial: string = "A";
   @Prop showIdentityMark: boolean = false;
   @Prop agentId: string = "";
   @Prop deviceId: string = "";
@@ -32,11 +35,19 @@ export struct FloatingTopBar {
   @Prop actions: Array<NativeBarAction> = [];
   @Prop topInsetVp: number = 44;
   @Prop isDark: boolean = false;
+  @Prop backdropSlot: string = "";
 
   onToggleSidebar: () => void = () => {};
   onTriggerAction: (actionId: string) => void = () => {};
+  onOpenSettings: () => void = () => {};
 
   private symbolName(symbol: string): string {
+    if (symbol === "slider.horizontal.2" || symbol === "sliders.horizontal") {
+      return symbol;
+    }
+    if (symbol === "folder.badge.plus" || symbol === "arrow.up.to.line") {
+      return symbol;
+    }
     if (symbol.includes("plus")) {
       return "plus";
     }
@@ -46,7 +57,7 @@ export struct FloatingTopBar {
     if (symbol.includes("share")) {
       return "square.and.arrow.up";
     }
-    if (symbol.includes("gear") || symbol.includes("slider")) {
+    if (symbol.includes("gear")) {
       return "gearshape";
     }
     if (symbol.includes("terminal")) {
@@ -86,9 +97,11 @@ export struct FloatingTopBar {
       SoftEdgeOverlay({
         edge: "top",
         totalHeightVp: this.topInsetVp + AppMetrics.TOOLBAR_HEIGHT + AppMetrics.TOP_EDGE_SKIRT,
+        safeInsetVp: this.topInsetVp,
         safePlateauRatio:
-          (this.topInsetVp + 8) / (this.topInsetVp + AppMetrics.TOOLBAR_HEIGHT + AppMetrics.TOP_EDGE_SKIRT),
+          this.topInsetVp / (this.topInsetVp + AppMetrics.TOOLBAR_HEIGHT + AppMetrics.TOP_EDGE_SKIRT),
         isDark: this.isDark,
+        backdropSlot: this.backdropSlot,
       })
 
       Row({ space: 10 }) {
@@ -98,6 +111,7 @@ export struct FloatingTopBar {
             iconSize: AppMetrics.TOOLBAR_ICON_SIZE,
             diameter: AppMetrics.TOOLBAR_BUTTON_DIAMETER,
             isDark: this.isDark,
+            backdropSlot: this.backdropSlot,
             onPress: () => this.onToggleSidebar(),
           })
         }
@@ -105,7 +119,7 @@ export struct FloatingTopBar {
         if (this.showWordmark) {
           AAWordmark({ wordSize: 24, isDark: this.isDark })
             .layoutWeight(1)
-        } else {
+        } else if (this.showTitle) {
           Row({ space: 9 }) {
             if (this.showIdentityMark && this.agentId.length > 0) {
               SessionAgentBadge({
@@ -139,9 +153,32 @@ export struct FloatingTopBar {
           }
           .layoutWeight(1)
           .alignItems(VerticalAlign.Center)
+        } else {
+          // Device & Cloud Drive pages render their own in-page header (1:1 iOS `syncTitleView(nil)`)
+          Blank()
         }
 
-        if (this.actions.length === 1) {
+        if (this.showAccountAvatar) {
+          LiquidGlassCircleFrame({
+            diameter: AppMetrics.TOOLBAR_BUTTON_DIAMETER,
+            isDark: this.isDark,
+            backdropSlot: this.backdropSlot,
+            onPress: () => this.onOpenSettings(),
+          }) {
+            Column() {
+              Text(this.userInitial)
+                .fontSize(14)
+                .fontWeight(600)
+                .fontColor(AppTheme.primaryControlForeground(this.isDark))
+            }
+            .width(34)
+            .height(34)
+            .borderRadius(17)
+            .backgroundColor(AppTheme.primaryControlBackground(this.isDark))
+            .justifyContent(FlexAlign.Center)
+            .alignItems(HorizontalAlign.Center)
+          }
+        } else if (this.actions.length === 1) {
           AppGlassCircleButton({
             iconSymbol: this.symbolName(this.actions[0].symbol),
             iconSize: 20,
@@ -149,6 +186,7 @@ export struct FloatingTopBar {
             iconColor: this.actions[0].destructive ? AppTheme.danger(this.isDark) : "",
             disabledBtn: this.actions[0].disabled,
             isDark: this.isDark,
+            backdropSlot: this.backdropSlot,
             onPress: () => this.onTriggerAction(this.actions[0].id),
           })
         } else if (this.actions.length > 1) {
@@ -158,6 +196,7 @@ export struct FloatingTopBar {
             isDark: this.isDark,
             interactive: true,
             fillWidth: false,
+            backdropSlot: this.backdropSlot,
           }) {
             Row({ space: 4 }) {
               this.buildGroupActionButtons()

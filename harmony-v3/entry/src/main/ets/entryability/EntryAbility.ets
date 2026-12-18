@@ -1,6 +1,6 @@
 import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from "@kit.AbilityKit";
 import { hilog } from "@kit.PerformanceAnalysisKit";
-import { KeyboardAvoidMode, uiMaterial, window } from "@kit.ArkUI";
+import { display, KeyboardAvoidMode, uiMaterial, window } from "@kit.ArkUI";
 import { hdsMaterial } from "@kit.UIDesignKit";
 import { webview } from "@kit.ArkWeb";
 import { AppStore } from "../state/AppStore";
@@ -44,12 +44,22 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate<number>("aa_bottom_inset_vp", 28);
     AppStorage.setOrCreate<number>("aa_keyboard_vp", 0);
     AppStorage.setOrCreate<number>("aa_window_width_vp", 390);
+    AppStorage.setOrCreate<number>("aa_screen_corner_tl", 44);
+    AppStorage.setOrCreate<number>("aa_screen_corner_tr", 44);
+    AppStorage.setOrCreate<number>("aa_screen_corner_br", 44);
+    AppStorage.setOrCreate<number>("aa_screen_corner_bl", 44);
     AppStorage.setOrCreate<number>("aa_store_rev", 0);
 
-    const previewFlag: boolean = want.parameters !== undefined && want.parameters["debugPreview"] === "1";
-    const previewThemeRaw: Object | undefined =
-      previewFlag && want.parameters !== undefined ? want.parameters["debugTheme"] : undefined;
+    const glassLabFlag: boolean = want.parameters !== undefined && want.parameters["debugGlassLab"] === "1";
+    const previewThemeRaw: Object | undefined = want.parameters !== undefined ? want.parameters["debugTheme"] : undefined;
     const previewTheme: string = typeof previewThemeRaw === "string" ? previewThemeRaw : "";
+    const frostRaw: Object | undefined = want.parameters !== undefined ? want.parameters["debugFrost"] : undefined;
+    const frostParsed: number = typeof frostRaw === "string" ? parseFloat(frostRaw) : 0.5;
+    AppStorage.setOrCreate<boolean>("aa_glass_lab", glassLabFlag);
+    AppStorage.setOrCreate<boolean>("aa_glass_lab_dark", previewTheme === "light" ? false : (previewTheme === "dark" ? true : isDark));
+    AppStorage.setOrCreate<number>("aa_glass_lab_frost", isNaN(frostParsed) ? 0.5 : frostParsed);
+
+    const previewFlag: boolean = want.parameters !== undefined && want.parameters["debugPreview"] === "1";
     const store: AppStore = AppStore.getInstance();
     store.onThemeChanged = () => {
       this.applySystemBarStyle();
@@ -102,6 +112,7 @@ export default class EntryAbility extends UIAbility {
     }
 
     this.syncSafeAreas(win);
+    this.syncDisplayCorners(win);
     this.applySystemBarStyle();
 
     try {
@@ -123,6 +134,7 @@ export default class EntryAbility extends UIAbility {
       } catch (_e) {
         // Ignore
       }
+      this.syncDisplayCorners(win);
     });
     win.on("keyboardHeightChange", (heightPx: number) => {
       try {
@@ -146,6 +158,69 @@ export default class EntryAbility extends UIAbility {
     } catch (_e) {
       // Keep defaults
     }
+  }
+
+  /**
+   * Queries the device's physical display rounded-corner radii (`display.getRoundedCorner()`, API 23+)
+   * with fallback to `window.getWindowCornerRadius()` and `44vp` when running on virtual/emulator displays.
+   */
+  private syncDisplayCorners(win: window.Window): void {
+    let tl: number = 0;
+    let tr: number = 0;
+    let br: number = 0;
+    let bl: number = 0;
+    try {
+      const uiCtx = win.getUIContext();
+      const disp: display.Display = display.getDefaultDisplaySync();
+      const corners: Array<display.RoundedCorner> = disp.getRoundedCorner();
+      for (let i = 0; i < corners.length; i++) {
+        const rc: display.RoundedCorner = corners[i];
+        const rVp: number = rc.radius > 0 ? uiCtx.px2vp(rc.radius) : 0;
+        if (rc.type === display.CornerType.TOP_LEFT) {
+          tl = rVp;
+        } else if (rc.type === display.CornerType.TOP_RIGHT) {
+          tr = rVp;
+        } else if (rc.type === display.CornerType.BOTTOM_RIGHT) {
+          br = rVp;
+        } else if (rc.type === display.CornerType.BOTTOM_LEFT) {
+          bl = rVp;
+        }
+      }
+    } catch (_e) {
+      // Fallback below
+    }
+    if (tl <= 0 && tr <= 0 && br <= 0 && bl <= 0) {
+      try {
+        const winR: number = win.getWindowCornerRadius();
+        if (winR > 0) {
+          tl = winR;
+          tr = winR;
+          br = winR;
+          bl = winR;
+        }
+      } catch (_e2) {
+        // Fallback below
+      }
+    }
+    if (tl <= 0 && tr <= 0 && br <= 0 && bl <= 0) {
+      tl = 44;
+      tr = 44;
+      br = 44;
+      bl = 44;
+    }
+    AppStorage.setOrCreate<number>("aa_screen_corner_tl", tl);
+    AppStorage.setOrCreate<number>("aa_screen_corner_tr", tr);
+    AppStorage.setOrCreate<number>("aa_screen_corner_br", br);
+    AppStorage.setOrCreate<number>("aa_screen_corner_bl", bl);
+    hilog.info(
+      LOG_DOMAIN,
+      LOG_TAG,
+      "Display rounded corners (vp): tl=%{public}f tr=%{public}f br=%{public}f bl=%{public}f",
+      tl,
+      tr,
+      br,
+      bl,
+    );
   }
 
   public onConfigurationUpdate(newConfig: Configuration): void {

@@ -7,6 +7,7 @@ import { DeviceStatusIcon, SessionAgentBadge } from "./DeviceStatusIcon";
 import { SoftEdgeOverlay } from "./SoftEdgeOverlay";
 import { AppStore, MainDestination, MergedSessionItem } from "../state/AppStore";
 import { AppMetrics, AppTheme } from "../theme/AppTheme";
+import { LiquidGlassBackdropHub } from "../uikit/LiquidGlassBackdrop";
 import { LiquidGlassCircleFrame } from "../uikit/LiquidGlassSurface";
 
 class SidebarProjectGroup {
@@ -111,6 +112,11 @@ export struct SidebarView {
   @State private filterDeviceId: string = "all";
   @State private filterAgentId: string = "all";
   @State private drillDeviceId: string = "";
+  @State private homeScrollYVp: number = 0;
+  @State private drillScrollYVp: number = 0;
+
+  private readonly homeScroller: Scroller = new Scroller();
+  private readonly drillScroller: Scroller = new Scroller();
 
   onSelectDestination: (dest: MainDestination) => void = () => {};
   onOpenSettings: () => void = () => {};
@@ -118,10 +124,33 @@ export struct SidebarView {
   onOpenDeviceSettings: (device: ListDevicesResponseDeviceRecord) => void = () => {};
   onOpenPairing: (device: ListDevicesResponseDeviceRecord) => void = () => {};
 
+  aboutToAppear(): void {
+    LiquidGlassBackdropHub.getInstance().registerHost(
+      "sidebar",
+      "aa_sidebar_backdrop",
+      this.getUIContext(),
+      this.isDark(),
+    );
+    LiquidGlassBackdropHub.getInstance().scheduleSettleCaptures("sidebar");
+  }
+
+  aboutToDisappear(): void {
+    LiquidGlassBackdropHub.getInstance().unregisterHost("sidebar", "aa_sidebar_backdrop");
+  }
+
   private isDark(): boolean {
     const _r: number = this.storeRev;
     const _s: boolean = this.systemDark;
     return AppStore.getInstance().isDarkEffective();
+  }
+
+  /** Exact `SidebarEdgePolicy` (`android-v3/SoftEdge.kt:155-174`): ramps 0 -> 1 over first 12vp scroll. */
+  private sidebarEdgeAlpha(): number {
+    const y: number = this.drillDeviceId.length > 0 ? this.drillScrollYVp : this.homeScrollYVp;
+    if (y <= 0.5) {
+      return 0.0;
+    }
+    return Math.max(0.0, Math.min(1.0, y / 12.0));
   }
 
   private surfaceBg(): string {
@@ -913,7 +942,7 @@ export struct SidebarView {
 
   @Builder
   private buildHomePane() {
-    Scroll() {
+    Scroll(this.homeScroller) {
       Column({ space: 2 }) {
         // 1. Top Primary Group (`+ 新对话` outlined capsule + `云盘`)
         this.buildNewConversationCapsule("")
@@ -1161,13 +1190,21 @@ export struct SidebarView {
     .height("100%")
     .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.Spring)
+    .onDidScroll((_xOffset: number, _yOffset: number) => {
+      try {
+        this.homeScrollYVp = Math.max(0, this.homeScroller.currentOffset().yOffset);
+      } catch (_e) {
+        // ignore
+      }
+      LiquidGlassBackdropHub.getInstance().notifyMotion("sidebar", 240);
+    })
   }
 
   // MARK: - Pane 2: Encrypted Device Drill-Down Pane (1:1 `SidebarView.swift:543`)
 
   @Builder
   private buildEncryptedDrillPane() {
-    Scroll() {
+    Scroll(this.drillScroller) {
       Column({ space: 4 }) {
         // Muted full-width `← 返回工作台` capsule row (NO grey pill, NO top-right gear!)
         Row({ space: 10 }) {
@@ -1361,6 +1398,14 @@ export struct SidebarView {
     .height("100%")
     .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.Spring)
+    .onDidScroll((_xOffset: number, _yOffset: number) => {
+      try {
+        this.drillScrollYVp = Math.max(0, this.drillScroller.currentOffset().yOffset);
+      } catch (_e) {
+        // ignore
+      }
+      LiquidGlassBackdropHub.getInstance().notifyMotion("sidebar", 240);
+    })
   }
 
   build() {
@@ -1390,17 +1435,30 @@ export struct SidebarView {
           )
         }
       }
+      .id("aa_sidebar_backdrop")
       .width("100%")
       .height("100%")
       .clip(true)
+      .onAreaChange((_oldArea: Area, newArea: Area) => {
+        const d: number = Math.max(1.0, this.getUIContext().vp2px(1));
+        const ox: number = typeof newArea.globalPosition.x === "number" ? newArea.globalPosition.x : 0;
+        const oy: number = typeof newArea.globalPosition.y === "number" ? newArea.globalPosition.y : 0;
+        const w: number = typeof newArea.width === "number" ? newArea.width : 0;
+        const h: number = typeof newArea.height === "number" ? newArea.height : 0;
+        LiquidGlassBackdropHub.getInstance().updateHostGeometry("sidebar", ox, oy, w, h, d);
+        LiquidGlassBackdropHub.getInstance().requestCapture("sidebar");
+      })
 
-      // Top soft edge blur + floating `AAWordmark(24)` (1:1 iOS `.scrollEdgeEffectStyle(.soft)`)
+      // Top dual-scale `.soft` edge blur + floating `AAWordmark(24)` (`SidebarEdgePolicy`: 0 alpha at scrollY=0!)
       SoftEdgeOverlay({
         edge: "top",
-        totalHeightVp: this.topInsetVp + 66,
-        safePlateauRatio: 0.56,
+        totalHeightVp: this.topInsetVp + 59,
+        safeInsetVp: this.topInsetVp + 36,
+        safePlateauRatio: 0.62,
         isDark: this.isDark(),
         surfaceHex: this.surfaceBg(),
+        backdropSlot: "sidebar",
+        visibilityAlpha: this.sidebarEdgeAlpha(),
       })
 
       Row() {
@@ -1439,6 +1497,7 @@ export struct SidebarView {
           LiquidGlassCircleFrame({
             diameter: AppMetrics.TOOLBAR_BUTTON_DIAMETER,
             isDark: this.isDark(),
+            backdropSlot: "sidebar",
             onPress: () => {
               this.onOpenSettings();
             },

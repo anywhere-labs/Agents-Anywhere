@@ -7,6 +7,7 @@
   "license": "MIT",
   "dependencies": {
     "@aa/core": "file:../core",
-    "meshcall": "file:../vendor/meshcall-arkts/meshcall"
+    "meshcall": "file:../vendor/meshcall-arkts/meshcall",
+    "libliquid_glass.so": "file:./src/main/cpp/types/libliquid_glass"
   }
 }

@@ -1,0 +1,6 @@
+{
+  "name": "libliquid_glass.so",
+  "types": "./Index.d.ts",
+  "version": "1.0.0",
+  "description": "Native GLES 3.00 / C++ Liquid Glass dual-layer refraction and Gaussian blur engine."
+}

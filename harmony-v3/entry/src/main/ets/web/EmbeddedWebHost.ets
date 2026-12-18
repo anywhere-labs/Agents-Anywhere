@@ -175,6 +175,7 @@ export class EmbeddedWebController {
   public onChromeActions: (actions: Array<NativeBarAction>) => void = () => {};
   public onScrollAtBottom: (atBottom: boolean) => void = () => {};
   public onWebReady: () => void = () => {};
+  public onContentVisualUpdate: (isMotion: boolean) => void = () => {};
 
   public constructor() {
     this.outbound = new BridgeOutboundQueue((payloadJson: string) => {
@@ -228,6 +229,20 @@ export class EmbeddedWebController {
       this.webController.runJavaScript(cssScript);
     } catch (_e) {
       // Ignored before web page finishes first load; re-applied in onPageEnd.
+    }
+  }
+
+  public installScrollTickObserver(): void {
+    const script: string =
+      "(function(){if(window.__aaHmScrollHook)return;window.__aaHmScrollHook=true;" +
+      "var scheduled=false;function tick(){scheduled=false;if(window.AndroidAA&&window.AndroidAA.postMessage){" +
+      "try{window.AndroidAA.postMessage(JSON.stringify({v:3,type:'ui.scroll_tick'}));}catch(e){}}}" +
+      "window.addEventListener('scroll',function(){if(!scheduled){scheduled=true;requestAnimationFrame(tick);}},{passive:true,capture:true});" +
+      "})();";
+    try {
+      this.webController.runJavaScript(script);
+    } catch (_e) {
+      // Ignore if web page not ready yet
     }
   }
 
@@ -445,6 +460,11 @@ export class EmbeddedWebController {
     if (msgType === "scroll_state") {
       const atBottom: boolean = obj.get("at_bottom")?.asBool() ?? true;
       this.onScrollAtBottom(atBottom);
+      this.onContentVisualUpdate(true);
+      return;
+    }
+    if (msgType === "ui.scroll_tick") {
+      this.onContentVisualUpdate(true);
       return;
     }
     if (msgType === "haptic") {
@@ -752,7 +772,7 @@ export struct EmbeddedWebHost {
 
   build() {
     Stack() {
-      Web({ src: EMBED_ENTRY_URL, controller: this.bridge.webController })
+      Web({ src: EMBED_ENTRY_URL, controller: this.bridge.webController, renderMode: RenderMode.SYNC_RENDER })
         .javaScriptAccess(true)
         .domStorageAccess(true)
         .fileAccess(false)
@@ -790,12 +810,24 @@ export struct EmbeddedWebHost {
         .onPageEnd(() => {
           const store: AppStore = AppStore.getInstance();
           this.bridge.applyCanvasBackground(store.isDarkEffective());
+          this.bridge.installScrollTickObserver();
           this.bridge.sendTheme(
             store.isDarkEffective(),
             store.locale,
             new BridgeInsets(this.topInsetVp, this.bottomInsetVp, 0, 0),
           );
           this.bridge.sendRoute(store.destination);
+          this.bridge.onContentVisualUpdate(false);
+        })
+        .onScroll((_event) => {
+          this.bridge.onContentVisualUpdate(true);
+        })
+        .onTouch((event: TouchEvent) => {
+          if (event.type === TouchType.Move) {
+            this.bridge.onContentVisualUpdate(true);
+          } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+            this.bridge.onContentVisualUpdate(true);
+          }
         })
         .onErrorReceive((event) => {
           if (event !== undefined) {

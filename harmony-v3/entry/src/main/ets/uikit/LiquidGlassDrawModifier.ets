@@ -1,15 +1,16 @@
 import { common2D, drawing } from "@kit.ArkGraphics2D";
+import { image } from "@kit.ImageKit";
 import { lookupLiquidGlassRim, RimTexture, RimVariant } from "./LiquidGlassRimCache";
 
 /**
- * Native ArkUI `DrawModifier` (`drawBehind`) renderer for Android-verified Liquid Glass optics:
- * - Reads exact physical pixel canvas dimensions from `drawContext.sizeInPixel` (100% immune to
- *   `.overlay(Image)` height-stretch bugs and initial placeholder dimensions!).
- * - Renders real finger-position radial press highlight (`drawing.ShaderEffect.createRadialGradient`)
- *   matching `android-v3/ui-kit/Glass.kt:379-412`.
- * - Renders the cached native-resolution 9-patch `RIM_COMBINED_AGSL` / `RIM_SPEC_AGSL` / `RIM_HAIR_AGSL`
- *   optical rim via `Canvas.drawImageNine` (`2R` fixed caps -> 0/255 error) or `Canvas.drawImageRect`.
+ * Native ArkUI `DrawModifier` (`drawBehind`) renderer for Liquid Glass optics:
+ * 1. Live full-resolution refracted & dual-layer blurred interior (`interiorPixelMap` from
+ *    `libliquid_glass.so` GLSL ES 3.00 / C++ port of `liquid-glass.md` + `Interior.agsl`).
+ * 2. Local finger-position radial press highlight (`drawing.ShaderEffect.createRadialGradient`).
+ * 3. Cached native-resolution 9-patch `RIM_COMBINED_AGSL` / `RIM_SPEC` / `RIM_HAIR` contour
+ *    via `Canvas.drawImageNine` (`2R` fixed caps -> 0/255 error) or `Canvas.drawImageRect`.
  *
+ * Foreground icons and text are drawn LAST by ArkUI on top of `drawBehind`.
  * Note: Per ArkUI SDK `common.d.ts:5761`, each `DrawModifier` instance binds to a single component.
  */
 export class LiquidGlassDrawModifier extends DrawModifier {
@@ -21,6 +22,7 @@ export class LiquidGlassDrawModifier extends DrawModifier {
   public pressProgress: number = 0;
   public touchXvp: number = -1;
   public touchYvp: number = -1;
+  public interiorPixelMap: image.PixelMap | null = null;
 
   private readonly glowBrush: drawing.Brush = new drawing.Brush();
 
@@ -45,6 +47,11 @@ export class LiquidGlassDrawModifier extends DrawModifier {
     if (changed) {
       this.invalidate();
     }
+  }
+
+  public setInteriorPixelMap(pm: image.PixelMap | null): void {
+    this.interiorPixelMap = pm;
+    this.invalidate();
   }
 
   public setPress(progress: number, touchXvp: number, touchYvp: number): void {
@@ -80,12 +87,17 @@ export class LiquidGlassDrawModifier extends DrawModifier {
     canvas.save();
     canvas.clipRoundRect(new drawing.RoundRect(dst, rPx, rPx), drawing.ClipOp.INTERSECT, true);
 
-    // 1. Local radial finger-position press highlight (`Glass.kt:379-412`)
+    // 1. Live full-resolution refracted `sharp` + unrefracted `wide` + 3-line channel mix + tone curve
+    if (this.interiorPixelMap !== null) {
+      canvas.drawImageRect(this.interiorPixelMap, dst);
+    }
+
+    // 2. Local radial finger-position press highlight
     if (this.pressProgress > 0.005) {
       this.drawLocalPressGlow(canvas, w, h);
     }
 
-    // 2. Native-resolution 9-patch / exact `RIM_COMBINED_AGSL` / `RIM_SPEC` / `RIM_HAIR`
+    // 3. Native-resolution 9-patch / exact `Rim.agsl` specular highlight & hairline contour
     const rim: RimTexture | null = lookupLiquidGlassRim(
       w,
       h,
