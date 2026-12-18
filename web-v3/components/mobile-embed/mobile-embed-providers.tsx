@@ -351,6 +351,8 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
         ...(msg.paired !== undefined ? { paired: msg.paired } : {}),
         ...(msg.me !== undefined ? { me: msg.me } : {}),
         ...(msg.user_id !== undefined ? { user_id: msg.user_id } : {}),
+        ...(msg.is_shared !== undefined ? { is_shared: Boolean(msg.is_shared) } : {}),
+        ...(msg.shared_owner_name !== undefined ? { shared_owner_name: msg.shared_owner_name } : {}),
         ...(Array.isArray(msg.devices) ? { devices: msg.devices } : {}),
       }
       if (typeof nextRoute.user_id === "string" && nextRoute.user_id.trim()) {

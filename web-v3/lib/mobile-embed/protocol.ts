@@ -96,6 +96,10 @@ export interface BridgeRoute {
   paired?: boolean
   me?: string
   user_id?: string
+  /** True when the active device is shared with the current user (collaborator view). */
+  is_shared?: boolean
+  /** Display name of the device owner when `is_shared` is true. */
+  shared_owner_name?: string
   devices?: DeviceRecord[]
 }
 

@@ -410,10 +410,10 @@ function UserTurn({
 
   const long = isMobileEmbed ? mobileFoldMetrics.long : desktopHeuristicLong || desktopMeasuredLong
   const isSingleLine = !hasExplicitNewline && !long && singleLine
-  const fromOtherUser = Boolean(env.isOtherUser?.(message.author, message.author_user_id))
+  const fromOtherUser = !outgoing && Boolean(env.isOtherUser?.(message.author, message.author_user_id))
   const align: 'start' | 'end' = fromOtherUser ? 'start' : 'end'
   const authorName =
-    !message.author && !message.author_platform && !message.author_user_id && !message.author_name
+    !fromOtherUser && !message.author && !message.author_platform && !message.author_user_id && !message.author_name
       ? null
       : env.whoIs
         ? env.whoIs(message.author ?? '', message.author_platform, message.author_user_id, message.author_name)
@@ -818,7 +818,7 @@ function AgentTurn({
 }) {
   const env = useThreadEnv()
   const { t } = useI18n()
-  const segments = useMemo(() => segmentsOf(turn.items), [turn.items])
+  const segments = useMemo(() => segmentsOf(turn.items, turn.outgoingSteers), [turn.items, turn.outgoingSteers])
   const ctx = useMemo<StepContext>(() => ({ ...base, subagentSteps: turn.sub }), [base, turn.sub])
   const assistant = turn.items.filter((m): m is AssistantMessage => m.role === 'assistant')
   const lastItem = assistant.at(-1)
@@ -907,7 +907,7 @@ function AgentTurn({
               content = <Compaction key={s.key} part={s.message.parts[0] as CompactPart} />
               break
             case 'steer': {
-              content = <UserTurn key={s.key} message={s.message} steer />
+              content = <UserTurn key={s.key} message={s.message} steer outgoing={s.outgoing} />
               break
             }
           }

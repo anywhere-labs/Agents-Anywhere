@@ -2226,6 +2226,7 @@ export default function SessionWorkspacePage() {
   const myId = activeAccount?.user.id
   const myPub = clientIdentity?.publicKey
   const sharedDevice = Boolean(device && isSharedDevice(device))
+  const sharedOwnerName = sharedDevice ? (device?.owner_display_name ?? null) : null
   const currentAuthorPlatform = useMemo(() => detectClientAuthorPlatform(), [])
   const threadEnv = useMemo<ThreadEnv>(
     () => ({
@@ -2240,6 +2241,8 @@ export default function SessionWorkspacePage() {
           myUserId: myId,
           myClientId: clientIdentity?.clientId,
           myPublicKey: myPub,
+          isSharedDevice: sharedDevice,
+          sharedOwnerName,
           t,
         }),
       isOtherUser: (author, authorUserId) =>
@@ -2350,7 +2353,7 @@ export default function SessionWorkspacePage() {
           : undefined,
       isLocalDevice: Boolean(device?.is_local || isLocalDevice(deviceId)),
     }),
-    [call, canFork, canRewind, clientIdentity?.clientId, copy, currentAuthorPlatform, cwd, device?.is_local, deviceId, forkAt, imageRefreshEpoch, isLocalDevice, lockedByOtherWriter, myId, myName, myPub, providerUnavailable, router, runRewind, sessionId, sessionMetaAgent, sessionMetaCwd, sessionMetaId, sessionMetaTitle, sharedDevice, store, t, tunnelDevice, tunnelManager]
+    [call, canFork, canRewind, clientIdentity?.clientId, copy, currentAuthorPlatform, cwd, device?.is_local, deviceId, forkAt, imageRefreshEpoch, isLocalDevice, lockedByOtherWriter, myId, myName, myPub, providerUnavailable, router, runRewind, sessionId, sessionMetaAgent, sessionMetaCwd, sessionMetaId, sessionMetaTitle, sharedDevice, sharedOwnerName, store, t, tunnelDevice, tunnelManager]
   )
 
   // Lazy on-demand slash command catalog: `watchSession` subscribes with `include_commands: false` so initial

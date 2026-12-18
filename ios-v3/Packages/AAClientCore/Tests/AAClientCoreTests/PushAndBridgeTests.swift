@@ -280,6 +280,25 @@ private actor FakePushRegistrar: PushTokenRegistrar {
     )).toJSONValue()
     #expect(providersRoute["kind"]?.stringValue == "providers")
     #expect(providersRoute["user_id"]?.stringValue == "usr_123")
+    #expect(providersRoute["is_shared"] == nil)
+
+    let sharedChatRoute = NativeToWebMessage.chromeRoute(BridgeRoute(
+        kind: "chat",
+        deviceID: "dev_shared",
+        sessionID: "claude:s1",
+        userID: "usr_collab",
+        isShared: true,
+        sharedOwnerName: "Alice"
+    )).toJSONValue()
+    #expect(sharedChatRoute["is_shared"]?.boolValue == true)
+    #expect(sharedChatRoute["shared_owner_name"]?.stringValue == "Alice")
+
+    // Backward-compatibility: legacy BridgeRoute JSON without `is_shared` / `shared_owner_name` decodes cleanly.
+    let legacyRouteData = Data(#"{"kind":"chat","device_id":"dev_1","session_id":"s1","user_id":"usr_1"}"#.utf8)
+    let decodedLegacy = try? JSONDecoder().decode(BridgeRoute.self, from: legacyRouteData)
+    #expect(decodedLegacy?.kind == "chat")
+    #expect(decodedLegacy?.isShared == nil)
+    #expect(decodedLegacy?.sharedOwnerName == nil)
 
     let prefsMsg = NativeToWebMessage.chromePrefs([
         "detail": .string("normal"),
