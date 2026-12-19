@@ -1302,10 +1302,12 @@ export function checkIdentities({ repoRoot = DEFAULT_REPO_ROOT } = {}) {
     fn(full, fs.readFileSync(full, "utf8"), rel);
   };
 
+  const ALLOWED_STABLE_CHANNELS = new Set(["release", "stable"]);
+
   checkStableFile("connector-v3/src/common/channel.ts", (_, content, rel) => {
     const val = readTsConstString(content, "DEFAULT_APP_CHANNEL");
-    if (val !== null && val !== "stable") {
-      errors.push(`${rel}: DEFAULT_APP_CHANNEL must be "stable" in Stable tree, found "${val}"`);
+    if (val !== null && !ALLOWED_STABLE_CHANNELS.has(val)) {
+      errors.push(`${rel}: DEFAULT_APP_CHANNEL must be "release" (or "stable") in Stable tree, found "${val}"`);
     }
     checkDefaultConstLeaks(rel, content, errors);
   });
@@ -1318,16 +1320,16 @@ export function checkIdentities({ repoRoot = DEFAULT_REPO_ROOT } = {}) {
 
   checkStableFile("server-v3/aa_control/core/channel.py", (_, content, rel) => {
     const val = readPyConstString(content, "DEFAULT_SERVER_CHANNEL");
-    if (val !== null && val !== "stable") {
-      errors.push(`${rel}: DEFAULT_SERVER_CHANNEL must be "stable" in Stable tree, found "${val}"`);
+    if (val !== null && !ALLOWED_STABLE_CHANNELS.has(val)) {
+      errors.push(`${rel}: DEFAULT_SERVER_CHANNEL must be "release" (or "stable") in Stable tree, found "${val}"`);
     }
     checkDefaultConstLeaks(rel, content, errors);
   });
 
   checkStableFile("web-v3/lib/channel.ts", (_, content, rel) => {
     const ch = readTsConstString(content, "DEFAULT_WEB_CHANNEL");
-    if (ch !== null && ch !== "stable") {
-      errors.push(`${rel}: DEFAULT_WEB_CHANNEL must be "stable" in Stable tree, found "${ch}"`);
+    if (ch !== null && !ALLOWED_STABLE_CHANNELS.has(ch)) {
+      errors.push(`${rel}: DEFAULT_WEB_CHANNEL must be "release" (or "stable") in Stable tree, found "${ch}"`);
     }
     const cloudUrl = readTsConstString(content, "DEFAULT_CLOUD_SERVER_URL");
     if (cloudUrl && containsAlphaToken(cloudUrl)) {
@@ -1348,8 +1350,8 @@ export function checkIdentities({ repoRoot = DEFAULT_REPO_ROOT } = {}) {
 
   checkStableFile("desktop-v3/src/main/channel.ts", (_, content, rel) => {
     const val = readTsConstString(content, "DEFAULT_DESKTOP_CHANNEL");
-    if (val !== null && val !== "stable") {
-      errors.push(`${rel}: DEFAULT_DESKTOP_CHANNEL must be "stable" in Stable tree, found "${val}"`);
+    if (val !== null && !ALLOWED_STABLE_CHANNELS.has(val)) {
+      errors.push(`${rel}: DEFAULT_DESKTOP_CHANNEL must be "release" (or "stable") in Stable tree, found "${val}"`);
     }
     checkDefaultConstLeaks(rel, content, errors);
   });
@@ -1417,8 +1419,8 @@ export function checkIdentities({ repoRoot = DEFAULT_REPO_ROOT } = {}) {
 
   checkStableFile("ios-v3/Config/Channel.xcconfig", (_, content, rel) => {
     const kv = parseKeyValueMap(content, ["//"]);
-    if (kv.get("AA_APP_CHANNEL") && kv.get("AA_APP_CHANNEL") !== "stable") {
-      errors.push(`${rel}: AA_APP_CHANNEL must be "stable", found "${kv.get("AA_APP_CHANNEL")}"`);
+    if (kv.get("AA_APP_CHANNEL") && !ALLOWED_STABLE_CHANNELS.has(kv.get("AA_APP_CHANNEL"))) {
+      errors.push(`${rel}: AA_APP_CHANNEL must be "release" (or "stable"), found "${kv.get("AA_APP_CHANNEL")}"`);
     }
     for (const [k, v] of kv.entries()) {
       const leaked = containsAlphaToken(v);
@@ -1440,8 +1442,8 @@ export function checkIdentities({ repoRoot = DEFAULT_REPO_ROOT } = {}) {
 
   checkStableFile("android-v3/channel.properties", (_, content, rel) => {
     const kv = parseKeyValueMap(content, ["#", "!"]);
-    if (kv.get("aa.channel") && kv.get("aa.channel") !== "stable") {
-      errors.push(`${rel}: aa.channel must be "stable", found "${kv.get("aa.channel")}"`);
+    if (kv.get("aa.channel") && !ALLOWED_STABLE_CHANNELS.has(kv.get("aa.channel"))) {
+      errors.push(`${rel}: aa.channel must be "release" (or "stable"), found "${kv.get("aa.channel")}"`);
     }
     if (kv.get("aa.jpushChannel") === "alpha") {
       errors.push(`${rel}: aa.jpushChannel leaked "alpha" into Stable`);
@@ -1456,8 +1458,8 @@ export function checkIdentities({ repoRoot = DEFAULT_REPO_ROOT } = {}) {
 
   checkStableFile("orches-cli/internal/config/channel.go", (_, content, rel) => {
     const val = readGoConstString(content, "DefaultChannel");
-    if (val !== null && val !== "stable") {
-      errors.push(`${rel}: DefaultChannel must be "stable" in Stable tree, found "${val}"`);
+    if (val !== null && !ALLOWED_STABLE_CHANNELS.has(val)) {
+      errors.push(`${rel}: DefaultChannel must be "release" (or "stable") in Stable tree, found "${val}"`);
     }
     checkDefaultConstLeaks(rel, content, errors);
   });
