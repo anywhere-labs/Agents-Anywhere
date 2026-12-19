@@ -11,13 +11,14 @@ change behavior there, then re-vendor. Do not edit the tarballs by hand.
 
 | Tarball | Built from | Source directory |
 | --- | --- | --- |
-| `anywhere-labs-aap-0.1.0.tgz` | `0940eeffed033ac8656a7623409154a2bde5cab1` | `packages/aap-ts` |
-| `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `0940eeffed033ac8656a7623409154a2bde5cab1` | `adapters/acp` |
-| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `0940eeffed033ac8656a7623409154a2bde5cab1` | `adapters/agy` |
-| `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `0940eeffed033ac8656a7623409154a2bde5cab1` | `adapters/claude` |
-| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `0940eeffed033ac8656a7623409154a2bde5cab1` | `adapters/codex` |
-| `anywhere-labs-aap-adapter-pi-0.1.0.tgz` | `0940eeffed033ac8656a7623409154a2bde5cab1` | `adapters/pi` |
+| `anywhere-labs-aap-0.1.0.tgz` | `0c2f636493a193ccf863904c4670cea80dc32442` | `packages/aap-ts` |
+| `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `0c2f636493a193ccf863904c4670cea80dc32442` | `adapters/acp` |
+| `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `0c2f636493a193ccf863904c4670cea80dc32442` | `adapters/agy` |
+| `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `0c2f636493a193ccf863904c4670cea80dc32442` | `adapters/claude` |
+| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `0c2f636493a193ccf863904c4670cea80dc32442` | `adapters/codex` |
+| `anywhere-labs-aap-adapter-pi-0.1.0.tgz` | `0c2f636493a193ccf863904c4670cea80dc32442` | `adapters/pi` |
 
+`0c2f636` (PRs `#25`, `#26`, `#27`) merges: `#25` (`aap-adapter-codex` opt-in desktop App Server handoff via per-thread lock routing, zombie-turn steer recovery fixing `Cannot steer: no active turn to steer` after stopped turns, paginated `model/list`, config-backed default model/effort, atomic `setSelections`, 0-turn rewind header/usage/children cleanup, and anti-silent-privilege-escalation on historical resume); `#26` (`aap-adapter-agy` Connect RPC Sidecar/managed backend support, per-conversation permission mode annotations, and model/thought/rewind fixes; Connector v3 keeps `transport: "acp"` as the default unless `AA_AGY_TRANSPORT=native` is set); and `#27` (`packages/aap-ts` `resetTimelineEpoch` isolating cached/in-flight sends, `aap-adapter-claude` validating 0-turn conversation rewind before `rewindFiles` + reading user/project settings & env defaults + atomic `setSelections` rollback, `aap-adapter-pi` preserving pre-send/0-turn selections across worker respawn + clearing 0-turn/branched usage + per-model thinking levels, and `aap-adapter-acp` isolating historical sessions from new-session defaults + buffering early setup updates + skipping disabled/no-op RPCs + projecting legacy `current_mode_update`/`current_model_update`).
 `0940eef` (PR `#22`) fixes `aap-adapter-codex` `thread/list` to send `modelProviders: []` (with legacy fallback) and raises the refresh cap to 2000 so threads across all Codex model providers are listed; reads Codex's own configured/active providers via `modelProvider/list` (with `config/read` fallback), locks sessions whose recorded `modelProvider` is not configured (`capabilities.send.reason = "model_provider_not_configured"` + optional `ext["codex/*"]` provider metadata while preserving read-only `thread/read` history), and adds the `continue_with_provider` session action that forks history onto a chosen active Codex provider via `thread/fork` and returns `created_session`.
 `909ff3d` (PR `#21`) fixes Windows `npm.cmd` / `npx.cmd` shim resolution in `resolveWindowsCmdShimToJs` (skipping `NPM_PREFIX_JS` / `npm-prefix.js` via a two-pass `SET` + `%*` resolver), maps JSON-RPC `-32602` to `invalid_argument`, adds Windows `cwd` normalization + native `cwd` preservation + cold-start/`fork` `-32002` recovery in `aap-adapter-acp` (Qoder), adds `replayFrom: { type: "start" }` hydration + `auth/status` startup/prompt/empty-reply guards + idempotent `cancelQueued` (CodeBuddy), propagates `_meta["qwen.workflowMode"].available === false` onto `Selection.disabled` with non-500 rejection (Qwen), and handles small-session Pi `compact` cleanly with a benign `{ notice }` and closed standalone turn.
 `5c9e5d3` (PR `#20`) fixes ACP v1 `session/set_config_option` to include `type: "id"` for select-style config options (fixing CodeBuddy CLI `-32602` errors when switching models, issue `#1163`) and advertises & handles reverse `fs/read_text_file` requests in `AcpAgentAdapter` (fixing ACP v1 attachment reading such as Doubao / CodeBuddy, issue `#1083`).
@@ -52,12 +53,12 @@ primary agy acp worker dies", and `24cbd62` "feat(agy): add native AAP v0.1 adap
 SHA-256 of the files:
 
 ```
-988c606d60753189aa8bd67f52774cd25961d13e55819ba707f4e57658c25da5  anywhere-labs-aap-0.1.0.tgz
-ac9384d6ed4481fbfe7aa804cc13165161df1b1a5ef3403dfaef6f4465c8173b  anywhere-labs-aap-adapter-acp-0.1.0.tgz
-caead8885f34911d2d06664e9e2bb19ba85fece6afd4b5ad1f4fd2d8dbdde789  anywhere-labs-aap-adapter-agy-0.1.0.tgz
-37365c2087db0cbe65deacef1d1636ae2e2a4a8fa753adef115a67ed058f2179  anywhere-labs-aap-adapter-claude-0.1.0.tgz
-209e3ad4866d3ae9c16325397f54bec7301fb9d6ae2d250dd35d572cdc79da59  anywhere-labs-aap-adapter-codex-0.1.0.tgz
-22dfde15f0292ab2528cfd1b2daf0d22d57fe0a160ef69afd1efe45e08182fe8  anywhere-labs-aap-adapter-pi-0.1.0.tgz
+60ed45cea3326df47af66764d8a8605ce39915eef4b70536bf246076f038094e  anywhere-labs-aap-0.1.0.tgz
+4783ddd5d8a6a74358ef1a6310e70d66a1fb30418c97ad9118cb7704a07bee4c  anywhere-labs-aap-adapter-acp-0.1.0.tgz
+f0b3ca16b69b5d0ce9734e47cb59ff17388c869e22231796a9e2f404bb624996  anywhere-labs-aap-adapter-agy-0.1.0.tgz
+d6705db902f1fe2174292078cb9f4138ce6ce6e2e90b280d88656e257d67ad50  anywhere-labs-aap-adapter-claude-0.1.0.tgz
+d06849e85db6e54b32b7f08366452a5943399ed2b1c644c3df4b551068796e57  anywhere-labs-aap-adapter-codex-0.1.0.tgz
+193990f14116b6fb86bd43de8ad3832a052e5cd6039ff79c25ead5d9167e1b92  anywhere-labs-aap-adapter-pi-0.1.0.tgz
 ```
 
 ## Check that the tarballs match the source

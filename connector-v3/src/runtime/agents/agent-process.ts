@@ -214,6 +214,17 @@ export function resolveClaudeExecutableForSpec(
   return undefined;
 }
 
+/**
+ * Antigravity defaults to ACP transport (`transport: "acp"`). Setting `AA_AGY_TRANSPORT=native`
+ * opts into the experimental Connect RPC backend while keeping ACP as the stable default.
+ */
+export function resolveAgyTransport(
+  env: Record<string, string | undefined>,
+): "acp" | "native" {
+  const raw = env.AA_AGY_TRANSPORT?.trim().toLowerCase();
+  return raw === "native" ? "native" : "acp";
+}
+
 /** Production factory: `acp` → spawn + `AcpAgentAdapter`; `aap` → spawn + NDJSON stdio client. */
 export function createDefaultAgentHandlerFactory(
   deps: {
@@ -241,6 +252,7 @@ export function createDefaultAgentHandlerFactory(
         agentTitle: title,
         agyCommand: spec.command,
         acpArgs: spec.args,
+        transport: resolveAgyTransport(resolvedEnv),
         defaultCwd,
         ...(spec.agyAppDataDir ? { createAppDataDir: spec.agyAppDataDir } : {}),
         env: resolvedEnv,
@@ -294,6 +306,8 @@ export function createDefaultAgentHandlerFactory(
       const exit = createExitChannel();
       const codexExecutable =
         spec.env.CODEX_PATH ?? (spec.command && spec.command !== "codex" ? spec.command : undefined);
+      // Keep experimental Codex desktop App Server routing (`desktop`) disabled by default;
+      // managed `codex app-server` remains the default backend.
       const adapter = await CodexAdapter.connect({
         agentId: spec.agentId,
         agentTitle: title,

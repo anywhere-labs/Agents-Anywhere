@@ -2069,7 +2069,9 @@ test("hub: ACP pre-session probing (deletable probe + cache-first after wake, pr
   assert.equal(promoted.session.id, "codex:opencode_new_1");
   assert.equal(promoted.session.selections.find((s) => s.id === "model")?.value, "m2");
 
-  // 3. Hydrating an existing session lets the running ACP adapter learn in-memory without writing selections to cache.db
+  // 3. Hydrating an existing session must NOT pollute new-session defaults (AAP #27):
+  //    the first inspectContext probes once (keeping a promotable draft) instead of reusing historical session values,
+  //    and createSession adopts that draft without opening a second session.
   h.stores.passive = passive;
   h.stateDb.upsertCustomAgent({
     agentId: "passive",
@@ -2089,7 +2091,10 @@ test("hub: ACP pre-session probing (deletable probe + cache-first after wake, pr
   assert.equal(h.cacheDb.getAgentCaps<{ selections: unknown[] }>("passive")?.data.selections.length ?? 0, 0);
   const afterPassive = await aap.inspectContext({ agent: "passive", cwd: "/work/cur" });
   assert.equal(afterPassive.selections.find((s) => s.id === "model")?.value, "m1");
-  assert.equal(h.instances.passive![0]!.callsOf("session/new").length, 0);
+  assert.equal(h.instances.passive![0]!.callsOf("session/new").length, 1);
+  const adoptedPassive = await aap.createSession({ agent: "passive", cwd: "/work/cur" });
+  assert.equal(adoptedPassive.session.selections.find((s) => s.id === "model")?.value, "m1");
+  assert.equal(h.instances.passive![0]!.callsOf("session/new").length, 1);
 });
 
 test("S3a: locked_by_other_writer read-only session never pollutes cached agent session_capabilities or commands", async (t) => {
