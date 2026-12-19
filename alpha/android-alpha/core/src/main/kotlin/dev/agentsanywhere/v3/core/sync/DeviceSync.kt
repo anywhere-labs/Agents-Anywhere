@@ -69,6 +69,8 @@ data class CachedDeviceSettings(
     val idleSleepSeconds: Long? = null,
     val sortMode: String = "recent",
     val defaultCwd: String? = null,
+    val telemetryEnabled: Boolean? = null,
+    val telemetryEnvDisabled: Boolean? = null,
 ) {
     companion object {
         const val DEFAULT_MAX_RPC_FILE_BYTES: Long = 10L * 1024L * 1024L
@@ -187,6 +189,8 @@ data class CachedDeviceInfoState(
             idleSleepSeconds = deviceSettings.idleSleepSeconds,
             sortMode = deviceSettings.sortMode.ifBlank { "recent" },
             defaultCwd = deviceSettings.defaultCwd,
+            telemetryEnabled = deviceSettings.telemetryEnabled,
+            telemetryEnvDisabled = deviceSettings.telemetryEnvDisabled,
         )
 
         val nextStatus = CachedDeviceStatus(
@@ -249,6 +253,22 @@ data class CachedDeviceInfoState(
             }
         }
         return if (changed) copy(status = nextStatus, settings = nextSettings) else this
+    }
+
+    /** Patches cached device telemetry settings in place (supports optimistic toggle & error revert). */
+    fun patchTelemetry(
+        telemetryEnabled: Boolean?,
+        telemetryEnvDisabled: Boolean? = settings?.telemetryEnvDisabled,
+    ): CachedDeviceInfoState {
+        val base = settings ?: CachedDeviceSettings(
+            mode = status?.mode ?: "normal",
+            allowMcp = status?.allowMcp ?: false,
+        )
+        val nextSettings = base.copy(
+            telemetryEnabled = telemetryEnabled,
+            telemetryEnvDisabled = telemetryEnvDisabled,
+        )
+        return if (settings == nextSettings) this else copy(settings = nextSettings)
     }
 
     fun bumpPairedClients(): CachedDeviceInfoState =

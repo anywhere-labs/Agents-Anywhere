@@ -542,6 +542,7 @@ class NativeWebViewBridge(
     var onReady: () -> Unit = {}
     /** Passive notification when the user drags the WebView vertically (never consumes touches). */
     var onUserTouchDrag: (() -> Unit)? = null
+    @Volatile var onRenderProcessCrash: (() -> Unit)? = null
     @Volatile var deviceFileReader: (suspend (deviceId: String, path: String) -> ByteArray?)? = null
 
     private val outbox = BridgeOutboundQueue()
@@ -1528,6 +1529,7 @@ class NativeWebViewBridge(
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
             Log.w(tag, "WebView render process gone (didCrash=${detail.didCrash()}); auto-recreating")
+            runCatching { onRenderProcessCrash?.invoke() }
             (view.parent as? ViewGroup)?.removeView(view)
             runCatching { view.destroy() }
             if (view === webView) {

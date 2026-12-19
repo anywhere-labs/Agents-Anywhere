@@ -55,6 +55,9 @@ class MainActivity : ComponentActivity() {
                 .windowLayoutInfo(this@MainActivity)
                 .collect { info ->
                     val fold = info.displayFeatures.filterIsInstance<FoldingFeature>().firstOrNull()
+                    if (fold != null) {
+                        appInstance.state.telemetry.onFoldableFeatureDetected()
+                    }
                     isUnfoldedPosture = fold != null &&
                         (fold.state == FoldingFeature.State.FLAT || fold.state == FoldingFeature.State.HALF_OPENED) &&
                         fold.orientation == FoldingFeature.Orientation.VERTICAL

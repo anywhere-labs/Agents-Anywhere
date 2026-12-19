@@ -154,6 +154,7 @@ import dev.agentsanywhere.v3.core.update.InstallChannel
 import dev.agentsanywhere.v3.core.update.InstallSourceClassification
 import dev.agentsanywhere.v3.data.FileCacheStore
 import dev.agentsanywhere.v3.data.KeystoreSecureStore
+import dev.agentsanywhere.v3.platform.AndroidTelemetryHost
 import dev.agentsanywhere.v3.platform.ApkVerificationResult
 import dev.agentsanywhere.v3.platform.AppUpdateManager
 import dev.agentsanywhere.v3.platform.CustomTabsLauncher
@@ -226,6 +227,7 @@ enum class DeviceSettingsSection(val wire: String, val title: String, val symbol
     ENCRYPTION("encryption", "远程与加密", "ShieldCheck"),
     PERMISSIONS("permissions", "外部控制", "Zap"),
     SHARING("sharing", "分享", "Users"),
+    TELEMETRY("telemetry", "用户体验改进计划", "ShieldCheck"),
     HIDDEN("hidden", "已隐藏", "EyeOff");
 
     companion object {
@@ -237,6 +239,7 @@ enum class DeviceSettingsSection(val wire: String, val title: String, val symbol
                 "encryption", "remote", "security" -> ENCRYPTION
                 "permissions", "mcp", "external" -> PERMISSIONS
                 "sharing", "share", "collaborators" -> SHARING
+                "telemetry", "improvement", "diagnostics" -> TELEMETRY
                 "hidden", "archived" -> HIDDEN
                 else -> entries.firstOrNull { it.wire.equals(clean, ignoreCase = true) }
             }
@@ -361,6 +364,11 @@ class AppState(
     val liveUpdates = LiveUpdateManager(app)
 
     private val prefs = app.getSharedPreferences("aa.v3.prefs", Context.MODE_PRIVATE)
+    val telemetry = AndroidTelemetryHost(
+        app = app,
+        serverUrlProvider = { if (debugDemoActive) null else auth.serverUrl },
+        prefs = prefs,
+    )
     private val jpushProvider = AndroidJPushTokenProvider(app)
 
     private var accountCacheStore = FileCacheStore(app, auth.accountScopeKey())
@@ -417,6 +425,11 @@ class AppState(
         lanHttpClient = lanHttpClient,
         lanProber = lanProber,
         lanMeshHttpClient = lanMeshHttpClient,
+        onConnectionResult = { conn, outcome, latencyMs, err ->
+            if (!debugDemoActive) {
+                telemetry.recordConnectionResult(conn, outcome, latencyMs, err)
+            }
+        },
     )
 
     var tunnelPool: DeviceTunnelPool = createDeviceTunnelPool(trustStore)
@@ -803,6 +816,10 @@ class AppState(
         wireMainBridge()
         wireKeepAliveServiceCallbacks()
         wirePushRuntimeBridge()
+        webPool.setOnRenderProcessCrash {
+            if (!debugDemoActive) telemetry.recordClientError("webview", "webview_crash")
+        }
+        telemetry.start()
         initAppUpdater()
         authResolved = true
         scope.launch {
@@ -1310,6 +1327,7 @@ class AppState(
         backgroundIdleCloseJob?.cancel()
         backgroundIdleCloseJob = null
         if (debugDemoActive) return
+        telemetry.onForeground()
         resumePendingApkInstallIfPermitted(webPool.currentActivityOrApp)
         if (hasEnteredBackground) {
             maybeRunPeriodicUpdateCheckOnForeground()
@@ -1392,6 +1410,7 @@ class AppState(
         hasEnteredBackground = true
         backgroundedAtMs = System.currentTimeMillis()
         if (debugDemoActive) return
+        telemetry.onBackground()
         // Always stop low-priority device settings/projects watchers in background.
         val devJobs = deviceWatchers.values.toList()
         deviceWatchers.clear()
@@ -3071,6 +3090,36 @@ class AppState(
         refreshLiveUpdatesForDeviceChange()
     }
 
+    suspend fun refreshDeviceTelemetryInfo(deviceId: String) {
+        if (debugDemoActive) return
+        val info = tunnelPool.withDeviceClient(deviceId) { it.info() }
+        val dev = devices.firstOrNull { it.id == deviceId }
+        val prev = deviceInfoById[deviceId] ?: CachedDeviceInfoState()
+        deviceInfoById = deviceInfoById + (deviceId to prev.patchFromDeviceInfo(info, fallbackMode = dev?.modeHint))
+    }
+
+    suspend fun updateDeviceTelemetry(deviceId: String, enabled: Boolean) {
+        val prev = deviceInfoById[deviceId]
+        val optimistic = (prev ?: CachedDeviceInfoState()).patchTelemetry(telemetryEnabled = enabled)
+        deviceInfoById = deviceInfoById + (deviceId to optimistic)
+        if (debugDemoActive) return
+        try {
+            val updated = tunnelPool.withDeviceClient(deviceId) {
+                it.updateSettings(telemetryEnabled = enabled)
+            }
+            val current = deviceInfoById[deviceId] ?: optimistic
+            deviceInfoById = deviceInfoById + (
+                deviceId to current.patchTelemetry(
+                    telemetryEnabled = updated.telemetryEnabled ?: enabled,
+                    telemetryEnvDisabled = updated.telemetryEnvDisabled,
+                )
+            )
+        } catch (err: Throwable) {
+            deviceInfoById = if (prev != null) deviceInfoById + (deviceId to prev) else deviceInfoById - deviceId
+            throw err
+        }
+    }
+
     private fun scheduleDevicesPersist(snapshot: List<ListDevicesResponseDeviceRecord>) {
         val targetCache = cache
         devicesPersistJob?.cancel()
@@ -3843,6 +3892,13 @@ class AppState(
             activateEncryptedDevice(deviceId)
         }
         destination = PrimaryDestination.Device(deviceId, tab)
+        if (!debugDemoActive) {
+            when (tab?.trim()?.lowercase()) {
+                "terminals" -> telemetry.recordFeatureUsed("terminal")
+                "files" -> telemetry.recordFeatureUsed("files")
+                "previews" -> telemetry.recordFeatureUsed("port_preview")
+            }
+        }
         publishPushRuntimeSnapshot()
         webPool.main.navigate(
             BridgeRoute(
@@ -3879,6 +3935,7 @@ class AppState(
         drawerOpen = false
         stopConversationWatch(clearState = true)
         destination = PrimaryDestination.Orches
+        if (!debugDemoActive) telemetry.recordFeatureUsed("orches_cloud")
         webPool.main.navigate(
             BridgeRoute(
                 kind = "orches",
@@ -3906,6 +3963,13 @@ class AppState(
 
     fun openPanelSheet(tab: String, path: String? = null, slotId: String? = null, terminalId: String? = null) {
         val conv = destination as? PrimaryDestination.Conversation ?: return
+        if (!debugDemoActive) {
+            when (tab.trim().lowercase()) {
+                "terminal" -> telemetry.recordFeatureUsed("terminal")
+                "files", "file" -> telemetry.recordFeatureUsed("files")
+                "diff" -> telemetry.recordFeatureUsed("git_diff")
+            }
+        }
         panelSheet = PanelSheetState(
             deviceId = conv.deviceId,
             sessionId = conv.sessionId,
@@ -4621,13 +4685,15 @@ class AppState(
         sessionId: String,
         maxTurns: Int?,
         filters: ExportContextFilters,
-    ): ExportSessionContextCallResult =
-        tunnelPool.exportSessionContext(
+    ): ExportSessionContextCallResult {
+        if (!debugDemoActive) telemetry.recordFeatureUsed("export_context")
+        return tunnelPool.exportSessionContext(
             deviceId = deviceId,
             sessionId = sessionId,
             maxTurns = maxTurns,
             filters = filters,
         )
+    }
 
     fun shareExportArtifact(artifact: SessionExportArtifact, mimeType: String = "text/markdown") {
         scope.launch {
@@ -5413,14 +5479,17 @@ class AppState(
         inviteeEmail: String? = null,
         expiresInHours: Int? = 168,
         maxUses: Int? = DeviceSync.REUSABLE_SHARE_INVITE_MAX_USES,
-    ): CreateShareInviteResponse = auth.createDeviceShareInvite(
-        deviceId = deviceId,
-        req = CreateShareInviteRequest(
-            inviteeEmail = inviteeEmail?.trim()?.takeIf { it.isNotEmpty() },
-            expiresInHours = expiresInHours,
-            maxUses = maxUses,
-        ),
-    )
+    ): CreateShareInviteResponse {
+        if (!debugDemoActive) telemetry.recordFeatureUsed("device_share")
+        return auth.createDeviceShareInvite(
+            deviceId = deviceId,
+            req = CreateShareInviteRequest(
+                inviteeEmail = inviteeEmail?.trim()?.takeIf { it.isNotEmpty() },
+                expiresInHours = expiresInHours,
+                maxUses = maxUses,
+            ),
+        )
+    }
 
     suspend fun disableAllDeviceSharing(
         deviceId: String,
@@ -5993,12 +6062,14 @@ class AppState(
 
     fun updatePushEnabled(enabled: Boolean) {
         pushEnabled = enabled
+        if (enabled && !debugDemoActive) telemetry.recordFeatureUsed("push_notifications")
         persistCurrentNotificationPreferences()
         syncPush()
     }
 
     fun updateLiveUpdatesEnabled(enabled: Boolean) {
         liveUpdatesEnabled = enabled
+        if (enabled && !debugDemoActive) telemetry.recordFeatureUsed("live_activity")
         persistCurrentNotificationPreferences()
         syncLiveUpdateFromMerged()
     }

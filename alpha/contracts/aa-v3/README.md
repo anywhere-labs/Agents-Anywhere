@@ -13,6 +13,7 @@ Single-source-of-truth JSON contracts and deterministic test vectors shared acro
 | `export-context-stops.json` | Smart adaptive turn-count slider stops & ~50% midpoint default stop selection for session context export | `connector-v3`, `web-v3`, `ios-v3`, `android-v3` |
 | `nav-links.json` | Canonical `aa://` in-app navigation links & safe route allowlist vectors | `connector-v3`, `web-v3`, `ios-v3`, `android-v3` |
 | `notifications-and-live-activity.json` | Canonical 7 notification event types, stable `event_id` dedup, channel routing, multi-session Live Activity priority & `alert_focus`, and E2EE/collaborator redaction vectors | `server-v3`, `connector-v3`, `web-v3`, `ios-v3`, `android-v3` |
+| `telemetry.json` | Product Improvement Program (anonymous telemetry & diagnostics) event whitelist, built-in agent/error-code allowlists, bucket boundaries, monthly rotating anon ID rules & env opt-out vectors | `server-v3`, `connector-v3`, `web-v3`, `ios-v3`, `android-v3` |
 
 ## Updating a Contract
 

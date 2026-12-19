@@ -248,4 +248,38 @@ def test_alembic_v3_1_upgrade_and_downgrade(tmp_path: Path) -> None:
         command.upgrade(cfg, "head")
         assert new_pref_cols <= {col["name"] for col in inspect(conn).get_columns("users")}
 
+        # Incremental v3_13 -> v3_14 -> v3_13 -> head check (anonymous telemetry tables).
+        command.downgrade(cfg, "v3_13")
+        tables_v3_13 = set(inspect(conn).get_table_names())
+        assert "telemetry_daily_metrics" not in tables_v3_13
+        assert "telemetry_daily_anon_seen" not in tables_v3_13
+
+        command.upgrade(cfg, "v3_14")
+        tables_v3_14 = set(inspect(conn).get_table_names())
+        assert {"telemetry_daily_metrics", "telemetry_daily_anon_seen"} <= tables_v3_14
+        metric_cols = {col["name"] for col in inspect(conn).get_columns("telemetry_daily_metrics")}
+        assert {
+            "bucket_date",
+            "channel",
+            "platform",
+            "app_version",
+            "event_name",
+            "dim_key",
+            "event_count",
+            "unique_devices",
+            "updated_at",
+        } <= metric_cols
+        seen_cols = {col["name"] for col in inspect(conn).get_columns("telemetry_daily_anon_seen")}
+        assert {"bucket_date", "metric_hash", "anon_hash"} <= seen_cols
+
+        command.downgrade(cfg, "v3_13")
+        tables_after_down_14 = set(inspect(conn).get_table_names())
+        assert "telemetry_daily_metrics" not in tables_after_down_14
+        assert "telemetry_daily_anon_seen" not in tables_after_down_14
+
+        command.upgrade(cfg, "head")
+        assert {"telemetry_daily_metrics", "telemetry_daily_anon_seen"} <= set(
+            inspect(conn).get_table_names()
+        )
+
     sync_engine.dispose()

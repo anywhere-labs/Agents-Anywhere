@@ -52,6 +52,7 @@ import type {
   LocalAdminPairingEvent,
   LocalAdminResolvePairingResponse,
   LocalAdminStatus,
+  LocalAdminTelemetryResponse,
   NativeContextMenuItem,
   NativeContextMenuPosition,
   PairedClientsListResponse,
@@ -78,6 +79,7 @@ const IPC = {
   connectorRestart: "aa:connector:restart",
   connectorResolveConflict: "aa:connector:resolve-conflict",
   connectorRefreshLocalConnection: "aa:connector:refresh-local-connection",
+  connectorSetTelemetry: "aa:connector:set-telemetry",
   connectorStateEvent: "aa:connector:state-event",
   connectorLocalConnectionEvent: "aa:connector:local-connection-event",
 
@@ -236,6 +238,8 @@ const bridge: DesktopBridge = {
       invoke<DesktopStateSnapshot>(IPC.connectorResolveConflict, action),
     refreshLocalConnection: () =>
       invoke<DesktopLocalConnection>(IPC.connectorRefreshLocalConnection),
+    setTelemetry: (enabled: boolean) =>
+      invoke<LocalAdminTelemetryResponse>(IPC.connectorSetTelemetry, enabled),
     onState: (listener: (state: DesktopStateSnapshot) => void) =>
       subscribe<DesktopStateSnapshot>(IPC.connectorStateEvent, listener),
     onLocalConnection: (listener: (conn: DesktopLocalConnection | null) => void) =>

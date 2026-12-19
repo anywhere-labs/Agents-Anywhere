@@ -628,3 +628,34 @@ test("resolveEffectiveStatusDeviceName replaces null or placeholder names with c
   assert.equal(resolveEffectiveStatusDeviceName("This Computer", "HUAWEI-MateBook-Pro"), "HUAWEI-MateBook-Pro");
   assert.equal(resolveEffectiveStatusDeviceName("这台电脑", "DevBox.local"), "DevBox");
 });
+
+test("ConnectorSupervisor.setTelemetry() updates local Connector preference and refreshes snapshot", { timeout: 60_000 }, async (t) => {
+  const dataDir = makeTempDir(t, "aa-dsk-telemetry-");
+  const supervisor = new ConnectorSupervisor({
+    entry: CONNECTOR_CLI,
+    execPath: process.execPath,
+    dataDir,
+    env: () => {
+      const clean = { ...process.env };
+      delete clean.AA_TELEMETRY;
+      delete clean.DO_NOT_TRACK;
+      return clean;
+    },
+    autoRestart: false,
+  });
+
+  const started = await supervisor.start();
+  await using _stop = { [Symbol.asyncDispose]: () => supervisor.stopForQuit() };
+
+  assert.equal(started.ownership, "managed");
+  assert.equal(started.status?.telemetry_enabled, true);
+  assert.equal(started.status?.telemetry_env_disabled, false);
+
+  const disabled = await supervisor.setTelemetry(false);
+  assert.deepEqual(disabled, { telemetry_enabled: false, telemetry_env_disabled: false });
+  assert.equal(supervisor.getState().status?.telemetry_enabled, false);
+
+  const enabled = await supervisor.setTelemetry(true);
+  assert.deepEqual(enabled, { telemetry_enabled: true, telemetry_env_disabled: false });
+  assert.equal(supervisor.getState().status?.telemetry_enabled, true);
+});

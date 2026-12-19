@@ -486,3 +486,34 @@ device_share_invites = Table(
     Column("created_at", Text, nullable=False),
     Index("idx_device_share_invites_device", "device_id", "revoked_at", "expires_at"),
 )
+
+# ---------------------------------------------------------------------------
+# Product Improvement Program (anonymous aggregated telemetry ONLY, ZERO PII)
+# ---------------------------------------------------------------------------
+
+telemetry_daily_metrics = Table(
+    "telemetry_daily_metrics",
+    metadata,
+    Column("bucket_date", Text, nullable=False),
+    Column("channel", Text, nullable=False),
+    Column("platform", Text, nullable=False),
+    Column("app_version", Text, nullable=False),
+    Column("event_name", Text, nullable=False),
+    Column("dim_key", Text, nullable=False, server_default=""),
+    Column("event_count", BigInteger, nullable=False, server_default="0"),
+    Column("unique_devices", Integer, nullable=False, server_default="0"),
+    Column("updated_at", Text, nullable=False),
+    PrimaryKeyConstraint("bucket_date", "channel", "platform", "app_version", "event_name", "dim_key"),
+    Index("idx_telemetry_daily_metrics_date_event", "bucket_date", "event_name"),
+    Index("idx_telemetry_daily_metrics_date_channel", "bucket_date", "channel"),
+)
+
+telemetry_daily_anon_seen = Table(
+    "telemetry_daily_anon_seen",
+    metadata,
+    Column("bucket_date", Text, nullable=False),
+    Column("metric_hash", Text, nullable=False),
+    Column("anon_hash", Text, nullable=False),
+    PrimaryKeyConstraint("bucket_date", "metric_hash", "anon_hash"),
+    Index("idx_telemetry_daily_anon_seen_date", "bucket_date"),
+)

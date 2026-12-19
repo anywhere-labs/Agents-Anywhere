@@ -1962,3 +1962,23 @@ progress.aa-install-progress::-moz-progress-bar {
     translate: 100cqi;
   }
 }
+
+/* Native <details> smooth disclosure animation for the Product Improvement Program checklist. */
+details.aa-telemetry-details::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+
+details.aa-telemetry-details:not([open])::details-content {
+  block-size: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  details.aa-telemetry-details::details-content {
+    transition: block-size, content-visibility, display;
+    transition-duration: 0.24s;
+    transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+    transition-behavior: allow-discrete;
+  }
+}

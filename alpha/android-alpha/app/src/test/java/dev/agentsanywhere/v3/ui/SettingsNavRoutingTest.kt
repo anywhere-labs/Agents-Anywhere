@@ -19,6 +19,8 @@ class SettingsNavRoutingTest {
         assertEquals(SettingsPage.General, resolveSettingsNavPage("general", isSignedIn = true))
         assertEquals(SettingsPage.Notifications, resolveSettingsNavPage("notifications", isSignedIn = true))
         assertEquals(SettingsPage.Encryption, resolveSettingsNavPage("advanced", isSignedIn = true))
+        assertEquals(SettingsPage.Telemetry, resolveSettingsNavPage("telemetry", isSignedIn = true))
+        assertEquals(SettingsPage.Telemetry, resolveSettingsNavPage("improvement", isSignedIn = true))
         assertEquals(SettingsPage.About, resolveSettingsNavPage("about", isSignedIn = true))
 
         // Unsupported section falls back cleanly to null (Settings root)
@@ -34,6 +36,7 @@ class SettingsNavRoutingTest {
         assertNull(resolveSettingsNavPage("syncPin", isSignedIn = false))
         assertEquals(SettingsPage.Notifications, resolveSettingsNavPage("notifications", isSignedIn = false))
         assertEquals(SettingsPage.General, resolveSettingsNavPage("general", isSignedIn = false))
+        assertEquals(SettingsPage.Telemetry, resolveSettingsNavPage("telemetry", isSignedIn = false))
         assertEquals(SettingsPage.About, resolveSettingsNavPage("about", isSignedIn = false))
     }
 
@@ -84,6 +87,8 @@ class SettingsNavRoutingTest {
         assertEquals(DeviceSettingsSection.PERMISSIONS, DeviceSettingsSection.fromWire("permissions"))
         assertEquals(DeviceSettingsSection.SHARING, DeviceSettingsSection.fromWire("sharing"))
         assertEquals(DeviceSettingsSection.SHARING, DeviceSettingsSection.fromWire("share"))
+        assertEquals(DeviceSettingsSection.TELEMETRY, DeviceSettingsSection.fromWire("telemetry"))
+        assertEquals(DeviceSettingsSection.TELEMETRY, DeviceSettingsSection.fromWire("improvement"))
         assertEquals(DeviceSettingsSection.HIDDEN, DeviceSettingsSection.fromWire("hidden"))
         assertEquals(DeviceSettingsSection.HIDDEN, DeviceSettingsSection.fromWire("archived"))
         assertNull(DeviceSettingsSection.fromWire("evil"))

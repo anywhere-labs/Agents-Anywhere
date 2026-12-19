@@ -189,6 +189,12 @@
                     "string",
                     "null"
                   ]
+                },
+                "telemetry_enabled": {
+                  "type": "boolean"
+                },
+                "telemetry_env_disabled": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -433,6 +439,12 @@
                     "string",
                     "null"
                   ]
+                },
+                "telemetry_enabled": {
+                  "type": "boolean"
+                },
+                "telemetry_env_disabled": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -1650,6 +1662,12 @@
                     "string",
                     "null"
                   ]
+                },
+                "telemetry_enabled": {
+                  "type": "boolean"
+                },
+                "telemetry_env_disabled": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -1892,6 +1910,12 @@
                     "string",
                     "null"
                   ]
+                },
+                "telemetry_enabled": {
+                  "type": "boolean"
+                },
+                "telemetry_env_disabled": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -2147,6 +2171,12 @@
                     "string",
                     "null"
                   ]
+                },
+                "telemetry_enabled": {
+                  "type": "boolean"
+                },
+                "telemetry_env_disabled": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -4153,6 +4183,61 @@
             "key": null
           },
           "description": "Delete the rebuildable disk cache (agent scan, capabilities, cached session lists); state.db is untouched.",
+          "annotations": {
+            "idempotent": true,
+            "read_only": false,
+            "destructive": false
+          },
+          "deprecated": null,
+          "duplex_reason": null
+        },
+        {
+          "name": "set_telemetry",
+          "stream": "unary",
+          "request": {
+            "module": "typescript",
+            "qualname": "LocalAdminServiceSetTelemetryRequest",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "enabled"
+              ]
+            }
+          },
+          "parameters": [
+            "enabled"
+          ],
+          "response": {
+            "module": "typescript",
+            "qualname": "LocalAdminTelemetryResponse",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "telemetry_enabled": {
+                  "type": "boolean"
+                },
+                "telemetry_env_disabled": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "telemetry_enabled",
+                "telemetry_env_disabled"
+              ]
+            }
+          },
+          "input_item": null,
+          "output_item": null,
+          "balance": {
+            "kind": "round_robin",
+            "key": null
+          },
+          "description": "Enable or disable this device's Product Improvement Program (anonymous telemetry & diagnostics) preference. Environment opt-out variables (AA_TELEMETRY / DO_NOT_TRACK) still take precedence when set.",
           "annotations": {
             "idempotent": true,
             "read_only": false,
@@ -16522,6 +16607,12 @@
                     },
                     "terminal_proxy": {
                       "$ref": "#/$defs/TerminalProxySettings"
+                    },
+                    "telemetry_enabled": {
+                      "type": "boolean"
+                    },
+                    "telemetry_env_disabled": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -16682,6 +16773,9 @@
                       "type": "null"
                     }
                   ]
+                },
+                "telemetry_enabled": {
+                  "type": "boolean"
                 }
               },
               "$defs": {
@@ -16722,7 +16816,8 @@
             "default_cwd",
             "device_name",
             "device_color",
-            "terminal_proxy"
+            "terminal_proxy",
+            "telemetry_enabled"
           ],
           "response": {
             "module": "typescript",
@@ -16768,6 +16863,12 @@
                 },
                 "terminal_proxy": {
                   "$ref": "#/$defs/TerminalProxySettings"
+                },
+                "telemetry_enabled": {
+                  "type": "boolean"
+                },
+                "telemetry_env_disabled": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -16817,7 +16918,7 @@
             "kind": "round_robin",
             "key": null
           },
-          "description": "Update device global settings such as idle sleep duration, list sort mode, default working directory, local device name, indicator color, and terminal proxy policy.",
+          "description": "Update device global settings such as idle sleep duration, list sort mode, default working directory, local device name, indicator color, terminal proxy policy, and anonymous telemetry preference.",
           "annotations": {
             "idempotent": true,
             "read_only": false,
@@ -23347,6 +23448,12 @@
                     },
                     "terminal_proxy": {
                       "$ref": "#/$defs/TerminalProxySettings"
+                    },
+                    "telemetry_enabled": {
+                      "type": "boolean"
+                    },
+                    "telemetry_env_disabled": {
+                      "type": "boolean"
                     }
                   },
                   "required": [

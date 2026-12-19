@@ -41,6 +41,11 @@ import { ProxySettingsInputSchema, ProxySettingsSchema } from "../common/proxy-s
 import type { CacheDb } from "../storage/cache-db.js";
 import type { AgyAppDataDir, AppliedBindingSummary, ProviderBindingRecord, StateDb } from "../storage/state-db.js";
 import {
+  classifyAgentInstallErrorCode,
+  classifyRuntimeErrorCode,
+  type TelemetrySink,
+} from "../runtime/telemetry/telemetry-reporter.js";
+import {
   AGENT_ID_PATTERN,
   agentCanSignOut,
   agentSupportsArgs,
@@ -848,6 +853,8 @@ export interface AgentsServiceOptions {
   windowsUpdateSettleMs?: number;
   /** Windows retry delay when an update hits a transient file lock (default 1200ms; injectable for tests). */
   windowsUpdateRetryDelayMs?: number;
+  /** Optional anonymized telemetry sink for install / update outcomes. */
+  telemetry?: TelemetrySink;
 }
 
 function platformOf(): AgentPlatform {
@@ -965,6 +972,7 @@ export class AgentsService {
   private readonly now: () => number;
   private readonly windowsUpdateSettleMs: number;
   private readonly windowsUpdateRetryDelayMs: number;
+  private readonly telemetry?: TelemetrySink;
   private readonly installing = new Set<string>();
   private readonly installJobs = new Map<string, AgentInstallJobInfo>();
   private readonly installJobNotifyTimers = new Map<string, NodeJS.Timeout>();
@@ -981,6 +989,7 @@ export class AgentsService {
     this.catalog = options.catalog;
     this.agentConfig = options.agentConfig;
     this.ccSwitch = options.ccSwitch;
+    this.telemetry = options.telemetry;
     this.resolveCaller = options.resolveCaller ?? defaultResolveCaller;
     this.installRunner = options.installRunner ?? defaultInstallRunner;
     this.hasCustomInstallRunner = options.installRunner !== undefined;
@@ -1816,6 +1825,12 @@ export class AgentsService {
           },
           { immediate: true },
         );
+        this.telemetry?.recordAgentLifecycle({
+          agentId: agent_id,
+          op: "install",
+          outcome: succeeded ? "ok" : "error",
+          ...(succeeded ? {} : { errorCode: classifyAgentInstallErrorCode(errorMsg, trimmedOutput) }),
+        });
         return {
           agent_id,
           method: chosen.id,
@@ -1827,6 +1842,12 @@ export class AgentsService {
         };
       } catch (err) {
         const errorMsg = err instanceof Error ? err.message : String(err);
+        this.telemetry?.recordAgentLifecycle({
+          agentId: agent_id,
+          op: "install",
+          outcome: "error",
+          errorCode: classifyRuntimeErrorCode(err),
+        });
         this.updateInstallJob(
           agent_id,
           {
@@ -2167,6 +2188,13 @@ export class AgentsService {
         }
       }
       this.hub.notifyAgentChanged(agent_id);
+      const updateOk = classified.state === "succeeded";
+      this.telemetry?.recordAgentLifecycle({
+        agentId: agent_id,
+        op: "update",
+        outcome: updateOk ? "ok" : "error",
+        ...(updateOk ? {} : { errorCode: classifyAgentInstallErrorCode(classified.error, result.output) }),
+      });
 
       return {
         agent_id,

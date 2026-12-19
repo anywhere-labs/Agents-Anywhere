@@ -53,6 +53,7 @@ import {
   type LocalAdminPairingEvent,
   type LocalAdminResolvePairingResponse,
   type LocalAdminStatus,
+  type LocalAdminTelemetryResponse,
   type PairedClientsListResponse,
   type RevokePairedClientResponse,
 } from "../../generated/local-admin.js";
@@ -1538,6 +1539,14 @@ export class ConnectorSupervisor extends EventEmitter {
   }): Promise<void> {
     if (!this.#localAdmin) return;
     await this.#localAdmin.set_service_proxy(input.mode, input.url, input.no_proxy);
+  }
+
+  async setTelemetry(enabled: boolean): Promise<LocalAdminTelemetryResponse> {
+    const admin = this.#requireAdmin();
+    const res = await admin.set_telemetry(enabled);
+    this.#status = await admin.status();
+    this.#emitState();
+    return res;
   }
 
   // ── Independent LAN / VPN service & outbound LAN peers ──

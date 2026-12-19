@@ -257,6 +257,7 @@ public actor DeviceTunnelPool {
     private var clientRevokedHandler: (@Sendable (String) -> Void)?
     private var lanEndpointConnectedHandler: (@Sendable (String, LanEndpointSpec, [LanEndpointSpec], LanHelloPayload, Int) -> Void)?
     private var lanConnectionFailedHandler: (@Sendable (String, String) -> Void)?
+    private var connectionResultHandler: (@Sendable (TelemetryConnection, TelemetryOutcome, Double, String?) -> Void)?
 
     public init(
         issuer: any TunnelIssuer,
@@ -297,6 +298,12 @@ public actor DeviceTunnelPool {
 
     public func setLanConnectionFailedHandler(_ handler: (@Sendable (String, String) -> Void)?) {
         self.lanConnectionFailedHandler = handler
+    }
+
+    public func setConnectionResultHandler(
+        _ handler: (@Sendable (TelemetryConnection, TelemetryOutcome, Double, String?) -> Void)?
+    ) {
+        self.connectionResultHandler = handler
     }
 
     public func registerLanDirectDevice(_ record: LanDirectDeviceRecord) {
@@ -598,6 +605,35 @@ public actor DeviceTunnelPool {
     }
 
     private func openTunnel(deviceID: String) async throws -> PooledTunnel {
+        let connection: TelemetryConnection =
+            if lanRelayedPeers[deviceID] != nil {
+                .lanRelay
+            } else if lanDirectDevices[deviceID] != nil {
+                .lan
+            } else {
+                .cloud
+            }
+        let started = ContinuousClock.now
+        do {
+            let opened = try await openTunnelCore(deviceID: deviceID)
+            let elapsed = started.duration(to: ContinuousClock.now)
+            let ms = Double(elapsed.components.seconds) * 1000.0
+                + Double(elapsed.components.attoseconds) / 1_000_000_000_000_000.0
+            connectionResultHandler?(connection, .ok, max(0, ms), nil)
+            return opened
+        } catch {
+            if !(error is CancellationError) {
+                let elapsed = started.duration(to: ContinuousClock.now)
+                let ms = Double(elapsed.components.seconds) * 1000.0
+                    + Double(elapsed.components.attoseconds) / 1_000_000_000_000_000.0
+                let code = TelemetryReporter.classifyError(error)
+                connectionResultHandler?(connection, .error, max(0, ms), code)
+            }
+            throw error
+        }
+    }
+
+    private func openTunnelCore(deviceID: String) async throws -> PooledTunnel {
         if let tunnelOpenerOverride {
             return try await tunnelOpenerOverride(deviceID)
         }

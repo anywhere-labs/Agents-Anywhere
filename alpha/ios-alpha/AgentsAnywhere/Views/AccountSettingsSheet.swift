@@ -164,6 +164,7 @@ enum SettingsSubpageRoute: Hashable {
     case newSessionComposer
     case notifications
     case encryption
+    case telemetry
     case privacy
     case about
 
@@ -185,6 +186,7 @@ enum SettingsSubpageRoute: Hashable {
         case "newSessionComposer": self = .newSessionComposer
         case "notifications": self = .notifications
         case "encryption": self = .encryption
+        case "telemetry": self = .telemetry
         case "privacy": self = .privacy
         case "about": self = .about
         default: return nil
@@ -206,6 +208,7 @@ enum SettingsSubpageRoute: Hashable {
         case "general", "appearance", "local": return .general
         case "notifications", "alerts", "push": return .notifications
         case "advanced", "encryption", "vault": return .encryption
+        case "telemetry", "improvement", "diagnostics": return .telemetry
         case "about", "releases", "changelog": return .about
         default: return nil
         }
@@ -383,6 +386,16 @@ struct AccountSettingsSheet: View {
                         )
                     }
 
+                    NavigationLink(value: SettingsSubpageRoute.telemetry) {
+                        let enabled = model.telemetryEnabled && !TelemetryReporter.isTelemetryDisabledByEnv()
+                        SettingsRow(
+                            title: TelemetryCopy.title,
+                            symbol: "sparkles",
+                            value: enabled ? TelemetryCopy.statusOn : TelemetryCopy.statusOff
+                        )
+                    }
+                    .accessibilityIdentifier("settings.telemetry")
+
                     Button {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         openURL(model.helpCenterURL)
@@ -522,6 +535,8 @@ struct AccountSettingsSheet: View {
                     )
                 case .encryption:
                     EncryptionAndTrustSettingsPage(model: model)
+                case .telemetry:
+                    AppTelemetrySettingsPage(model: model)
                 case .privacy:
                     PrivacyPolicyContent()
                         .settingsPage(PrivacyPolicyCopy.title)
