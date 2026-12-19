@@ -11,6 +11,7 @@ import type {
 type TranslateFn = (key: MessageKey, params?: Record<string, string | number>) => string
 
 const SEMVER_EXACT_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/u
+const DATE_BUILD_HASH_RE = /^v?(20\d{2})\.(\d{1,2})\.(\d{1,2})-([0-9a-f]{6,40})$/iu
 
 interface ParsedSemver {
   major: number
@@ -28,6 +29,83 @@ function parseSemver(version: string): ParsedSemver | null {
     patch: Number(match[3]),
     prerelease: match[4] ? match[4].split(".").filter(Boolean) : [],
   }
+}
+
+function isDateBuildHashVersion(version: string): boolean {
+  const match = DATE_BUILD_HASH_RE.exec(version.trim())
+  if (!match) return false
+  const month = Number(match[2])
+  const day = Number(match[3])
+  return month >= 1 && month <= 12 && day >= 1 && day <= 31
+}
+
+/**
+ * Returns true when `a` and `b` share the exact same `YYYY.MM.DD` date core and carry distinct
+ * non-ordered build hashes (such as Cursor CLI `2026.12.17-deadbee` vs `2026.12.17-99da7c2`),
+ * matching Connector's `agent-updater.ts` rule so git short hashes are never compared
+ * lexicographically as SemVer prereleases.
+ */
+function isSameDateDifferentBuildHash(
+  a: string,
+  b: string,
+  agentId?: string | null
+): boolean {
+  const ta = a.trim()
+  const tb = b.trim()
+  if (ta === tb) return false
+  const pa = parseSemver(ta)
+  const pb = parseSemver(tb)
+  if (!pa || !pb) return false
+  if (pa.major !== pb.major || pa.minor !== pb.minor || pa.patch !== pb.patch) {
+    return false
+  }
+  if (pa.prerelease.length === 0 || pb.prerelease.length === 0) {
+    return false
+  }
+  if (pa.prerelease.join(".") === pb.prerelease.join(".")) {
+    return false
+  }
+  if (agentId === "cursor") {
+    return true
+  }
+  return isDateBuildHashVersion(ta) && isDateBuildHashVersion(tb)
+}
+
+/**
+ * Returns true when `observed` is a confirmed downgrade relative to `previous`.
+ * Same-date build-hash releases (e.g. Cursor `2026.12.17-deadbee` -> `2026.12.17-99da7c2`)
+ * are never treated as downgrades based on lexicographic git-hash order, while real date
+ * regressions (`2026.12.18-abc` -> `2026.12.17-fff`) and SemVer regressions (`2.0.0` -> `1.9.0`)
+ * remain classified as downgrades.
+ */
+function isVersionDowngrade(
+  observed: string | null,
+  previous: string | null,
+  agentId?: string | null
+): boolean {
+  if (!observed || !previous) return false
+  if (isSameDateDifferentBuildHash(observed, previous, agentId)) {
+    return false
+  }
+  return compareSemver(observed, previous) === -1
+}
+
+/**
+ * Returns true when `observed` is still behind `latest`, mirroring Connector `agent-updater.ts`:
+ * - Strictly older SemVer / older date (`compareSemver(observed, latest) === -1`) -> behind.
+ * - Same-date build-hash version whose build hash still differs from `latest` -> behind.
+ * - Exact match (`observed === latest` or `compareSemver === 0`) -> not behind.
+ */
+function isVersionBehindLatest(
+  observed: string | null,
+  latest: string | null,
+  agentId?: string | null
+): boolean {
+  if (!observed || !latest) return false
+  if (isSameDateDifferentBuildHash(observed, latest, agentId)) {
+    return true
+  }
+  return compareSemver(observed, latest) === -1
 }
 
 /**
@@ -113,7 +191,7 @@ export function resolveAgentUpdateOutcome(result: UpdateAgentPackageResult): Res
   const version = result.version?.trim() || null
   const prevVersion = result.previous_version?.trim() || null
   const restartError = result.restart_error?.trim() || null
-  const isDowngrade = Boolean(version && prevVersion && compareSemver(version, prevVersion) === -1)
+  const isDowngrade = isVersionDowngrade(version, prevVersion, result.agent_id)
 
   if (result.installed === false) {
     return { outcome: "failed", version: null, restartError }
@@ -169,7 +247,13 @@ export function applyAgentUpdateResult(
       (resolved.outcome === "up_to_date" ? (prevInfo?.current_version ?? null) : null)
     const knownLatest = prevInfo?.latest_version?.trim() || null
     const cmpToLatest = realVersion && knownLatest ? compareSemver(realVersion, knownLatest) : null
-    const stillBehind = cmpToLatest === -1
+    const sameDateDiffHash = Boolean(
+      realVersion && knownLatest && isSameDateDifferentBuildHash(realVersion, knownLatest, result.agent_id)
+    )
+    const stillBehind =
+      resolved.outcome === "up_to_date"
+        ? cmpToLatest === -1 && !sameDateDiffHash
+        : isVersionBehindLatest(realVersion, knownLatest, result.agent_id)
     const nextLatest = stillBehind
       ? knownLatest
       : cmpToLatest === 0
@@ -251,9 +335,7 @@ export function applyAgentUpdateResult(
   }
   const observedVersion = resolved.version ?? prevInfo.current_version ?? result.previous_version ?? null
   const knownLatest = prevInfo.latest_version?.trim() || null
-  const stillBehind = Boolean(
-    observedVersion && knownLatest && compareSemver(observedVersion, knownLatest) === -1
-  )
+  const stillBehind = isVersionBehindLatest(observedVersion, knownLatest, result.agent_id)
   const nextStatus = stillBehind
     ? "update_available"
     : prevInfo.status === "up_to_date"

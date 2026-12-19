@@ -5,11 +5,14 @@ import {
   applyDeviceProjectsSnapshot,
   applyDeviceProjectsWatchEvent,
   beginDeviceProjectsSnapshot,
+  beginDeviceProjectsWatch,
   beginProjectMutation,
   commitProjectMutation,
   createDeviceProjectsState,
+  getDeviceProjectsGeneration,
   removeDeviceProjects,
   resetDeviceProjectsAccount,
+  retainDeviceProjects,
   rollbackProjectMutation,
 } from "@/lib/workbench/project-list-state"
 
@@ -324,5 +327,315 @@ describe("DeviceProjectsState stale snapshot guard & scoped failure rollback (P2
       project: projOldA,
     })
     expect(state.byDevice[dev]?.map((p) => p.id)).toEqual(["new-a"])
+  })
+
+  it("preserves newer watch fields when rename/update/reorder succeeds with a stale RPC record (Round-3 P2-2)", () => {
+    const dev = "dev-1"
+    const proj1 = makeProject("p1", "Alpha", {
+      pinned: false,
+      archived: false,
+      sort_key: "a",
+      updated_at: "2026-12-01T00:00:00Z",
+    })
+
+    // Case 3a: Rename in flight -> watch delivers `pinned: true` (carrying pre-rename name "Alpha"
+    // and newer updated_at) -> rename RPC succeeds with stale `pinned: false` -> MUST preserve `pinned: true`!
+    let state = createDeviceProjectsState("acct-1")
+    state = applyDeviceProjectsWatchEvent(state, "acct-1", dev, [proj1])
+
+    const rename = beginProjectMutation(state, dev, {
+      kind: "update",
+      projectId: "p1",
+      patch: { name: "Alpha Renamed" },
+    })
+    state = rename.state
+    expect(state.byDevice[dev]?.[0]).toMatchObject({ name: "Alpha Renamed", pinned: false })
+
+    // Watch delivers newer `pinned: true` and `sort_key: "m"` from another client before rename landed.
+    state = applyDeviceProjectsWatchEvent(state, "acct-1", dev, [
+      {
+        ...proj1,
+        name: "Alpha",
+        pinned: true,
+        sort_key: "m",
+        updated_at: "2026-12-01T00:00:05Z",
+      },
+    ])
+    // Optimistic name stays visible without flicker while watch's `pinned: true` lands immediately.
+    expect(state.byDevice[dev]?.[0]).toMatchObject({
+      name: "Alpha Renamed",
+      pinned: true,
+      sort_key: "m",
+      updated_at: "2026-12-01T00:00:05Z",
+    })
+
+    // Rename RPC resolves with a STALE full record (`pinned: false`, `sort_key: "a"`, older `updated_at`).
+    state = commitProjectMutation(state, {
+      token: rename.token,
+      project: {
+        ...proj1,
+        name: "Alpha Renamed",
+        pinned: false,
+        archived: false,
+        sort_key: "a",
+        manual: true,
+        updated_at: "2026-12-01T00:00:02Z",
+      },
+    })
+    expect(state.byDevice[dev]?.[0]).toMatchObject({
+      name: "Alpha Renamed",
+      pinned: true,
+      archived: false,
+      sort_key: "m",
+      manual: true,
+      updated_at: "2026-12-01T00:00:05Z",
+    })
+
+    // Case 3b: Watch delivers a newer remote rename ("Remote Winner") AND `archived: true` while
+    // a local rename ("Local Stale") is in flight -> stale local rename success MUST NOT overwrite either!
+    const staleRename = beginProjectMutation(state, dev, {
+      kind: "update",
+      projectId: "p1",
+      patch: { name: "Local Stale" },
+    })
+    state = staleRename.state
+    state = applyDeviceProjectsWatchEvent(state, "acct-1", dev, [
+      {
+        ...state.byDevice[dev]![0]!,
+        name: "Remote Winner",
+        archived: true,
+        updated_at: "2026-12-01T00:00:10Z",
+      },
+    ])
+    state = commitProjectMutation(state, {
+      token: staleRename.token,
+      project: {
+        ...proj1,
+        name: "Local Stale",
+        pinned: false,
+        archived: false,
+        updated_at: "2026-12-01T00:00:06Z",
+      },
+    })
+    expect(state.byDevice[dev]?.[0]).toMatchObject({
+      name: "Remote Winner",
+      pinned: true,
+      archived: true,
+      updated_at: "2026-12-01T00:00:10Z",
+    })
+
+    // Case 3c: Reorder succeeds with stale `name`/`pinned` after watch updated them -> ONLY `sort_key` applies!
+    const reorder = beginProjectMutation(state, dev, { kind: "reorder", projectId: "p1" })
+    state = reorder.state
+    state = applyDeviceProjectsWatchEvent(state, "acct-1", dev, [
+      {
+        ...state.byDevice[dev]![0]!,
+        name: "Watch Name After Reorder Start",
+        pinned: false,
+        updated_at: "2026-12-01T00:00:12Z",
+      },
+    ])
+    state = commitProjectMutation(state, {
+      token: reorder.token,
+      project: {
+        ...proj1,
+        name: "Very Stale Name",
+        pinned: true,
+        archived: false,
+        sort_key: "z-reordered",
+        manual: true,
+        updated_at: "2026-12-01T00:00:11Z",
+      },
+    })
+    expect(state.byDevice[dev]?.[0]).toMatchObject({
+      name: "Watch Name After Reorder Start",
+      pinned: false,
+      archived: true,
+      sort_key: "z-reordered",
+      updated_at: "2026-12-01T00:00:12Z",
+    })
+
+    // Case 3d: Watch removes a project while rename is in flight -> late rename commit MUST NOT resurrect it!
+    const renameBeforeRemoteDelete = beginProjectMutation(state, dev, {
+      kind: "update",
+      projectId: "p1",
+      patch: { name: "Ghost" },
+    })
+    state = applyDeviceProjectsWatchEvent(renameBeforeRemoteDelete.state, "acct-1", dev, [])
+    expect(state.byDevice[dev]).toEqual([])
+    state = commitProjectMutation(state, {
+      token: renameBeforeRemoteDelete.token,
+      project: { ...proj1, name: "Ghost" },
+    })
+    expect(state.byDevice[dev]).toEqual([])
+
+    // Case 3e: Chained sequential renames ("Alpha" -> "First" -> "Second") + watch echoing "First" & `pinned: true`
+    // while "Second" is still in flight -> "Second" commit MUST still win and preserve `pinned: true`!
+    const chainedProj = makeProject("p-chain", "Alpha", { pinned: false })
+    state = applyDeviceProjectsWatchEvent(state, "acct-1", dev, [chainedProj])
+    const rename1 = beginProjectMutation(state, dev, {
+      kind: "update",
+      projectId: "p-chain",
+      patch: { name: "First" },
+    })
+    const rename2 = beginProjectMutation(rename1.state, dev, {
+      kind: "update",
+      projectId: "p-chain",
+      patch: { name: "Second" },
+    })
+    state = applyDeviceProjectsWatchEvent(rename2.state, "acct-1", dev, [
+      { ...chainedProj, name: "First", pinned: true },
+    ])
+    expect(state.byDevice[dev]?.[0]).toMatchObject({ name: "Second", pinned: true })
+    state = commitProjectMutation(state, {
+      token: rename2.token,
+      project: { ...chainedProj, name: "Second", pinned: false, manual: true },
+    })
+    expect(state.byDevice[dev]?.[0]).toMatchObject({ name: "Second", pinned: true, manual: true })
+  })
+
+  it("drops late update/ensure successes and late delete rollbacks after device removal without resurrecting projects (Round-3 P2-2)", () => {
+    const dev = "dev-removed"
+    const devOther = "dev-alive"
+    const proj1 = makeProject("p1", "Alpha")
+    const proj2 = makeProject("p2", "Beta")
+    const projOther = makeProject("p-other", "Other Device")
+
+    let state = createDeviceProjectsState("acct-1")
+    const watchBeforeRemove = beginDeviceProjectsWatch(state, dev)
+    state = applyDeviceProjectsWatchEvent(
+      watchBeforeRemove.state,
+      "acct-1",
+      dev,
+      [proj1, proj2],
+      watchBeforeRemove.token.accountEpoch,
+      watchBeforeRemove.token.deviceGeneration
+    )
+    state = applyDeviceProjectsWatchEvent(state, "acct-1", devOther, [projOther])
+    const genBefore = getDeviceProjectsGeneration(state, dev)
+
+    // Scenario 4: Device removed while `update` and `ensure` are in flight -> BOTH succeed late -> MUST NOT resurrect!
+    const inflightUpdate = beginProjectMutation(state, dev, {
+      kind: "update",
+      projectId: "p1",
+      patch: { name: "Alpha Updated Late" },
+    })
+    const inflightEnsure = beginProjectMutation(inflightUpdate.state, dev, { kind: "ensure" })
+
+    // Scenario 5: Device removed while `delete` is in flight -> delete fails -> rollback MUST NOT resurrect!
+    const inflightDelete = beginProjectMutation(inflightEnsure.state, dev, {
+      kind: "delete",
+      projectId: "p2",
+    })
+    state = inflightDelete.state
+    expect(state.byDevice[dev]?.map((p) => p.id)).toEqual(["p1"])
+
+    // Remove the device -> generation bumps and projects are cleared.
+    state = removeDeviceProjects(state, dev)
+    expect(state.byDevice[dev]).toBeUndefined()
+    expect(getDeviceProjectsGeneration(state, dev)).toBe(genBefore + 1)
+
+    // Late update success MUST be dropped (not re-inserted).
+    state = commitProjectMutation(state, {
+      token: inflightUpdate.token,
+      project: { ...proj1, name: "Alpha Updated Late" },
+    })
+    expect(state.byDevice[dev]).toBeUndefined()
+
+    // Late ensure success MUST be dropped (not re-inserted).
+    state = commitProjectMutation(state, {
+      token: inflightEnsure.token,
+      project: makeProject("p3", "Created Late"),
+    })
+    expect(state.byDevice[dev]).toBeUndefined()
+
+    // Late delete failure rollback MUST be dropped (not resurrected).
+    state = rollbackProjectMutation(state, inflightDelete.token)
+    expect(state.byDevice[dev]).toBeUndefined()
+
+    // Late watch event from the pre-removal watch stream MUST also be dropped.
+    state = applyDeviceProjectsWatchEvent(
+      state,
+      "acct-1",
+      dev,
+      [proj1, proj2],
+      watchBeforeRemove.token.accountEpoch,
+      watchBeforeRemove.token.deviceGeneration
+    )
+    expect(state.byDevice[dev]).toBeUndefined()
+
+    // Sibling device remains completely untouched.
+    expect(state.byDevice[devOther]).toEqual([projOther])
+
+    // Same device re-added/reconnected under the new generation: fresh snapshot applies cleanly,
+    // and pre-removal tokens STILL cannot touch or resurrect old projects!
+    const freshSnap = beginDeviceProjectsSnapshot(state, dev)
+    const projFresh = makeProject("p-fresh", "Fresh After Reconnect")
+    state = applyDeviceProjectsSnapshot(freshSnap.state, freshSnap.token, [projFresh])
+    expect(state.byDevice[dev]).toEqual([projFresh])
+
+    state = commitProjectMutation(state, {
+      token: inflightUpdate.token,
+      project: { ...proj1, name: "Alpha Updated Late" },
+    })
+    state = rollbackProjectMutation(state, inflightDelete.token)
+    expect(state.byDevice[dev]).toEqual([projFresh])
+
+    // Also verify `retainDeviceProjects` guards in-flight update & delete-rollback even when `byDevice` is pruned.
+    const updBeforeRetain = beginProjectMutation(state, dev, {
+      kind: "update",
+      projectId: "p-fresh",
+      patch: { pinned: true },
+    })
+    const delBeforeRetain = beginProjectMutation(updBeforeRetain.state, dev, {
+      kind: "delete",
+      projectId: "p-fresh",
+    })
+    state = retainDeviceProjects(delBeforeRetain.state, new Set([devOther]))
+    expect(state.byDevice[dev]).toBeUndefined()
+
+    state = commitProjectMutation(state, {
+      token: updBeforeRetain.token,
+      project: { ...projFresh, pinned: true },
+    })
+    state = rollbackProjectMutation(state, delBeforeRetain.token)
+    expect(state.byDevice[dev]).toBeUndefined()
+    expect(state.byDevice[devOther]).toEqual([projOther])
+  })
+
+  it("bumps accountEpoch on sign-out reset while optionally preserving local device cache and rejecting pre-sign-out mutations", () => {
+    const localDev = "dev-local"
+    const cloudDev = "dev-cloud"
+    const localProj = makeProject("lp1", "Local Repo")
+    const cloudProj = makeProject("cp1", "Cloud Repo")
+
+    let state = createDeviceProjectsState("acct-cloud")
+    state = applyDeviceProjectsWatchEvent(state, "acct-cloud", localDev, [localProj])
+    state = applyDeviceProjectsWatchEvent(state, "acct-cloud", cloudDev, [cloudProj])
+
+    const preSignOutLocalDel = beginProjectMutation(state, localDev, {
+      kind: "delete",
+      projectId: "lp1",
+    })
+    const preSignOutCloudUpd = beginProjectMutation(preSignOutLocalDel.state, cloudDev, {
+      kind: "update",
+      projectId: "cp1",
+      patch: { name: "Cloud Late" },
+    })
+    // Re-seed local project so we can observe preserveDeviceId carrying it across epoch reset.
+    state = applyDeviceProjectsWatchEvent(preSignOutCloudUpd.state, "acct-cloud", localDev, [localProj])
+
+    state = resetDeviceProjectsAccount(state, "local::offline", { preserveDeviceId: localDev })
+    expect(state.byDevice[localDev]).toEqual([localProj])
+    expect(state.byDevice[cloudDev]).toBeUndefined()
+
+    // Pre-sign-out mutations for BOTH devices are rejected by the bumped accountEpoch.
+    state = commitProjectMutation(state, {
+      token: preSignOutCloudUpd.token,
+      project: { ...cloudProj, name: "Cloud Late" },
+    })
+    state = commitProjectMutation(state, { token: preSignOutLocalDel.token })
+    expect(state.byDevice[cloudDev]).toBeUndefined()
+    expect(state.byDevice[localDev]).toEqual([localProj])
   })
 })
