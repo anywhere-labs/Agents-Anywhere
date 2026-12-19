@@ -380,6 +380,156 @@ describe("agentUpdatesStore and deviceInfoCache remoteUpdate + terminal_proxy", 
     expect(snap.updates.claude?.update_available).toBe(true)
   })
 
+  it("handles Cursor same-day build-hash upgrades without false downgrade while preserving real date/SemVer downgrades and partial upgrades (Round-3 P2-4)", async () => {
+    const tZh = (k: Parameters<typeof translate>[1], p?: Record<string, string | number>) =>
+      translate("zh-CN", k, p)
+    const tEn = (k: Parameters<typeof translate>[1], p?: Record<string, string | number>) =>
+      translate("en", k, p)
+
+    // 1. Cursor same-day hash upgrade: `2026.12.17-deadbee` -> `2026.12.17-99da7c2` (latest `2026.12.17-99da7c2`).
+    // Plain SemVer compares "99da7c2" < "deadbee" lexicographically, which previously caused Web to
+    // misreport Connector's `outcome: "updated"` as a failed downgrade!
+    const prevCursor = makeUpdateInfo("cursor", {
+      current_version: "2026.12.17-deadbee",
+      latest_version: "2026.12.17-99da7c2",
+      status: "update_available",
+      update_available: true,
+      update_method: "native",
+      update_command: "cursor-agent update",
+    })
+    const cursorSameDayUpgrade: UpdateAgentPackageResult = {
+      agent_id: "cursor",
+      method: "native",
+      state: "succeeded",
+      outcome: "updated",
+      installed: true,
+      exit_code: 0,
+      error: null,
+      output: "Updated to 2026.12.17-99da7c2",
+      previous_version: "2026.12.17-deadbee",
+      version: "2026.12.17-99da7c2",
+      restarted: true,
+    }
+    expect(resolveAgentUpdateOutcome(cursorSameDayUpgrade)).toEqual({
+      outcome: "updated",
+      version: "2026.12.17-99da7c2",
+      restartError: null,
+    })
+    const appliedCursor = applyAgentUpdateResult(prevCursor, cursorSameDayUpgrade)
+    expect(appliedCursor?.status).toBe("up_to_date")
+    expect(appliedCursor?.update_available).toBe(false)
+    expect(appliedCursor?.current_version).toBe("2026.12.17-99da7c2")
+    expect(appliedCursor?.latest_version).toBe("2026.12.17-99da7c2")
+    expect(appliedCursor?.error).toBeNull()
+
+    const fbZh = describeAgentUpdateFeedback(cursorSameDayUpgrade, "Cursor", tZh)
+    expect(fbZh.level).toBe("success")
+    expect(fbZh.outcome).toBe("updated")
+    expect(fbZh.showLogByDefault).toBe(false)
+    const fbEn = describeAgentUpdateFeedback(cursorSameDayUpgrade, "Cursor", tEn)
+    expect(fbEn.level).toBe("success")
+    expect(fbEn.outcome).toBe("updated")
+
+    // Legacy Connector omitting `outcome` also accepts same-day hash upgrade cleanly.
+    const legacyCursorUpgrade: UpdateAgentPackageResult = {
+      ...cursorSameDayUpgrade,
+      outcome: undefined,
+      installed: undefined,
+    }
+    expect(resolveAgentUpdateOutcome(legacyCursorUpgrade).outcome).toBe("updated")
+    expect(applyAgentUpdateResult(prevCursor, legacyCursorUpgrade)?.status).toBe("up_to_date")
+
+    // End-to-end via `agentUpdatesStore.runUpdate`.
+    const fakeTunnel = {
+      checkAgentUpdates: vi.fn().mockResolvedValue([prevCursor]),
+      updateAgentPackage: vi.fn().mockResolvedValue({ result: cursorSameDayUpgrade, entry: null }),
+    } as unknown as DeviceTunnelManager
+    await agentUpdatesStore.checkDevice(fakeTunnel, FAKE_DEVICE)
+    await agentUpdatesStore.runUpdate(fakeTunnel, FAKE_DEVICE, "cursor")
+    const cursorSnap = agentUpdatesStore.getSnapshot(FAKE_DEVICE.id)
+    expect(cursorSnap.updates.cursor?.status).toBe("up_to_date")
+    expect(cursorSnap.updates.cursor?.update_available).toBe(false)
+    expect(cursorSnap.updates.cursor?.current_version).toBe("2026.12.17-99da7c2")
+
+    // 2. Cursor same-day partial / intermediate hash upgrade where observed hash STILL differs
+    // from `latest_version` (`2026.12.17-1111111` -> `2026.12.17-deadbee`, latest `2026.12.17-99da7c2`):
+    // MUST stay `update_available: true` instead of treating "deadbee" > "99da7c2" as up to date!
+    const cursorPartialSameDay: UpdateAgentPackageResult = {
+      ...cursorSameDayUpgrade,
+      previous_version: "2026.12.17-1111111",
+      version: "2026.12.17-deadbee",
+    }
+    const appliedCursorPartialSameDay = applyAgentUpdateResult(prevCursor, cursorPartialSameDay)
+    expect(appliedCursorPartialSameDay?.current_version).toBe("2026.12.17-deadbee")
+    expect(appliedCursorPartialSameDay?.latest_version).toBe("2026.12.17-99da7c2")
+    expect(appliedCursorPartialSameDay?.status).toBe("update_available")
+    expect(appliedCursorPartialSameDay?.update_available).toBe(true)
+
+    // 3. Cursor real DATE downgrade (`2026.12.18-abc` -> `2026.12.17-fff`) MUST still be classified as failed!
+    const prevCursorNewerDate = makeUpdateInfo("cursor", {
+      current_version: "2026.12.18-abc",
+      latest_version: "2026.12.18-abc",
+      status: "up_to_date",
+      update_available: false,
+    })
+    const cursorDateDowngrade: UpdateAgentPackageResult = {
+      ...cursorSameDayUpgrade,
+      previous_version: "2026.12.18-abc",
+      version: "2026.12.17-fff",
+    }
+    expect(resolveAgentUpdateOutcome(cursorDateDowngrade).outcome).toBe("failed")
+    const appliedDateDowngrade = applyAgentUpdateResult(prevCursorNewerDate, cursorDateDowngrade)
+    expect(appliedDateDowngrade?.status).toBe("update_available")
+    expect(appliedDateDowngrade?.update_available).toBe(true)
+    expect(appliedDateDowngrade?.current_version).toBe("2026.12.17-fff")
+    expect(describeAgentUpdateFeedback(cursorDateDowngrade, "Cursor", tZh).level).toBe("error")
+
+    // 4. Normal SemVer downgrade (`2.0.0` -> `1.9.0`) MUST remain classified as failed!
+    const prevSemver = makeUpdateInfo("codex", {
+      current_version: "2.0.0",
+      latest_version: "2.0.0",
+      status: "up_to_date",
+      update_available: false,
+    })
+    const semverDowngrade: UpdateAgentPackageResult = {
+      agent_id: "codex",
+      method: "npm",
+      state: "succeeded",
+      outcome: "updated",
+      installed: true,
+      exit_code: 0,
+      error: null,
+      output: "",
+      previous_version: "2.0.0",
+      version: "1.9.0",
+      restarted: false,
+    }
+    expect(resolveAgentUpdateOutcome(semverDowngrade).outcome).toBe("failed")
+    const appliedSemverDowngrade = applyAgentUpdateResult(prevSemver, semverDowngrade)
+    expect(appliedSemverDowngrade?.status).toBe("update_available")
+    expect(appliedSemverDowngrade?.update_available).toBe(true)
+    expect(appliedSemverDowngrade?.current_version).toBe("1.9.0")
+    expect(describeAgentUpdateFeedback(semverDowngrade, "Codex", tEn).level).toBe("error")
+
+    // 5. Cross-day Cursor partial upgrade (`2026.12.16-aaaaaaa` -> `2026.12.17-99da7c2`, latest `2026.12.18-1111111`)
+    // preserves `update_available: true` and keeps `latest_version` intact.
+    const prevCursorBehindDay = makeUpdateInfo("cursor", {
+      current_version: "2026.12.16-aaaaaaa",
+      latest_version: "2026.12.18-1111111",
+      status: "update_available",
+      update_available: true,
+    })
+    const appliedCursorPartialDay = applyAgentUpdateResult(prevCursorBehindDay, {
+      ...cursorSameDayUpgrade,
+      previous_version: "2026.12.16-aaaaaaa",
+      version: "2026.12.17-99da7c2",
+    })
+    expect(appliedCursorPartialDay?.current_version).toBe("2026.12.17-99da7c2")
+    expect(appliedCursorPartialDay?.latest_version).toBe("2026.12.18-1111111")
+    expect(appliedCursorPartialDay?.status).toBe("update_available")
+    expect(appliedCursorPartialDay?.update_available).toBe(true)
+  })
+
   it("rejects stale single-agent check completing after a newer empty full device check (Round-2 P2-6)", async () => {
     const staleSingleDeferred = deferred<AgentUpdateInfo[]>()
     const staleSingleErrDeferred = deferred<AgentUpdateInfo[]>()
