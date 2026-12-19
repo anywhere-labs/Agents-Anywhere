@@ -830,11 +830,12 @@ public struct AgentUpdateInfo: Codable, Sendable, Hashable {
     public var canUpdate: Bool
     public var updateMethod: String?
     public var updateCommand: String?
+    public var updateManagedBy: String?
     public var checkedAt: String?
     public var cached: Bool
     public var error: String?
 
-    public init(agentID: String, supported: Bool, status: String, currentVersion: String? = nil, latestVersion: String? = nil, updateAvailable: Bool, canUpdate: Bool, updateMethod: String? = nil, updateCommand: String? = nil, checkedAt: String? = nil, cached: Bool, error: String? = nil) {
+    public init(agentID: String, supported: Bool, status: String, currentVersion: String? = nil, latestVersion: String? = nil, updateAvailable: Bool, canUpdate: Bool, updateMethod: String? = nil, updateCommand: String? = nil, updateManagedBy: String? = nil, checkedAt: String? = nil, cached: Bool, error: String? = nil) {
         self.agentID = agentID
         self.supported = supported
         self.status = status
@@ -844,6 +845,7 @@ public struct AgentUpdateInfo: Codable, Sendable, Hashable {
         self.canUpdate = canUpdate
         self.updateMethod = updateMethod
         self.updateCommand = updateCommand
+        self.updateManagedBy = updateManagedBy
         self.checkedAt = checkedAt
         self.cached = cached
         self.error = error
@@ -859,6 +861,7 @@ public struct AgentUpdateInfo: Codable, Sendable, Hashable {
         case canUpdate = "can_update"
         case updateMethod = "update_method"
         case updateCommand = "update_command"
+        case updateManagedBy = "update_managed_by"
         case checkedAt = "checked_at"
         case cached
         case error
@@ -875,6 +878,7 @@ public struct AgentUpdateInfo: Codable, Sendable, Hashable {
         try container.encode(canUpdate, forKey: .canUpdate)
         try container.encode(updateMethod, forKey: .updateMethod)
         try container.encode(updateCommand, forKey: .updateCommand)
+        try container.encodeIfPresent(updateManagedBy, forKey: .updateManagedBy)
         try container.encode(checkedAt, forKey: .checkedAt)
         try container.encode(cached, forKey: .cached)
         try container.encode(error, forKey: .error)

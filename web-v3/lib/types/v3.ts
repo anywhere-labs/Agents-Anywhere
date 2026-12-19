@@ -853,6 +853,8 @@ export interface AgentUpdateInfo {
   can_update: boolean
   update_method: AgentUpdateMethodKind | null
   update_command: string | null
+  /** Desktop app that owns this installation's updates (e.g. Codex bundled inside ChatGPT.app). */
+  update_managed_by?: "chatgpt_app" | "codex_app"
   checked_at: string | null
   cached: boolean
   error: string | null

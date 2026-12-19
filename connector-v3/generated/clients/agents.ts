@@ -1627,6 +1627,7 @@ export interface AgentUpdateInfo {
   can_update: boolean;
   update_method: "native" | "script" | "npm" | "brew" | "winget" | null;
   update_command: string | null;
+  update_managed_by?: "chatgpt_app" | "codex_app";
   checked_at: string | null;
   cached: boolean;
   error: string | null;
@@ -1707,6 +1708,13 @@ export const CheckAgentUpdatesResponseSchema: JsonSchema = {
           "type": [
             "string",
             "null"
+          ]
+        },
+        "update_managed_by": {
+          "type": "string",
+          "enum": [
+            "chatgpt_app",
+            "codex_app"
           ]
         },
         "checked_at": {

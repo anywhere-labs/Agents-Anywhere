@@ -292,6 +292,7 @@ public data class AgentUpdateInfo(
     @SerialName("can_update") val canUpdate: Boolean,
     @SerialName("update_method") val updateMethod: String?,
     @SerialName("update_command") val updateCommand: String?,
+    @SerialName("update_managed_by") val updateManagedBy: String? = null,
     @SerialName("checked_at") val checkedAt: String?,
     val cached: Boolean,
     val error: String?,

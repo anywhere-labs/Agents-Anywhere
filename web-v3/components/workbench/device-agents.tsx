@@ -31,6 +31,7 @@ import {
   useTrackedAgentInstall,
 } from "@/lib/workbench/agent-install-tracker"
 import { agentUpdatesStore, useDeviceAgentUpdates } from "@/lib/workbench/agent-updates"
+import { summarizeUpdateFailure, updateManagedByMessageKey } from "@/lib/workbench/agent-update-feedback"
 import { deviceInfoCache } from "@/lib/workbench/device-info"
 import type { DeviceAgentsState } from "@/lib/workbench/use-device-agents"
 
@@ -176,9 +177,10 @@ export function DeviceAgents({
             : t("agent.updateSuccess", { agent: agentName, version: nextVer })
         )
       } else {
+        const detail = summarizeUpdateFailure(result)
         toast.error(
-          result.error
-            ? t("agent.updateFailedBecause", { error: result.error })
+          detail
+            ? t("agent.updateFailedBecause", { error: detail })
             : t("agent.updateFailed", { code: result.exit_code ?? "?" })
         )
       }
@@ -483,6 +485,7 @@ function UsableAgent({
   const needsRestart = Boolean(entry?.restart_required && a.enabled)
   const hasUpdate = Boolean(updateInfo?.update_available && updateInfo.latest_version)
   const canOneClickUpdate = Boolean(hasUpdate && updateInfo?.can_update)
+  const updateManagedHintKey = updateManagedByMessageKey(updateInfo?.update_managed_by)
   const isUnauthenticated = Boolean(!readOnly && a.installed && !entry?.missing && authStatus?.status === "unauthenticated")
   const isAuthenticated = Boolean(!readOnly && a.installed && !entry?.missing && authStatus?.status === "authenticated")
   const canOpenAuthConfig = Boolean(
@@ -496,6 +499,7 @@ function UsableAgent({
     authStatus?.account_label && authStatus.account_label.length <= 24 ? authStatus.account_label : null
 
   const meta = [
+    ...(updateManagedHintKey ? [t(updateManagedHintKey)] : []),
     ...(entry?.missing
       ? [t("device.agentMissing", { program: entry.missing })]
       : !a.installed

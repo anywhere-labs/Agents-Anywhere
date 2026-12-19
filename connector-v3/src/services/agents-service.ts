@@ -63,6 +63,8 @@ import {
   buildExternalNodeManagerUpgradeCommand,
   checkAgentUpdate,
   detectCodexExternalManagerFromOutput,
+  detectEmbeddedCodexApp,
+  detectInstallOrigin,
   isWindowsFileLockOutput,
   prepareInstallCommandForPlatform,
   resolveAgentUpdatePlan,
@@ -302,6 +304,8 @@ export const AgentUpdateInfoSchema = z
     can_update: z.boolean(),
     update_method: z.enum(["native", "script", "npm", "brew", "winget"]).nullable(),
     update_command: z.string().nullable(),
+    /** Desktop app that owns this installation's updates (e.g. Codex bundled inside ChatGPT.app). */
+    update_managed_by: z.enum(["chatgpt_app", "codex_app"]).optional(),
     checked_at: z.string().nullable(),
     cached: z.boolean(),
     error: z.string().nullable(),
@@ -1832,7 +1836,10 @@ export class AgentsService {
         const id = targets[idx]!;
         const entry = scanById.get(id);
         const program = this.stateDb.getAgentConfig(id)?.command ?? entry?.program ?? null;
-        const fp = `${entry?.version ?? ""}|${program ?? ""}|${this.platform}`;
+        // Include the install origin so cached results survive neither an install-path change nor an
+        // origin-classification change (e.g. a CLI later recognized as bundled in a desktop app).
+        const origin = detectInstallOrigin(id, program, this.platform);
+        const fp = `${entry?.version ?? ""}|${program ?? ""}|${this.platform}|${origin}`;
         if (!force) {
           const cached = this.cacheDb.getAgentUpdate<AgentUpdateInfo>(id);
           if (cached && cached.sourceFingerprint === fp && cached.data.status !== "error") {
@@ -1884,10 +1891,23 @@ export class AgentsService {
       availableMethods: entry.install_methods,
     });
     if (!plan) {
-      throw new MeshCallError("failed_precondition", `${catalogAgent.name} does not have an available updater on this device`, {
-        retryable: false,
-        details: { reason: "update_unsupported", agent_id },
-      });
+      const managedApp =
+        this.platform === "macos" && agent_id === "codex" ? detectEmbeddedCodexApp(program) : null;
+      const managedAppLabel = managedApp === "chatgpt_app" ? "ChatGPT" : managedApp === "codex_app" ? "Codex" : null;
+      throw new MeshCallError(
+        "failed_precondition",
+        managedAppLabel
+          ? `${catalogAgent.name} is managed by ${managedAppLabel}; update it in ${managedAppLabel} instead`
+          : `${catalogAgent.name} does not have an available updater on this device`,
+        {
+          retryable: false,
+          details: {
+            reason: "update_unsupported",
+            agent_id,
+            ...(managedApp ? { update_managed_by: managedApp } : {}),
+          },
+        },
+      );
     }
     if (this.installing.has(agent_id)) {
       throw new MeshCallError("failed_precondition", `${catalogAgent.name} is already being installed or updated`, {

@@ -1580,6 +1580,8 @@ export const zhCNV3: Record<keyof typeof enV3, string> = {
   "agent.updateNow": "一键更新",
   "agent.updateToVersion": "更新至 {version}",
   "agent.updateBadgeNew": "新版 {version}",
+  "agent.updateManagedByChatGPT": "由 ChatGPT 桌面端管理，请在 ChatGPT 应用中更新。",
+  "agent.updateManagedByCodex": "由 Codex 应用管理，请在 Codex 应用中更新。",
   "agent.updating": "正在更新…",
   "agent.updateSuccess": "{agent} 已更新至 {version}。",
   "agent.updateSuccessRestarted": "{agent} 已更新至 {version} 并重新启动。",
