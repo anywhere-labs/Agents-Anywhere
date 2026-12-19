@@ -28,6 +28,7 @@ import {
   computeWbipcTicketId,
   connectWbipcWithAutoStart,
   convertContentPartsToWorkBuddyBlocks,
+  findInstalledWorkBuddyAppPath,
   isWorkBuddyAutoStartDisabled,
   mapPendingToInteraction,
   mapPlanToChecklist,
@@ -37,8 +38,10 @@ import {
   openWorkBuddyEnvelope,
   parseWorkBuddyJsonlTools,
   probeWorkBuddyInstallation,
+  readWbipcDiscovery,
   readWorkBuddyAccountViaWbipc,
   resolveScopeKey,
+  resolveWorkBuddyAppCandidates,
   sealWorkBuddyEnvelope,
   type WorkBuddyChannelCredentials,
   type WorkBuddyRemoteEvent,
@@ -1350,4 +1353,134 @@ test("WorkBuddyChannel waits briefly for local device online sync right after au
     (err: unknown) => err instanceof AapError && err.details?.reason === "workbuddy_remote_disabled",
   );
   assert.equal(disabledChecks, 1);
+});
+
+test("WorkBuddy honors explicit spec.command, deduplicates launch until IPC ready with independent caller cancellation, and retries brief half-written discovery JSON", async (t) => {
+  const tmp = await makeTempDir("aa-wb-p2-7-");
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+
+  const configDir = path.join(tmp, ".workbuddy");
+  const customApp = path.join(tmp, "CustomWorkBuddy.app");
+  const defaultApp = path.join(tmp, "DefaultWorkBuddy.app");
+  await mkdir(path.join(configDir, "wbipc"), { recursive: true });
+  await mkdir(customApp, { recursive: true });
+  await mkdir(defaultApp, { recursive: true });
+
+  // 1. Explicit spec.command takes precedence over default app paths, falls back when missing, and ignores bare placeholder
+  assert.equal(
+    findInstalledWorkBuddyAppPath({ command: customApp, appPaths: [defaultApp], platform: "darwin" }),
+    customApp,
+  );
+  assert.equal(
+    findInstalledWorkBuddyAppPath({ command: path.join(tmp, "Missing.app"), appPaths: [defaultApp], platform: "darwin" }),
+    defaultApp,
+  );
+  assert.equal(
+    findInstalledWorkBuddyAppPath({ command: "workbuddy", appPaths: [defaultApp], platform: "darwin" }),
+    defaultApp,
+  );
+  assert.equal(
+    resolveWorkBuddyAppCandidates({ command: customApp, appPaths: [defaultApp], platform: "darwin" })[0],
+    customApp,
+  );
+
+  // 2. Dedup extends AFTER launchApp returns until IPC is actually ready; cancelling caller #1 does NOT abort caller #2
+  let launchCalls = 0;
+  let ipcReady = false;
+  let launchReturnedResolve!: () => void;
+  const launchReturned = new Promise<void>((r) => {
+    launchReturnedResolve = r;
+  });
+  let makeClientCount = 0;
+  const makeFakeClient = () => {
+    const id = ++makeClientCount;
+    let closed = false;
+    return {
+      id,
+      get closed() {
+        return closed;
+      },
+      pipes: ["wb.request"],
+      connectionEpoch: `e_${id}`,
+      getPipe: async () => ({ channel: "wb.request", methods: ["http.fetch"] }),
+      httpFetch: async <T = Record<string, unknown>>() => ({}) as T,
+      close: () => {
+        closed = true;
+      },
+    };
+  };
+
+  const ac1 = new AbortController();
+  const p1 = connectWbipcWithAutoStart({
+    configDir,
+    command: customApp,
+    appPaths: [defaultApp],
+    platform: "darwin",
+    launchTimeoutMs: 5_000,
+    pollIntervalMs: 15,
+    signal: ac1.signal,
+    launchApp: async (launchedPath) => {
+      assert.equal(launchedPath, customApp, "explicit command must be launched");
+      launchCalls += 1;
+      // Exits immediately like macOS `open -g -j -a`, long before wbipc is ready!
+      launchReturnedResolve();
+    },
+    connectWbipc: async () => {
+      if (!ipcReady) throw new WbipcError("E_NOT_WORKBUDDY", "wbipc still starting");
+      return makeFakeClient();
+    },
+  });
+
+  // Wait until launchApp has already returned while IPC is STILL not ready
+  await launchReturned;
+  await new Promise((r) => setTimeout(r, 25));
+
+  // Caller #2 arrives AFTER launchApp returned, BEFORE IPC is ready -> must join shared dedup entry (NO 2nd launch!)
+  const p2 = connectWbipcWithAutoStart({
+    configDir,
+    command: customApp,
+    appPaths: [defaultApp],
+    platform: "darwin",
+    launchTimeoutMs: 5_000,
+    pollIntervalMs: 15,
+    launchApp: async () => {
+      launchCalls += 1;
+    },
+    connectWbipc: async () => {
+      if (!ipcReady) throw new WbipcError("E_NOT_WORKBUDDY", "wbipc still starting");
+      return makeFakeClient();
+    },
+  });
+
+  // Allow caller #2 to attach to the shared launch entry, then cancel caller #1
+  await new Promise((r) => setTimeout(r, 20));
+  ac1.abort();
+  await assert.rejects(p1, (err: unknown) => err instanceof WbipcError && err.code === "E_REVOKED");
+
+  // Bring IPC up now -> caller #2 must STILL succeed without launching WorkBuddy a second time
+  ipcReady = true;
+  const res2 = await p2;
+  assert.equal(res2.autoLaunched, true);
+  assert.equal(launchCalls, 1, "launchApp must only run once until IPC is ready");
+
+  // 3. readWbipcDiscovery retries briefly on half-written JSON and succeeds once complete
+  const discoveryFile = path.join(configDir, "wbipc", "endpoint.json");
+  await writeFile(discoveryFile, '{"endpoint": "/tmp/wb', "utf8");
+  const rewriteTimer = setTimeout(() => {
+    void writeFile(
+      discoveryFile,
+      JSON.stringify({ endpoint: "/tmp/wb-ok.sock", ticket: "tk_retry_ok" }),
+      "utf8",
+    );
+  }, 20);
+  rewriteTimer.unref?.();
+  const discovered = await readWbipcDiscovery(configDir, { retryDelaysMs: [15, 30, 50] });
+  assert.deepEqual(discovered, { endpoint: "/tmp/wb-ok.sock", ticket: "tk_retry_ok" });
+
+  // Permanently corrupted discovery file still throws E_TICKET_INVALID after bounded retries
+  await writeFile(discoveryFile, "{still-broken", "utf8");
+  await assert.rejects(
+    () => readWbipcDiscovery(configDir, { retryDelaysMs: [5, 5] }),
+    (err: unknown) => err instanceof WbipcError && err.code === "E_TICKET_INVALID",
+  );
 });

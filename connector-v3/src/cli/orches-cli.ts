@@ -1624,17 +1624,8 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
           if (!agentArg) {
             throw new OrchesUsageError("sessions create requires [device] <agent>");
           }
-          const idemKey = resolveIdempotencyKeyFlags(parsed, "req_");
-          const deviceId = await resolver.resolveDevice(deviceArg);
-
-          let prompt = lastVal(parsed, "prompt");
-          const promptFile = lastVal(parsed, "prompt-file");
-          if (promptFile) {
-            prompt = stripTrailingNewlines(readFileSync(promptFile, "utf8"));
-          } else if (prompt === "-" || parsed.booleans.has("stdin")) {
-            prompt = stripTrailingNewlines(await readAllStdin(stdin));
-          }
-
+          // Validate all CLI flags before resolving devices or dispatching side-effecting RPCs.
+          const waitTimeoutSec = parseIntFlag(lastVal(parsed, "timeout"), "--timeout", 1, 3600) ?? 60;
           const selections: Record<string, unknown> = {};
           const model = lastVal(parsed, "model");
           if (model !== undefined) selections.model = model;
@@ -1644,6 +1635,17 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
             const eq = kv.indexOf("=");
             if (eq <= 0) throw new OrchesUsageError(`Invalid --selection "${kv}" (expected key=value)`);
             selections[kv.slice(0, eq)] = kv.slice(eq + 1);
+          }
+
+          const idemKey = resolveIdempotencyKeyFlags(parsed, "req_");
+          const deviceId = await resolver.resolveDevice(deviceArg);
+
+          let prompt = lastVal(parsed, "prompt");
+          const promptFile = lastVal(parsed, "prompt-file");
+          if (promptFile) {
+            prompt = stripTrailingNewlines(readFileSync(promptFile, "utf8"));
+          } else if (prompt === "-" || parsed.booleans.has("stdin")) {
+            prompt = stripTrailingNewlines(await readAllStdin(stdin));
           }
 
           const args: Record<string, unknown> = {
@@ -1682,7 +1684,7 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
           const cmdRef = target.handle || shortSessionId(createdSessionId);
 
           if (parsed.booleans.has("wait") && prompt !== undefined && createdSessionId) {
-            const timeoutSec = parseIntFlag(lastVal(parsed, "timeout"), "--timeout", 1, 3600) ?? 60;
+            const timeoutSec = waitTimeoutSec;
             if (!isJson) {
               const verb = deduplicated ? "Reused existing" : "Created";
               stdout.write(
@@ -1750,6 +1752,9 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
           if (delivery !== undefined && !["auto", "steer", "queue"].includes(delivery)) {
             throw new OrchesUsageError(`Invalid --delivery "${delivery}" (expected auto|steer|queue)`);
           }
+          // Validate all numeric CLI flags before resolving targets or dispatching send_message.
+          const waitTimeoutSec = parseIntFlag(lastVal(parsed, "timeout"), "--timeout", 1, 3600) ?? 60;
+          let afterTurnSeq = parseIntFlag(lastVal(parsed, "after-turn"), "--after-turn", 0, 1_000_000);
           const clientMsgId = resolveIdempotencyKeyFlags(parsed, "msg_");
 
           const sendPos = rest.slice(1);
@@ -1840,7 +1845,6 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
           let target = await resolver.resolveSessionTarget(devArg, sessionRef, undefined, true);
 
           // When --wait is enabled, capture current turn seq before sending so wait_session waits for the NEW turn.
-          let afterTurnSeq = parseIntFlag(lastVal(parsed, "after-turn"), "--after-turn", 0, 1_000_000);
           if (parsed.booleans.has("wait") && afterTurnSeq === undefined) {
             try {
               const before = await client.callTool("read_session", {
@@ -1890,7 +1894,7 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
           const cmdRef = target.handle || shortSessionId(target.sessionId);
 
           if (parsed.booleans.has("wait")) {
-            const timeoutSec = parseIntFlag(lastVal(parsed, "timeout"), "--timeout", 1, 3600) ?? 60;
+            const timeoutSec = waitTimeoutSec;
             if (!isJson) {
               stdout.write(
                 deduplicated

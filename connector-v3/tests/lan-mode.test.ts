@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
@@ -942,4 +944,207 @@ test("Default-ON single-switch Local Direct relay + owner-only Cloud Account rel
       err.code === "permission_denied" &&
       (err.details as { reason?: string } | null)?.reason === "mcp_forbidden",
   );
+});
+
+async function startGatedLanProxy(
+  t: TestContext,
+  targetPort: number,
+): Promise<{
+  port: number;
+  armUpgradeGate: () => { reached: Promise<void>; release: () => void };
+}> {
+  let gate: { resolveReached: () => void; releasePromise: Promise<void> } | null = null;
+  const openSockets = new Set<net.Socket>();
+
+  const server = http.createServer((req, res) => {
+    const upstream = http.request(
+      {
+        host: "127.0.0.1",
+        port: targetPort,
+        method: req.method,
+        path: req.url,
+        headers: req.headers,
+      },
+      (upRes) => {
+        res.writeHead(upRes.statusCode ?? 502, upRes.headers);
+        upRes.pipe(res);
+      },
+    );
+    upstream.on("error", () => {
+      if (!res.headersSent) res.writeHead(502);
+      res.end();
+    });
+    req.pipe(upstream);
+  });
+
+  server.on("upgrade", (req, clientSocket, head) => {
+    const socket = clientSocket as net.Socket;
+    openSockets.add(socket);
+    socket.once("close", () => openSockets.delete(socket));
+
+    const activeGate = gate;
+    gate = null;
+    void (async () => {
+      if (activeGate) {
+        activeGate.resolveReached();
+        await activeGate.releasePromise;
+      }
+      if (socket.destroyed) return;
+      const upstream = net.connect(targetPort, "127.0.0.1", () => {
+        const lines = [`${req.method} ${req.url} HTTP/${req.httpVersion}`];
+        for (let i = 0; i < req.rawHeaders.length; i += 2) {
+          lines.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`);
+        }
+        upstream.write(`${lines.join("\r\n")}\r\n\r\n`);
+        if (head.length > 0) upstream.write(head);
+        upstream.pipe(socket);
+        socket.pipe(upstream);
+      });
+      openSockets.add(upstream);
+      upstream.once("close", () => openSockets.delete(upstream));
+      upstream.on("error", () => socket.destroy());
+      socket.on("error", () => upstream.destroy());
+    })();
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  t.after(async () => {
+    for (const s of openSockets) s.destroy();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  const addr = server.address();
+  assert(addr && typeof addr === "object");
+
+  return {
+    port: addr.port,
+    armUpgradeGate: () => {
+      let resolveReached!: () => void;
+      const reached = new Promise<void>((r) => {
+        resolveReached = r;
+      });
+      let release!: () => void;
+      const releasePromise = new Promise<void>((r) => {
+        release = r;
+      });
+      gate = { resolveReached, releasePromise };
+      return { reached, release };
+    },
+  };
+}
+
+test("LanPeerPool removePeer and dispose discard stale in-flight connections without writing back to SQLite or pool", { timeout: 20_000 }, async (t) => {
+  const hostB = await startTestHost(t, "Target B");
+  const stB = await hostB.updateLanSettings({ enabled: true, port: 0, mdnsEnabled: false });
+  assert.ok(stB.actual_port);
+  const proxy = await startGatedLanProxy(t, stB.actual_port);
+
+  const makePool = () => {
+    const dir = makeTempDir(t);
+    const stateDb = new StateDb(path.join(dir, "state.db"));
+    t.after(() => stateDb.close());
+    const pool = new LanPeerPool({
+      stateDb,
+      getClientIdentity: () => stateDb.getOrCreateLanClientIdentity(),
+      getSelfDeviceIds: () => new Set([stateDb.getMachineId(), stateDb.getOrCreateLanIdentity().deviceId]),
+      getSelfE2EPublicKey: () => stateDb.getOrCreateLanIdentity().e2ePublicKey,
+      getSelfLanDeviceId: () => stateDb.getOrCreateLanIdentity().deviceId,
+      getSelfDeviceName: () => "Client A",
+      getDefaultClientLabel: () => "Client A",
+    });
+    t.after(async () => {
+      await pool.dispose();
+    });
+    return { stateDb, pool };
+  };
+
+  // Helper: pair directly against hostB, then point the persisted peer endpoint at our gated proxy.
+  const pairViaProxy = async (pool: LanPeerPool, stateDb: StateDb) => {
+    const qr = hostB.createLanPairingQr(120);
+    const paired = await pool.startPairing({ uri: qr.uri });
+    assert.equal(paired.status, "approved");
+    const rec = stateDb.getLanPeer(stB.device_id)!;
+    const proxyEp = { host: "127.0.0.1", port: proxy.port, kind: "custom" as const };
+    stateDb.upsertLanPeer({
+      ...rec,
+      endpoints: [proxyEp],
+      lastGoodEndpoint: `127.0.0.1:${proxy.port}`,
+      pinnedEndpoint: `127.0.0.1:${proxy.port}`,
+      lastConnectedAt: null,
+    });
+  };
+
+  // 1. connect in-flight -> removePeer succeeds -> connect finishes -> persisted count stays 0 and pool count stays 0
+  {
+    const { stateDb, pool } = makePool();
+    await pairViaProxy(pool, stateDb);
+
+    const gate = proxy.armUpgradeGate();
+    const connectPromise = pool.ensureConnection(stB.device_id);
+    await gate.reached;
+
+    const removed = await pool.removePeer(stB.device_id);
+    assert.equal(removed, true);
+    assert.equal(stateDb.listLanPeers().length, 0);
+
+    gate.release();
+    await assert.rejects(
+      connectPromise,
+      (err: unknown) => err instanceof MeshCallError && (err.details as { reason?: string } | null)?.reason === "lan_peer_stale",
+    );
+
+    assert.equal(stateDb.listLanPeers().length, 0, "stale in-flight connect must NOT re-insert removed peer");
+    assert.equal(pool.listPeers().length, 0);
+    const activeConnections = (pool as unknown as { connections: Map<string, unknown> }).connections;
+    assert.equal(activeConnections.size, 0, "stale connection must NOT remain in active pool");
+  }
+
+  // 2. connect in-flight -> dispose runs -> connect finishes -> no stale write-back and pool stays empty
+  {
+    const { stateDb, pool } = makePool();
+    await pairViaProxy(pool, stateDb);
+
+    const gate = proxy.armUpgradeGate();
+    const connectPromise = pool.ensureConnection(stB.device_id);
+    await gate.reached;
+
+    await pool.dispose();
+    gate.release();
+    await assert.rejects(
+      connectPromise,
+      (err: unknown) => err instanceof MeshCallError && (err.details as { reason?: string } | null)?.reason === "lan_peer_stale",
+    );
+
+    assert.equal(stateDb.getLanPeer(stB.device_id)?.lastConnectedAt, null, "disposed pool must NOT persist lastConnectedAt");
+    const activeConnections = (pool as unknown as { connections: Map<string, unknown> }).connections;
+    assert.equal(activeConnections.size, 0, "disposed pool must NOT hold newly established connection");
+  }
+
+  // 3. Stale task's finally block must NOT wipe a newer in-flight connection entry
+  {
+    const { stateDb, pool } = makePool();
+    await pairViaProxy(pool, stateDb);
+
+    const gate1 = proxy.armUpgradeGate();
+    const firstConnect = pool.ensureConnection(stB.device_id);
+    await gate1.reached;
+
+    // Invalidate firstConnect and start a fresh secondConnect (also gated)
+    await pool.disconnectPeer(stB.device_id);
+    const gate2 = proxy.armUpgradeGate();
+    const connectingMap = (pool as unknown as { connecting: Map<string, Promise<unknown>> }).connecting;
+    const secondConnect = pool.ensureConnection(stB.device_id);
+    const secondTaskInMap = connectingMap.get(stB.device_id);
+    assert.ok(secondTaskInMap, "second connect must be tracked in connecting map");
+    await gate2.reached;
+
+    // Release stale firstConnect first -> its finally must NOT delete secondConnect from `connecting`
+    gate1.release();
+    await assert.rejects(firstConnect);
+    assert.equal(connectingMap.get(stB.device_id), secondTaskInMap, "stale finally must not clear newer in-flight entry");
+
+    gate2.release();
+    const conn2 = await secondConnect;
+    assert.equal(conn2.peerDeviceId, stB.device_id);
+    assert.equal(pool.listPeers()[0]?.status, "online");
+  }
 });

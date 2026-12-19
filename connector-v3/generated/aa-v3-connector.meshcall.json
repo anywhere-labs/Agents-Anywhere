@@ -10881,6 +10881,19 @@
                     "failed"
                   ]
                 },
+                "outcome": {
+                  "type": "string",
+                  "enum": [
+                    "updated",
+                    "up_to_date",
+                    "unchanged",
+                    "unverified",
+                    "failed"
+                  ]
+                },
+                "installed": {
+                  "type": "boolean"
+                },
                 "exit_code": {
                   "anyOf": [
                     {
@@ -10914,6 +10927,12 @@
                 },
                 "restarted": {
                   "type": "boolean"
+                },
+                "restart_error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               },
               "required": [

@@ -149,12 +149,42 @@ export class LanPeerPool {
   private readonly options: LanPeerPoolOptions;
   private readonly connections = new Map<string, PooledLanPeerConnection>();
   private readonly connecting = new Map<string, Promise<PooledLanPeerConnection>>();
+  private readonly peerGenerations = new Map<string, number>();
   private readonly runtimeStatus = new Map<string, { status: LanPeerStatus; lastError: string | null }>();
   private readonly pendingPairings = new Map<string, PendingOutboundPairing>();
   private disposed = false;
 
   constructor(options: LanPeerPoolOptions) {
     this.options = options;
+  }
+
+  private peerGeneration(peerDeviceId: string): number {
+    return this.peerGenerations.get(peerDeviceId) ?? 0;
+  }
+
+  private bumpPeerGeneration(peerDeviceId: string): number {
+    const next = this.peerGeneration(peerDeviceId) + 1;
+    this.peerGenerations.set(peerDeviceId, next);
+    return next;
+  }
+
+  private currentPeerIfMatching(
+    peerDeviceId: string,
+    expectedGeneration: number,
+    expectedE2EPublicKey: string,
+  ): LanPeerRecord | null {
+    if (this.disposed) return null;
+    if (this.peerGeneration(peerDeviceId) !== expectedGeneration) return null;
+    const latest = this.options.stateDb.getLanPeer(peerDeviceId);
+    if (!latest || latest.e2ePublicKey !== expectedE2EPublicKey) return null;
+    return latest;
+  }
+
+  private stalePeerError(peerDeviceId: string): UnavailableError {
+    return new UnavailableError(`LAN peer "${peerDeviceId}" was removed or reconfigured while connecting`, {
+      retryable: false,
+      details: { reason: "lan_peer_stale" },
+    });
   }
 
   private assertNotSelfOrDetour(
@@ -330,6 +360,19 @@ export class LanPeerPool {
     const mergedEndpoints = mergeEndpoints(endpoints, hello.endpoints, probe.endpoint);
 
     if (startRes.body.status === "approved") {
+      if (this.disposed) {
+        throw new UnavailableError("LanPeerPool is disposed", { retryable: false });
+      }
+      this.bumpPeerGeneration(hello.device_id);
+      this.connecting.delete(hello.device_id);
+      const oldConn = this.connections.get(hello.device_id);
+      this.connections.delete(hello.device_id);
+      if (oldConn) {
+        await oldConn.mesh.close().catch(() => undefined);
+      }
+      if (this.disposed) {
+        throw new UnavailableError("LanPeerPool is disposed", { retryable: false });
+      }
       const saved = this.options.stateDb.upsertLanPeer({
         peerDeviceId: hello.device_id,
         cloudDeviceId: hello.cloud_device_id ?? null,
@@ -459,6 +502,19 @@ export class LanPeerPool {
 
     if (nextStatus === "approved") {
       this.pendingPairings.delete(pairingId);
+      if (this.disposed) {
+        throw new UnavailableError("LanPeerPool is disposed", { retryable: false });
+      }
+      this.bumpPeerGeneration(pending.peerDeviceId);
+      this.connecting.delete(pending.peerDeviceId);
+      const oldConn = this.connections.get(pending.peerDeviceId);
+      this.connections.delete(pending.peerDeviceId);
+      if (oldConn) {
+        await oldConn.mesh.close().catch(() => undefined);
+      }
+      if (this.disposed) {
+        throw new UnavailableError("LanPeerPool is disposed", { retryable: false });
+      }
       const saved = this.options.stateDb.upsertLanPeer({
         peerDeviceId: pending.peerDeviceId,
         cloudDeviceId: pending.cloudDeviceId,
@@ -581,6 +637,8 @@ export class LanPeerPool {
   }
 
   async disconnectPeer(peerDeviceId: string): Promise<void> {
+    this.bumpPeerGeneration(peerDeviceId);
+    this.connecting.delete(peerDeviceId);
     const conn = this.connections.get(peerDeviceId);
     this.connections.delete(peerDeviceId);
     if (conn) {
@@ -589,9 +647,15 @@ export class LanPeerPool {
   }
 
   async removePeer(peerDeviceId: string): Promise<boolean> {
-    await this.disconnectPeer(peerDeviceId);
+    this.bumpPeerGeneration(peerDeviceId);
+    this.connecting.delete(peerDeviceId);
     this.runtimeStatus.delete(peerDeviceId);
     const removed = this.options.stateDb.deleteLanPeer(peerDeviceId);
+    const conn = this.connections.get(peerDeviceId);
+    this.connections.delete(peerDeviceId);
+    if (conn) {
+      await conn.mesh.close().catch(() => undefined);
+    }
     if (removed) this.options.onPeerChanged?.(peerDeviceId);
     return removed;
   }
@@ -682,14 +746,21 @@ export class LanPeerPool {
     const inflight = this.connecting.get(peerDeviceId);
     if (inflight) return inflight;
 
-    const task = this.doConnect(peerDeviceId).finally(() => {
-      this.connecting.delete(peerDeviceId);
+    const generation = this.peerGeneration(peerDeviceId);
+    let task!: Promise<PooledLanPeerConnection>;
+    task = this.doConnect(peerDeviceId, generation).finally(() => {
+      if (this.connecting.get(peerDeviceId) === task) {
+        this.connecting.delete(peerDeviceId);
+      }
     });
     this.connecting.set(peerDeviceId, task);
     return task;
   }
 
-  private async doConnect(peerDeviceId: string): Promise<PooledLanPeerConnection> {
+  private async doConnect(peerDeviceId: string, generation: number): Promise<PooledLanPeerConnection> {
+    if (this.disposed || this.peerGeneration(peerDeviceId) !== generation) {
+      throw this.stalePeerError(peerDeviceId);
+    }
     const peer = this.options.stateDb.getLanPeer(peerDeviceId);
     if (!peer) {
       throw new MeshCallError("not_found", `Unknown LAN peer: ${peerDeviceId}`, {
@@ -706,6 +777,9 @@ export class LanPeerPool {
       expectedDeviceId: peer.peerDeviceId,
       expectedE2EPublicKey: peer.e2ePublicKey,
     });
+    if (!this.currentPeerIfMatching(peerDeviceId, generation, peer.e2ePublicKey)) {
+      throw this.stalePeerError(peerDeviceId);
+    }
     if (!probe.ok) {
       this.runtimeStatus.set(peerDeviceId, { status: "offline", lastError: probe.error });
       this.options.onPeerChanged?.(peerDeviceId);
@@ -723,13 +797,19 @@ export class LanPeerPool {
       opened = tunnelResult.opened;
       clockOffsetMs = tunnelResult.clockOffsetMs;
     } catch (err) {
-      const revoked = isRevokedOrAuthError(err);
-      this.runtimeStatus.set(peerDeviceId, {
-        status: revoked ? "revoked" : "error",
-        lastError: err instanceof Error ? err.message : String(err),
-      });
-      this.options.onPeerChanged?.(peerDeviceId);
+      if (this.currentPeerIfMatching(peerDeviceId, generation, peer.e2ePublicKey)) {
+        const revoked = isRevokedOrAuthError(err);
+        this.runtimeStatus.set(peerDeviceId, {
+          status: revoked ? "revoked" : "error",
+          lastError: err instanceof Error ? err.message : String(err),
+        });
+        this.options.onPeerChanged?.(peerDeviceId);
+      }
       throw err;
+    }
+
+    if (!this.currentPeerIfMatching(peerDeviceId, generation, peer.e2ePublicKey)) {
+      throw this.stalePeerError(peerDeviceId);
     }
 
     const wsUrl = formatWsMeshUrl(probe.endpoint.host, probe.endpoint.port, opened.ws_path ?? "/mesh");
@@ -746,32 +826,38 @@ export class LanPeerPool {
         retry: false,
       });
     } catch (err) {
-      const revoked = isRevokedOrAuthError(err);
-      this.runtimeStatus.set(peerDeviceId, {
-        status: revoked ? "revoked" : "error",
-        lastError: err instanceof Error ? err.message : String(err),
-      });
-      this.options.onPeerChanged?.(peerDeviceId);
+      if (this.currentPeerIfMatching(peerDeviceId, generation, peer.e2ePublicKey)) {
+        const revoked = isRevokedOrAuthError(err);
+        this.runtimeStatus.set(peerDeviceId, {
+          status: revoked ? "revoked" : "error",
+          lastError: err instanceof Error ? err.message : String(err),
+        });
+        this.options.onPeerChanged?.(peerDeviceId);
+      }
       throw err;
     }
 
-    const old = this.connections.get(peerDeviceId);
-    if (old) {
-      await old.mesh.close().catch(() => undefined);
+    // Re-verify peer identity & generation synchronously before committing to SQLite or active pool.
+    // If removed, re-paired, reconfigured, or disposed while connecting, close the new mesh and discard.
+    const latestPeer = this.currentPeerIfMatching(peerDeviceId, generation, peer.e2ePublicKey);
+    if (!latestPeer) {
+      await mesh.close().catch(() => undefined);
+      throw this.stalePeerError(peerDeviceId);
     }
 
+    const old = this.connections.get(peerDeviceId);
     const refreshedEndpoints = mergeEndpoints(
-      peer.endpoints,
+      latestPeer.endpoints,
       opened.endpoints ?? probe.hello.endpoints,
       probe.endpoint,
     );
     const nowIso = new Date().toISOString();
     this.options.stateDb.upsertLanPeer({
-      ...peer,
-      cloudDeviceId: probe.hello.cloud_device_id ?? peer.cloudDeviceId,
-      name: probe.hello.device_name || peer.name,
-      deviceColor: probe.hello.device_color ?? peer.deviceColor,
-      platform: probe.hello.platform || peer.platform,
+      ...latestPeer,
+      cloudDeviceId: probe.hello.cloud_device_id ?? latestPeer.cloudDeviceId,
+      name: probe.hello.device_name || latestPeer.name,
+      deviceColor: probe.hello.device_color ?? latestPeer.deviceColor,
+      platform: probe.hello.platform || latestPeer.platform,
       endpoints: refreshedEndpoints,
       lastGoodEndpoint: probe.endpointKey,
       lastConnectedAt: nowIso,
@@ -789,6 +875,9 @@ export class LanPeerPool {
     this.connections.set(peerDeviceId, conn);
     this.runtimeStatus.set(peerDeviceId, { status: "online", lastError: null });
     this.options.onPeerChanged?.(peerDeviceId);
+    if (old && old !== conn) {
+      await old.mesh.close().catch(() => undefined);
+    }
     return conn;
   }
 
@@ -837,19 +926,27 @@ export class LanPeerPool {
       });
     } catch (err) {
       if (isRevokedOrAuthError(err)) {
-        await this.disconnectPeer(options.peerDeviceId);
-        this.runtimeStatus.set(options.peerDeviceId, {
-          status: "revoked",
-          lastError: err instanceof Error ? err.message : String(err),
-        });
-        this.options.onPeerChanged?.(options.peerDeviceId);
+        if (this.connections.get(options.peerDeviceId) === conn) {
+          await this.disconnectPeer(options.peerDeviceId);
+        }
+        if (!this.disposed && this.options.stateDb.getLanPeer(options.peerDeviceId)) {
+          this.runtimeStatus.set(options.peerDeviceId, {
+            status: "revoked",
+            lastError: err instanceof Error ? err.message : String(err),
+          });
+          this.options.onPeerChanged?.(options.peerDeviceId);
+        }
       } else if (err instanceof UnavailableError) {
-        await this.disconnectPeer(options.peerDeviceId);
-        this.runtimeStatus.set(options.peerDeviceId, {
-          status: "offline",
-          lastError: err.message,
-        });
-        this.options.onPeerChanged?.(options.peerDeviceId);
+        if (this.connections.get(options.peerDeviceId) === conn) {
+          await this.disconnectPeer(options.peerDeviceId);
+        }
+        if (!this.disposed && this.options.stateDb.getLanPeer(options.peerDeviceId)) {
+          this.runtimeStatus.set(options.peerDeviceId, {
+            status: "offline",
+            lastError: err.message,
+          });
+          this.options.onPeerChanged?.(options.peerDeviceId);
+        }
       }
       throw err;
     }
@@ -887,12 +984,16 @@ export class LanPeerPool {
       }
     } catch (err) {
       if (isRevokedOrAuthError(err)) {
-        await this.disconnectPeer(options.peerDeviceId);
-        this.runtimeStatus.set(options.peerDeviceId, {
-          status: "revoked",
-          lastError: err instanceof Error ? err.message : String(err),
-        });
-        this.options.onPeerChanged?.(options.peerDeviceId);
+        if (this.connections.get(options.peerDeviceId) === conn) {
+          await this.disconnectPeer(options.peerDeviceId);
+        }
+        if (!this.disposed && this.options.stateDb.getLanPeer(options.peerDeviceId)) {
+          this.runtimeStatus.set(options.peerDeviceId, {
+            status: "revoked",
+            lastError: err instanceof Error ? err.message : String(err),
+          });
+          this.options.onPeerChanged?.(options.peerDeviceId);
+        }
       }
       throw err;
     } finally {
@@ -958,6 +1059,17 @@ export class LanPeerPool {
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    const allPeerIds = new Set<string>([
+      ...this.connections.keys(),
+      ...this.connecting.keys(),
+      ...this.runtimeStatus.keys(),
+      ...this.peerGenerations.keys(),
+    ]);
+    for (const peerId of allPeerIds) {
+      this.bumpPeerGeneration(peerId);
+    }
+    this.connecting.clear();
+    this.runtimeStatus.clear();
     this.pendingPairings.clear();
     const conns = [...this.connections.values()];
     this.connections.clear();

@@ -129,6 +129,8 @@ export interface WorkBuddyChannelOptions {
   configDir?: string;
   targetDeviceId?: string;
   deviceName?: string;
+  /** Optional explicit app bundle or executable path configured by the user (`spec.command`). */
+  command?: string;
   /** Auto-launch installed WorkBuddy Desktop when wbipc is not running (default: true). */
   autoStart?: boolean;
   launchTimeoutMs?: number;
@@ -363,6 +365,7 @@ export class WorkBuddyChannel implements WorkBuddyTransport {
             connectWbipcWithAutoStart({
               configDir: this.configDir,
               env: this.env,
+              ...(options.command ? { command: options.command } : {}),
               ...(options.autoStart !== undefined ? { autoStart: options.autoStart } : {}),
               ...(options.launchTimeoutMs !== undefined ? { launchTimeoutMs: options.launchTimeoutMs } : {}),
               ...(options.launchPollIntervalMs !== undefined ? { pollIntervalMs: options.launchPollIntervalMs } : {}),

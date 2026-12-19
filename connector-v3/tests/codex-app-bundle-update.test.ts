@@ -42,6 +42,7 @@ function managedByOf(info: AgentUpdateInfo): string | undefined {
 
 test("detectInstallOrigin classifies Codex embedded in ChatGPT.app / Codex.app as app_bundle", () => {
   assert.equal(detectInstallOrigin("codex", SYMLINK_PROGRAM, "macos", () => CHATGPT_CODEX), "app_bundle");
+  assert.equal(detectInstallOrigin("codex", "/opt/homebrew/bin/codex", "macos", () => CODEX_APP_CODEX), "app_bundle");
   assert.equal(detectInstallOrigin("codex", CHATGPT_CODEX, "macos", (p) => p), "app_bundle");
   assert.equal(detectInstallOrigin("codex", CHATGPT_CLI_APP_CODEX, "macos", (p) => p), "app_bundle");
   assert.equal(detectInstallOrigin("codex", CODEX_APP_CODEX, "macos", (p) => p), "app_bundle");

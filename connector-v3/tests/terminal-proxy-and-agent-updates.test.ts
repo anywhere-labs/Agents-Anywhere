@@ -19,22 +19,27 @@ import {
 import {
   appendPathDirsEnv,
   buildCodexDaemonStopCommand,
+  buildExternalNodeManagerUpgradeCommand,
   checkAgentUpdate,
+  classifyPostUpdateOutcome,
   compareAgentVersions,
   detectCodexExternalManagerFromOutput,
   detectInstallOrigin,
   extractAgentSemver,
+  inspectNativeBinaryHeader,
   isWindowsFileLockOutput,
   parseGitHubAtomLatestSemver,
   prepareInstallCommandForPlatform,
   resolveAgentUpdatePlan,
+  resolveInstallOrigin,
   runAgentUpdatePlan,
+  safeReadFileHeadBytes,
   wrapWindowsPowerShellCommand,
 } from "../src/runtime/agents/agent-updater.js";
 import type { CcSwitchStore } from "../src/runtime/agents/cc-switch.js";
 import type { MultiAgentAapHub } from "../src/runtime/agents/multi-agent-aap-hub.js";
 import { TerminalManager } from "../src/runtime/terminal/terminal-manager.js";
-import { AgentsService } from "../src/services/agents-service.js";
+import { AgentsService, defaultInstallRunner, UpdateAgentResponseSchema } from "../src/services/agents-service.js";
 import { DeviceService } from "../src/services/device-service.js";
 import { TerminalsService } from "../src/services/terminals-service.js";
 import { CacheDb } from "../src/storage/cache-db.js";
@@ -350,11 +355,12 @@ test("agent-updater semver parsing, GitHub atom filtering, origin detection, and
   assert.equal(codebuddyCheck.latest_version, "2.191.1");
   assert.equal(codebuddyCheck.update_method, "npm");
 
-  // Antigravity staged swap test
+  // Antigravity staged swap test (Mach-O binary with backup + post-swap verification)
   const agy = findCatalogAgent(AGENT_CATALOG, "antigravity")!;
   const tmpBinDir = makeTempDir("aa-agy-swap-");
   const targetAgy = path.join(tmpBinDir, "agy");
-  fs.writeFileSync(targetAgy, "old-binary-1.5.30");
+  const makeFakeMacho = (tag: string) => Buffer.concat([Buffer.from([0xcf, 0xfa, 0xed, 0xfe]), Buffer.from(tag, "utf8")]);
+  fs.writeFileSync(targetAgy, makeFakeMacho("old-binary-1.5.30"));
   try {
     const agyPlan = resolveAgentUpdatePlan({
       agent: agy,
@@ -368,18 +374,19 @@ test("agent-updater semver parsing, GitHub atom filtering, origin detection, and
     const runRes = await runAgentUpdatePlan(agyPlan, {
       platform: "macos",
       timeoutMs: 10_000,
+      verifyStagedBinary: async () => ({ ok: true }),
       runner: async (cmd) => {
         capturedCmd = cmd;
         const m = /-d\s+'([^']+)'/u.exec(cmd);
         assert.ok(m?.[1], `expected staging dir in command: ${cmd}`);
-        fs.writeFileSync(path.join(m[1], "agy"), "new-binary-1.6.0");
+        fs.writeFileSync(path.join(m[1], "agy"), makeFakeMacho("new-binary-1.6.0"));
         return { exitCode: 0, output: "installed 1.6.0" };
       },
     });
     assert.equal(runRes.exitCode, 0);
     assert.match(capturedCmd, /antigravity\.google\/cli\/install\.sh/);
-    assert.equal(fs.readFileSync(targetAgy, "utf8"), "new-binary-1.6.0");
-    // Staging dir must be cleaned up
+    assert.ok(fs.readFileSync(targetAgy).equals(makeFakeMacho("new-binary-1.6.0")));
+    // Staging dir and backup must be cleaned up
     assert.deepEqual(fs.readdirSync(tmpBinDir), ["agy"]);
   } finally {
     fs.rmSync(tmpBinDir, { recursive: true, force: true });
@@ -1109,5 +1116,774 @@ test("Cursor install-script update check, Goose Windows PowerShell installer/upd
     cacheDb.close();
     stateDb.close();
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Unified install origin matrix (P1-7) & no silent fallback from pnpm/bun/yarn/external npm (P1-8)", async () => {
+  const claude = findCatalogAgent(AGENT_CATALOG, "claude")!;
+  const codex = findCatalogAgent(AGENT_CATALOG, "codex")!;
+  const qwen = findCatalogAgent(AGENT_CATALOG, "qwen")!;
+  const pi = findCatalogAgent(AGENT_CATALOG, "pi")!;
+
+  const allAvail = (agent: typeof claude, plat: "macos" | "linux") =>
+    agent.install
+      .filter((m) => m.platforms.includes(plat))
+      .map((m) => ({ id: m.id, command: m.command, available: true }));
+
+  // Matrix 1: Homebrew Node global npm Claude on Apple Silicon -> npm (NOT brew!)
+  {
+    const prog = "/opt/homebrew/bin/claude";
+    const real = "/opt/homebrew/lib/node_modules/@anthropic-ai/claude-code/cli.js";
+    assert.equal(detectInstallOrigin("claude", prog, "macos", () => real), "npm");
+    const plan = resolveAgentUpdatePlan({
+      agent: claude,
+      program: prog,
+      platform: "macos",
+      availableMethods: allAvail(claude, "macos"),
+      realpathFn: () => real,
+      hasExecutableFn: (n) => n === "npm",
+    });
+    assert.equal(plan?.method, "npm");
+    assert.equal(plan?.command, "npm install -g @anthropic-ai/claude-code@latest");
+  }
+
+  // Matrix 2: Homebrew symlink -> Codex.app -> app_bundle in BOTH checkAgentUpdate and resolveAgentUpdatePlan!
+  {
+    const prog = "/opt/homebrew/bin/codex";
+    const real = "/Applications/Codex.app/Contents/Resources/codex";
+    const originInfo = resolveInstallOrigin("codex", prog, "macos", () => real);
+    assert.equal(originInfo.origin, "app_bundle");
+    assert.equal(originInfo.embeddedCodexApp, "codex_app");
+    const plan = resolveAgentUpdatePlan({
+      agent: codex,
+      program: prog,
+      platform: "macos",
+      availableMethods: allAvail(codex, "macos"),
+      realpathFn: () => real,
+    });
+    assert.equal(plan, null);
+    let fetches = 0;
+    const info = await checkAgentUpdate({
+      agent: codex,
+      agentId: "codex",
+      installedVersion: "0.178.0",
+      program: prog,
+      availableMethods: allAvail(codex, "macos"),
+      platform: "macos",
+      realpathFn: () => real,
+      fetchImpl: (async () => {
+        fetches += 1;
+        return new Response(JSON.stringify({ version: "0.180.0" }), { status: 200 });
+      }) as typeof fetch,
+    });
+    assert.equal(fetches, 0);
+    assert.equal(info.supported, false);
+    assert.equal(info.can_update, false);
+    assert.equal(info.update_managed_by, "codex_app");
+  }
+
+  // Matrix 3: Homebrew symlink -> AA managed tools Codex -> managed_npm (NOT brew!)
+  {
+    const prog = "/opt/homebrew/bin/codex";
+    const real = "/Users/me/.agents-anywhere/tools/bin/codex";
+    assert.equal(detectInstallOrigin("codex", prog, "macos", () => real), "managed_npm");
+    const plan = resolveAgentUpdatePlan({
+      agent: codex,
+      program: prog,
+      platform: "macos",
+      availableMethods: allAvail(codex, "macos"),
+      externalNpmAvailable: false,
+      realpathFn: () => real,
+      hasExecutableFn: () => false,
+    });
+    assert.equal(plan?.method, "npm");
+    assert.ok(plan?.managedNpm, "managed_npm must still plan managed update even without external system npm");
+  }
+
+  // Matrix 4: Linuxbrew Node global npm Qwen -> npm (NOT brew!)
+  {
+    const prog = "/home/linuxbrew/.linuxbrew/bin/qwen";
+    const real = "/home/linuxbrew/.linuxbrew/lib/node_modules/@qwen-code/qwen-code/cli.js";
+    assert.equal(detectInstallOrigin("qwen", prog, "linux", () => real), "npm");
+    const plan = resolveAgentUpdatePlan({
+      agent: qwen,
+      program: prog,
+      platform: "linux",
+      availableMethods: allAvail(qwen, "linux"),
+      realpathFn: () => real,
+      hasExecutableFn: (n) => n === "npm",
+    });
+    assert.equal(plan?.method, "npm");
+    assert.equal(plan?.command, "npm install -g @qwen-code/qwen-code@latest");
+  }
+
+  // Matrix 5: True Homebrew Cellar formula containing internal node_modules -> brew_formula!
+  {
+    const prog = "/opt/homebrew/bin/qwen";
+    const real = "/opt/homebrew/Cellar/qwen-code/0.1.0/libexec/lib/node_modules/@qwen-code/qwen-code/cli.js";
+    assert.equal(detectInstallOrigin("qwen", prog, "macos", () => real), "brew_formula");
+    const plan = resolveAgentUpdatePlan({
+      agent: qwen,
+      program: prog,
+      platform: "macos",
+      availableMethods: allAvail(qwen, "macos"),
+      realpathFn: () => real,
+    });
+    assert.equal(plan?.method, "brew");
+    assert.equal(plan?.command, "brew upgrade qwen-code");
+  }
+
+  // Matrix 6: True Homebrew Cask -> brew_cask!
+  {
+    const prog = "/opt/homebrew/bin/codex";
+    const real = "/opt/homebrew/Caskroom/codex/0.177.3/bin/codex";
+    assert.equal(detectInstallOrigin("codex", prog, "macos", () => real), "brew_cask");
+    const plan = resolveAgentUpdatePlan({
+      agent: codex,
+      program: prog,
+      platform: "macos",
+      availableMethods: allAvail(codex, "macos"),
+      realpathFn: () => real,
+    });
+    assert.equal(plan?.method, "brew");
+    assert.equal(plan?.command, "brew upgrade --cask codex");
+  }
+
+  // Matrix 7: Official native Claude -> native!
+  {
+    const prog = "/Users/me/.local/bin/claude";
+    const real = "/Users/me/.local/share/claude/versions/2.1.318";
+    assert.equal(detectInstallOrigin("claude", prog, "macos", () => real), "native");
+    const plan = resolveAgentUpdatePlan({
+      agent: claude,
+      program: prog,
+      platform: "macos",
+      availableMethods: allAvail(claude, "macos"),
+      realpathFn: () => real,
+    });
+    assert.equal(plan?.method, "native");
+    assert.equal(plan?.command, "'/Users/me/.local/bin/claude' update");
+  }
+
+  // P1-8: pnpm / bun / yarn missing from PATH must NEVER silently fall back to `npm install -g`
+  for (const [manager, prog, real] of [
+    ["pnpm", "/Users/me/Library/pnpm/codex", "/Users/me/Library/pnpm/global/5/.pnpm/@openai+codex/node_modules/@openai/codex/bin/codex.js"],
+    ["bun", "/Users/me/.bun/bin/codex", "/Users/me/.bun/install/global/node_modules/@openai/codex/bin/codex.js"],
+    ["yarn", "/Users/me/.config/yarn/global/node_modules/.bin/codex", "/Users/me/.config/yarn/global/node_modules/@openai/codex/bin/codex.js"],
+  ] as const) {
+    assert.equal(detectInstallOrigin("codex", prog, "macos", () => real), manager);
+    const missingPlan = resolveAgentUpdatePlan({
+      agent: codex,
+      program: prog,
+      platform: "macos",
+      availableMethods: allAvail(codex, "macos"), // npm available:true for AA managed fresh install!
+      realpathFn: () => real,
+      hasExecutableFn: (name) => name === "npm", // system npm exists, but original manager is missing!
+    });
+    assert.equal(missingPlan, null, `missing ${manager} must NOT silently fall back to npm install -g`);
+
+    const presentCheck = await checkAgentUpdate({
+      agent: codex,
+      agentId: "codex",
+      installedVersion: "0.177.0",
+      program: prog,
+      availableMethods: allAvail(codex, "macos"),
+      platform: "macos",
+      realpathFn: () => real,
+      hasExecutableFn: () => false,
+      fetchImpl: (async () => new Response(JSON.stringify({ version: "0.178.0" }), { status: 200 })) as typeof fetch,
+    });
+    assert.equal(presentCheck.can_update, false, `checkAgentUpdate must agree can_update=false when ${manager} is missing`);
+    assert.equal(presentCheck.update_command, null);
+  }
+
+  // P1-8: External npm install when external system npm is unavailable returns null (distinct from AA managed npm!)
+  const missingExternalNpmPlan = resolveAgentUpdatePlan({
+    agent: codex,
+    program: "/Users/me/.nvm/versions/node/v22/bin/codex",
+    platform: "macos",
+    availableMethods: allAvail(codex, "macos"),
+    externalNpmAvailable: false,
+    realpathFn: () => "/Users/me/.nvm/versions/node/v22/lib/node_modules/@openai/codex/bin/codex.js",
+    hasExecutableFn: () => false,
+  });
+  assert.equal(missingExternalNpmPlan, null, "external npm install without system npm must return null");
+
+  // P1-8 + P2-8: Sibling bin dir discovery & preserving `--ignore-scripts` for Pi on pnpm/bun/yarn
+  const tmpPnpmDir = makeTempDir("aa-sibling-pnpm-");
+  try {
+    const fakePnpmBin = path.join(tmpPnpmDir, "pnpm");
+    const fakePi = path.join(tmpPnpmDir, "pi");
+    fs.writeFileSync(fakePnpmBin, "#!/bin/sh\necho pnpm\n", "utf8");
+    fs.chmodSync(fakePnpmBin, 0o755);
+    fs.writeFileSync(fakePi, "#!/bin/sh\necho pi\n", "utf8");
+    fs.chmodSync(fakePi, 0o755);
+
+    const siblingPlan = resolveAgentUpdatePlan({
+      agent: pi,
+      program: fakePi,
+      platform: "macos",
+      availableMethods: allAvail(pi, "macos"),
+      env: { PATH: "" }, // pnpm is NOT on PATH, ONLY in sibling dir of fakePi!
+      realpathFn: () => `${tmpPnpmDir}/global/5/.pnpm/@earendil-works+pi-coding-agent/node_modules/@earendil-works/pi-coding-agent/dist/cli.js`,
+    });
+    assert.equal(siblingPlan?.method, "npm");
+    assert.equal(siblingPlan?.command, "pnpm add -g --ignore-scripts @earendil-works/pi-coding-agent@latest");
+  } finally {
+    fs.rmSync(tmpPnpmDir, { recursive: true, force: true });
+  }
+
+  assert.equal(
+    buildExternalNodeManagerUpgradeCommand("bun", "@earendil-works/pi-coding-agent@latest", "macos", ["--ignore-scripts"]),
+    "bun install -g --ignore-scripts @earendil-works/pi-coding-agent@latest",
+  );
+  assert.equal(
+    buildExternalNodeManagerUpgradeCommand("yarn", "@earendil-works/pi-coding-agent@latest", "macos", ["--ignore-scripts"]),
+    "yarn global add --ignore-scripts @earendil-works/pi-coding-agent@latest",
+  );
+});
+
+test("AgentsService.update reports honest post-update outcomes and real restartAgent status (P1-9)", async () => {
+  // v3 backward compatibility: legacy UpdateAgentResponse payloads omitting optional outcome/installed/restart_error must decode cleanly
+  const legacyDecoded = UpdateAgentResponseSchema.parse({
+    agent_id: "codex",
+    method: "npm",
+    state: "succeeded",
+    exit_code: 0,
+    error: null,
+    output: "updated",
+    previous_version: "0.177.3",
+    version: "0.178.0",
+    restarted: true,
+  });
+  assert.equal(legacyDecoded.outcome, undefined);
+  assert.equal(legacyDecoded.installed, undefined);
+  assert.equal(legacyDecoded.restart_error, undefined);
+
+  // Unit tests for classifyPostUpdateOutcome
+  assert.equal(
+    classifyPostUpdateOutcome({
+      agentId: "codex",
+      agentName: "Codex",
+      commandSucceeded: true,
+      commandError: null,
+      installed: true,
+      binaryCorrupted: false,
+      corruptedError: null,
+      previousVersion: "0.177.3",
+      postVersion: "0.178.0",
+      knownLatestVersion: "0.178.0",
+    }).outcome,
+    "updated",
+  );
+  assert.equal(
+    classifyPostUpdateOutcome({
+      agentId: "codex",
+      agentName: "Codex",
+      commandSucceeded: true,
+      commandError: null,
+      installed: true,
+      binaryCorrupted: false,
+      corruptedError: null,
+      previousVersion: "0.178.0",
+      postVersion: "0.178.0",
+      knownLatestVersion: "0.178.0",
+    }).outcome,
+    "up_to_date",
+  );
+
+  const dir = makeTempDir("aa-p1-9-outcomes-");
+  const stateDb = new StateDb(dir);
+  const cacheDb = new CacheDb(dir);
+
+  let postInstalled = true;
+  let postVersion: string | null = "codex-cli 0.177.3";
+  let preVersion: string | null = "codex-cli 0.177.3";
+  let restartStatus: "running" | "error" = "running";
+  let restartLastError: string | null = null;
+  let restartCalls = 0;
+
+  const makeEntry = (installed: boolean, version: string | null): AgentScanEntry => ({
+    agent_id: "codex",
+    name: "Codex",
+    kind: "builtin",
+    protocol: "aap",
+    installed,
+    program: installed ? "/usr/local/lib/node_modules/@openai/codex/bin/codex.js" : null,
+    missing: null,
+    version,
+    website: "https://learn.chatgpt.com/docs/codex/cli",
+    login: ["login"],
+    install_methods: [{ id: "npm", command: "npm install -g @openai/codex", needs: "npm", available: true }],
+    external_npm_available: true,
+  });
+
+  const fakeHub = {
+    noteActivity() {},
+    isKnownAgent: (id: string) => id === "codex",
+    lastScanEntries: () => [makeEntry(true, preVersion)],
+    scan: async () => [makeEntry(postInstalled, postVersion)],
+    runtimeInfo: () => ({
+      agent_id: "codex",
+      name: "Codex",
+      kind: "builtin" as const,
+      protocol: "aap" as const,
+      enabled: true,
+      status: "running" as const,
+      sleeping: false,
+      restart_required: false,
+      last_error: null,
+      protocol_version: 1,
+      started_at: new Date().toISOString(),
+      session_count: 0,
+    }),
+    dropRuntime: async () => {},
+    restartAgent: async () => {
+      restartCalls += 1;
+      return {
+        ...fakeHub.runtimeInfo("codex"),
+        status: restartStatus,
+        last_error: restartLastError,
+      };
+    },
+    notifyAgentChanged: () => {},
+  } as unknown as MultiAgentAapHub;
+
+  const svc = new AgentsService({
+    hub: fakeHub,
+    stateDb,
+    cacheDb,
+    catalog: AGENT_CATALOG,
+    platform: "macos",
+    installRunner: async () => ({ exitCode: 0, output: "done" }),
+  });
+
+  const seedKnownLatest = (latest: string) => {
+    const now = new Date().toISOString();
+    cacheDb.setAgentUpdate(
+      "codex",
+      {
+        agent_id: "codex",
+        supported: true,
+        status: "update_available",
+        current_version: "0.177.3",
+        latest_version: latest,
+        update_available: true,
+        can_update: true,
+        update_method: "npm",
+        update_command: "npm install -g @openai/codex@latest",
+        checked_at: now,
+        cached: false,
+        error: null,
+      },
+      "fp",
+      now,
+    );
+  };
+
+  try {
+    // 1. Version unchanged AND strictly below known latest -> failed / outcome:"unchanged"
+    seedKnownLatest("0.178.0");
+    postInstalled = true;
+    preVersion = "codex-cli 0.177.3";
+    postVersion = "codex-cli 0.177.3";
+    const unchangedRes = await svc.update("codex", fakeCtx());
+    assert.equal(unchangedRes.state, "failed");
+    assert.equal(unchangedRes.outcome, "unchanged");
+    assert.equal(unchangedRes.installed, true);
+    assert.match(unchangedRes.error ?? "", /remained at 0\.177\.3.*0\.178\.0/i);
+
+    // 2. Binary disappeared after exit 0 -> failed / installed:false / restarted:false
+    seedKnownLatest("0.178.0");
+    postInstalled = false;
+    postVersion = null;
+    restartCalls = 0;
+    const missingRes = await svc.update("codex", fakeCtx());
+    assert.equal(missingRes.state, "failed");
+    assert.equal(missingRes.outcome, "failed");
+    assert.equal(missingRes.installed, false);
+    assert.equal(missingRes.restarted, false);
+    assert.equal(restartCalls, 0);
+    assert.match(missingRes.error ?? "", /not found after the update/i);
+
+    // 3. Binary exists, version unreadable -> succeeded / outcome:"unverified" (NOT failed, NOT faking latest)
+    seedKnownLatest("0.178.0");
+    postInstalled = true;
+    postVersion = null;
+    restartStatus = "running";
+    restartLastError = null;
+    const unverifiedRes = await svc.update("codex", fakeCtx());
+    assert.equal(unverifiedRes.state, "succeeded");
+    assert.equal(unverifiedRes.outcome, "unverified");
+    assert.equal(unverifiedRes.installed, true);
+    assert.equal(unverifiedRes.version, null);
+    assert.equal(unverifiedRes.error, null);
+
+    // 4. Version updated + restartAgent returns status:"error" -> succeeded / outcome:"updated" / restarted:false + restart_error
+    seedKnownLatest("0.178.0");
+    postInstalled = true;
+    postVersion = "codex-cli 0.178.0";
+    restartStatus = "error";
+    restartLastError = "failed to spawn updated binary";
+    const restartFailedRes = await svc.update("codex", fakeCtx());
+    assert.equal(restartFailedRes.state, "succeeded");
+    assert.equal(restartFailedRes.outcome, "updated");
+    assert.equal(restartFailedRes.installed, true);
+    assert.equal(restartFailedRes.restarted, false);
+    assert.equal(restartFailedRes.restart_error, "failed to spawn updated binary");
+
+    // 5. Version updated + restartAgent returns status:"running" -> restarted:true, restart_error:null
+    seedKnownLatest("0.178.0");
+    restartStatus = "running";
+    restartLastError = null;
+    const okRes = await svc.update("codex", fakeCtx());
+    assert.equal(okRes.state, "succeeded");
+    assert.equal(okRes.outcome, "updated");
+    assert.equal(okRes.restarted, true);
+    assert.equal(okRes.restart_error, null);
+  } finally {
+    cacheDb.close();
+    stateDb.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Antigravity refuses custom shebang wrapper scripts, rolls back failed swaps atomically, and restarts stopped runtime on I/O throw (P1-10)", async () => {
+  const agy = findCatalogAgent(AGENT_CATALOG, "antigravity")!;
+  const tmpDir = makeTempDir("aa-p1-10-agy-");
+  const makeMacho = (label: string) => Buffer.concat([Buffer.from([0xcf, 0xfa, 0xed, 0xfe]), Buffer.from(label, "utf8")]);
+  const makeElf = (label: string) => Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.from(label, "utf8")]);
+
+  assert.equal(inspectNativeBinaryHeader(Buffer.from("#!/bin/sh\nexec real-agy\n"), "macos").ok, false);
+  assert.equal(inspectNativeBinaryHeader(Buffer.from("<html>404</html>"), "macos").ok, false);
+  assert.equal(inspectNativeBinaryHeader(makeMacho("ok"), "macos").ok, true);
+  assert.equal(inspectNativeBinaryHeader(makeElf("ok"), "linux").ok, true);
+
+  try {
+    // 1. Custom shebang wrapper script is refused by BOTH resolveAgentUpdatePlan and runAgentUpdatePlan
+    const wrapperPath = path.join(tmpDir, "agy-wrapper");
+    const wrapperContent = "#!/bin/sh\nexec /opt/custom/agy \"$@\"\n";
+    fs.writeFileSync(wrapperPath, wrapperContent, "utf8");
+    fs.chmodSync(wrapperPath, 0o755);
+
+    const refusedPlan = resolveAgentUpdatePlan({
+      agent: agy,
+      program: wrapperPath,
+      platform: "macos",
+      availableMethods: [{ id: "script", command: "curl -fsSL https://antigravity.google/cli/install.sh | bash", available: true }],
+      realpathFn: () => wrapperPath,
+    });
+    assert.equal(refusedPlan, null, "custom shebang wrapper script must NOT produce an overwrite plan");
+
+    const directRefusal = await runAgentUpdatePlan(
+      {
+        method: "script",
+        command: "curl ...",
+        stagedBinary: { targetPath: wrapperPath, binaryName: "agy", buildCommand: (d) => `install -d '${d}'` },
+      },
+      {
+        platform: "macos",
+        timeoutMs: 5_000,
+        runner: async () => {
+          throw new Error("runner must not even execute for wrapper script");
+        },
+      },
+    );
+    assert.notEqual(directRefusal.exitCode, 0);
+    assert.match(directRefusal.error ?? "", /non-binary|wrapper|#!/i);
+    assert.equal(fs.readFileSync(wrapperPath, "utf8"), wrapperContent, "wrapper script must remain untouched");
+
+    // 2. Failed swap (post-swap verification failure AND rename failure) atomically restores backup on POSIX
+    const binDir = path.join(tmpDir, "bin");
+    fs.mkdirSync(binDir, { recursive: true });
+    const targetPath = path.join(binDir, "agy");
+    const oldBytes = makeMacho("original-agy-1.5.0");
+    fs.writeFileSync(targetPath, oldBytes);
+
+    const validPlan = resolveAgentUpdatePlan({
+      agent: agy,
+      program: targetPath,
+      platform: "macos",
+      availableMethods: [{ id: "script", command: "curl -fsSL https://antigravity.google/cli/install.sh | bash", available: true }],
+      realpathFn: () => targetPath,
+    });
+    assert.ok(validPlan?.stagedBinary);
+
+    // 2a. Post-swap verification fails -> backup restored atomically
+    let verifyCalls = 0;
+    const rollbackRes = await runAgentUpdatePlan(validPlan, {
+      platform: "macos",
+      timeoutMs: 5_000,
+      verifyStagedBinary: async () => {
+        verifyCalls += 1;
+        // Pass pre-swap check, fail post-swap check to prove backup rollback restores original bytes!
+        return verifyCalls === 1 ? { ok: true } : { ok: false, reason: "simulated post-swap failure" };
+      },
+      runner: async (cmd) => {
+        const m = /-d\s+'([^']+)'/u.exec(cmd);
+        assert.ok(m?.[1]);
+        fs.writeFileSync(path.join(m[1], "agy"), makeMacho("broken-agy-1.6.0"));
+        return { exitCode: 0, output: "downloaded" };
+      },
+    });
+    assert.equal(rollbackRes.exitCode, 1);
+    assert.match(rollbackRes.error ?? "", /post-swap/i);
+    assert.ok(fs.readFileSync(targetPath).equals(oldBytes), "original binary must be restored on post-swap failure");
+    assert.deepEqual(fs.readdirSync(binDir), ["agy"], "no leftover backup or staging dirs after rollback");
+
+    // 2b. Staged installer emits HTML instead of binary -> rejected before swap
+    const htmlRes = await runAgentUpdatePlan(validPlan, {
+      platform: "macos",
+      timeoutMs: 5_000,
+      verifyStagedBinary: async () => ({ ok: true }),
+      runner: async (cmd) => {
+        const m = /-d\s+'([^']+)'/u.exec(cmd);
+        assert.ok(m?.[1]);
+        fs.writeFileSync(path.join(m[1], "agy"), "<!doctype html>502 Bad Gateway");
+        return { exitCode: 0, output: "html" };
+      },
+    });
+    assert.equal(htmlRes.exitCode, 1);
+    assert.match(htmlRes.error ?? "", /not a valid macOS Mach-O/i);
+    assert.ok(fs.readFileSync(targetPath).equals(oldBytes));
+
+    // 3. I/O throw during update after dropping running Antigravity runtime STILL restarts it in finally
+    const svcDir = makeTempDir("aa-p1-10-svc-");
+    const stateDb = new StateDb(svcDir);
+    const cacheDb = new CacheDb(svcDir);
+    let dropCalls = 0;
+    let restartCalls = 0;
+    const agyEntry: AgentScanEntry = {
+      agent_id: "antigravity",
+      name: "Antigravity",
+      kind: "builtin",
+      protocol: "acp",
+      installed: true,
+      program: targetPath,
+      missing: null,
+      version: "1.5.0",
+      website: "https://antigravity.google",
+      login: ["login"],
+      install_methods: [{ id: "script", command: "curl -fsSL https://antigravity.google/cli/install.sh | bash", needs: "curl", available: true }],
+    };
+    const fakeHub = {
+      noteActivity() {},
+      isKnownAgent: (id: string) => id === "antigravity",
+      lastScanEntries: () => [agyEntry],
+      scan: async () => [agyEntry],
+      runtimeInfo: () => ({
+        agent_id: "antigravity",
+        name: "Antigravity",
+        kind: "builtin" as const,
+        protocol: "acp" as const,
+        enabled: true,
+        status: "running" as const,
+        sleeping: false,
+        restart_required: false,
+        last_error: null,
+        protocol_version: 2,
+        started_at: new Date().toISOString(),
+        session_count: 0,
+      }),
+      dropRuntime: async () => {
+        dropCalls += 1;
+      },
+      restartAgent: async () => {
+        restartCalls += 1;
+        return fakeHub.runtimeInfo("antigravity");
+      },
+      notifyAgentChanged: () => {},
+    } as unknown as MultiAgentAapHub;
+    const svc = new AgentsService({
+      hub: fakeHub,
+      stateDb,
+      cacheDb,
+      catalog: AGENT_CATALOG,
+      platform: "macos",
+      installRunner: async () => {
+        throw new Error("EACCES: simulated I/O error during staged update");
+      },
+    });
+    try {
+      await assert.rejects(() => svc.update("antigravity", fakeCtx()), /EACCES/);
+      assert.equal(dropCalls, 1, "running Antigravity must be stopped before staged binary swap");
+      assert.equal(restartCalls, 1, "previously running Antigravity MUST be restarted in finally even on I/O throw");
+    } finally {
+      cacheDb.close();
+      stateDb.close();
+      fs.rmSync(svcDir, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("AgentsService inflightUpdates isolates fingerprints, defaultInstallRunner SIGKILL-escalates, and safeReadFileHeadBytes is bounded (P2-8)", { timeout: 15_000 }, async () => {
+  // 1. safeReadFileHeadBytes reads at most 2048 bytes even on a larger file
+  const tmpDir = makeTempDir("aa-p2-8-");
+  const bigFile = path.join(tmpDir, "big.bin");
+  fs.writeFileSync(bigFile, Buffer.alloc(64 * 1024, 0x41));
+  try {
+    const head = safeReadFileHeadBytes(bigFile, 2048);
+    assert.equal(head.length, 2048);
+
+    // 2. inflightUpdates keys by fingerprint: switching Codex npm -> Codex.app mid-check runs a fresh check
+    //    and prevents the stale npm check from overwriting cacheDb!
+    const stateDb = new StateDb(tmpDir);
+    const cacheDb = new CacheDb(tmpDir);
+    let currentProgram = "/opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js";
+    let currentVersion = "0.177.0";
+    let npmCheckStarted!: () => void;
+    const npmCheckStartedP = new Promise<void>((r) => {
+      npmCheckStarted = r;
+    });
+    let releaseNpmCheck!: () => void;
+    const npmCheckGate = new Promise<void>((r) => {
+      releaseNpmCheck = r;
+    });
+    const fakeHub = {
+      noteActivity() {},
+      isKnownAgent: (id: string) => id === "codex",
+      lastScanEntries: (): AgentScanEntry[] => [
+        {
+          agent_id: "codex",
+          name: "Codex",
+          kind: "builtin",
+          protocol: "aap",
+          installed: true,
+          program: currentProgram,
+          missing: null,
+          version: currentVersion,
+          website: "https://learn.chatgpt.com/docs/codex/cli",
+          login: ["login"],
+          install_methods: [{ id: "npm", command: "npm install -g @openai/codex", needs: "npm", available: true }],
+        },
+      ],
+      scan: async () => fakeHub.lastScanEntries(),
+    } as unknown as MultiAgentAapHub;
+    let checkerCalls = 0;
+    const svc = new AgentsService({
+      hub: fakeHub,
+      stateDb,
+      cacheDb,
+      catalog: AGENT_CATALOG,
+      platform: "macos",
+      updateChecker: async (opts) => {
+        checkerCalls += 1;
+        if (opts.program?.includes("node_modules")) {
+          npmCheckStarted();
+          await npmCheckGate;
+          return {
+            agent_id: "codex",
+            supported: true,
+            status: "update_available",
+            current_version: "0.177.0",
+            latest_version: "0.179.0",
+            update_available: true,
+            can_update: true,
+            update_method: "npm",
+            update_command: "npm install -g @openai/codex@latest",
+            checked_at: new Date().toISOString(),
+            cached: false,
+            error: null,
+          };
+        }
+        return {
+          agent_id: "codex",
+          supported: false,
+          status: "unsupported",
+          current_version: "0.178.0",
+          latest_version: null,
+          update_available: false,
+          can_update: false,
+          update_method: null,
+          update_command: null,
+          update_managed_by: "codex_app",
+          checked_at: new Date().toISOString(),
+          cached: false,
+          error: null,
+        };
+      },
+    });
+    try {
+      const check1 = svc.check_updates("codex", false, fakeCtx());
+      await npmCheckStartedP;
+
+      // Switch Codex to Codex.app while check1 is still in flight
+      currentProgram = "/Applications/Codex.app/Contents/Resources/codex";
+      currentVersion = "0.178.0";
+      const check2 = await svc.check_updates("codex", false, fakeCtx());
+      assert.equal(checkerCalls, 2, "changed fingerprint must NOT coalesce onto stale in-flight npm check");
+      assert.equal(check2.updates[0]?.update_managed_by, "codex_app");
+
+      // Now finish stale check1 -> must NOT overwrite cacheDb's Codex.app result!
+      releaseNpmCheck();
+      await check1;
+      const cached = cacheDb.getAgentUpdate<{ update_managed_by?: string }>("codex");
+      assert.equal(cached?.data.update_managed_by, "codex_app", "stale npm check must NOT overwrite newer Codex.app cache entry");
+    } finally {
+      cacheDb.close();
+      stateDb.close();
+    }
+
+    // 3. defaultInstallRunner timeout kills a SIGTERM-ignoring process via 2s SIGKILL escalation (POSIX)
+    if (process.platform !== "win32") {
+      const pidFile = path.join(tmpDir, "trap.pid");
+      const trapScript = path.join(tmpDir, "trap-sigterm.mjs");
+      fs.writeFileSync(
+        trapScript,
+        [
+          "import { writeFileSync } from 'node:fs';",
+          "process.on('SIGTERM', () => {});",
+          `writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
+          "setInterval(() => {}, 10000);",
+        ].join("\n"),
+        "utf8",
+      );
+      const cmd = `'${process.execPath.replace(/'/gu, "'\\''")}' '${trapScript.replace(/'/gu, "'\\''")}'`;
+      const ac = new AbortController();
+      const runPromise = defaultInstallRunner(cmd, { timeoutMs: 30_000, signal: ac.signal });
+      const startDeadline = Date.now() + 3_000;
+      let childPid: number | undefined;
+      while (Date.now() < startDeadline) {
+        if (fs.existsSync(pidFile)) {
+          const parsed = Number(fs.readFileSync(pidFile, "utf8").trim());
+          if (Number.isInteger(parsed) && parsed > 0) {
+            childPid = parsed;
+            break;
+          }
+        }
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      assert.ok(childPid, "child must write its pid");
+      ac.abort();
+      const res = await runPromise;
+      assert.equal(res.error, "install cancelled");
+
+      // Wait up to 4s for the 2s SIGKILL escalation timer to actually terminate the SIGTERM-ignoring process!
+      const killDeadline = Date.now() + 4_500;
+      let dead = false;
+      while (Date.now() < killDeadline) {
+        try {
+          process.kill(childPid, 0);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === "ESRCH") {
+            dead = true;
+            break;
+          }
+        }
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      if (!dead) {
+        try {
+          process.kill(childPid, "SIGKILL");
+        } catch {
+          // ignore
+        }
+      }
+      assert.equal(dead, true, "defaultInstallRunner 2s SIGKILL escalation timer must kill SIGTERM-ignoring child");
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

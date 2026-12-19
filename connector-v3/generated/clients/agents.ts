@@ -1759,12 +1759,15 @@ export interface UpdateAgentResponse {
   agent_id: string;
   method: string;
   state: "succeeded" | "failed";
+  outcome?: "updated" | "up_to_date" | "unchanged" | "unverified" | "failed";
+  installed?: boolean;
   exit_code: number | null;
   error: string | null;
   output: string;
   previous_version: string | null;
   version: string | null;
   restarted: boolean;
+  restart_error?: string | null;
 }
 
 export const UpdateAgentResponseSchema: JsonSchema = {
@@ -1782,6 +1785,19 @@ export const UpdateAgentResponseSchema: JsonSchema = {
         "succeeded",
         "failed"
       ]
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "updated",
+        "up_to_date",
+        "unchanged",
+        "unverified",
+        "failed"
+      ]
+    },
+    "installed": {
+      "type": "boolean"
     },
     "exit_code": {
       "anyOf": [
@@ -1816,6 +1832,12 @@ export const UpdateAgentResponseSchema: JsonSchema = {
     },
     "restarted": {
       "type": "boolean"
+    },
+    "restart_error": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [
