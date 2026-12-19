@@ -723,3 +723,177 @@ func TestShortHandlesImplicitLastIdempotencyAndWriteSafety(t *testing.T) {
 		t.Fatalf("legacy server backward compat failed: code=%d stderr=%q out=%s", code, stderr, jsonOut)
 	}
 }
+
+func TestMutatingCommandsValidateFlagsBeforeDispatchingRPC(t *testing.T) {
+	tmp := t.TempDir()
+	dataDir := filepath.Join(tmp, "data")
+	homeDir := filepath.Join(tmp, "home")
+	_ = os.MkdirAll(dataDir, 0o700)
+	_ = os.MkdirAll(homeDir, 0o700)
+
+	devMac := "11111111-1111-4111-8111-111111111111"
+	sid1 := "antigravity:d916ffa1-e0f3-46f2-8df5-4aa01d95b54e"
+
+	var totalToolCalls atomic.Int32
+	var createCalls atomic.Int32
+	var sendCalls atomic.Int32
+	var lastWaitTimeout atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any            `json:"id"`
+			Method string         `json:"method"`
+			Params map[string]any `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		if req.Method == "initialize" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"protocolVersion": mcp.ProtocolVersion,
+					"serverInfo":      map[string]any{"name": "mock", "version": "3.0.0"},
+				},
+			})
+			return
+		}
+		writeTool := func(payload any) {
+			raw, _ := json.Marshal(payload)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"content":           []map[string]any{{"type": "text", "text": string(raw)}},
+					"structuredContent": payload,
+					"isError":           false,
+				},
+			})
+		}
+
+		totalToolCalls.Add(1)
+		name, _ := req.Params["name"].(string)
+		args, _ := req.Params["arguments"].(map[string]any)
+		switch name {
+		case "list_devices":
+			writeTool(map[string]any{
+				"devices": []map[string]any{
+					{"id": devMac, "name": "mac", "platform": "macos", "presence": "online"},
+				},
+				"total": 1,
+			})
+		case "read_session":
+			writeTool(map[string]any{
+				"session": map[string]any{"id": args["session_id"], "device_id": args["device_id"], "title": "Main", "agent": "antigravity", "status": "idle"},
+				"turns":   []map[string]any{{"seq": 2, "status": "completed", "items": []map[string]any{{"type": "message", "text": "ok"}}}},
+			})
+		case "create_session":
+			createCalls.Add(1)
+			writeTool(map[string]any{
+				"device_id":  args["device_id"],
+				"session_id": sid1,
+				"session":    map[string]any{"id": sid1, "device_id": args["device_id"], "title": "New", "agent": args["agent"], "status": "running"},
+			})
+		case "send_message":
+			sendCalls.Add(1)
+			writeTool(map[string]any{"outcome": "started", "client_msg_id": args["client_msg_id"]})
+		case "wait_session":
+			if ts, ok := args["timeout_seconds"].(float64); ok {
+				lastWaitTimeout.Store(int32(ts))
+			}
+			writeTool(map[string]any{
+				"session":        map[string]any{"id": args["session_id"], "device_id": args["device_id"], "state": "idle"},
+				"timed_out":      false,
+				"waited_seconds": 1,
+				"turns":          []map[string]any{{"seq": 3, "status": "completed", "items": []map[string]any{{"type": "message", "text": "done"}}}},
+			})
+		default:
+			writeTool(map[string]any{"ok": true})
+		}
+	}))
+	defer srv.Close()
+
+	// Pre-populate cached session handle s1 so `sessions send s1 ...` would otherwise jump straight to RPC.
+	config.RecordSessionList(dataDir, 0, []config.SessionCacheUpsert{{
+		SessionID:  sid1,
+		DeviceID:   devMac,
+		DeviceName: "mac",
+		Title:      "Main",
+		Agent:      "antigravity",
+	}})
+
+	runCLI := func(argv ...string) (int, string, string) {
+		var stdout, stderr bytes.Buffer
+		full := append([]string{"--data-dir", dataDir, "--endpoint", srv.URL, "--token", "tok_test"}, argv...)
+		code := cli.Run(context.Background(), full, cli.IO{
+			Stdout:    &stdout,
+			Stderr:    &stderr,
+			Stdin:     strings.NewReader(""),
+			IsTTY:     false,
+			HomeDir:   homeDir,
+			EnvLookup: func(string) string { return "" },
+		})
+		return code, stdout.String(), stderr.String()
+	}
+
+	invalidCases := []struct {
+		name string
+		argv []string
+	}{
+		{"send wait timeout 0", []string{"sessions", "send", "s1", "hello", "--wait", "--timeout", "0", "--json"}},
+		{"send wait timeout -1", []string{"sessions", "send", "s1", "hello", "--wait", "--timeout", "-1", "--json"}},
+		{"send wait timeout >3600", []string{"sessions", "send", "s1", "hello", "--wait", "--timeout", "3601", "--json"}},
+		{"send wait max-chars too small", []string{"sessions", "send", "s1", "hello", "--wait", "--max-chars", "10", "--json"}},
+		{"send invalid delivery", []string{"sessions", "send", "s1", "hello", "--delivery", "bogus", "--json"}},
+		{"create wait timeout 0", []string{"sessions", "create", "mac", "codex", "-p", "hi", "--wait", "--timeout", "0", "--json"}},
+		{"create wait timeout -1", []string{"sessions", "create", "mac", "codex", "-p", "hi", "--wait", "--timeout", "-1", "--json"}},
+		{"create wait max-chars too small", []string{"sessions", "create", "mac", "codex", "-p", "hi", "--wait", "--max-chars", "100", "--json"}},
+		{"create invalid selection", []string{"sessions", "create", "mac", "codex", "--selection", "noequals", "--json"}},
+		{"wait timeout 0", []string{"sessions", "wait", "s1", "--timeout", "0", "--json"}},
+		{"wait timeout -1", []string{"sessions", "wait", "s1", "--timeout", "-1", "--json"}},
+		{"approve missing action", []string{"sessions", "approve", "s1", "apr-1", "--json"}},
+		{"approve invalid answers json", []string{"sessions", "approve", "s1", "apr-1", "--action", "allow", "--answers", "{bad", "--json"}},
+		{"exec timeout 0", []string{"exec", "mac", "--timeout", "0", "--json", "--", "echo", "hi"}},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			beforeTotal := totalToolCalls.Load()
+			code, out, stderr := runCLI(tc.argv...)
+			if code != mcp.ExitUsage {
+				t.Fatalf("expected ExitUsage (%d), got code=%d out=%q stderr=%q", mcp.ExitUsage, code, out, stderr)
+			}
+			if !strings.Contains(out, `"code":"invalid_usage"`) {
+				t.Fatalf("expected invalid_usage JSON error, got out=%q stderr=%q", out, stderr)
+			}
+			if got := totalToolCalls.Load() - beforeTotal; got != 0 {
+				t.Fatalf("expected 0 MCP tool calls on invalid usage, got %d (create=%d send=%d)",
+					got, createCalls.Load(), sendCalls.Load())
+			}
+		})
+	}
+	if createCalls.Load() != 0 || sendCalls.Load() != 0 {
+		t.Fatalf("expected 0 side-effecting RPCs across all invalid cases, got create=%d send=%d",
+			createCalls.Load(), sendCalls.Load())
+	}
+
+	// Valid `sessions create --wait` and `sessions send --wait` without `--timeout` keep Go's 120s default
+	// (first wait_session slice capped at maxWaitSliceSec = 55s), and explicit valid `--timeout 10` passes 10s.
+	code, _, stderr := runCLI("sessions", "create", "mac", "codex", "-p", "hi", "--wait")
+	if code != 0 || createCalls.Load() != 1 || lastWaitTimeout.Load() != 55 {
+		t.Fatalf("default create --wait failed: code=%d createCalls=%d waitTimeout=%d stderr=%q",
+			code, createCalls.Load(), lastWaitTimeout.Load(), stderr)
+	}
+	lastWaitTimeout.Store(0)
+	code, _, stderr = runCLI("sessions", "send", "s1", "follow up", "--wait")
+	if code != 0 || sendCalls.Load() != 1 || lastWaitTimeout.Load() != 55 {
+		t.Fatalf("default send --wait failed: code=%d sendCalls=%d waitTimeout=%d stderr=%q",
+			code, sendCalls.Load(), lastWaitTimeout.Load(), stderr)
+	}
+	lastWaitTimeout.Store(0)
+	code, _, stderr = runCLI("sessions", "send", "s1", "short wait", "--wait", "--timeout", "10")
+	if code != 0 || sendCalls.Load() != 2 || lastWaitTimeout.Load() != 10 {
+		t.Fatalf("explicit timeout send --wait failed: code=%d sendCalls=%d waitTimeout=%d stderr=%q",
+			code, sendCalls.Load(), lastWaitTimeout.Load(), stderr)
+	}
+}
