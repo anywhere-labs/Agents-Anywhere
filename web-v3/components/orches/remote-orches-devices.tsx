@@ -54,10 +54,9 @@ export type RemoteOrchesActionMode = "ready" | "install_cli" | "sync_skills" | "
 
 export function isOrchesStatusFullyReady(status: OrchesSetupStatus): boolean {
   const cliReady = status.cli_installed && status.cli_up_to_date
-  const installedCount = status.skill_targets.filter((s) => s.installed).length
-  const hasOutdated = status.skill_targets.some(
-    (s) => s.detected && (!s.installed || !s.up_to_date)
-  )
+  const targets = Array.isArray(status.skill_targets) ? status.skill_targets : []
+  const installedCount = targets.filter((s) => s.installed).length
+  const hasOutdated = targets.some((s) => s.detected && (!s.installed || !s.up_to_date))
   return cliReady && installedCount > 0 && !hasOutdated
 }
 
@@ -653,11 +652,10 @@ export function RemoteOrchesDevicesSection({
             const status = st.status
             const actionMode = status ? classifyRemoteOrchesActionMode(status) : null
             const fullyReady = actionMode === "ready"
-            const installedSkills = status
-              ? status.skill_targets.filter((s) => s.installed).length
-              : 0
-            const hasOutdatedSkills = Boolean(
-              status?.skill_targets.some((s) => s.detected && (!s.installed || !s.up_to_date))
+            const skillTargets = Array.isArray(status?.skill_targets) ? status.skill_targets : []
+            const installedSkills = skillTargets.filter((s) => s.installed).length
+            const hasOutdatedSkills = skillTargets.some(
+              (s) => s.detected && (!s.installed || !s.up_to_date)
             )
             const cliUpToDate = Boolean(status?.cli_installed && status?.cli_up_to_date)
             const needsPathHint = Boolean(
