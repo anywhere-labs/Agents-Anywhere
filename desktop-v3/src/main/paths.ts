@@ -26,13 +26,78 @@ function resolveSiblingPackageDir(appRoot: string, stableName: string, alphaName
   return path.join(parent, stableName);
 }
 
+function sameFsPath(a: string, b: string): boolean {
+  const normA = path.resolve(a);
+  const normB = path.resolve(b);
+  return process.platform === "win32" ? normA.toLowerCase() === normB.toLowerCase() : normA === normB;
+}
+
+function oppositeChannelDefaultDataDir(channel: DesktopChannel, homeDir: string = os.homedir()): string {
+  const other: DesktopChannel = channel === "alpha" ? "release" : "alpha";
+  return path.join(homeDir, getDesktopChannelProfile(other).dotDirName, "connector-v3");
+}
+
+function isOppositeChannelBundlePath(rawPath: string, channel: DesktopChannel): boolean {
+  const norm = rawPath.replace(/\\/g, "/").toLowerCase();
+  if (channel === "alpha") {
+    return (
+      norm.includes("/agents anywhere.app/") ||
+      norm.includes("/agents anywhere/") ||
+      norm.includes("/.agents-anywhere/")
+    );
+  }
+  return (
+    norm.includes("/agents anywhere alpha.app/") ||
+    norm.includes("/agents anywhere alpha/") ||
+    norm.includes("/.agents-anywhere-alpha/")
+  );
+}
+
+/**
+ * Strips inherited environment variables that belong to the opposite channel (e.g. launching
+ * Agents Anywhere Alpha from a terminal or coding agent spawned by Stable Desktop/Connector,
+ * which inherits Stable's `AA_CONNECTOR_DATA_DIR`, `AA_FRPC_BIN`, `AA_LOCAL_MCP_PORT`, etc.).
+ */
+export function sanitizeCrossChannelEnv(
+  env: NodeJS.ProcessEnv,
+  channel: DesktopChannel,
+  homeDir: string = os.homedir(),
+): NodeJS.ProcessEnv {
+  const clean: NodeJS.ProcessEnv = { ...env };
+  const other: DesktopChannel = channel === "alpha" ? "release" : "alpha";
+  const otherProfile = getDesktopChannelProfile(other);
+  const otherDataDir = oppositeChannelDefaultDataDir(channel, homeDir);
+
+  if (clean.AA_CONNECTOR_DATA_DIR?.trim() && sameFsPath(clean.AA_CONNECTOR_DATA_DIR, otherDataDir)) {
+    delete clean.AA_CONNECTOR_DATA_DIR;
+  }
+  if (clean.AA_LOCAL_MCP_PORT?.trim() === String(otherProfile.defaultLocalMcpPort)) {
+    delete clean.AA_LOCAL_MCP_PORT;
+  }
+  for (const key of ["AA_FRPC_BIN", "AA_ORCHES_BIN", "AA_CONNECTOR_CLI_ENTRY", "AA_CONNECTOR_EXEC_PATH"] as const) {
+    const val = clean[key]?.trim();
+    if (val && isOppositeChannelBundlePath(val, channel)) {
+      delete clean[key];
+    }
+  }
+  return clean;
+}
+
 export function resolveConnectorDataDir(
   env: NodeJS.ProcessEnv = process.env,
   channel?: DesktopChannel,
 ): string {
-  const explicit = env.AA_CONNECTOR_DATA_DIR?.trim() || env.AA_DESKTOP_CONNECTOR_DATA_DIR?.trim();
-  if (explicit) return path.resolve(explicit);
   const resolvedChannel = channel ?? resolveDesktopChannel([], env);
+  const channelSpecific =
+    resolvedChannel === "alpha" ? env.AA_ALPHA_CONNECTOR_DATA_DIR?.trim() : undefined;
+  const desktopExplicit = env.AA_DESKTOP_CONNECTOR_DATA_DIR?.trim();
+  const explicit = channelSpecific || desktopExplicit;
+  if (explicit) return path.resolve(explicit);
+
+  const generic = env.AA_CONNECTOR_DATA_DIR?.trim();
+  if (generic && !sameFsPath(generic, oppositeChannelDefaultDataDir(resolvedChannel))) {
+    return path.resolve(generic);
+  }
   const dotDirName = getDesktopChannelProfile(resolvedChannel).dotDirName;
   return path.join(os.homedir(), dotDirName, "connector-v3");
 }

@@ -22,7 +22,7 @@ import {
 import { deepLinkFromArgv, deepLinkRoute } from "../src/main/deep-link.js";
 import { fallbackPageHtml } from "../src/main/fallback-page.js";
 import { desktopV3InstallPath, machineStatePath } from "../src/main/machine-state.js";
-import { resolveConnectorDataDir } from "../src/main/paths.js";
+import { resolveConnectorDataDir, sanitizeCrossChannelEnv } from "../src/main/paths.js";
 import { buildQuitDialogContent } from "../src/main/quit-flow.js";
 import { buildSplashOverlayHtml } from "../src/main/splash-html.js";
 import {
@@ -102,6 +102,37 @@ test("data dir, machine state, deep links, and UI branding isolate cleanly for a
     resolveConnectorDataDir({ AA_CHANNEL: "alpha" }),
     path.join(os.homedir(), ".agents-anywhere-alpha", "connector-v3"),
   );
+
+  // Inherited Stable env vars (e.g. launching Alpha from a Stable Desktop terminal/agent) MUST NOT contaminate Alpha.
+  const stableDefaultDir = path.join(os.homedir(), ".agents-anywhere", "connector-v3");
+  const alphaDefaultDir = path.join(os.homedir(), ".agents-anywhere-alpha", "connector-v3");
+  assert.equal(
+    resolveConnectorDataDir({ AA_CONNECTOR_DATA_DIR: stableDefaultDir }, "alpha"),
+    alphaDefaultDir,
+  );
+  assert.equal(
+    resolveConnectorDataDir({ AA_CONNECTOR_DATA_DIR: alphaDefaultDir }, "release"),
+    stableDefaultDir,
+  );
+  assert.equal(
+    resolveConnectorDataDir({ AA_CONNECTOR_DATA_DIR: path.join(os.tmpdir(), "aa-custom-test") }, "alpha"),
+    path.resolve(path.join(os.tmpdir(), "aa-custom-test")),
+  );
+  const sanitizedAlpha = sanitizeCrossChannelEnv(
+    {
+      AA_CONNECTOR_DATA_DIR: stableDefaultDir,
+      AA_LOCAL_MCP_PORT: "18940",
+      AA_FRPC_BIN: "/Applications/Agents Anywhere.app/Contents/Resources/connector/frpc",
+      AA_ORCHES_BIN: "/Applications/Agents Anywhere.app/Contents/Resources/connector/bin/orches",
+      PATH: "/usr/bin",
+    },
+    "alpha",
+  );
+  assert.equal(sanitizedAlpha.AA_CONNECTOR_DATA_DIR, undefined);
+  assert.equal(sanitizedAlpha.AA_LOCAL_MCP_PORT, undefined);
+  assert.equal(sanitizedAlpha.AA_FRPC_BIN, undefined);
+  assert.equal(sanitizedAlpha.AA_ORCHES_BIN, undefined);
+  assert.equal(sanitizedAlpha.PATH, "/usr/bin");
 
   assert.equal(
     machineStatePath(fakeHome, alpha.dotDirName),

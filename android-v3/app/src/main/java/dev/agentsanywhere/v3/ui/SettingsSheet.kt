@@ -764,11 +764,7 @@ private fun SettingsRootPage(
         }
 
         UIKitText(
-            if (AppChannelConfig.current.isAlpha) {
-                "${AppChannelConfig.current.appName} · ${BuildConfig.VERSION_NAME}\nAlpha 测试版 · 数据与正式版隔离保存"
-            } else {
-                "${AppChannelConfig.current.appName} · ${BuildConfig.VERSION_NAME}"
-            },
+            "${AppChannelConfig.current.appName} · ${BuildConfig.VERSION_NAME}",
             font = UIKitFonts.footnote,
             color = c.secondaryLabel,
             tabularNums = true,
@@ -1949,29 +1945,6 @@ private fun SettingsAboutPage(
                 color = c.secondaryLabel,
                 tabularNums = true,
             )
-        }
-
-        if (AppChannelConfig.current.isAlpha) {
-            GroupedSection(header = "Alpha 测试通道") {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    UIKitText(
-                        AppChannelConfig.current.appName,
-                        font = UIKitFonts.subheadline,
-                        weight = 600,
-                        color = c.label,
-                    )
-                    UIKitText(
-                        "你正在使用独立安装的 Alpha 测试版，用于提前体验新功能。数据与正式版隔离保存，稳定性可能不如正式版。",
-                        font = UIKitFonts.footnote,
-                        color = c.secondaryLabel,
-                    )
-                }
-            }
         }
 
         GroupedSection(header = "软件更新") {

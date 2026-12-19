@@ -725,8 +725,6 @@ export const en = {
   "settings.about.appName": "Agents Anywhere",
   "settings.about.tagline": "Cross-device workbench for your coding agents.",
   "channel.alphaBadge": "Alpha",
-  "channel.alphaNotice": "Alpha · For testing only; stability and availability are not guaranteed",
-  "channel.alphaBannerDismiss": "Dismiss Alpha notice",
   "settings.about.linksTitle": "Links & legal",
   "settings.about.sourceCode": "Source code",
   "settings.about.feedback": "Report an issue",

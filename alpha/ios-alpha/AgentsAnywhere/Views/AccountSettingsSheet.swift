@@ -445,17 +445,10 @@ struct AccountSettingsSheet: View {
                 } header: {
                     Text("此应用")
                 } footer: {
-                    VStack(spacing: 4) {
-                        Text("\(AppChannelConfig.current.displayName) · \(AppModel.currentAppVersion)")
-                            .font(.footnote)
-                        if AppChannelConfig.current.isAlpha {
-                            Text("Alpha 测试版 · 数据与正式版隔离保存")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 16)
+                    Text("\(AppChannelConfig.current.displayName) · \(AppModel.currentAppVersion)")
+                        .font(.footnote)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 16)
                 }
             }
             .contentMargins(.top, 8, for: .scrollContent)

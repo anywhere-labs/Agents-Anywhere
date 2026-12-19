@@ -128,6 +128,7 @@ import {
   resolveConfigPath,
   resolveConnectorCliEntry,
   resolveConnectorDataDir,
+  sanitizeCrossChannelEnv,
   resolveConnectorEntry,
   resolveConnectorLogsDir,
   resolveIconPath,
@@ -182,7 +183,11 @@ function readBuildInfo(): { serverVersion: string; channel?: string } {
 }
 
 const INITIAL_BUILD_INFO = readBuildInfo();
-const DESKTOP_CHANNEL = resolveDesktopChannel(process.argv, process.env, INITIAL_BUILD_INFO.channel);
+// Packaged builds lock channel identity to the packaged bundle (`build-info.json` / default)
+// so an ambient `AA_CHANNEL=release` inherited from a Stable terminal never downgrades Alpha.
+const DESKTOP_CHANNEL = app.isPackaged
+  ? resolveDesktopChannel(process.argv, {}, INITIAL_BUILD_INFO.channel)
+  : resolveDesktopChannel(process.argv, process.env, INITIAL_BUILD_INFO.channel);
 const CHANNEL_PROFILE = getDesktopChannelProfile(DESKTOP_CHANNEL);
 const APP_NAME = CHANNEL_PROFILE.appName;
 const APP_USER_MODEL_ID = CHANNEL_PROFILE.appId;
@@ -1980,6 +1985,7 @@ if (!app.requestSingleInstanceLock()) {
       dataDir: resolveConnectorDataDir(process.env, DESKTOP_CHANNEL),
       ...(DESKTOP_CHANNEL === "alpha" ? { extraServeArgs: ["--alpha"] } : {}),
       env: () => {
+        const safeShellEnv = sanitizeCrossChannelEnv(shellEnv, DESKTOP_CHANNEL);
         const cliEntry = resolveConnectorCliEntry({
           isPackaged: app.isPackaged,
           resourcesPath: process.resourcesPath,
@@ -1989,18 +1995,18 @@ if (!app.requestSingleInstanceLock()) {
           isPackaged: app.isPackaged,
           resourcesPath: process.resourcesPath,
           appRoot: app.getAppPath(),
-          env: shellEnv,
+          env: safeShellEnv,
         });
         return {
-          ...shellEnv,
+          ...safeShellEnv,
           AA_CHANNEL: DESKTOP_CHANNEL,
-          ...(DESKTOP_CHANNEL === "alpha" && !shellEnv.AA_LOCAL_MCP_PORT?.trim()
+          ...(DESKTOP_CHANNEL === "alpha" && !safeShellEnv.AA_LOCAL_MCP_PORT?.trim()
             ? { AA_LOCAL_MCP_PORT: String(CHANNEL_PROFILE.defaultLocalMcpPort) }
             : {}),
-          ...(bundledFrpc && !shellEnv.AA_FRPC_BIN?.trim() ? { AA_FRPC_BIN: bundledFrpc } : {}),
-          ...(bundledOrches && !shellEnv.AA_ORCHES_BIN?.trim() ? { AA_ORCHES_BIN: bundledOrches } : {}),
-          ...(!shellEnv.AA_CONNECTOR_CLI_ENTRY?.trim() ? { AA_CONNECTOR_CLI_ENTRY: cliEntry } : {}),
-          ...(!shellEnv.AA_CONNECTOR_EXEC_PATH?.trim() ? { AA_CONNECTOR_EXEC_PATH: process.execPath } : {}),
+          ...(bundledFrpc && !safeShellEnv.AA_FRPC_BIN?.trim() ? { AA_FRPC_BIN: bundledFrpc } : {}),
+          ...(bundledOrches && !safeShellEnv.AA_ORCHES_BIN?.trim() ? { AA_ORCHES_BIN: bundledOrches } : {}),
+          ...(!safeShellEnv.AA_CONNECTOR_CLI_ENTRY?.trim() ? { AA_CONNECTOR_CLI_ENTRY: cliEntry } : {}),
+          ...(!safeShellEnv.AA_CONNECTOR_EXEC_PATH?.trim() ? { AA_CONNECTOR_EXEC_PATH: process.execPath } : {}),
           AA_CONNECTOR_USE_ELECTRON_NODE: "1",
         };
       },

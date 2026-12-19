@@ -5,7 +5,6 @@ import React from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { afterEach, describe, expect, it } from "vitest"
 
-import { AlphaChannelBanner } from "@/components/workbench/alpha-channel-banner"
 import { SettingsAboutSection } from "@/components/workbench/settings-about"
 import type { ServerHealthResponse } from "@/lib/api/control-http"
 import { tokensCallbackUri } from "@/lib/assistant/tokens"
@@ -273,28 +272,10 @@ describe("backward-compatible control plane response parsing", () => {
   })
 })
 
-describe("Alpha UI indicators and copy parity", () => {
-  it("keeps exact bilingual Apple UX Writing copy", () => {
-    expect(messages["zh-CN"]["channel.alphaNotice"]).toBe(
-      "Alpha 测试版 · 仅供测试，不承诺稳定性与可用性"
-    )
-    expect(messages.en["channel.alphaNotice"]).toBe(
-      "Alpha · For testing only; stability and availability are not guaranteed"
-    )
-  })
-
-  it("renders zero Alpha UI in release mode and crisp non-blocking indicators in alpha mode", () => {
-    const releaseBanner = renderToStaticMarkup(
-      React.createElement(AlphaChannelBanner, { channelOverride: "release" })
-    )
-    expect(releaseBanner).toBe("")
-
-    const alphaBanner = renderToStaticMarkup(
-      React.createElement(AlphaChannelBanner, { channelOverride: "alpha" })
-    )
-    expect(alphaBanner).toContain('data-slot="alpha-channel-banner"')
-    expect(alphaBanner).toContain('role="status"')
-    expect(alphaBanner).toContain("Alpha 测试版 · 仅供测试，不承诺稳定性与可用性")
+describe("Alpha UI indicators", () => {
+  it("shows only a restrained Alpha badge in Settings About (no floating workbench banner)", () => {
+    expect(messages["zh-CN"]["channel.alphaBadge"]).toBe("Alpha")
+    expect(messages.en["channel.alphaBadge"]).toBe("Alpha")
 
     const releaseAbout = renderToStaticMarkup(
       React.createElement(SettingsAboutSection, {
@@ -312,8 +293,7 @@ describe("Alpha UI indicators and copy parity", () => {
       })
     )
     expect(alphaAbout).toContain('data-slot="alpha-channel-badge"')
-    expect(alphaAbout).toContain('data-slot="alpha-channel-about-notice"')
-    expect(alphaAbout).toContain("Alpha 测试版 · 仅供测试，不承诺稳定性与可用性")
+    expect(alphaAbout).not.toContain('data-slot="alpha-channel-about-notice"')
   })
 })
 

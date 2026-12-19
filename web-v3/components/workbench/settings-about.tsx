@@ -10,10 +10,9 @@ import { DesktopUpdateSettingsGroup } from "@/components/desktop/desktop-update-
 import { useI18n } from "@/components/i18n-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { resolveClientAppChannel } from "@/components/workbench/alpha-channel-banner"
+import { resolveClientAppChannel, type AppChannel } from "@/lib/channel"
 import { ChangelogSection } from "@/components/workbench/changelog-section"
 import { Card, Group, Row } from "@/components/workbench/settings-parts"
-import type { AppChannel } from "@/lib/channel"
 import { COMPILED_APP_VERSION, COMPILED_CHANGELOG } from "@/lib/generated/changelog"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 
@@ -61,15 +60,6 @@ export function SettingsAboutSection({
               )}
             </div>
           </Row>
-          {isAlpha && (
-            <div
-              data-slot="alpha-channel-about-notice"
-              className="flex items-center gap-2 py-2.5 text-xs leading-relaxed text-muted-foreground"
-            >
-              <span className="size-1.5 shrink-0 rounded-full bg-warning" aria-hidden="true" />
-              <span>{t("channel.alphaNotice")}</span>
-            </div>
-          )}
         </Card>
       </Group>
 

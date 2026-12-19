@@ -34,7 +34,6 @@ import { GlassPillGroup } from "@/components/ui/glass-pill"
 import { SidebarInset, SidebarProvider, useSidebar } from "@/components/ui/sidebar"
 import { OrchesSheet } from "@/components/orches/orches-sheet"
 import { AddLanDeviceDialog } from "@/components/workbench/add-lan-device-dialog"
-import { AlphaChannelBanner } from "@/components/workbench/alpha-channel-banner"
 import { CommandPalette } from "@/components/workbench/command-palette"
 import { ClientTelemetryMonitor } from "@/components/workbench/client-telemetry-monitor"
 import { DeviceProblemIcon, DeviceStatusIcon } from "@/components/workbench/device-status"
@@ -613,10 +612,6 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
                   </GlassPillGroup>
                 </>
               )}
-              <AlphaChannelBanner
-                offsetBelowHeader={hideMobileBar}
-                serverUrl={activeAccount?.serverUrl ?? preferences.defaultServerUrl ?? null}
-              />
               <GlobalStatusCapsule />
             </div>
           </StatusCapsuleScope>

@@ -22,22 +22,41 @@ import {
 
 const IS_POSIX = process.platform !== "win32";
 
+function sameResolvedPath(a: string, b: string): boolean {
+  const normA = path.resolve(a);
+  const normB = path.resolve(b);
+  return process.platform === "win32" ? normA.toLowerCase() === normB.toLowerCase() : normA === normB;
+}
+
 export function resolveDataDir(
   explicitDir?: string,
   env: NodeJS.ProcessEnv = process.env,
   opts?: { alpha?: boolean; channel?: string },
 ): string {
-  const candidate = explicitDir?.trim() || env.AA_CONNECTOR_DATA_DIR?.trim();
-  if (candidate) {
-    return path.resolve(candidate);
+  if (explicitDir?.trim()) {
+    return path.resolve(explicitDir.trim());
   }
-  const profile = getChannelProfile(
-    resolveChannel({
-      ...(opts?.alpha !== undefined ? { alpha: opts.alpha } : {}),
-      ...(opts?.channel !== undefined ? { channel: opts.channel } : {}),
-      env,
-    }),
-  );
+  const activeChannel = resolveChannel({
+    ...(opts?.alpha !== undefined ? { alpha: opts.alpha } : {}),
+    ...(opts?.channel !== undefined ? { channel: opts.channel } : {}),
+    env,
+  });
+  if (activeChannel === "alpha" && env.AA_ALPHA_CONNECTOR_DATA_DIR?.trim()) {
+    return path.resolve(env.AA_ALPHA_CONNECTOR_DATA_DIR.trim());
+  }
+  const envDir = env.AA_CONNECTOR_DATA_DIR?.trim();
+  if (envDir) {
+    const oppositeChannel = activeChannel === "alpha" ? "release" : "alpha";
+    const oppositeDefaultDir = path.join(
+      os.homedir(),
+      getChannelProfile(oppositeChannel).dotDirName,
+      "connector-v3",
+    );
+    if (!sameResolvedPath(envDir, oppositeDefaultDir)) {
+      return path.resolve(envDir);
+    }
+  }
+  const profile = getChannelProfile(activeChannel);
   return path.join(os.homedir(), profile.dotDirName, "connector-v3");
 }
 
