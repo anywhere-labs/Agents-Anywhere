@@ -39,6 +39,13 @@ import { promisify } from "node:util";
 import { z } from "meshcall";
 
 import {
+  DEFAULT_APP_CHANNEL,
+  getChannelProfile,
+  resolveChannel,
+  type AppChannel,
+  type ChannelIdentity,
+} from "../common/channel.js";
+import {
   getOrchesSkillStatus,
   installOrchesSkill,
   ORCHES_SKILL_TARGETS,
@@ -46,15 +53,31 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-export const POSIX_SHIM_MARKER_PREFIX = "# Managed by Agents Anywhere";
-export const POSIX_DESKTOP_SHIM_MARKER = "# Managed by Agents Anywhere Desktop";
-export const POSIX_CONNECTOR_SHIM_MARKER = "# Managed by Agents Anywhere";
-export const WIN_SHIM_MARKER_PREFIX = "REM Managed by Agents Anywhere";
-export const WIN_DESKTOP_SHIM_MARKER = "REM Managed by Agents Anywhere Desktop";
-export const WIN_CONNECTOR_SHIM_MARKER = "REM Managed by Agents Anywhere";
+const DEFAULT_CHANNEL_PROFILE = getChannelProfile(DEFAULT_APP_CHANNEL);
 
-const PROFILE_BLOCK_START = "# >>> Agents Anywhere CLI >>>";
-const PROFILE_BLOCK_END = "# <<< Agents Anywhere CLI <<<";
+export const POSIX_SHIM_MARKER_PREFIX = `# Managed by ${DEFAULT_CHANNEL_PROFILE.cliManagedMarker}`;
+export const POSIX_DESKTOP_SHIM_MARKER = `# Managed by ${DEFAULT_CHANNEL_PROFILE.cliManagedMarker} Desktop`;
+export const POSIX_CONNECTOR_SHIM_MARKER = `# Managed by ${DEFAULT_CHANNEL_PROFILE.cliManagedMarker}`;
+export const WIN_SHIM_MARKER_PREFIX = `REM Managed by ${DEFAULT_CHANNEL_PROFILE.cliManagedMarker}`;
+export const WIN_DESKTOP_SHIM_MARKER = `REM Managed by ${DEFAULT_CHANNEL_PROFILE.cliManagedMarker} Desktop`;
+export const WIN_CONNECTOR_SHIM_MARKER = `REM Managed by ${DEFAULT_CHANNEL_PROFILE.cliManagedMarker}`;
+
+function channelShimMarkers(channel: AppChannel = DEFAULT_APP_CHANNEL) {
+  const profile = getChannelProfile(channel);
+  return {
+    posixDesktop: `# Managed by ${profile.cliManagedMarker} Desktop`,
+    posixConnector: `# Managed by ${profile.cliManagedMarker}`,
+    winDesktop: `REM Managed by ${profile.cliManagedMarker} Desktop`,
+    winConnector: `REM Managed by ${profile.cliManagedMarker}`,
+    profileBlockStart: `# >>> ${profile.cliPathMarker} >>>`,
+    profileBlockEnd: `# <<< ${profile.cliPathMarker} <<<`,
+  };
+}
+
+function physicalCommandName(command: OrchesCliCommandName, profile: ChannelIdentity): string {
+  return command === "orches" ? profile.cliCommandNames[0] : profile.cliCommandNames[1];
+}
+
 const MAX_SHELL_PROFILE_BYTES = 1024 * 1024;
 const WIN_REGISTRY_TIMEOUT_MS = 15_000;
 const WIN_REG_QUERY_TIMEOUT_MS = 3_000;
@@ -138,6 +161,7 @@ export const OrchesSkillInstallResponseSchema = z
 export type OrchesSkillInstallResponse = z.infer<typeof OrchesSkillInstallResponseSchema>;
 
 export interface OrchesInstallerOptions {
+  channel?: AppChannel;
   execPath?: string;
   cliEntry?: string | null;
   orchesBin?: string | null;
@@ -154,6 +178,8 @@ export interface OrchesInstallerOptions {
 }
 
 interface ResolvedInstallerConfig {
+  channel: AppChannel;
+  profile: ChannelIdentity;
   execPath: string;
   cliEntry: string | null;
   orchesBin: string | null;
@@ -194,6 +220,11 @@ function resolveDefaultCliEntry(): string | null {
 
 function resolveInstallerConfig(opts: OrchesInstallerOptions = {}): ResolvedInstallerConfig {
   const env = opts.env ?? process.env;
+  const channel = resolveChannel({
+    ...(opts.channel !== undefined ? { channel: opts.channel } : {}),
+    env,
+  });
+  const profile = getChannelProfile(channel);
   const platform = opts.platform ?? process.platform;
   const homeDir = opts.homeDir ?? os.homedir();
   const useElectronNode =
@@ -216,6 +247,8 @@ function resolveInstallerConfig(opts: OrchesInstallerOptions = {}): ResolvedInst
   const orchesBin = rawOrchesBin && existsSync(rawOrchesBin) ? path.resolve(rawOrchesBin) : null;
 
   return {
+    channel,
+    profile,
     execPath,
     cliEntry,
     orchesBin,
@@ -242,19 +275,36 @@ function escapeWinCmdDoubleQuoted(value: string): string {
 
 export function renderPosixOrchesShim(
   command: OrchesCliCommandName,
-  config: Pick<ResolvedInstallerConfig, "execPath" | "cliEntry" | "orchesBin" | "useElectronNode">,
+  config: Pick<ResolvedInstallerConfig, "execPath" | "cliEntry" | "orchesBin" | "useElectronNode"> & {
+    channel?: AppChannel;
+  },
 ): string {
-  const marker = config.useElectronNode ? POSIX_DESKTOP_SHIM_MARKER : POSIX_CONNECTOR_SHIM_MARKER;
+  const channel = config.channel ?? DEFAULT_APP_CHANNEL;
+  const markers = channelShimMarkers(channel);
+  const marker = config.useElectronNode ? markers.posixDesktop : markers.posixConnector;
+  const isAlpha = channel === "alpha";
   if (command === "orches" && config.orchesBin) {
-    return [
+    const lines = [
       "#!/bin/sh",
       marker,
       "set -eu",
-      `exec ${posixSingleQuote(config.orchesBin)} "$@"`,
-      "",
-    ].join("\n");
+    ];
+    if (isAlpha) {
+      lines.push("export AA_CHANNEL=alpha");
+      lines.push(`exec ${posixSingleQuote(config.orchesBin)} --alpha "$@"`);
+    } else {
+      lines.push(`exec ${posixSingleQuote(config.orchesBin)} "$@"`);
+    }
+    lines.push("");
+    return lines.join("\n");
   }
-  const extraArg = command === "orches" ? " orches" : "";
+  const extraArg = isAlpha
+    ? command === "orches"
+      ? " --alpha orches"
+      : " --alpha"
+    : command === "orches"
+      ? " orches"
+      : "";
   const lines = [
     "#!/bin/sh",
     marker,
@@ -263,6 +313,9 @@ export function renderPosixOrchesShim(
   if (config.useElectronNode) {
     lines.push("export ELECTRON_RUN_AS_NODE=1");
   }
+  if (isAlpha) {
+    lines.push("export AA_CHANNEL=alpha");
+  }
   lines.push(`exec ${posixSingleQuote(config.execPath)} ${posixSingleQuote(config.cliEntry ?? "")}${extraArg} "$@"`);
   lines.push("");
   return lines.join("\n");
@@ -270,19 +323,36 @@ export function renderPosixOrchesShim(
 
 export function renderWindowsOrchesShim(
   command: OrchesCliCommandName,
-  config: Pick<ResolvedInstallerConfig, "execPath" | "cliEntry" | "orchesBin" | "useElectronNode">,
+  config: Pick<ResolvedInstallerConfig, "execPath" | "cliEntry" | "orchesBin" | "useElectronNode"> & {
+    channel?: AppChannel;
+  },
 ): string {
-  const marker = config.useElectronNode ? WIN_DESKTOP_SHIM_MARKER : WIN_CONNECTOR_SHIM_MARKER;
+  const channel = config.channel ?? DEFAULT_APP_CHANNEL;
+  const markers = channelShimMarkers(channel);
+  const marker = config.useElectronNode ? markers.winDesktop : markers.winConnector;
+  const isAlpha = channel === "alpha";
   if (command === "orches" && config.orchesBin) {
-    return [
+    const lines = [
       "@echo off",
       marker,
       "setlocal DisableDelayedExpansion",
-      `"${escapeWinCmdDoubleQuoted(config.orchesBin)}" %*`,
-      "",
-    ].join("\r\n");
+    ];
+    if (isAlpha) {
+      lines.push('set "AA_CHANNEL=alpha"');
+      lines.push(`"${escapeWinCmdDoubleQuoted(config.orchesBin)}" --alpha %*`);
+    } else {
+      lines.push(`"${escapeWinCmdDoubleQuoted(config.orchesBin)}" %*`);
+    }
+    lines.push("");
+    return lines.join("\r\n");
   }
-  const extraArg = command === "orches" ? " orches" : "";
+  const extraArg = isAlpha
+    ? command === "orches"
+      ? " --alpha orches"
+      : " --alpha"
+    : command === "orches"
+      ? " orches"
+      : "";
   const lines = [
     "@echo off",
     marker,
@@ -291,6 +361,9 @@ export function renderWindowsOrchesShim(
   if (config.useElectronNode) {
     lines.push('set "ELECTRON_RUN_AS_NODE=1"');
   }
+  if (isAlpha) {
+    lines.push('set "AA_CHANNEL=alpha"');
+  }
   lines.push(
     `"${escapeWinCmdDoubleQuoted(config.execPath)}" "${escapeWinCmdDoubleQuoted(config.cliEntry ?? "")}"${extraArg} %*`,
   );
@@ -298,8 +371,8 @@ export function renderWindowsOrchesShim(
   return lines.join("\r\n");
 }
 
-function shimFilename(command: OrchesCliCommandName | "aa-connector", platform: NodeJS.Platform): string {
-  return platform === "win32" ? `${command}.cmd` : command;
+function shimFilename(commandName: string, platform: NodeJS.Platform): string {
+  return platform === "win32" ? `${commandName}.cmd` : commandName;
 }
 
 type ShimFileInspection =
@@ -310,24 +383,33 @@ type ShimFileInspection =
 
 const MAX_MANAGED_SHIM_BYTES = 8 * 1024;
 
-export function isManagedOrchesShim(content: string | null, platform: NodeJS.Platform): boolean {
+export function isManagedOrchesShim(
+  content: string | null,
+  platform: NodeJS.Platform,
+  channel: AppChannel = DEFAULT_APP_CHANNEL,
+): boolean {
   if (!content || content.includes("\0")) return false;
   const lines = content.replace(/\r\n/gu, "\n").split("\n");
   while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
   if (lines.length < 3 || lines.length > 8) return false;
+  const markers = channelShimMarkers(channel);
   if (platform === "win32") {
     return (
       lines[0] === "@echo off" &&
-      (lines[1] === WIN_DESKTOP_SHIM_MARKER || lines[1] === WIN_CONNECTOR_SHIM_MARKER)
+      (lines[1] === markers.winDesktop || lines[1] === markers.winConnector)
     );
   }
   return (
     lines[0] === "#!/bin/sh" &&
-    (lines[1] === POSIX_DESKTOP_SHIM_MARKER || lines[1] === POSIX_CONNECTOR_SHIM_MARKER)
+    (lines[1] === markers.posixDesktop || lines[1] === markers.posixConnector)
   );
 }
 
-function inspectShimFile(filePath: string, platform: NodeJS.Platform): ShimFileInspection {
+function inspectShimFile(
+  filePath: string,
+  platform: NodeJS.Platform,
+  channel: AppChannel = DEFAULT_APP_CHANNEL,
+): ShimFileInspection {
   let lst;
   try {
     lst = lstatSync(filePath);
@@ -356,7 +438,7 @@ function inspectShimFile(filePath: string, platform: NodeJS.Platform): ShimFileI
   }
   try {
     const content = readFileSync(filePath, "utf8");
-    if (isManagedOrchesShim(content, platform)) {
+    if (isManagedOrchesShim(content, platform, channel)) {
       return { state: "managed", content, executable };
     }
     return { state: "non_managed", executable, isSymlink: false };
@@ -368,9 +450,14 @@ function inspectShimFile(filePath: string, platform: NodeJS.Platform): ShimFileI
   }
 }
 
-function cleanupLegacyAaConnectorShim(binDir: string, platform: NodeJS.Platform): void {
+function cleanupLegacyAaConnectorShim(
+  binDir: string,
+  platform: NodeJS.Platform,
+  channel: AppChannel = DEFAULT_APP_CHANNEL,
+): void {
+  if (channel !== "release") return;
   const legacyPath = path.join(binDir, shimFilename("aa-connector", platform));
-  const inspected = inspectShimFile(legacyPath, platform);
+  const inspected = inspectShimFile(legacyPath, platform, channel);
   if (inspected.state === "managed") {
     try {
       unlinkSync(legacyPath);
@@ -387,6 +474,7 @@ function writeManagedShimAtomically(
   content: string,
   platform: NodeJS.Platform,
   expectExistingManaged: boolean,
+  channel: AppChannel = DEFAULT_APP_CHANNEL,
 ): void {
   const mode = platform === "win32" ? 0o644 : 0o755;
   if (!expectExistingManaged) {
@@ -396,7 +484,7 @@ function writeManagedShimAtomically(
     return;
   }
   // Re-verify existing file is still a regular managed shim (never a symlink) before replacing.
-  const current = inspectShimFile(dest, platform);
+  const current = inspectShimFile(dest, platform, channel);
   if (current.state !== "managed") {
     throw new Error(`Refusing to overwrite non-managed file: ${dest}`);
   }
@@ -470,16 +558,17 @@ interface PathResolution {
 }
 
 function resolveCommandOnPath(
-  command: OrchesCliCommandName,
+  commandName: string,
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
+  channel: AppChannel = DEFAULT_APP_CHANNEL,
 ): PathResolution {
   const pathVal = env.PATH ?? env.Path ?? "";
   const dirs = splitPathEnv(pathVal, platform);
   const names =
     platform === "win32"
-      ? [`${command}.exe`, `${command}.cmd`, `${command}.bat`]
-      : [command];
+      ? [`${commandName}.exe`, `${commandName}.cmd`, `${commandName}.bat`]
+      : [commandName];
   let firstExecutable: { path: string; managed: boolean } | null = null;
   let firstExternal: string | null = null;
 
@@ -487,7 +576,7 @@ function resolveCommandOnPath(
     for (const name of names) {
       const candidate = path.join(dir, name);
       if (!isExecutableFile(candidate, platform)) continue;
-      const inspected = inspectShimFile(candidate, platform);
+      const inspected = inspectShimFile(candidate, platform, channel);
       const managed = inspected.state === "managed";
       if (!firstExecutable) {
         firstExecutable = { path: candidate, managed };
@@ -503,7 +592,11 @@ function resolveCommandOnPath(
   return { firstExecutable, firstExternal };
 }
 
-function posixCandidateDirs(homeDir: string, env: NodeJS.ProcessEnv): string[] {
+function posixCandidateDirs(
+  homeDir: string,
+  env: NodeJS.ProcessEnv,
+  profile: ChannelIdentity = DEFAULT_CHANNEL_PROFILE,
+): string[] {
   const pathDirs = splitPathEnv(env.PATH, "darwin").map((d) => path.resolve(d));
   const localBin = path.join(homeDir, ".local", "bin");
   const candidates: string[] = [];
@@ -511,8 +604,9 @@ function posixCandidateDirs(homeDir: string, env: NodeJS.ProcessEnv): string[] {
     const resolved = path.resolve(dir);
     if (!candidates.includes(resolved)) candidates.push(resolved);
   };
+  const primaryCommand = profile.cliCommandNames[0];
   for (const preferred of ["/usr/local/bin", "/opt/homebrew/bin", localBin]) {
-    if (inspectShimFile(path.join(preferred, "orches"), "darwin").state === "managed") {
+    if (inspectShimFile(path.join(preferred, primaryCommand), "darwin", profile.channel).state === "managed") {
       add(preferred);
     }
   }
@@ -531,10 +625,10 @@ export function resolveOrchesInstallBinDir(opts: OrchesInstallerOptions = {}): s
 
   if (config.platform === "win32") {
     const localAppData = config.env.LOCALAPPDATA?.trim() || path.join(config.homeDir, "AppData", "Local");
-    return path.join(localAppData, "AgentsAnywhere", "bin");
+    return path.join(localAppData, config.profile.cliWinBinDirName, "bin");
   }
 
-  const candidates = posixCandidateDirs(config.homeDir, config.env);
+  const candidates = posixCandidateDirs(config.homeDir, config.env, config.profile);
   return candidates[0] ?? path.join(config.homeDir, ".local", "bin");
 }
 
@@ -543,7 +637,8 @@ function inspectCommand(
   binDir: string,
   config: ResolvedInstallerConfig,
 ): OrchesCliCommandStatus {
-  const filePath = path.join(binDir, shimFilename(command, config.platform));
+  const physicalName = physicalCommandName(command, config.profile);
+  const filePath = path.join(binDir, shimFilename(physicalName, config.platform));
   const canRender = command === "orches"
     ? Boolean(config.orchesBin || config.cliEntry)
     : Boolean(config.cliEntry);
@@ -552,8 +647,8 @@ function inspectCommand(
       ? renderWindowsOrchesShim(command, config)
       : renderPosixOrchesShim(command, config)
     : null;
-  const inspected = inspectShimFile(filePath, config.platform);
-  const pathRes = resolveCommandOnPath(command, config.env, config.platform);
+  const inspected = inspectShimFile(filePath, config.platform, config.channel);
+  const pathRes = resolveCommandOnPath(physicalName, config.env, config.platform, config.channel);
   const externalOnPath = pathRes.firstExternal;
 
   if (inspected.state === "absent") {
@@ -865,8 +960,10 @@ export function hasActivePathEntryInProfile(
   resolvedBin: string,
   displayDir: string,
   shellBase = "zsh",
+  channel: AppChannel = DEFAULT_APP_CHANNEL,
 ): boolean {
   const allowZshLowercasePath = shellBase.toLowerCase() === "zsh";
+  const markers = channelShimMarkers(channel);
   let active = false;
   let inManagedBlock = false;
   let managedBlockHasPath = false;
@@ -874,13 +971,13 @@ export function hasActivePathEntryInProfile(
   for (const rawLine of content.split(/\r?\n/u)) {
     const line = rawLine.trim();
     if (!line) continue;
-    if (line === PROFILE_BLOCK_START) {
+    if (line === markers.profileBlockStart) {
       inManagedBlock = true;
       managedBlockHasPath = false;
       managedBlockOverwrote = false;
       continue;
     }
-    if (line === PROFILE_BLOCK_END) {
+    if (line === markers.profileBlockEnd) {
       if (inManagedBlock) {
         if (managedBlockHasPath) active = true;
         else if (managedBlockOverwrote) active = false;
@@ -920,6 +1017,7 @@ function isPosixProfileConfigured(
   homeDir: string,
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
+  channel: AppChannel = DEFAULT_APP_CHANNEL,
 ): boolean {
   const profilePath = resolvePosixShellProfilePath(homeDir, env, platform);
   if (!profilePath) {
@@ -934,7 +1032,7 @@ function isPosixProfileConfigured(
     ? `$HOME/${resolvedBin.slice(normalizedHome.length + 1)}`
     : resolvedBin;
   const shellBase = path.basename(env.SHELL ?? "").toLowerCase();
-  return hasActivePathEntryInProfile(read.content, resolvedBin, displayDir, shellBase);
+  return hasActivePathEntryInProfile(read.content, resolvedBin, displayDir, shellBase, channel);
 }
 
 function resolvePosixShellProfilePath(
@@ -994,6 +1092,7 @@ function ensurePosixProfilePath(
   homeDir: string,
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
+  channel: AppChannel = DEFAULT_APP_CHANNEL,
 ): { updatedProfile: string | null; exportLine: string; error: string | null } {
   const normalizedHome = path.resolve(homeDir);
   const resolvedBin = path.resolve(binDir);
@@ -1013,14 +1112,15 @@ function ensurePosixProfilePath(
   }
 
   const shellBase = path.basename(env.SHELL ?? "").toLowerCase();
-  if (hasActivePathEntryInProfile(read.content, resolvedBin, displayDir, shellBase)) {
+  if (hasActivePathEntryInProfile(read.content, resolvedBin, displayDir, shellBase, channel)) {
     return { updatedProfile: null, exportLine, error: null };
   }
 
+  const markers = channelShimMarkers(channel);
   const block = [
-    PROFILE_BLOCK_START,
+    markers.profileBlockStart,
     exportLine,
-    PROFILE_BLOCK_END,
+    markers.profileBlockEnd,
     "",
   ].join("\n");
 
@@ -1202,7 +1302,7 @@ export async function getOrchesSetupStatus(
     !managedInstalled ||
     (config.platform === "win32"
       ? await isWindowsUserPathConfigured(binDir, config, Boolean(internalOptions.freshRegistryCheck))
-      : isPosixProfileConfigured(binDir, config.homeDir, config.env, config.platform));
+      : isPosixProfileConfigured(binDir, config.homeDir, config.env, config.platform, config.channel));
   const cliUpToDate = managedInstalled
     ? orches.up_to_date && (!config.cliEntry || anywhereCli.up_to_date) && pathConfigured
     : externalOrchesReady;
@@ -1273,13 +1373,14 @@ export async function installOrchesCli(
   try {
     mkdirSync(binDir, { recursive: true });
     for (const command of commandsToWrite) {
-      const dest = path.join(binDir, shimFilename(command, config.platform));
+      const physicalName = physicalCommandName(command, config.profile);
+      const dest = path.join(binDir, shimFilename(physicalName, config.platform));
       const pre = command === "orches" ? preOrches : preCli;
       const content =
         config.platform === "win32"
           ? renderWindowsOrchesShim(command, config)
           : renderPosixOrchesShim(command, config);
-      writeManagedShimAtomically(dest, content, config.platform, pre.managed);
+      writeManagedShimAtomically(dest, content, config.platform, pre.managed, config.channel);
     }
   } catch (err) {
     return {
@@ -1289,7 +1390,7 @@ export async function installOrchesCli(
       status: await getOrchesSetupStatus(opts),
     };
   }
-  cleanupLegacyAaConnectorShim(binDir, config.platform);
+  cleanupLegacyAaConnectorShim(binDir, config.platform, config.channel);
 
   let updatedShellProfile: string | null = null;
   let pathError: string | null = null;
@@ -1307,7 +1408,7 @@ export async function installOrchesCli(
         }
       }
     } else {
-      const res = ensurePosixProfilePath(binDir, config.homeDir, config.env, config.platform);
+      const res = ensurePosixProfilePath(binDir, config.homeDir, config.env, config.platform, config.channel);
       updatedShellProfile = res.updatedProfile;
       if (res.error) {
         pathError = res.error;
@@ -1341,8 +1442,9 @@ export async function uninstallOrchesCli(
   const errors: string[] = [];
 
   for (const command of ["orches", "anywhere-cli"] as const) {
-    const filePath = path.join(binDir, shimFilename(command, config.platform));
-    const inspected = inspectShimFile(filePath, config.platform);
+    const physicalName = physicalCommandName(command, config.profile);
+    const filePath = path.join(binDir, shimFilename(physicalName, config.platform));
+    const inspected = inspectShimFile(filePath, config.platform, config.channel);
     if (inspected.state === "managed") {
       try {
         unlinkSync(filePath);
@@ -1355,7 +1457,7 @@ export async function uninstallOrchesCli(
       errors.push(`Cannot inspect ${filePath} for uninstall: ${inspected.error}`);
     }
   }
-  cleanupLegacyAaConnectorShim(binDir, config.platform);
+  cleanupLegacyAaConnectorShim(binDir, config.platform, config.channel);
 
   const status = await getOrchesSetupStatus(opts);
   return {

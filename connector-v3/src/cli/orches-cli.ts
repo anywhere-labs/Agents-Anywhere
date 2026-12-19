@@ -22,6 +22,7 @@ import path from "node:path";
 import type { Readable, Writable } from "node:stream";
 
 import { EXIT_ERROR, EXIT_OK, EXIT_USAGE } from "../common/caller.js";
+import { getChannelProfile, resolveChannel, type AppChannel } from "../common/channel.js";
 import { resolveAliasedIdempotencyKey } from "../common/idempotency-cache.js";
 import { resolveDataDir } from "../common/paths.js";
 import { CONNECTOR_VERSION } from "../common/version.js";
@@ -169,6 +170,7 @@ const VALUE_FLAGS = new Set([
 ]);
 
 const BOOLEAN_FLAGS = new Set([
+  "alpha",
   "json",
   "raw",
   "local",
@@ -395,19 +397,22 @@ function asRecord(value: unknown): Record<string, unknown> {
 
 // ── Help texts ───────────────────────────────────────────────────────────────────────────────────────────────────
 
-function mainHelpText(): string {
+function mainHelpText(channel?: AppChannel): string {
+  const profile = getChannelProfile(channel);
+  const [orchesCmd, cliCmd] = profile.cliCommandNames;
   return [
-    `orches v${CONNECTOR_VERSION} — Agents Anywhere Orchestration CLI (thin MCP proxy)`,
+    `${orchesCmd} v${CONNECTOR_VERSION} — ${profile.cliManagedMarker} Orchestration CLI (thin MCP proxy)`,
     "",
-    "Usage: orches [global flags] <command> [args...]",
-    "Alias: anywhere-cli orches [args...]",
+    `Usage: ${orchesCmd} [global flags] <command> [args...]`,
+    `Alias: ${cliCmd} orches [args...]`,
     "",
     "Global flags:",
     "  -j, --json               Machine-readable JSON output ({ ok, mode, tool, data })",
     "  -r, --raw                Raw text / stdout output without table formatting",
     "  --cloud                  Force Cloud /mcp (cross-device; requires full login)",
     "  --local                  Force Local Connector MCP (this machine only)",
-    "  --data-dir <dir>         Override Connector data directory (~/.agents-anywhere/connector-v3)",
+    `  --data-dir <dir>         Override Connector data directory (~/${profile.dotDirName}/connector-v3)`,
+    "  --alpha                  Use the isolated Alpha channel (~/.agents-anywhere-alpha/connector-v3)",
     "  --scopes <s1,s2,...>     Override Cloud MCP scopes",
     "  --endpoint <url>         Direct MCP endpoint override (pair with --token)",
     "  -v, --version            Print version",
@@ -445,7 +450,8 @@ function mainHelpText(): string {
   ].join("\n");
 }
 
-function commandHelpText(command: string): string | null {
+function commandHelpText(command: string, channel?: AppChannel): string | null {
+  const profile = getChannelProfile(channel);
   switch (command) {
     case "sessions":
       return [
@@ -546,9 +552,9 @@ function commandHelpText(command: string): string | null {
       ].join("\n");
     case "use":
       return [
-        "Usage: orches use [<device_name_or_id> | --clear]",
+        `Usage: ${profile.cliCommandNames[0]} use [<device_name_or_id> | --clear]`,
         "",
-        "Show, set, or clear the default device saved in ~/.agents-anywhere/connector-v3/orches-config.json.",
+        `Show, set, or clear the default device saved in ~/${profile.dotDirName}/connector-v3/orches-config.json.`,
         "",
       ].join("\n");
     default:
@@ -1126,6 +1132,10 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
 
   const isJson = parsed.booleans.has("json");
   const isRaw = parsed.booleans.has("raw");
+  const channel = resolveChannel({
+    ...(parsed.booleans.has("alpha") ? { alpha: true } : {}),
+    env,
+  });
 
   if (parsed.booleans.has("version")) {
     if (isJson) stdout.write(`${JSON.stringify({ ok: true, data: { version: CONNECTOR_VERSION } })}\n`);
@@ -1135,13 +1145,13 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
 
   const [command, ...rest] = parsed.positionals;
   if (!command || (parsed.booleans.has("help") && !command)) {
-    if (isJson) stdout.write(`${JSON.stringify({ ok: true, data: { usage: mainHelpText() } })}\n`);
-    else stdout.write(mainHelpText());
+    if (isJson) stdout.write(`${JSON.stringify({ ok: true, data: { usage: mainHelpText(channel) } })}\n`);
+    else stdout.write(mainHelpText(channel));
     return EXIT_OK;
   }
 
   if (parsed.booleans.has("help")) {
-    const help = commandHelpText(command) ?? mainHelpText();
+    const help = commandHelpText(command, channel) ?? mainHelpText(channel);
     if (isJson) stdout.write(`${JSON.stringify({ ok: true, data: { usage: help } })}\n`);
     else stdout.write(help);
     return EXIT_OK;
@@ -1157,7 +1167,7 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
     );
   }
 
-  const dataDir = resolveDataDir(lastVal(parsed, "data-dir"), env);
+  const dataDir = resolveDataDir(lastVal(parsed, "data-dir"), env, { channel });
   const preference: OrchesTransportPreference | undefined = parsed.booleans.has("local")
     ? "local"
     : parsed.booleans.has("cloud")
@@ -1231,6 +1241,7 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
         }
         clearOrchesMcpCache(dataDir);
         const loginArgv: string[] = [];
+        if (parsed.booleans.has("alpha")) loginArgv.push("--alpha");
         if (lastVal(parsed, "data-dir")) loginArgv.push("--data-dir", lastVal(parsed, "data-dir")!);
         if (isJson) loginArgv.push("--json");
         if (parsed.booleans.has("non-interactive")) loginArgv.push("--non-interactive");
@@ -1259,6 +1270,7 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
           throw new OrchesClientError("not_supported", "Connector logout delegate is not wired");
         }
         const logoutArgv: string[] = [];
+        if (parsed.booleans.has("alpha")) logoutArgv.push("--alpha");
         if (lastVal(parsed, "data-dir")) logoutArgv.push("--data-dir", lastVal(parsed, "data-dir")!);
         if (isJson) logoutArgv.push("--json");
         if (parsed.booleans.has("non-interactive")) logoutArgv.push("--non-interactive");

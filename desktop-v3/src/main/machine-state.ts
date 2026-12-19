@@ -18,6 +18,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { getDesktopChannelProfile } from "./channel.js";
 import { withMachineStateLock } from "./machine-state-lock.js";
 
 export type DesktopInstallation = {
@@ -50,12 +51,16 @@ export type DesktopV3InstallRecord = {
 };
 
 /** Canonical shared local machine record path (`contracts/local-machine/2.0`). */
-export const machineStatePath = (home = os.userInfo().homedir): string =>
-  path.join(home, ".agents-anywhere", "connector-runtime.json");
+export const machineStatePath = (
+  home = os.userInfo().homedir,
+  dotDirName = getDesktopChannelProfile().dotDirName,
+): string => path.join(home, dotDirName, "connector-runtime.json");
 
 /** Canonical v3-exclusive Desktop installation discovery path (`docs/v3/desktop-install.md`). */
-export const desktopV3InstallPath = (home = os.userInfo().homedir): string =>
-  path.join(home, ".agents-anywhere", "desktop-v3.json");
+export const desktopV3InstallPath = (
+  home = os.userInfo().homedir,
+  dotDirName = getDesktopChannelProfile().dotDirName,
+): string => path.join(home, dotDirName, "desktop-v3.json");
 
 export function resolveDesktopExecutablePath(options: {
   platform: NodeJS.Platform;
@@ -245,10 +250,11 @@ export class MachineStateStore {
   }
 
   private async recordDesktopV3Install(desktop: DesktopInstallation): Promise<void> {
+    const defaultProfile = getDesktopChannelProfile();
     const record: DesktopV3InstallRecord = {
       v: 1,
-      appId: desktop.appId ?? "dev.agentsanywhere.desktop.v3",
-      scheme: desktop.scheme ?? desktop.appId ?? "dev.agentsanywhere.desktop.v3",
+      appId: desktop.appId ?? defaultProfile.appId,
+      scheme: desktop.scheme ?? desktop.appId ?? defaultProfile.deepLinkScheme,
       version: desktop.version ?? "",
       platform: desktop.platform,
       packaged: desktop.packaged,

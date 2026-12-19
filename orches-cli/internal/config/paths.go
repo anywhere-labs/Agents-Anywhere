@@ -32,8 +32,28 @@ func ResolveHomeDir(override string) string {
 	return "."
 }
 
-// ResolveDataDir resolves the Connector data directory (~/.agents-anywhere/connector-v3).
+func lookupEnvBool(envLookup func(string) string) func(string) (string, bool) {
+	if envLookup == nil {
+		return nil
+	}
+	return func(key string) (string, bool) {
+		v := envLookup(key)
+		if strings.TrimSpace(v) == "" {
+			return "", false
+		}
+		return v, true
+	}
+}
+
+// ResolveDataDir resolves the Connector data directory for the active channel
+// (~/.agents-anywhere/connector-v3 in release, ~/.agents-anywhere-alpha/connector-v3 in alpha).
 func ResolveDataDir(flagOverride string, envLookup func(string) string, homeDir string) string {
+	ch := ResolveChannel(false, lookupEnvBool(envLookup))
+	return ResolveDataDirForChannel(flagOverride, ch, envLookup, homeDir)
+}
+
+// ResolveDataDirForChannel resolves the Connector data directory for an explicit channel.
+func ResolveDataDirForChannel(flagOverride string, channel string, envLookup func(string) string, homeDir string) string {
 	if v := strings.TrimSpace(flagOverride); v != "" {
 		return ExpandHome(v, homeDir)
 	}
@@ -42,7 +62,11 @@ func ResolveDataDir(flagOverride string, envLookup func(string) string, homeDir 
 			return ExpandHome(v, homeDir)
 		}
 	}
-	return filepath.Join(ResolveHomeDir(homeDir), ".agents-anywhere", "connector-v3")
+	ch := strings.TrimSpace(channel)
+	if ch == "" {
+		ch = ResolveChannel(false, lookupEnvBool(envLookup))
+	}
+	return filepath.Join(ResolveHomeDir(homeDir), DotDirName(ch), "connector-v3")
 }
 
 // ExpandHome replaces a leading ~ or ~/ with homeDir.

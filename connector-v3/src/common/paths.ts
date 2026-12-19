@@ -13,14 +13,32 @@ import {
 import os from "node:os";
 import path from "node:path";
 
+import {
+  DEFAULT_APP_CHANNEL,
+  getChannelProfile,
+  resolveChannel,
+  type ResolveChannelOptions,
+} from "./channel.js";
+
 const IS_POSIX = process.platform !== "win32";
 
-export function resolveDataDir(explicitDir?: string, env: NodeJS.ProcessEnv = process.env): string {
+export function resolveDataDir(
+  explicitDir?: string,
+  env: NodeJS.ProcessEnv = process.env,
+  opts?: { alpha?: boolean; channel?: string },
+): string {
   const candidate = explicitDir?.trim() || env.AA_CONNECTOR_DATA_DIR?.trim();
   if (candidate) {
     return path.resolve(candidate);
   }
-  return path.join(os.homedir(), ".agents-anywhere", "connector-v3");
+  const profile = getChannelProfile(
+    resolveChannel({
+      ...(opts?.alpha !== undefined ? { alpha: opts.alpha } : {}),
+      ...(opts?.channel !== undefined ? { channel: opts.channel } : {}),
+      env,
+    }),
+  );
+  return path.join(os.homedir(), profile.dotDirName, "connector-v3");
 }
 
 export function ensureSecureDirSync(dirPath: string): void {
@@ -252,9 +270,17 @@ export function resolveCanonicalProjectCwd(
   return canonicalizePath(project);
 }
 
-export const DEFAULT_CLOUD_SERVER_URL = "https://v3.agents-anywhere.com/api/control";
+export const DEFAULT_CLOUD_SERVER_URL = getChannelProfile(DEFAULT_APP_CHANNEL).defaultCloudServerUrl;
 
-const OFFICIAL_CLOUD_HOSTS = new Set(["v3.agents-anywhere.com", "agents-anywhere.com"]);
+export function resolveDefaultCloudServerUrl(opts?: ResolveChannelOptions): string {
+  return getChannelProfile(resolveChannel(opts)).defaultCloudServerUrl;
+}
+
+const OFFICIAL_CLOUD_HOSTS = new Set([
+  "v3.agents-anywhere.com",
+  "alpha.agents-anywhere.com",
+  "agents-anywhere.com",
+]);
 
 export function canonicalizeServerUrl(serverUrl: string): string {
   const trimmed = serverUrl.trim();

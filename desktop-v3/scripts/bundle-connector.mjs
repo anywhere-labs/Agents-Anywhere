@@ -19,7 +19,14 @@ import { isExcludedConnectorPackage } from "./mac-release-utils.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
-const src = path.resolve(process.env.AA_DESKTOP_CONNECTOR_SRC ?? path.join(root, "..", "connector-v3"));
+const isAlphaDir =
+  path.basename(root).endsWith("-alpha") || path.basename(path.dirname(root)) === "alpha";
+const alphaConnectorDir = path.join(root, "..", "connector-alpha");
+const defaultConnectorDir =
+  isAlphaDir && existsSync(alphaConnectorDir)
+    ? alphaConnectorDir
+    : path.join(root, "..", "connector-v3");
+const src = path.resolve(process.env.AA_DESKTOP_CONNECTOR_SRC ?? defaultConnectorDir);
 const target = path.join(root, "build", "connector");
 
 function run(cmd, args, options = {}) {
@@ -285,7 +292,10 @@ for (const pkgName of requiredFrpcPackages) {
 }
 
 // Build & stage the native Go `orches` CLI binary into `build/connector/bin/orches-<platform>-<arch>[.exe]`.
-const orchesSrc = path.resolve(process.env.AA_ORCHES_SRC ?? path.join(root, "..", "orches-cli"));
+const alphaOrchesDir = path.join(root, "..", "orches-cli-alpha");
+const defaultOrchesDir =
+  isAlphaDir && existsSync(alphaOrchesDir) ? alphaOrchesDir : path.join(root, "..", "orches-cli");
+const orchesSrc = path.resolve(process.env.AA_ORCHES_SRC ?? defaultOrchesDir);
 const orchesTargets = universalMac
   ? [
       { platform: "darwin", arch: "arm64" },
@@ -311,7 +321,10 @@ if (prebuiltOrches && orchesTargets.length === 1 && existsSync(prebuiltOrches)) 
   if (goCheck.status === 0) {
     const binDir = path.join(target, "bin");
     mkdirSync(binDir, { recursive: true });
-    const ldflags = `-s -w -X github.com/anywhere-labs/agents-anywhere/orches-cli/internal/version.Version=${desktopManifest.version}`;
+    const goModText = readFileSync(path.join(orchesSrc, "go.mod"), "utf8");
+    const goModule =
+      /^module\s+(\S+)/m.exec(goModText)?.[1] ?? "github.com/anywhere-labs/agents-anywhere/orches-cli";
+    const ldflags = `-s -w -X ${goModule}/internal/version.Version=${desktopManifest.version}`;
     for (const { platform, arch } of orchesTargets) {
       const goos = platform === "win32" ? "windows" : platform;
       const goarch = arch === "x64" ? "amd64" : arch;

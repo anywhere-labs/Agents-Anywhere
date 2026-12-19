@@ -85,6 +85,7 @@ import {
   serveStatic,
 } from "./app-protocol.js";
 import { ConnectorSupervisor } from "./connector-supervisor.js";
+import { getDesktopChannelProfile, resolveDesktopChannel } from "./channel.js";
 import {
   getDesktopCliStatus,
   installDesktopCli,
@@ -92,7 +93,7 @@ import {
   uninstallDesktopCli,
   type CliInstallerOptions,
 } from "./cli-installer.js";
-import { DEEP_LINK_SCHEME, deepLinkFromArgv, deepLinkRoute } from "./deep-link.js";
+import { deepLinkFromArgv, deepLinkRoute } from "./deep-link.js";
 import {
   cleanupTempPreviewDir,
   listLocalOpenWithApps,
@@ -135,6 +136,7 @@ import {
 } from "./paths.js";
 import {
   desktopInstallation,
+  machineStatePath,
   MachineStateStore,
   resolveDesktopExecutablePath,
 } from "./machine-state.js";
@@ -157,9 +159,34 @@ import {
   type DesktopUpdateConfig,
 } from "./update-service.js";
 
-const APP_NAME = "Agents Anywhere";
-const APP_USER_MODEL_ID = "dev.agentsanywhere.desktop.v3";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+function readBuildInfo(): { serverVersion: string; channel?: string } {
+  try {
+    const parsed = JSON.parse(readFileSync(resolveBuildInfoPath(app.getAppPath()), "utf8")) as {
+      serverVersion?: string;
+      channel?: string;
+    };
+    const channel =
+      typeof parsed.channel === "string" && parsed.channel.trim() ? parsed.channel.trim() : undefined;
+    if (typeof parsed.serverVersion === "string" && parsed.serverVersion.trim()) {
+      return { serverVersion: parsed.serverVersion.trim(), ...(channel ? { channel } : {}) };
+    }
+    if (channel) {
+      return { serverVersion: app.getVersion(), channel };
+    }
+  } catch {
+    // Fallback to app version when build-info.json is not present.
+  }
+  return { serverVersion: app.getVersion() };
+}
+
+const INITIAL_BUILD_INFO = readBuildInfo();
+const DESKTOP_CHANNEL = resolveDesktopChannel(process.argv, process.env, INITIAL_BUILD_INFO.channel);
+const CHANNEL_PROFILE = getDesktopChannelProfile(DESKTOP_CHANNEL);
+const APP_NAME = CHANNEL_PROFILE.appName;
+const APP_USER_MODEL_ID = CHANNEL_PROFILE.appId;
+const ACTIVE_DEEP_LINK_SCHEME = CHANNEL_PROFILE.deepLinkScheme;
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -187,7 +214,7 @@ let supervisorStopPromise: Promise<void> | null = null;
 let conflictDialogOpen = false;
 let shellEnv: NodeJS.ProcessEnv = { ...process.env };
 const pendingDeepLinks: string[] = [];
-const initialDeepLink = deepLinkFromArgv(process.argv);
+const initialDeepLink = deepLinkFromArgv(process.argv, ACTIVE_DEEP_LINK_SCHEME);
 if (initialDeepLink) pendingDeepLinks.push(initialDeepLink);
 let rendererReadyForDeepLinks = false;
 let boundsSaveTimer: NodeJS.Timeout | null = null;
@@ -238,6 +265,16 @@ function tr(zh: string, en: string): string {
 // ── Config, Origins & Theme Helpers ──────────────────────────────────────────────────────────────────────────────
 
 function readConfig(): { defaultControlUrl: string; updates: DesktopUpdateConfig } {
+  const resolveDefaultControlUrl = (raw?: string): string => {
+    const trimmed = raw?.trim() ?? "";
+    if (
+      DESKTOP_CHANNEL === "alpha" &&
+      (!trimmed || trimmed === getDesktopChannelProfile("release").defaultControlUrl)
+    ) {
+      return CHANNEL_PROFILE.defaultControlUrl;
+    }
+    return trimmed;
+  };
   try {
     const parsed = JSON.parse(readFileSync(resolveConfigPath(app.getAppPath()), "utf8")) as {
       defaultControlUrl?: string;
@@ -248,7 +285,7 @@ function readConfig(): { defaultControlUrl: string; updates: DesktopUpdateConfig
     const prereleaseFeedUrl =
       process.env.AA_DESKTOP_UPDATE_PRERELEASE_FEED_URL?.trim() || cfg.prereleaseFeedUrl;
     return {
-      defaultControlUrl: parsed.defaultControlUrl ?? "",
+      defaultControlUrl: resolveDefaultControlUrl(parsed.defaultControlUrl),
       updates: {
         ...cfg,
         ...(feedUrl ? { feedUrl } : {}),
@@ -257,7 +294,7 @@ function readConfig(): { defaultControlUrl: string; updates: DesktopUpdateConfig
     };
   } catch {
     return {
-      defaultControlUrl: "",
+      defaultControlUrl: resolveDefaultControlUrl(""),
       updates: {
         ...(process.env.AA_DESKTOP_UPDATE_FEED_URL?.trim()
           ? { feedUrl: process.env.AA_DESKTOP_UPDATE_FEED_URL.trim() }
@@ -268,20 +305,6 @@ function readConfig(): { defaultControlUrl: string; updates: DesktopUpdateConfig
       },
     };
   }
-}
-
-function readBuildInfo(): { serverVersion: string } {
-  try {
-    const parsed = JSON.parse(readFileSync(resolveBuildInfoPath(app.getAppPath()), "utf8")) as {
-      serverVersion?: string;
-    };
-    if (typeof parsed.serverVersion === "string" && parsed.serverVersion.trim()) {
-      return { serverVersion: parsed.serverVersion.trim() };
-    }
-  } catch {
-    // Fallback to app version when build-info.json is not present.
-  }
-  return { serverVersion: app.getVersion() };
 }
 
 function appUrl(route = "/"): string {
@@ -522,6 +545,11 @@ function createWindow(options?: { deferAppLoad?: boolean }): BrowserWindow {
           }),
     webPreferences: {
       preload: path.join(__dirname, "..", "preload", "preload.cjs"),
+      additionalArguments: [
+        `--aa-channel=${DESKTOP_CHANNEL}`,
+        `--aa-app-name=${APP_NAME}`,
+        `--aa-deep-link-scheme=${ACTIVE_DEEP_LINK_SCHEME}`,
+      ],
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
@@ -545,7 +573,12 @@ function createWindow(options?: { deferAppLoad?: boolean }): BrowserWindow {
   };
 
   splashOverlay?.destroy();
-  splashOverlay = new SplashOverlayController(win, nativeTheme.shouldUseDarkColors, revealWindowOnce);
+  splashOverlay = new SplashOverlayController(
+    win,
+    nativeTheme.shouldUseDarkColors,
+    revealWindowOnce,
+    APP_NAME,
+  );
   win.once("ready-to-show", revealWindowOnce);
 
   win.on("resize", () => scheduleBoundsSave(win));
@@ -927,8 +960,8 @@ function updateMenuItem(opts?: { withIcon?: boolean }): MenuItemConstructorOptio
             title: tr("检查更新", "Check for Updates"),
             message: tr("已是最新版本", "You’re Up to Date"),
             detail: tr(
-              `Agents Anywhere v${next.currentVersion} 已是当前最新版本。`,
-              `Agents Anywhere v${next.currentVersion} is currently the newest version available.`,
+              `${APP_NAME} v${next.currentVersion} 已是当前最新版本。`,
+              `${APP_NAME} v${next.currentVersion} is currently the newest version available.`,
             ),
             buttons: [tr("好", "OK")],
           };
@@ -1075,7 +1108,7 @@ function createTray(): void {
 
 function createMenu(): void {
   const isMac = process.platform === "darwin";
-  const dataDir = resolveConnectorDataDir();
+  const dataDir = resolveConnectorDataDir(process.env, DESKTOP_CHANNEL);
   const template: MenuItemConstructorOptions[] = [
     ...(isMac
       ? [
@@ -1141,7 +1174,7 @@ function createMenu(): void {
 
 function installProtocol(): void {
   const webRoot = resolveWebRoot(app.getAppPath());
-  const fallbackHtml = fallbackPageHtml();
+  const fallbackHtml = fallbackPageHtml(APP_NAME);
 
   protocol.handle(APP_SCHEME, async (request) => {
     const url = new URL(request.url);
@@ -1478,7 +1511,10 @@ function installIpc(): void {
       const payload = (rawPayload ?? { exportedAt: new Date().toISOString() }) as FactoryResetBackupPayload;
       const sanitized = sanitizeBackupPayload(payload, settings.get());
       const stamp = new Date().toISOString().replace(/[:.]/gu, "-").slice(0, 19);
-      const defaultPath = path.join(app.getPath("documents"), `agents-anywhere-backup-${stamp}.json`);
+      const defaultPath = path.join(
+        app.getPath("documents"),
+        `${CHANNEL_PROFILE.backupPrefix}-${stamp}.json`,
+      );
       const targetWin = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
       const res = targetWin
         ? await dialog.showSaveDialog(targetWin, {
@@ -1585,6 +1621,7 @@ function installIpc(): void {
 
   // One-click CLI PATH installer (`orches` & `anywhere-cli`) & bundled Agent Skill installer
   const cliInstallerOpts = (): CliInstallerOptions => ({
+    channel: DESKTOP_CHANNEL,
     execPath: process.execPath,
     cliEntry: resolveConnectorCliEntry({
       isPackaged: app.isPackaged,
@@ -1732,15 +1769,18 @@ function installIpc(): void {
 // ── App Lifecycle ────────────────────────────────────────────────────────────────────────────────────────────────
 
 function openDeepLink(raw: string): void {
-  const route = deepLinkRoute(raw);
+  const route = deepLinkRoute(raw, ACTIVE_DEEP_LINK_SCHEME);
   if (route) showWindow(route);
 }
 
 async function recordDesktopInstallation(): Promise<void> {
   try {
-    const store = new MachineStateStore(undefined, (message) => {
-      console.warn(`[desktop-v3] ${message}`);
-    });
+    const store = new MachineStateStore(
+      machineStatePath(undefined, CHANNEL_PROFILE.dotDirName),
+      (message) => {
+        console.warn(`[desktop-v3] ${message}`);
+      },
+    );
     await store.recordInstallation(
       desktopInstallation({
         executablePath: resolveDesktopExecutablePath({
@@ -1752,10 +1792,10 @@ async function recordDesktopInstallation(): Promise<void> {
         packaged: app.isPackaged,
         platform: process.platform,
         appId: APP_USER_MODEL_ID,
-        scheme: DEEP_LINK_SCHEME,
+        scheme: ACTIVE_DEEP_LINK_SCHEME,
         version: app.getVersion(),
         silentLaunchArgs: [HIDDEN_LAUNCH_ARG],
-        dataDir: resolveConnectorDataDir(),
+        dataDir: resolveConnectorDataDir(process.env, DESKTOP_CHANNEL),
       }),
     );
   } catch (error) {
@@ -1765,14 +1805,20 @@ async function recordDesktopInstallation(): Promise<void> {
   }
 }
 
+// Configure channel-specific appName and userData BEFORE requestSingleInstanceLock() so
+// Stable and Alpha (including `yarn dev` vs `yarn dev --alpha`) own separate SingletonLocks.
+app.setName(APP_NAME);
+if (!app.isPackaged || DESKTOP_CHANNEL === "alpha") {
+  app.setPath("userData", path.join(app.getPath("appData"), APP_NAME));
+}
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.setName(APP_NAME);
   if (
     process.platform === "darwin" &&
     hasSilentLaunchArg(process.argv) &&
-    deepLinkFromArgv(process.argv) === null
+    deepLinkFromArgv(process.argv, ACTIVE_DEEP_LINK_SCHEME) === null
   ) {
     // Prevent macOS Dock bounce when spawned explicitly with --hidden / --silent / --background.
     app.setActivationPolicy?.("accessory");
@@ -1781,13 +1827,15 @@ if (!app.requestSingleInstanceLock()) {
     app.setAppUserModelId(APP_USER_MODEL_ID);
   }
   if (process.defaultApp && process.argv[1]) {
-    app.setAsDefaultProtocolClient(DEEP_LINK_SCHEME, process.execPath, [path.resolve(process.argv[1])]);
+    const protocolArgs = [path.resolve(process.argv[1])];
+    if (DESKTOP_CHANNEL === "alpha") protocolArgs.push("--alpha");
+    app.setAsDefaultProtocolClient(ACTIVE_DEEP_LINK_SCHEME, process.execPath, protocolArgs);
   } else {
-    app.setAsDefaultProtocolClient(DEEP_LINK_SCHEME);
+    app.setAsDefaultProtocolClient(ACTIVE_DEEP_LINK_SCHEME);
   }
 
   app.on("second-instance", (_event, argv) => {
-    const route = deepLinkFromArgv(argv);
+    const route = deepLinkFromArgv(argv, ACTIVE_DEEP_LINK_SCHEME);
     if (shouldShowWindowOnSecondInstance(argv, route)) {
       showWindow(route ?? undefined);
     }
@@ -1796,7 +1844,7 @@ if (!app.requestSingleInstanceLock()) {
     event.preventDefault();
     if (app.isReady()) openDeepLink(url);
     else {
-      const route = deepLinkRoute(url);
+      const route = deepLinkRoute(url, ACTIVE_DEEP_LINK_SCHEME);
       if (route) pendingDeepLinks.push(route);
     }
   });
@@ -1928,7 +1976,8 @@ if (!app.requestSingleInstanceLock()) {
         appRoot: app.getAppPath(),
       }),
       execPath: process.execPath,
-      dataDir: resolveConnectorDataDir(),
+      dataDir: resolveConnectorDataDir(process.env, DESKTOP_CHANNEL),
+      ...(DESKTOP_CHANNEL === "alpha" ? { extraServeArgs: ["--alpha"] } : {}),
       env: () => {
         const cliEntry = resolveConnectorCliEntry({
           isPackaged: app.isPackaged,
@@ -1943,6 +1992,10 @@ if (!app.requestSingleInstanceLock()) {
         });
         return {
           ...shellEnv,
+          AA_CHANNEL: DESKTOP_CHANNEL,
+          ...(DESKTOP_CHANNEL === "alpha" && !shellEnv.AA_LOCAL_MCP_PORT?.trim()
+            ? { AA_LOCAL_MCP_PORT: String(CHANNEL_PROFILE.defaultLocalMcpPort) }
+            : {}),
           ...(bundledFrpc && !shellEnv.AA_FRPC_BIN?.trim() ? { AA_FRPC_BIN: bundledFrpc } : {}),
           ...(bundledOrches && !shellEnv.AA_ORCHES_BIN?.trim() ? { AA_ORCHES_BIN: bundledOrches } : {}),
           ...(!shellEnv.AA_CONNECTOR_CLI_ENTRY?.trim() ? { AA_CONNECTOR_CLI_ENTRY: cliEntry } : {}),
@@ -1994,7 +2047,7 @@ if (!app.requestSingleInstanceLock()) {
         broadcast(IPC.notificationsWindowFocusEvent, isDesktopWindowFocused(mainWindow, sideBrowser)),
     });
 
-    const buildInfo = readBuildInfo();
+    const buildInfo = INITIAL_BUILD_INFO;
     const autoUpdaterAdapter = app.isPackaged
       ? await createElectronAutoUpdaterAdapter().catch(() => null)
       : null;
@@ -2003,6 +2056,7 @@ if (!app.requestSingleInstanceLock()) {
     updates = new DesktopUpdateService({
       directory: path.join(app.getPath("userData"), "updates"),
       currentVersion: app.getVersion(),
+      channel: DESKTOP_CHANNEL,
       serverVersion: buildInfo.serverVersion,
       defaultControlUrl: config.defaultControlUrl,
       platform: process.platform,
@@ -2105,7 +2159,7 @@ if (!app.requestSingleInstanceLock()) {
     isInstallingUpdate: () => updates?.getState().status === "installing",
     confirmQuit: async () => {
       const ownership = supervisor?.getState().ownership ?? "stopped";
-      const options = buildQuitDialogContent(tr, ownership);
+      const options = buildQuitDialogContent(tr, ownership, APP_NAME);
       // A hidden window must not own a tray-triggered confirmation dialog.
       const result =
         mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()

@@ -29,6 +29,7 @@ import {
   type Turn,
 } from "@anywhere-labs/aap";
 
+import { getChannelProfile, resolveChannel } from "../../../common/channel.js";
 import { WorkBuddyChannel, type WorkBuddyRemoteEvent, type WorkBuddyTransport } from "./channel.js";
 import { LocalWorkBuddyJsonlStore } from "./local-jsonl.js";
 import {
@@ -207,7 +208,8 @@ export class WorkBuddyAgentAdapter implements AapHandler {
     this.localJsonl = new LocalWorkBuddyJsonlStore(transport.target.configDir, transport.target.isLocalMachine);
 
     const scopeTag = sha256Hex(transport.target.uid, transport.target.targetDeviceId).slice(0, 12);
-    this.placeholderCwd = path.join(os.homedir(), ".agents-anywhere", "workbuddy-placeholder", scopeTag);
+    const dotDirName = getChannelProfile(resolveChannel()).dotDirName;
+    this.placeholderCwd = path.join(os.homedir(), dotDirName, "workbuddy-placeholder", scopeTag);
     try {
       mkdirSync(this.placeholderCwd, { recursive: true, mode: 0o700 });
     } catch {

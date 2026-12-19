@@ -15,6 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
 
+import { DEFAULT_APP_CHANNEL, getChannelProfile, resolveChannel } from "../../common/channel.js";
 import { compactEnv } from "../../common/network-proxy.js";
 import { killChildProcessTree, resolveWindowsSpawnCommand } from "@anywhere-labs/aap/adapters";
 
@@ -52,33 +53,55 @@ export interface ParsedNpmInstallCommand {
   extraFlags: string[];
 }
 
-export function resolveManagedToolsRoot(homeDir: string = os.homedir()): string {
-  return path.join(homeDir, ".agents-anywhere", "tools");
+export function resolveManagedToolsRoot(
+  homeDir: string = os.homedir(),
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const profile = getChannelProfile(resolveChannel({ env }));
+  return path.join(homeDir, profile.dotDirName, "tools");
 }
 
 /** Directories where managed-npm agent executables are placed (searched by `scanAgents`). */
-export function managedToolsBinDirs(homeDir: string = os.homedir()): string[] {
-  const root = resolveManagedToolsRoot(homeDir);
+export function managedToolsBinDirs(
+  homeDir: string = os.homedir(),
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  const root = resolveManagedToolsRoot(homeDir, env);
   return [path.join(root, "bin"), path.join(root, "node_modules", ".bin")];
 }
 
+export function managedToolsCatalogFolders(env: NodeJS.ProcessEnv = process.env): readonly string[] {
+  const dotDir = getChannelProfile(resolveChannel({ env })).dotDirName;
+  return [`~/${dotDir}/tools/bin`, `~/${dotDir}/tools/node_modules/.bin`];
+}
+
+export function managedRuntimeBinCatalogFolder(env: NodeJS.ProcessEnv = process.env): string {
+  const dotDir = getChannelProfile(resolveChannel({ env })).dotDirName;
+  return `~/${dotDir}/tools/.runtime-bin`;
+}
+
+const DEFAULT_MANAGED_DOT_DIR = getChannelProfile(DEFAULT_APP_CHANNEL).dotDirName;
+
 /** Relative `~` forms for catalog `folders` arrays so `findExecutable` expands against `env` / `os.homedir()`. */
 export const MANAGED_TOOLS_CATALOG_FOLDERS: readonly string[] = [
-  "~/.agents-anywhere/tools/bin",
-  "~/.agents-anywhere/tools/node_modules/.bin",
+  `~/${DEFAULT_MANAGED_DOT_DIR}/tools/bin`,
+  `~/${DEFAULT_MANAGED_DOT_DIR}/tools/node_modules/.bin`,
 ];
 
 /** Managed runtime bin folder holding AA-controlled `node`, `npm`, and `npx` shims. */
-export const MANAGED_RUNTIME_BIN_CATALOG_FOLDER = "~/.agents-anywhere/tools/.runtime-bin";
+export const MANAGED_RUNTIME_BIN_CATALOG_FOLDER = `~/${DEFAULT_MANAGED_DOT_DIR}/tools/.runtime-bin`;
 
-export function resolveManagedRuntimeBinDir(homeDir: string = os.homedir()): string {
-  return path.join(resolveManagedToolsRoot(homeDir), ".runtime-bin");
+export function resolveManagedRuntimeBinDir(
+  homeDir: string = os.homedir(),
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  return path.join(resolveManagedToolsRoot(homeDir, env), ".runtime-bin");
 }
 
 export function isManagedToolsPath(filePath: string | null | undefined): boolean {
   if (!filePath) return false;
   const normalized = filePath.replace(/\\/gu, "/");
-  return /(?:^|\/)\.agents-anywhere\/tools\//iu.test(normalized);
+  return /(?:^|\/)\.agents-anywhere(?:-alpha)?\/tools\//iu.test(normalized);
 }
 
 /**
@@ -851,7 +874,10 @@ export async function runManagedNpmInstall(options: RunManagedNpmInstallOptions)
     platform === "win32"
       ? options.env?.USERPROFILE?.trim() || options.env?.HOME?.trim()
       : options.env?.HOME?.trim() || options.env?.USERPROFILE?.trim();
-  const toolsRoot = resolveManagedToolsRoot(options.homeDir ?? envHome ?? os.homedir());
+  const toolsRoot = resolveManagedToolsRoot(
+    options.homeDir ?? envHome ?? os.homedir(),
+    options.env ?? process.env,
+  );
   if (options.signal?.aborted) {
     return { exitCode: null, output: "", error: "install cancelled" };
   }

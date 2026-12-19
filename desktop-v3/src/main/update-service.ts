@@ -15,6 +15,7 @@ import type {
   DesktopUpdatePreferences,
   DesktopUpdateState,
 } from "../shared/bridge.js";
+import type { DesktopChannel } from "./channel.js";
 import { htmlToMarkdown } from "./release-notes.js";
 import {
   createAutoUpdaterAdapterFromElectronUpdater,
@@ -96,6 +97,8 @@ export interface DesktopUpdateConfig {
 export interface DesktopUpdateServiceOptions {
   directory: string;
   currentVersion: string;
+  /** Optional explicit app channel (`"alpha"` isolates updates strictly to `-alpha.` releases). */
+  channel?: DesktopChannel;
   /** Built-in sibling `server-v3` version recorded at build time (v2-compatible `/healthz` comparison). */
   serverVersion: string;
   /** Compiled built-in official control plane URL (`config.defaultControlUrl`). */
@@ -222,6 +225,7 @@ export class DesktopUpdateService {
   private installerPath: string | null = null;
   private installerVersion: string | null = null;
   private installerCandidateUrl: string | null = null;
+  private readonly appChannel: DesktopChannel;
   private readonly officialControlOrigin: string | null;
   private readonly trustedUpdateOrigins = new Set<string>();
   private autoInstallDisabled = false;
@@ -232,13 +236,19 @@ export class DesktopUpdateService {
   private readonly unsubscribers: Array<() => void> = [];
 
   constructor(private readonly options: DesktopUpdateServiceOptions) {
+    this.appChannel =
+      options.channel === "alpha" || prereleaseChannelOf(options.currentVersion) === "alpha"
+        ? "alpha"
+        : "release";
     this.officialControlOrigin = extractHttpOrigin(options.defaultControlUrl);
     for (const entry of options.initialTrustedUpdateOrigins ?? []) {
       const normalized = extractHttpOrigin(entry);
       if (normalized) this.trustedUpdateOrigins.add(normalized);
     }
     const defaultAllowPrerelease =
-      options.initialAllowPrerelease ?? isPrereleaseVersion(options.currentVersion);
+      this.appChannel === "alpha"
+        ? true
+        : (options.initialAllowPrerelease ?? isPrereleaseVersion(options.currentVersion));
     const defaultAutoDownload = options.initialAutoDownload ?? true;
     const initialCanAutoInstall = this.canUseAutoUpdater(defaultAllowPrerelease);
     this.state = {
@@ -290,7 +300,7 @@ export class DesktopUpdateService {
     if (!task || task.mode !== "auto" || task.failed) return;
     if (this.activeAutoDownloadOwnerTaskId !== task.id) return;
     if (task.generation !== this.generation) return;
-    if (!isVersionEligibleForChannel(task.expectedVersion, this.state.allowPrerelease)) return;
+    if (!isVersionEligibleForChannel(task.expectedVersion, this.state.allowPrerelease, this.appChannel)) return;
 
     const pct = Number.isFinite(info.percent)
       ? Math.max(0, Math.min(100, Math.round(info.percent)))
@@ -321,7 +331,7 @@ export class DesktopUpdateService {
       return;
     }
     const effectiveVersion = reportedVersion ?? task.expectedVersion;
-    if (!isVersionEligibleForChannel(effectiveVersion, this.state.allowPrerelease)) {
+    if (!isVersionEligibleForChannel(effectiveVersion, this.state.allowPrerelease, this.appChannel)) {
       return;
     }
     task.downloadedInfo = info;
@@ -632,7 +642,7 @@ export class DesktopUpdateService {
       this.activeDownloadTask?.expectedVersion ??
       this.activeCandidate?.version ??
       this.state.latestVersion;
-    if (!version || !isVersionEligibleForChannel(version, this.state.allowPrerelease)) {
+    if (!version || !isVersionEligibleForChannel(version, this.state.allowPrerelease, this.appChannel)) {
       return false;
     }
     const sourceOrigin =
@@ -799,6 +809,7 @@ export class DesktopUpdateService {
                 currentVersion: this.options.currentVersion,
                 bundledServerVersion: this.options.serverVersion,
                 allowPrerelease: ctx.allowPrerelease,
+                currentChannel: this.appChannel,
               })
             ) {
               eligibleCandidates.push(health.candidate);
@@ -826,6 +837,7 @@ export class DesktopUpdateService {
                 currentVersion: this.options.currentVersion,
                 bundledServerVersion: this.options.serverVersion,
                 allowPrerelease: ctx.allowPrerelease,
+                currentChannel: this.appChannel,
               })
             ) {
               eligibleCandidates.push(feedCandidate);
@@ -861,6 +873,7 @@ export class DesktopUpdateService {
                 currentVersion: this.options.currentVersion,
                 bundledServerVersion: this.options.serverVersion,
                 allowPrerelease: ctx.allowPrerelease,
+                currentChannel: this.appChannel,
               })
             ) {
               eligibleCandidates.push(ghCandidate);
@@ -897,7 +910,7 @@ export class DesktopUpdateService {
           // preserve `ready` state instead of resetting back to `available` and re-downloading.
           if (
             prevReadyState?.latestVersion &&
-            isVersionEligibleForChannel(prevReadyState.latestVersion, ctx.allowPrerelease) &&
+            isVersionEligibleForChannel(prevReadyState.latestVersion, ctx.allowPrerelease, this.appChannel) &&
             compareUpdateVersions(found.version, prevReadyState.latestVersion) === 0 &&
             Boolean(prevReadyState.isUnofficialUpdate) === isUnofficial &&
             (prevReadyState.updateSourceOrigin ?? null) === found.sourceOrigin
@@ -1054,7 +1067,7 @@ export class DesktopUpdateService {
       return Promise.resolve(this.getState());
     }
     const targetVersion = this.activeCandidate?.version ?? this.state.latestVersion;
-    if (!isVersionEligibleForChannel(targetVersion, this.state.allowPrerelease)) {
+    if (!isVersionEligibleForChannel(targetVersion, this.state.allowPrerelease, this.appChannel)) {
       return Promise.resolve(this.getState());
     }
 
@@ -1150,7 +1163,7 @@ export class DesktopUpdateService {
             reportedVersion && compareUpdateVersions(reportedVersion, task.expectedVersion) === 0
               ? reportedVersion
               : task.expectedVersion;
-          if (!isVersionEligibleForChannel(effectiveVersion, this.state.allowPrerelease)) {
+          if (!isVersionEligibleForChannel(effectiveVersion, this.state.allowPrerelease, this.appChannel)) {
             return this.getState();
           }
           this.stagedAutoUpdate = {
@@ -1336,7 +1349,7 @@ export class DesktopUpdateService {
           });
           if (
             !isAttemptCurrent() ||
-            !isVersionEligibleForChannel(targetVersion, this.state.allowPrerelease)
+            !isVersionEligibleForChannel(targetVersion, this.state.allowPrerelease, this.appChannel)
           ) {
             fs.rmSync(downloadedPath, { force: true });
             if (timedOut && this.activeDownloadTask?.id === attemptId && generation === this.generation) {
@@ -1355,7 +1368,7 @@ export class DesktopUpdateService {
         controller.signal.throwIfAborted();
         if (
           !isAttemptCurrent() ||
-          !isVersionEligibleForChannel(targetVersion, this.state.allowPrerelease)
+          !isVersionEligibleForChannel(targetVersion, this.state.allowPrerelease, this.appChannel)
         ) {
           return this.getState();
         }
@@ -1589,10 +1602,14 @@ export class DesktopUpdateService {
   setPreferences(patch: DesktopUpdatePreferences): Promise<DesktopUpdateState> {
     const nextAutoDownload =
       typeof patch.autoDownload === "boolean" ? patch.autoDownload : this.state.autoDownload;
+    // Alpha channel is permanently locked to the alpha feed: toggling `allowPrerelease` must
+    // never switch Alpha onto Stable or Beta feeds.
     const nextAllowPrerelease =
-      typeof patch.allowPrerelease === "boolean"
-        ? patch.allowPrerelease
-        : this.state.allowPrerelease;
+      this.appChannel === "alpha"
+        ? true
+        : typeof patch.allowPrerelease === "boolean"
+          ? patch.allowPrerelease
+          : this.state.allowPrerelease;
     const channelChanged = nextAllowPrerelease !== this.state.allowPrerelease;
 
     let trustUpdated = false;
@@ -1633,7 +1650,8 @@ export class DesktopUpdateService {
         this.activeCandidate?.version ??
         this.state.latestVersion;
       const activeVersionIneligible =
-        Boolean(activeVersion) && !isVersionEligibleForChannel(activeVersion!, nextAllowPrerelease);
+        Boolean(activeVersion) &&
+        !isVersionEligibleForChannel(activeVersion!, nextAllowPrerelease, this.appChannel);
 
       if (
         activeVersionIneligible &&
@@ -1766,6 +1784,7 @@ export class DesktopUpdateService {
   }
 
   private preferredPrereleaseChannel(): string {
+    if (this.appChannel === "alpha") return "alpha";
     return prereleaseChannelOf(this.options.currentVersion) ?? "beta";
   }
 
@@ -1832,7 +1851,8 @@ export class DesktopUpdateService {
       (!this.isConnectedToOfficialServer(serverUrl) || this.isOfficialUpdateOrigin(serverFeedOverride))
         ? serverFeedOverride
         : null;
-    const candidate = allowPrerelease
+    const effectivePrerelease = this.appChannel === "alpha" ? true : allowPrerelease;
+    const candidate = effectivePrerelease
       ? this.options.config.prereleaseFeedUrl || serverFeed || this.options.config.feedUrl
       : serverFeed || this.options.config.feedUrl;
     if (!candidate) return null;
@@ -2102,7 +2122,14 @@ export class DesktopUpdateService {
     const arch = this.effectiveArch();
     const githubFeedUrl = `https://github.com/${github.owner}/${github.repo}/releases`;
 
-    if (this.options.autoUpdater && this.canUseAutoUpdater(ctx.allowPrerelease, null, ctx.serverUrl)) {
+    // In alpha channel, skip electron-updater's generic GitHub provider because it only inspects
+    // the single newest overall release tag (which may be Stable/Beta); fall straight through to
+    // the Atom feed filtered strictly to `-alpha.` tags and `alpha-*.yml` assets.
+    if (
+      this.appChannel !== "alpha" &&
+      this.options.autoUpdater &&
+      this.canUseAutoUpdater(ctx.allowPrerelease, null, ctx.serverUrl)
+    ) {
       try {
         const autoResult = await this.runAutoUpdaterCheck(
           () => ({
@@ -2190,8 +2217,8 @@ export class DesktopUpdateService {
       ctx.signal,
       524_288,
     );
-    const entries = parseGitHubReleasesAtom(xml).filter(
-      (entry) => isVersionEligibleForChannel(entry.version, ctx.allowPrerelease),
+    const entries = parseGitHubReleasesAtom(xml).filter((entry) =>
+      isVersionEligibleForChannel(entry.version, ctx.allowPrerelease, this.appChannel),
     );
     entries.sort((a, b) => compareUpdateVersions(b.version, a.version) ?? 0);
     const newest = entries[0];
@@ -2201,7 +2228,12 @@ export class DesktopUpdateService {
 
     const baseDownload = `https://github.com/${github.owner}/${github.repo}/releases/download/${encodeURIComponent(newest.tag)}/`;
     const tagChannel = prereleaseChannelOf(newest.version);
-    const channels = tagChannel ? [tagChannel, "latest"] : ["latest"];
+    const channels =
+      this.appChannel === "alpha"
+        ? ["alpha"]
+        : tagChannel
+          ? [tagChannel, "latest"]
+          : ["latest"];
     const tried = new Set<string>();
     let lastError: Error | null = null;
     for (const ch of channels) {
