@@ -38,6 +38,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         model.onEnsurePushPermissionIfSupported = { [weak self] route in
             self?.ensurePushPermissionIfSupported(activeRoute: route)
         }
+        model.onEnsureLocalNotificationPermission = { [weak self] in
+            self?.ensureLocalNotificationPermissionIfNeeded()
+        }
         consumePendingPushDestinationIfReady()
     }
 
@@ -88,17 +91,55 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                     guard !self.hasTriggeredRemoteRegistration || !hasRegisteredToken else { return }
                     self.hasTriggeredRemoteRegistration = true
                     UIApplication.shared.registerForRemoteNotifications()
+                case .requestLocalAuthorizationOnly:
+                    guard !self.isRequestingPushPermission else { return }
+                    self.requestLocalNotificationPermissionOnly()
                 }
+            }
+        }
+    }
+
+    /// Requests local `UNUserNotificationCenter` permission cleanly in LAN-only / signed-out mode
+    /// without calling `registerForRemoteNotifications()`.
+    func ensureLocalNotificationPermissionIfNeeded() {
+        guard let model = appModel else { return }
+        #if DEBUG
+        if DebugLaunch.shouldSkipPushPrompt { return }
+        #endif
+
+        guard model.hasActiveWorkspace, model.pushEnabledByUser else { return }
+        UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
+            let mapped = Self.mapAuthorizationStatus(settings.authorizationStatus)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let liveModel = self.appModel else { return }
+                let action = PushPermissionPolicy.localAction(
+                    isWorkspaceActive: liveModel.hasActiveWorkspace,
+                    pushEnabledByUser: liveModel.pushEnabledByUser,
+                    authorizationStatus: mapped
+                )
+                if action == .requestLocalAuthorizationOnly, !self.isRequestingPushPermission {
+                    self.requestLocalNotificationPermissionOnly()
+                }
+            }
+        }
+    }
+
+    func requestLocalNotificationPermissionOnly() {
+        isRequestingPushPermission = true
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound]) { [weak self] _, _ in
+            DispatchQueue.main.async { [weak self] in
+                self?.isRequestingPushPermission = false
             }
         }
     }
 
     func requestPushPermissionsAndRegister() {
         isRequestingPushPermission = true
+        let shouldRegisterRemote = (appModel?.isSignedIn == true)
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound]) { [weak self] granted, _ in
             DispatchQueue.main.async { [weak self] in
                 self?.isRequestingPushPermission = false
-                guard granted else { return }
+                guard granted, shouldRegisterRemote else { return }
                 self?.hasTriggeredRemoteRegistration = true
                 UIApplication.shared.registerForRemoteNotifications()
             }
@@ -121,62 +162,166 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        let userInfo = notification.request.content.userInfo
+        let content = notification.request.content
+        let userInfo = content.userInfo
         let isPreviewBanner = (userInfo["aa_preview_banner"] as? Bool) == true
+        let isLocalDispatched = (userInfo["aa_local_dispatched"] as? Bool) == true
         let parsedDest = PushNotificationDestination.parse(userInfo: userInfo)
         let rawEvent = (parsedDest?.eventType ?? (userInfo["event_type"] as? String) ?? "").lowercased()
+        let contentTitle = content.title
+        let contentBody = content.body
         nonisolated(unsafe) let finish = completionHandler
 
         DispatchQueue.main.async { [weak self] in
             if isPreviewBanner {
-                finish([.banner, .list, .sound])
+                let silent = parsedDest?.isSilent == true
+                finish(silent ? [.banner, .list] : [.banner, .list, .sound])
                 return
             }
             guard let model = self?.appModel else {
-                finish([.banner, .list, .sound, .badge])
+                let silent = parsedDest?.isSilent == true
+                finish(silent ? [.banner, .list, .badge] : [.banner, .list, .sound, .badge])
                 return
             }
             guard model.pushEnabledByUser else {
                 finish([])
                 return
             }
-            if !model.notifySharedActivity,
-               let deviceID = parsedDest?.deviceID,
-               model.isSharedDevice(deviceID) {
+
+            // Local notifications dispatched by `AppModel` have already passed dedup & channel policy;
+            // still re-check viewing-target suppression in case the user navigated during the async hop.
+            if isLocalDispatched {
+                if let dest = parsedDest,
+                   model.isViewingTarget(
+                       deviceID: dest.deviceID,
+                       sessionID: dest.sessionID,
+                       encrypted: dest.encryptedDevice
+                   )
+                {
+                    finish([])
+                    return
+                }
+                let silent = parsedDest?.isSilent == true
+                    || !model.notifySound
+                    || (rawEvent == "question" && !model.notifyQuestionSound)
+                finish(silent ? [.banner, .list, .badge] : [.banner, .list, .sound, .badge])
+                return
+            }
+
+            // Incoming REMOTE APNs / JPush notification: enforce full foreground/background policy,
+            // category toggles, collaborator isolation, and shared cross-channel `event_id` deduplication.
+            if let parsedEvent = NotificationEventType(rawValue: rawEvent), parsedEvent.isLiveActivityOnly {
                 finish([])
                 return
             }
-            if model.liveActivitiesEnabled,
-               let dest = parsedDest,
-               ["approval", "activity", "error"].contains(rawEvent),
-               model.liveActivity.isCoveringSessionOnIsland(
-                   deviceID: dest.deviceID,
-                   sessionID: dest.sessionID,
-                   encrypted: dest.encryptedDevice
-               )
-            {
-                // Avoid stacking a regular notification banner over an active/expanded Dynamic Island for the same session.
-                finish([.badge])
-                return
-            }
-            if model.notifyOnlyWhenBackground {
-                finish([.badge, .list])
-                return
-            }
-            switch rawEvent {
-            case "approval" where !model.notifyOnApproval:
+
+            let categoryEnabled: Bool = {
+                switch rawEvent {
+                case "approval": return model.notifyOnApproval
+                case "question": return model.notifyOnQuestion
+                case "activity": return model.notifyOnComplete
+                case "error": return model.notifyOnError
+                default: return true
+                }
+            }()
+            guard categoryEnabled else {
                 finish([])
                 return
-            case "activity" where !model.notifyOnComplete:
-                finish([])
-                return
-            case "error" where !model.notifyOnError:
-                finish([])
-                return
-            default:
-                break
             }
-            finish(model.notifySound ? [.banner, .list, .sound, .badge] : [.banner, .list, .badge])
+
+            if !model.notifySharedActivity, let dest = parsedDest {
+                if !NotificationChannelPolicy.isCollaboratorEventAllowed(
+                    actorRole: dest.actorRole,
+                    notifySharedActivity: false
+                ) {
+                    finish([])
+                    return
+                }
+                if model.isSharedDevice(dest.deviceID) {
+                    finish([])
+                    return
+                }
+                if let sid = dest.sessionID,
+                   let matched = model.mergedSessions.first(where: { $0.deviceID == dest.deviceID && $0.sessionID == sid }),
+                   SessionNotificationPolicy.isSharedActivitySession(
+                       isSharedDevice: false,
+                       lastActorRole: matched.lastActorRole,
+                       lastActorUserID: matched.lastActorUserID,
+                       currentUserID: model.currentUser?.id
+                   )
+                {
+                    finish([])
+                    return
+                }
+            }
+
+            let viewingTarget: Bool = {
+                guard let dest = parsedDest else { return false }
+                return model.isViewingTarget(
+                    deviceID: dest.deviceID,
+                    sessionID: dest.sessionID,
+                    encrypted: dest.encryptedDevice
+                )
+            }()
+
+            let islandCovering: Bool = {
+                guard model.liveActivitiesEnabled,
+                      let dest = parsedDest,
+                      ["approval", "question", "activity", "error"].contains(rawEvent)
+                else { return false }
+                return model.liveActivity.isCoveringSessionOnIsland(
+                    deviceID: dest.deviceID,
+                    sessionID: dest.sessionID,
+                    encrypted: dest.encryptedDevice
+                )
+            }()
+
+            let decision = NotificationChannelPolicy.evaluate(ChannelPolicyInput(
+                eventType: rawEvent.isEmpty ? "activity" : rawEvent,
+                appInForeground: true,
+                viewingTargetSession: viewingTarget,
+                onlyWhenBackground: model.notifyOnlyWhenBackground,
+                notificationsEnabled: model.pushEnabledByUser,
+                categoryEnabled: categoryEnabled,
+                soundEnabled: model.notifySound && (parsedDest?.isSilent != true),
+                questionSoundEnabled: model.notifyQuestionSound,
+                hasActiveLiveActivity: islandCovering,
+                liveActivityExpandEnabled: islandCovering && categoryEnabled
+            ))
+
+            guard decision.showBanner else {
+                // Viewing target conversation, `onlyWhenBackground == true`, disabled category,
+                // or already covered by active expanding Live Activity -> suppress banner/sound/list cleanly.
+                finish([])
+                return
+            }
+
+            // Cross-channel dedup against local watch & Live Activity alerts via shared `NotificationEventDedup`.
+            if let dest = parsedDest {
+                let legacyKey = NotificationEventDedup.makeLegacyKey(
+                    deviceID: dest.deviceID,
+                    sessionID: dest.sessionID,
+                    eventType: rawEvent,
+                    title: contentTitle,
+                    body: contentBody
+                )
+                if !model.notificationDedup.claim(eventID: dest.eventID, legacyKey: legacyKey) {
+                    finish([])
+                    return
+                }
+                if (rawEvent == "activity" || rawEvent == "error"),
+                   !model.notificationDedup.claimTurnCompletionBridge(
+                       deviceID: dest.deviceID,
+                       sessionID: dest.sessionID,
+                       eventType: rawEvent
+                   )
+                {
+                    finish([])
+                    return
+                }
+            }
+
+            finish(decision.playSound ? [.banner, .list, .sound, .badge] : [.banner, .list, .badge])
         }
     }
 

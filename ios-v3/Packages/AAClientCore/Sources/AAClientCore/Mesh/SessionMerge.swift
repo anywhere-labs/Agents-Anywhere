@@ -31,11 +31,28 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
     public var todoDone: Int?
     public var todoTotal: Int?
     public var todoDetail: String?
+    public var pendingInteractions: [AAPPendingInteractionSummary]
     public var updatedAt: String
 
     /// True when the conversation is explicitly hidden by the user (`archived`) or internally suppressed (`hidden`).
     public var isHiddenByMeta: Bool {
         hidden || archived
+    }
+
+    public var hasBlockingPendingInteraction: Bool {
+        pendingInteractions.contains { $0.blocking }
+    }
+
+    public var hasPendingNonBlockingQuestion: Bool {
+        pendingInteractions.contains { $0.isNonBlockingQuestion }
+    }
+
+    public var primaryPendingApproval: AAPPendingInteractionSummary? {
+        pendingInteractions.first { $0.blocking }
+    }
+
+    public var primaryPendingQuestion: AAPPendingInteractionSummary? {
+        pendingInteractions.first { $0.isNonBlockingQuestion }
     }
 
     enum CodingKeys: String, CodingKey {
@@ -48,6 +65,7 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
         case todoDone = "todo_done"
         case todoTotal = "todo_total"
         case todoDetail = "todo_detail"
+        case pendingInteractions = "pending_interactions"
         case updatedAt = "updated_at"
     }
 
@@ -69,6 +87,7 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
         todoDone: Int? = nil,
         todoTotal: Int? = nil,
         todoDetail: String? = nil,
+        pendingInteractions: [AAPPendingInteractionSummary] = [],
         updatedAt: String
     ) {
         self.id = id
@@ -88,6 +107,7 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
         self.todoDone = todoDone
         self.todoTotal = todoTotal
         self.todoDetail = todoDetail
+        self.pendingInteractions = pendingInteractions
         self.updatedAt = updatedAt
     }
 
@@ -110,6 +130,7 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
         todoDone = try c.decodeIfPresent(Int.self, forKey: .todoDone)
         todoTotal = try c.decodeIfPresent(Int.self, forKey: .todoTotal)
         todoDetail = try c.decodeIfPresent(String.self, forKey: .todoDetail)
+        pendingInteractions = try c.decodeIfPresent([AAPPendingInteractionSummary].self, forKey: .pendingInteractions) ?? []
         updatedAt = try c.decode(String.self, forKey: .updatedAt)
     }
 
@@ -129,6 +150,7 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
             lastActorRole: nil,
             lastActorUserID: nil,
             lastInterruptedAt: nil,
+            pendingInteractions: [],
             updatedAt: summary.updatedAt
         )
     }
@@ -152,6 +174,7 @@ public struct MergedSessionItem: Codable, Sendable, Hashable, Identifiable {
             todoDone: aapSession.todoDone,
             todoTotal: aapSession.todoTotal,
             todoDetail: aapSession.todoDetail,
+            pendingInteractions: aapSession.pendingInteractions,
             updatedAt: aapSession.updatedAt
         )
     }

@@ -101,26 +101,30 @@ struct LiveActivityTests {
         #expect(LiveActivityDeepLink.parse(encURL!) == .device(deviceID: "dev-enc"))
     }
 
-    @Test("Arbitrator prioritizes pinned > recently opened active > waiting approval > recent active")
+    @Test("Arbitrator prioritizes pinned > waiting approval > waiting question > recently opened > running")
     func arbitratorPriorityOrder() {
         let bgRunning = LiveActivityCandidate(deviceID: "d1", sessionID: "s1", phase: .running, updatedAtEpoch: 500, isForegroundObserved: false)
         let fgRunning = LiveActivityCandidate(deviceID: "d1", sessionID: "s2", phase: .running, updatedAtEpoch: 400, isForegroundObserved: true, lastOpenedAtEpoch: 450)
+        let bgQuestion = LiveActivityCandidate(deviceID: "d2", sessionID: "s4", phase: .waitingQuestion, updatedAtEpoch: 350, isForegroundObserved: false)
         let bgWaiting = LiveActivityCandidate(deviceID: "d2", sessionID: "s3", phase: .waitingApproval, updatedAtEpoch: 300, isForegroundObserved: false)
 
-        // Recently opened active session is Compact primary; unopened waiting_approval takes row 2 (and triggers amber keyline).
-        let withOpened = LiveActivityArbitrator.selectOrdered(from: [bgRunning, fgRunning, bgWaiting], pinnedKey: nil)
-        #expect(withOpened.ordered.map(\.key) == ["d1:s2", "d2:s3", "d1:s1"])
-        #expect(withOpened.totalActiveCount == 3)
+        // Canonical 5-tier priority (#1263): waiting_approval > waiting_question > recently opened > running.
+        let unpinned = LiveActivityArbitrator.selectOrdered(from: [bgRunning, fgRunning, bgQuestion, bgWaiting], pinnedKey: nil)
+        #expect(unpinned.ordered.map(\.key) == ["d2:s3", "d2:s4", "d1:s2"])
+        #expect(unpinned.totalActiveCount == 4)
+        #expect(unpinned.overflowCount == 1)
+        #expect(unpinned.alertFocusCandidate == nil)
 
-        // When no recently opened session is active, waiting_approval becomes primary fallback.
+        // When no recently opened session is active, waiting_approval outranks running.
         let fallbackNoOpened = LiveActivityArbitrator.selectOrdered(from: [bgRunning, bgWaiting], pinnedKey: nil)
         #expect(fallbackNoOpened.ordered.map(\.key) == ["d2:s3", "d1:s1"])
 
-        // Manual pin beats everything as primary; waiting_approval still outranks plain running in remaining rows.
+        // Manual pin stays in slot 0; waiting_approval is promoted to slot 1 and becomes alertFocusCandidate.
         let pinned = LiveActivityArbitrator.selectOrdered(from: [bgRunning, fgRunning, bgWaiting], pinnedKey: "d1:s1")
         #expect(pinned.ordered.map(\.key) == ["d1:s1", "d2:s3", "d1:s2"])
+        #expect(pinned.alertFocusCandidate?.key == "d2:s3")
 
-        // Between two recently opened active sessions, the more recently opened wins Compact primary
+        // Between two recently opened active running sessions, the more recently opened wins Compact primary
         // even if the earlier-opened one was updated more recently.
         let olderOpened = LiveActivityCandidate(deviceID: "d1", sessionID: "s-old", phase: .running, updatedAtEpoch: 900, lastOpenedAtEpoch: 100)
         let newerOpened = LiveActivityCandidate(deviceID: "d2", sessionID: "s-new", phase: .running, updatedAtEpoch: 700, lastOpenedAtEpoch: 200)
@@ -138,8 +142,9 @@ struct LiveActivityTests {
             LiveActivityCandidate(deviceID: "d5", sessionID: "s5", phase: .running, updatedAtEpoch: 200),
         ]
         let selection = LiveActivityArbitrator.selectOrdered(from: candidates, pinnedKey: nil)
-        #expect(selection.ordered.map(\.key) == ["d1:s1", "d2:s2", "d3:s3"])
+        #expect(selection.ordered.map(\.key) == ["d2:s2", "d1:s1", "d3:s3"])
         #expect(selection.totalActiveCount == 5)
+        #expect(selection.overflowCount == 2)
 
         // Multiple active sessions on the SAME encrypted device collapse into 1 row so encrypted session count is never leaked.
         let encryptedCandidates = [
@@ -151,9 +156,10 @@ struct LiveActivityTests {
         let deduped = LiveActivityArbitrator.selectOrdered(from: encryptedCandidates, pinnedKey: nil)
         #expect(deduped.ordered.count == 2)
         #expect(deduped.totalActiveCount == 2)
-        #expect(deduped.ordered[0].key == "plain-mac:p1")
-        #expect(deduped.ordered[1].deviceID == "enc-mac")
-        #expect(deduped.ordered[1].phase == .waitingApproval)
+        // Waiting approval on enc-mac outranks plain running last_opened session.
+        #expect(deduped.ordered[0].deviceID == "enc-mac")
+        #expect(deduped.ordered[0].phase == .waitingApproval)
+        #expect(deduped.ordered[1].key == "plain-mac:p1")
     }
 
     @Test("Hides todo progress once all todos are completed during running")

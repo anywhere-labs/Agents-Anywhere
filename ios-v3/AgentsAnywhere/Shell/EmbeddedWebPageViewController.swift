@@ -1477,7 +1477,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
             guard let self, let conv = self.conversationModel else { return }
             Task {
                 if let forked = await conv.forkSession() {
-                    self.model.prependSession(forked, deviceID: deviceID)
+                    self.model.prependSession(forked, deviceID: deviceID, forkedFromSessionID: sessionID)
                     self.model.destination = .conversation(deviceID: deviceID, sessionID: forked.id)
                     self.configure(for: self.model.destination)
                 }
@@ -1519,12 +1519,14 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 device: device,
                 conversation: self.conversationModel,
                 summary: summary,
-                enabled: self.model.liveActivitiesEnabled
+                enabled: self.model.liveActivitiesEnabled,
+                isLanDirect: self.model.isLanDirectOrLanOnly(deviceID)
             )
             let nowPinned = self.model.liveActivity.isPinned(deviceID: deviceID, sessionID: sessionID)
             if !nowPinned
                 || self.conversationModel?.isStreaming == true
                 || self.conversationModel?.isWaitingInteraction == true
+                || summary?.hasPendingNonBlockingQuestion == true
             {
                 self.model.syncLiveActivity()
             }
