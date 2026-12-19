@@ -17,6 +17,7 @@ package dev.agentsanywhere.v3.core.sync
 
 import dev.agentsanywhere.v3.core.merge.SidebarProjectInput
 import dev.agentsanywhere.v3.core.merge.SidebarTree
+import kotlinx.coroutines.CancellationException
 
 data class ProjectRefreshToken(
     val accountEpoch: Long,
@@ -48,6 +49,19 @@ data class ProjectMutationToken(
     val mutationId: Long,
     val kind: ProjectMutationKind,
     val deviceGeneration: Long = 0L,
+)
+
+/**
+ * Frozen `(accountEpoch, accountScope, deviceId, deviceGeneration)` snapshot captured at the
+ * start of a single-step or multi-step (compound) project mutation so every suspension point
+ * can re-verify that the account and device lifecycle have not changed before dispatching the
+ * next write RPC.
+ */
+data class ProjectDeviceLifecycleToken(
+    val accountEpoch: Long,
+    val accountScope: String,
+    val deviceId: String,
+    val deviceGeneration: Long,
 )
 
 private sealed interface PendingProjectMutation {
@@ -134,6 +148,29 @@ class DeviceProjectsStore(initialAccountScope: String = DEFAULT_ACCOUNT_SCOPE) {
     }
 
     fun isCurrentDeviceLifecycle(token: ProjectMutationToken): Boolean = synchronized(lock) {
+        matchesActiveLifecycleLocked(token.accountEpoch, token.accountScope, token.deviceId, token.deviceGeneration)
+    }
+
+    fun captureDeviceLifecycle(accountScope: String, deviceId: String): ProjectDeviceLifecycleToken =
+        synchronized(lock) {
+            if (accountScope != activeAccountScope) {
+                return@synchronized ProjectDeviceLifecycleToken(
+                    accountEpoch = EXPIRED_EPOCH,
+                    accountScope = accountScope,
+                    deviceId = deviceId,
+                    deviceGeneration = EXPIRED_GENERATION,
+                )
+            }
+            val gen = deviceGenerationByDevice.getOrPut(deviceId) { 0L }
+            ProjectDeviceLifecycleToken(
+                accountEpoch = activeAccountEpoch,
+                accountScope = accountScope,
+                deviceId = deviceId,
+                deviceGeneration = gen,
+            )
+        }
+
+    fun isCurrentDeviceLifecycle(token: ProjectDeviceLifecycleToken): Boolean = synchronized(lock) {
         matchesActiveLifecycleLocked(token.accountEpoch, token.accountScope, token.deviceId, token.deviceGeneration)
     }
 
@@ -701,5 +738,171 @@ class DeviceProjectsStore(initialAccountScope: String = DEFAULT_ACCOUNT_SCOPE) {
         const val DEFAULT_ACCOUNT_SCOPE = "__signed_out__"
         private const val EXPIRED_EPOCH = -1L
         private const val EXPIRED_GENERATION = -1L
+    }
+}
+
+sealed interface ProjectMutationResult<out T> {
+    data class Committed<T>(val value: T) : ProjectMutationResult<T>
+    data object AbortedStale : ProjectMutationResult<Nothing>
+    data class Failed(val error: Throwable, val isCurrentLifecycle: Boolean) : ProjectMutationResult<Nothing>
+}
+
+/**
+ * Lifecycle-guarded coordinator for single-step and multi-step (compound) project mutations
+ * (`ensureProject` -> `updateProject`, `createProject`, etc.).
+ *
+ * Freezes `(accountEpoch, accountScope, deviceGeneration)` at entry and re-verifies BOTH
+ * [DeviceProjectsStore.isCurrentDeviceLifecycle] AND [isDevicePresent] before every write RPC
+ * and before committing results. If invalidated mid-flight (device removed/re-added or account
+ * switched), aborts immediately without dispatching any follow-up write RPC.
+ */
+class DeviceProjectMutationCoordinator(
+    private val store: DeviceProjectsStore,
+    private val currentAccountScope: () -> String,
+    private val isDevicePresent: (String) -> Boolean,
+    private val onSnapshotChanged: (Map<String, List<SidebarProjectInput>>) -> Unit,
+) {
+    fun captureLifecycle(deviceId: String): ProjectDeviceLifecycleToken =
+        store.captureDeviceLifecycle(currentAccountScope(), deviceId)
+
+    fun isLifecycleCurrent(token: ProjectDeviceLifecycleToken): Boolean =
+        store.isCurrentDeviceLifecycle(token) && isDevicePresent(token.deviceId)
+
+    fun isLifecycleCurrent(token: ProjectMutationToken): Boolean =
+        store.isCurrentDeviceLifecycle(token) && isDevicePresent(token.deviceId)
+
+    suspend fun ensureAndUpdateProject(
+        deviceId: String,
+        projectId: String?,
+        cwd: String? = null,
+        fallbackName: String? = null,
+        name: String? = null,
+        pinned: Boolean? = null,
+        archived: Boolean? = null,
+        manual: Boolean? = null,
+        sortKey: String? = null,
+        lifecycle: ProjectDeviceLifecycleToken? = null,
+        performEnsure: (suspend () -> String)? = null,
+        performUpdate: suspend (resolvedId: String) -> SidebarProjectInput?,
+        fallbackCommitted: (resolvedId: String) -> SidebarProjectInput?,
+    ): ProjectMutationResult<SidebarProjectInput?> {
+        val frozen = lifecycle ?: captureLifecycle(deviceId)
+        if (!isLifecycleCurrent(frozen)) return ProjectMutationResult.AbortedStale
+
+        val mutationToken = store.beginUpdate(
+            accountScope = frozen.accountScope,
+            deviceId = deviceId,
+            projectId = projectId,
+            cwd = cwd,
+            fallbackName = fallbackName,
+            name = name,
+            pinned = pinned,
+            archived = archived,
+            manual = manual,
+            sortKey = sortKey,
+        )
+        if (!isLifecycleCurrent(frozen) || !isLifecycleCurrent(mutationToken)) {
+            rollbackIfPending(mutationToken)
+            return ProjectMutationResult.AbortedStale
+        }
+        onSnapshotChanged(store.snapshotMap())
+
+        return try {
+            val resolvedId = if (projectId != null) {
+                projectId
+            } else {
+                val ensure = performEnsure
+                    ?: error("performEnsure is required when projectId is null")
+                val ensuredId = ensure()
+                // Re-verify frozen (accountEpoch, deviceGeneration) + presence BEFORE follow-up updateProject!
+                if (!isLifecycleCurrent(frozen) || !isLifecycleCurrent(mutationToken)) {
+                    rollbackIfPending(mutationToken)
+                    return ProjectMutationResult.AbortedStale
+                }
+                ensuredId
+            }
+
+            if (!isLifecycleCurrent(frozen) || !isLifecycleCurrent(mutationToken)) {
+                rollbackIfPending(mutationToken)
+                return ProjectMutationResult.AbortedStale
+            }
+
+            val updated = performUpdate(resolvedId)
+            if (!isLifecycleCurrent(frozen) || !isLifecycleCurrent(mutationToken)) {
+                rollbackIfPending(mutationToken)
+                return ProjectMutationResult.AbortedStale
+            }
+
+            val committedItem = updated ?: fallbackCommitted(resolvedId)
+            if (store.commitUpdate(mutationToken, committedItem)) {
+                onSnapshotChanged(store.snapshotMap())
+                ProjectMutationResult.Committed(committedItem)
+            } else {
+                ProjectMutationResult.AbortedStale
+            }
+        } catch (err: Throwable) {
+            if (err is CancellationException) {
+                rollbackIfPending(mutationToken)
+                throw err
+            }
+            val rolledBack = rollbackIfPending(mutationToken)
+            val stillCurrent = rolledBack && isLifecycleCurrent(frozen)
+            ProjectMutationResult.Failed(err, isCurrentLifecycle = stillCurrent)
+        }
+    }
+
+    suspend fun createProject(
+        deviceId: String,
+        cwd: String,
+        optimisticName: String,
+        updatedAt: String,
+        lifecycle: ProjectDeviceLifecycleToken? = null,
+        performEnsure: suspend () -> SidebarProjectInput?,
+    ): ProjectMutationResult<SidebarProjectInput> {
+        val frozen = lifecycle ?: captureLifecycle(deviceId)
+        if (!isLifecycleCurrent(frozen)) return ProjectMutationResult.AbortedStale
+
+        val mutationToken = store.beginCreate(
+            accountScope = frozen.accountScope,
+            deviceId = deviceId,
+            cwd = cwd,
+            name = optimisticName,
+            updatedAt = updatedAt,
+        )
+        if (!isLifecycleCurrent(frozen) || !isLifecycleCurrent(mutationToken)) {
+            rollbackIfPending(mutationToken)
+            return ProjectMutationResult.AbortedStale
+        }
+        onSnapshotChanged(store.snapshotMap())
+
+        return try {
+            val entry = performEnsure()
+            if (entry == null || !isLifecycleCurrent(frozen) || !isLifecycleCurrent(mutationToken)) {
+                rollbackIfPending(mutationToken)
+                return ProjectMutationResult.AbortedStale
+            }
+            if (store.commitCreate(mutationToken, entry)) {
+                onSnapshotChanged(store.snapshotMap())
+                ProjectMutationResult.Committed(entry)
+            } else {
+                ProjectMutationResult.AbortedStale
+            }
+        } catch (err: Throwable) {
+            if (err is CancellationException) {
+                rollbackIfPending(mutationToken)
+                throw err
+            }
+            val rolledBack = rollbackIfPending(mutationToken)
+            val stillCurrent = rolledBack && isLifecycleCurrent(frozen)
+            ProjectMutationResult.Failed(err, isCurrentLifecycle = stillCurrent)
+        }
+    }
+
+    private fun rollbackIfPending(token: ProjectMutationToken): Boolean {
+        val rolledBack = store.rollbackMutation(token)
+        if (rolledBack) {
+            onSnapshotChanged(store.snapshotMap())
+        }
+        return rolledBack
     }
 }

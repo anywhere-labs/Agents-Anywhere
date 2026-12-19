@@ -193,15 +193,13 @@ struct SidebarView: View {
                     renamingProject = nil
                     if !trimmed.isEmpty {
                         Task {
-                            let pid: String?
-                            if let existing = proj.projectID {
-                                pid = existing
-                            } else {
-                                pid = try? await model.ensureProjectID(deviceID: proj.deviceID, cwd: proj.cwd, name: proj.name)
-                            }
-                            if let pid {
-                                try? await model.updateProject(deviceID: proj.deviceID, projectID: pid, name: trimmed)
-                            }
+                            _ = try? await model.renameProject(
+                                deviceID: proj.deviceID,
+                                projectID: proj.projectID,
+                                cwd: proj.cwd,
+                                currentName: proj.name,
+                                newName: trimmed
+                            )
                         }
                     }
                 }
@@ -958,19 +956,13 @@ struct SidebarView: View {
                 if deviceOnline {
                     Button {
                         Task {
-                            let pid: String?
-                            if let existing = project.projectID {
-                                pid = existing
-                            } else {
-                                pid = try? await model.ensureProjectID(deviceID: project.deviceID, cwd: project.cwd, name: project.name)
-                            }
-                            if let pid {
-                                try? await model.updateProject(
-                                    deviceID: project.deviceID,
-                                    projectID: pid,
-                                    pinned: !project.pinned
-                                )
-                            }
+                            _ = try? await model.setProjectPinned(
+                                deviceID: project.deviceID,
+                                projectID: project.projectID,
+                                cwd: project.cwd,
+                                name: project.name,
+                                pinned: !project.pinned
+                            )
                         }
                     } label: {
                         Label(project.pinned ? "取消置顶项目" : "置顶项目", systemImage: project.pinned ? "pin.slash" : "pin")
@@ -1183,24 +1175,31 @@ struct SidebarView: View {
 
     private func hideProject(_ project: ResolvedSidebarProject) {
         let wasPinned = project.pinned
+        let lifecycle = model.captureProjectDeviceLifecycle(deviceID: project.deviceID)
         Task {
             do {
-                let pid = try await model.hideProject(
+                guard let pid = try await model.hideProject(
                     deviceID: project.deviceID,
                     projectID: project.projectID,
                     cwd: project.cwd,
-                    name: project.name
-                )
+                    name: project.name,
+                    lifecycle: lifecycle
+                ) else {
+                    return
+                }
                 model.showToast("已隐藏项目，可在设备设置中找回。", tone: "success", actionTitle: "撤销") {
                     Task {
                         do {
-                            try await model.updateProject(
+                            let restored = try await model.updateProject(
                                 deviceID: project.deviceID,
                                 projectID: pid,
                                 pinned: wasPinned ? true : nil,
-                                archived: false
+                                archived: false,
+                                lifecycle: lifecycle
                             )
-                            model.showToast("已恢复显示。", tone: "success")
+                            if restored {
+                                model.showToast("已恢复显示。", tone: "success")
+                            }
                         } catch {
                             model.showToast(error.localizedDescription, tone: "error")
                         }

@@ -146,7 +146,6 @@ object DeviceBusinessServices {
             "get_slot",
             "rename",
             "delete",
-            "interrupt",
             "cancel_queued",
             "set_selections",
         ),
@@ -222,7 +221,7 @@ object DeviceBusinessServices {
      * Single source of truth for whether a generic unary device RPC is safe to auto-retry after
      * transport dispatch on [UnavailableException] (1:1 aligned with iOS
      * `DeviceBusinessServices.isPostDispatchRetrySafe`). Defaults to `false` (pre-dispatch retry
-     * only) so non-idempotent mutations (`aap.v1.Sessions/interact`, `fork`, `create`,
+     * only) so non-idempotent mutations (`aap.v1.Sessions/interact`, `interrupt`, `fork`, `create`,
      * `run_command`, `promote_queued`, `Terminals/create`, `Terminals/exec_command`,
      * `Agents/install`, `Agents/update`, `Device/fs_write`, `Device/fs_mkdir`, `Previews/open`,
      * etc.) are never blindly executed twice.
@@ -957,6 +956,22 @@ class DeviceTunnelPool(
             interactionId = interactionId,
             actionId = actionId,
             input = input,
+        )
+    }
+
+    /**
+     * Session-ID-only `aap.v1.Sessions/interrupt`: strictly `preDispatchOnly = true`.
+     * Retrying after an ambiguous post-dispatch disconnect could interrupt a newly started
+     * subsequent/queued turn if the original stop request had already succeeded on the device.
+     */
+    suspend fun interruptAapSession(
+        deviceId: String,
+        sessionId: String,
+        slotId: String? = null,
+    ) = withAapSessions(deviceId, preDispatchOnly = true) { sessions ->
+        sessions.interrupt(
+            sessionId = sessionId,
+            slotId = slotId,
         )
     }
 

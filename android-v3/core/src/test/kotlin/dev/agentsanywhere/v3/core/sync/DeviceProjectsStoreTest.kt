@@ -1,9 +1,11 @@
 package dev.agentsanywhere.v3.core.sync
 
 import dev.agentsanywhere.v3.core.merge.SidebarProjectInput
+import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 class DeviceProjectsStoreTest {
@@ -294,5 +296,197 @@ class DeviceProjectsStoreTest {
 
         // Unaffected dev-2 stays completely intact
         assertEquals(listOf(projA), store.projectsForDevice(dev2))
+    }
+
+    @Test
+    fun compoundEnsureThenUpdateAbortsBeforeFollowUpRpcOnDeviceRemovalOrAccountSwitch() = runTest {
+        // Case 1: Device removed while `ensureProject` is in flight -> follow-up `updateProject` MUST NOT run.
+        run {
+            var activeScope = "acct-1"
+            val presentDevices = mutableSetOf("dev-1")
+            val store = DeviceProjectsStore(activeScope)
+            val coordinator = DeviceProjectMutationCoordinator(
+                store = store,
+                currentAccountScope = { activeScope },
+                isDevicePresent = { it in presentDevices },
+                onSnapshotChanged = {},
+            )
+
+            var ensureCalls = 0
+            var updateCalls = 0
+            val outcome = coordinator.ensureAndUpdateProject(
+                deviceId = "dev-1",
+                projectId = null,
+                cwd = "/work/app",
+                fallbackName = "App",
+                pinned = false,
+                archived = true,
+                performEnsure = {
+                    ensureCalls += 1
+                    presentDevices.remove("dev-1")
+                    store.removeDevice(activeScope, "dev-1")
+                    "proj-ensured-1"
+                },
+                performUpdate = { resolvedId ->
+                    updateCalls += 1
+                    project(resolvedId, cwd = "/work/app", name = "App", archived = true)
+                },
+                fallbackCommitted = { resolvedId ->
+                    project(resolvedId, cwd = "/work/app", name = "App", archived = true)
+                },
+            )
+
+            assertIs<ProjectMutationResult.AbortedStale>(outcome)
+            assertEquals(1, ensureCalls)
+            assertEquals(0, updateCalls, "Follow-up updateProject MUST NOT run after device removal")
+            assertTrue(store.projectsForDevice("dev-1").isEmpty())
+            assertFalse("dev-1" in store.snapshotMap())
+        }
+
+        // Case 2: Account switched (`acct-1` -> `acct-2`, and even back to `acct-1`) while `ensureProject` is in flight
+        // -> follow-up `updateProject` MUST NOT run.
+        run {
+            var activeScope = "acct-1"
+            val presentDevices = mutableSetOf("dev-1")
+            val store = DeviceProjectsStore(activeScope)
+            val coordinator = DeviceProjectMutationCoordinator(
+                store = store,
+                currentAccountScope = { activeScope },
+                isDevicePresent = { it in presentDevices },
+                onSnapshotChanged = {},
+            )
+
+            var updateCalls = 0
+            val outcome = coordinator.ensureAndUpdateProject(
+                deviceId = "dev-1",
+                projectId = null,
+                cwd = "/work/app",
+                fallbackName = "App",
+                name = "Renamed",
+                performEnsure = {
+                    activeScope = "acct-2"
+                    store.switchAccount("acct-2")
+                    activeScope = "acct-1"
+                    store.switchAccount("acct-1")
+                    "proj-ensured-2"
+                },
+                performUpdate = { resolvedId ->
+                    updateCalls += 1
+                    project(resolvedId, cwd = "/work/app", name = "Renamed")
+                },
+                fallbackCommitted = { resolvedId ->
+                    project(resolvedId, cwd = "/work/app", name = "Renamed")
+                },
+            )
+
+            assertIs<ProjectMutationResult.AbortedStale>(outcome)
+            assertEquals(0, updateCalls, "Follow-up updateProject MUST NOT run after account switch")
+            assertTrue(store.snapshotMap().isEmpty())
+        }
+
+        // Case 3: Device removed and re-paired (same ID still present, generation bumped) while `ensureProject` is in flight
+        // -> follow-up `updateProject` MUST NOT run and fresh re-paired cache stays untouched.
+        run {
+            val activeScope = "acct-1"
+            val presentDevices = mutableSetOf("dev-1")
+            val store = DeviceProjectsStore(activeScope)
+            val coordinator = DeviceProjectMutationCoordinator(
+                store = store,
+                currentAccountScope = { activeScope },
+                isDevicePresent = { it in presentDevices },
+                onSnapshotChanged = {},
+            )
+
+            val freshProj = project("proj-fresh", cwd = "/work/fresh", name = "Fresh")
+            var updateCalls = 0
+            val outcome = coordinator.ensureAndUpdateProject(
+                deviceId = "dev-1",
+                projectId = null,
+                cwd = "/work/stale",
+                fallbackName = "Stale",
+                pinned = true,
+                performEnsure = {
+                    store.removeDevice(activeScope, "dev-1")
+                    store.commitRefresh(store.beginRefresh(activeScope, "dev-1"), listOf(freshProj))
+                    "proj-stale"
+                },
+                performUpdate = { resolvedId ->
+                    updateCalls += 1
+                    project(resolvedId, cwd = "/work/stale", name = "Stale", pinned = true)
+                },
+                fallbackCommitted = { resolvedId ->
+                    project(resolvedId, cwd = "/work/stale", name = "Stale", pinned = true)
+                },
+            )
+
+            assertIs<ProjectMutationResult.AbortedStale>(outcome)
+            assertEquals(0, updateCalls, "Follow-up updateProject MUST NOT run after device generation bump")
+            assertEquals(listOf(freshProj), store.projectsForDevice("dev-1"))
+        }
+
+        // Case 4: `createProject` on stale generation returns `AbortedStale` without resurrecting removed device.
+        run {
+            val activeScope = "acct-1"
+            val presentDevices = mutableSetOf("dev-1")
+            val store = DeviceProjectsStore(activeScope)
+            val coordinator = DeviceProjectMutationCoordinator(
+                store = store,
+                currentAccountScope = { activeScope },
+                isDevicePresent = { it in presentDevices },
+                onSnapshotChanged = {},
+            )
+
+            val outcome = coordinator.createProject(
+                deviceId = "dev-1",
+                cwd = "/work/new",
+                optimisticName = "New",
+                updatedAt = "2026-12-19T10:00:00Z",
+                performEnsure = {
+                    presentDevices.remove("dev-1")
+                    store.removeDevice(activeScope, "dev-1")
+                    project("proj-created-stale", cwd = "/work/new", name = "New")
+                },
+            )
+
+            assertIs<ProjectMutationResult.AbortedStale>(outcome)
+            assertFalse("dev-1" in store.snapshotMap())
+        }
+
+        // Case 5: Happy path commits both `ensureProject` and follow-up `updateProject` cleanly.
+        run {
+            val activeScope = "acct-1"
+            val presentDevices = mutableSetOf("dev-1")
+            val store = DeviceProjectsStore(activeScope)
+            val coordinator = DeviceProjectMutationCoordinator(
+                store = store,
+                currentAccountScope = { activeScope },
+                isDevicePresent = { it in presentDevices },
+                onSnapshotChanged = {},
+            )
+
+            var updateCalls = 0
+            val outcome = coordinator.ensureAndUpdateProject(
+                deviceId = "dev-1",
+                projectId = null,
+                cwd = "/work/app",
+                fallbackName = "App",
+                pinned = false,
+                archived = true,
+                performEnsure = { "proj-live" },
+                performUpdate = { resolvedId ->
+                    updateCalls += 1
+                    assertEquals("proj-live", resolvedId)
+                    project(resolvedId, cwd = "/work/app", name = "App", pinned = false, archived = true)
+                },
+                fallbackCommitted = { resolvedId ->
+                    project(resolvedId, cwd = "/work/app", name = "App", pinned = false, archived = true)
+                },
+            )
+
+            val committed = assertIs<ProjectMutationResult.Committed<SidebarProjectInput?>>(outcome)
+            assertEquals("proj-live", committed.value?.id)
+            assertEquals(1, updateCalls)
+            assertTrue(store.projectsForDevice("dev-1").first { it.id == "proj-live" }.archived)
+        }
     }
 }

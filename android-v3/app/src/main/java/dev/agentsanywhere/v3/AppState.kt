@@ -127,10 +127,13 @@ import dev.agentsanywhere.v3.core.sync.BackgroundKeepAlivePolicy
 import dev.agentsanywhere.v3.core.sync.CachedDeviceInfoState
 import dev.agentsanywhere.v3.core.sync.ConversationSyncPhase
 import dev.agentsanywhere.v3.core.sync.ConversationSyncStateMachine
+import dev.agentsanywhere.v3.core.sync.DeviceProjectMutationCoordinator
 import dev.agentsanywhere.v3.core.sync.DeviceProjectsStore
 import dev.agentsanywhere.v3.core.sync.DeviceSync
 import dev.agentsanywhere.v3.core.sync.KeepAliveDecision
 import dev.agentsanywhere.v3.core.sync.KeepAliveSnapshot
+import dev.agentsanywhere.v3.core.sync.ProjectDeviceLifecycleToken
+import dev.agentsanywhere.v3.core.sync.ProjectMutationResult
 import dev.agentsanywhere.v3.core.sync.SubscriptionUsageEntry
 import dev.agentsanywhere.v3.core.sync.SubscriptionUsageStore
 import dev.agentsanywhere.v3.core.sync.UsageFreshness
@@ -452,6 +455,12 @@ class AppState(
     var unpairingDevice by mutableStateOf(false); private set
     var mergeState by mutableStateOf(SessionMerge.createState()); private set
     private val projectsStore = DeviceProjectsStore(DeviceProjectsStore.DEFAULT_ACCOUNT_SCOPE)
+    private val projectMutations = DeviceProjectMutationCoordinator(
+        store = projectsStore,
+        currentAccountScope = { currentProjectAccountScope() },
+        isDevicePresent = { devId -> devices.any { it.id == devId } },
+        onSnapshotChanged = { snapshot -> projectsByDevice = snapshot },
+    )
     var projectsByDevice by mutableStateOf<Map<String, List<SidebarProjectInput>>>(emptyMap()); private set
     var sortModeByDevice by mutableStateOf<Map<String, SessionSortMode>>(emptyMap()); private set
     var destination by mutableStateOf<PrimaryDestination>(PrimaryDestination.NewSession()); private set
@@ -3151,105 +3160,133 @@ class AppState(
         )
 
     fun hideProject(deviceId: String, projectId: String?, cwd: String, name: String) {
+        val lifecycle = projectMutations.captureLifecycle(deviceId)
+        if (!projectMutations.isLifecycleCurrent(lifecycle)) return
         val prevRec = projectsByDevice[deviceId].orEmpty().firstOrNull {
             (projectId != null && it.id == projectId) || SidebarTree.projectCwdOf(it.cwd) == SidebarTree.projectCwdOf(cwd)
         }
         val wasPinned = prevRec?.pinned == true
-        val mutationToken = projectsStore.beginUpdate(
-            accountScope = currentProjectAccountScope(),
-            deviceId = deviceId,
-            projectId = projectId,
-            cwd = cwd,
-            fallbackName = name,
-            pinned = false,
-            archived = true,
-        )
-        projectsByDevice = projectsStore.snapshotMap()
         scope.launch {
-            try {
-                val resolvedId = if (debugDemoActive) {
-                    projectId ?: "demo-proj-${cwd.hashCode()}"
-                } else {
-                    projectId ?: tunnelPool.withDeviceClient(deviceId) { it.ensureProject(cwd = cwd, name = name).id }
-                }
-                val updatedRecord = if (!debugDemoActive) {
-                    tunnelPool.withDeviceClient(deviceId) {
-                        it.updateProject(id = resolvedId, pinned = false, archived = true)
-                    }
-                } else {
-                    null
-                }
-                val committed = updatedRecord?.let(SidebarProjectInput::fromProjectRecord)
-                    ?: SidebarProjectInput(id = resolvedId, cwd = cwd, name = name, pinned = false, archived = true)
-                if (projectsStore.commitUpdate(mutationToken, committed)) {
-                    projectsByDevice = projectsStore.snapshotMap()
+            when (
+                val outcome = projectMutations.ensureAndUpdateProject(
+                    deviceId = deviceId,
+                    projectId = projectId,
+                    cwd = cwd,
+                    fallbackName = name,
+                    pinned = false,
+                    archived = true,
+                    lifecycle = lifecycle,
+                    performEnsure = {
+                        if (debugDemoActive) {
+                            "demo-proj-${cwd.hashCode()}"
+                        } else {
+                            tunnelPool.withDeviceClient(deviceId) { it.ensureProject(cwd = cwd, name = name).id }
+                        }
+                    },
+                    performUpdate = { resolvedId ->
+                        if (debugDemoActive) {
+                            null
+                        } else {
+                            tunnelPool.withDeviceClient(deviceId) {
+                                it.updateProject(id = resolvedId, pinned = false, archived = true)
+                            }.let(SidebarProjectInput::fromProjectRecord)
+                        }
+                    },
+                    fallbackCommitted = { resolvedId ->
+                        SidebarProjectInput(id = resolvedId, cwd = cwd, name = name, pinned = false, archived = true)
+                    },
+                )
+            ) {
+                is ProjectMutationResult.Committed -> {
+                    val resolvedId = outcome.value?.id ?: projectId ?: return@launch
                     showToast(
                         message = "已隐藏项目「$name」",
                         actionLabel = "撤销",
-                        onAction = { restoreProject(deviceId, resolvedId, restorePinned = wasPinned) },
+                        onAction = {
+                            if (projectMutations.isLifecycleCurrent(lifecycle)) {
+                                restoreProject(deviceId, resolvedId, restorePinned = wasPinned, lifecycle = lifecycle)
+                            }
+                        },
                     )
                 }
-            } catch (err: Throwable) {
-                if (projectsStore.rollbackMutation(mutationToken)) {
-                    projectsByDevice = projectsStore.snapshotMap()
-                    showToast(err.message ?: "隐藏项目失败", "danger")
+                is ProjectMutationResult.AbortedStale -> Unit
+                is ProjectMutationResult.Failed -> {
+                    if (outcome.isCurrentLifecycle) {
+                        showToast(outcome.error.message ?: "隐藏项目失败", "danger")
+                    }
                 }
             }
         }
     }
 
-    fun restoreProject(deviceId: String, projectId: String, restorePinned: Boolean = false) {
+    fun restoreProject(
+        deviceId: String,
+        projectId: String,
+        restorePinned: Boolean = false,
+        lifecycle: ProjectDeviceLifecycleToken? = null,
+    ) {
+        val frozen = lifecycle ?: projectMutations.captureLifecycle(deviceId)
+        if (!projectMutations.isLifecycleCurrent(frozen)) return
         val existing = projectsByDevice[deviceId].orEmpty().firstOrNull { it.id == projectId }
-        val mutationToken = projectsStore.beginUpdate(
-            accountScope = currentProjectAccountScope(),
-            deviceId = deviceId,
-            projectId = projectId,
-            cwd = existing?.cwd,
-            fallbackName = existing?.name,
-            pinned = if (restorePinned) true else null,
-            archived = false,
-        )
-        projectsByDevice = projectsStore.snapshotMap()
         scope.launch {
-            try {
-                val updatedRecord = if (!debugDemoActive) {
-                    tunnelPool.withDeviceClient(deviceId) {
-                        it.updateProject(id = projectId, pinned = if (restorePinned) true else null, archived = false)
+            when (
+                val outcome = projectMutations.ensureAndUpdateProject(
+                    deviceId = deviceId,
+                    projectId = projectId,
+                    cwd = existing?.cwd,
+                    fallbackName = existing?.name,
+                    pinned = if (restorePinned) true else null,
+                    archived = false,
+                    lifecycle = frozen,
+                    performUpdate = { resolvedId ->
+                        if (debugDemoActive) {
+                            null
+                        } else {
+                            tunnelPool.withDeviceClient(deviceId) {
+                                it.updateProject(
+                                    id = resolvedId,
+                                    pinned = if (restorePinned) true else null,
+                                    archived = false,
+                                )
+                            }.let(SidebarProjectInput::fromProjectRecord)
+                        }
+                    },
+                    fallbackCommitted = {
+                        val fallbackNow = java.time.Instant.now().toString()
+                        existing?.copy(
+                            archived = false,
+                            pinned = if (restorePinned) true else existing.pinned,
+                            updatedAt = fallbackNow,
+                        )
+                    },
+                )
+            ) {
+                is ProjectMutationResult.Committed -> showToast("已恢复项目显示", "success")
+                is ProjectMutationResult.AbortedStale -> Unit
+                is ProjectMutationResult.Failed -> {
+                    if (outcome.isCurrentLifecycle) {
+                        showToast(outcome.error.message ?: "恢复项目失败", "danger")
                     }
-                } else {
-                    null
-                }
-                val fallbackNow = java.time.Instant.now().toString()
-                val committed = updatedRecord?.let(SidebarProjectInput::fromProjectRecord)
-                    ?: existing?.copy(
-                        archived = false,
-                        pinned = if (restorePinned) true else existing.pinned,
-                        updatedAt = fallbackNow,
-                    )
-                if (projectsStore.commitUpdate(mutationToken, committed)) {
-                    projectsByDevice = projectsStore.snapshotMap()
-                    showToast("已恢复项目显示", "success")
-                }
-            } catch (err: Throwable) {
-                if (projectsStore.rollbackMutation(mutationToken)) {
-                    projectsByDevice = projectsStore.snapshotMap()
-                    showToast(err.message ?: "恢复项目失败", "danger")
                 }
             }
         }
     }
 
     fun hideSession(deviceId: String, sessionId: String) {
+        val lifecycle = projectMutations.captureLifecycle(deviceId)
+        if (!projectMutations.isLifecycleCurrent(lifecycle)) return
         val current = mergedSessions.firstOrNull { it.deviceId == deviceId && it.id == sessionId } ?: return
         val wasPinned = current.pinned
         scope.launch {
             try {
                 if (!debugDemoActive) {
-                    tunnelPool.withDeviceClient(deviceId) { client ->
-                        if (wasPinned) client.setSessionPinned(sessionId, false)
-                        client.setSessionArchived(sessionId, archived = true)
+                    if (wasPinned) {
+                        tunnelPool.withDeviceClient(deviceId) { it.setSessionPinned(sessionId, false) }
+                        if (!projectMutations.isLifecycleCurrent(lifecycle)) return@launch
                     }
+                    tunnelPool.withDeviceClient(deviceId) { it.setSessionArchived(sessionId, archived = true) }
                 }
+                if (!projectMutations.isLifecycleCurrent(lifecycle)) return@launch
                 mergeState = SessionMerge.patchSessionMeta(mergeState, deviceId, sessionId, pinned = false, archived = true)
                 scheduleSlicePersist(deviceId)
                 if (destination == PrimaryDestination.Conversation(deviceId, sessionId)) {
@@ -3259,15 +3296,23 @@ class AppState(
                 showToast(
                     message = "已隐藏对话「${current.title.ifBlank { "未命名对话" }}」",
                     actionLabel = "撤销",
-                    onAction = { restoreSession(deviceId, sessionId, restorePinned = wasPinned) },
+                    onAction = {
+                        if (projectMutations.isLifecycleCurrent(lifecycle)) {
+                            restoreSession(deviceId, sessionId, restorePinned = wasPinned)
+                        }
+                    },
                 )
             } catch (err: Throwable) {
-                showToast(err.message ?: "隐藏对话失败", "danger")
+                if (projectMutations.isLifecycleCurrent(lifecycle)) {
+                    showToast(err.message ?: "隐藏对话失败", "danger")
+                }
             }
         }
     }
 
     fun restoreSession(deviceId: String, sessionId: String, restorePinned: Boolean = false) {
+        val lifecycle = projectMutations.captureLifecycle(deviceId)
+        if (!projectMutations.isLifecycleCurrent(lifecycle)) return
         val session = mergedSessions.firstOrNull { it.deviceId == deviceId && it.id == sessionId }
         val hiddenParent = session?.let {
             SidebarTree.findHiddenParentProject(it, projectsByDevice[deviceId].orEmpty())
@@ -3275,42 +3320,48 @@ class AppState(
         scope.launch {
             try {
                 if (hiddenParent != null) {
-                    val parentToken = projectsStore.beginUpdate(
-                        accountScope = currentProjectAccountScope(),
-                        deviceId = deviceId,
-                        projectId = hiddenParent.id,
-                        cwd = hiddenParent.cwd,
-                        fallbackName = hiddenParent.name,
-                        archived = false,
-                    )
-                    projectsByDevice = projectsStore.snapshotMap()
-                    try {
-                        val updatedParent = if (!debugDemoActive) {
-                            tunnelPool.withDeviceClient(deviceId) { it.updateProject(id = hiddenParent.id, archived = false) }
-                        } else {
-                            null
-                        }
-                        val fallbackNow = java.time.Instant.now().toString()
-                        val committedParent = updatedParent?.let(SidebarProjectInput::fromProjectRecord)
-                            ?: hiddenParent.copy(archived = false, updatedAt = fallbackNow)
-                        if (projectsStore.commitUpdate(parentToken, committedParent)) {
-                            projectsByDevice = projectsStore.snapshotMap()
-                        }
-                    } catch (err: Throwable) {
-                        if (projectsStore.rollbackMutation(parentToken)) {
-                            projectsByDevice = projectsStore.snapshotMap()
-                        }
-                        throw err
+                    when (
+                        val parentOutcome = projectMutations.ensureAndUpdateProject(
+                            deviceId = deviceId,
+                            projectId = hiddenParent.id,
+                            cwd = hiddenParent.cwd,
+                            fallbackName = hiddenParent.name,
+                            archived = false,
+                            lifecycle = lifecycle,
+                            performUpdate = { resolvedId ->
+                                if (debugDemoActive) {
+                                    null
+                                } else {
+                                    tunnelPool.withDeviceClient(deviceId) {
+                                        it.updateProject(id = resolvedId, archived = false)
+                                    }.let(SidebarProjectInput::fromProjectRecord)
+                                }
+                            },
+                            fallbackCommitted = {
+                                hiddenParent.copy(archived = false, updatedAt = java.time.Instant.now().toString())
+                            },
+                        )
+                    ) {
+                        is ProjectMutationResult.Committed -> Unit
+                        is ProjectMutationResult.AbortedStale -> return@launch
+                        is ProjectMutationResult.Failed -> throw parentOutcome.error
                     }
+                    if (!projectMutations.isLifecycleCurrent(lifecycle)) return@launch
                 }
                 val restoredMeta = if (!debugDemoActive) {
-                    tunnelPool.withDeviceClient(deviceId) { client ->
-                        val unarchived = client.setSessionArchived(sessionId, archived = false)
-                        if (restorePinned) client.setSessionPinned(sessionId, true) else unarchived
+                    val unarchived = tunnelPool.withDeviceClient(deviceId) {
+                        it.setSessionArchived(sessionId, archived = false)
+                    }
+                    if (!projectMutations.isLifecycleCurrent(lifecycle)) return@launch
+                    if (restorePinned) {
+                        tunnelPool.withDeviceClient(deviceId) { it.setSessionPinned(sessionId, true) }
+                    } else {
+                        unarchived
                     }
                 } else {
                     null
                 }
+                if (!projectMutations.isLifecycleCurrent(lifecycle)) return@launch
                 mergeState = SessionMerge.patchSessionMeta(
                     mergeState,
                     deviceId,
@@ -3328,7 +3379,9 @@ class AppState(
                 }
                 showToast(msg, "success")
             } catch (err: Throwable) {
-                showToast(err.message ?: "恢复对话失败", "danger")
+                if (projectMutations.isLifecycleCurrent(lifecycle)) {
+                    showToast(err.message ?: "恢复对话失败", "danger")
+                }
             }
         }
     }
@@ -3367,36 +3420,43 @@ class AppState(
     }
 
     fun togglePinProject(deviceId: String, projectId: String?, cwd: String, name: String, pinned: Boolean) {
-        val mutationToken = projectsStore.beginUpdate(
-            accountScope = currentProjectAccountScope(),
-            deviceId = deviceId,
-            projectId = projectId,
-            cwd = cwd,
-            fallbackName = name,
-            pinned = pinned,
-        )
-        projectsByDevice = projectsStore.snapshotMap()
+        val lifecycle = projectMutations.captureLifecycle(deviceId)
+        if (!projectMutations.isLifecycleCurrent(lifecycle)) return
         scope.launch {
-            try {
-                val resolvedId = if (debugDemoActive) {
-                    projectId ?: "demo-proj-${cwd.hashCode()}"
-                } else {
-                    projectId ?: tunnelPool.withDeviceClient(deviceId) { it.ensureProject(cwd = cwd, name = name).id }
-                }
-                val updatedRecord = if (!debugDemoActive) {
-                    tunnelPool.withDeviceClient(deviceId) { it.updateProject(id = resolvedId, pinned = pinned) }
-                } else {
-                    null
-                }
-                val committed = updatedRecord?.let(SidebarProjectInput::fromProjectRecord)
-                    ?: SidebarProjectInput(id = resolvedId, cwd = cwd, name = name, pinned = pinned)
-                if (projectsStore.commitUpdate(mutationToken, committed)) {
-                    projectsByDevice = projectsStore.snapshotMap()
-                }
-            } catch (err: Throwable) {
-                if (projectsStore.rollbackMutation(mutationToken)) {
-                    projectsByDevice = projectsStore.snapshotMap()
-                    showToast(err.message ?: "更新项目置顶失败", "danger")
+            when (
+                val outcome = projectMutations.ensureAndUpdateProject(
+                    deviceId = deviceId,
+                    projectId = projectId,
+                    cwd = cwd,
+                    fallbackName = name,
+                    pinned = pinned,
+                    lifecycle = lifecycle,
+                    performEnsure = {
+                        if (debugDemoActive) {
+                            "demo-proj-${cwd.hashCode()}"
+                        } else {
+                            tunnelPool.withDeviceClient(deviceId) { it.ensureProject(cwd = cwd, name = name).id }
+                        }
+                    },
+                    performUpdate = { resolvedId ->
+                        if (debugDemoActive) {
+                            null
+                        } else {
+                            tunnelPool.withDeviceClient(deviceId) {
+                                it.updateProject(id = resolvedId, pinned = pinned)
+                            }.let(SidebarProjectInput::fromProjectRecord)
+                        }
+                    },
+                    fallbackCommitted = { resolvedId ->
+                        SidebarProjectInput(id = resolvedId, cwd = cwd, name = name, pinned = pinned)
+                    },
+                )
+            ) {
+                is ProjectMutationResult.Committed, is ProjectMutationResult.AbortedStale -> Unit
+                is ProjectMutationResult.Failed -> {
+                    if (outcome.isCurrentLifecycle) {
+                        showToast(outcome.error.message ?: "更新项目置顶失败", "danger")
+                    }
                 }
             }
         }
@@ -3405,38 +3465,45 @@ class AppState(
     fun renameProject(deviceId: String, projectId: String?, cwd: String, currentName: String, newName: String) {
         val trimmed = newName.trim()
         if (trimmed.isEmpty() || trimmed == currentName) return
-        val mutationToken = projectsStore.beginUpdate(
-            accountScope = currentProjectAccountScope(),
-            deviceId = deviceId,
-            projectId = projectId,
-            cwd = cwd,
-            fallbackName = currentName,
-            name = trimmed,
-            manual = true,
-        )
-        projectsByDevice = projectsStore.snapshotMap()
+        val lifecycle = projectMutations.captureLifecycle(deviceId)
+        if (!projectMutations.isLifecycleCurrent(lifecycle)) return
         scope.launch {
-            try {
-                val resolvedId = if (debugDemoActive) {
-                    projectId ?: "demo-proj-${cwd.hashCode()}"
-                } else {
-                    projectId ?: tunnelPool.withDeviceClient(deviceId) { it.ensureProject(cwd = cwd, name = currentName).id }
-                }
-                val updatedRecord = if (!debugDemoActive) {
-                    tunnelPool.withDeviceClient(deviceId) { it.updateProject(id = resolvedId, name = trimmed) }
-                } else {
-                    null
-                }
-                val committed = updatedRecord?.let(SidebarProjectInput::fromProjectRecord)
-                    ?: SidebarProjectInput(id = resolvedId, cwd = cwd, name = trimmed, pinned = false, manual = true)
-                if (projectsStore.commitUpdate(mutationToken, committed)) {
-                    projectsByDevice = projectsStore.snapshotMap()
-                    showToast("已重命名项目", "success")
-                }
-            } catch (err: Throwable) {
-                if (projectsStore.rollbackMutation(mutationToken)) {
-                    projectsByDevice = projectsStore.snapshotMap()
-                    showToast(err.message ?: "重命名项目失败", "danger")
+            when (
+                val outcome = projectMutations.ensureAndUpdateProject(
+                    deviceId = deviceId,
+                    projectId = projectId,
+                    cwd = cwd,
+                    fallbackName = currentName,
+                    name = trimmed,
+                    manual = true,
+                    lifecycle = lifecycle,
+                    performEnsure = {
+                        if (debugDemoActive) {
+                            "demo-proj-${cwd.hashCode()}"
+                        } else {
+                            tunnelPool.withDeviceClient(deviceId) { it.ensureProject(cwd = cwd, name = currentName).id }
+                        }
+                    },
+                    performUpdate = { resolvedId ->
+                        if (debugDemoActive) {
+                            null
+                        } else {
+                            tunnelPool.withDeviceClient(deviceId) {
+                                it.updateProject(id = resolvedId, name = trimmed)
+                            }.let(SidebarProjectInput::fromProjectRecord)
+                        }
+                    },
+                    fallbackCommitted = { resolvedId ->
+                        SidebarProjectInput(id = resolvedId, cwd = cwd, name = trimmed, pinned = false, manual = true)
+                    },
+                )
+            ) {
+                is ProjectMutationResult.Committed -> showToast("已重命名项目", "success")
+                is ProjectMutationResult.AbortedStale -> Unit
+                is ProjectMutationResult.Failed -> {
+                    if (outcome.isCurrentLifecycle) {
+                        showToast(outcome.error.message ?: "重命名项目失败", "danger")
+                    }
                 }
             }
         }
@@ -3445,43 +3512,47 @@ class AppState(
     fun createProject(deviceId: String, cwd: String, name: String? = null) {
         val trimmedCwd = cwd.trim()
         if (trimmedCwd.isEmpty()) return
+        val lifecycle = projectMutations.captureLifecycle(deviceId)
+        if (!projectMutations.isLifecycleCurrent(lifecycle)) return
         val optimisticName = name?.trim()?.ifEmpty { null }
             ?: trimmedCwd.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { trimmedCwd }
-        val mutationToken = projectsStore.beginCreate(
-            accountScope = currentProjectAccountScope(),
-            deviceId = deviceId,
-            cwd = trimmedCwd,
-            name = optimisticName,
-            updatedAt = java.time.Instant.now().toString(),
-        )
-        projectsByDevice = projectsStore.snapshotMap()
         scope.launch {
-            try {
-                val record = if (debugDemoActive) {
-                    null
-                } else {
-                    tunnelPool.withDeviceClient(deviceId) { it.ensureProject(cwd = trimmedCwd, name = name?.trim()?.ifEmpty { null }) }
-                }
-                val resolvedId = record?.id ?: "demo-proj-${trimmedCwd.hashCode()}"
-                val resolvedName = record?.name ?: optimisticName
-                val entry = SidebarProjectInput(
-                    id = resolvedId,
-                    cwd = record?.cwd ?: trimmedCwd,
-                    name = resolvedName,
-                    pinned = record?.pinned ?: false,
-                    sortKey = record?.sortKey ?: "",
-                    archived = false,
-                    manual = true,
-                    updatedAt = record?.updatedAt?.takeIf { it.isNotBlank() } ?: java.time.Instant.now().toString(),
+            when (
+                val outcome = projectMutations.createProject(
+                    deviceId = deviceId,
+                    cwd = trimmedCwd,
+                    optimisticName = optimisticName,
+                    updatedAt = java.time.Instant.now().toString(),
+                    lifecycle = lifecycle,
+                    performEnsure = {
+                        val record = if (debugDemoActive) {
+                            null
+                        } else {
+                            tunnelPool.withDeviceClient(deviceId) {
+                                it.ensureProject(cwd = trimmedCwd, name = name?.trim()?.ifEmpty { null })
+                            }
+                        }
+                        val resolvedId = record?.id ?: "demo-proj-${trimmedCwd.hashCode()}"
+                        val resolvedName = record?.name ?: optimisticName
+                        SidebarProjectInput(
+                            id = resolvedId,
+                            cwd = record?.cwd ?: trimmedCwd,
+                            name = resolvedName,
+                            pinned = record?.pinned ?: false,
+                            sortKey = record?.sortKey ?: "",
+                            archived = false,
+                            manual = true,
+                            updatedAt = record?.updatedAt?.takeIf { it.isNotBlank() } ?: java.time.Instant.now().toString(),
+                        )
+                    },
                 )
-                if (projectsStore.commitCreate(mutationToken, entry)) {
-                    projectsByDevice = projectsStore.snapshotMap()
-                    showToast("已添加项目「$resolvedName」", "success")
-                }
-            } catch (err: Throwable) {
-                if (projectsStore.rollbackMutation(mutationToken)) {
-                    projectsByDevice = projectsStore.snapshotMap()
-                    showToast(err.message ?: "添加项目失败", "danger")
+            ) {
+                is ProjectMutationResult.Committed -> showToast("已添加项目「${outcome.value.name}」", "success")
+                is ProjectMutationResult.AbortedStale -> Unit
+                is ProjectMutationResult.Failed -> {
+                    if (outcome.isCurrentLifecycle) {
+                        showToast(outcome.error.message ?: "添加项目失败", "danger")
+                    }
                 }
             }
         }
@@ -4529,7 +4600,7 @@ class AppState(
         manualInterrupts.markInterrupted(conv.deviceId, conv.sessionId)
         scope.launch {
             try {
-                tunnelPool.withAapSessions(conv.deviceId) { it.interrupt(conv.sessionId) }
+                tunnelPool.interruptAapSession(conv.deviceId, conv.sessionId)
             } catch (err: Throwable) {
                 showToast(err.message ?: "停止失败", "danger")
             }

@@ -95,6 +95,25 @@ public struct ProjectMutationToken: Sendable, Hashable {
     }
 }
 
+/// Frozen `(accountEpoch, deviceID, deviceGeneration)` snapshot captured at the start of a
+/// single-step or multi-step (compound) project mutation so every intermediate `await` boundary
+/// can verify the account & device lifecycle has not changed before dispatching the next write RPC.
+public struct ProjectDeviceLifecycleToken: Sendable, Hashable {
+    public let accountEpoch: UInt64
+    public let deviceID: String
+    public let deviceGeneration: UInt64
+
+    public init(
+        accountEpoch: UInt64,
+        deviceID: String,
+        deviceGeneration: UInt64
+    ) {
+        self.accountEpoch = accountEpoch
+        self.deviceID = deviceID
+        self.deviceGeneration = deviceGeneration
+    }
+}
+
 public struct DeviceProjectsStore: Sendable {
     private enum PendingMutation: Sendable, Hashable {
         case patch(id: UInt64, projectID: String, name: String?, pinned: Bool?, archived: Bool?)
@@ -179,6 +198,19 @@ public struct DeviceProjectsStore: Sendable {
     }
 
     public func isCurrentDeviceLifecycle(_ token: ProjectMutationToken) -> Bool {
+        token.accountEpoch == accountEpoch &&
+            deviceGenerations[token.deviceID, default: 0] == token.deviceGeneration
+    }
+
+    public func captureDeviceLifecycle(deviceID: String) -> ProjectDeviceLifecycleToken {
+        ProjectDeviceLifecycleToken(
+            accountEpoch: accountEpoch,
+            deviceID: deviceID,
+            deviceGeneration: deviceGenerations[deviceID, default: 0]
+        )
+    }
+
+    public func isCurrentDeviceLifecycle(_ token: ProjectDeviceLifecycleToken) -> Bool {
         token.accountEpoch == accountEpoch &&
             deviceGenerations[token.deviceID, default: 0] == token.deviceGeneration
     }
@@ -419,5 +451,365 @@ public struct DeviceProjectsStore: Sendable {
             pendingMutations[deviceID] = queue
         }
         return removed
+    }
+}
+
+/// Lifecycle-guarded coordinator for single-step and multi-step (compound) project mutations
+/// (`ensureProject` -> `updateProject`, `ensureProject` -> `reorderProject` -> `updateSettings`,
+/// `createProject`, `deleteProject`, etc.).
+///
+/// Captures a frozen `(accountEpoch, deviceGeneration)` token at entry and re-verifies BOTH
+/// `DeviceProjectsStore.isCurrentDeviceLifecycle` AND `isDevicePresent` before EVERY write RPC
+/// and before committing results. If invalidated mid-flight, the compound operation aborts
+/// immediately without dispatching any follow-up write RPC.
+@MainActor
+public final class ProjectMutationCoordinator {
+    private let readStore: () -> DeviceProjectsStore
+    private let writeStore: ((inout DeviceProjectsStore) -> Void) -> Void
+    private let isDevicePresent: (String) -> Bool
+    private let onProjectsChanged: (String) -> Void
+
+    public init(
+        readStore: @escaping () -> DeviceProjectsStore,
+        writeStore: @escaping ((inout DeviceProjectsStore) -> Void) -> Void,
+        isDevicePresent: @escaping (String) -> Bool,
+        onProjectsChanged: @escaping (String) -> Void
+    ) {
+        self.readStore = readStore
+        self.writeStore = writeStore
+        self.isDevicePresent = isDevicePresent
+        self.onProjectsChanged = onProjectsChanged
+    }
+
+    public func captureLifecycle(deviceID: String) -> ProjectDeviceLifecycleToken {
+        readStore().captureDeviceLifecycle(deviceID: deviceID)
+    }
+
+    public func isLifecycleCurrent(_ token: ProjectDeviceLifecycleToken) -> Bool {
+        readStore().isCurrentDeviceLifecycle(token) && isDevicePresent(token.deviceID)
+    }
+
+    /// Creates / ensures a project record on `deviceID`.
+    /// Returns `nil` (never the stale `ProjectRecord`) whenever `commitMutation` rejects the token
+    /// or the frozen `(accountEpoch, deviceGeneration)` / device presence is invalidated, so callers
+    /// cannot chain a follow-up write RPC onto an invalidated device or account.
+    @discardableResult
+    public func createProject(
+        deviceID: String,
+        lifecycle: ProjectDeviceLifecycleToken? = nil,
+        performEnsure: () async throws -> ProjectRecord,
+        onCommittedRefresh: (() async -> Void)? = nil
+    ) async throws -> ProjectRecord? {
+        let frozen = lifecycle ?? captureLifecycle(deviceID: deviceID)
+        guard isLifecycleCurrent(frozen) else { return nil }
+
+        var token: ProjectMutationToken?
+        writeStore { token = $0.beginCreate(deviceID: deviceID) }
+        guard let mutationToken = token else { return nil }
+
+        do {
+            let created = try await performEnsure()
+            guard isLifecycleCurrent(frozen) else {
+                rollbackIfPending(mutationToken)
+                return nil
+            }
+            var committed = false
+            writeStore {
+                committed = $0.commitMutation(
+                    mutationToken,
+                    updatedRecord: ProjectsListResponseProjectRecord(projectRecord: created)
+                )
+            }
+            guard committed else {
+                return nil
+            }
+            onProjectsChanged(deviceID)
+            if let onCommittedRefresh {
+                await onCommittedRefresh()
+            }
+            guard isLifecycleCurrent(frozen) else {
+                return nil
+            }
+            return created
+        } catch {
+            rollbackIfPending(mutationToken)
+            if error is CancellationError {
+                throw error
+            }
+            guard isLifecycleCurrent(frozen) else {
+                return nil
+            }
+            throw error
+        }
+    }
+
+    public func ensureProjectID(
+        deviceID: String,
+        existingProjectID: () -> String?,
+        lifecycle: ProjectDeviceLifecycleToken? = nil,
+        performEnsure: () async throws -> ProjectRecord,
+        onCommittedRefresh: (() async -> Void)? = nil
+    ) async throws -> String? {
+        let frozen = lifecycle ?? captureLifecycle(deviceID: deviceID)
+        guard isLifecycleCurrent(frozen) else { return nil }
+        if let existing = existingProjectID() {
+            return existing
+        }
+        guard let created = try await createProject(
+            deviceID: deviceID,
+            lifecycle: frozen,
+            performEnsure: performEnsure,
+            onCommittedRefresh: onCommittedRefresh
+        ) else {
+            return nil
+        }
+        guard isLifecycleCurrent(frozen) else { return nil }
+        return created.id
+    }
+
+    @discardableResult
+    public func updateProject(
+        deviceID: String,
+        projectID: String,
+        name: String? = nil,
+        pinned: Bool? = nil,
+        archived: Bool? = nil,
+        lifecycle: ProjectDeviceLifecycleToken? = nil,
+        performUpdate: () async throws -> ProjectRecord,
+        onCommittedRefresh: (() async -> Void)? = nil
+    ) async throws -> Bool {
+        let frozen = lifecycle ?? captureLifecycle(deviceID: deviceID)
+        guard isLifecycleCurrent(frozen) else { return false }
+
+        var token: ProjectMutationToken?
+        writeStore {
+            token = $0.beginPatch(
+                deviceID: deviceID,
+                projectID: projectID,
+                name: name,
+                pinned: pinned,
+                archived: archived
+            )
+        }
+        guard let mutationToken = token else { return false }
+        onProjectsChanged(deviceID)
+
+        do {
+            let updated = try await performUpdate()
+            guard isLifecycleCurrent(frozen) else {
+                rollbackIfPending(mutationToken)
+                return false
+            }
+            var committed = false
+            writeStore {
+                committed = $0.commitMutation(
+                    mutationToken,
+                    updatedRecord: ProjectsListResponseProjectRecord(projectRecord: updated)
+                )
+            }
+            guard committed else {
+                return false
+            }
+            onProjectsChanged(deviceID)
+            if let onCommittedRefresh {
+                await onCommittedRefresh()
+            }
+            return isLifecycleCurrent(frozen)
+        } catch {
+            rollbackIfPending(mutationToken)
+            if error is CancellationError {
+                throw error
+            }
+            guard isLifecycleCurrent(frozen) else {
+                return false
+            }
+            throw error
+        }
+    }
+
+    /// Compound `ensureProject` (when `projectID == nil`) -> `updateProject` mutation guarded by a
+    /// single frozen `(accountEpoch, deviceGeneration)` token across both steps.
+    @discardableResult
+    public func ensureAndUpdateProject(
+        deviceID: String,
+        projectID: String?,
+        existingProjectID: () -> String?,
+        name: String? = nil,
+        pinned: Bool? = nil,
+        archived: Bool? = nil,
+        lifecycle: ProjectDeviceLifecycleToken? = nil,
+        performEnsure: () async throws -> ProjectRecord,
+        performUpdate: (String) async throws -> ProjectRecord,
+        onCommittedRefresh: (() async -> Void)? = nil
+    ) async throws -> String? {
+        let frozen = lifecycle ?? captureLifecycle(deviceID: deviceID)
+        guard isLifecycleCurrent(frozen) else { return nil }
+
+        let resolvedID: String
+        if let projectID {
+            resolvedID = projectID
+        } else {
+            guard let ensured = try await ensureProjectID(
+                deviceID: deviceID,
+                existingProjectID: existingProjectID,
+                lifecycle: frozen,
+                performEnsure: performEnsure,
+                onCommittedRefresh: onCommittedRefresh
+            ) else {
+                return nil
+            }
+            resolvedID = ensured
+        }
+
+        // Re-verify frozen lifecycle BEFORE dispatching follow-up `updateProject`.
+        guard isLifecycleCurrent(frozen) else { return nil }
+
+        let updated = try await updateProject(
+            deviceID: deviceID,
+            projectID: resolvedID,
+            name: name,
+            pinned: pinned,
+            archived: archived,
+            lifecycle: frozen,
+            performUpdate: { try await performUpdate(resolvedID) },
+            onCommittedRefresh: onCommittedRefresh
+        )
+        guard updated, isLifecycleCurrent(frozen) else { return nil }
+        return resolvedID
+    }
+
+    @discardableResult
+    public func deleteProject(
+        deviceID: String,
+        projectID: String,
+        lifecycle: ProjectDeviceLifecycleToken? = nil,
+        performDelete: () async throws -> Void,
+        onCommittedRefresh: (() async -> Void)? = nil
+    ) async throws -> Bool {
+        let frozen = lifecycle ?? captureLifecycle(deviceID: deviceID)
+        guard isLifecycleCurrent(frozen) else { return false }
+
+        var token: ProjectMutationToken?
+        writeStore {
+            token = $0.beginDelete(deviceID: deviceID, projectID: projectID)
+        }
+        guard let mutationToken = token else { return false }
+        onProjectsChanged(deviceID)
+
+        do {
+            try await performDelete()
+            guard isLifecycleCurrent(frozen) else {
+                rollbackIfPending(mutationToken)
+                return false
+            }
+            var committed = false
+            writeStore { committed = $0.commitMutation(mutationToken) }
+            guard committed else {
+                return false
+            }
+            onProjectsChanged(deviceID)
+            if let onCommittedRefresh {
+                await onCommittedRefresh()
+            }
+            return isLifecycleCurrent(frozen)
+        } catch {
+            rollbackIfPending(mutationToken)
+            if error is CancellationError {
+                throw error
+            }
+            guard isLifecycleCurrent(frozen) else {
+                return false
+            }
+            throw error
+        }
+    }
+
+    /// Compound `ensureProject` (target / prev / next) -> `reorderProject` -> optional follow-up
+    /// (`updateSettings` / refresh) guarded by one frozen `(accountEpoch, deviceGeneration)` token.
+    @discardableResult
+    public func reorderProject(
+        deviceID: String,
+        lifecycle: ProjectDeviceLifecycleToken? = nil,
+        resolveTarget: (ProjectDeviceLifecycleToken) async throws -> String?,
+        resolvePrev: ((ProjectDeviceLifecycleToken) async throws -> String?)? = nil,
+        resolveNext: ((ProjectDeviceLifecycleToken) async throws -> String?)? = nil,
+        performReorder: (String, String?, String?) async throws -> ProjectRecord,
+        afterCommit: ((ProjectDeviceLifecycleToken) async -> Void)? = nil
+    ) async throws -> Bool {
+        let frozen = lifecycle ?? captureLifecycle(deviceID: deviceID)
+        guard isLifecycleCurrent(frozen) else { return false }
+
+        guard let targetID = try await resolveTarget(frozen),
+              isLifecycleCurrent(frozen)
+        else { return false }
+
+        let prevID: String?
+        if let resolvePrev {
+            guard let resolved = try await resolvePrev(frozen),
+                  isLifecycleCurrent(frozen)
+            else { return false }
+            prevID = resolved
+        } else {
+            prevID = nil
+        }
+
+        let nextID: String?
+        if let resolveNext {
+            guard let resolved = try await resolveNext(frozen),
+                  isLifecycleCurrent(frozen)
+            else { return false }
+            nextID = resolved
+        } else {
+            nextID = nil
+        }
+
+        guard isLifecycleCurrent(frozen) else { return false }
+
+        var token: ProjectMutationToken?
+        writeStore {
+            token = $0.beginReorder(deviceID: deviceID, projectID: targetID)
+        }
+        guard let mutationToken = token else { return false }
+
+        do {
+            let reordered = try await performReorder(targetID, prevID, nextID)
+            guard isLifecycleCurrent(frozen) else {
+                rollbackIfPending(mutationToken)
+                return false
+            }
+            var committed = false
+            writeStore {
+                committed = $0.commitMutation(
+                    mutationToken,
+                    updatedRecord: ProjectsListResponseProjectRecord(projectRecord: reordered)
+                )
+            }
+            guard committed else {
+                return false
+            }
+            onProjectsChanged(deviceID)
+            guard isLifecycleCurrent(frozen) else { return false }
+            if let afterCommit {
+                await afterCommit(frozen)
+            }
+            return isLifecycleCurrent(frozen)
+        } catch {
+            rollbackIfPending(mutationToken)
+            if error is CancellationError {
+                throw error
+            }
+            guard isLifecycleCurrent(frozen) else {
+                return false
+            }
+            throw error
+        }
+    }
+
+    private func rollbackIfPending(_ token: ProjectMutationToken) {
+        var rolledBack = false
+        writeStore { rolledBack = $0.rollbackMutation(token) }
+        if rolledBack {
+            onProjectsChanged(token.deviceID)
+        }
     }
 }

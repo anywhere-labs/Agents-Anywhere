@@ -295,4 +295,199 @@ struct DeviceProjectsStoreTests {
         // Unaffected dev-2 stays completely intact.
         #expect(store.projects(for: "dev-2")?.map(\.id) == ["p1"])
     }
+
+    @Test("Compound ensureProject -> updateProject aborts before follow-up RPC on device removal, re-add, or account switch (P2-3)")
+    @MainActor
+    func compoundEnsureThenUpdateAbortsAcrossLifecycleChanges() async throws {
+        func makeRecord(
+            id: String,
+            cwd: String = "/repo/app",
+            name: String = "App",
+            pinned: Bool = false,
+            archived: Bool = false
+        ) -> ProjectRecord {
+            ProjectRecord(
+                id: id,
+                cwd: cwd,
+                name: name,
+                pinned: pinned,
+                sortKey: "a0",
+                archived: archived,
+                manual: true,
+                createdAt: "2026-12-19T09:00:00Z",
+                updatedAt: "2026-12-19T10:00:00Z"
+            )
+        }
+
+        // Case 1: Device removed while `ensureProject` is in flight -> `createProject` returns nil & `updateProject` is NOT dispatched.
+        do {
+            var store = DeviceProjectsStore()
+            var presentDevices: Set<String> = ["dev-1"]
+            let coordinator = ProjectMutationCoordinator(
+                readStore: { store },
+                writeStore: { $0(&store) },
+                isDevicePresent: { presentDevices.contains($0) },
+                onProjectsChanged: { _ in }
+            )
+
+            var ensureCalls = 0
+            var updateCalls = 0
+            var refreshCalls = 0
+            let result = try await coordinator.ensureAndUpdateProject(
+                deviceID: "dev-1",
+                projectID: nil,
+                existingProjectID: { nil },
+                pinned: false,
+                archived: true,
+                performEnsure: {
+                    ensureCalls += 1
+                    // Device is removed mid-flight while `ensureProject` is awaiting network return.
+                    presentDevices.remove("dev-1")
+                    store.clearDevice("dev-1")
+                    return makeRecord(id: "proj-ensured-1")
+                },
+                performUpdate: { _ in
+                    updateCalls += 1
+                    return makeRecord(id: "proj-ensured-1", pinned: false, archived: true)
+                },
+                onCommittedRefresh: {
+                    refreshCalls += 1
+                }
+            )
+
+            #expect(result == nil)
+            #expect(ensureCalls == 1)
+            #expect(updateCalls == 0, "Follow-up updateProject MUST NOT be dispatched after device removal")
+            #expect(refreshCalls == 0)
+            #expect(store.projects(for: "dev-1") == nil)
+        }
+
+        // Case 2: Account switched (`resetAll`) while `ensureProject` is in flight -> `updateProject` is NOT dispatched.
+        do {
+            var store = DeviceProjectsStore()
+            let presentDevices: Set<String> = ["dev-1"]
+            let coordinator = ProjectMutationCoordinator(
+                readStore: { store },
+                writeStore: { $0(&store) },
+                isDevicePresent: { presentDevices.contains($0) },
+                onProjectsChanged: { _ in }
+            )
+
+            var updateCalls = 0
+            let result = try await coordinator.ensureAndUpdateProject(
+                deviceID: "dev-1",
+                projectID: nil,
+                existingProjectID: { nil },
+                name: "Renamed",
+                performEnsure: {
+                    // User switches accounts mid-flight (even if same device ID exists in new workspace).
+                    store.resetAll()
+                    return makeRecord(id: "proj-ensured-2")
+                },
+                performUpdate: { _ in
+                    updateCalls += 1
+                    return makeRecord(id: "proj-ensured-2", name: "Renamed")
+                }
+            )
+
+            #expect(result == nil)
+            #expect(updateCalls == 0, "Follow-up updateProject MUST NOT be dispatched after account switch")
+            #expect(store.projects(for: "dev-1") == nil)
+        }
+
+        // Case 3: Device removed AND immediately re-paired (same ID still present, generation bumped)
+        // while `ensureProject` is in flight -> `createProject` returns nil & `updateProject` is NOT dispatched.
+        do {
+            var store = DeviceProjectsStore()
+            let presentDevices: Set<String> = ["dev-1"]
+            let coordinator = ProjectMutationCoordinator(
+                readStore: { store },
+                writeStore: { $0(&store) },
+                isDevicePresent: { presentDevices.contains($0) },
+                onProjectsChanged: { _ in }
+            )
+
+            let created = try await coordinator.createProject(
+                deviceID: "dev-1",
+                performEnsure: {
+                    // Device removed and re-added with a fresh lifecycle generation while ensure is in flight.
+                    store.clearDevice("dev-1")
+                    let freshSeed = store.beginRefresh(deviceID: "dev-1")
+                    store.applyRefreshSnapshot(freshSeed, projects: [makeProject(id: "p-fresh", name: "Fresh")])
+                    return makeRecord(id: "proj-stale-3")
+                }
+            )
+            #expect(created == nil, "createProject MUST return nil when commitMutation rejects stale generation")
+            #expect(store.projects(for: "dev-1")?.map(\.id) == ["p-fresh"])
+        }
+
+        // Case 4: `reorderProject` aborts mid-sequence after device removal -> skips remaining ensures, reorder, and updateSettings.
+        do {
+            var store = DeviceProjectsStore()
+            var presentDevices: Set<String> = ["dev-1"]
+            let coordinator = ProjectMutationCoordinator(
+                readStore: { store },
+                writeStore: { $0(&store) },
+                isDevicePresent: { presentDevices.contains($0) },
+                onProjectsChanged: { _ in }
+            )
+
+            var prevCalls = 0
+            var reorderCalls = 0
+            var settingsCalls = 0
+            let ok = try await coordinator.reorderProject(
+                deviceID: "dev-1",
+                resolveTarget: { _ in
+                    presentDevices.remove("dev-1")
+                    store.clearDevice("dev-1")
+                    return "p-target"
+                },
+                resolvePrev: { _ in
+                    prevCalls += 1
+                    return "p-prev"
+                },
+                performReorder: { _, _, _ in
+                    reorderCalls += 1
+                    return makeRecord(id: "p-target")
+                },
+                afterCommit: { _ in
+                    settingsCalls += 1
+                }
+            )
+            #expect(!ok)
+            #expect(prevCalls == 0)
+            #expect(reorderCalls == 0)
+            #expect(settingsCalls == 0)
+        }
+
+        // Case 5: Happy path with unchanged lifecycle commits both `ensureProject` and follow-up `updateProject`.
+        do {
+            var store = DeviceProjectsStore()
+            let presentDevices: Set<String> = ["dev-1"]
+            let coordinator = ProjectMutationCoordinator(
+                readStore: { store },
+                writeStore: { $0(&store) },
+                isDevicePresent: { presentDevices.contains($0) },
+                onProjectsChanged: { _ in }
+            )
+
+            var updateCalls = 0
+            let resolvedID = try await coordinator.ensureAndUpdateProject(
+                deviceID: "dev-1",
+                projectID: nil,
+                existingProjectID: { nil },
+                pinned: false,
+                archived: true,
+                performEnsure: { makeRecord(id: "proj-live") },
+                performUpdate: { pid in
+                    updateCalls += 1
+                    #expect(pid == "proj-live")
+                    return makeRecord(id: pid, pinned: false, archived: true)
+                }
+            )
+            #expect(resolvedID == "proj-live")
+            #expect(updateCalls == 1)
+            #expect(store.projects(for: "dev-1")?.first(where: { $0.id == "proj-live" })?.archived == true)
+        }
+    }
 }
