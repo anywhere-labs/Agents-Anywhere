@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import secrets
+import time
 from collections.abc import Sequence
 from typing import Any
 
 from sqlalchemy import and_, delete, func, insert, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from aa_control.core.drive import drive_parent
+from aa_control.core.errors import ForbiddenError
 from aa_control.core.utc import utc_now_iso
 from aa_control.infra.db import schema
 from aa_control.infra.db.repos.drive_fs import (
@@ -49,6 +53,35 @@ def _to_drive_share_link(row: Any) -> DriveShareLinkRow:
         last_downloaded_at=row["last_downloaded_at"],
         revoked_at=row["revoked_at"],
         created_at=str(row["created_at"]),
+    )
+
+
+async def _query_drive_usage(conn: AsyncConnection, user_id: str, now_ts: int) -> DriveUsageSnapshot:
+    ready_row = (
+        await conn.execute(
+            select(
+                func.coalesce(func.sum(schema.drive_files.c.size_bytes), 0),
+                func.count(),
+            ).where(
+                schema.drive_files.c.user_id == user_id,
+                schema.drive_files.c.status == "ready",
+                schema.drive_files.c.expires_at > now_ts,
+            )
+        )
+    ).one()
+    pending_bytes = (
+        await conn.execute(
+            select(func.coalesce(func.sum(schema.drive_files.c.size_bytes), 0)).where(
+                schema.drive_files.c.user_id == user_id,
+                schema.drive_files.c.status == "pending",
+                schema.drive_files.c.upload_expires_at > now_ts,
+            )
+        )
+    ).scalar_one()
+    return DriveUsageSnapshot(
+        used_bytes=int(ready_row[0]),
+        reserved_bytes=int(pending_bytes),
+        file_count=int(ready_row[1]),
     )
 
 
@@ -115,34 +148,16 @@ class DriveRepoMixin(DriveFilesystemRepoMixin):
             )
             return res.rowcount > 0
 
+    def _get_non_pg_drive_lock(self) -> asyncio.Lock:
+        lock: asyncio.Lock | None = getattr(self, "_non_pg_drive_lock", None)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._non_pg_drive_lock = lock
+        return lock
+
     async def get_drive_usage(self, user_id: str, *, now_ts: int) -> DriveUsageSnapshot:
         async with self._engine.connect() as conn:
-            ready_row = (
-                await conn.execute(
-                    select(
-                        func.coalesce(func.sum(schema.drive_files.c.size_bytes), 0),
-                        func.count(),
-                    ).where(
-                        schema.drive_files.c.user_id == user_id,
-                        schema.drive_files.c.status == "ready",
-                        schema.drive_files.c.expires_at > now_ts,
-                    )
-                )
-            ).one()
-            pending_bytes = (
-                await conn.execute(
-                    select(func.coalesce(func.sum(schema.drive_files.c.size_bytes), 0)).where(
-                        schema.drive_files.c.user_id == user_id,
-                        schema.drive_files.c.status == "pending",
-                        schema.drive_files.c.upload_expires_at > now_ts,
-                    )
-                )
-            ).scalar_one()
-            return DriveUsageSnapshot(
-                used_bytes=int(ready_row[0]),
-                reserved_bytes=int(pending_bytes),
-                file_count=int(ready_row[1]),
-            )
+            return await _query_drive_usage(conn, user_id, now_ts)
 
     async def create_drive_file(
         self,
@@ -166,42 +181,63 @@ class DriveRepoMixin(DriveFilesystemRepoMixin):
         ttl_seconds: int,
         upload_expires_at: int,
         expires_at: int,
+        quota_bytes: int | None = None,
+        now_ts: int | None = None,
     ) -> DriveFileRow:
+        effective_now = now_ts if now_ts is not None else int(time.time())
         now = utc_now_iso()
-        async with self._engine.begin() as conn:
-            await conn.execute(
-                insert(schema.drive_files).values(
-                    id=file_id,
-                    user_id=user_id,
-                    purpose=purpose,
-                    status="pending",
-                    object_key=object_key,
-                    size_bytes=size_bytes,
-                    sha256=sha256,
-                    etag=None,
-                    filename=filename,
-                    mime_type=mime_type,
-                    vfs_path=vfs_path,
-                    path=path,
-                    parent_path=drive_parent(path),
-                    on_conflict=on_conflict,
-                    encryption_mode=encryption_mode,
-                    encryption_nonce=encryption_nonce,
-                    encryption_key_version=encryption_key_version,
-                    encrypted_meta=encrypted_meta,
-                    source_device_id=source_device_id,
-                    ttl_seconds=ttl_seconds,
-                    upload_expires_at=upload_expires_at,
-                    expires_at=expires_at,
-                    created_at=now,
-                    completed_at=None,
-                    updated_at=now,
+
+        async def _reserve_and_insert() -> DriveFileRow:
+            async with self._engine.begin() as conn:
+                # Serialize per-account quota check + pending row insertion across workers on PostgreSQL
+                # via the shared per-account transaction-scoped advisory lock (pg_advisory_xact_lock).
+                await _DriveNamespace(conn, user_id, effective_now).lock()
+                if quota_bytes is not None:
+                    usage = await _query_drive_usage(conn, user_id, effective_now)
+                    if (usage.used_bytes + usage.reserved_bytes + size_bytes) > quota_bytes:
+                        raise ForbiddenError(
+                            f"cloud drive quota exceeded ({quota_bytes} bytes allowed)",
+                            code="drive_quota_exceeded",
+                        )
+                await conn.execute(
+                    insert(schema.drive_files).values(
+                        id=file_id,
+                        user_id=user_id,
+                        purpose=purpose,
+                        status="pending",
+                        object_key=object_key,
+                        size_bytes=size_bytes,
+                        sha256=sha256,
+                        etag=None,
+                        filename=filename,
+                        mime_type=mime_type,
+                        vfs_path=vfs_path,
+                        path=path,
+                        parent_path=drive_parent(path),
+                        on_conflict=on_conflict,
+                        encryption_mode=encryption_mode,
+                        encryption_nonce=encryption_nonce,
+                        encryption_key_version=encryption_key_version,
+                        encrypted_meta=encrypted_meta,
+                        source_device_id=source_device_id,
+                        ttl_seconds=ttl_seconds,
+                        upload_expires_at=upload_expires_at,
+                        expires_at=expires_at,
+                        created_at=now,
+                        completed_at=None,
+                        updated_at=now,
+                    )
                 )
-            )
-            row = (
-                await conn.execute(select(schema.drive_files).where(schema.drive_files.c.id == file_id))
-            ).mappings().one()
-            return _to_drive_file(row)
+                row = (
+                    await conn.execute(select(schema.drive_files).where(schema.drive_files.c.id == file_id))
+                ).mappings().one()
+                return _to_drive_file(row)
+
+        if self._engine.dialect.name == "postgresql":
+            return await _reserve_and_insert()
+        # Non-PostgreSQL fallback (in-memory SQLite unit tests): serialize check-then-insert per repo.
+        async with self._get_non_pg_drive_lock():
+            return await _reserve_and_insert()
 
     async def get_drive_file(self, file_id: str) -> DriveFileRow | None:
         async with self._engine.connect() as conn:

@@ -507,23 +507,11 @@ class DriveService:
                 f"ttl_seconds {ttl_seconds} exceeds maximum allowed ({policy.max_ttl_seconds} seconds)"
             )
 
-        usage = await self._repo.get_drive_usage(caller.user_id, now_ts=now)
-        if policy.quota_bytes is not None and (usage.used_bytes + usage.reserved_bytes + req.size_bytes) > policy.quota_bytes:
-            raise ForbiddenError(
-                f"cloud drive quota exceeded ({policy.quota_bytes} bytes allowed)",
-                code="drive_quota_exceeded",
-            )
-
-        # 4. Reserve pending metadata row and issue SigV4 presigned PUT URL (signed Content-Length).
+        # 4. Atomically enforce quota and reserve the pending metadata row inside a single DB transaction,
+        # then issue the SigV4 presigned PUT URL outside the DB transaction/lock.
         object_key = store.build_object_key(user_id=caller.user_id, purpose=req.purpose, file_id=file_id)
         upload_ttl = self._settings.drive.upload_url_ttl_seconds
         upload_content_type = mime_type if req.encryption_mode == "none" else "application/octet-stream"
-        upload_target = await store.presign_upload(
-            object_key=object_key,
-            size_bytes=req.size_bytes,
-            content_type=upload_content_type,
-            expires_seconds=upload_ttl,
-        )
         row = await self._repo.create_drive_file(
             file_id=file_id,
             user_id=caller.user_id,
@@ -544,7 +532,22 @@ class DriveService:
             ttl_seconds=ttl_seconds,
             upload_expires_at=now + upload_ttl,
             expires_at=now + ttl_seconds,
+            quota_bytes=policy.quota_bytes,
+            now_ts=now,
         )
+        try:
+            upload_target = await store.presign_upload(
+                object_key=object_key,
+                size_bytes=req.size_bytes,
+                content_type=upload_content_type,
+                expires_seconds=upload_ttl,
+            )
+        except Exception:
+            try:
+                await self._repo.delete_drive_file(row.id)
+            except Exception:  # noqa: BLE001
+                logger.warning("failed to release pending drive reservation {} after presign failure", row.id)
+            raise
         await self._seed_transfer_record(caller=caller, req=req, row=row)
         return CreateDriveUploadResponse(file=_file_view(row), upload=upload_target)
 
