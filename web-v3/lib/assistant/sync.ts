@@ -69,6 +69,8 @@ export interface AssistantSyncContext {
     keyVersion: number | null
     dekEpoch: number | null
   }
+  /** Optional ownership/tombstone guard checked before cloud push & post-push local write. */
+  isConversationWritable?: (conversationId: string) => boolean
 }
 
 export function newConversationId(): string {
@@ -115,11 +117,15 @@ export async function pushConversationToCloud(
   ctx: AssistantSyncContext,
   conv: LocalAssistantConversation
 ): Promise<LocalAssistantConversation> {
-  // Never push empty placeholder conversations to cloud storage.
+  // Never push empty placeholder conversations or deleted/stale conversations to cloud storage.
   if (!conv.messages || conv.messages.length === 0) return conv
+  const isWritable = () => !ctx.isConversationWritable || ctx.isConversationWritable(conv.id)
+  if (!isWritable()) return conv
   const token = await ctx.getAccessToken()
+  if (!isWritable()) return conv
   const enc = ctx.getEncryption()
   const hash = await computeConversationHash(conv.title, conv.messages, conv.settings)
+  if (!isWritable()) return conv
 
   let body: Record<string, unknown>
   if (enc.enabled) {
@@ -155,6 +161,7 @@ export async function pushConversationToCloud(
     }
   }
 
+  if (!isWritable()) return conv
   await putAssistantConversation(ctx.serverUrl, token, conv.id, body)
   const synced: LocalAssistantConversation = {
     ...conv,
@@ -162,7 +169,7 @@ export async function pushConversationToCloud(
     syncedHash: hash,
     encrypted: enc.enabled,
   }
-  await vault.saveAssistantConversation(synced)
+  await vault.saveAssistantConversation(synced, { shouldWrite: isWritable })
   return synced
 }
 

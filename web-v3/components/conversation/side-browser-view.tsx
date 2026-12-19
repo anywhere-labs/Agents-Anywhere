@@ -68,6 +68,11 @@ import {
 } from "@/lib/workbench/port-range"
 import { resolvePreviewOpenUrl } from "@/lib/workbench/preview-auth"
 import {
+  applyPreviewWatchEvent,
+  createPreviewWatchState,
+  type PreviewWatchState,
+} from "@/lib/workbench/preview-events"
+import {
   buildPreviewUrlWithPath,
   displayBrowserHost,
   extractLoopbackPort,
@@ -275,7 +280,8 @@ export function SideBrowserView({
   const [portsError, setPortsError] = useState<string | null>(null)
   const [portsUnsupported, setPortsUnsupported] = useState(false)
 
-  const [activePreviews, setActivePreviews] = useState<PreviewInfo[]>([])
+  const [previewState, setPreviewState] = useState<PreviewWatchState>(() => createPreviewWatchState())
+  const activePreviews = previewState.previews
   const [previewsLoading, setPreviewsLoading] = useState(frpAvailable)
   const [previewsError, setPreviewsError] = useState<string | null>(null)
   const [connectingPort, setConnectingPort] = useState<number | null>(null)
@@ -386,7 +392,7 @@ export function SideBrowserView({
   // Watch active FRP previews while on the start page (or when loaded on Web so we can match private previews).
   const reloadPreviews = useCallback(async () => {
     if (!tunnelManager || !device || !frpAvailable) {
-      setActivePreviews([])
+      setPreviewState(createPreviewWatchState())
       setPreviewsLoading(false)
       setPreviewsError(null)
       return
@@ -395,7 +401,9 @@ export function SideBrowserView({
     setPreviewsError(null)
     try {
       const res = await tunnelManager.listPreviews(device)
-      setActivePreviews(res.previews)
+      setPreviewState((prev) =>
+        applyPreviewWatchEvent(prev, { type: "snapshot", previews: res.previews }, { updateStrategy: "in_place" })
+      )
     } catch (err) {
       setPreviewsError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -406,41 +414,26 @@ export function SideBrowserView({
   useEffect(() => {
     if (!tunnelManager || !device || !frpAvailable || !active) {
       if (!frpAvailable) {
-        setActivePreviews([])
+        setPreviewState(createPreviewWatchState())
         setPreviewsLoading(false)
         setPreviewsError(null)
       }
       return
     }
     const abort = new AbortController()
+    setPreviewState(createPreviewWatchState())
     setPreviewsLoading(true)
     setPreviewsError(null)
     ;(async () => {
       try {
         for await (const ev of tunnelManager.watchPreviews(device, abort.signal)) {
           if (abort.signal.aborted) break
+          setPreviewState((prev) =>
+            applyPreviewWatchEvent(prev, ev, { updateStrategy: "in_place" })
+          )
           if (ev.type === "snapshot" && ev.previews) {
-            setActivePreviews(ev.previews)
             setPreviewsLoading(false)
             setPreviewsError(null)
-          } else if ((ev.type === "opened" || ev.type === "updated") && ev.preview) {
-            setActivePreviews((prev) => {
-              const idx = prev.findIndex((p) => p.preview_id === ev.preview!.preview_id)
-              if (idx < 0) return [ev.preview!, ...prev]
-              const next = prev.slice()
-              next[idx] = ev.preview!
-              return next
-            })
-          } else if (ev.type === "closed" && ev.preview_id) {
-            setActivePreviews((prev) => prev.filter((p) => p.preview_id !== ev.preview_id))
-          } else if (ev.type === "error" && ev.preview_id) {
-            setActivePreviews((prev) =>
-              prev.map((p) =>
-                p.preview_id === ev.preview_id
-                  ? { ...p, status: "error", error: ev.error || "Preview error" }
-                  : p
-              )
-            )
           }
         }
       } catch {
@@ -874,10 +867,9 @@ export function SideBrowserView({
         if (opts?.sourceUrl) {
           autoOpenedLoopbackKeyRef.current = `${opts.sourceUrl}::${created.preview_id}::${created.url}`
         }
-        setActivePreviews((prev) => [
-          created,
-          ...prev.filter((p) => p.preview_id !== created.preview_id),
-        ])
+        setPreviewState((prev) =>
+          applyPreviewWatchEvent(prev, { type: "opened", preview: created }, { updateStrategy: "in_place" })
+        )
         await openPreviewInBrowser(created, opts)
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
@@ -917,10 +909,9 @@ export function SideBrowserView({
           visibility: "private",
           ...(p.process_name ? { title: `${p.process_name} :${p.port}` } : {}),
         })
-        setActivePreviews((prev) => [
-          created,
-          ...prev.filter((item) => item.preview_id !== created.preview_id),
-        ])
+        setPreviewState((prev) =>
+          applyPreviewWatchEvent(prev, { type: "opened", preview: created }, { updateStrategy: "in_place" })
+        )
         toast.success(t("previews.opened"))
       } catch (err) {
         toast.error(err instanceof Error ? err.message : String(err))
@@ -946,10 +937,9 @@ export function SideBrowserView({
         visibility: frpVisibility,
         ...(frpTitleInput.trim() ? { title: frpTitleInput.trim() } : {}),
       })
-      setActivePreviews((prev) => [
-        created,
-        ...prev.filter((item) => item.preview_id !== created.preview_id),
-      ])
+      setPreviewState((prev) =>
+        applyPreviewWatchEvent(prev, { type: "opened", preview: created }, { updateStrategy: "in_place" })
+      )
       setFrpPortInput("")
       setFrpTitleInput("")
       setShowAddFrp(false)
@@ -965,7 +955,7 @@ export function SideBrowserView({
     if (!tunnelManager || !device) return
     try {
       await tunnelManager.closePreview(device, previewId)
-      setActivePreviews((prev) => prev.filter((p) => p.preview_id !== previewId))
+      setPreviewState((prev) => applyPreviewWatchEvent(prev, { type: "closed", preview_id: previewId }))
       toast.success(t("previews.closed"))
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))

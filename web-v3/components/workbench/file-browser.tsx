@@ -96,6 +96,10 @@ import { useOptionalWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceRecord, ListDirsResult, ReadFileResult } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 import {
+  runGuardedSubdirExpand,
+  SubdirLoadGuard,
+} from "@/lib/workbench/file-browser-tree-guard"
+import {
   classifyPreviewFile,
   HTML_EXT,
   IMAGE_EXT,
@@ -1393,10 +1397,24 @@ export function FileBrowser({
   const expandedRef = useRef(expanded)
   const rootRef = useRef<string | null>(null)
   const loadSeqRef = useRef(0)
+  const subdirGuardRef = useRef<SubdirLoadGuard>(
+    new SubdirLoadGuard({
+      showHidden: false,
+      deviceId: device?.id ?? null,
+      rootPath: null,
+    })
+  )
   const setOpenDirs = (next: ReadonlySet<string>) => {
     expandedRef.current = next
     setExpanded(next)
   }
+
+  // Invalidate active subdirectory requests whenever device changes.
+  useEffect(() => {
+    if (subdirGuardRef.current.syncContext({ deviceId: device?.id ?? null })) {
+      setPending(new Set())
+    }
+  }, [device?.id])
 
   const readDir = useCallback(
     async (dir: string | undefined, hidden: boolean) => {
@@ -1416,6 +1434,12 @@ export function FileBrowser({
       if (!tunnelManager || !device || device.presence !== "online") return
       const seq = ++loadSeqRef.current
       const effectiveHidden = hidden ?? showHiddenRef.current
+      subdirGuardRef.current.syncContext({
+        showHidden: effectiveHidden,
+        deviceId: device.id,
+      })
+      subdirGuardRef.current.invalidateAll()
+      setPending(new Set())
       setLoading(true)
       setError(null)
       setMissingPath(null)
@@ -1424,6 +1448,12 @@ export function FileBrowser({
         if (seq !== loadSeqRef.current) return
         if (res.path !== rootRef.current) {
           rootRef.current = res.path
+          subdirGuardRef.current.syncContext({
+            showHidden: effectiveHidden,
+            deviceId: device.id,
+            rootPath: res.path,
+          })
+          setPending(new Set())
           expandedRef.current = new Set()
           setExpanded(expandedRef.current)
           setChildren({})
@@ -1469,29 +1499,50 @@ export function FileBrowser({
 
   const toggleDir = async (path: string) => {
     if (expandedRef.current.has(path)) {
+      subdirGuardRef.current.invalidatePath(path)
+      setPending((cur) => {
+        if (!cur.has(path)) return cur
+        const next = new Set(cur)
+        next.delete(path)
+        return next
+      })
       const next = new Set(expandedRef.current)
       next.delete(path)
       setOpenDirs(next)
       return
     }
     if (!tunnelManager || !device) return
+    subdirGuardRef.current.syncContext({
+      showHidden: showHiddenRef.current,
+      deviceId: device.id,
+      rootPath: rootRef.current,
+    })
     setOpenDirs(new Set(expandedRef.current).add(path))
-    setPending((cur) => new Set(cur).add(path))
-    try {
-      const res = await readDir(path, showHiddenRef.current)
-      setChildren((cur) => ({ ...cur, [path]: res.entries }))
-    } catch (err) {
-      const next = new Set(expandedRef.current)
-      next.delete(path)
-      setOpenDirs(next)
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setPending((cur) => {
-        const next = new Set(cur)
-        next.delete(path)
-        return next
-      })
-    }
+    await runGuardedSubdirExpand({
+      guard: subdirGuardRef.current,
+      path,
+      readDir: (dirPath, hidden) => readDir(dirPath, hidden),
+      onStartLoading: (dirPath) => {
+        setPending((cur) => new Set(cur).add(dirPath))
+      },
+      onCommitEntries: (dirPath, entries) => {
+        setChildren((cur) => ({ ...cur, [dirPath]: entries }))
+      },
+      onError: (dirPath, err) => {
+        const next = new Set(expandedRef.current)
+        next.delete(dirPath)
+        setOpenDirs(next)
+        setError(err instanceof Error ? err.message : String(err))
+      },
+      onClearLoading: (dirPath) => {
+        setPending((cur) => {
+          if (!cur.has(dirPath)) return cur
+          const next = new Set(cur)
+          next.delete(dirPath)
+          return next
+        })
+      },
+    })
   }
 
   const refreshBrowser = useCallback(() => {
@@ -1994,6 +2045,8 @@ export function FileBrowser({
           onClick={() => {
             const next = !showHidden
             showHiddenRef.current = next
+            subdirGuardRef.current.syncContext({ showHidden: next })
+            setPending(new Set())
             setShowHidden(next)
             void load(listing?.path ?? missingPath ?? initialPath, next)
           }}
