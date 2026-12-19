@@ -133,6 +133,23 @@ test("resolveDataDir and normalizeCliServerUrl isolate alpha from release", () =
     resolveDataDir("/tmp/custom-aa-dir", { AA_CHANNEL: "alpha" }, { alpha: true }),
     path.resolve("/tmp/custom-aa-dir"),
   );
+  // Inherited opposite-channel default AA_CONNECTOR_DATA_DIR must be ignored so Stable terminals never hijack Alpha.
+  assert.equal(
+    resolveDataDir(
+      undefined,
+      { AA_CONNECTOR_DATA_DIR: path.join(home, ".agents-anywhere", "connector-v3") },
+      { alpha: true },
+    ),
+    path.join(home, ".agents-anywhere-alpha", "connector-v3"),
+  );
+  assert.equal(
+    resolveDataDir(
+      undefined,
+      { AA_CONNECTOR_DATA_DIR: path.join(home, ".agents-anywhere-alpha", "connector-v3") },
+      { channel: "release" },
+    ),
+    path.join(home, ".agents-anywhere", "connector-v3"),
+  );
 
   assert.equal(
     normalizeCliServerUrl("alpha.agents-anywhere.com"),

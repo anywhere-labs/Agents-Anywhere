@@ -52,21 +52,44 @@ func ResolveDataDir(flagOverride string, envLookup func(string) string, homeDir 
 	return ResolveDataDirForChannel(flagOverride, ch, envLookup, homeDir)
 }
 
+func sameCleanPath(a, b string) bool {
+	ca := filepath.Clean(a)
+	cb := filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
+}
+
 // ResolveDataDirForChannel resolves the Connector data directory for an explicit channel.
 func ResolveDataDirForChannel(flagOverride string, channel string, envLookup func(string) string, homeDir string) string {
 	if v := strings.TrimSpace(flagOverride); v != "" {
 		return ExpandHome(v, homeDir)
 	}
-	if envLookup != nil {
-		if v := strings.TrimSpace(envLookup("AA_CONNECTOR_DATA_DIR")); v != "" {
-			return ExpandHome(v, homeDir)
-		}
-	}
 	ch := strings.TrimSpace(channel)
 	if ch == "" {
 		ch = ResolveChannel(false, lookupEnvBool(envLookup))
 	}
-	return filepath.Join(ResolveHomeDir(homeDir), DotDirName(ch), "connector-v3")
+	home := ResolveHomeDir(homeDir)
+	if envLookup != nil {
+		if ch == "alpha" {
+			if v := strings.TrimSpace(envLookup("AA_ALPHA_CONNECTOR_DATA_DIR")); v != "" {
+				return ExpandHome(v, homeDir)
+			}
+		}
+		if v := strings.TrimSpace(envLookup("AA_CONNECTOR_DATA_DIR")); v != "" {
+			expanded := ExpandHome(v, homeDir)
+			opposite := "alpha"
+			if ch == "alpha" {
+				opposite = "release"
+			}
+			oppositeDefault := filepath.Join(home, DotDirName(opposite), "connector-v3")
+			if !sameCleanPath(expanded, oppositeDefault) {
+				return expanded
+			}
+		}
+	}
+	return filepath.Join(home, DotDirName(ch), "connector-v3")
 }
 
 // ExpandHome replaces a leading ~ or ~/ with homeDir.

@@ -76,3 +76,33 @@ export function resolveDefaultCloudServerUrl(opts?: {
   const channel = opts?.channel ?? DEFAULT_WEB_CHANNEL
   return channel === "alpha" ? ALPHA_CLOUD_SERVER_URL : RELEASE_CLOUD_SERVER_URL
 }
+
+export function resolveClientAppChannel(opts?: {
+  serverUrl?: string | null
+  serverChannel?: AppChannel | null
+  desktopChannel?: string | null
+  channelOverride?: AppChannel
+}): AppChannel {
+  if (opts?.channelOverride) return opts.channelOverride
+  const desktopChannel =
+    opts?.desktopChannel ??
+    (typeof window !== "undefined"
+      ? (window as { aaDesktop?: { channel?: string } }).aaDesktop?.channel
+      : undefined)
+  const browserHostname = typeof window !== "undefined" ? window.location.hostname : undefined
+  const serverHostname = extractHostnameFromUrl(opts?.serverUrl)
+  if (
+    resolveAppChannel({
+      envChannel: process.env.NEXT_PUBLIC_AA_CHANNEL,
+      hostname: browserHostname,
+      desktopChannel,
+      serverChannel: opts?.serverChannel,
+    }) === "alpha"
+  ) {
+    return "alpha"
+  }
+  if (serverHostname && resolveAppChannel({ hostname: serverHostname }) === "alpha") {
+    return "alpha"
+  }
+  return "release"
+}

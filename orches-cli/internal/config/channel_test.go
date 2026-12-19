@@ -103,4 +103,23 @@ func TestResolveDataDirIsolation(t *testing.T) {
 	if got := ResolveDataDir("", overrideEnv, home); got != filepath.Join(home, "custom-aa-data") {
 		t.Fatalf("AA_CONNECTOR_DATA_DIR override: got %q", got)
 	}
+	// Inherited opposite-channel default AA_CONNECTOR_DATA_DIR must not contaminate the active channel.
+	staleReleaseDirEnv := func(k string) string {
+		if k == "AA_CONNECTOR_DATA_DIR" {
+			return wantRelease
+		}
+		return ""
+	}
+	if got := ResolveDataDirForChannel("", "alpha", staleReleaseDirEnv, home); got != wantAlpha {
+		t.Fatalf("alpha must ignore inherited release default AA_CONNECTOR_DATA_DIR: want %q, got %q", wantAlpha, got)
+	}
+	staleAlphaDirEnv := func(k string) string {
+		if k == "AA_CONNECTOR_DATA_DIR" {
+			return wantAlpha
+		}
+		return ""
+	}
+	if got := ResolveDataDirForChannel("", "release", staleAlphaDirEnv, home); got != wantRelease {
+		t.Fatalf("release must ignore inherited alpha default AA_CONNECTOR_DATA_DIR: want %q, got %q", wantRelease, got)
+	}
 }

@@ -726,8 +726,6 @@ export const zhCN: Messages = {
   "settings.about.appName": "Agents Anywhere",
   "settings.about.tagline": "你的跨设备 Agent 工作台。",
   "channel.alphaBadge": "Alpha",
-  "channel.alphaNotice": "Alpha 测试版 · 仅供测试，不承诺稳定性与可用性",
-  "channel.alphaBannerDismiss": "暂时收起 Alpha 测试提示",
   "settings.about.linksTitle": "相关链接与条款",
   "settings.about.sourceCode": "开源代码",
   "settings.about.feedback": "反馈问题",

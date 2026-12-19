@@ -22,22 +22,6 @@ struct SettingsAboutPage: View {
 
     var body: some View {
         WebAlignedList {
-            if AppChannelConfig.current.isAlpha {
-                Section {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(AppChannelConfig.current.displayName)
-                            .font(.subheadline.weight(.semibold))
-                        Text("你正在使用独立安装的 Alpha 测试版，用于提前体验新功能。数据与正式版隔离保存，稳定性可能不如正式版。")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(.vertical, 2)
-                } header: {
-                    Text("Alpha 测试通道")
-                }
-            }
-
             Section {
                 LabeledContent("当前版本") {
                     Text("v\(updateState.currentVersion)")
