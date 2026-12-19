@@ -1684,17 +1684,11 @@ test("Round-2 P2-3: manual restart/start supersedes in-flight DSH auto-reconnect
     }
     const spawns: SpawnRecord[] = [];
     let holdNextProbe = false;
-    let probeReached!: () => void;
-    let probeReachedP = new Promise<void>((r) => {
-      probeReached = r;
-    });
+    let probeReached = false;
     const probeGate: { release: (() => void) | null } = { release: null };
 
     let holdAutoReconnectFactory = false;
-    let factoryReached!: () => void;
-    let factoryReachedP = new Promise<void>((r) => {
-      factoryReached = r;
-    });
+    let factoryReached = false;
 
     const handlerFactory: AgentHandlerFactory = async ({ spec, dshAutoStart, signal }) => {
       const exitListeners = new Set<(reason: string) => void>();
@@ -1710,7 +1704,7 @@ test("Round-2 P2-3: manual restart/start supersedes in-flight DSH auto-reconnect
 
       if (holdAutoReconnectFactory && dshAutoStart === false) {
         holdAutoReconnectFactory = false;
-        factoryReached();
+        factoryReached = true;
         // Simulate an in-flight auto-reconnect that rejects when aborted by a superseding manual start.
         await new Promise<void>((_resolve, reject) => {
           const onAbort = () => reject(new AapError("cancelled", "aborted by superseding start"));
@@ -1746,7 +1740,7 @@ test("Round-2 P2-3: manual restart/start supersedes in-flight DSH auto-reconnect
       probeBinary: async () => {
         if (holdNextProbe) {
           holdNextProbe = false;
-          probeReached();
+          probeReached = true;
           await new Promise<void>((resolve) => {
             probeGate.release = resolve;
           });
@@ -1766,11 +1760,9 @@ test("Round-2 P2-3: manual restart/start supersedes in-flight DSH auto-reconnect
     // Trigger Race 1A: auto-reconnect enters resolveSpec() and pauses inside probeBinary.
     cdb1.invalidateAgentsScan();
     holdNextProbe = true;
-    probeReachedP = new Promise<void>((r) => {
-      probeReached = r;
-    });
+    probeReached = false;
     spawns[0]!.fireExit("plugin reload");
-    await probeReachedP;
+    assert.equal(await waitUntil(() => probeReached), true, "auto-reconnect must enter probeBinary");
 
     // While auto-reconnect (dshAutoStart: false) is awaiting resolveSpec(), user clicks manual Restart!
     const restartP = hub.restartAgent("dsh");
@@ -1788,11 +1780,9 @@ test("Round-2 P2-3: manual restart/start supersedes in-flight DSH auto-reconnect
     // Trigger Race 1B: auto-reconnect advances INTO handlerFactory with dshAutoStart: false;
     // user calls ensureStarted("dsh") -> must abort the background attempt and start fresh with dshAutoStart: true!
     holdAutoReconnectFactory = true;
-    factoryReachedP = new Promise<void>((r) => {
-      factoryReached = r;
-    });
+    factoryReached = false;
     spawns[1]!.fireExit("plugin reload 2");
-    await factoryReachedP;
+    assert.equal(await waitUntil(() => factoryReached), true, "auto-reconnect must enter handlerFactory");
     assert.equal(spawns.length, 3);
     assert.equal(spawns[2]!.dshAutoStart, false);
 
@@ -1816,10 +1806,7 @@ test("Round-2 P2-3: manual restart/start supersedes in-flight DSH auto-reconnect
 
     const spawns: Array<{ dshAutoStart: boolean | undefined; fireExit: (reason: string) => void }> = [];
     let holdNextProbe = false;
-    let probeReached!: () => void;
-    let probeReachedP = new Promise<void>((r) => {
-      probeReached = r;
-    });
+    let probeReached2 = false;
     const probeGate2: { release: (() => void) | null } = { release: null };
 
     const handlerFactory: AgentHandlerFactory = async ({ spec, dshAutoStart }) => {
@@ -1852,7 +1839,7 @@ test("Round-2 P2-3: manual restart/start supersedes in-flight DSH auto-reconnect
       probeBinary: async () => {
         if (holdNextProbe) {
           holdNextProbe = false;
-          probeReached();
+          probeReached2 = true;
           await new Promise<void>((resolve) => {
             probeGate2.release = resolve;
           });
@@ -1871,11 +1858,9 @@ test("Round-2 P2-3: manual restart/start supersedes in-flight DSH auto-reconnect
     // Pause auto-reconnect on old runtime rt1 inside resolveSpec()
     cdb2.invalidateAgentsScan();
     holdNextProbe = true;
-    probeReachedP = new Promise<void>((r) => {
-      probeReached = r;
-    });
+    probeReached2 = false;
     spawns[0]!.fireExit("plugin reload");
-    await probeReachedP;
+    assert.equal(await waitUntil(() => probeReached2), true, "auto-reconnect on rt1 must enter probeBinary");
 
     // User disables DSH (dropping rt1) and immediately re-enables DSH (creating rt2) BEFORE rt1's resolveSpec() resolves!
     await hub.disableAgent("dsh");
