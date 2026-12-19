@@ -34,6 +34,8 @@ public data class DeviceInfoDeviceSettings(
     @SerialName("device_name") val deviceName: String?,
     @SerialName("device_color") val deviceColor: String?,
     @SerialName("terminal_proxy") val terminalProxy: TerminalProxySettings? = null,
+    @SerialName("telemetry_enabled") val telemetryEnabled: Boolean? = null,
+    @SerialName("telemetry_env_disabled") val telemetryEnvDisabled: Boolean? = null,
 )
 
 @Serializable
@@ -90,6 +92,7 @@ public data class DeviceServiceUpdateSettingsRequest(
     @SerialName("device_name") val deviceName: String? = null,
     @SerialName("device_color") val deviceColor: String? = null,
     @SerialName("terminal_proxy") val terminalProxy: TerminalProxySettingsInput? = null,
+    @SerialName("telemetry_enabled") val telemetryEnabled: Boolean? = null,
 )
 
 @Serializable
@@ -100,6 +103,8 @@ public data class DeviceSettings(
     @SerialName("device_name") val deviceName: String?,
     @SerialName("device_color") val deviceColor: String?,
     @SerialName("terminal_proxy") val terminalProxy: TerminalProxySettings? = null,
+    @SerialName("telemetry_enabled") val telemetryEnabled: Boolean? = null,
+    @SerialName("telemetry_env_disabled") val telemetryEnvDisabled: Boolean? = null,
 )
 
 @Serializable
@@ -843,14 +848,14 @@ public class DeviceClient(private val rpc: MeshCallRpc, private val boundInstanc
     public fun infoAsync(options: CallOptions = CallOptions.DEFAULT): CompletableFuture<DeviceInfo> =
         rpc.future { info(options) }
 
-    /** Update device global settings such as idle sleep duration, list sort mode, default working directory, local device name, indicator color, and terminal proxy policy. */
-    public suspend fun updateSettings(idleSleepSeconds: Long? = null, sortMode: String? = null, defaultCwd: String? = null, deviceName: String? = null, deviceColor: String? = null, terminalProxy: TerminalProxySettingsInput? = null, options: CallOptions = CallOptions.DEFAULT): DeviceSettings =
-        rpc.unary(SERVICE_NAME, "update_settings", DeviceServiceUpdateSettingsRequest(idleSleepSeconds = idleSleepSeconds, sortMode = sortMode, defaultCwd = defaultCwd, deviceName = deviceName, deviceColor = deviceColor, terminalProxy = terminalProxy), serializer<DeviceServiceUpdateSettingsRequest>(), serializer<DeviceSettings>(), options.withInstance(boundInstance).withIdempotent(true))
+    /** Update device global settings such as idle sleep duration, list sort mode, default working directory, local device name, indicator color, terminal proxy policy, and anonymous telemetry preference. */
+    public suspend fun updateSettings(idleSleepSeconds: Long? = null, sortMode: String? = null, defaultCwd: String? = null, deviceName: String? = null, deviceColor: String? = null, terminalProxy: TerminalProxySettingsInput? = null, telemetryEnabled: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): DeviceSettings =
+        rpc.unary(SERVICE_NAME, "update_settings", DeviceServiceUpdateSettingsRequest(idleSleepSeconds = idleSleepSeconds, sortMode = sortMode, defaultCwd = defaultCwd, deviceName = deviceName, deviceColor = deviceColor, terminalProxy = terminalProxy, telemetryEnabled = telemetryEnabled), serializer<DeviceServiceUpdateSettingsRequest>(), serializer<DeviceSettings>(), options.withInstance(boundInstance).withIdempotent(true))
 
     /** [updateSettings] for Java. */
     @JvmOverloads
-    public fun updateSettingsAsync(idleSleepSeconds: Long? = null, sortMode: String? = null, defaultCwd: String? = null, deviceName: String? = null, deviceColor: String? = null, terminalProxy: TerminalProxySettingsInput? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<DeviceSettings> =
-        rpc.future { updateSettings(idleSleepSeconds, sortMode, defaultCwd, deviceName, deviceColor, terminalProxy, options) }
+    public fun updateSettingsAsync(idleSleepSeconds: Long? = null, sortMode: String? = null, defaultCwd: String? = null, deviceName: String? = null, deviceColor: String? = null, terminalProxy: TerminalProxySettingsInput? = null, telemetryEnabled: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<DeviceSettings> =
+        rpc.future { updateSettings(idleSleepSeconds, sortMode, defaultCwd, deviceName, deviceColor, terminalProxy, telemetryEnabled, options) }
 
     /** List device projects ordered by pinned status and either recent activity or manual fractional sort keys. */
     public suspend fun listProjects(includeArchived: Boolean? = null, sortMode: String? = null, options: CallOptions = CallOptions.DEFAULT): ProjectsListResponse =

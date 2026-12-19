@@ -282,6 +282,7 @@ class DeviceTunnelPool(
     private val lanHttpClient: LanHttpClient? = null,
     private val lanProber: LanEndpointProber? = null,
     private val lanMeshHttpClient: OkHttpClient? = null,
+    private val onConnectionResult: ((connection: String, outcome: String, latencyMs: Long, error: Throwable?) -> Unit)? = null,
 ) {
     data class PooledTunnel(
         val id: String = UUID.randomUUID().toString(),
@@ -312,6 +313,7 @@ class DeviceTunnelPool(
     private val pubKeyHints = ConcurrentHashMap<String, String>()
     private val verifyingPairingDevices = ConcurrentHashMap.newKeySet<String>()
     private val clientRevokedListeners = CopyOnWriteArraySet<(String) -> Unit>()
+    private val reportedRelayedTunnelIds = ConcurrentHashMap.newKeySet<String>()
 
     /** Test-only override to supply deterministic fake [PooledTunnel] instances without real sockets. */
     @Volatile
@@ -397,37 +399,56 @@ class DeviceTunnelPool(
     suspend fun tunnel(deviceId: String, forceRefresh: Boolean = false): PooledTunnel {
         val route = lanRouteResolver?.resolve(deviceId)
         if (route is LanDeviceRoute.Relayed) {
-            val hostId = route.entry.relayHostDeviceId
-            val hostRoute = lanRouteResolver.resolve(hostId)
-            if (hostRoute is LanDeviceRoute.Relayed) {
-                throw PermissionDeniedException("Strict 1-hop limit: jump host '$hostId' cannot itself be a relayed device (lan_relay_hop_limit)")
-            }
-            if (route.entry.viaCloud) {
-                if (hostRoute != null) {
-                    throw PermissionDeniedException("Strict 1-hop limit: cloud-relayed jump host '$hostId' must be a direct owned cloud device (lan_relay_hop_limit)")
+            val startMs = nowMs()
+            try {
+                val hostId = route.entry.relayHostDeviceId
+                val hostRoute = lanRouteResolver.resolve(hostId)
+                if (hostRoute is LanDeviceRoute.Relayed) {
+                    throw PermissionDeniedException("Strict 1-hop limit: jump host '$hostId' cannot itself be a relayed device (lan_relay_hop_limit)")
                 }
-            } else if (hostRoute !is LanDeviceRoute.Direct) {
-                throw PermissionDeniedException("Strict 1-hop limit: jump host '$hostId' must be a directly connected LAN device (lan_relay_hop_limit)")
+                if (route.entry.viaCloud) {
+                    if (hostRoute != null) {
+                        throw PermissionDeniedException("Strict 1-hop limit: cloud-relayed jump host '$hostId' must be a direct owned cloud device (lan_relay_hop_limit)")
+                    }
+                } else if (hostRoute !is LanDeviceRoute.Direct) {
+                    throw PermissionDeniedException("Strict 1-hop limit: jump host '$hostId' must be a directly connected LAN device (lan_relay_hop_limit)")
+                }
+                val hostTunnel = tunnel(hostId, forceRefresh = forceRefresh)
+                val relayedId = "${hostTunnel.id}:relay:$deviceId"
+                if (reportedRelayedTunnelIds.size > 256) {
+                    reportedRelayedTunnelIds.clear()
+                }
+                if (reportedRelayedTunnelIds.add(relayedId)) {
+                    runCatching {
+                        onConnectionResult?.invoke("lan_relay", "ok", (nowMs() - startMs).coerceAtLeast(0L), null)
+                    }
+                }
+                return PooledTunnel(
+                    id = relayedId,
+                    rpc = LanRelayedMeshCallRpc(
+                        hostRpc = hostTunnel.rpc,
+                        relayHostDeviceId = hostId,
+                        peerDeviceId = deviceId,
+                    ),
+                    info = DeviceTunnelInfo(
+                        deviceId = deviceId,
+                        encrypted = true,
+                        tunnelId = "relay:${hostTunnel.info.tunnelId}",
+                        expiresAtMs = hostTunnel.info.expiresAtMs,
+                        pinnedPub = route.entry.e2ePublicKey,
+                        isLan = true,
+                        relayedViaHostId = hostId,
+                    ),
+                    closableMesh = null,
+                )
+            } catch (err: Throwable) {
+                if (err !is kotlinx.coroutines.CancellationException) {
+                    runCatching {
+                        onConnectionResult?.invoke("lan_relay", "error", (nowMs() - startMs).coerceAtLeast(0L), err)
+                    }
+                }
+                throw err
             }
-            val hostTunnel = tunnel(hostId, forceRefresh = forceRefresh)
-            return PooledTunnel(
-                id = "${hostTunnel.id}:relay:$deviceId",
-                rpc = LanRelayedMeshCallRpc(
-                    hostRpc = hostTunnel.rpc,
-                    relayHostDeviceId = hostId,
-                    peerDeviceId = deviceId,
-                ),
-                info = DeviceTunnelInfo(
-                    deviceId = deviceId,
-                    encrypted = true,
-                    tunnelId = "relay:${hostTunnel.info.tunnelId}",
-                    expiresAtMs = hostTunnel.info.expiresAtMs,
-                    pinnedPub = route.entry.e2ePublicKey,
-                    isLan = true,
-                    relayedViaHostId = hostId,
-                ),
-                closableMesh = null,
-            )
         }
 
         val deferredToAwait: Deferred<PooledTunnel> = stateMutex.withLock {
@@ -517,9 +538,29 @@ class DeviceTunnelPool(
     private suspend fun openTunnelNetwork(deviceId: String): PooledTunnel {
         tunnelOpenerForTest?.let { return it(deviceId) }
         val lanRoute = lanRouteResolver?.resolve(deviceId)
-        if (lanRoute is LanDeviceRoute.Direct) {
-            return openDirectLanTunnel(lanRoute.record)
+        val connectionKind = if (lanRoute is LanDeviceRoute.Direct) "lan" else "cloud"
+        val startMs = nowMs()
+        return try {
+            val opened = if (lanRoute is LanDeviceRoute.Direct) {
+                openDirectLanTunnel(lanRoute.record)
+            } else {
+                openCloudTunnel(deviceId)
+            }
+            runCatching {
+                onConnectionResult?.invoke(connectionKind, "ok", (nowMs() - startMs).coerceAtLeast(0L), null)
+            }
+            opened
+        } catch (err: Throwable) {
+            if (err !is kotlinx.coroutines.CancellationException) {
+                runCatching {
+                    onConnectionResult?.invoke(connectionKind, "error", (nowMs() - startMs).coerceAtLeast(0L), err)
+                }
+            }
+            throw err
         }
+    }
+
+    private suspend fun openCloudTunnel(deviceId: String): PooledTunnel {
 
         val pinned = trustStore.record(deviceId)
         val hintMode = modeHints[deviceId]
@@ -1239,6 +1280,7 @@ class DeviceTunnelPool(
             opening.clear()
             entries = pool.values.toList()
             pool.clear()
+            reportedRelayedTunnelIds.clear()
         }
         for (entry in entries) {
             runCatching { entry.close() }

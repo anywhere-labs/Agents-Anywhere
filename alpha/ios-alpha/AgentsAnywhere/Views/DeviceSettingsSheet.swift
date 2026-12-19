@@ -292,6 +292,10 @@ struct DeviceSettingsSheet: View {
                     .listRowInsets(EdgeInsets(top: 0, leading: 2, bottom: 10, trailing: 0))
                 }
 
+                if !isShared {
+                    DeviceTelemetrySettingsSection(model: model, deviceID: request.deviceID)
+                }
+
                 if !isLan && isEncrypted && model.isDevicePaired(request.deviceID) {
                     Section {
                         Button(role: .destructive) {

@@ -40,6 +40,7 @@ test("StateDb enforces 0600 permissions, stable machine_id, settings, and recent
     allowLocalMcp: true,
     serviceProxy: { mode: "system", url: null, noProxy: null },
     terminalProxy: { mode: "system", url: null, noProxy: null },
+    telemetryEnabled: true,
   });
   db1.updateSettings({ sortMode: "manual", idleSleepSeconds: 600, deviceName: "My Mac", deviceColor: "blue" });
   assert.equal(db1.getSettings().deviceName, "My Mac");

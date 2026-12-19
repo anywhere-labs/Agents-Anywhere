@@ -87,6 +87,8 @@ export interface GlobalSettings {
   serviceProxy: ProxyConfig;
   /** Outbound proxy policy for newly opened terminals and one-shot terminal commands (`system` | `custom` | `direct` = do not inject). */
   terminalProxy: ProxyConfig;
+  /** Product Improvement Program (anonymous telemetry & diagnostics) per-device toggle (default `true`). */
+  telemetryEnabled: boolean;
 }
 
 export interface PendingCloudAppearanceSync {
@@ -95,6 +97,19 @@ export interface PendingCloudAppearanceSync {
 }
 
 const PENDING_CLOUD_APPEARANCE_SYNC_KV_KEY = "pending_cloud_appearance_sync";
+const TELEMETRY_ANON_ID_KV_KEY = "telemetry_anon_id";
+const TELEMETRY_ANON_ID_RE = /^[0-9a-f]{32}$/;
+
+interface PersistedTelemetryAnonId {
+  month: string;
+  anonId: string;
+}
+
+function formatUtcYearMonth(date: Date): string {
+  const year = date.getUTCFullYear();
+  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
+  return `${year}-${month}`;
+}
 
 const DEVICE_COLOR_RE = /^[a-z0-9_-]{1,32}$/;
 
@@ -680,7 +695,31 @@ export class StateDb {
       allowLocalMcp,
       serviceProxy: normalizeProxyConfig(saved.serviceProxy, DEFAULT_PROXY_CONFIG),
       terminalProxy: normalizeProxyConfig(saved.terminalProxy, DEFAULT_PROXY_CONFIG),
+      telemetryEnabled: typeof saved.telemetryEnabled === "boolean" ? saved.telemetryEnabled : true,
     };
+  }
+
+  /**
+   * Returns a monthly-rotating 32-char lowercase hex anonymous ID for telemetry, stored
+   * separately from `machine_id` / `device_id` and automatically regenerated whenever UTC `YYYY-MM` changes.
+   */
+  getOrRotateTelemetryAnonId(now: Date = new Date()): string {
+    const currentMonth = formatUtcYearMonth(now);
+    const existing = this.getKv<Partial<PersistedTelemetryAnonId>>(TELEMETRY_ANON_ID_KV_KEY);
+    if (
+      existing &&
+      existing.month === currentMonth &&
+      typeof existing.anonId === "string" &&
+      TELEMETRY_ANON_ID_RE.test(existing.anonId)
+    ) {
+      return existing.anonId;
+    }
+    const nextAnonId = randomBytes(16).toString("hex");
+    this.setKv(TELEMETRY_ANON_ID_KV_KEY, {
+      month: currentMonth,
+      anonId: nextAnonId,
+    } satisfies PersistedTelemetryAnonId);
+    return nextAnonId;
   }
 
   /**
@@ -800,6 +839,8 @@ export class StateDb {
         patch.terminalProxy === undefined
           ? current.terminalProxy
           : normalizeProxyConfig(patch.terminalProxy, DEFAULT_PROXY_CONFIG),
+      telemetryEnabled:
+        typeof patch.telemetryEnabled === "boolean" ? patch.telemetryEnabled : current.telemetryEnabled,
     };
     this.setKv("settings", next);
     if (options?.markCloudSync !== false) {

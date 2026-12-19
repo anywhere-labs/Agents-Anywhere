@@ -1309,6 +1309,8 @@ export interface DeviceSettings {
   sort_mode?: "recent" | "manual"
   default_cwd?: string | null
   terminal_proxy?: ProxySettings | null
+  telemetry_enabled?: boolean
+  telemetry_env_disabled?: boolean
 }
 
 export interface DirEntry {

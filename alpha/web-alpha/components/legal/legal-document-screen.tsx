@@ -30,6 +30,7 @@ const PRIVACY_SECTIONS = [
   "encryption",
   "driveAndOrches",
   "agents",
+  "improvement",
   "retention",
   "contact",
 ] as const

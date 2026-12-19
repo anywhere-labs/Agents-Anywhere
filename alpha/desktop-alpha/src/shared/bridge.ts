@@ -33,6 +33,7 @@ import type {
   LocalAdminPairingEvent,
   LocalAdminResolvePairingResponse,
   LocalAdminStatus,
+  LocalAdminTelemetryResponse,
   PairedClientsListResponse,
   RevokePairedClientResponse,
 } from "../../generated/local-admin.js";
@@ -64,6 +65,7 @@ export type {
   LocalAdminPairingEvent,
   LocalAdminResolvePairingResponse,
   LocalAdminStatus,
+  LocalAdminTelemetryResponse,
   PairedClientsListResponse,
   RevokePairedClientResponse,
 };
@@ -84,6 +86,7 @@ export const IPC = {
   connectorRestart: "aa:connector:restart",
   connectorResolveConflict: "aa:connector:resolve-conflict",
   connectorRefreshLocalConnection: "aa:connector:refresh-local-connection",
+  connectorSetTelemetry: "aa:connector:set-telemetry",
   connectorStateEvent: "aa:connector:state-event",
   connectorLocalConnectionEvent: "aa:connector:local-connection-event",
 
@@ -564,6 +567,7 @@ export interface DesktopBridge {
     restart(): Promise<DesktopStateSnapshot>;
     resolveConflict(action: ConflictAction): Promise<DesktopStateSnapshot>;
     refreshLocalConnection(): Promise<DesktopLocalConnection>;
+    setTelemetry(enabled: boolean): Promise<LocalAdminTelemetryResponse>;
     onState(listener: (state: DesktopStateSnapshot) => void): () => void;
     onLocalConnection(listener: (conn: DesktopLocalConnection | null) => void): () => void;
   };

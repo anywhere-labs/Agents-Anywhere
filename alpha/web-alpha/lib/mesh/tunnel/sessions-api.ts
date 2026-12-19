@@ -15,6 +15,7 @@
  */
 
 import { buildAapContentParts } from "@/lib/aap/parts"
+import { trackFeatureUsed } from "@/lib/telemetry/client-telemetry"
 import {
   createAapSessionBridgeState,
   inspectRewindAfterTurnId,
@@ -279,6 +280,15 @@ export async function sendMessage(
   payload: SendMessagePayload
 ): Promise<SendMessageResult> {
   clearSessionInterrupted(device.id, payload.id)
+  if (payload.delivery === "steer") {
+    trackFeatureUsed("steer")
+  }
+  if ((payload.file_refs?.length ?? 0) > 0) {
+    trackFeatureUsed("mentions")
+  }
+  if ((payload.attachments?.length ?? 0) > 0) {
+    trackFeatureUsed("attachments")
+  }
   const parts = buildAapContentParts(payload)
 
   return host.withRefresh(device, async (mesh) => {
@@ -402,6 +412,7 @@ export async function rewindSession(
       throw new Error("Cannot resolve rewind target in the loaded conversation timeline.")
     }
     await aap.rewindSession({ session_id: id, after_turn_id: afterTurnId, mode })
+    trackFeatureUsed("rewind")
     if (content) {
       const sent = await aap.send({
         session_id: id,
@@ -431,6 +442,7 @@ export async function forkSession(
       upto_turn_id: uptoTurnId,
       ...(title ? { title } : {}),
     })
+    trackFeatureUsed("fork")
     return mapAapSession(res.session, { id: device.id, name: device.name ?? device.id })
   })
 }

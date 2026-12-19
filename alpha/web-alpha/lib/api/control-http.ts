@@ -677,6 +677,75 @@ export interface AdminAnalyticsTrends {
   server_time: string
 }
 
+export type TelemetryChannelFilter = "release" | "beta" | "alpha"
+
+export interface AdminTelemetryDimensionItem {
+  platform?: string | null
+  key: string
+  events: number
+  devices: number
+}
+
+export interface AdminTelemetryAgentUsageItem {
+  agent_id: string
+  sessions: number
+  turns: number
+  devices: number
+}
+
+export interface AdminTelemetryConnectionItem {
+  connection: string
+  ok_count: number
+  error_count: number
+  latency_buckets: Record<string, number>
+  devices: number
+}
+
+export interface AdminTelemetryLifecycleItem {
+  agent_id: string
+  op: string
+  ok_count: number
+  error_count: number
+  top_errors: AdminKeyCountItem[]
+}
+
+export interface AdminTelemetryErrorItem {
+  module: string
+  error_code: string
+  events: number
+  devices: number
+}
+
+export interface AdminTelemetryDailyPoint {
+  date: string
+  events: number
+  active_devices: number
+  sessions: number
+  turns: number
+}
+
+export interface AdminTelemetryInsights {
+  from_date: string
+  to_date: string
+  days: number
+  channel: TelemetryChannelFilter | null
+  total_events: number
+  active_anon_devices: number
+  by_channel: AdminKeyCountItem[]
+  app_versions: AdminTelemetryDimensionItem[]
+  os_versions: AdminTelemetryDimensionItem[]
+  android_webviews: AdminTelemetryDimensionItem[]
+  form_factors: AdminTelemetryDimensionItem[]
+  agents_installed: AdminTelemetryDimensionItem[]
+  agents_active: AdminTelemetryAgentUsageItem[]
+  features: AdminTelemetryDimensionItem[]
+  connections: AdminTelemetryConnectionItem[]
+  agent_lifecycle: AdminTelemetryLifecycleItem[]
+  client_errors: AdminTelemetryErrorItem[]
+  daily_series: AdminTelemetryDailyPoint[]
+  server_time: string
+}
+
 export interface AdminServiceInfo {
   version: string
   auth_mode: "local" | "oidc"
@@ -794,6 +863,78 @@ export function fetchAdminAnalyticsTrends(
   if (params?.fresh) q.set("fresh", "true")
   const qs = q.toString() ? `?${q.toString()}` : ""
   return requestJson<AdminAnalyticsTrends>(serverUrl, `/admin/analytics/trends${qs}`, { token })
+}
+
+export function parseAdminTelemetryInsights(raw: unknown): AdminTelemetryInsights {
+  const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {}
+  const num = (v: unknown, fallback = 0): number =>
+    typeof v === "number" && Number.isFinite(v) ? v : fallback
+  const str = (v: unknown, fallback = ""): string => (typeof v === "string" ? v : fallback)
+  const arr = <T,>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : [])
+  const rawChannel = obj.channel
+  const channel: TelemetryChannelFilter | null =
+    rawChannel === "release" || rawChannel === "beta" || rawChannel === "alpha"
+      ? rawChannel
+      : null
+
+  return {
+    from_date: str(obj.from_date),
+    to_date: str(obj.to_date),
+    days: num(obj.days, 30),
+    channel,
+    total_events: num(obj.total_events),
+    active_anon_devices: num(obj.active_anon_devices),
+    by_channel: arr<AdminKeyCountItem>(obj.by_channel),
+    app_versions: arr<AdminTelemetryDimensionItem>(obj.app_versions),
+    os_versions: arr<AdminTelemetryDimensionItem>(obj.os_versions),
+    android_webviews: arr<AdminTelemetryDimensionItem>(obj.android_webviews),
+    form_factors: arr<AdminTelemetryDimensionItem>(obj.form_factors),
+    agents_installed: arr<AdminTelemetryDimensionItem>(obj.agents_installed),
+    agents_active: arr<AdminTelemetryAgentUsageItem>(obj.agents_active),
+    features: arr<AdminTelemetryDimensionItem>(obj.features),
+    connections: arr<AdminTelemetryConnectionItem>(obj.connections).map((c) => ({
+      connection: str(c?.connection, "unknown"),
+      ok_count: num(c?.ok_count),
+      error_count: num(c?.error_count),
+      latency_buckets:
+        c?.latency_buckets && typeof c.latency_buckets === "object" ? c.latency_buckets : {},
+      devices: num(c?.devices),
+    })),
+    agent_lifecycle: arr<AdminTelemetryLifecycleItem>(obj.agent_lifecycle).map((l) => ({
+      agent_id: str(l?.agent_id, "custom"),
+      op: str(l?.op, "launch"),
+      ok_count: num(l?.ok_count),
+      error_count: num(l?.error_count),
+      top_errors: arr<AdminKeyCountItem>(l?.top_errors),
+    })),
+    client_errors: arr<AdminTelemetryErrorItem>(obj.client_errors),
+    daily_series: arr<AdminTelemetryDailyPoint>(obj.daily_series),
+    server_time: str(obj.server_time),
+  }
+}
+
+/**
+ * Fetch anonymous Product Experience Insights (`GET /admin/analytics/telemetry`).
+ * Returns `null` cleanly when talking to an older control server (HTTP 404/501) so `/admin` never breaks.
+ */
+export async function fetchAdminTelemetryInsights(
+  serverUrl: string,
+  token: string,
+  params?: { days?: number; channel?: TelemetryChannelFilter | null }
+): Promise<AdminTelemetryInsights | null> {
+  const q = new URLSearchParams()
+  if (params?.days != null) q.set("days", String(params.days))
+  if (params?.channel) q.set("channel", params.channel)
+  const qs = q.toString() ? `?${q.toString()}` : ""
+  try {
+    const raw = await requestJson<unknown>(serverUrl, `/admin/analytics/telemetry${qs}`, { token })
+    return parseAdminTelemetryInsights(raw)
+  } catch (err) {
+    if (err instanceof ControlApiError && (err.status === 404 || err.status === 501)) {
+      return null
+    }
+    throw err
+  }
 }
 
 export function fetchAdminServiceInfo(serverUrl: string, token: string): Promise<AdminServiceInfo> {

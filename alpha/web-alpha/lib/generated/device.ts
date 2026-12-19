@@ -12,6 +12,8 @@ export interface DeviceInfoDeviceSettings {
   device_name: string | null;
   device_color: string | null;
   terminal_proxy?: TerminalProxySettings;
+  telemetry_enabled?: boolean;
+  telemetry_env_disabled?: boolean;
 }
 
 export interface TerminalProxySettings {
@@ -194,6 +196,12 @@ export const DeviceInfoSchema: JsonSchema = {
         },
         "terminal_proxy": {
           "$ref": "#/$defs/TerminalProxySettings"
+        },
+        "telemetry_enabled": {
+          "type": "boolean"
+        },
+        "telemetry_env_disabled": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -287,6 +295,7 @@ export interface DeviceServiceUpdateSettingsRequest {
   device_name?: string | null;
   device_color?: string | null;
   terminal_proxy?: TerminalProxySettingsInput | null;
+  telemetry_enabled?: boolean;
 }
 
 export interface DeviceSettings {
@@ -296,6 +305,8 @@ export interface DeviceSettings {
   device_name: string | null;
   device_color: string | null;
   terminal_proxy?: TerminalProxySettings;
+  telemetry_enabled?: boolean;
+  telemetry_env_disabled?: boolean;
 }
 
 export const DeviceSettingsSchema: JsonSchema = {
@@ -339,6 +350,12 @@ export const DeviceSettingsSchema: JsonSchema = {
     },
     "terminal_proxy": {
       "$ref": "#/$defs/TerminalProxySettings"
+    },
+    "telemetry_enabled": {
+      "type": "boolean"
+    },
+    "telemetry_env_disabled": {
+      "type": "boolean"
     }
   },
   "required": [
@@ -3205,6 +3222,12 @@ export const DeviceWatchEventSchema: JsonSchema = {
         },
         "terminal_proxy": {
           "$ref": "#/$defs/TerminalProxySettings"
+        },
+        "telemetry_enabled": {
+          "type": "boolean"
+        },
+        "telemetry_env_disabled": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -3533,7 +3556,7 @@ export class DeviceClient {
   }
 
   /**
-   * Update device global settings such as idle sleep duration, list sort mode, default working directory, local device name, indicator color, and terminal proxy policy.
+   * Update device global settings such as idle sleep duration, list sort mode, default working directory, local device name, indicator color, terminal proxy policy, and anonymous telemetry preference.
    */
   public update_settings(
     idle_sleep_seconds?: number | null,
@@ -3542,6 +3565,7 @@ export class DeviceClient {
     device_name?: string | null,
     device_color?: string | null,
     terminal_proxy?: TerminalProxySettingsInput | null,
+    telemetry_enabled?: boolean,
     options?: Omit<CallOptions, "instance">,
   ): Promise<DeviceSettings> {
     return this.rpc.unary<DeviceServiceUpdateSettingsRequest, DeviceSettings>(
@@ -3554,6 +3578,7 @@ export class DeviceClient {
         device_name: device_name,
         device_color: device_color,
         terminal_proxy: terminal_proxy,
+        telemetry_enabled: telemetry_enabled,
       },
       { idempotent: true, ...options, instance: this.#instance, responseSchema: DeviceSettingsSchema },
     );

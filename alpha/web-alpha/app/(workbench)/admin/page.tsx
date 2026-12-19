@@ -38,6 +38,7 @@ import {
   type DriveConsumerRankItem,
   type RetentionCohortRowData,
 } from "@/components/admin/analytics-charts"
+import { TelemetryInsightsSection } from "@/components/admin/telemetry-insights-section"
 import { PageContainer, PageHeader } from "@/components/console/page-header"
 import { formatBytes } from "@/components/conversation/text"
 import { Notice } from "@/components/field"
@@ -51,10 +52,13 @@ import { ADMIN_AUDIT, ADMIN_DEVICES, ADMIN_DRIVE, ADMIN_PREVIEWS, ADMIN_USERS } 
 import {
   fetchAdminAnalyticsLive,
   fetchAdminAnalyticsTrends,
+  fetchAdminTelemetryInsights,
   type AdminAnalyticsDailyPoint,
   type AdminAnalyticsLive,
   type AdminAnalyticsTrends,
   type AdminMetricDelta,
+  type AdminTelemetryInsights,
+  type TelemetryChannelFilter,
 } from "@/lib/api/control-http"
 import type { MessageKey } from "@/lib/i18n"
 import { useWorkbench } from "@/lib/state/workbench-context"
@@ -221,6 +225,10 @@ export default function AdminOverviewPage() {
   const [hoveredGrowthIdx, setHoveredGrowthIdx] = useState<number | null>(null)
   const [live, setLive] = useState<AdminAnalyticsLive | null>(null)
   const [trends, setTrends] = useState<AdminAnalyticsTrends | null>(null)
+  const [telemetryChannel, setTelemetryChannel] = useState<TelemetryChannelFilter | null>(null)
+  const [telemetry, setTelemetry] = useState<AdminTelemetryInsights | null>(null)
+  const [telemetrySupported, setTelemetrySupported] = useState(true)
+  const [telemetryLoading, setTelemetryLoading] = useState(true)
   const [loading, setLoading] = useState(true)
   const [forcingFresh, setForcingFresh] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -269,6 +277,30 @@ export default function AdminOverviewPage() {
     [activeAccountId, activeServerUrl, days, getFreshAccessToken, tz]
   )
 
+  const loadTelemetry = useCallback(async () => {
+    if (!activeAccountId || !activeServerUrl) return
+    setTelemetryLoading(true)
+    try {
+      const token = await getFreshAccessToken()
+      const res = await fetchAdminTelemetryInsights(activeServerUrl, token, {
+        days,
+        channel: telemetryChannel,
+      })
+      if (res === null) {
+        setTelemetrySupported(false)
+        setTelemetry(null)
+      } else {
+        setTelemetrySupported(true)
+        setTelemetry(res)
+      }
+    } catch {
+      // Non-blocking: never fail the primary admin overview when telemetry cannot be fetched.
+      setTelemetry(null)
+    } finally {
+      setTelemetryLoading(false)
+    }
+  }, [activeAccountId, activeServerUrl, days, getFreshAccessToken, telemetryChannel])
+
   useEffect(() => {
     let alive = true
     queueMicrotask(() => {
@@ -278,6 +310,16 @@ export default function AdminOverviewPage() {
       alive = false
     }
   }, [load])
+
+  useEffect(() => {
+    let alive = true
+    queueMicrotask(() => {
+      if (alive) void loadTelemetry()
+    })
+    return () => {
+      alive = false
+    }
+  }, [loadTelemetry])
 
   const formatAgo = useCallback(
     (iso: string | null | undefined) => {
@@ -503,7 +545,15 @@ export default function AdminOverviewPage() {
                 </button>
               ))}
             </div>
-            <Button variant="outline" size="sm" disabled={loading} onClick={() => void load()}>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={loading}
+              onClick={() => {
+                void load()
+                void loadTelemetry()
+              }}
+            >
               <RefreshCwIcon className={cn("size-3.5", loading && !forcingFresh && "animate-spin")} />
               {t("common.refresh")}
             </Button>
@@ -511,7 +561,10 @@ export default function AdminOverviewPage() {
               variant="secondary"
               size="sm"
               disabled={loading}
-              onClick={() => void load({ fresh: true })}
+              onClick={() => {
+                void load({ fresh: true })
+                void loadTelemetry()
+              }}
             >
               <ZapIcon className={cn("size-3.5", forcingFresh && "animate-pulse")} />
               {t("admin.analytics.forceRefresh")}
@@ -893,7 +946,17 @@ export default function AdminOverviewPage() {
         </div>
       </div>
 
-      {/* Row 5: Infrastructure, Push Queues & Prewarmer Health Bar */}
+      {/* Row 5: Product Experience Insights (Anonymous Telemetry) */}
+      <TelemetryInsightsSection
+        data={telemetry}
+        supported={telemetrySupported}
+        loading={telemetryLoading}
+        days={days}
+        channel={telemetryChannel}
+        onChannelChange={setTelemetryChannel}
+      />
+
+      {/* Row 6: Infrastructure, Push Queues & Prewarmer Health Bar */}
       <section className="flex min-w-0 flex-wrap items-center justify-between gap-4 rounded-card bg-card px-4 py-4 text-xs sm:px-5">
         <div className="flex flex-wrap items-center gap-2.5">
           <span className="flex items-center gap-1.5 font-semibold text-foreground">

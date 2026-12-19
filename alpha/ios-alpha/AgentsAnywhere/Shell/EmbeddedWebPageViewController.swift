@@ -346,6 +346,9 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         terminalBridge.onActiveTerminalsChanged = { [weak self] _ in
             self?.updateDeviceTerminalExtraKeys()
         }
+        terminalBridge.onTerminalAttached = { [weak self] in
+            self?.model.recordTelemetryFeature(.terminal)
+        }
         bindBridge()
         observeAppModelDevices()
 
@@ -1625,6 +1628,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     }
 
     private func presentExportContextSheet(deviceID: String, sessionID: String) {
+        model.recordTelemetryFeature(.exportContext)
         editorController.finishEditing()
         let sheet = ExportContextSheet(
             deviceID: deviceID,
@@ -1763,6 +1767,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
     }
 
     private func presentPanelSheet(_ request: PanelSheetRequest) {
+        model.recordTelemetryPanelTab(request.initialTab)
         // Create the auxiliary panel WebView on demand and tear it down immediately on dismiss so we never
         // keep a second 3-process WebKit stack (WebContent + GPU + Networking, ~92 MiB) burning RAM/wakeups
         // in the background while the user is only chatting.
@@ -2242,6 +2247,7 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
         }
 
         webHost.onProcessTerminated = { [weak self] in
+            self?.model.recordTelemetryClientError(module: .webview, errorCode: "webview_crash")
             self?.conversationModel?.replaySnapshotToWebView()
         }
 
@@ -2343,7 +2349,11 @@ final class EmbeddedWebPageViewController: UIViewController, UISheetPresentation
                 ))
             }
 
-        case .navOpenPreview(let urlString), .navOpenLink(let urlString):
+        case .navOpenPreview(let urlString):
+            model.recordTelemetryFeature(.portPreview)
+            overlays.presentSafari(urlString: urlString)
+
+        case .navOpenLink(let urlString):
             overlays.presentSafari(urlString: urlString)
 
         case .navOpenDrive(let refOrPath):

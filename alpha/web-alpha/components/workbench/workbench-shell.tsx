@@ -36,6 +36,7 @@ import { OrchesSheet } from "@/components/orches/orches-sheet"
 import { AddLanDeviceDialog } from "@/components/workbench/add-lan-device-dialog"
 import { AlphaChannelBanner } from "@/components/workbench/alpha-channel-banner"
 import { CommandPalette } from "@/components/workbench/command-palette"
+import { ClientTelemetryMonitor } from "@/components/workbench/client-telemetry-monitor"
 import { DeviceProblemIcon, DeviceStatusIcon } from "@/components/workbench/device-status"
 import { GlobalStatusCapsule } from "@/components/workbench/global-status-capsule"
 import { MobileLoginQrDialog } from "@/components/workbench/mobile-login-qr-dialog"
@@ -57,6 +58,7 @@ import { useViewportWidth } from "@/hooks/use-viewport-width"
 import { appNavRouteToWebHref, type AppNavRoute } from "@/lib/nav-links"
 import { safeNextPath } from "@/lib/oauth/consent"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
+import { trackFeatureUsed } from "@/lib/telemetry/client-telemetry"
 import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceRecord } from "@/lib/types/v3"
@@ -295,12 +297,16 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
       setOrchesSheetOpen(false)
       router.push(lastNonOrchesPathRef.current || "/")
     } else if (isNewConversationRoute) {
+      trackFeatureUsed(activeAccount ? "orches_cloud" : "orches_local")
       setOrchesSheetOpen(false)
       router.push("/orches")
     } else {
-      setOrchesSheetOpen((open) => !open)
+      setOrchesSheetOpen((open) => {
+        if (!open) trackFeatureUsed(activeAccount ? "orches_cloud" : "orches_local")
+        return !open
+      })
     }
-  }, [isNewConversationRoute, onOrchesRoute, orchesAssistantEnabled, router])
+  }, [activeAccount, isNewConversationRoute, onOrchesRoute, orchesAssistantEnabled, router])
 
   const onSettingsRoute = pathname === "/settings"
   const [wasOnSettingsRoute, setWasOnSettingsRoute] = useState(false)
@@ -754,6 +760,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
           getAccessToken={activeAccount ? getFreshAccessToken : undefined}
         />
         <NotificationMonitor />
+        <ClientTelemetryMonitor />
       </SidebarProvider>
       </DesktopUpdateProvider>
     </WorkbenchUiContext.Provider>

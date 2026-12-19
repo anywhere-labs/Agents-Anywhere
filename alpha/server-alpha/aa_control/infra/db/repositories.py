@@ -18,6 +18,9 @@ from aa_control.infra.db.repos import (
     ProvidersRepoMixin,
     SharesRepoMixin,
     SystemRepoMixin,
+    TelemetryMetricDelta,
+    TelemetryRepoMixin,
+    TelemetryRollupSnapshot,
     UsersRepoMixin,
 )
 from aa_control.infra.db.repos.drive import _to_drive_policy as _to_drive_policy
@@ -87,6 +90,7 @@ class ControlRepository(
     ProvidersRepoMixin,
     PreviewsRepoMixin,
     SystemRepoMixin,
+    TelemetryRepoMixin,
 ):
     """Async PostgreSQL repository for the AA v3 lightweight control plane."""
 
@@ -122,6 +126,8 @@ __all__ = [
     "PreviewRow",
     "RefreshTokenRow",
     "SharedDeviceRow",
+    "TelemetryMetricDelta",
+    "TelemetryRollupSnapshot",
     "UserModelProviderRow",
     "UserPushPreferencesRow",
     "UserRow",

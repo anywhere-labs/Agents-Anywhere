@@ -34,6 +34,7 @@ import type {
   LocalAdminPairingEvent,
   LocalAdminResolvePairingResponse,
   LocalAdminStatus,
+  LocalAdminTelemetryResponse,
   PairedClientsListResponse,
   RevokePairedClientResponse,
 } from "@/lib/generated/local-admin"
@@ -66,6 +67,7 @@ export type {
   LocalAdminPairingEvent,
   LocalAdminResolvePairingResponse,
   LocalAdminStatus,
+  LocalAdminTelemetryResponse,
   PairedClientsListResponse,
   RevokePairedClientResponse,
 }
@@ -464,6 +466,7 @@ export interface DesktopBridge {
     restart(): Promise<DesktopStateSnapshot>
     resolveConflict(action: ConflictAction): Promise<DesktopStateSnapshot>
     refreshLocalConnection(): Promise<DesktopLocalConnection>
+    setTelemetry?: (enabled: boolean) => Promise<LocalAdminTelemetryResponse>
     onState(listener: (state: DesktopStateSnapshot) => void): () => void
     onLocalConnection(listener: (conn: DesktopLocalConnection | null) => void): () => void
   }

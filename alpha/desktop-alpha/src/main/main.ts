@@ -1249,6 +1249,7 @@ function installIpc(): void {
     supervisor.resolveConflict(action as ConflictAction),
   );
   handleIpc(IPC.connectorRefreshLocalConnection, () => supervisor.refreshLocalConnection());
+  handleIpc(IPC.connectorSetTelemetry, (enabled) => supervisor.setTelemetry(Boolean(enabled)));
 
   // SSO account custody & enrollment
   handleIpc(IPC.authStatus, () => supervisor.authStatus());

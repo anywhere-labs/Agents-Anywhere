@@ -10,6 +10,7 @@ from aa_control.api.deps import (
     current_user,
     get_admin_service,
     get_auth_service,
+    get_telemetry_service,
     public_origin,
     require_admin_user,
 )
@@ -24,6 +25,7 @@ from aa_control.core.models import (
     AdminDrivePolicyListResponse,
     AdminServiceInfoResponse,
     AdminSystemSettingsView,
+    AdminTelemetryInsightsResponse,
     AdminUpdateUserRequest,
     AdminUserDetailResponse,
     AdminUserListResponse,
@@ -35,10 +37,12 @@ from aa_control.core.models import (
     UpdateAdminSystemSettingsRequest,
     UserView,
 )
+from aa_control.core.telemetry import TelemetryChannel
 from aa_control.core.utc import utc_now_iso
 from aa_control.infra.db.engine import check_database_health
 from aa_control.services.admin_service import APP_VERSION, AdminService
 from aa_control.services.auth_service import AuthService
+from aa_control.services.telemetry_service import TelemetryService
 
 router = APIRouter(tags=["admin"])
 
@@ -334,3 +338,13 @@ async def get_admin_analytics_trends(
     fresh: Annotated[bool, Query()] = False,
 ) -> AdminAnalyticsTrendsResponse:
     return await admin_svc.analytics_trends(days=days, timezone_name=tz, fresh=fresh)
+
+
+@router.get("/admin/analytics/telemetry", response_model=AdminTelemetryInsightsResponse)
+async def get_admin_analytics_telemetry(
+    _admin: Annotated[UserView, Depends(require_admin_user)],
+    telemetry_svc: Annotated[TelemetryService, Depends(get_telemetry_service)],
+    days: Annotated[int, Query(ge=1, le=90)] = 30,
+    channel: Annotated[TelemetryChannel | None, Query()] = None,
+) -> AdminTelemetryInsightsResponse:
+    return await telemetry_svc.get_admin_telemetry_insights(days=days, channel=channel)
