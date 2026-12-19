@@ -99,7 +99,7 @@ function agentFilterLabel(agentId: string): string {
  */
 @Component
 export struct SidebarView {
-  @StorageLink("aa_store_rev") storeRev: number = 0;
+  @StorageLink("aa_store_rev") @Watch("onStoreRevChanged") storeRev: number = 0;
   @StorageLink("aa_top_inset_vp") topInsetVp: number = 44;
   @StorageLink("aa_bottom_inset_vp") bottomInsetVp: number = 28;
   @StorageLink("aa_system_dark") systemDark: boolean = false;
@@ -142,6 +142,16 @@ export struct SidebarView {
     LiquidGlassBackdropHub.getInstance().unregisterHost("sidebar", "aa_sidebar_backdrop");
   }
 
+  private onStoreRevChanged(): void {
+    const store: AppStore = AppStore.getInstance();
+    if (this.drillDeviceId.length > 0 && store.deviceById(this.drillDeviceId) === null) {
+      this.drillDeviceId = "";
+    }
+    if (this.filterDeviceId !== "all" && store.deviceById(this.filterDeviceId) === null) {
+      this.filterDeviceId = "all";
+    }
+  }
+
   private onCustomGlassChanged(): void {
     const hub: LiquidGlassBackdropHub = LiquidGlassBackdropHub.getInstance();
     if (this.customLiquidGlass) {
@@ -160,7 +170,7 @@ export struct SidebarView {
 
   /** Exact `SidebarEdgePolicy` (`android-v3/SoftEdge.kt:155-174`): ramps 0 -> 1 over first 12vp scroll. */
   private sidebarEdgeAlpha(): number {
-    const y: number = this.drillDeviceId.length > 0 ? this.drillScrollYVp : this.homeScrollYVp;
+    const y: number = this.isDrilledIn() ? this.drillScrollYVp : this.homeScrollYVp;
     if (y <= 0.5) {
       return 0.0;
     }
@@ -218,7 +228,7 @@ export struct SidebarView {
     for (let i = 0; i < store.sessions.length; i++) {
       const s: MergedSessionItem = store.sessions[i];
       const dev = store.deviceById(s.deviceId);
-      if (dev === null || !this.isIsolatedDevice(dev)) {
+      if (dev !== null && !this.isIsolatedDevice(dev)) {
         out.push(s);
       }
     }
@@ -384,14 +394,22 @@ export struct SidebarView {
   }
 
   private drillDevice(): ListDevicesResponseDeviceRecord | null {
+    const _r: number = this.storeRev;
     if (this.drillDeviceId.length === 0) {
       return null;
     }
     return AppStore.getInstance().deviceById(this.drillDeviceId);
   }
 
+  private isDrilledIn(): boolean {
+    return this.drillDevice() !== null;
+  }
+
   private drillAllSessions(): Array<MergedSessionItem> {
     const _r: number = this.storeRev;
+    if (this.drillDevice() === null) {
+      return [];
+    }
     const store: AppStore = AppStore.getInstance();
     const out: Array<MergedSessionItem> = [];
     for (let i = 0; i < store.sessions.length; i++) {
@@ -1439,12 +1457,12 @@ export struct SidebarView {
         }
         .width("100%")
         .height("100%")
-        .translate({ x: this.drillDeviceId.length > 0 ? -320 : 0 })
-        .opacity(this.drillDeviceId.length > 0 ? 0 : 1)
-        .hitTestBehavior(this.drillDeviceId.length > 0 ? HitTestMode.None : HitTestMode.Default)
+        .translate({ x: this.isDrilledIn() ? -320 : 0 })
+        .opacity(this.isDrilledIn() ? 0 : 1)
+        .hitTestBehavior(this.isDrilledIn() ? HitTestMode.None : HitTestMode.Default)
         .animation({ duration: 260, curve: Curve.FastOutSlowIn })
 
-        if (this.drillDeviceId.length > 0) {
+        if (this.isDrilledIn()) {
           Column() {
             this.buildEncryptedDrillPane()
           }
@@ -1507,7 +1525,7 @@ export struct SidebarView {
             isDark: this.isDark(),
             onPress: () => {
               this.onSelectDestination(
-                MainDestination.newSession(this.drillDeviceId.length > 0 ? this.drillDeviceId : ""),
+                MainDestination.newSession(this.isDrilledIn() ? this.drillDeviceId : ""),
               );
             },
           })
