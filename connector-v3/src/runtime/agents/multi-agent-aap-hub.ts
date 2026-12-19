@@ -436,6 +436,13 @@ export class MultiAgentAapHub implements AapHandler {
   private readonly lastCapsJson = new Map<string, string>();
   private readonly sessionWatchers = new Map<string, number>();
   private readonly recentlyInterrupted = new Map<string, number>();
+  /** Sessions being forked for a hidden fork (`withHiddenFork`), per agent: source child id → forks in flight. */
+  private readonly hiddenForkSources = new Map<string, Map<string, number>>();
+  /**
+   * Sessions an agent reported for the first time while a hidden fork of it was being made, held back until the fork
+   * is known: an agent may report the fork before `forkSession` returns, and without its `forked_from` yet.
+   */
+  private readonly heldBackSessions = new Map<string, Map<string, Session>>();
   private readonly lastInterruptedAtBySession = new Map<string, string>();
   private readonly lastActorBySession = new Map<string, { role: CallerRole; userId?: string }>();
   /** Per-session ISO timestamp floor for live created/forked/sent/restored sessions so stale adapter upserts never move them backwards. */
@@ -1108,16 +1115,45 @@ export class MultiAgentAapHub implements AapHandler {
     })();
   }
 
+  /**
+   * Whether a session the agent reports stays out of AA for now: dismissed (by the user, or a hidden fork), or new
+   * while a hidden fork is being made — then it is held back, and taken in once the fork is known unless it is the fork
+   * (`releaseHeldBackSessions`).
+   */
+  private isHiddenChild(rt: AgentRuntime, s: Session): boolean {
+    const composite = this.composite(rt.id, s.id);
+    if (this.stateDb.isSessionDismissed(composite)) return true;
+    if (!this.hiddenForkSources.get(rt.id)?.size) return false;
+    if (rt.childSessions.has(s.id) || this.stateDb.getSessionMeta(composite)) return false;
+    const held = this.heldBackSessions.get(rt.id) ?? new Map<string, Session>();
+    this.heldBackSessions.set(rt.id, held);
+    held.set(s.id, s);
+    return true;
+  }
+
+  private releaseHeldBackSessions(rt: AgentRuntime): void {
+    if (this.hiddenForkSources.get(rt.id)?.size) return;
+    const held = this.heldBackSessions.get(rt.id);
+    this.heldBackSessions.delete(rt.id);
+    for (const s of held?.values() ?? []) {
+      if (!this.stateDb.isSessionDismissed(this.composite(rt.id, s.id))) this.applyChildSession(rt, s, { fromSnapshot: false });
+    }
+  }
+
   private onChildSessionsEvent(rt: AgentRuntime, ev: SessionsWatchEvent): void {
     if (ev.type === "sessions_snapshot") {
-      const visible = ev.sessions.filter((s) => !this.stateDb.isSessionDismissed(this.composite(rt.id, s.id)));
+      const visible = ev.sessions.filter((s) => !this.isHiddenChild(rt, s));
       const next = new Map(visible.map((s) => [s.id, s] as const));
       for (const id of [...rt.childSessions.keys()]) if (!next.has(id)) rt.childSessions.delete(id);
       for (const s of visible) this.applyChildSession(rt, s, { fromSnapshot: true });
     } else if (ev.type === "session_upsert") {
-      if (this.stateDb.isSessionDismissed(this.composite(rt.id, ev.session.id))) return;
+      if (this.isHiddenChild(rt, ev.session)) return;
       this.applyChildSession(rt, ev.session, { fromSnapshot: false });
     } else if (ev.type === "session_deleted") {
+      if (this.heldBackSessions.get(rt.id)?.delete(ev.session_id)) return;
+      if (this.stateDb.isSessionDismissed(this.composite(rt.id, ev.session_id)) && !rt.childSessions.has(ev.session_id)) {
+        if (!this.stateDb.getSessionMeta(this.composite(rt.id, ev.session_id))) return;
+      }
       this.progressWatcher.untrack(this.composite(rt.id, ev.session_id));
       rt.childSessions.delete(ev.session_id);
       this.removeSessionLocal(rt.id, ev.session_id);
@@ -1702,6 +1738,99 @@ export class MultiAgentAapHub implements AapHandler {
     };
   }
 
+  /**
+   * The agent's own id of the transcript a session goes on in now. Usually the id it was listed under, but an agent
+   * may carry a conversation on in another transcript (Claude Code after compacting) and say so in
+   * `native_session_id`; without the agent's word (not running, not seen yet), the id it was listed under.
+   */
+  currentNativeSessionId(meta: NonNullable<ReturnType<StateDb["getSessionMeta"]>>): string {
+    const live = this.runtimes.get(meta.agent_id)?.childSessions.get(meta.native_session_id);
+    return live?.native_session_id || meta.native_session_id;
+  }
+
+  /**
+   * Sends a request the agent's adapter does not model straight to the agent, about one of its sessions (`params` is
+   * given the agent's own session id): an ACP extension method, such as an agent's own side question. The session is
+   * loaded in the agent first. Throws `unsupported_capability` when the agent is not spoken to over ACP.
+   */
+  async sessionExtRequest(composite: string, method: string, params: (nativeSessionId: string) => unknown, signal?: AbortSignal): Promise<unknown> {
+    return this.scoped(composite, async (handler, childId, rt) => {
+      const ext = rt.process.extRequest;
+      if (!ext) throw new AapError("unsupported_capability", `${this.agentName(rt.id)} takes no requests beyond its adapter's`);
+      await handler.getSnapshot({ session_id: childId }, signal ? { signal } : {});
+      return ext(method, params(childId), signal);
+    });
+  }
+
+  /**
+   * Runs `fn` on a hidden fork of a session, made by the agent's own adapter: the way to work on a copy of a
+   * conversation without anyone seeing it (side questions on agents with no way of their own). The fork is dismissed as
+   * soon as it exists, so it is never listed, stored or broadcast here, not even after a restart, and deleted from the
+   * agent when `fn` settles (interrupted first if it is still running). Throws `unsupported_capability` when the
+   * agent cannot both fork and delete the session, and the adapter's `busy` while a turn runs and it cannot fork.
+   */
+  async withHiddenFork<T>(
+    composite: string,
+    fn: (fork: { handler: AapHandler; sessionId: string; session: Session }) => Promise<T>,
+    options: { title?: string; signal?: AbortSignal } = {},
+  ): Promise<T> {
+    return this.scoped(composite, async (handler, childId, rt) => {
+      const source = rt.childSessions.get(childId) ?? (await handler.getSession({ session_id: childId }, {})).session;
+      const caps = source.capabilities;
+      if (!caps?.fork?.supported || !caps.delete?.supported) {
+        throw new AapError("unsupported_capability", `${this.agentName(rt.id)} cannot fork and delete this conversation`);
+      }
+      const forking = this.hiddenForkSources.get(rt.id) ?? new Map<string, number>();
+      this.hiddenForkSources.set(rt.id, forking);
+      forking.set(childId, (forking.get(childId) ?? 0) + 1);
+      let fork: Session;
+      try {
+        fork = (
+          await handler.forkSession(
+            { session_id: childId, ...(options.title ? { title: options.title } : {}) },
+            options.signal ? { signal: options.signal } : {},
+          )
+        ).session;
+        this.stateDb.dismissSession(this.composite(rt.id, fork.id));
+      } finally {
+        const left = (forking.get(childId) ?? 1) - 1;
+        if (left > 0) forking.set(childId, left);
+        else forking.delete(childId);
+        this.releaseHeldBackSessions(rt);
+      }
+      // Taken in all the same (reported by a refresh that started before the fork): take it out again.
+      if (rt.childSessions.delete(fork.id) || this.stateDb.getSessionMeta(this.composite(rt.id, fork.id))) {
+        this.removeSessionLocal(rt.id, fork.id);
+      }
+      try {
+        return await fn({ handler, sessionId: fork.id, session: fork });
+      } finally {
+        await this.deleteHiddenFork(rt, handler, fork.id);
+      }
+    });
+  }
+
+  private async deleteHiddenFork(rt: AgentRuntime, handler: AapHandler, forkId: string): Promise<void> {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        await handler.deleteSession({ session_id: forkId }, {});
+        this.stateDb.undismissSession(this.composite(rt.id, forkId));
+        return;
+      } catch (err) {
+        if (isNotFound(err)) {
+          this.stateDb.undismissSession(this.composite(rt.id, forkId));
+          return;
+        }
+        if (!(err instanceof AapError && err.code === "busy") || attempt === 2) {
+          this.log("warn", "could not delete a hidden fork; it stays dismissed", { agent_id: rt.id, error: errMessage(err) });
+          return;
+        }
+        await handler.interrupt({ session_id: forkId }, {}).catch(noop);
+        await new Promise((resolve) => setTimeout(resolve, 300 * (attempt + 1)));
+      }
+    }
+  }
+
   private viewOfMeta(meta: NonNullable<ReturnType<StateDb["getSessionMeta"]>>): Session {
     const rt = this.runtimes.get(meta.agent_id);
     const live = rt?.childSessions.get(meta.native_session_id);
@@ -1856,7 +1985,7 @@ export class MultiAgentAapHub implements AapHandler {
     // sessions the child's engine holds (created here, or listed earlier) count as present too
     const present = new Map(
       listed
-        .filter((s) => !this.stateDb.isSessionDismissed(this.composite(rt.id, s.id)))
+        .filter((s) => !this.isHiddenChild(rt, s))
         .map((s) => [s.id, s] as const),
     );
     const previousIds = new Set(this.stateDb.listSessionsMeta({ agentId: rt.id }).map((m) => m.native_session_id));

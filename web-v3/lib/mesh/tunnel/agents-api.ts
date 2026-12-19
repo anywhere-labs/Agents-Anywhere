@@ -455,6 +455,26 @@ export async function subscriptionUsage(
   })
 }
 
+/**
+ * A side question (`/btw`) about a session: answered from the conversation and never added to it.
+ * `null`: the agent had nothing to say. Aborting `signal` stops the run on the device too.
+ */
+export async function sideQuestion(
+  host: TunnelRpcHost,
+  device: TunnelDeviceRef,
+  sessionId: string,
+  question: string,
+  signal?: AbortSignal
+): Promise<string | null> {
+  const res = await host.withRefresh(device, (mesh) =>
+    new AgentsClient(mesh, device.id).side_question(sessionId, question, {
+      timeoutMs: 120_000,
+      ...(signal ? { signal } : {}),
+    })
+  )
+  return res.answer
+}
+
 // ── Native Agent Configuration & Local Profiles (`aa.v3.Agents/*_agent_config`, `*_local_profile*`) ──
 
 export async function listAgentConfigs(

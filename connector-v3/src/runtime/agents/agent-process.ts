@@ -46,6 +46,11 @@ export interface AgentHandle {
   protocolVersion?: 1 | 2 | null;
   /** Optional live update when Antigravity's conversation save directory changes (no restart required). */
   setCreateAppDataDir?: (appDataDir: string) => void;
+  /**
+   * A request the agent's adapter does not model, sent straight to the agent (ACP agents: an extension method such as
+   * a side question). Absent when the agent is not spoken to over ACP.
+   */
+  extRequest?: (method: string, params: unknown, signal?: AbortSignal) => Promise<unknown>;
   close(): Promise<void>;
   /** The process died or its connection closed. Returns an unsubscribe. */
   onExit(cb: (reason: string) => void): () => void;
@@ -431,6 +436,7 @@ export function createDefaultAgentHandlerFactory(
       return {
         handler: adapter,
         protocolVersion: adapter.negotiatedProtocolVersion,
+        extRequest: (method, params, requestSignal) => rpc.request(method, params, requestSignal),
         close: () => adapter.close(),
         onExit: (cb) => rpc.onClose(() => cb("the agent process exited")),
       };
@@ -567,6 +573,11 @@ export class AgentProcess {
 
   get handler(): AapHandler | null {
     return this.status === "running" && this.handle ? this.handle.handler : null;
+  }
+
+  /** Sends a request the adapter does not model straight to the running agent (`AgentHandle.extRequest`), if it can. */
+  get extRequest(): AgentHandle["extRequest"] | null {
+    return this.status === "running" && this.handle?.extRequest ? this.handle.extRequest : null;
   }
 
   onChange(listener: AgentProcessListener): () => void {

@@ -21,6 +21,7 @@ import path from "node:path";
 
 import { MeshCallError, mutates, query, service, stream, z, type RpcContext } from "meshcall";
 import { AapError } from "@anywhere-labs/aap";
+import { JsonRpcRemoteError } from "@anywhere-labs/aap-adapter-acp";
 
 import { defaultResolveCaller, mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
 import { inheritedEnv } from "../common/child-env.js";
@@ -52,6 +53,7 @@ import {
   probeAgentVersion,
   verifyInstalledAgentBinary,
   type AgentInstallMethod,
+  type AgentLaunchSpec,
   type AgentPlatform,
   type AgentScanEntry,
   type CatalogAgent,
@@ -101,6 +103,7 @@ import {
 } from "../runtime/agents/cc-switch.js";
 import { isValidApiFormat, isValidReasoningEffort } from "../runtime/agents/provider-formats.js";
 import type { MultiAgentAapHub } from "../runtime/agents/multi-agent-aap-hub.js";
+import { acpSideQuestionAnswer, answerOnFork } from "../runtime/agents/side-question-fork.js";
 import { readSubscriptionUsage, usageAgentOf, type SubscriptionUsage, type UsageAgent } from "../runtime/agents/subscription-usage.js";
 import {
   AGENT_CONFIG_MODES,
@@ -113,6 +116,13 @@ import {
   type ModelVendorId,
   type ProfileEndpointInput,
 } from "../runtime/agent-config/index.js";
+import {
+  SideQuestionError,
+  runSideQuestion,
+  sideQuestionModel,
+  type SideQuestionRunner,
+  type SideQuestionStrategy,
+} from "../runtime/agents/side-question.js";
 
 // ── Schemas ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -235,6 +245,11 @@ export const AgentInfoSchema = z
     usage_supported: z.boolean(),
     /** Model providers can be managed and switched via CC Switch. */
     cc_switch_supported: z.boolean(),
+    /**
+     * Its sessions take side questions (`side_question`, the `/btw` command). Always sent; optional so clients still
+     * read the list of a Connector from before it existed (absent: no).
+     */
+    side_question: z.boolean().optional(),
   })
   .meta({ id: "AgentInfo" });
 
@@ -665,6 +680,13 @@ export const RestoreAgentConfigResponseSchema = z
     restarted: z.boolean().optional(),
   })
   .meta({ id: "RestoreAgentConfigResponse" });
+export const SideQuestionResponseSchema = z
+  .object({
+    session_id: z.string(),
+    /** `null`: the agent had nothing to say (for instance it tried to use a tool instead of answering). */
+    answer: z.string().nullable(),
+  })
+  .meta({ id: "SideQuestionResponse" });
 
 // ── Options & helpers ────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -686,6 +708,9 @@ const KEPT_OUTPUT = 8 * 1024;
 const USAGE_TTL_MS = 10 * 60_000;
 const USAGE_NON_OK_TTL_MS = 60_000;
 const MAX_AGENTS_WATCH_QUEUE = 512;
+const SIDE_QUESTION_MAX_CHARS = 8_000;
+/** Below the 120s callers are told to wait, so the caller hears why instead of a bare deadline. */
+const SIDE_QUESTION_TIMEOUT_MS = 110_000;
 
 function killInstallTree(pid: number | undefined, force: boolean): void {
   if (pid === undefined) return;
@@ -799,6 +824,11 @@ export interface AgentsServiceOptions {
   authStatusReader?: (options: ReadAgentAuthStatusOptions) => Promise<AgentAuthStatus>;
   /** On-demand sign-out runner (injectable for tests). */
   signOutRunner?: (options: RunAgentSignOutOptions) => Promise<{ message: string | null }>;
+  /** Answers side questions (default: a one-off headless run of the agent's own program). */
+  sideQuestionRunner?: SideQuestionRunner;
+  /** Asks on a hidden fork (`aap-fork` agents); tests replace it. */
+  forkSideQuestionRunner?: typeof answerOnFork;
+  sideQuestionTimeoutMs?: number;
   platform?: AgentPlatform;
   now?: () => number;
   /** Windows handle-release delay after stopping an agent before updating (default 400ms; injectable for tests). */
@@ -917,6 +947,9 @@ export class AgentsService {
   private readonly usageReader: (agent: UsageAgent) => Promise<SubscriptionUsage>;
   private readonly authStatusReader: (options: ReadAgentAuthStatusOptions) => Promise<AgentAuthStatus>;
   private readonly signOutRunner: (options: RunAgentSignOutOptions) => Promise<{ message: string | null }>;
+  private readonly sideQuestionRunner: SideQuestionRunner;
+  private readonly forkSideQuestionRunner: typeof answerOnFork;
+  private readonly sideQuestionTimeoutMs: number;
   private readonly platform: AgentPlatform;
   private readonly now: () => number;
   private readonly windowsUpdateSettleMs: number;
@@ -982,6 +1015,9 @@ export class AgentsService {
         const codexHome = this.stateDb.getAgentConfig("codex")?.env?.CODEX_HOME?.trim();
         return readSubscriptionUsage(agent, { ...(codexHome ? { codexHome } : {}), fetch: proxyFetch });
       });
+    this.sideQuestionRunner = options.sideQuestionRunner ?? runSideQuestion;
+    this.forkSideQuestionRunner = options.forkSideQuestionRunner ?? answerOnFork;
+    this.sideQuestionTimeoutMs = options.sideQuestionTimeoutMs ?? SIDE_QUESTION_TIMEOUT_MS;
     this.platform = options.platform ?? platformOf();
     this.now = options.now ?? Date.now;
     this.windowsUpdateSettleMs = options.windowsUpdateSettleMs ?? 400;
@@ -1077,7 +1113,14 @@ export class AgentsService {
       auto_title: this.hub.effectiveAutoTitle(agentId),
       usage_supported: usageAgentOf(agentId) !== undefined,
       cc_switch_supported: this.providerCapabilitiesFor(agentId) !== null,
+      side_question: (entry?.installed ?? false) && this.sideQuestionKind(agentId) !== undefined,
     };
+  }
+
+  /** Builtin agents whose catalog entry says how; custom agents never (their program is unknown). */
+  private sideQuestionKind(agentId: string): SideQuestionStrategy | undefined {
+    if (this.stateDb.getCustomAgent(agentId)) return undefined;
+    return findCatalogAgent(this.catalog, agentId)?.sideQuestion;
   }
 
   private settingsOf(agentId: string) {
@@ -3133,4 +3176,159 @@ export class AgentsService {
     const usage = await awaitWithSignal(this.fetchUsageDetached(agent_id, agent), ctx.signal);
     return { agent_id, supported: true, cached: false, usage: shape(usage) };
   }
+
+  // ── Side questions ─────────────────────────────────────────────────────────────────────────────────────────────
+
+  @mutates({
+    description:
+      "Ask a side question (`/btw`) about a session: the agent answers from the conversation so far, in a single reply and without changing anything. Claude Code and Codex answer in a one-off run of their own program (Claude Code uses no tools; Codex may only read the workspace), and MiniMax Code and Qwen Code with their own side question, also while a turn runs; other agents answer on a hidden copy of the session that is deleted afterwards, in their most restrictive mode and with every approval turned down, between turns only (`side_question_busy` otherwise). Nothing is added to the session and a turn in progress is not interrupted. Only for agents whose AgentInfo has side_question=true; each call costs at least one model request and may take up to 120s.",
+    input: { session_id: z.string().min(1), question: z.string().min(1).max(SIDE_QUESTION_MAX_CHARS) },
+    output: SideQuestionResponseSchema,
+  })
+  async side_question(session_id: string, question: string, ctx: RpcContext) {
+    this.assertAllowed(ctx);
+    const text = question.trim();
+    if (text === "") throw invalid("question is empty", "question_empty");
+    let agentId: string;
+    try {
+      ({ agentId } = this.hub.parseSessionId(session_id));
+    } catch (err) {
+      throw toMeshError(err);
+    }
+    const kind = this.sideQuestionKind(agentId);
+    if (kind === undefined) {
+      throw new MeshCallError("failed_precondition", `${this.hub.agentName(agentId)} does not take side questions`, {
+        retryable: false,
+        details: { reason: "side_question_unsupported", agent_id: agentId },
+      });
+    }
+    const meta = this.stateDb.getSessionMeta(session_id);
+    if (!meta || !this.hub.isEnabled(agentId)) {
+      throw new MeshCallError("not_found", `Session not found: ${session_id}`, { retryable: false, details: { reason: "session_not_found" } });
+    }
+    if (typeof kind === "object") {
+      const answer = await this.acpSideQuestion(session_id, kind.acpMethod, text, ctx).catch((err: unknown) => {
+        throw sideQuestionMeshError(err, this.hub.agentName(agentId));
+      });
+      return { session_id, answer };
+    }
+    if (kind === "aap-fork") {
+      const answer = await this.forkSideQuestion(session_id, text, ctx).catch((err: unknown) => {
+        throw sideQuestionMeshError(err, this.hub.agentName(agentId));
+      });
+      return { session_id, answer };
+    }
+    const resolved = await this.hub.resolveSpec(agentId);
+    if (!resolved.ok) {
+      throw new MeshCallError("failed_precondition", resolved.error, { retryable: false, details: { reason: "agent_unavailable", agent_id: agentId } });
+    }
+    const program = await this.sideQuestionProgram(agentId, resolved.spec);
+    if (!program) {
+      throw new MeshCallError("failed_precondition", `${this.hub.agentName(agentId)} is not installed on this device`, {
+        retryable: false,
+        details: { reason: "agent_not_installed", agent_id: agentId },
+      });
+    }
+    // A Codex fork keeps its thread's model; Claude Code takes the session's.
+    const model = kind === "claude-code" ? sideQuestionModel(meta.selections["model"]) : undefined;
+    const env = await this.sideQuestionEnv(resolved.spec);
+    try {
+      const { answer } = await this.sideQuestionRunner(
+        { kind, program, env, cwd: meta.cwd, nativeSessionId: this.hub.currentNativeSessionId(meta), ...(model ? { model } : {}) },
+        text,
+        { timeoutMs: this.sideQuestionTimeoutMs, signal: ctx.signal },
+      );
+      return { session_id, answer };
+    } catch (err) {
+      throw sideQuestionMeshError(err, this.hub.agentName(agentId));
+    }
+  }
+
+  /**
+   * `{ acpMethod }`: the agent's own side question over ACP. An agent too old to have the method is asked on a hidden
+   * fork instead.
+   */
+  private async acpSideQuestion(sessionId: string, method: string, question: string, ctx: RpcContext): Promise<string | null> {
+    const timeout = AbortSignal.timeout(this.sideQuestionTimeoutMs);
+    const signal = ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout;
+    try {
+      const result = await this.hub.sessionExtRequest(sessionId, method, (nativeSessionId) => ({ sessionId: nativeSessionId, question }), signal);
+      return acpSideQuestionAnswer(result);
+    } catch (err) {
+      if (err instanceof JsonRpcRemoteError && err.code === JSON_RPC_METHOD_NOT_FOUND) return this.forkSideQuestion(sessionId, question, ctx);
+      if (err instanceof SideQuestionError) throw err;
+      if (ctx.signal?.aborted) throw new SideQuestionError("aborted", "the side question was cancelled");
+      if (timeout.aborted) throw new SideQuestionError("timeout", `no answer in ${Math.round(this.sideQuestionTimeoutMs / 1000)}s`);
+      if (err instanceof JsonRpcRemoteError) throw new SideQuestionError("agent_error", err.message);
+      throw err;
+    }
+  }
+
+  /** `aap-fork`: asks on a hidden fork of the session that the agent's adapter makes, and deletes it afterwards. */
+  private async forkSideQuestion(sessionId: string, question: string, ctx: RpcContext): Promise<string | null> {
+    const timeoutMs = this.sideQuestionTimeoutMs;
+    const started = Date.now();
+    return this.hub.withHiddenFork(
+      sessionId,
+      async (fork) => {
+        const left = Math.max(1_000, timeoutMs - (Date.now() - started));
+        return (await this.forkSideQuestionRunner(fork, question, { timeoutMs: left, signal: ctx.signal })).answer;
+      },
+      { title: "Side question", signal: ctx.signal },
+    );
+  }
+
+  /**
+   * The agent's own program: what its adapter is told to run (its program env, else the command of an agent that runs
+   * its own program rather than an npm adapter), else where the scan found it.
+   */
+  private async sideQuestionProgram(agentId: string, spec: AgentLaunchSpec): Promise<string | null> {
+    const catalogAgent = findCatalogAgent(this.catalog, agentId);
+    const programEnv = catalogAgent?.programEnv;
+    const fromEnv = programEnv ? spec.env[programEnv]?.trim() : undefined;
+    if (fromEnv) return fromEnv;
+    if (catalogAgent && catalogAgent.adapter === undefined && spec.command.trim()) return spec.command.trim();
+    const scan = await this.hub.scan(false).catch(() => this.hub.lastScanEntries());
+    const entry = scan.find((e) => e.agent_id === agentId);
+    return entry?.installed && entry.program ? entry.program : null;
+  }
+
+  /** The environment the agent's adapter runs with (launch env and the agent's proxy), for a side question's run. */
+  private async sideQuestionEnv(spec: AgentLaunchSpec): Promise<NodeJS.ProcessEnv> {
+    const proxy = spec.proxy ?? DEFAULT_PROXY_CONFIG;
+    const none: DetectedSystemProxy = { httpUrl: null, httpsUrl: null, socksUrl: null, noProxy: null, source: "none" };
+    const systemProxy = proxy.mode === "system" ? await this.detectSystemProxyFn().catch(() => none) : none;
+    return applyAgentProxyEnv(inheritedEnv(), proxy, systemProxy, spec.env);
+  }
+}
+
+const JSON_RPC_METHOD_NOT_FOUND = -32601;
+
+/** A side question's failure, as the caller gets it (`details.reason`: `side_question_<reason>`). */
+function sideQuestionMeshError(err: unknown, agentName: string): MeshCallError {
+  if (err instanceof MeshCallError) return err;
+  if (err instanceof AapError && err.code === "busy") {
+    return new MeshCallError("failed_precondition", `${agentName} takes side questions only between turns; ask again when it is done`, {
+      retryable: true,
+      details: { reason: "side_question_busy" },
+    });
+  }
+  if (err instanceof AapError && err.code === "unsupported_capability") {
+    return new MeshCallError("failed_precondition", err.message, { retryable: false, details: { reason: "side_question_unsupported" } });
+  }
+  if (!(err instanceof SideQuestionError)) return toMeshError(err);
+  const code =
+    err.reason === "timeout"
+      ? "deadline_exceeded"
+      : err.reason === "aborted"
+        ? "cancelled"
+        : err.reason === "agent_error"
+          ? "internal"
+          : err.reason === "unsafe"
+            ? "failed_precondition"
+            : "unavailable";
+  return new MeshCallError(code, err.message, {
+    retryable: err.reason !== "agent_error" && err.reason !== "unsafe",
+    details: { reason: `side_question_${err.reason}` },
+  });
 }

@@ -154,7 +154,12 @@ export async function getDeviceStatus(
     ])
     const runtimes = agentsRes.agents
       .filter((a) => a.installed && a.enabled)
-      .map((a) => ({ id: a.agent_id, name: a.name, ...(a.usage_supported ? { usage: true } : {}) }))
+      .map((a) => ({
+        id: a.agent_id,
+        name: a.name,
+        ...(a.usage_supported ? { usage: true } : {}),
+        ...(a.side_question ? { side_question: true } : {}),
+      }))
     const agentScratchDirs: Record<string, string[]> = {}
     for (const a of agentsRes.agents) {
       agentScratchDirs[a.agent_id] = a.scratch_dirs ?? []
