@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import json
+import time
 from typing import Any
 
 from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.exc import IntegrityError
 
+from aa_control.core.errors import ConflictError
 from aa_control.core.utc import utc_now_iso
 from aa_control.infra.db import schema
 from aa_control.infra.db.repos.rows import (
     AssistantConversationMetaRow,
     AssistantConversationRow,
+    AssistantConversationTombstoneRow,
     AssistantKeyEnvelopeRow,
     AssistantTokensConnectionRow,
     RepositoryBase,
@@ -56,6 +59,17 @@ def _to_assistant_conversation(row: Any) -> AssistantConversationRow:
         settings_json=row["settings_json"],
         nonce=row["nonce"],
         ciphertext=row["ciphertext"],
+    )
+
+
+def _to_assistant_conversation_tombstone(row: Any) -> AssistantConversationTombstoneRow:
+    raw_deleted_at = row["deleted_at"]
+    deleted_at = int(raw_deleted_at) if raw_deleted_at is not None else int(row["updated_at"])
+    return AssistantConversationTombstoneRow(
+        user_id=str(row["user_id"]),
+        conversation_id=str(row["conversation_id"]),
+        deleted_at=deleted_at,
+        device=str(row["device"]),
     )
 
 
@@ -117,11 +131,50 @@ class AssistantRepoMixin(RepositoryBase):
                         tbl.c.meta_nonce,
                         tbl.c.server_updated_at,
                     )
-                    .where(tbl.c.user_id == user_id)
+                    .where(tbl.c.user_id == user_id, tbl.c.deleted == 0)
                     .order_by(tbl.c.updated_at.desc(), tbl.c.conversation_id.desc())
                 )
             ).mappings().all()
             return [_to_assistant_conversation_meta(r) for r in rows]
+
+    async def list_assistant_conversations_and_tombstones(
+        self, user_id: str
+    ) -> tuple[list[AssistantConversationMetaRow], list[AssistantConversationTombstoneRow]]:
+        """Read live conversation metadata and deletion tombstones in a single consistent query."""
+        tbl = schema.assistant_conversations
+        async with self._engine.connect() as conn:
+            rows = (
+                await conn.execute(
+                    select(
+                        tbl.c.user_id,
+                        tbl.c.conversation_id,
+                        tbl.c.encrypted,
+                        tbl.c.deleted,
+                        tbl.c.deleted_at,
+                        tbl.c.title,
+                        tbl.c.updated_at,
+                        tbl.c.content_hash,
+                        tbl.c.device,
+                        tbl.c.size_bytes,
+                        tbl.c.key_version,
+                        tbl.c.dek_epoch,
+                        tbl.c.encrypted_meta,
+                        tbl.c.meta_nonce,
+                        tbl.c.server_updated_at,
+                    )
+                    .where(tbl.c.user_id == user_id)
+                    .order_by(tbl.c.updated_at.desc(), tbl.c.conversation_id.desc())
+                )
+            ).mappings().all()
+            live: list[AssistantConversationMetaRow] = []
+            tombstones: list[AssistantConversationTombstoneRow] = []
+            for r in rows:
+                if int(r["deleted"]) != 0:
+                    tombstones.append(_to_assistant_conversation_tombstone(r))
+                else:
+                    live.append(_to_assistant_conversation_meta(r))
+            tombstones.sort(key=lambda t: (t.deleted_at, t.conversation_id), reverse=True)
+            return live, tombstones
 
     async def get_assistant_conversation(
         self,
@@ -136,6 +189,7 @@ class AssistantRepoMixin(RepositoryBase):
                     select(tbl).where(
                         tbl.c.user_id == user_id,
                         tbl.c.conversation_id == conversation_id,
+                        tbl.c.deleted == 0,
                     )
                 )
             ).mappings().first()
@@ -166,6 +220,8 @@ class AssistantRepoMixin(RepositoryBase):
         now = utc_now_iso()
         values = {
             "encrypted": 1 if encrypted else 0,
+            "deleted": 0,
+            "deleted_at": None,
             "title": title,
             "updated_at": updated_at,
             "content_hash": content_hash,
@@ -184,31 +240,62 @@ class AssistantRepoMixin(RepositoryBase):
         async with self._engine.begin() as conn:
             res = await conn.execute(
                 update(tbl)
-                .where(tbl.c.user_id == user_id, tbl.c.conversation_id == conversation_id)
+                .where(
+                    tbl.c.user_id == user_id,
+                    tbl.c.conversation_id == conversation_id,
+                    tbl.c.deleted == 0,
+                )
                 .values(**values)
             )
             if res.rowcount == 0:
-                try:
-                    async with conn.begin_nested():
-                        await conn.execute(
-                            insert(tbl).values(
-                                user_id=user_id,
-                                conversation_id=conversation_id,
-                                **values,
-                            )
-                        )
-                except IntegrityError:
+                existing = (
                     await conn.execute(
+                        select(tbl.c.deleted).where(
+                            tbl.c.user_id == user_id,
+                            tbl.c.conversation_id == conversation_id,
+                        )
+                    )
+                ).mappings().first()
+                if existing is not None and int(existing["deleted"]) != 0:
+                    raise ConflictError(
+                        "assistant conversation was deleted",
+                        code="conversation_deleted",
+                    )
+                inserted = False
+                if existing is None:
+                    try:
+                        async with conn.begin_nested():
+                            await conn.execute(
+                                insert(tbl).values(
+                                    user_id=user_id,
+                                    conversation_id=conversation_id,
+                                    **values,
+                                )
+                            )
+                        inserted = True
+                    except IntegrityError:
+                        inserted = False
+                if not inserted:
+                    retry_res = await conn.execute(
                         update(tbl)
-                        .where(tbl.c.user_id == user_id, tbl.c.conversation_id == conversation_id)
+                        .where(
+                            tbl.c.user_id == user_id,
+                            tbl.c.conversation_id == conversation_id,
+                            tbl.c.deleted == 0,
+                        )
                         .values(**values)
                     )
+                    if retry_res.rowcount == 0:
+                        raise ConflictError(
+                            "assistant conversation was deleted",
+                            code="conversation_deleted",
+                        )
 
             stale_ids = list(
                 (
                     await conn.execute(
                         select(tbl.c.conversation_id)
-                        .where(tbl.c.user_id == user_id)
+                        .where(tbl.c.user_id == user_id, tbl.c.deleted == 0)
                         .order_by(tbl.c.updated_at.desc(), tbl.c.conversation_id.desc())
                         .offset(max_conversations)
                     )
@@ -218,6 +305,7 @@ class AssistantRepoMixin(RepositoryBase):
                 await conn.execute(
                     delete(tbl).where(
                         tbl.c.user_id == user_id,
+                        tbl.c.deleted == 0,
                         tbl.c.conversation_id.in_(stale_ids),
                     )
                 )
@@ -238,16 +326,115 @@ class AssistantRepoMixin(RepositoryBase):
             server_updated_at=now,
         )
 
-    async def delete_assistant_conversation(self, *, user_id: str, conversation_id: str) -> bool:
+    async def delete_assistant_conversation(
+        self,
+        *,
+        user_id: str,
+        conversation_id: str,
+        device: str = "",
+        deleted_at: int | None = None,
+        max_tombstones: int = 1000,
+    ) -> int:
+        """Upsert a persistent deletion tombstone so late PUTs and offline devices never resurrect it."""
         tbl = schema.assistant_conversations
+        now_ms = deleted_at if deleted_at is not None else int(time.time() * 1000)
+        now_iso = utc_now_iso()
+        clean_device = device[:64]
+
+        def _tombstone_values(existing_updated_at: int | None) -> dict[str, Any]:
+            effective_updated_at = max(existing_updated_at, now_ms) if existing_updated_at is not None else now_ms
+            return {
+                "encrypted": 0,
+                "deleted": 1,
+                "deleted_at": now_ms,
+                "title": None,
+                "updated_at": effective_updated_at,
+                "content_hash": "",
+                "device": clean_device,
+                "size_bytes": 0,
+                "messages_json": None,
+                "settings_json": None,
+                "key_version": None,
+                "dek_epoch": None,
+                "nonce": None,
+                "ciphertext": None,
+                "encrypted_meta": None,
+                "meta_nonce": None,
+                "server_updated_at": now_iso,
+            }
+
         async with self._engine.begin() as conn:
-            res = await conn.execute(
-                delete(tbl).where(
-                    tbl.c.user_id == user_id,
-                    tbl.c.conversation_id == conversation_id,
+            existing = (
+                await conn.execute(
+                    select(tbl.c.updated_at).where(
+                        tbl.c.user_id == user_id,
+                        tbl.c.conversation_id == conversation_id,
+                    )
                 )
+            ).mappings().first()
+            updated_existing = False
+            if existing is not None:
+                upd_res = await conn.execute(
+                    update(tbl)
+                    .where(
+                        tbl.c.user_id == user_id,
+                        tbl.c.conversation_id == conversation_id,
+                    )
+                    .values(**_tombstone_values(int(existing["updated_at"])))
+                )
+                updated_existing = upd_res.rowcount > 0
+            if not updated_existing:
+                try:
+                    async with conn.begin_nested():
+                        await conn.execute(
+                            insert(tbl).values(
+                                user_id=user_id,
+                                conversation_id=conversation_id,
+                                **_tombstone_values(None),
+                            )
+                        )
+                except IntegrityError:
+                    raced = (
+                        await conn.execute(
+                            select(tbl.c.updated_at).where(
+                                tbl.c.user_id == user_id,
+                                tbl.c.conversation_id == conversation_id,
+                            )
+                        )
+                    ).mappings().first()
+                    raced_updated = int(raced["updated_at"]) if raced is not None else None
+                    await conn.execute(
+                        update(tbl)
+                        .where(
+                            tbl.c.user_id == user_id,
+                            tbl.c.conversation_id == conversation_id,
+                        )
+                        .values(**_tombstone_values(raced_updated))
+                    )
+
+            stale_tombstones = list(
+                (
+                    await conn.execute(
+                        select(tbl.c.conversation_id)
+                        .where(tbl.c.user_id == user_id, tbl.c.deleted == 1)
+                        .order_by(
+                            tbl.c.deleted_at.desc(),
+                            tbl.c.updated_at.desc(),
+                            tbl.c.conversation_id.desc(),
+                        )
+                        .offset(max_tombstones)
+                    )
+                ).scalars().all()
             )
-            return res.rowcount > 0
+            if stale_tombstones:
+                await conn.execute(
+                    delete(tbl).where(
+                        tbl.c.user_id == user_id,
+                        tbl.c.deleted == 1,
+                        tbl.c.conversation_id.in_(stale_tombstones),
+                    )
+                )
+        return now_ms
 
     async def count_encrypted_assistant_conversations(self, user_id: str) -> int:
         tbl = schema.assistant_conversations
@@ -256,6 +443,7 @@ class AssistantRepoMixin(RepositoryBase):
                 select(func.count()).select_from(tbl).where(
                     tbl.c.user_id == user_id,
                     tbl.c.encrypted == 1,
+                    tbl.c.deleted == 0,
                 )
             )
             return int(res.scalar_one())
@@ -267,6 +455,7 @@ class AssistantRepoMixin(RepositoryBase):
                 delete(tbl).where(
                     tbl.c.user_id == user_id,
                     tbl.c.encrypted == 1,
+                    tbl.c.deleted == 0,
                 )
             )
             return int(res.rowcount or 0)
@@ -378,6 +567,7 @@ class AssistantRepoMixin(RepositoryBase):
                 delete(conv_tbl).where(
                     conv_tbl.c.user_id == user_id,
                     conv_tbl.c.encrypted == 1,
+                    conv_tbl.c.deleted == 0,
                 )
             )
             wiped_convs = int(del_res.rowcount or 0)

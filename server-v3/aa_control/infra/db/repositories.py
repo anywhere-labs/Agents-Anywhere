@@ -43,6 +43,7 @@ from aa_control.infra.db.repos.previews import _to_preview_policy as _to_preview
 from aa_control.infra.db.repos.rows import (
     AssistantConversationMetaRow,
     AssistantConversationRow,
+    AssistantConversationTombstoneRow,
     AssistantKeyEnvelopeRow,
     AssistantTokensConnectionRow,
     ClientRow,
@@ -95,6 +96,7 @@ class ControlRepository(
 __all__ = [
     "AssistantConversationMetaRow",
     "AssistantConversationRow",
+    "AssistantConversationTombstoneRow",
     "AssistantKeyEnvelopeRow",
     "AssistantTokensConnectionRow",
     "ClientRow",

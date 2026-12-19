@@ -1662,8 +1662,14 @@ export interface AssistantConversationDetail extends AssistantConversationMeta {
   ciphertext: string | null
 }
 
+export interface AssistantConversationTombstone {
+  id: string
+  deleted_at: number
+}
+
 export interface ListAssistantConversationsResponse {
   conversations: AssistantConversationMeta[]
+  tombstones?: AssistantConversationTombstone[]
   max_conversations: number
   max_conversation_bytes: number
 }

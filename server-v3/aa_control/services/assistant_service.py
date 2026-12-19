@@ -49,6 +49,7 @@ from aa_control.core.errors import (
 from aa_control.core.models import (
     AssistantConversationDetail,
     AssistantConversationMeta,
+    AssistantConversationTombstone,
     AssistantEncryptionStatusResponse,
     AssistantKeyEnvelopeView,
     AssistantStreamEvent,
@@ -181,9 +182,13 @@ class AssistantService:
     # ------------------------------------------------------------------
 
     async def list_conversations(self, user_id: str) -> ListAssistantConversationsResponse:
-        rows = await self._repo.list_assistant_conversations(user_id)
+        rows, tombstones = await self._repo.list_assistant_conversations_and_tombstones(user_id)
         return ListAssistantConversationsResponse(
             conversations=[_meta_view(r) for r in rows],
+            tombstones=[
+                AssistantConversationTombstone(id=t.conversation_id, deleted_at=t.deleted_at)
+                for t in tombstones
+            ],
             max_conversations=self._cfg.max_conversations,
             max_conversation_bytes=self._cfg.max_conversation_bytes,
         )
@@ -358,7 +363,12 @@ class AssistantService:
         device: str = "",
     ) -> None:
         cid = validate_conversation_id(conversation_id)
-        await self._repo.delete_assistant_conversation(user_id=user_id, conversation_id=cid)
+        clean_device = device[:64]
+        deleted_at = await self._repo.delete_assistant_conversation(
+            user_id=user_id,
+            conversation_id=cid,
+            device=clean_device,
+        )
         await self._redis.publish_assistant_event(
             user_id,
             AssistantStreamEvent(
@@ -367,8 +377,9 @@ class AssistantService:
                     "id": cid,
                     "hash": None,
                     "title": None,
-                    "device": device[:64],
+                    "device": clean_device,
                     "deleted": True,
+                    "deleted_at": deleted_at,
                 },
             ),
         )

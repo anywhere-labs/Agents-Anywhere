@@ -2074,6 +2074,24 @@
         "title": "AssistantConversationMeta",
         "type": "object"
       },
+      "AssistantConversationTombstone": {
+        "properties": {
+          "deleted_at": {
+            "title": "Deleted At",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "deleted_at"
+        ],
+        "title": "AssistantConversationTombstone",
+        "type": "object"
+      },
       "AssistantEncryptionStatusResponse": {
         "properties": {
           "enabled": {
@@ -4635,6 +4653,13 @@
           "max_conversations": {
             "title": "Max Conversations",
             "type": "integer"
+          },
+          "tombstones": {
+            "items": {
+              "$ref": "#/components/schemas/AssistantConversationTombstone"
+            },
+            "title": "Tombstones",
+            "type": "array"
           }
         },
         "required": [

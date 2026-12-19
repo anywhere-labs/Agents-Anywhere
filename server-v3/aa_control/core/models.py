@@ -1237,8 +1237,14 @@ class AssistantConversationDetail(AssistantConversationMeta):
     ciphertext: str | None = None
 
 
+class AssistantConversationTombstone(BaseModel):
+    id: str
+    deleted_at: int
+
+
 class ListAssistantConversationsResponse(BaseModel):
     conversations: list[AssistantConversationMeta]
+    tombstones: list[AssistantConversationTombstone] = Field(default_factory=list)
     max_conversations: int
     max_conversation_bytes: int
 

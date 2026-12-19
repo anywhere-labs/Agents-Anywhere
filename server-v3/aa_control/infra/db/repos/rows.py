@@ -316,6 +316,14 @@ class AssistantConversationRow(AssistantConversationMetaRow):
 
 
 @dataclass(frozen=True)
+class AssistantConversationTombstoneRow:
+    user_id: str
+    conversation_id: str
+    deleted_at: int
+    device: str
+
+
+@dataclass(frozen=True)
 class AssistantKeyEnvelopeRow:
     user_id: str
     kdf: str
