@@ -156,7 +156,7 @@
 
 ### Codex、Claude 与 ZCode
 
-- 内置支持 ZCode：设备页可一键安装桥接器并复用本机 ZCode 账号与会话，Web、桌面端、Android、iOS 与 HarmonyOS 统一显示 ZCode 标识并支持跨设备续聊。
+- 内置支持 ZCode：设备页可一键安装桥接器并复用本机 ZCode 账号与会话，Web、桌面端、Android、iOS 与 HarmonyOS 统一显示 ZCode 标识并支持跨设备续聊。（[#1279](https://github.com/anywhere-labs/Agents-Anywhere/pull/1279)）
 - 修复 Codex 分叉对话有时收到原对话子代理的审批和提问，以及已跳过的问题在分叉中再次弹出的情况。（[#1259](https://github.com/anywhere-labs/Agents-Anywhere/pull/1259)）
 
 - 修复 macOS 上 Codex 来自 ChatGPT 桌面端或 Codex 应用自带 CLI 时「一键更新」必定失败的问题：这类由桌面端管理的安装不再提供一键更新并改为提示在对应应用中更新，更新失败时也会直接显示命令输出的首行原因，而不再只显示退出码。（[#1240](https://github.com/anywhere-labs/Agents-Anywhere/pull/1240)）
