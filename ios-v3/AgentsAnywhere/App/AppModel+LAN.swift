@@ -130,7 +130,10 @@ extension AppModel {
         lanRelayedPeersByHost = [:]
         cloudRelayedPeersByHost = [:]
         lanRelayedPeers = [:]
+        merger = SessionMerger()
         mergedSessions = []
+        projectsStore.resetAll()
+        deviceProjects = [:]
         devicesLoaded = false
         devicesError = nil
         showingSettings = false
@@ -153,6 +156,8 @@ extension AppModel {
             FileSubscriptionUsagePersistence(directory: cacheDirectory)
         )
         let slices = await localCache.allSessionSlices(deviceIDs: devices.map(\.id))
+        self.projectsStore.resetAll()
+        self.deviceProjects = [:]
         self.merger = SessionMerger(initialCache: slices, localE2EEDevices: trust.pinnedDeviceIDs())
         let hydrated = merger.mergedSessions(sortMode: sortMode)
         self.mergedSessions = hydrated

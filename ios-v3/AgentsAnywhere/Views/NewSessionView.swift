@@ -653,14 +653,17 @@ final class NewSessionController {
                 )
             let agentID = selectedAgentID
             let finalParts = parts
-            let created = try await appModel.tunnels.withAAPSessions(for: selectedDeviceID, preDispatchOnly: true) { sessions in
-                try await sessions.create(
-                    agent: agentID,
-                    cwd: targetCwd,
-                    selections: effectiveConfig.isEmpty ? nil : effectiveConfig,
-                    initialSendParts: finalParts.isEmpty ? nil : finalParts
-                )
-            }
+            let clientRequestID = UUID().uuidString
+            let initialClientMsgID = finalParts.isEmpty ? nil : UUID().uuidString
+            let created = try await appModel.tunnels.createSession(
+                deviceID: selectedDeviceID,
+                clientRequestID: clientRequestID,
+                agent: agentID,
+                cwd: targetCwd,
+                selections: effectiveConfig.isEmpty ? nil : effectiveConfig,
+                initialSendParts: finalParts.isEmpty ? nil : finalParts,
+                initialClientMsgID: initialClientMsgID
+            )
             rememberCurrentSelection()
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             draft.clear()
@@ -1848,7 +1851,7 @@ struct DeviceDirectoryBrowserSheet: View {
         defer { isCreatingFolder = false }
         let targetPath = joinPath(base: currentPath, child: name)
         do {
-            let created = try await model.tunnels.withDeviceClient(for: device.id) { client in
+            let created = try await model.tunnels.withDeviceClient(for: device.id, preDispatchOnly: true) { client in
                 try await client.fsMkdir(dirPath: targetPath, recursive: false)
             }
             newFolderName = ""

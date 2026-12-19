@@ -644,8 +644,15 @@ final class ConversationModel {
         return true
     }
 
-    private func withFreshTunnelRetry<T: Sendable>(_ operation: @Sendable (AAPSessionsClient) async throws -> T) async throws -> T {
-        try await appModel.tunnels.withAAPSessions(for: deviceID, operation: operation)
+    private func withFreshTunnelRetry<T: Sendable>(
+        preDispatchOnly: Bool = false,
+        _ operation: @Sendable (AAPSessionsClient) async throws -> T
+    ) async throws -> T {
+        try await appModel.tunnels.withAAPSessions(
+            for: deviceID,
+            preDispatchOnly: preDispatchOnly,
+            operation: operation
+        )
     }
 
     private func fetchCommandsLazilyIfNeeded() {
@@ -1004,15 +1011,16 @@ final class ConversationModel {
 
             let finalParts = parts
             let targetSessionID = sessionID
+            let clientMsgID = UUID().uuidString
             appModel.clearSessionInterrupted(deviceID: deviceID, sessionID: targetSessionID)
-            _ = try await withFreshTunnelRetry { sessions in
-                try await sessions.send(
-                    sessionID: targetSessionID,
-                    parts: finalParts,
-                    command: turnCommand,
-                    delivery: effectiveDelivery
-                )
-            }
+            _ = try await appModel.tunnels.sendSessionMessage(
+                deviceID: deviceID,
+                sessionID: targetSessionID,
+                clientMsgID: clientMsgID,
+                parts: finalParts,
+                command: turnCommand,
+                delivery: effectiveDelivery
+            )
             if !wasPrecleared {
                 draft.clear()
             }
@@ -1035,9 +1043,12 @@ final class ConversationModel {
         errorBanner = nil
         defer { isSending = false }
         do {
-            let notice = try await withFreshTunnelRetry { sessions in
-                try await sessions.runCommand(sessionID: sessionID, commandID: command.id, args: args)
-            }
+            let notice = try await appModel.tunnels.runSessionCommand(
+                deviceID: deviceID,
+                sessionID: sessionID,
+                commandID: command.id,
+                args: args
+            )
             onNotice?(notice ?? "已执行 /\(command.name)", "success")
             return true
         } catch {
@@ -1052,8 +1063,12 @@ final class ConversationModel {
         errorBanner = nil
         defer { isCompacting = false }
         do {
-            let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
-            let notice = try await sessions.runCommand(sessionID: sessionID, commandID: "compact", args: instructions)
+            let notice = try await appModel.tunnels.runSessionCommand(
+                deviceID: deviceID,
+                sessionID: sessionID,
+                commandID: "compact",
+                args: instructions
+            )
             onNotice?(notice ?? "正在压缩上下文…", "info")
         } catch {
             errorBanner = error.localizedDescription
@@ -1066,8 +1081,8 @@ final class ConversationModel {
         errorBanner = nil
         defer { isContinuingWithProvider = false }
         do {
-            let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
-            let res = try await sessions.runAction(
+            let res = try await appModel.tunnels.runSessionAction(
+                deviceID: deviceID,
                 sessionID: sessionID,
                 actionID: "continue_with_provider",
                 input: providerID
@@ -1097,8 +1112,11 @@ final class ConversationModel {
         errorBanner = nil
         defer { isReloading = false }
         do {
-            let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
-            let res = try await sessions.runAction(sessionID: sessionID, actionID: "reload")
+            let res = try await appModel.tunnels.runSessionAction(
+                deviceID: deviceID,
+                sessionID: sessionID,
+                actionID: "reload"
+            )
             let notice = res["notice"]?.stringValue
             start()
             appModel.refreshSessionLists()
@@ -1135,9 +1153,12 @@ final class ConversationModel {
     @discardableResult
     func promoteQueued(queueID: String, mode: String) async -> Bool {
         do {
-            _ = try await withFreshTunnelRetry { sessions in
-                try await sessions.promoteQueued(sessionID: sessionID, queueID: queueID, mode: mode)
-            }
+            _ = try await appModel.tunnels.promoteQueuedMessage(
+                deviceID: deviceID,
+                sessionID: sessionID,
+                queueID: queueID,
+                mode: mode
+            )
             return true
         } catch {
             errorBanner = error.localizedDescription
@@ -1188,14 +1209,13 @@ final class ConversationModel {
     func interact(interactionID: String, actionID: String, input: JSONValue? = nil) async {
         appModel.clearSessionInterrupted(deviceID: deviceID, sessionID: sessionID)
         do {
-            _ = try await withFreshTunnelRetry { sessions in
-                try await sessions.interact(
-                    sessionID: sessionID,
-                    interactionID: interactionID,
-                    actionID: actionID,
-                    input: input
-                )
-            }
+            _ = try await appModel.tunnels.interactSession(
+                deviceID: deviceID,
+                sessionID: sessionID,
+                interactionID: interactionID,
+                actionID: actionID,
+                input: input
+            )
         } catch {
             errorBanner = error.localizedDescription
         }
@@ -1270,8 +1290,9 @@ final class ConversationModel {
 
     func deleteSession() async -> Bool {
         do {
-            let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
-            try await sessions.delete(sessionID: sessionID)
+            try await withFreshTunnelRetry { sessions in
+                try await sessions.delete(sessionID: sessionID)
+            }
             Self.draftStore.clear(for: draftKey)
             return true
         } catch {
@@ -1282,8 +1303,10 @@ final class ConversationModel {
 
     func forkSession() async -> AAPSession? {
         do {
-            let sessions = try await appModel.tunnels.aapSessions(for: deviceID)
-            return try await sessions.fork(sessionID: sessionID)
+            return try await appModel.tunnels.forkSession(
+                deviceID: deviceID,
+                sessionID: sessionID
+            )
         } catch {
             errorBanner = error.localizedDescription
             return nil
