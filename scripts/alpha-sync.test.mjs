@@ -839,3 +839,14 @@ test("CLI --help exits 0 and prints subcommands", (t) => {
   assert.match(res.stdout, /pull/);
   assert.match(res.stdout, /check/);
 });
+
+test("status ignores local .artifacts screenshots under web-v3", (t) => {
+  const dir = createFixtureRepo(t);
+  bootstrapAlpha({ repoRoot: dir });
+  writeFile(dir, "web-v3/embed/.artifacts/sample-dark.png", "fake-png");
+  const statusProc = runCliProc(dir, ["status", "--module", "web", "--json"]);
+  assert.equal(statusProc.status, 0);
+  const parsed = JSON.parse(statusProc.stdout);
+  assert.equal(parsed.counts["stable-only"], 0);
+  assert.equal(parsed.counts["alpha-only"], 0);
+});

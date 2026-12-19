@@ -520,7 +520,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
           <StatusCapsuleScope>
             <div
               data-soft-edge-scroll-scope={!hideMobileBar ? "" : undefined}
-              className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+              className="group/workbench-pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
             >
               {children}
               {/* Render top drag strip & floating header controls after children so scrolled content never masks -webkit-app-region: drag in Electron. */}

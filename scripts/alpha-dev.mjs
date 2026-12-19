@@ -26,8 +26,15 @@ const ALPHA_IOS_BUNDLE_ID = "com.agentsanywhere.app.alpha";
 
 function cleanBaseEnv(overrides = {}) {
   const env = { ...process.env };
-  // Never leak Electron's host override into spawned child processes
+  // Never leak Electron's host override or Stable Desktop/Connector runtime overrides into Alpha child processes
   delete env.ELECTRON_RUN_AS_NODE;
+  delete env.AA_CHANNEL;
+  delete env.AA_CONNECTOR_DATA_DIR;
+  delete env.AA_DATA_DIR;
+  delete env.AA_LOCAL_MCP_PORT;
+  delete env.AA_LOCAL_MCP_URL;
+  delete env.AA_LOCAL_MCP_TOKEN;
+  delete env.AA_FRPC_BIN;
   return { ...env, ...overrides };
 }
 
@@ -143,8 +150,8 @@ function runConnector(args) {
 
   const env = cleanBaseEnv({
     AA_CHANNEL: "alpha",
-    AA_CONNECTOR_DATA_DIR: process.env.AA_CONNECTOR_DATA_DIR || ALPHA_CONNECTOR_DATA_DIR,
-    AA_LOCAL_MCP_PORT: process.env.AA_LOCAL_MCP_PORT || ALPHA_LOCAL_MCP_PORT,
+    AA_CONNECTOR_DATA_DIR: process.env.AA_ALPHA_CONNECTOR_DATA_DIR || ALPHA_CONNECTOR_DATA_DIR,
+    AA_LOCAL_MCP_PORT: process.env.AA_ALPHA_LOCAL_MCP_PORT || ALPHA_LOCAL_MCP_PORT,
   });
 
   if (!fs.existsSync(path.join(dir, "node_modules"))) {
@@ -235,7 +242,10 @@ function runServer(args) {
 
 function runOrches(args) {
   const dir = assertAlphaDir("alpha/orches-cli-alpha");
-  const env = cleanBaseEnv({ AA_CHANNEL: "alpha" });
+  const env = cleanBaseEnv({
+    AA_CHANNEL: "alpha",
+    AA_CONNECTOR_DATA_DIR: process.env.AA_ALPHA_CONNECTOR_DATA_DIR || ALPHA_CONNECTOR_DATA_DIR,
+  });
   const hasAlphaFlag = args.includes("--alpha") || args.some((a) => a.startsWith("--channel"));
   const goArgs = ["run", "./cmd/orches", ...(hasAlphaFlag ? args : ["--alpha", ...args])];
   runStreaming("go", goArgs, { cwd: dir, env });
@@ -247,10 +257,27 @@ function runAndroid(args) {
   const positional = args.filter((a) => !a.startsWith("-"));
   const device = positional[0] ?? null;
 
-  const env = cleanBaseEnv({
+  const extraEnv = {
     AA_CHANNEL: "alpha",
     AA_WEB_V3_DIR: process.env.AA_WEB_V3_DIR || path.join(REPO_ROOT, "alpha", "web-alpha"),
-  });
+  };
+  if (process.platform === "darwin") {
+    const brewJdk17 = "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home";
+    if (!process.env.JAVA_HOME && fs.existsSync(brewJdk17)) {
+      extraEnv.JAVA_HOME = brewJdk17;
+    }
+    const macAndroidSdk = path.join(os.homedir(), "Library", "Android", "sdk");
+    if (!process.env.ANDROID_HOME && fs.existsSync(macAndroidSdk)) {
+      extraEnv.ANDROID_HOME = macAndroidSdk;
+    }
+  }
+  const env = cleanBaseEnv(extraEnv);
+  const pathAdditions = [];
+  if (env.ANDROID_HOME) pathAdditions.push(path.join(env.ANDROID_HOME, "platform-tools"));
+  if (env.JAVA_HOME) pathAdditions.push(path.join(env.JAVA_HOME, "bin"));
+  if (pathAdditions.length > 0) {
+    env.PATH = `${pathAdditions.join(path.delimiter)}${path.delimiter}${env.PATH ?? ""}`;
+  }
 
   const webEmbedDir = path.join(dir, "app", "src", "main", "assets", "web-embed");
   const syncScript = path.join(dir, "scripts", "sync-web-embed.sh");
@@ -272,15 +299,25 @@ function runAndroid(args) {
   log(`Installed ${ALPHA_ANDROID_APP_ID}; launching activity...`);
   runSyncOrFail(
     "adb",
-    [...adbPrefix, "shell", "monkey", "-p", ALPHA_ANDROID_APP_ID, "-c", "android.intent.category.LAUNCHER", "1"],
+    [...adbPrefix, "shell", "am", "start", "-n", `${ALPHA_ANDROID_APP_ID}/dev.agentsanywhere.v3.MainActivity`],
     { cwd: dir, env },
   );
 }
 
-function detectBootedIosSimulator() {
+function resolveXcodeEnv(baseEnv) {
+  const env = { ...baseEnv };
+  const xcodeDevDir = "/Applications/Xcode.app/Contents/Developer";
+  if (!env.DEVELOPER_DIR && fs.existsSync(xcodeDevDir)) {
+    env.DEVELOPER_DIR = xcodeDevDir;
+  }
+  return env;
+}
+
+function detectBootedIosSimulator(env) {
   const res = spawnSync("xcrun", ["simctl", "list", "devices", "booted", "-j"], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
+    env,
   });
   if (res.status !== 0) {
     fail(`Unable to query iOS Simulators via xcrun simctl: ${(res.stderr || res.stdout || "").trim()}`);
@@ -303,11 +340,16 @@ function runIos(args) {
     fail("iOS Simulator builds require macOS with Xcode installed.");
   }
   const dir = assertAlphaDir("alpha/ios-alpha");
-  const env = cleanBaseEnv({ AA_CHANNEL: "alpha" });
+  const env = resolveXcodeEnv(
+    cleanBaseEnv({
+      AA_CHANNEL: "alpha",
+      AA_WEB_V3_DIR: process.env.AA_WEB_V3_DIR || path.join(REPO_ROOT, "alpha", "web-alpha"),
+    }),
+  );
 
   let simId = args.find((a) => !a.startsWith("-")) ?? null;
   if (!simId) {
-    const booted = detectBootedIosSimulator();
+    const booted = detectBootedIosSimulator(env);
     if (!booted) {
       fail(
         "No booted iOS Simulator found. Boot a Simulator in Xcode/Simulator.app or pass <simulator-id>.\n" +
@@ -341,7 +383,8 @@ function runIos(args) {
       `id=${simId}`,
       "-derivedDataPath",
       derivedData,
-      "CODE_SIGNING_ALLOWED=NO",
+      "CODE_SIGN_IDENTITY=-",
+      "DEVELOPMENT_TEAM=",
       "build",
     ],
     { cwd: dir, env },
