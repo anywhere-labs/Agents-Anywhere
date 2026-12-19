@@ -54,8 +54,11 @@ android {
         versionName = resolvedVersionName
 
         // Optional JPush AppKey supplied via -Paa.jpushAppKey=... or AA_JPUSH_APP_KEY env var.
-        val jpushAppKey = resolveBuildOption("aa.jpushAppKey", "AA_JPUSH_APP_KEY") ?: ""
-        buildConfigField("String", "JPUSH_APP_KEY", "\"${jpushAppKey.replace("\"", "")}\"")
+        val jpushAppKey = (resolveBuildOption("aa.jpushAppKey", "AA_JPUSH_APP_KEY") ?: "").replace("\"", "")
+        buildConfigField("String", "JPUSH_APP_KEY", "\"$jpushAppKey\"")
+        manifestPlaceholders["JPUSH_PKGNAME"] = applicationId ?: "dev.agentsanywhere.v3"
+        manifestPlaceholders["JPUSH_APPKEY"] = jpushAppKey
+        manifestPlaceholders["JPUSH_CHANNEL"] = "developer-default"
     }
 
     signingConfigs {
@@ -139,6 +142,9 @@ dependencies {
     // Kyant backdrop: blurred / refracting glass over hardware-layer WebView; shapes gives continuous-curvature corners matching iOS.
     implementation("io.github.kyant0:backdrop:2.0.1")
     implementation("io.github.kyant0:shapes:1.2.1")
+    // JPush SDK (strictly privacy-consent-gated & lazy-initialized via AndroidJPushTokenProvider; NEVER in Application.onCreate).
+    implementation("cn.jiguang.sdk:jpush:6.3.1")
+    implementation("cn.jiguang.sdk:jcore:5.6.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     testImplementation("junit:junit:4.13.2")

@@ -4,18 +4,39 @@ import java.util.concurrent.ConcurrentHashMap
 
 enum class LocalSessionNotificationKind {
     APPROVAL,
+    QUESTION,
     COMPLETE,
-    ERROR,
+    ERROR;
+
+    fun toEventType(): NotificationEventType = when (this) {
+        APPROVAL -> NotificationEventType.APPROVAL
+        QUESTION -> NotificationEventType.QUESTION
+        COMPLETE -> NotificationEventType.ACTIVITY
+        ERROR -> NotificationEventType.ERROR
+    }
+
+    companion object {
+        fun fromEventType(type: NotificationEventType): LocalSessionNotificationKind? = when (type) {
+            NotificationEventType.APPROVAL -> APPROVAL
+            NotificationEventType.QUESTION -> QUESTION
+            NotificationEventType.ACTIVITY -> COMPLETE
+            NotificationEventType.ERROR -> ERROR
+            NotificationEventType.STARTED,
+            NotificationEventType.PROGRESS,
+            NotificationEventType.INTERRUPTED -> null
+        }
+    }
 }
 
 /**
- * Shared/collaborator notification filtering & manual-interrupt suppression policy
- * (1:1 aligned with `web-v3/lib/notifications/dispatcher.ts`).
+ * Shared/collaborator notification filtering, LAN vs Cloud E2EE redaction split, category & foreground
+ * channel routing, and manual-interrupt suppression policy (1:1 aligned with
+ * `contracts/aa-v3/notifications-and-live-activity.json` and `web-v3/lib/notifications/dispatcher.ts`).
  *
  * Backward-compatibility invariant:
- * - Older Connectors (`<= beta.7`) omit `aa/last_actor_role`, `aa/last_actor_user_id`, and
- *   `aa/last_interrupted_at`; owned devices with missing actor fields stay non-shared (`false`)
- *   so existing notifications keep firing normally.
+ * - Older Connectors (`<= beta.7`) omit `aa/last_actor_role`, `aa/last_actor_user_id`,
+ *   `aa/last_interrupted_at`, and `aa/pending_interactions`; owned devices with missing actor fields
+ *   stay non-shared (`false`) so existing notifications keep firing normally.
  */
 object NotificationPolicy {
     const val MANUAL_INTERRUPT_SUPPRESS_WINDOW_MS = 15_000L
@@ -24,6 +45,21 @@ object NotificationPolicy {
         null, "" -> null
         "waiting_interaction" -> "waiting"
         else -> state.trim().lowercase()
+    }
+
+    /**
+     * Separates Cloud E2EE zero-plaintext redaction from LAN-direct Noise_IK tunnels:
+     * - Direct LAN & local 1-hop LAN relayed devices never pass through cloud servers or third-party push
+     *   services, so local notifications and local Live Updates show real titles, details, and session deep links.
+     * - Cloud E2EE devices strictly redact titles, details, session IDs, and todos.
+     */
+    fun requiresCloudE2eeRedaction(
+        isLanDirect: Boolean,
+        isLocalLanRelay: Boolean = false,
+        requiresTunnelE2ee: Boolean,
+    ): Boolean {
+        if (isLanDirect || isLocalLanRelay) return false
+        return requiresTunnelE2ee
     }
 
     /**
@@ -84,6 +120,64 @@ object NotificationPolicy {
         }
     }
 
+    /**
+     * Full channel decision for local notification delivery (honoring category toggles, silent
+     * non-blocking questions, `onlyWhenBackground`, shared/collaborator isolation, and interrupt suppression).
+     */
+    fun evaluateLocalDelivery(
+        preferences: NotificationPreferences,
+        eventType: NotificationEventType,
+        isAppForegrounded: Boolean,
+        isViewingTarget: Boolean,
+        isSharedDevice: Boolean,
+        lastActorRole: String? = null,
+        lastActorUserId: String? = null,
+        currentUserId: String? = null,
+        locallyInterrupted: Boolean = false,
+        lastInterruptedAt: String? = null,
+        forceSilent: Boolean = false,
+    ): ChannelPolicyDecision {
+        if (
+            shouldSuppressForSharedPreference(
+                notifySharedActivity = preferences.notifySharedActivity,
+                isSharedDevice = isSharedDevice,
+                lastActorRole = lastActorRole,
+                lastActorUserId = lastActorUserId,
+                currentUserId = currentUserId,
+            )
+        ) {
+            return ChannelPolicyDecision(
+                showBanner = false,
+                playSound = false,
+                expandLiveActivity = false,
+                allowSilentStatusUpdate = false,
+                fallbackNormalPush = false,
+            )
+        }
+        if (eventType.suppressesOnInterrupted && (locallyInterrupted || !lastInterruptedAt.isNullOrBlank())) {
+            return ChannelPolicyDecision(
+                showBanner = false,
+                playSound = false,
+                expandLiveActivity = false,
+                allowSilentStatusUpdate = true,
+                fallbackNormalPush = false,
+            )
+        }
+        val decision = ChannelPolicyEvaluator.evaluate(
+            ChannelPolicyInput(
+                eventType = eventType,
+                appInForeground = isAppForegrounded,
+                viewingTargetSession = isViewingTarget,
+                onlyWhenBackground = preferences.onlyWhenBackground,
+                notificationsEnabled = preferences.pushEnabled,
+                categoryEnabled = preferences.isCategoryEnabled(eventType),
+                soundEnabled = preferences.notifySound && !forceSilent,
+                questionSoundEnabled = preferences.questionSoundEnabled && !forceSilent,
+            ),
+        )
+        return decision
+    }
+
     /** Decides whether a local notification should be delivered for a session transition. */
     fun shouldDeliverLocalNotification(
         notificationsEnabled: Boolean,
@@ -97,9 +191,12 @@ object NotificationPolicy {
         currentUserId: String? = null,
         locallyInterrupted: Boolean = false,
         lastInterruptedAt: String? = null,
+        onlyWhenBackground: Boolean = false,
+        categoryEnabled: Boolean = true,
     ): Boolean {
-        if (!notificationsEnabled) return false
+        if (!notificationsEnabled || !categoryEnabled) return false
         if (isAppForegrounded && isViewingTarget) return false
+        if (isAppForegrounded && onlyWhenBackground) return false
         if (
             shouldSuppressForSharedPreference(
                 notifySharedActivity = notifySharedActivity,

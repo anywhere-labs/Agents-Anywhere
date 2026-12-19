@@ -180,6 +180,34 @@ data class AapSession(
     val lastInterruptedAt: String?
         get() = ext?.get("aa/last_interrupted_at").str?.trim()?.takeIf { it.isNotEmpty() }
 
+    /**
+     * Pending interaction summaries projected by Connector v3 via `ext["aa/pending_interactions"]`.
+     * Backward-compatible: older Connectors omit this key, cleanly returning an empty list.
+     */
+    val pendingInteractions: List<AapPendingInteractionSummary>
+        get() {
+            val rawArr = ext?.get("aa/pending_interactions") as? JsonArray ?: return emptyList()
+            val out = ArrayList<AapPendingInteractionSummary>(rawArr.size)
+            for (el in rawArr) {
+                val obj = el as? JsonObject ?: continue
+                val id = obj["id"].str?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                val role = obj["role"].str?.trim()?.takeIf { it.isNotEmpty() } ?: "question"
+                val blocking = obj["blocking"].bool ?: true
+                val title = obj["title"].str?.trim().orEmpty()
+                val createdAt = obj["created_at"].str?.trim().orEmpty()
+                out.add(
+                    AapPendingInteractionSummary(
+                        id = id,
+                        role = role,
+                        blocking = blocking,
+                        title = title,
+                        createdAt = createdAt,
+                    ),
+                )
+            }
+            return out
+        }
+
     /** True when the session's recorded model provider is not configured in the agent (e.g. Codex). */
     val isProviderUnavailable: Boolean
         get() {
@@ -214,6 +242,15 @@ data class AapSession(
 
     fun capabilityAvailable(key: String): Boolean = capabilities[key]?.isAvailable == true
 }
+
+@Serializable
+data class AapPendingInteractionSummary(
+    val id: String,
+    val role: String = "question",
+    val blocking: Boolean = true,
+    val title: String = "",
+    @SerialName("created_at") val createdAt: String = "",
+)
 
 data class AapProviderOption(
     val id: String,
