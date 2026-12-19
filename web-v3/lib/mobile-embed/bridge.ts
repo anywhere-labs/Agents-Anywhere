@@ -41,7 +41,7 @@ import {
   type WebToNativePayload,
 } from "./protocol"
 
-export type BridgeTransportKind = "ios" | "android-webmsg" | "android-jsi" | "iframe" | "none"
+export type BridgeTransportKind = "ios" | "android-webmsg" | "android-jsi" | "harmony-jsi" | "iframe" | "none"
 
 interface WebKitHost {
   messageHandlers?: {
@@ -64,6 +64,7 @@ interface MobileEmbedWindow extends Window {
   webkit?: WebKitHost
   AndroidAAWebMsg?: AndroidWebMsgHost
   AndroidAA?: AndroidJsiHost
+  HarmonyAA?: AndroidJsiHost
   aa?: { receive: (raw: unknown) => void }
   aaNative?: boolean
   __aaPendingMessages?: unknown[]
@@ -129,6 +130,9 @@ export function detectBridgeTransport(win?: Window | null): BridgeTransportKind 
   if (typeof target.AndroidAA?.postMessage === "function") {
     return "android-jsi"
   }
+  if (typeof target.HarmonyAA?.postMessage === "function") {
+    return "harmony-jsi"
+  }
   try {
     if (target.parent && target.parent !== target) {
       return "iframe"
@@ -152,7 +156,7 @@ export function isNativeMobileBridgeActive(): boolean {
   const win = window as MobileEmbedWindow
   if (win.aaNative) return true
   const kind = detectBridgeTransport(win)
-  return kind === "ios" || kind === "android-webmsg" || kind === "android-jsi"
+  return kind === "ios" || kind === "android-webmsg" || kind === "android-jsi" || kind === "harmony-jsi"
 }
 
 /** Reconstruct a typed MeshCallError or PairingError from a bridge error code & message. */
@@ -500,6 +504,8 @@ export class MobileBridge {
         win.AndroidAAWebMsg!.postMessage(JSON.stringify(envelope))
       } else if (kind === "android-jsi") {
         win.AndroidAA!.postMessage(JSON.stringify(envelope))
+      } else if (kind === "harmony-jsi") {
+        win.HarmonyAA!.postMessage(JSON.stringify(envelope))
       } else if (kind === "iframe") {
         win.parent.postMessage(envelope, "*")
       }
