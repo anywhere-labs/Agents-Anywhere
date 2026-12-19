@@ -6,7 +6,7 @@ import asyncio
 import base64
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from aa_control.core.errors import ConflictError
 from aa_control.core.models import ListAssistantConversationsResponse
@@ -242,17 +242,24 @@ async def test_tombstones_excluded_from_trim_encrypted_counts_and_analytics(app,
     assert [c["id"] for c in listed["conversations"]] == ["live_2", "live_1"]
     assert {t["id"] for t in listed["tombstones"]} == {"tomb_0", "tomb_1", "tomb_2"}
 
-    # 2. Verify max_tombstones cap trims only oldest tombstones without touching live rows.
+    # 2. Verify delete_assistant_conversation retains all tombstones permanently while
+    # list_assistant_conversations_and_tombstones caps ONLY the list response without touching live rows.
     await app.state.repo.delete_assistant_conversation(
         user_id=uid,
         conversation_id="tomb_3",
         device="dev-a",
         deleted_at=1700000009999,
+    )
+    live_capped, tombstones_capped = await app.state.repo.list_assistant_conversations_and_tombstones(
+        uid,
         max_tombstones=2,
     )
-    listed_capped = (await http_client.get("/assistant/conversations", headers=hdr)).json()
-    assert [c["id"] for c in listed_capped["conversations"]] == ["live_2", "live_1"]
-    assert [t["id"] for t in listed_capped["tombstones"]] == ["tomb_3", "tomb_2"]
+    assert [c.conversation_id for c in live_capped] == ["live_2", "live_1"]
+    assert [t.conversation_id for t in tombstones_capped] == ["tomb_3", "tomb_2"]
+    # Older tombstones remain in DB and still appear when listed with a larger cap.
+    listed_all = (await http_client.get("/assistant/conversations", headers=hdr)).json()
+    assert [c["id"] for c in listed_all["conversations"]] == ["live_2", "live_1"]
+    assert [t["id"] for t in listed_all["tombstones"]] == ["tomb_3", "tomb_2", "tomb_1", "tomb_0"]
 
     # 3. Verify encrypted conversation count + encryption delete guard + admin analytics exclude tombstones.
     salt_b64 = base64.urlsafe_b64encode(b"s" * 24).decode().rstrip("=")
@@ -322,3 +329,100 @@ def test_list_assistant_conversations_response_backward_compatible_without_tombs
     )
     assert parsed.conversations == []
     assert parsed.tombstones == []
+
+
+async def test_tombstones_never_physically_deleted_past_1000_and_list_remains_bounded(
+    app, http_client, db_engine
+) -> None:
+    """Round-4 P1-1: never physically prune tombstones past 1,000 while keeping GET list bounded."""
+    uid, hdr = await _register_user(http_client, "tombstone-permanent-1000@example.test")
+
+    # 1. Create and delete "old" first, plus keep one live conversation to ensure live list stays intact.
+    assert (
+        await http_client.put(
+            "/assistant/conversations/old",
+            json=_plain_payload("Old Deleted Chat", "hash_old", updated_at=1700000000000, device="dev-a"),
+            headers=hdr,
+        )
+    ).status_code == 200
+    assert (
+        await http_client.put(
+            "/assistant/conversations/live_keep",
+            json=_plain_payload("Live Chat", "hash_live", updated_at=1700000000001, device="dev-a"),
+            headers=hdr,
+        )
+    ).status_code == 200
+    await app.state.repo.delete_assistant_conversation(
+        user_id=uid,
+        conversation_id="old",
+        device="dev-a",
+        deleted_at=1700000000100,
+    )
+
+    # 2. Delete 1,005 newer conversations (exceeding the 1,000 list cap).
+    overflow_count = 1005
+    for i in range(overflow_count):
+        await app.state.repo.delete_assistant_conversation(
+            user_id=uid,
+            conversation_id=f"other_{i:04d}",
+            device="dev-a",
+            deleted_at=1700000001000 + i,
+        )
+
+    # 3. Verify "old" tombstone is STILL retained in DB and total tombstone count is 1,006 (zero pruning).
+    async with db_engine.connect() as conn:
+        old_row = (
+            await conn.execute(
+                select(schema.assistant_conversations).where(
+                    schema.assistant_conversations.c.user_id == uid,
+                    schema.assistant_conversations.c.conversation_id == "old",
+                )
+            )
+        ).mappings().first()
+        assert old_row is not None
+        assert int(old_row["deleted"]) == 1
+        assert int(old_row["deleted_at"]) == 1700000000100
+        assert int(old_row["size_bytes"]) == 0
+        assert old_row["title"] is None
+        assert old_row["messages_json"] is None
+        assert old_row["settings_json"] is None
+        assert old_row["ciphertext"] is None
+
+        total_tombstones = int(
+            (
+                await conn.execute(
+                    select(func.count())
+                    .select_from(schema.assistant_conversations)
+                    .where(
+                        schema.assistant_conversations.c.user_id == uid,
+                        schema.assistant_conversations.c.deleted == 1,
+                    )
+                )
+            ).scalar_one()
+        )
+        assert total_tombstones == 1 + overflow_count
+
+    # 4. Late PUT to "old" MUST STILL fail with HTTP 409 `conversation_deleted` and NEVER resurrect!
+    late_put = await http_client.put(
+        "/assistant/conversations/old",
+        json=_plain_payload("Resurrect Attempt", "hash_resurrect", updated_at=1700009999999, device="dev-offline"),
+        headers=hdr,
+    )
+    assert late_put.status_code == 409
+    assert late_put.json()["code"] == "conversation_deleted"
+    assert (await http_client.get("/assistant/conversations/old", headers=hdr)).status_code == 404
+
+    # 5. GET /assistant/conversations MUST remain bounded to latest 1,000 tombstones (ordered newest-first)
+    # while returning all live conversations normally.
+    listed = (await http_client.get("/assistant/conversations", headers=hdr)).json()
+    assert [c["id"] for c in listed["conversations"]] == ["live_keep"]
+    tombstones = listed["tombstones"]
+    assert len(tombstones) == 1000
+    assert tombstones[0]["id"] == f"other_{overflow_count - 1:04d}"
+    assert tombstones[-1]["id"] == f"other_{overflow_count - 1000:04d}"
+    assert all(t["id"] != "old" for t in tombstones)
+    assert all(
+        (tombstones[i]["deleted_at"], tombstones[i]["id"])
+        >= (tombstones[i + 1]["deleted_at"], tombstones[i + 1]["id"])
+        for i in range(len(tombstones) - 1)
+    )

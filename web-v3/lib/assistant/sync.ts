@@ -121,7 +121,7 @@ export interface PullConversationResult {
 export type RemoteDeletionOutcome =
   | { action: "noop" }
   | { action: "deferred" }
-  | { action: "deleted"; conversationId: string }
+  | { action: "deleted"; conversationId: string; alreadyAbsentInStorage?: boolean }
   | { action: "forked"; fromId: string; conversation: LocalAssistantConversation }
 
 export interface ReconcileAssistantResult {
@@ -403,6 +403,10 @@ async function forkConversationFromDeletedId(
   return finalFork
 }
 
+function isConversationRunning(isRunning?: boolean | (() => boolean)): boolean {
+  return typeof isRunning === "function" ? isRunning() : Boolean(isRunning)
+}
+
 /**
  * Inner remote-deletion handler assumed to run inside `enqueueCloudSyncOp(key(conversationId), ...)`.
  * Deletes unmodified local conversations cleanly, or forks locally-modified conversations to a new ID
@@ -413,16 +417,23 @@ async function reconcileTombstonedLocalInSlot(
   conversationId: string,
   options: {
     isOpen: boolean
-    isRunning?: boolean
+    isRunning?: boolean | (() => boolean)
     localCopySuffix?: string
     canProceed: () => boolean
   }
 ): Promise<RemoteDeletionOutcome> {
   if (!options.canProceed()) return { action: "noop" }
-  if (options.isRunning) return { action: "deferred" }
+  if (isConversationRunning(options.isRunning)) return { action: "deferred" }
 
   const local = await vault.getAssistantConversation(ctx.accountId, conversationId)
-  if (!local || !options.canProceed()) return { action: "noop" }
+  if (!options.canProceed()) return { action: "noop" }
+  if (isConversationRunning(options.isRunning)) return { action: "deferred" }
+  if (!local) {
+    // Another tab sharing IndexedDB may have already removed the row before SSE `deleted: true`
+    // arrived here; still notify UI to idempotently remove the stale conversation from React state.
+    ctx.onRemoteConversationDeleted?.(conversationId)
+    return { action: "deleted", conversationId, alreadyAbsentInStorage: true }
+  }
 
   const decision = resolveSyncDecision({
     localHash: local.hash,
@@ -437,15 +448,22 @@ async function reconcileTombstonedLocalInSlot(
       ctx.accountId,
       conversationId,
       local.hash,
-      { shouldDelete: () => options.canProceed() }
+      { shouldDelete: () => options.canProceed() && !isConversationRunning(options.isRunning) }
     )
     if (removed) {
       ctx.onRemoteConversationDeleted?.(conversationId)
       return { action: "deleted", conversationId }
     }
-    // Concurrent local edit landed before conditional delete; re-read and preserve if modified.
+    if (!options.canProceed()) return { action: "noop" }
+    if (isConversationRunning(options.isRunning)) return { action: "deferred" }
+    // Concurrent local edit (or cross-tab delete) landed before conditional delete; re-read.
     const latest = await vault.getAssistantConversation(ctx.accountId, conversationId)
-    if (!latest || !options.canProceed()) return { action: "noop" }
+    if (!options.canProceed()) return { action: "noop" }
+    if (isConversationRunning(options.isRunning)) return { action: "deferred" }
+    if (!latest) {
+      ctx.onRemoteConversationDeleted?.(conversationId)
+      return { action: "deleted", conversationId, alreadyAbsentInStorage: true }
+    }
     if (latest.syncedHash !== null && latest.hash === latest.syncedHash) return { action: "noop" }
     const forkedAfterRace = await forkConversationFromDeletedId(ctx, latest, {
       localCopySuffix: options.localCopySuffix,
@@ -481,7 +499,7 @@ export async function applyRemoteConversationDeletion(
   conversationId: string,
   options: {
     isOpen: boolean
-    isRunning?: boolean
+    isRunning?: boolean | (() => boolean)
     localCopySuffix?: string
   }
 ): Promise<RemoteDeletionOutcome> {
@@ -498,7 +516,7 @@ export async function applyRemoteConversationDeletion(
   const startDeleteSeq = getLastDeleteSeq(key)
   const isWritable = () => isConversationSyncWritable(ctx, conversationId, key, startDeleteSeq)
   if (!isWritable()) return { action: "noop" }
-  if (options.isRunning) return { action: "deferred" }
+  if (isConversationRunning(options.isRunning)) return { action: "deferred" }
 
   return enqueueCloudSyncOp(key, () =>
     reconcileTombstonedLocalInSlot(ctx, conversationId, {
@@ -860,6 +878,24 @@ export async function reconcileAssistantConversations(
         cloudSettings: fetched.saved.settings,
       }
     }
+  }
+
+  // If another tab sharing IndexedDB already deleted the currently open conversation before
+  // reconcile ran, surface its tombstoned ID in `deletedIds` so this tab clears active selection.
+  const openId = options.openConversationId
+  if (
+    openId &&
+    !localById.has(openId) &&
+    !cloudById.has(openId) &&
+    !options.isOpenRunning &&
+    !options.runningConversationIds?.has(openId) &&
+    isIdWritable(openId) &&
+    !deletedIds.includes(openId) &&
+    (serverTombstoneIds.has(openId) ||
+      isRemoteConversationTombstoned(ctx.accountId, openId) ||
+      Boolean(options.knownDeletedIds?.has(openId)))
+  ) {
+    deletedIds.push(openId)
   }
 
   const finalList = await vault.listAssistantConversations(ctx.accountId)

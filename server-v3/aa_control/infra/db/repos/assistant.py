@@ -6,7 +6,7 @@ import json
 import time
 from typing import Any
 
-from sqlalchemy import delete, func, insert, select, update
+from sqlalchemy import delete, func, insert, select, union_all, update
 from sqlalchemy.exc import IntegrityError
 
 from aa_control.core.errors import ConflictError
@@ -104,6 +104,9 @@ def _to_assistant_tokens(row: Any) -> AssistantTokensConnectionRow:
     )
 
 
+_MAX_LIST_ASSISTANT_TOMBSTONES = 1000
+
+
 class AssistantRepoMixin(RepositoryBase):
     """Persistence methods for assistant conversations, KEK/DEK envelopes, and Tokens Anywhere connections."""
 
@@ -138,34 +141,45 @@ class AssistantRepoMixin(RepositoryBase):
             return [_to_assistant_conversation_meta(r) for r in rows]
 
     async def list_assistant_conversations_and_tombstones(
-        self, user_id: str
+        self,
+        user_id: str,
+        *,
+        max_tombstones: int = _MAX_LIST_ASSISTANT_TOMBSTONES,
     ) -> tuple[list[AssistantConversationMetaRow], list[AssistantConversationTombstoneRow]]:
-        """Read live conversation metadata and deletion tombstones in a single consistent query."""
+        """Read live conversation metadata and bounded recent tombstones in one snapshot query."""
         tbl = schema.assistant_conversations
+        cols = (
+            tbl.c.user_id,
+            tbl.c.conversation_id,
+            tbl.c.encrypted,
+            tbl.c.deleted,
+            tbl.c.deleted_at,
+            tbl.c.title,
+            tbl.c.updated_at,
+            tbl.c.content_hash,
+            tbl.c.device,
+            tbl.c.size_bytes,
+            tbl.c.key_version,
+            tbl.c.dek_epoch,
+            tbl.c.encrypted_meta,
+            tbl.c.meta_nonce,
+            tbl.c.server_updated_at,
+        )
+        tombstone_limit = max(0, max_tombstones)
+        live_subq = select(*cols).where(tbl.c.user_id == user_id, tbl.c.deleted == 0).subquery()
+        tombstone_subq = (
+            select(*cols)
+            .where(tbl.c.user_id == user_id, tbl.c.deleted != 0)
+            .order_by(
+                func.coalesce(tbl.c.deleted_at, tbl.c.updated_at).desc(),
+                tbl.c.conversation_id.desc(),
+            )
+            .limit(tombstone_limit)
+            .subquery()
+        )
+        stmt = union_all(select(live_subq), select(tombstone_subq))
         async with self._engine.connect() as conn:
-            rows = (
-                await conn.execute(
-                    select(
-                        tbl.c.user_id,
-                        tbl.c.conversation_id,
-                        tbl.c.encrypted,
-                        tbl.c.deleted,
-                        tbl.c.deleted_at,
-                        tbl.c.title,
-                        tbl.c.updated_at,
-                        tbl.c.content_hash,
-                        tbl.c.device,
-                        tbl.c.size_bytes,
-                        tbl.c.key_version,
-                        tbl.c.dek_epoch,
-                        tbl.c.encrypted_meta,
-                        tbl.c.meta_nonce,
-                        tbl.c.server_updated_at,
-                    )
-                    .where(tbl.c.user_id == user_id)
-                    .order_by(tbl.c.updated_at.desc(), tbl.c.conversation_id.desc())
-                )
-            ).mappings().all()
+            rows = (await conn.execute(stmt)).mappings().all()
             live: list[AssistantConversationMetaRow] = []
             tombstones: list[AssistantConversationTombstoneRow] = []
             for r in rows:
@@ -173,6 +187,7 @@ class AssistantRepoMixin(RepositoryBase):
                     tombstones.append(_to_assistant_conversation_tombstone(r))
                 else:
                     live.append(_to_assistant_conversation_meta(r))
+            live.sort(key=lambda c: (c.updated_at, c.conversation_id), reverse=True)
             tombstones.sort(key=lambda t: (t.deleted_at, t.conversation_id), reverse=True)
             return live, tombstones
 
@@ -333,9 +348,8 @@ class AssistantRepoMixin(RepositoryBase):
         conversation_id: str,
         device: str = "",
         deleted_at: int | None = None,
-        max_tombstones: int = 1000,
     ) -> int:
-        """Upsert a persistent deletion tombstone so late PUTs and offline devices never resurrect it."""
+        """Upsert a permanent deletion tombstone so late PUTs and offline devices never resurrect it."""
         tbl = schema.assistant_conversations
         now_ms = deleted_at if deleted_at is not None else int(time.time() * 1000)
         now_iso = utc_now_iso()
@@ -411,29 +425,6 @@ class AssistantRepoMixin(RepositoryBase):
                         )
                         .values(**_tombstone_values(raced_updated))
                     )
-
-            stale_tombstones = list(
-                (
-                    await conn.execute(
-                        select(tbl.c.conversation_id)
-                        .where(tbl.c.user_id == user_id, tbl.c.deleted == 1)
-                        .order_by(
-                            tbl.c.deleted_at.desc(),
-                            tbl.c.updated_at.desc(),
-                            tbl.c.conversation_id.desc(),
-                        )
-                        .offset(max_tombstones)
-                    )
-                ).scalars().all()
-            )
-            if stale_tombstones:
-                await conn.execute(
-                    delete(tbl).where(
-                        tbl.c.user_id == user_id,
-                        tbl.c.deleted == 1,
-                        tbl.c.conversation_id.in_(stale_tombstones),
-                    )
-                )
         return now_ms
 
     async def count_encrypted_assistant_conversations(self, user_id: str) -> int:
