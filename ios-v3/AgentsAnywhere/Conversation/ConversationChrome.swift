@@ -604,6 +604,8 @@ struct ConversationChromeOverlay: View {
                     agentLabel: agentLabel,
                     appModel: appModel,
                     canCompact: conversation.canCompact,
+                    canEditSelections: conversation.canEditSelections,
+                    selectionError: conversation.selectionErrorMessage,
                     onSelectOption: { id, val in
                         Task { await conversation.updateSelection(id: id, value: val) }
                     },
@@ -983,6 +985,7 @@ struct ConversationChromeOverlay: View {
                         controls: controls,
                         topPadding: hasUpperDock ? 0 : 8,
                         selections: conversation.session?.selections ?? [],
+                        canEditSelections: conversation.canEditSelections,
                         commands: conversation.availableCommands,
                         usage: conversation.session?.usage,
                         canReferenceDeviceFile: deviceOnline && deviceAccessible,

@@ -19,6 +19,8 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 同步最新内置 AAP 协议与全部内置 Agent 适配器：修复 Codex 对话已停止后再次发送仍报 `Cannot steer: no active turn to steer`、模型列表分页截断、历史会话恢复误提权以及新建默认模型与思考强度不准的问题；修复 Claude Code 0 轮回退误先改写磁盘文件再报错及忽略本机/项目默认配置的问题；修复 Pi 0 轮回退或空闲重建后丢失所选模型与思考强度及统计残留问题；修复 ACP 适配器打开历史会话污染新建默认值、重复/禁用项触发报错及旧式模式/模型变更通知被丢弃的问题（Antigravity 默认保持 ACP 连接、Codex 默认保持托管后台不启用实验性桌面交接）。（[#1249](https://github.com/anywhere-labs/Agents-Anywhere/pull/1249)）
+- 修复全端（Web、Desktop、iOS、Android 与 Connector）新建对话与回退（Rewind）后的参数状态错乱问题：移除设备端与客户端本地缓存的旧版选择器配置（改由各 Agent 适配器直接提供真实最新目录与默认值、仅在设备端统一记忆非权限类偏好并支持多协议模型网关前缀），不再因本地粘滞记忆把历史权限模式或旧模型错误带入新建对话；修复 Web 回退历史较早轮次或当前分页窗口首轮时误将整段对话清空到 0 轮、移动端回退 0 轮后旧消息残留、快速切换会话或连续调整选项导致参数跨会话串写或界面弹跳，以及权限提示色/图标失真、思考强度滑条误显与只读会话选项未禁用的问题。（[#1246](https://github.com/anywhere-labs/Agents-Anywhere/pull/1246)）
 - 支持 AI 在对话回复与文档预览中引用可点击的应用内导航链接（规范 `aa://` 协议及白名单应用内路由），覆盖会话（`aa://sessions/<device>/<session>`）、设备与指定标签页（`aa://devices/<device>?tab=...`）、新建对话预填、云盘、Orches、设置分区与帮助中心；点击后在 Web、Desktop、iOS 与 Android 全端直达目标页面（自动收起浮层或侧栏面板、在 Web/Desktop 原地打开设置弹窗，且严格拦截越权路径与路径穿越、不影响本地文件与 `drive:/` 链接）。（[#1239](https://github.com/anywhere-labs/Agents-Anywhere/pull/1239)）
 - 升级官方 `agents-anywhere` Agent Skill 与 `orches` CLI 输出：重写中英双语意图导向触发描述与防绕过规则（用户要求调用/审阅/衔接其他编码 Agent 或对话时稳定通过 `orches` 编排而非直接调用裸 CLI），在 `orches` 命令输出中自动附带可直接引用的 `Link: aa://...`，并将 Skill 自动同步范围扩展至全部 13 类主流 Agent 技能目录（新增 Gemini/Antigravity、Qwen Code、WorkBuddy、CodeBuddy、Pi、Oh My Pi、Kimi Code 与 Copilot CLI）。（[#1239](https://github.com/anywhere-labs/Agents-Anywhere/pull/1239)）
 - 「Orches」页面现已在 iOS 与 Android 原生侧边栏上线（云端登录与局域网模式下均可用），并在 Web、Desktop、iOS 与 Android 全端支持为名下在线工作电脑远程一键安装、更新、重新同步或卸载 `orches` / `anywhere-cli` 命令行工具与官方 Agent Skill（仅限设备所有者操作，自动跳过共享设备、尊重系统已安装命令、清晰提示旧版设备升级，端到端加密设备仅在配对后可管理且保持云端隔离）。（[#1236](https://github.com/anywhere-labs/Agents-Anywhere/pull/1236)）
@@ -222,6 +224,7 @@
 ### Web 与 Desktop 界面
 
 - 设备页与 Agent 设置中的更新失败提示现在会直接展示更新命令输出的首行原因（例如 `Could not detect the Codex installation method…`），完整输出仍可在更新日志中展开查看；由 ChatGPT 桌面端或 Codex 应用管理的内置 Agent 会显示对应的更新指引，不再出现必定失败的更新按钮。（[#1240](https://github.com/anywhere-labs/Agents-Anywhere/pull/1240)）
+- 优化 Web 与 Desktop 顶栏柔和边缘（渐进模糊）视觉与滚动体验：主对话、Orches 阅读/会话页与移动端收起顶栏升级为静态缓存的三层光学模糊（0.65px 细纹柔化 + 2px 主体模糊 + 30px 环境晕染）配浅深主题校准的 sRGB 渐变底色，消除文字滑入顶栏时的锐利重影并在顶栏下沿约一行正文内恢复清晰可读；云盘、设备、端口预览、管理后台及右侧 Orches 面板采用更紧凑的轻量两层柔和边缘，终端与编辑器保持优先可读，底部输入框仍零模糊；列表处于顶端（或内容未超出首屏）时首行保持完全清晰并在前 16px 滚动内平滑启用软边缘（已滚动到底部的会话首帧即生效、无闪跳），同时保留设置开关、Desktop 失焦回落、无 `backdrop-filter` 浏览器纯渐变回退与移动端内嵌页顶部去重隔离。（[#1245](https://github.com/anywhere-labs/Agents-Anywhere/pull/1245)）
 - 打磨设备页（「概览」「终端」「文件与 Git」「预览」）及对话首屏加载体验：统一「终端」为无套娃单卡双栏布局、收窄「终端」与「文件与 Git」默认左侧栏宽度并支持分隔线拖拽调宽及全屏模式（全屏时可继续收起侧边栏并通过顶栏右上角按钮退出全屏）；将「预览」整合为按端口排序的统一开关列表（开关旁直达预览链接，手动添加与端口范围收进弹窗）；消除设备「概览」Agent 列表从缓存到加载完成的行高跳动；对话加载新增骨架屏并先预拉超过一页再一次性贴底显示，Web / Desktop 上滑历史消息改为松手且速度归零后再插入（顶部提示「松手加载更多」），同时修复切换对话导致原对话草稿附件与预览缩略图失效的问题。（[#1227](https://github.com/anywhere-labs/Agents-Anywhere/pull/1227)）
 - 修复 Markdown 预览与对话中中文/Unicode 页内锚点（`#标题`）、无 `href` 的 HTML 锚点标签（`<a id="...">`）与原生 HTML 相对/本地链接被误拦截显示 `[blocked]` 的问题，支持渲染 ```` ```carousel ```` 轮播代码块（含切换与一键展开全部），并在点击远程设备对话或 Markdown 中的 `localhost` / `127.0.0.1` 链接且服务端已开启端口预览时，弹窗询问一键开启私密端口转发并默认在右侧工作区浏览器打开（移动端直接跳转外部浏览器）。（[#1226](https://github.com/anywhere-labs/Agents-Anywhere/pull/1226)）
 - 修复对话输入框未能应用连续圆角（`superellipse`）且圆角半径被压缩导致右下角发送按钮与外框不同心的问题：恢复多行富文本输入框的连续圆角曲率，并按发送按钮尺寸与内边距精确校准外框圆角，使其在支持连续圆角与不支持的浏览器上均呈现同心贴合效果。（[#1224](https://github.com/anywhere-labs/Agents-Anywhere/pull/1224)）
@@ -362,6 +365,7 @@
 
 ### iOS
 
+- 修复 iPad 横屏、倒置或旋转屏幕时「扫码登录」与局域网「扫码添加设备」弹窗中相机取景画面方向不正确的问题，并支持分屏/台前调度下平滑适配取景框尺寸与旋转。（[#1220](https://github.com/anywhere-labs/Agents-Anywhere/pull/1220)）
 - 侧边栏新增「Orches」入口（云端账号与局域网模式均可用），支持查看使用指引并在 iPhone / iPad 上为名下在线工作电脑远程一键安装、同步或卸载 Orches CLI 与 Agent Skill。（[#1236](https://github.com/anywhere-labs/Agents-Anywhere/pull/1236)）
 - 灵动岛与锁屏实时活动支持同时展示多个运行中对话：收起态保持极简，优先聚焦最近打开且正在运行的对话（有待办步骤时显示进度圆环，无待办或端到端加密设备保持静默）；展开灵动岛与锁屏卡片在存在 2 至 3 个活跃对话时以无框列表展示所有运行中与待确认对话（超出 3 条在底部提示「另有 N 个对话运行中」），每条支持独立进度圆环或状态胶囊并可分别轻点直达对应对话（加密设备仅显示「已加密」并按设备去重跳转），任意对话等待确认时外框亮起琥珀色提示；同时保持单对话原样展示及旧版服务端兼容。（[#1207](https://github.com/anywhere-labs/Agents-Anywhere/pull/1207)）
 - 统一原生界面视觉规范与多处细节体验：修复「隐私政策」与「添加项目」弹窗在浅色模式下分组卡片融入纯白背景、深色模式下偏亮的问题；统一收口全应用开关的单色配色，保持激活态前景色轨道与背景色推子的全端一致风格；将全局顶部提示条升级为随深浅主题实时适配的液态玻璃胶囊；重做「发现新版本」弹窗与「设置 › 关于」更新区块，去除双层描边套娃卡片与底栏硬切分隔线并统一使用液态玻璃按钮；重构「生成分享链接」弹窗与设备保护级别降级提示按钮，补齐 iPad 表单尺寸适配与右上角统一关闭按钮；锁定全屏看图器为暗色外观与白色状态栏，修复浅色模式下提示文字与顶部按钮看不清的问题；同步修复新建对话「选择设备」中继设备名与宿主机名相互截断、局域网设置顶部按钮样式及设置内多处工程术语文案。（[#1200](https://github.com/anywhere-labs/Agents-Anywhere/pull/1200)）

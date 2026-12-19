@@ -1,0 +1,10 @@
+{
+  "app": {
+    "bundleName": "dev.agentsanywhere.v3",
+    "vendor": "agentsanywhere",
+    "versionCode": 3000013,
+    "versionName": "3.0.0-beta.11",
+    "icon": "$media:app_icon",
+    "label": "$string:app_name"
+  }
+}

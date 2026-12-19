@@ -1,5 +1,6 @@
 // 1:1 port of V2 `QRCodeScannerView` (`AVCaptureMetadataOutput` QR viewfinder with rounded 24pt reticle),
-// with graceful status overlay when camera hardware is unavailable (e.g. iOS Simulator).
+// with graceful status overlay when camera hardware is unavailable (e.g. iOS Simulator) and
+// dynamic `AVCaptureDevice.RotationCoordinator` preview rotation for iPad / rotated viewports.
 
 import AVFoundation
 import SwiftUI
@@ -36,6 +37,24 @@ struct QRCodeScannerView: UIViewControllerRepresentable {
     }
 }
 
+private final class QRCameraPreviewView: UIView {
+    override class var layerClass: AnyClass {
+        AVCaptureVideoPreviewLayer.self
+    }
+
+    var videoPreviewLayer: AVCaptureVideoPreviewLayer {
+        // Backed by `AVCaptureVideoPreviewLayer` via `layerClass`.
+        layer as! AVCaptureVideoPreviewLayer
+    }
+
+    var onWindowChanged: ((UIWindow?) -> Void)?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        onWindowChanged?(window)
+    }
+}
+
 final class QRScannerViewController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
     var onCode: ((String) -> Void)?
     var onError: ((String) -> Void)?
@@ -45,47 +64,96 @@ final class QRScannerViewController: UIViewController, AVCaptureMetadataOutputOb
     var lastResetToken: Int = 0
 
     private let session = AVCaptureSession()
-    private var previewLayer: AVCaptureVideoPreviewLayer?
+    private let sessionQueue = DispatchQueue(label: "com.agentsanywhere.qr.capture-session", qos: .userInitiated)
+    private let previewView = QRCameraPreviewView()
+    private var captureDevice: AVCaptureDevice?
+    private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
+    private var rotationObservation: NSKeyValueObservation?
+    private weak var boundWindow: UIWindow?
     private var reticleBox: UIView?
     private var didReadCode = false
+    private var isConfigured = false
 
     func resumeScanning() {
         didReadCode = false
-        if !session.inputs.isEmpty && !session.isRunning {
-            DispatchQueue.global(qos: .userInitiated).async { [session] in
-                session.startRunning()
-            }
-        }
+        applyPreviewRotation()
+        startSessionIfNeeded()
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = UIColor(white: 0.08, alpha: 1.0)
+        installPreviewView()
         addReticleOverlay()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleSessionDidStartRunning(_:)),
+            name: AVCaptureSession.didStartRunningNotification,
+            object: session
+        )
         configureScanner()
-    }
-
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        previewLayer?.frame = view.bounds
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        if !didReadCode && !session.inputs.isEmpty && !session.isRunning {
-            DispatchQueue.global(qos: .userInitiated).async { [session] in
-                session.startRunning()
-            }
-        }
+        applyPreviewRotation()
+        startSessionIfNeeded()
+    }
+
+    override func viewIsAppearing(_ animated: Bool) {
+        super.viewIsAppearing(animated)
+        applyPreviewRotation()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        applyPreviewRotation()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        applyPreviewRotation()
+    }
+
+    override func viewWillTransition(
+        to size: CGSize,
+        with coordinator: any UIViewControllerTransitionCoordinator
+    ) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: { [weak self] _ in
+            self?.applyPreviewRotation()
+        }, completion: { [weak self] _ in
+            self?.applyPreviewRotation()
+        })
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        if session.isRunning {
-            DispatchQueue.global(qos: .userInitiated).async { [session] in
-                session.stopRunning()
+        stopSessionIfNeeded()
+    }
+
+    private func installPreviewView() {
+        previewView.backgroundColor = .clear
+        previewView.videoPreviewLayer.videoGravity = .resizeAspectFill
+        previewView.translatesAutoresizingMaskIntoConstraints = false
+        previewView.onWindowChanged = { [weak self] window in
+            guard let self else { return }
+            if window != nil {
+                self.applyPreviewRotation()
+            } else {
+                self.boundWindow = nil
+                self.rotationObservation?.invalidate()
+                self.rotationObservation = nil
+                self.rotationCoordinator = nil
             }
         }
+        view.insertSubview(previewView, at: 0)
+        NSLayoutConstraint.activate([
+            previewView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            previewView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            previewView.topAnchor.constraint(equalTo: view.topAnchor),
+            previewView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
     }
 
     private func configureScanner() {
@@ -127,6 +195,11 @@ final class QRScannerViewController: UIViewController, AVCaptureMetadataOutputOb
     }
 
     private func setupCaptureSession() {
+        guard !isConfigured else {
+            applyPreviewRotation()
+            startSessionIfNeeded()
+            return
+        }
         let isEnglish = LanEntryCopy.isEnglish
         guard let device = AVCaptureDevice.default(for: .video) else {
             installUnavailableFallback(
@@ -135,6 +208,14 @@ final class QRScannerViewController: UIViewController, AVCaptureMetadataOutputOb
             return
         }
         do {
+            session.beginConfiguration()
+            var committed = false
+            defer {
+                if !committed {
+                    session.commitConfiguration()
+                }
+            }
+
             let input = try AVCaptureDeviceInput(device: device)
             guard session.canAddInput(input) else {
                 onError?(isEnglish ? "Unable to initialize camera input." : "无法初始化相机输入。")
@@ -151,17 +232,107 @@ final class QRScannerViewController: UIViewController, AVCaptureMetadataOutputOb
             output.setMetadataObjectsDelegate(self, queue: DispatchQueue.main)
             output.metadataObjectTypes = [.qr]
 
-            let layer = AVCaptureVideoPreviewLayer(session: session)
-            layer.videoGravity = .resizeAspectFill
-            layer.frame = view.bounds
-            view.layer.insertSublayer(layer, at: 0)
-            previewLayer = layer
-
-            DispatchQueue.global(qos: .userInitiated).async { [session] in
-                session.startRunning()
+            if session.isMultitaskingCameraAccessSupported {
+                session.isMultitaskingCameraAccessEnabled = true
             }
+
+            session.commitConfiguration()
+            committed = true
+
+            captureDevice = device
+            isConfigured = true
+            previewView.videoPreviewLayer.videoGravity = .resizeAspectFill
+            previewView.videoPreviewLayer.session = session
+            applyPreviewRotation()
+            startSessionIfNeeded()
         } catch {
             onError?(error.localizedDescription)
+        }
+    }
+
+    private func bindRotationCoordinatorIfNeeded() {
+        guard let device = captureDevice, let window = previewView.window else { return }
+        if rotationCoordinator != nil, boundWindow === window {
+            return
+        }
+        boundWindow = window
+        rotationObservation?.invalidate()
+        let coordinator = AVCaptureDevice.RotationCoordinator(
+            device: device,
+            previewLayer: previewView.videoPreviewLayer
+        )
+        rotationCoordinator = coordinator
+        rotationObservation = coordinator.observe(
+            \.videoRotationAngleForHorizonLevelPreview,
+            options: [.initial, .new]
+        ) { [weak self] coordinator, _ in
+            let angle = coordinator.videoRotationAngleForHorizonLevelPreview
+            Task { @MainActor in
+                self?.applyPreviewRotationAngle(angle)
+            }
+        }
+    }
+
+    private func applyPreviewRotation() {
+        bindRotationCoordinatorIfNeeded()
+        if let coordinator = rotationCoordinator {
+            applyPreviewRotationAngle(coordinator.videoRotationAngleForHorizonLevelPreview)
+        } else if let fallbackAngle = fallbackInterfaceRotationAngle() {
+            applyPreviewRotationAngle(fallbackAngle)
+        }
+    }
+
+    private func applyPreviewRotationAngle(_ angle: CGFloat) {
+        guard let connection = previewView.videoPreviewLayer.connection,
+              connection.isVideoRotationAngleSupported(angle)
+        else { return }
+        if connection.videoRotationAngle != angle {
+            connection.videoRotationAngle = angle
+        }
+    }
+
+    private func fallbackInterfaceRotationAngle() -> CGFloat? {
+        guard let orientation = previewView.window?.windowScene?.effectiveGeometry.interfaceOrientation else {
+            return nil
+        }
+        switch orientation {
+        case .portrait:
+            return 90
+        case .portraitUpsideDown:
+            return 270
+        case .landscapeRight:
+            return 0
+        case .landscapeLeft:
+            return 180
+        case .unknown:
+            return nil
+        @unknown default:
+            return nil
+        }
+    }
+
+    @objc private nonisolated func handleSessionDidStartRunning(_ notification: Notification) {
+        Task { @MainActor [weak self] in
+            self?.applyPreviewRotation()
+        }
+    }
+
+    private func startSessionIfNeeded() {
+        guard isConfigured, !didReadCode else { return }
+        nonisolated(unsafe) let captureSession = session
+        sessionQueue.async {
+            if !captureSession.isRunning {
+                captureSession.startRunning()
+            }
+        }
+    }
+
+    private func stopSessionIfNeeded() {
+        nonisolated(unsafe) let captureSession = session
+        sessionQueue.async {
+            if captureSession.isRunning {
+                captureSession.stopRunning()
+            }
         }
     }
 
@@ -257,9 +428,7 @@ final class QRScannerViewController: UIViewController, AVCaptureMetadataOutputOb
             return
         }
         didReadCode = true
-        DispatchQueue.global(qos: .userInitiated).async { [session] in
-            session.stopRunning()
-        }
+        stopSessionIfNeeded()
         onCode?(value)
     }
 }

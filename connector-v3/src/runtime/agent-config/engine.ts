@@ -345,12 +345,15 @@ export class AgentConfigEngine {
       : undefined;
   }
 
-  /** Managed model-ID prefix when an AA profile is active on prefix-based agents (Pi, Oh My Pi, OpenCode, Kilo, Kimi, MiniMax). */
-  activeManagedModelPrefix(agentId: string): string | undefined {
+  /**
+   * Managed model-ID prefixes when an AA profile is active on prefix-based agents
+   * (Pi, Oh My Pi, OpenCode, Kilo, Kimi, MiniMax), ordered with the default provider key first.
+   */
+  activeManagedModelPrefixes(agentId: string): string[] {
     const canonicalId = normalizeConfigAgentId(agentId);
     const managed = this.backups.getManagedState(canonicalId);
-    if (!managed) return undefined;
-    if (canonicalId === "minimax") return `custom_provider:${AA_MANAGED_KEY}/`;
+    if (!managed) return [];
+    if (canonicalId === "minimax") return [`custom_provider:${AA_MANAGED_KEY}/`];
     if (
       canonicalId === "pi" ||
       canonicalId === "omp" ||
@@ -358,10 +361,16 @@ export class AgentConfigEngine {
       canonicalId === "kilo" ||
       canonicalId === "kimi"
     ) {
-      const key = managed.managedProviderKeys?.[0] ?? AA_MANAGED_KEY;
-      return `${key}/`;
+      const keys = (managed.managedProviderKeys ?? []).filter((k) => typeof k === "string" && k.length > 0);
+      const unique = keys.length > 0 ? [...new Set(keys)] : [AA_MANAGED_KEY];
+      return unique.map((key) => `${key}/`);
     }
-    return undefined;
+    return [];
+  }
+
+  /** Primary managed model-ID prefix when an AA profile is active on prefix-based agents. */
+  activeManagedModelPrefix(agentId: string): string | undefined {
+    return this.activeManagedModelPrefixes(agentId)[0];
   }
 
   /** Lightweight read-only auth hint for `agent-auth.ts`: returns authenticated only for live direct configs, never dead localhost proxies. */
