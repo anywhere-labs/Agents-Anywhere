@@ -132,14 +132,17 @@ export class AapChatController {
       prevView.epoch === snapshot.epoch &&
       prevTimeline.messages.length > 0
 
-    // If a reconnect temporarily delivers an empty `load.state === "loading"` placeholder snapshot for
-    // an already-loaded conversation, keep existing turns rendered while updating control/load state
+    // If a same-epoch reconnect temporarily delivers an empty `load.state === "loading"` placeholder snapshot
+    // for an already-loaded conversation, keep existing turns rendered while updating control/load state
     // so the timeline never flashes blank during post-reconnect hydration.
+    // A new epoch (e.g. rewind to 0 turns or reload) must ALWAYS reset the timeline cleanly.
+    const sameEpochAsCurrent = !prevView?.epoch || !snapshot.epoch || prevView.epoch === snapshot.epoch
     if (
       !opts?.stale &&
       this.meta.loaded &&
       this.meta.deviceId === deviceId &&
       this.meta.sessionId === sessionId &&
+      sameEpochAsCurrent &&
       snapshot.load.state === "loading" &&
       snapshot.turns.length === 0 &&
       prevTimeline.messages.length > 0

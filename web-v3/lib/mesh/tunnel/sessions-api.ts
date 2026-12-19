@@ -17,12 +17,13 @@
 import { buildAapContentParts } from "@/lib/aap/parts"
 import {
   createAapSessionBridgeState,
+  inspectRewindAfterTurnId,
   mapAapSession,
   mapAapSessionSummary,
   mapAapTurnsToMessages,
   mapInspectContextToPrepared,
+  mergeAapBridgeTimelineSlice,
   reduceAapWatchEventToUiEvents,
-  resolveRewindAfterTurnId,
   turnSeqFromGlobalSeq,
 } from "@/lib/aap/timeline-adapter"
 import {
@@ -258,17 +259,7 @@ export async function listMessages(
         bridge?.view?.session ?? (await aap.getSession(params.id)).session
       if (!isCurrent()) return
       if (bridge && slice.turns.length > 0) {
-        const olderIds: string[] = []
-        for (const turn of slice.turns) {
-          if (!bridge.turnIds.includes(turn.id)) olderIds.push(turn.id)
-          bridge.turnIdByMessageId.set(turn.id, turn.id)
-          for (const item of turn.items) {
-            bridge.turnIdByMessageId.set(item.id, turn.id)
-          }
-        }
-        if (olderIds.length > 0) {
-          bridge.turnIds = [...olderIds, ...bridge.turnIds]
-        }
+        mergeAapBridgeTimelineSlice(bridge, slice)
       }
       const messages = mapAapTurnsToMessages(slice.turns, {
         session: sessionMeta,
@@ -370,7 +361,13 @@ export async function setSessionConfig(
 ): Promise<Session> {
   return host.withRefresh(device, async (mesh) => {
     const aap = connectAapWeb(mesh, { instance: device.id })
-    await aap.setSelections(id, { [configId]: value })
+    const { selections } = await aap.setSelections(id, { [configId]: value })
+    const bridge = host.sessionBridges.get(host.bridgeKey(device.id, id))
+    if (bridge?.view?.session) {
+      const nextSession: AapSession = { ...bridge.view.session, selections }
+      bridge.view = { ...bridge.view, session: nextSession }
+      return mapAapSession(nextSession, { id: device.id, name: device.name ?? device.id })
+    }
     const { session } = await aap.getSession(id)
     return mapAapSession(session, { id: device.id, name: device.name ?? device.id })
   })
@@ -387,7 +384,23 @@ export async function rewindSession(
   return host.withRefresh(device, async (mesh) => {
     const aap = connectAapWeb(mesh, { instance: device.id })
     const bridge = host.sessionBridges.get(host.bridgeKey(device.id, id))
-    const afterTurnId = resolveRewindAfterTurnId(bridge, messageId)
+    const resolution = inspectRewindAfterTurnId(bridge, messageId)
+    let afterTurnId: string | null
+    if (resolution.status === "resolved") {
+      afterTurnId = resolution.afterTurnId
+    } else if (resolution.status === "needs_older_boundary" && bridge?.view) {
+      // Target is at index 0 of a truncated window (`has_more === true`): fetch the single turn immediately
+      // before it so rewinding keeps earlier history instead of sending `after_turn_id: null` and wiping everything.
+      const prevSlice = await aap.getTimeline({
+        session_id: id,
+        epoch: bridge.view.epoch,
+        before_turn_seq: resolution.beforeTurnSeq,
+        max_turns: 1,
+      })
+      afterTurnId = prevSlice.turns.at(-1)?.id ?? null
+    } else {
+      throw new Error("Cannot resolve rewind target in the loaded conversation timeline.")
+    }
     await aap.rewindSession({ session_id: id, after_turn_id: afterTurnId, mode })
     if (content) {
       const sent = await aap.send({

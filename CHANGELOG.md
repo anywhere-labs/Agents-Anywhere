@@ -19,6 +19,7 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 修复全端（Web、Desktop、iOS、Android 与 Connector）新建对话与回退（Rewind）后的参数状态错乱问题：移除设备端与客户端本地缓存的旧版选择器配置（改由各 Agent 适配器直接提供真实最新目录与默认值、仅在设备端统一记忆非权限类偏好并支持多协议模型网关前缀），不再因本地粘滞记忆把历史权限模式或旧模型错误带入新建对话；修复 Web 回退历史较早轮次或当前分页窗口首轮时误将整段对话清空到 0 轮、移动端回退 0 轮后旧消息残留、快速切换会话或连续调整选项导致参数跨会话串写或界面弹跳，以及权限提示色/图标失真、思考强度滑条误显与只读会话选项未禁用的问题。
 - 支持 AI 在对话回复与文档预览中引用可点击的应用内导航链接（规范 `aa://` 协议及白名单应用内路由），覆盖会话（`aa://sessions/<device>/<session>`）、设备与指定标签页（`aa://devices/<device>?tab=...`）、新建对话预填、云盘、Orches、设置分区与帮助中心；点击后在 Web、Desktop、iOS 与 Android 全端直达目标页面（自动收起浮层或侧栏面板、在 Web/Desktop 原地打开设置弹窗，且严格拦截越权路径与路径穿越、不影响本地文件与 `drive:/` 链接）。（[#1239](https://github.com/anywhere-labs/Agents-Anywhere/pull/1239)）
 - 升级官方 `agents-anywhere` Agent Skill 与 `orches` CLI 输出：重写中英双语意图导向触发描述与防绕过规则（用户要求调用/审阅/衔接其他编码 Agent 或对话时稳定通过 `orches` 编排而非直接调用裸 CLI），在 `orches` 命令输出中自动附带可直接引用的 `Link: aa://...`，并将 Skill 自动同步范围扩展至全部 13 类主流 Agent 技能目录（新增 Gemini/Antigravity、Qwen Code、WorkBuddy、CodeBuddy、Pi、Oh My Pi、Kimi Code 与 Copilot CLI）。（[#1239](https://github.com/anywhere-labs/Agents-Anywhere/pull/1239)）
 - 「Orches」页面现已在 iOS 与 Android 原生侧边栏上线（云端登录与局域网模式下均可用），并在 Web、Desktop、iOS 与 Android 全端支持为名下在线工作电脑远程一键安装、更新、重新同步或卸载 `orches` / `anywhere-cli` 命令行工具与官方 Agent Skill（仅限设备所有者操作，自动跳过共享设备、尊重系统已安装命令、清晰提示旧版设备升级，端到端加密设备仅在配对后可管理且保持云端隔离）。（[#1236](https://github.com/anywhere-labs/Agents-Anywhere/pull/1236)）

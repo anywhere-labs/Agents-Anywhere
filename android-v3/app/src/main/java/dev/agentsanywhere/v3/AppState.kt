@@ -62,7 +62,9 @@ import dev.agentsanywhere.v3.core.bridge.WebToNativeMessage
 import dev.agentsanywhere.v3.core.cache.LocalCache
 import dev.agentsanywhere.v3.core.composer.AapChecklistLogic
 import dev.agentsanywhere.v3.core.composer.AapChecklistProgress
+import dev.agentsanywhere.v3.core.composer.ComposerSelectionDiff
 import dev.agentsanywhere.v3.core.composer.InteractionToolContext
+import dev.agentsanywhere.v3.core.bool
 import dev.agentsanywhere.v3.core.composer.QueuedMessageRecall
 import dev.agentsanywhere.v3.core.composer.RecalledQueuedDraft
 import dev.agentsanywhere.v3.core.composer.ExportContextFilters
@@ -488,6 +490,8 @@ class AppState(
     var activeConversationSyncPhase by mutableStateOf<ConversationSyncPhase>(ConversationSyncPhase.Live); private set
     var debugSyncPhaseOverride by mutableStateOf<ConversationSyncPhase?>(null); private set
     var activeConversationErrorBanner by mutableStateOf<String?>(null)
+    private var activeHasMore: Boolean = false
+    private var selectionUpdateSeq: Long = 0L
     var isSendingMessage by mutableStateOf(false); private set
     var isUploadingAttachment by mutableStateOf(false); private set
     var isContinuingWithProvider by mutableStateOf(false); private set
@@ -3721,6 +3725,8 @@ class AppState(
         activeConversationStale = false
         activeConversationSyncPhase = ConversationSyncPhase.Live
         activeConversationErrorBanner = null
+        activeHasMore = false
+        selectionUpdateSeq += 1L
     }
 
     /** Surfaces Reconnecting / Syncing feedback immediately on foreground wake BEFORE the 4s tunnel probe finishes. */
@@ -3893,6 +3899,7 @@ class AppState(
                                 val rawSnapshot = (env.raw as? JsonObject)?.get("snapshot")
                                 if (rawSnapshot != null) {
                                     activeSnapshotRaw = rawSnapshot
+                                    activeHasMore = (rawSnapshot as? JsonObject)?.get("has_more")?.bool ?: false
                                     lastSnapshotReceivedAtMs = System.currentTimeMillis()
                                     webPool.main.send(NativeToWebMessage.AapSnapshot(deviceId, sessionId, rawSnapshot))
                                     val indexed = withContext(Dispatchers.Default) {
@@ -4401,26 +4408,55 @@ class AppState(
 
     fun updateSelection(selectionId: String, update: AapSelectionUpdate) {
         val conv = destination as? PrimaryDestination.Conversation ?: return
+        val currentSession = activeSession
+        if (currentSession != null && currentSession.id != conv.sessionId) return
         if (debugDemoActive) {
-            val nextVal = when (update) {
-                is AapSelectionUpdate.Text -> JsonPrimitive(update.value)
-                is AapSelectionUpdate.Toggle -> JsonPrimitive(update.value)
-                is AapSelectionUpdate.Multi -> JsonPrimitive(update.values.joinToString(","))
-            }
-            activeSession = activeSession?.copy(
-                selections = activeSession?.selections.orEmpty().map {
-                    if (it.id == selectionId) it.copy(value = nextVal) else it
-                },
+            activeSession = currentSession?.copy(
+                selections = ComposerSelectionDiff.withSelectionUpdates(
+                    currentSession.selections,
+                    mapOf(selectionId to update),
+                ),
             )
             return
         }
+        val previousSelections = currentSession?.selections
+        val targetDeviceId = conv.deviceId
+        val targetSessionId = conv.sessionId
+        selectionUpdateSeq += 1L
+        val seq = selectionUpdateSeq
+        if (currentSession != null) {
+            activeSession = currentSession.copy(
+                selections = ComposerSelectionDiff.withSelectionUpdates(
+                    currentSession.selections,
+                    mapOf(selectionId to update),
+                ),
+            )
+        }
         scope.launch {
             try {
-                val updated = tunnelPool.withAapSessions(conv.deviceId) {
-                    it.setSelections(conv.sessionId, mapOf(selectionId to update))
+                val updated = tunnelPool.withAapSessions(targetDeviceId) {
+                    it.setSelections(targetSessionId, mapOf(selectionId to update))
                 }
-                activeSession = activeSession?.copy(selections = updated)
+                val liveConv = destination as? PrimaryDestination.Conversation
+                if (liveConv?.deviceId == targetDeviceId &&
+                    liveConv.sessionId == targetSessionId &&
+                    activeSession?.id == targetSessionId &&
+                    selectionUpdateSeq == seq
+                ) {
+                    activeSession = activeSession?.copy(selections = updated)
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (err: Throwable) {
+                val liveConv = destination as? PrimaryDestination.Conversation
+                if (previousSelections != null &&
+                    liveConv?.deviceId == targetDeviceId &&
+                    liveConv.sessionId == targetSessionId &&
+                    activeSession?.id == targetSessionId &&
+                    selectionUpdateSeq == seq
+                ) {
+                    activeSession = activeSession?.copy(selections = previousSelections)
+                }
                 showToast(err.message ?: "切换配置失败", "danger")
             }
         }
@@ -4526,11 +4562,15 @@ class AppState(
         agentId: String?,
         cwd: String?,
         draftSelections: Map<String, AapSelectionUpdate>? = null,
-    ): AapInspectContextResponse? = runCatching {
+    ): AapInspectContextResponse? = try {
         tunnelPool.withAapAgents(deviceId) {
             it.inspectContext(agent = agentId, cwd = cwd, draftSelections = draftSelections)
         }
-    }.getOrNull()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        null
+    }
 
     suspend fun listDeviceDirectory(deviceId: String, dirPath: String): FsListResponse =
         tunnelPool.withDeviceClient(deviceId) { it.fsList(dirPath = dirPath) }
@@ -5177,14 +5217,20 @@ class AppState(
                                 epoch = msg.epoch,
                             )
                         }
+                        val liveConv = destination as? PrimaryDestination.Conversation
+                        if (liveConv?.deviceId == msg.deviceId && liveConv.sessionId == msg.sessionId) {
+                            (slice as? JsonObject)?.get("has_more")?.bool?.let { activeHasMore = it }
+                        }
                         bridge.send(NativeToWebMessage.AapOlder(msg.deviceId, msg.sessionId, slice))
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (err: Throwable) {
-                        // Always release WebView's `loadingOlder` spinner on error / epoch_mismatch
-                        // while preserving `has_more = true` so the user can retry scrolling up (1:1 iOS).
+                        // Release WebView's `loadingOlder` spinner on error / epoch_mismatch
+                        // while preserving the last known `has_more` state instead of forcing `true`.
                         val fallback = buildJsonObject {
                             put("epoch", msg.epoch.orEmpty())
                             put("turns", kotlinx.serialization.json.JsonArray(emptyList()))
-                            put("has_more", true)
+                            put("has_more", activeHasMore)
                         }
                         bridge.send(NativeToWebMessage.AapOlder(msg.deviceId, msg.sessionId, fallback))
                         showToast(err.message ?: "加载历史消息失败", "danger")

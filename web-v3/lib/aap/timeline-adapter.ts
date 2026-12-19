@@ -16,8 +16,9 @@ import type {
   InspectContextResponse,
   Selection,
   TimelineItem,
+  TimelineSlice,
 } from "@/lib/aap/web-client"
-import { applyAapWatchEvent } from "@/lib/aap/web-client"
+import { applyAapWatchEvent, mergeTimelineSlice } from "@/lib/aap/web-client"
 import type { SessionLayout, SessionLayoutTab } from "@/lib/generated/device"
 import { stripEphemeralPreviewAuth } from "@/lib/workbench/side-browser-url"
 import type {
@@ -77,6 +78,7 @@ export function mapAapSelectionsToConfig(selections: readonly Selection[]): Conf
         category: sel.role as ConfigOption["category"],
         kind: "toggle",
         ...(sel.placement ? { placement: sel.placement } : {}),
+        ...(sel.tone ? { tone: sel.tone } : {}),
         ...(sel.disabled ? { disabled: true } : {}),
         ...(sel.disabled_reason ? { disabled_reason: sel.disabled_reason } : {}),
         current,
@@ -97,8 +99,11 @@ export function mapAapSelectionsToConfig(selections: readonly Selection[]): Conf
     const options = (sel.options ?? []).map((opt) => ({
       value: opt.value,
       name: opt.label,
+      ...(opt.short_label ? { short_label: opt.short_label } : {}),
       ...(opt.description ? { description: opt.description } : {}),
       ...(opt.group ? { group: opt.group } : {}),
+      ...(opt.tone ? { tone: opt.tone } : {}),
+      ...(opt.badges?.length ? { badges: opt.badges } : {}),
     }))
     if (!options.length && !current && !values?.length) continue
     out.push({
@@ -107,6 +112,7 @@ export function mapAapSelectionsToConfig(selections: readonly Selection[]): Conf
       category: sel.role as ConfigOption["category"],
       kind: sel.kind,
       ...(sel.placement ? { placement: sel.placement } : {}),
+      ...(sel.tone ? { tone: sel.tone } : {}),
       ...(sel.disabled ? { disabled: true } : {}),
       ...(sel.disabled_reason ? { disabled_reason: sel.disabled_reason } : {}),
       current,
@@ -886,18 +892,71 @@ function indexTurnIds(view: ClientSessionView, bridge: AapSessionBridgeState): v
 }
 
 /**
+ * Merges a paginated `getTimeline` slice into `bridge.view` and refreshes `turnIds` / `turnIdByMessageId`
+ * so subsequent watch events (`session_upsert`, `item_upsert`, etc.) never erase loaded older turns.
+ */
+export function mergeAapBridgeTimelineSlice(
+  bridge: AapSessionBridgeState,
+  slice: TimelineSlice
+): void {
+  if (bridge.view) {
+    bridge.view = mergeTimelineSlice(bridge.view, slice)
+    indexTurnIds(bridge.view, bridge)
+    return
+  }
+  const olderIds: string[] = []
+  for (const turn of slice.turns) {
+    if (!bridge.turnIds.includes(turn.id)) olderIds.push(turn.id)
+    bridge.turnIdByMessageId.set(turn.id, turn.id)
+    for (const item of turn.items) {
+      bridge.turnIdByMessageId.set(item.id, turn.id)
+    }
+  }
+  if (olderIds.length > 0) {
+    bridge.turnIds = [...olderIds, ...bridge.turnIds]
+  }
+}
+
+export type RewindResolution =
+  | { status: "resolved"; afterTurnId: string | null }
+  | { status: "needs_older_boundary"; beforeTurnSeq: number }
+  | { status: "missing" }
+
+/**
+ * Inspects `bridge` to locate the turn immediately preceding `messageId` (or `turnId`):
+ * - Returns `{ status: "resolved", afterTurnId }` when the predecessor is known (`null` only for true turn 0 when `!has_more`).
+ * - Returns `{ status: "needs_older_boundary", beforeTurnSeq }` when `messageId` is at index 0 of a truncated window (`has_more === true`),
+ *   so callers can fetch the true predecessor turn instead of silently sending `after_turn_id: null` and wiping earlier turns.
+ * - Returns `{ status: "missing" }` when `messageId` is not present in the loaded bridge.
+ */
+export function inspectRewindAfterTurnId(
+  bridge: Pick<AapSessionBridgeState, "view" | "turnIds" | "turnIdByMessageId"> | undefined,
+  messageId: string
+): RewindResolution {
+  if (!bridge) return { status: "missing" }
+  const turnId = bridge.turnIdByMessageId.get(messageId) ?? messageId
+  const idx = bridge.turnIds.indexOf(turnId)
+  if (idx < 0) return { status: "missing" }
+  if (idx === 0) {
+    const firstTurn = bridge.view?.turns[0]
+    if (bridge.view?.has_more && firstTurn) {
+      return { status: "needs_older_boundary", beforeTurnSeq: firstTurn.seq }
+    }
+    return { status: "resolved", afterTurnId: null }
+  }
+  return { status: "resolved", afterTurnId: bridge.turnIds[idx - 1] ?? null }
+}
+
+/**
  * Given a target `messageId` (or `turnId`) whose turn the user wants to rewind BEFORE / redo,
  * returns the `after_turn_id` to keep (`null` when rewinding before the very first turn).
  */
 export function resolveRewindAfterTurnId(
-  bridge: Pick<AapSessionBridgeState, "turnIds" | "turnIdByMessageId"> | undefined,
+  bridge: Pick<AapSessionBridgeState, "view" | "turnIds" | "turnIdByMessageId"> | undefined,
   messageId: string
 ): string | null {
-  if (!bridge) return null
-  const turnId = bridge.turnIdByMessageId.get(messageId) ?? messageId
-  const idx = bridge.turnIds.indexOf(turnId)
-  if (idx <= 0) return null
-  return bridge.turnIds[idx - 1] ?? null
+  const res = inspectRewindAfterTurnId(bridge, messageId)
+  return res.status === "resolved" ? res.afterTurnId : null
 }
 
 /**

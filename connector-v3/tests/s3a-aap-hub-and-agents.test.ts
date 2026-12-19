@@ -744,11 +744,11 @@ test("hub: composite ids, full AAP round trip over two ACP agents (v2 + v1), ove
   assert.equal(forked.session.forked_from?.session_id, sessionId);
   assert.equal(h.stateDb.getSessionMeta(forked.session.id)!.forked_from, sessionId);
 
-  // selections persist the device's "last config" and the caps cache; inspect_context uses both
+  // selections persist the device's "last config" (user preference), while agent_caps never caches selections
   await aap.setSelections(sessionId, { model: "m1" });
   assert.deepEqual(h.stateDb.getLastSessionConfig("claude"), { model: "m1" });
   const caps = h.cacheDb.getAgentCaps<{ selections: Array<{ id: string }> }>("claude");
-  assert.ok(caps && caps.data.selections.some((s) => s.id === "model"));
+  assert.deepEqual(caps?.data.selections ?? [], []);
   const ctxInfo = await aap.inspectContext({ agent: "claude", cwd: "/work/alpha" });
   assert.equal(ctxInfo.agent.id, "claude");
   assert.equal(ctxInfo.selections.find((s) => s.id === "model")?.value, "m1");
@@ -2037,24 +2037,25 @@ test("hub: ACP pre-session probing (deletable probe + cache-first after wake, pr
   const [aaAgents, aaSessions] = createAapMeshServices(withCaller(hub, h.caller));
   const { aap } = await mountMesh(t, [aaAgents, aaSessions]);
 
-  // 1. Deletable ACP agent: cold inspectContext probes once, deletes probe, caches in agent_caps,
-  //    and after idle sleep + wake seeds initialCatalog so inspectContext makes ZERO session/new calls.
+  // 1. Deletable ACP agent: cold inspectContext probes once and deletes probe without caching selections in agent_caps.
+  //    After idle sleep + wake, the adapter owns its own catalog probing instead of receiving Connector-cached selections.
   await hub.enableAgent("claude");
   const coldDel = await aap.inspectContext({ agent: "claude", cwd: "/work/del" });
   assert.equal(coldDel.selections.find((s) => s.id === "model")?.value, "m1");
   assert.equal(h.instances.claude![0]!.callsOf("session/new").length, 1);
   assert.equal(h.instances.claude![0]!.callsOf("session/delete").length, 1);
   assert.equal(deletable.sessions.size, 0);
-  assert.ok(h.cacheDb.getAgentCaps<{ selections: Array<{ id: string }> }>("claude")?.data.selections.length);
+  assert.deepEqual(h.cacheDb.getAgentCaps<{ selections: Array<{ id: string }> }>("claude")?.data.selections ?? [], []);
 
-  // Trigger idle sleep then wake on inspectContext -> new process starts seeded from agent_caps with 0 probes!
+  // Trigger idle sleep then wake on inspectContext -> fresh adapter recomputes live without Connector seeding initialCatalog.
   h.stateDb.updateSettings({ idleSleepSeconds: 60 });
   h.clock.now += 120_000;
   assert.equal(hub.idleTick(), true);
   const warmAfterWake = await aap.inspectContext({ agent: "claude", cwd: "/work/del" });
   assert.equal(warmAfterWake.selections.find((s) => s.id === "model")?.value, "m1");
   assert.equal(h.instances.claude!.length, 2);
-  assert.equal(h.instances.claude![1]!.callsOf("session/new").length, 0);
+  assert.equal(h.instances.claude![1]!.callsOf("session/new").length, 1);
+  assert.equal(h.instances.claude![1]!.callsOf("session/delete").length, 1);
 
   // 2. Non-deletable ACP agent: cold inspectContext keeps a hidden promotable draft; createSession adopts it!
   await hub.enableAgent("codex");
@@ -2068,7 +2069,7 @@ test("hub: ACP pre-session probing (deletable probe + cache-first after wake, pr
   assert.equal(promoted.session.id, "codex:opencode_new_1");
   assert.equal(promoted.session.selections.find((s) => s.id === "model")?.value, "m2");
 
-  // 3. Passive learning from hydrating an existing session populates agent_caps without any session/new probe
+  // 3. Hydrating an existing session lets the running ACP adapter learn in-memory without writing selections to cache.db
   h.stores.passive = passive;
   h.stateDb.upsertCustomAgent({
     agentId: "passive",
@@ -2085,7 +2086,7 @@ test("hub: ACP pre-session probing (deletable probe + cache-first after wake, pr
   assert.equal(h.cacheDb.getAgentCaps<{ selections: unknown[] }>("passive")?.data.selections.length ?? 0, 0);
   const snap = await aap.getSnapshot({ session_id: "passive:cur_hist_1" });
   assert.equal(snap.session.selections.find((s) => s.id === "model")?.value, "m1");
-  assert.equal(h.cacheDb.getAgentCaps<{ selections: unknown[] }>("passive")?.data.selections.length, 1);
+  assert.equal(h.cacheDb.getAgentCaps<{ selections: unknown[] }>("passive")?.data.selections.length ?? 0, 0);
   const afterPassive = await aap.inspectContext({ agent: "passive", cwd: "/work/cur" });
   assert.equal(afterPassive.selections.find((s) => s.id === "model")?.value, "m1");
   assert.equal(h.instances.passive![0]!.callsOf("session/new").length, 0);
@@ -2160,7 +2161,7 @@ test("S3a: locked_by_other_writer read-only session never pollutes cached agent 
   assert.equal(cached.session_capabilities?.send?.available, true);
   assert.equal(cached.session_capabilities?.send?.reason, undefined);
   assert.equal(cached.commands.find((c) => c.id === "compact")?.disabled, undefined);
-  assert.equal(cached.selections.find((s) => s.id === "model")?.options?.length, 2);
+  assert.deepEqual(cached.selections, []);
 });
 
 test("S3a: createSession places new conversation first in both recent and manual modes and persists post-initial_send updated_at", async (t) => {
