@@ -909,35 +909,44 @@ public struct UpdateAgentResponse: Codable, Sendable, Hashable {
     public var agentID: String
     public var method: String
     public var state: String
+    public var outcome: String?
+    public var installed: Bool?
     public var exitCode: Int?
     public var error: String?
     public var output: String
     public var previousVersion: String?
     public var version: String?
     public var restarted: Bool
+    public var restartError: String?
 
-    public init(agentID: String, method: String, state: String, exitCode: Int? = nil, error: String? = nil, output: String, previousVersion: String? = nil, version: String? = nil, restarted: Bool) {
+    public init(agentID: String, method: String, state: String, outcome: String? = nil, installed: Bool? = nil, exitCode: Int? = nil, error: String? = nil, output: String, previousVersion: String? = nil, version: String? = nil, restarted: Bool, restartError: String? = nil) {
         self.agentID = agentID
         self.method = method
         self.state = state
+        self.outcome = outcome
+        self.installed = installed
         self.exitCode = exitCode
         self.error = error
         self.output = output
         self.previousVersion = previousVersion
         self.version = version
         self.restarted = restarted
+        self.restartError = restartError
     }
 
     enum CodingKeys: String, CodingKey {
         case agentID = "agent_id"
         case method
         case state
+        case outcome
+        case installed
         case exitCode = "exit_code"
         case error
         case output
         case previousVersion = "previous_version"
         case version
         case restarted
+        case restartError = "restart_error"
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -945,12 +954,15 @@ public struct UpdateAgentResponse: Codable, Sendable, Hashable {
         try container.encode(agentID, forKey: .agentID)
         try container.encode(method, forKey: .method)
         try container.encode(state, forKey: .state)
+        try container.encodeIfPresent(outcome, forKey: .outcome)
+        try container.encodeIfPresent(installed, forKey: .installed)
         try container.encode(exitCode, forKey: .exitCode)
         try container.encode(error, forKey: .error)
         try container.encode(output, forKey: .output)
         try container.encode(previousVersion, forKey: .previousVersion)
         try container.encode(version, forKey: .version)
         try container.encode(restarted, forKey: .restarted)
+        try container.encodeIfPresent(restartError, forKey: .restartError)
     }
 }
 

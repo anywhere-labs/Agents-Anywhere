@@ -313,12 +313,15 @@ public data class UpdateAgentResponse(
     @SerialName("agent_id") val agentId: String,
     val method: String,
     val state: String,
+    val outcome: String? = null,
+    val installed: Boolean? = null,
     @SerialName("exit_code") val exitCode: Long?,
     val error: String?,
     val output: String,
     @SerialName("previous_version") val previousVersion: String?,
     val version: String?,
     val restarted: Boolean,
+    @SerialName("restart_error") val restartError: String? = null,
 )
 
 @Serializable
