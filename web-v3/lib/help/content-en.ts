@@ -376,22 +376,22 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
       {
         id: "notifications-and-live",
         title: "Notifications, Live Activities & Background Limits",
-        keywords: ["notifications", "push permission", "auto prompt", "dynamic island", "live activities", "todo", "encrypted", "ongoing notification", "background", "battery", "shared notifications"],
+        keywords: ["notifications", "push permission", "auto prompt", "dynamic island", "live activities", "push-to-start", "multi-session", "agent questions", "silent", "todo", "encrypted", "ongoing notification", "background", "battery", "shared notifications", "local direct"],
         blocks: [
           {
             type: "bullets",
             items: [
-              "**Automatic notification permission prompt**: Right after signing in on iOS, the app guides you to allow notifications (and you can turn them on anytime in system Settings). You'll hear right away when an agent finishes a long task, hits an error, or waits for command approval, while manually stopping a turn stays silent.",
-              "**Opt-in shared device alerts**: Notifications for shared devices start off to prevent noise; turn on **Receive shared & collaborator notifications** under **Settings › Notifications** if you want alerts for shared computers.",
-              "**iOS Dynamic Island & Lock Screen Live Activities**: When a task starts running or waits for approval, iPhone **automatically starts a Live Activity** on your Dynamic Island and Lock Screen (and you can still pin a specific chat manually). It keeps updating status and **to-do progress** in the background, and **dismisses silently** if you interrupt or stop that chat from another device.",
-              "**Android live ongoing notifications**: On Android, pin an active conversation to a live notification to track progress from the shade and jump straight back into the chat.",
-              "**Privacy on End-to-End Encrypted computers**: Push alerts from encrypted computers notify you that attention is needed without including conversation snippets, and iPhone Live Activities simply display **“Encrypted”** without exposing titles or to-do items.",
+              "**Agent questions & distinct consecutive approvals**: You'll hear right away when an agent finishes a long task, hits an error, requests approval, or asks a non-blocking **Agent question**. Non-blocking **Agent questions** stay silent by default without pausing execution; back-to-back approvals in the same conversation each notify independently without cooldown collapse; duplicates, reconnects, history replays, and forked sessions never re-trigger old alerts; and manually stopping a turn stays quiet.",
+              "**Independent channels, synced categories & foreground rules**: Delivery toggles for Desktop native alerts, browser alerts, offline Web Push, and iOS/Android push stay independent. When signed in, your category preferences—approvals, **Agent questions**, completions, errors, sound, and opt-in **Shared & collaborator alerts** (off by default)—sync automatically across clients. The conversation currently open in the foreground always stays quiet, while other conversations follow **Only when in background**.",
+              "**Multi-session iOS Dynamic Island & Push-to-Start**: iPhone Live Activities track multiple running conversations in the background (showing up to 3 rows plus an overflow count, prioritized as Pinned › Approval needed › Agent question › Recently opened › Running) with live **to-do progress**. Even when you pin one chat, an approval or question in another chat shows a temporary alert focus while keeping your pinned progress intact, and tapping jumps straight to the right conversation. On **iOS 17.2 and later**, starting a task on your computer or browser can automatically launch the Live Activity on your iPhone even if the app wasn't open (**Push-to-Start**). Finishing or stopping one chat keeps other running tasks on the island until the last one ends, and manual stops dismiss silently.",
+              "**Android multi-task live updates**: On Android, multiple active conversations each maintain their own live progress notification in the shade, and tapping any notification jumps directly to that exact computer and chat without disturbing other running tasks.",
+              "**End-to-End Encryption privacy & local-network alerts**: Cloud push alerts from **End-to-End Encrypted** computers never carry conversation titles, question text, agent names, or to-do progress—only generic prompts—and iPhone Live Activities simply display **“Encrypted”** and open the device view. Over [Local Direct](/help/local-direct) or offline Desktop mode, alerts are delivered directly on your client without touching any cloud server.",
             ],
           },
           {
             type: "callout",
             title: "How background connections work on mobile",
-            text: "To preserve battery life, iOS and Android pause background network connections shortly after you leave an app, so mobile clients don't hold live streams open indefinitely in the background. Push alerts and Live Activities deliver completions, to-do updates, and approval prompts while you're away, and reopening the app immediately reconnects and refreshes the latest timeline. On Android, you can optionally exempt the app from battery optimization for steadier ongoing notifications.",
+            text: "To preserve battery life, iOS and Android pause background network connections shortly after you leave an app, so mobile clients don't hold live streams open indefinitely in the background. Push alerts and Live Activities deliver completions, agent questions, to-do updates, and approval prompts while you're away, and reopening the app immediately reconnects and refreshes the latest timeline. On Android, you can optionally exempt the app from battery optimization for steadier ongoing notifications.",
           },
         ],
       },
@@ -490,7 +490,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
             type: "bullets",
             items: [
               "**General**: Dark/Light/System theme, display language, Desktop launch at login and background tray behavior, sidebar and window translucency, moving newly active chats to the top on send, **Show feature tips** on the New Conversation screen (plus **Restore hidden tips**), Service Network Proxy, default step detail levels for the main conversation and side panel subagents (Minimal / Compact / Standard / Detailed; side panel subagents default to Detailed), and what `Enter` does while an agent is running (**Queue** or **Steer**).",
-              "**Notifications**: Completion and approval alerts, notification sounds, web/system push settings, and opt-in **Receive shared & collaborator notifications** (off by default; manual stops stay silent).",
+              "**Notifications**: Local system/browser delivery toggles, **Only when in background** (the currently open conversation always stays quiet), and an independent offline Web Push switch. Category rules—approvals, **Agent questions** (silent by default), completions, errors, sound, and opt-in **Shared & collaborator alerts**—sync across devices when signed in while still working locally offline or over LAN (manual stops stay silent).",
               "**Advanced**: Header blur, sidebar drag-to-reorder, replay welcome tour, trusted device fingerprints stored in this client, cache cleanup, and Desktop factory reset.",
               "**Developer**: Local connection service status, data directory path, experimental toggles including the built-in **Orches Assistant** (with optional homepage switch), and connection diagnostics.",
               "**About & software updates**: App version, Desktop update checks, release notes, and open-source notices. When connected to the official cloud, Desktop trusts only the built-in official update channel; when connected to a self-hosted server that provides a custom update source, **Download updates automatically** stays off by default until you explicitly confirm trusting that server, and update dialogs clearly label the source origin.",
@@ -1095,7 +1095,7 @@ export const HELP_ARTICLES_EN: Record<HelpPageId, HelpArticle> = {
               ],
               [
                 "**Mobile push delivery services** (Apple push and vendor push channels)",
-                "The title and preview carried in a mobile alert. Under **Standard Protection**, alerts and Live Activities include device names, session titles, agent names, or to-do progress; under **End-to-End Encryption**, alerts contain only generic text with no titles or previews, and iPhone Live Activities simply display “Encrypted”.",
+                "The title and preview carried in a mobile alert. Under **Standard Protection**, alerts and multi-session Live Activities include device names, session titles, agent names, or to-do progress; under **End-to-End Encryption** (including approvals, agent questions, and Push-to-Start), alerts contain only generic text with no titles, question details, or to-do counts, and iPhone Live Activities simply display “Encrypted” and open the device view.",
                 "Turn on **End-to-End Encryption** on sensitive computers so alerts and Live Activities automatically hide details, or disable push notifications under **Settings › Notifications**.",
               ],
               [

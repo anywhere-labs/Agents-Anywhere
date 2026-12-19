@@ -439,6 +439,8 @@ export interface DesktopNotificationPayload {
   silent?: boolean
   urgent?: boolean
   iconDataUrl?: string
+  tag?: string
+  eventId?: string
 }
 
 export interface DesktopBridge {
@@ -610,6 +612,8 @@ export interface DesktopBridge {
   readonly notifications?: {
     show(payload: DesktopNotificationPayload): Promise<boolean>
     setBadge(count: number): Promise<void>
+    isWindowFocused?: () => Promise<boolean>
+    onWindowFocusChange?: (listener: (focused: boolean) => void) => () => void
   }
   readonly clipboard?: {
     readText?: () => Promise<string>

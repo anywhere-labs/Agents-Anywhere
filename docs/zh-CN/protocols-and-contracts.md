@@ -55,7 +55,7 @@ server-v3/aa_control/{rpc,api}/*.py (Pydantic)
 <!-- /aa:block -->
 
 <!-- aa:block id="proto.http-api" -->
-## Server v3 HTTP API 端点分组（95 路径）
+## Server v3 HTTP API 端点分组（96 路径）
 
 完整 OpenAPI 见 [`server-v3/generated/openapi.json`](../../server-v3/generated/openapi.json)（反向代理统一挂在 `/api/control/*`，根路径短链 `/d/<code>` 与 `/.well-known/*` 除外）。
 
@@ -68,7 +68,7 @@ server-v3/aa_control/{rpc,api}/*.py (Pydantic)
 | `/drive/*` | 16 | `full` / Public (`/d/<code>`) | S3/RustFS 预签名直传/直下、目录浏览（`/Transfers` + `/Orches`）、配额校验与可撤销公开短下载链（`/d/<code>`） |
 | `/assistant/*` | 8 | `full` | Orches 整会话同步、KEK/DEK PIN 加密信封与 Tokens Anywhere PKCE 托管 Key |
 | `/previews/*` | 3 | `full` | 三层策略（全局 → 权益 → 单用户覆盖）端口预览增删改查与 `__Host-aa_preview` 鉴权 |
-| `/push/*` | 6 | `full` | 推送能力发现（`/push/config`）、JPush/APNs/Web Push 令牌注册与共享通知偏好 |
+| `/push/*` | 7 | `full` | 推送能力发现（`/push/config`）、JPush/APNs/Web Push 与 iOS 17.2+ 灵动岛自动上岛（`/push/live-activity-start-token`）令牌注册、全分类与共享通知偏好同步（`/push/preferences`） |
 | `/mcp/*`, `/oauth/*`, `/.well-known/*` | 8 | OAuth 2.1 PKCE / `full` | 云端 Streamable HTTP `/mcp`（22 工具，仅 `normal` + `allow_mcp`）、RFC 9728/8414 自动发现、动态注册与授权管理 |
 | `/admin/*`, `/announcement` | 18 | `admin` / `full` | 实时 KPI、日趋势分析、用户/设备管理、元数据级审计日志、运行时开关、端口预览管理与全站公告 |
 | `/internal/*`, `/healthz`, `/readyz` | 6 | Internal Secret / Public | `frps` HTTP 插件鉴权（必填非空 `AA_PREVIEW_FRP_PLUGIN_SECRET`）、预览反代内检与服务探活 |
@@ -87,10 +87,11 @@ server-v3/aa_control/{rpc,api}/*.py (Pydantic)
 | `device-palette.json` | 16 色语义色板顺序、通知色值与前 8 色 UTF-16 `* 31` 哈希回退向量 | `server-v3`, `web-v3`, `ios-v3`, `android-v3` |
 | `composer-mentions-vectors.json` | `@[label](#rN)` + `<aa-refs>` 提示词编译与反向解析黄金向量 | `web-v3`, `ios-v3`, `android-v3` |
 | `lan-tunnel-proof-vectors.json` | 本地直连 `Noise_IK` 隧道证明与防重放校验向量 | `connector-v3`, `web-v3`, `ios-v3`, `android-v3` |
+| `notifications-and-live-activity.json` | 7 类规范通知事件、稳定 `event_id` 与 E2EE `enc:<sha256_24>` 去重、前后台通道路由、多会话灵动岛 5 档优先级与 `alert_focus`、E2EE/协作者脱敏不变量 | `server-v3`, `connector-v3`, `web-v3`, `ios-v3`, `android-v3` |
 <!-- /aa:block -->
 
 <!-- aa:block id="proto.migrations-and-compat" -->
-## 数据库迁移链（`v3_1`–`v3_11`）与向后兼容红线
+## 数据库迁移链（`v3_1`–`v3_13`）与向后兼容红线
 
 `server-v3/migrations/versions/v3_N.py` 为严格线性迁移链，遵循 **Expand-First（先扩后缩）**：
 
@@ -107,6 +108,8 @@ server-v3/aa_control/{rpc,api}/*.py (Pydantic)
 | `v3_9` | 新增跨账号设备共享表 `device_shares` 与 `device_share_invites` |
 | `v3_10` | 新增 `users.notify_shared_activity`（默认关闭的共享活动推送偏好） |
 | `v3_11` | 新增 `drive_share_links`（云盘可撤销公开短下载链接 `/d/<code>`） |
+| `v3_12` | 为 `assistant_conversations` 新增持久化删除墓碑列（`deleted`, `deleted_at`） |
+| `v3_13` | 为 `users` 新增跨端同步分类通知偏好列（`notify_on_approval`, `notify_on_question`, `notify_on_complete`, `notify_on_error`, `notify_sound`，默认开启） |
 
 **v3 生产多端混跑强约束**：
 1. **响应与事件只增不改，新字段一律 `.optional()`**：Swift `Codable` 与 Kotlin `kotlinx.serialization`（保持 `ignoreUnknownKeys = true`）按可选解码，缺失时自然降级。

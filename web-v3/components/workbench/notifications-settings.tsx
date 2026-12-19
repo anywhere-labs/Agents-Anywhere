@@ -16,7 +16,12 @@ import {
   updatePushPreferences,
 } from "@/lib/api/control-http"
 import { deliverClientNotification } from "@/lib/notifications/dispatcher"
-import { resolveNotificationPrefs } from "@/lib/notifications/prefs"
+import {
+  notificationPrefsToPushPayload,
+  pushPreferencesToLocalPatch,
+  resolveNotificationPrefs,
+  type NotificationPrefs,
+} from "@/lib/notifications/prefs"
 import { playNotificationChime } from "@/lib/notifications/sound"
 import {
   getActiveWebPushSubscription,
@@ -31,13 +36,30 @@ import {
 import { isDesktopApp } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { clientLabel } from "@/lib/terminal/label"
-import { useLocalPrefs } from "@/lib/workbench/local-prefs"
+import { useLocalPrefs, type WorkbenchLocalPrefs } from "@/lib/workbench/local-prefs"
 
 interface VapidState {
   status: "idle" | "loading" | "ready" | "error"
   enabled: boolean
   publicKey: string | null
   error: string | null
+}
+
+type SyncedPrefField =
+  | "notifyOnApproval"
+  | "notifyOnQuestion"
+  | "notifyOnComplete"
+  | "notifyOnError"
+  | "notifySound"
+  | "notifySharedActivity"
+
+const SYNCED_TO_RESOLVED_KEY: Record<SyncedPrefField, keyof NotificationPrefs> = {
+  notifyOnApproval: "onApproval",
+  notifyOnQuestion: "onQuestion",
+  notifyOnComplete: "onComplete",
+  notifyOnError: "onError",
+  notifySound: "sound",
+  notifySharedActivity: "notifySharedActivity",
 }
 
 export function NotificationsSettingsSection({ active }: { active: boolean }) {
@@ -63,7 +85,7 @@ export function NotificationsSettingsSection({ active }: { active: boolean }) {
     error: null,
   })
   const [testing, setTesting] = useState(false)
-  const [sharedPrefSaving, setSharedPrefSaving] = useState(false)
+  const [savingField, setSavingField] = useState<SyncedPrefField | null>(null)
 
   const webPushSupported = useMemo(() => isWebPushSupported(), [])
   const iosNeedsHomeScreen = useMemo(() => isIosSafariNotStandalone(), [])
@@ -116,7 +138,10 @@ export function NotificationsSettingsSection({ active }: { active: boolean }) {
         const token = await getFreshAccessToken()
         const remote = await fetchPushPreferences(serverUrl, token)
         if (!alive || !remote) return
-        setLocalPrefs({ notifySharedActivity: remote.notify_shared_activity })
+        const patch = pushPreferencesToLocalPatch(remote)
+        if (Object.keys(patch).length > 0) {
+          setLocalPrefs(patch)
+        }
       } catch {
         // Keep local cache silently if server is temporarily unreachable.
       }
@@ -126,24 +151,44 @@ export function NotificationsSettingsSection({ active }: { active: boolean }) {
     }
   }, [active, activeAccount, getFreshAccessToken, serverUrl, setLocalPrefs])
 
-  const handleToggleSharedActivity = async (checked: boolean) => {
-    const previous = prefs.notifySharedActivity
-    setLocalPrefs({ notifySharedActivity: checked })
+  const handleToggleSyncedPref = async (field: SyncedPrefField, checked: boolean) => {
+    const resolvedKey = SYNCED_TO_RESOLVED_KEY[field]
+    const previous = Boolean(prefs[resolvedKey])
+    const localPatch: Partial<WorkbenchLocalPrefs> = { [field]: checked }
+    setLocalPrefs(localPatch)
+
+    // Offline / LAN-only mode: keep local notification preferences fully usable without server sync.
     if (!serverUrl || !activeAccount) return
-    setSharedPrefSaving(true)
+
+    const nextPrefs: NotificationPrefs = {
+      ...prefs,
+      [resolvedKey]: checked,
+    }
+    setSavingField(field)
     try {
       const token = await getFreshAccessToken()
-      const updated = await updatePushPreferences(serverUrl, token, {
-        notify_shared_activity: checked,
-      })
+      const updated = await updatePushPreferences(
+        serverUrl,
+        token,
+        notificationPrefsToPushPayload(nextPrefs)
+      )
       if (updated) {
-        setLocalPrefs({ notifySharedActivity: updated.notify_shared_activity })
+        const remotePatch = pushPreferencesToLocalPatch(updated)
+        if (Object.keys(remotePatch).length > 0) {
+          setLocalPrefs(remotePatch)
+        }
       }
     } catch {
-      setLocalPrefs({ notifySharedActivity: previous })
-      toast.error(t("notifications.sharedActivitySyncFailed"))
+      setLocalPrefs({ [field]: previous })
+      toast.error(
+        t(
+          field === "notifySharedActivity"
+            ? "notifications.sharedActivitySyncFailed"
+            : "notifications.prefSyncFailed"
+        )
+      )
     } finally {
-      setSharedPrefSaving(false)
+      setSavingField((curr) => (curr === field ? null : curr))
     }
   }
 
@@ -189,7 +234,8 @@ export function NotificationsSettingsSection({ active }: { active: boolean }) {
       })
       setPermission(getBrowserNotificationPermission())
       setHasBrowserSub(true)
-      setLocalPrefs({ notificationsEnabled: true, webPushEnabled: true })
+      // Keep Web Push channel independent from local live-tab notifications.
+      setLocalPrefs({ webPushEnabled: true })
       toast.success(t("notifications.webPushEnabledToast"))
     } catch (err) {
       setPermission(getBrowserNotificationPermission())
@@ -261,6 +307,10 @@ export function NotificationsSettingsSection({ active }: { active: boolean }) {
             ? t("notifications.webPushServerDisabled")
             : t("notifications.webPushDesc")
 
+  // Category & sound switches stay editable when signed in (so mobile/Web Push prefs can be configured
+  // even if this device's local alerts are off), and disable offline when local alerts are off.
+  const categoriesDisabled = !prefs.enabled && !activeAccount
+
   return (
     <>
       <Group
@@ -328,11 +378,14 @@ export function NotificationsSettingsSection({ active }: { active: boolean }) {
           </Row>
 
           <Row label={t("notifications.sound")} hint={t("notifications.soundDesc")}>
+            {savingField === "notifySound" && (
+              <LoaderCircleIcon className="size-3.5 animate-spin text-muted-foreground" aria-hidden="true" />
+            )}
             <Button
               type="button"
               size="sm"
               variant="ghost"
-              disabled={!prefs.enabled}
+              disabled={categoriesDisabled}
               onClick={() => void playNotificationChime("complete")}
             >
               <Volume2Icon className="size-3.5" />
@@ -340,38 +393,69 @@ export function NotificationsSettingsSection({ active }: { active: boolean }) {
             </Button>
             <Switch
               checked={prefs.sound}
-              disabled={!prefs.enabled}
+              disabled={categoriesDisabled || savingField === "notifySound"}
               aria-label={t("notifications.sound")}
-              onCheckedChange={(checked) => setLocalPrefs({ notifySound: Boolean(checked) })}
+              onCheckedChange={(checked) => void handleToggleSyncedPref("notifySound", Boolean(checked))}
             />
           </Row>
         </Card>
       </Group>
 
-      <Group title={t("notifications.group.events")}>
+      <Group
+        title={t("notifications.group.events")}
+        description={activeAccount ? t("notifications.group.eventsSyncHint") : undefined}
+      >
         <Card>
           <Row label={t("notifications.onApproval")} hint={t("notifications.onApprovalDesc")}>
+            {savingField === "notifyOnApproval" && (
+              <LoaderCircleIcon className="size-3.5 animate-spin text-muted-foreground" aria-hidden="true" />
+            )}
             <Switch
               checked={prefs.onApproval}
-              disabled={!prefs.enabled}
+              disabled={categoriesDisabled || savingField === "notifyOnApproval"}
               aria-label={t("notifications.onApproval")}
-              onCheckedChange={(checked) => setLocalPrefs({ notifyOnApproval: Boolean(checked) })}
+              onCheckedChange={(checked) =>
+                void handleToggleSyncedPref("notifyOnApproval", Boolean(checked))
+              }
+            />
+          </Row>
+          <Row label={t("notifications.onQuestion")} hint={t("notifications.onQuestionDesc")}>
+            {savingField === "notifyOnQuestion" && (
+              <LoaderCircleIcon className="size-3.5 animate-spin text-muted-foreground" aria-hidden="true" />
+            )}
+            <Switch
+              checked={prefs.onQuestion}
+              disabled={categoriesDisabled || savingField === "notifyOnQuestion"}
+              aria-label={t("notifications.onQuestion")}
+              onCheckedChange={(checked) =>
+                void handleToggleSyncedPref("notifyOnQuestion", Boolean(checked))
+              }
             />
           </Row>
           <Row label={t("notifications.onComplete")} hint={t("notifications.onCompleteDesc")}>
+            {savingField === "notifyOnComplete" && (
+              <LoaderCircleIcon className="size-3.5 animate-spin text-muted-foreground" aria-hidden="true" />
+            )}
             <Switch
               checked={prefs.onComplete}
-              disabled={!prefs.enabled}
+              disabled={categoriesDisabled || savingField === "notifyOnComplete"}
               aria-label={t("notifications.onComplete")}
-              onCheckedChange={(checked) => setLocalPrefs({ notifyOnComplete: Boolean(checked) })}
+              onCheckedChange={(checked) =>
+                void handleToggleSyncedPref("notifyOnComplete", Boolean(checked))
+              }
             />
           </Row>
           <Row label={t("notifications.onError")} hint={t("notifications.onErrorDesc")}>
+            {savingField === "notifyOnError" && (
+              <LoaderCircleIcon className="size-3.5 animate-spin text-muted-foreground" aria-hidden="true" />
+            )}
             <Switch
               checked={prefs.onError}
-              disabled={!prefs.enabled}
+              disabled={categoriesDisabled || savingField === "notifyOnError"}
               aria-label={t("notifications.onError")}
-              onCheckedChange={(checked) => setLocalPrefs({ notifyOnError: Boolean(checked) })}
+              onCheckedChange={(checked) =>
+                void handleToggleSyncedPref("notifyOnError", Boolean(checked))
+              }
             />
           </Row>
         </Card>
@@ -383,14 +467,16 @@ export function NotificationsSettingsSection({ active }: { active: boolean }) {
             label={t("notifications.onSharedActivity")}
             hint={t("notifications.onSharedActivityDesc")}
           >
-            {sharedPrefSaving && (
+            {savingField === "notifySharedActivity" && (
               <LoaderCircleIcon className="size-3.5 animate-spin text-muted-foreground" aria-hidden="true" />
             )}
             <Switch
               checked={prefs.notifySharedActivity}
-              disabled={sharedPrefSaving}
+              disabled={savingField === "notifySharedActivity"}
               aria-label={t("notifications.onSharedActivity")}
-              onCheckedChange={(checked) => void handleToggleSharedActivity(Boolean(checked))}
+              onCheckedChange={(checked) =>
+                void handleToggleSyncedPref("notifySharedActivity", Boolean(checked))
+              }
             />
           </Row>
         </Card>

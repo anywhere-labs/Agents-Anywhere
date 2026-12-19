@@ -142,7 +142,7 @@ Check this matrix before designing or changing any multi-client capability:
 | 19 agents chat / approvals / files / Git / PTY | ✅ | ✅ | ✅ | ✅ | Host provider | 22 MCP tools |
 | Native Model Gateway (13 direct-write) | Manage & apply | Manage & apply | Manage & apply (embed) | Manage & apply (embed) | `config` / `profile` | — |
 | Device Sharing (invite / collaborate / revoke) | ✅ | ✅ | ✅ | ✅ | Host ACL enforcer | — |
-| Offline push / live activities | Web Push (VAPID) | Native OS notifications | APNs + JPush + Live Activities | JPush + live notification | — | — |
+| Offline push / live activities | Web Push (VAPID) + `event_id` dedup + questions | Native OS alerts + `eventId` dedup + side-browser focus | APNs + JPush + multi-session Live Activities + Push-to-Start | JPush + multi-task live updates | — | — |
 | In-app / remote updates | Deployed with server | Auto-update + remote trigger | TestFlight / App Store | In-app verified APK install | `npm update` | Bundled w/ Desktop & npm |
 | Minimum platform | Modern browser | macOS / Win x64 / Linux | iOS / iPadOS **26.0+** | Android **10+ (API 29+)** | Node.js **≥ 22.5** | Single static binary |
 <!-- /aa:block -->

@@ -49,6 +49,8 @@ import type {
   MobileLoginQrCreateResponse,
   MobileLoginStatusResponse,
   PresignedHttpTarget,
+  PushPreferencesView,
+  PutPushPreferencesRequest,
   RegisterDeviceResponse,
   RevokeShareResponse,
   ShareInvitePreviewResponse,
@@ -1948,8 +1950,16 @@ export async function deleteWebPushSubscription(
   )
 }
 
-export interface PushPreferencesView {
-  notify_shared_activity: boolean
+export type { PushPreferencesView, PutPushPreferencesRequest }
+
+function hasExtendedPushPrefFields(payload: PutPushPreferencesRequest): boolean {
+  return (
+    payload.notify_on_approval !== undefined ||
+    payload.notify_on_question !== undefined ||
+    payload.notify_on_complete !== undefined ||
+    payload.notify_on_error !== undefined ||
+    payload.notify_sound !== undefined
+  )
 }
 
 /**
@@ -1973,14 +1983,18 @@ export async function fetchPushPreferences(
   }
 }
 
+export const getPushPreferences = fetchPushPreferences
+
 /**
  * Update account-wide push notification preferences (`PUT /push/preferences`).
- * Returns `null` when the connected control plane does not implement this endpoint yet (404/405).
+ * - Returns `null` when the connected control plane does not implement this endpoint yet (404/405).
+ * - Gracefully degrades on older servers returning 422 for extended category fields by stripping
+ *   the new fields and retrying once with `notify_shared_activity` (when present) or returning `null`.
  */
 export async function updatePushPreferences(
   serverUrl: string,
   token: string,
-  payload: PushPreferencesView
+  payload: PutPushPreferencesRequest
 ): Promise<PushPreferencesView | null> {
   try {
     return await requestJson<PushPreferencesView>(serverUrl, "/push/preferences", {
@@ -1992,9 +2006,37 @@ export async function updatePushPreferences(
     if (err instanceof ControlApiError && (err.status === 404 || err.status === 405)) {
       return null
     }
+    if (
+      err instanceof ControlApiError &&
+      err.status === 422 &&
+      hasExtendedPushPrefFields(payload)
+    ) {
+      if (payload.notify_shared_activity === undefined) {
+        return null
+      }
+      try {
+        return await requestJson<PushPreferencesView>(serverUrl, "/push/preferences", {
+          method: "PUT",
+          token,
+          body: JSON.stringify({
+            notify_shared_activity: payload.notify_shared_activity,
+          }),
+        })
+      } catch (retryErr) {
+        if (
+          retryErr instanceof ControlApiError &&
+          (retryErr.status === 404 || retryErr.status === 405)
+        ) {
+          return null
+        }
+        throw retryErr
+      }
+    }
     throw err
   }
 }
+
+export const putPushPreferences = updatePushPreferences
 
 // ---------------------------------------------------------------------------
 // Device Sharing (`/devices/{id}/shares*`, `/shares/invites/*`)

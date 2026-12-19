@@ -156,9 +156,12 @@ export interface ChromePrefsMessage {
   notifications_enabled?: boolean
   notify_only_when_background?: boolean
   notify_sound?: boolean
+  notify_question_sound?: boolean
   notify_on_approval?: boolean
+  notify_on_question?: boolean
   notify_on_complete?: boolean
   notify_on_error?: boolean
+  notify_shared_activity?: boolean
 }
 
 export interface ChromeRouteMessage extends BridgeRoute {

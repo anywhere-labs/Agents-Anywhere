@@ -30,6 +30,7 @@ import type {
   FilePart,
   ImagePart,
   Message,
+  PendingInteractionSummary,
   PendingRequest,
   PermissionOption,
   PreparedAgent,
@@ -268,6 +269,23 @@ function readSessionLayout(raw: unknown): SessionLayout | null {
   }
 }
 
+export function readPendingInteractions(raw: unknown): PendingInteractionSummary[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined
+  const out: PendingInteractionSummary[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue
+    const rec = item as Record<string, unknown>
+    const id = typeof rec.id === "string" ? rec.id.trim() : ""
+    if (!id) continue
+    const role = typeof rec.role === "string" && rec.role.trim() ? rec.role.trim() : "permission"
+    const blocking = rec.blocking !== false
+    const title = typeof rec.title === "string" ? rec.title : ""
+    const created_at = typeof rec.created_at === "string" ? rec.created_at : ""
+    out.push({ id, role, blocking, title, created_at })
+  }
+  return out.length > 0 ? out : undefined
+}
+
 export function mapAapSessionSummary(aap: AapSession, deviceId: string): SessionSummary {
   const ext = aap.ext ?? {}
   const sortKey = typeof ext["aa/sort_key"] === "string" ? ext["aa/sort_key"] : undefined
@@ -283,6 +301,7 @@ export function mapAapSessionSummary(aap: AapSession, deviceId: string): Session
     typeof rawInterruptedAt === "string" && rawInterruptedAt.trim()
       ? rawInterruptedAt.trim()
       : undefined
+  const pendingInteractions = readPendingInteractions(ext["aa/pending_interactions"])
   return {
     id: aap.id,
     title: aap.title,
@@ -299,6 +318,7 @@ export function mapAapSessionSummary(aap: AapSession, deviceId: string): Session
     ...(lastActorRole ? { last_actor_role: lastActorRole } : {}),
     ...(lastActorUserId ? { last_actor_user_id: lastActorUserId } : {}),
     ...(lastInterruptedAt ? { last_interrupted_at: lastInterruptedAt } : {}),
+    ...(pendingInteractions ? { pending_interactions: pendingInteractions } : {}),
     updated_at: aap.updated_at,
   }
 }

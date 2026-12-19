@@ -223,6 +223,26 @@ async function renderSwNotificationIcon(payload) {
   }
 }
 
+const SW_LIVE_ACTIVITY_ONLY_EVENTS = new Set(["started", "progress", "interrupted"])
+
+function normalizeRoutePath(rawUrl) {
+  try {
+    const pathname = new URL(rawUrl, "https://aa.local").pathname
+    return pathname
+      .split("/")
+      .map((seg) => {
+        try {
+          return decodeURIComponent(seg)
+        } catch {
+          return seg
+        }
+      })
+      .join("/")
+  } catch {
+    return ""
+  }
+}
+
 self.addEventListener("push", (event) => {
   let payload = {
     title: "Agents Anywhere",
@@ -230,6 +250,8 @@ self.addEventListener("push", (event) => {
     event_type: "activity",
     url: "/",
     tag: "aa-notification",
+    event_id: "",
+    silent: undefined,
     encrypted: false,
     device_id: "",
     agent_id: "",
@@ -254,9 +276,21 @@ self.addEventListener("push", (event) => {
 
   const targetUrl = safeRelativeUrl(payload.url)
   const eventType = typeof payload.event_type === "string" ? payload.event_type : "activity"
+  if (SW_LIVE_ACTIVITY_ONLY_EVENTS.has(eventType)) {
+    return
+  }
   const title = typeof payload.title === "string" && payload.title.trim() ? payload.title.trim() : "Agents Anywhere"
   const body = typeof payload.body === "string" ? payload.body.trim() : ""
-  const tag = typeof payload.tag === "string" && payload.tag.trim() ? payload.tag.trim() : `aa-${eventType}`
+  const eventId = typeof payload.event_id === "string" && payload.event_id.trim() ? payload.event_id.trim() : ""
+  // Align cross-channel tag with live Web `Notification` (`aa-ev-<event_id>`) so browser/SW never double-pop.
+  const tag = eventId
+    ? `aa-ev-${eventId}`
+    : typeof payload.tag === "string" && payload.tag.trim()
+      ? payload.tag.trim()
+      : `aa-${eventType}`
+  // Honor explicit `payload.silent`; non-blocking questions default to silent unless explicitly `false`.
+  const silent = payload.silent === true || (payload.silent !== false && eventType === "question")
+  const targetNormPath = normalizeRoutePath(targetUrl)
 
   event.waitUntil(
     (async () => {
@@ -271,7 +305,9 @@ self.addEventListener("push", (event) => {
         try {
           const clientPath = new URL(client.url).pathname
           if (targetUrl === "/") return true
-          return clientPath === targetUrl
+          if (clientPath === targetUrl) return true
+          const clientNormPath = normalizeRoutePath(client.url)
+          return Boolean(targetNormPath) && clientNormPath === targetNormPath
         } catch {
           return false
         }
@@ -285,11 +321,15 @@ self.addEventListener("push", (event) => {
         icon,
         badge: "/icon-192.png",
         tag,
-        renotify: eventType === "approval" || eventType === "error",
+        silent,
+        // Chromium rejects `renotify: true` combined with `silent: true`; guard strictly.
+        renotify: !silent && (eventType === "approval" || eventType === "error"),
         requireInteraction: eventType === "approval",
         data: {
           url: targetUrl,
           event_type: eventType,
+          ...(eventId ? { event_id: eventId } : {}),
+          silent,
           agent_id: payload.encrypted ? undefined : payload.agent_id || undefined,
           device_color: payload.device_color || undefined,
         },
