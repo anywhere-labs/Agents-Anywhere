@@ -1,6 +1,6 @@
 <!-- aa:block id="readme.hero" -->
 <p align="center">
-  <a href="https://www.agents-anywhere.com/en/download"><img src="docs/images/readme-hero-en.webp" alt="Agents Anywhere: an open-source agent workbench across your devices, showing the macOS three-pane workspace on MacBook Pro paired with iPhone Duo unfolded, with 19 built-in agents." width="100%"></a>
+  <a href="https://www.agents-anywhere.com/en/download"><img src="docs/images/readme-hero-en.webp" alt="Agents Anywhere: an open-source agent workbench across your devices, showing the macOS three-pane workspace on MacBook Pro paired with iPhone Duo unfolded, with 20 built-in agents." width="100%"></a>
 </p>
 
 <p align="center">
@@ -32,18 +32,19 @@ Install the desktop app or run `anywhere-cli` on your work machines to drive you
 ## One workbench. Every coding agent.
 
 <p align="center">
-  <img src="docs/images/readme-agents-en.webp" alt="Agents Anywhere icon grid of 19 built-in coding agents (Claude Code, Codex, Antigravity, DeepSeek Harness, Pi, WorkBuddy, Oh My Pi, OpenCode, Cursor, GitHub Copilot, Qoder, CodeBuddy, Qwen Code, Kimi Code, MiniMax Code, Kilo Code, Goose, Amp, and Auggie) plus more ACP v1 & v2 agents and the AAP protocol." width="100%">
+  <img src="docs/images/readme-agents-en.webp" alt="Agents Anywhere icon grid of 20 built-in coding agents (Claude Code, Codex, ZCode, Antigravity, DeepSeek Harness, Pi, WorkBuddy, Oh My Pi, OpenCode, Cursor, GitHub Copilot, Qoder, CodeBuddy, Qwen Code, Kimi Code, MiniMax Code, Kilo Code, Goose, Amp, and Auggie) plus more ACP v1 & v2 agents and the AAP protocol." width="100%">
 </p>
 
 Under the hood, Agents Anywhere is built on our open-source **AAP (Anywhere Agent Protocol)**—a unified protocol for cross-device, multi-client agent workbenches covering session history, streaming timelines, command approvals, plan reviews, subagents, and capability negotiation, with built-in **ACP v1 & v2** bridging. Any external ACP or AAP agent plugs straight in; explore or build with it at [**`anywhere-labs/anywhere-agent-protocol` →**](https://github.com/anywhere-labs/anywhere-agent-protocol)
 
 <details>
-<summary>View all 19 built-in agents (protocol · one-click install · native Model Gateway)</summary>
+<summary>View all 20 built-in agents (protocol · one-click install · native Model Gateway)</summary>
 
 | Agent | Protocol | Managed install | Native Model Gateway |
 | --- | --- | --- | --- |
 | **Claude Code** | Native AAP | ✅ | ✅ |
 | **Codex** | Native AAP | ✅ | ✅ |
+| **ZCode** | ACP | ✅ | Own account (read-only check) |
 | **DeepSeek Harness** | Native AAP | Desktop / bridge plugin | Own account (read-only check) |
 | **Pi** | Native AAP | ✅ | ✅ |
 | **WorkBuddy** | Native AAP | Desktop auto-discovery | Own account (read-only check) |
@@ -98,7 +99,7 @@ For example, mention `@windows-pc` or `@ios-refactor` inside a Claude Code chat 
 
 | What you want to do | In Agents Anywhere v3 |
 | --- | --- |
-| **Run 19+ coding agents in one place** | **Automatic discovery, managed one-click installs with bundled runtime & fastest mirrors, and one-click updates**, plus any external ACP v1 / v2 or AAP agent ([full 19-agent list](#one-workbench-every-coding-agent)). |
+| **Run 20+ coding agents in one place** | **Automatic discovery, managed one-click installs with bundled runtime & fastest mirrors, and one-click updates**, plus any external ACP v1 / v2 or AAP agent ([full 20-agent list](#one-workbench-every-coding-agent)). |
 | **Review plans and approve actions** | Unified timeline for reasoning, file diffs, **high-risk command approvals, and interactive plan reviews** — with queued messages, mid-run steering, compaction progress, and subscription usage tracking. |
 | **Native direct Model Gateway** | **Zero local proxy process — atomically writes native configs for 13 agents (external terminals keep working after you quit the app)**, with automatic first-takeover backup, cross-device apply matrix, and `anywhere-cli config`. |
 | **Local Direct & 1-hop relay** | **Cloudless peer-to-peer E2EE over the same Wi-Fi or Tailscale network (works offline)** via one-step QR pairing or 8-character security code, with per-device 1-hop relay controls on Desktop. |
@@ -172,7 +173,7 @@ flowchart LR
     Clients["macOS · Windows · Linux<br/>iOS · iPadOS · Android · Web"] <-->|"Encrypted Connection<br/>(Standard / E2EE)"| Server["Control Plane & Relay<br/>(Official Cloud or Self-Hosted)"]
     Clients <-.->|"Local Direct (Same Wi-Fi / Tailscale)<br/>Always End-to-End Encrypted"| Connector
     Server <-->|"Device Connection"| Connector["Work Machine · anywhere-cli / Desktop"]
-    Connector <--> Agents["19 Built-in Agents + Any ACP / AAP"]
+    Connector <--> Agents["20 Built-in Agents + Any ACP / AAP"]
     Connector <--> Workspace["Local Workspace · Files · Terminals · Previews"]
 ```
 

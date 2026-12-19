@@ -1,6 +1,6 @@
 # Agents Anywhere v3 Connector (`connector-v3`) — Agent Guidelines
 
-`connector-v3/` 是工作设备侧主机与统一命令行工具 `anywhere-cli`（TypeScript、Node ≥ 22.5、Yarn），承载 MeshCall 服务、LAN 直连与 8 位 SAS 配对、19 款内置 Agent 适配（原生 AAP + ACP）以及自研原生模型网关配置引擎。
+`connector-v3/` 是工作设备侧主机与统一命令行工具 `anywhere-cli`（TypeScript、Node ≥ 22.5、Yarn），承载 MeshCall 服务、LAN 直连与 8 位 SAS 配对、20 款内置 Agent 适配（原生 AAP + ACP）以及自研原生模型网关配置引擎。
 
 ## 目录职责地图
 
@@ -8,7 +8,7 @@
 | --- | --- |
 | `src/host/` | 宿主总装配（`connector-host.ts`）、嵌入式本机 Router（`local-router-host.ts`）与控制面 HTTP / Device Flow 客户端（`cloud-client.ts`）。 |
 | `src/services/` | 7 个 MeshCall 服务契约与处理器：`LocalAdmin`（仅 `LocalMesh`）、`DeviceAdmin`（仅 `RemoteMesh`）、`Agents`、`Device`（含单跳 LAN 中转）、`Terminals`、`Logs`、`Previews`。 |
-| `src/runtime/agents/` | `multi-agent-aap-hub.ts`（19 款内置 + 自定义 Agent 复合会话路由）、`stream-coalescer.ts`（50ms 前置节流）、`timeline-budget.ts`（首帧/翻页字节预算）、`compact-diff.ts`、安装/更新/鉴权、原生 AAP 驱动与 `workbuddy/`（7 文件 WorkBuddy IPC/JSONL 适配器）。 |
+| `src/runtime/agents/` | `multi-agent-aap-hub.ts`（20 款内置 + 自定义 Agent 复合会话路由）、`stream-coalescer.ts`（50ms 前置节流）、`timeline-budget.ts`（首帧/翻页字节预算）、`compact-diff.ts`、安装/更新/鉴权、原生 AAP 驱动与 `workbuddy/`（7 文件 WorkBuddy IPC/JSONL 适配器）。 |
 | `src/runtime/agent-config/` | 零守护进程原生直写模型配置引擎（`engine.ts`、`backup-store.ts`、`profile-store.ts`、`vendor-models.ts`）与已抽离的 `vendor-drivers/`（15 文件，覆盖 13 可写 + 7 只读驱动）。 |
 | `src/runtime/lan/` | `LanMesh` 单端口网关、mDNS 广播/发现、Happy Eyeballs 探测、ECDH+HMAC 隧道证明与严格单跳中转。 |
 | `src/runtime/mcp/` | 本机回环 MCP HTTP 服务（`127.0.0.1:18940`）与 `anywhere-cli mcp serve` stdio 桥接。 |

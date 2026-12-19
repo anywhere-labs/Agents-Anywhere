@@ -154,8 +154,9 @@
 - 向上滚动查看历史、或更早的内容插入到上方时，对话不再被拽走。（[a88da21d](https://github.com/anywhere-labs/Agents-Anywhere/commit/a88da21d998d2863848ca07090da572059946c7c)）
 - 修复一轮对话失败后错误提示被吞掉、发送后看起来毫无响应的问题；原 worktree 或工作目录已被删除的 Claude Code 历史会话在发消息时会立刻提示目录不存在并保留输入草稿。（[a95fd362](https://github.com/anywhere-labs/Agents-Anywhere/commit/a95fd36213c923f0abb72573f4033bd836bdcca0)、[6b295649](https://github.com/anywhere-labs/Agents-Anywhere/commit/6b2956499d19ec4e63243ae883b2a38591f94455)）
 
-### Codex 与 Claude
+### Codex、Claude 与 ZCode
 
+- 内置支持 ZCode：设备页可一键安装桥接器并复用本机 ZCode 账号与会话，Web、桌面端、Android、iOS 与 HarmonyOS 统一显示 ZCode 标识并支持跨设备续聊。
 - 修复 Codex 分叉对话有时收到原对话子代理的审批和提问，以及已跳过的问题在分叉中再次弹出的情况。（[#1259](https://github.com/anywhere-labs/Agents-Anywhere/pull/1259)）
 
 - 修复 macOS 上 Codex 来自 ChatGPT 桌面端或 Codex 应用自带 CLI 时「一键更新」必定失败的问题：这类由桌面端管理的安装不再提供一键更新并改为提示在对应应用中更新，更新失败时也会直接显示命令输出的首行原因，而不再只显示退出码。（[#1240](https://github.com/anywhere-labs/Agents-Anywhere/pull/1240)）

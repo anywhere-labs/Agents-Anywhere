@@ -176,6 +176,7 @@ const AGENT_MARK_ENTRIES: Array<[string, string]> = [
   ["vibe", "aa-AgentVibe"],
   ["vtcode", "aa-AgentVtcode"],
   ["workbuddy", "aa-AgentWorkbuddy"],
+  ["zcode", "aa-AgentZCode"],
 ];
 
 const FILLED_ASSET_NAMES: Array<string> = [
@@ -203,6 +204,7 @@ const FILLED_ASSET_NAMES: Array<string> = [
   "aa-AgentQwen",
   "aa-AgentVibe",
   "aa-AgentWorkbuddy",
+  "aa-AgentZCode",
 ];
 
 export class AppSymbolAssets {
@@ -257,6 +259,9 @@ export class AppSymbolAssets {
     if (id.startsWith("codex") || compact.startsWith("codex")) {
       return "aa-AgentCodex";
     }
+    if (id.startsWith("zcode") || compact === "zcode" || compact === "zcodecli") {
+      return AppSymbolAssets.AGENT_MARKS.get("zcode") ?? "aa-AgentZCode";
+    }
     if (id.startsWith("antigravity") || id === "agy") {
       return AppSymbolAssets.AGENT_MARKS.get("antigravity") ?? "aa-Bot";
     }
@@ -298,6 +303,12 @@ export class AppSymbolAssets {
         return "CodeBuddy";
       case "codex":
         return "Codex";
+      case "zcode":
+      case "zcode-cli":
+      case "zcodecli":
+      case "z-code":
+      case "zcode_cli":
+        return "ZCode";
       case "antigravity":
       case "agy":
         return "Antigravity";

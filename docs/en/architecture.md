@@ -78,9 +78,9 @@ v3 keeps four independent security mechanisms strictly separated—never conflat
 
 Primary source: `connector-v3/src/runtime/agents/multi-agent-aap-hub.ts`, `src/storage/`, `vendor/aap/`.
 
-- **19 Built-In Agents + Custom ACP / AAP**:
+- **20 Built-In Agents + Custom ACP / AAP**:
   - **First-party Native AAP (5)**: Claude Code, Codex, DeepSeek Harness (DSH), WorkBuddy, Pi (via vendored `@anywhere-labs/aap` and 4 native adapter tarballs in `vendor/aap/`).
-  - **Built-in ACP Catalog (14)**: Antigravity (native-enhanced ACP), Oh My Pi (`omp`), OpenCode, Cursor CLI, GitHub Copilot, Qoder, CodeBuddy, Qwen Code, Kimi Code, MiniMax Code, Kilo Code, Goose, Amp, Auggie (via `@anywhere-labs/aap-adapter-acp`).
+  - **Built-in ACP Catalog (15)**: Antigravity (native-enhanced ACP), ZCode, Oh My Pi (`omp`), OpenCode, Cursor CLI, GitHub Copilot, Qoder, CodeBuddy, Qwen Code, Kimi Code, MiniMax Code, Kilo Code, Goose, Amp, Auggie (via `@anywhere-labs/aap-adapter-acp`).
   - Clients MUST be **capability-driven** (inspect declared agent capabilities rather than branching on hardcoded `agent_id` strings).
 - **Composite Session IDs & Sidecar Overlay**:
   - Sessions are addressed globally as `<agent_id>:<native_session_id>`; workbench metadata (pins, Fractional Indexing manual order, read watermarks, archive flags, project bindings) overlays native sessions via `ext["aa/*"]`.
@@ -139,7 +139,7 @@ Check this matrix before designing or changing any multi-client capability:
 | Trust tier (lock icon) | Grey `web_browser` | Green `verified_app` | Green `verified_app` | Green `verified_app` | Device host | Loopback / OAuth |
 | Offline local mode | — | ✅ (`LocalMesh`) | ✅ (single-host LAN) | ✅ (single-host LAN) | ✅ | ✅ (local MCP) |
 | Local Direct host & 1-hop relay | Consumes cloud-relayed peers | ✅ (host + multi-peer) | Single-host offline + relayed | Single-host offline + relayed | ✅ (host + peer CLI) | — |
-| 19 agents chat / approvals / files / Git / PTY | ✅ | ✅ | ✅ | ✅ | Host provider | 22 MCP tools |
+| 20 agents chat / approvals / files / Git / PTY | ✅ | ✅ | ✅ | ✅ | Host provider | 22 MCP tools |
 | Native Model Gateway (13 direct-write) | Manage & apply | Manage & apply | Manage & apply (embed) | Manage & apply (embed) | `config` / `profile` | — |
 | Device Sharing (invite / collaborate / revoke) | ✅ | ✅ | ✅ | ✅ | Host ACL enforcer | — |
 | Offline push / live activities | Web Push (VAPID) + `event_id` dedup + questions | Native OS alerts + `eventId` dedup + side-browser focus | APNs + JPush + multi-session Live Activities + Push-to-Start | JPush + multi-task live updates | — | — |

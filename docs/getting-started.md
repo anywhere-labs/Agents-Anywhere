@@ -47,10 +47,10 @@ anywhere-cli online --mode normal
 
 ## 3. 接入内置编码 Agent 与自定义 ACP / AAP Agent
 
-Agents Anywhere v3 内置 **19 款**编码 Agent 的自动发现、一键安装与版本更新：
+Agents Anywhere v3 内置 **20 款**编码 Agent 的自动发现、一键安装与版本更新：
 
 - **原生 AAP 深度适配（5 款）**：Claude Code、Codex、DeepSeek Harness（DSH）、WorkBuddy、Pi
-- **内置 ACP 目录（14 款）**：Antigravity、Oh My Pi（`omp`）、OpenCode、Cursor、GitHub Copilot、Qoder、CodeBuddy、Qwen Code、Kimi Code、MiniMax Code、Kilo Code、Goose、Amp、Auggie
+- **内置 ACP 目录（15 款）**：Antigravity、ZCode、Oh My Pi（`omp`）、OpenCode、Cursor、GitHub Copilot、Qoder、CodeBuddy、Qwen Code、Kimi Code、MiniMax Code、Kilo Code、Goose、Amp、Auggie
 - **更多外部 Agent**：可在设备页添加任意兼容 **ACP（Agent Client Protocol）** 或开源 **[AAP（Anywhere Agent Protocol）](https://github.com/anywhere-labs/anywhere-agent-protocol)** 的自定义命令行 Agent。
 
 ### 连接 DeepSeek Harness（DSH）

@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// Synchronize the full Web/iOS Lucide vector icon library & 26 Agent brand marks into
+// Synchronize the full Web/iOS Lucide vector icon library & Agent brand marks into
 // `harmony-v3/entry/src/main/resources/rawfile/icons/*.svg` and generate
 // `harmony-v3/entry/src/main/ets/components/AppSymbolAssets.ets`.
 //
 // Source of truth:
 //   - `ios-v3/Design/Symbols.json` (144 semantic icon mappings -> Lucide icon names)
 //   - `ios-v3/AgentsAnywhere/Resources/Assets.xcassets/aa-*.imageset/*.svg` (all 154 Lucide & Agent SVGs)
-//   - `web-v3/components/workbench/agent-marks.ts` (26 Agent brand marks)
+//   - `web-v3/components/workbench/agent-marks.ts` (Agent brand marks)
 //
 // Usage:
 //   node harmony-v3/scripts/sync-symbols.mjs [--check]
@@ -41,6 +41,7 @@ const EXISTING_AGENT_ASSET_NAMES = {
   codex: "aa-AgentCodex",
   dsh: "aa-AgentDeepSeek",
   pi: "aa-AgentPi",
+  zcode: "aa-AgentZCode",
 };
 
 function writeOrCheck(filePath, content) {
@@ -258,6 +259,9 @@ export class AppSymbolAssets {
     if (id.startsWith("codex") || compact.startsWith("codex")) {
       return "aa-AgentCodex";
     }
+    if (id.startsWith("zcode") || compact === "zcode" || compact === "zcodecli") {
+      return AppSymbolAssets.AGENT_MARKS.get("zcode") ?? "aa-AgentZCode";
+    }
     if (id.startsWith("antigravity") || id === "agy") {
       return AppSymbolAssets.AGENT_MARKS.get("antigravity") ?? "aa-Bot";
     }
@@ -299,6 +303,12 @@ export class AppSymbolAssets {
         return "CodeBuddy";
       case "codex":
         return "Codex";
+      case "zcode":
+      case "zcode-cli":
+      case "zcodecli":
+      case "z-code":
+      case "zcode_cli":
+        return "ZCode";
       case "antigravity":
       case "agy":
         return "Antigravity";

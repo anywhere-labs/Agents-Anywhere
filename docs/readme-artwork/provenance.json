@@ -1,6 +1,6 @@
 {
   "version": "v3",
-  "generatedAt": "2026-12-16",
+  "generatedAt": "2026-12-20",
   "notes": "All product captures are authentic, unmodified Agents Anywhere v3 screens. Apple hardware bezels (MacBook Pro M5 14\" Space Black, iPhone 17 Black Portrait, iPad Pro M5 11\" Space Black Landscape, iPhone Duo Star White Inner Open Landscape) originate from Apple Design Resources (https://developer.apple.com/design/resources/) and are committed only as finished framed product composites, never as standalone raw bezel templates.",
   "appleDesignResourcesReference": {
     "source": "https://developer.apple.com/design/resources/",
@@ -78,6 +78,11 @@
       "file": "agents/codex.svg",
       "source": "Monochrome Codex mark (belongs to OpenAI)",
       "sha256": "95991c16f035d1759d1d24385aa87b2772bebc9c7091610712cf19013f3e869b"
+    },
+    {
+      "file": "agents/zcode.svg",
+      "source": "Monochrome ZCode mark from web-v3/components/workbench/agent-marks.ts",
+      "sha256": "ad920005fc2795f984cba763987b8879a12475675449bd8d459ed41cfe197d55"
     },
     {
       "file": "agents/antigravity.svg",

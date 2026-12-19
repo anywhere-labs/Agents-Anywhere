@@ -17,7 +17,7 @@
     - `SoftEdgeOverlay`（硬件 `linearGradientBlur` + 余弦 S 曲线渐进柔边，对齐 iOS `.scrollEdgeEffectStyle(.soft)`）
     - `InsetGroupedList`（`.insetGrouped` 分组卡片、缩进分割线、原生黑白 `Toggle`）
     - `PillStopSlider`（同心胶囊分段滑条 + 触感震动反馈）与 `GlassToast`
-  - **共享图标库（152 个矢量 SVG）**：由 `scripts/sync-symbols.mjs` 从 `ios-v3/Design/Symbols.json` 与 `web-v3/components/workbench/agent-marks.ts` 自动同步 144 个语义 Lucide 图标 + 26 个 Agent 品牌标志（`AppSymbol` / `SessionAgentIcon`）
+  - **共享图标库（153 个矢量 SVG）**：由 `scripts/sync-symbols.mjs` 从 `ios-v3/Design/Symbols.json` 与 `web-v3/components/workbench/agent-marks.ts` 自动同步 144 个语义 Lucide 图标 + 27 个 Agent 品牌标志（`AppSymbol` / `SessionAgentIcon`）
   - **页面与壳层**（单实例 `ArkWeb` + `HarmonyAA` JSProxy + `onInterceptRequest` + `connect-src 'none'` 严格 CSP）：
     - Page 1：`SignInPage`（欢迎页、`Caveat` 字标、手动登录/设备流/本地账号/成功页、扫码登录、局域网入口、隐私政策）
     - Page 2：`MainShellPage` + `SidebarView`（手机跟手拖拽 `44vp` 圆角卡片侧滑抽屉 / 折叠屏与平板 `312vp` 双栏分屏、加密设备二阶横滑钻入、原生 `Menu`、底部悬浮 `[✏ 新对话]` + 圆形 `[头像]` 玻璃栏）

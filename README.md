@@ -1,6 +1,6 @@
 <!-- aa:block id="readme.hero" -->
 <p align="center">
-  <a href="https://www.agents-anywhere.com/download"><img src="docs/images/readme-hero-zh.webp" alt="Agents Anywhere：跨设备的开源 Agent 工作台，展示 MacBook Pro 三栏工作区与 iPhone Duo 折叠屏展开态，内置 19 款主流 Agent。" width="100%"></a>
+  <a href="https://www.agents-anywhere.com/download"><img src="docs/images/readme-hero-zh.webp" alt="Agents Anywhere：跨设备的开源 Agent 工作台，展示 MacBook Pro 三栏工作区与 iPhone Duo 折叠屏展开态，内置 20 款主流 Agent。" width="100%"></a>
 </p>
 
 <p align="center">
@@ -32,18 +32,19 @@
 ## 一个工作台，驱动全部编码 Agent
 
 <p align="center">
-  <img src="docs/images/readme-agents-zh.webp" alt="Agents Anywhere 内置兼容的 19 款主流编码 Agent 图标阵列（Claude Code、Codex、Antigravity、DeepSeek Harness、Pi、WorkBuddy、Oh My Pi、OpenCode、Cursor、GitHub Copilot、Qoder、CodeBuddy、Qwen Code、Kimi Code、MiniMax Code、Kilo Code、Goose、Amp、Auggie），并兼容更多 ACP v1 / v2 Agent 与 AAP 协议。" width="100%">
+  <img src="docs/images/readme-agents-zh.webp" alt="Agents Anywhere 内置兼容的 20 款主流编码 Agent 图标阵列（Claude Code、Codex、ZCode、Antigravity、DeepSeek Harness、Pi、WorkBuddy、Oh My Pi、OpenCode、Cursor、GitHub Copilot、Qoder、CodeBuddy、Qwen Code、Kimi Code、MiniMax Code、Kilo Code、Goose、Amp、Auggie），并兼容更多 ACP v1 / v2 Agent 与 AAP 协议。" width="100%">
 </p>
 
 Agents Anywhere 基于我们开源的 **AAP（Anywhere Agent Protocol）**——面向跨设备、多客户端工作台设计的统一协议，覆盖会话历史、实时流式时间线、高风险审批、计划审阅、子代理与能力协商，并内置 **ACP v1 / v2** 桥接。任何遵循 ACP 或 AAP 的外部 Agent 都可以直接接入；欢迎开发者参考与构建：[**`anywhere-labs/anywhere-agent-protocol` →**](https://github.com/anywhere-labs/anywhere-agent-protocol)
 
 <details>
-<summary>查看全部 19 款内置 Agent 清单（协议 · 一键安装 · 原生模型网关）</summary>
+<summary>查看全部 20 款内置 Agent 清单（协议 · 一键安装 · 原生模型网关）</summary>
 
 | Agent | 接入协议 | 一键托管安装 | 原生模型网关直写 |
 | --- | --- | --- | --- |
 | **Claude Code** | 原生 AAP | ✅ | ✅ |
 | **Codex** | 原生 AAP | ✅ | ✅ |
+| **ZCode** | ACP | ✅ | 自有账号（只读诊断） |
 | **DeepSeek Harness** | 原生 AAP | 桌面端 / 桥接插件 | 自有账号（只读诊断） |
 | **Pi** | 原生 AAP | ✅ | ✅ |
 | **WorkBuddy** | 原生 AAP | 桌面端自动发现 | 自有账号（只读诊断） |
@@ -98,7 +99,7 @@ Agents Anywhere 基于我们开源的 **AAP（Anywhere Agent Protocol）**——
 
 | 你想做的事 | 在 Agents Anywhere v3 中 |
 | --- | --- |
-| **统一驱动 19+ 款 Agent** | **自动发现、内置运行时择优镜像一键安装与检查更新**；同时兼容任意外部 ACP v1 / v2 与自定义 AAP Agent（[查看 19 款清单](#一个工作台驱动全部编码-agent)）。 |
+| **统一驱动 20+ 款 Agent** | **自动发现、内置运行时择优镜像一键安装与检查更新**；同时兼容任意外部 ACP v1 / v2 与自定义 AAP Agent（[查看 20 款清单](#一个工作台驱动全部编码-agent)）。 |
 | **审阅计划与远程审批** | 统一呈现思考过程、文件 Diff、**高风险命令审批与交互式计划审阅卡片**；支持运行中排队、插话引导、上下文压缩进度与订阅用量查询。 |
 | **原生直连模型网关** | **零本地代理进程、原子写入 13 款 Agent 原生配置（退出应用后终端照常可用）**；首次接管前自动无损备份，支持跨设备一键应用矩阵与 `anywhere-cli config`。 |
 | **本地直连与单跳中转** | 同一 Wi-Fi 或 Tailscale 内网下**免云端端到端直连（离线亦可）**，支持扫码一步配对或 8 位安全码核验；桌面端可按设备开关开启严格单跳安全中转。 |
@@ -172,7 +173,7 @@ flowchart LR
     Clients["macOS · Windows · Linux<br/>iOS · iPadOS · Android · Web"] <-->|"加密连接<br/>（标准保护 / 端到端加密）"| Server["控制面与转发服务<br/>（官方云服务或私有部署）"]
     Clients <-.->|"本地直连（同 Wi-Fi / Tailscale）<br/>默认端到端加密"| Connector
     Server <-->|"设备连接通道"| Connector["工作设备 · anywhere-cli / Desktop"]
-    Connector <--> Agents["19 款内置 Agent + 任意 ACP / AAP"]
+    Connector <--> Agents["20 款内置 Agent + 任意 ACP / AAP"]
     Connector <--> Workspace["本地工作区 · 文件 · 终端 · 端口预览"]
 ```
 
@@ -181,7 +182,7 @@ flowchart LR
 - **本地直连（局域网 / 虚拟内网）**：在同一 Wi-Fi 或 Tailscale 等虚拟内网下，手机、平板与另一台电脑可直接点对点连接工作设备（离线亦可），全程强制端到端加密，并支持严格单跳的安全中转。
 - **同步加密（PIN）**：可选为跨设备同步的模型网关配置与密钥叠加仅由你持有口令的端到端密文保护。
 
-如需私有化部署到自己的服务器，请查阅完整的 [**Docker 自托管部署指南**](docker/README.md)（及 [对象存储 S3/MinIO、FRP 预览与离线推送进阶配置](docker/ADVANCED_FEATURES.md)）——你也可以直接把这两份文档交给自己的 AI 编程助手（如 Claude Code、Codex、Antigravity 等），由它协助完成环境检查、密钥生成与一键部署。
+如需私有化部署到自己的服务器，请查阅完整的 [**Docker 自托管部署指南**](docker/README.md)（及 [对象存储 S3/MinIO、FRP 预览与离线推送进阶配置](docker/ADVANCED_FEATURES.md)）——你也可以直接把这两份文档交给自己的 AI 编程助手（如 Claude Code、Codex、ZCode、Antigravity 等），由它协助完成环境检查、密钥生成与一键部署。
 <!-- /aa:block -->
 
 <!-- aa:block id="readme.developers" -->

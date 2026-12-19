@@ -4,7 +4,7 @@
 
 ## 项目是什么
 
-Agents Anywhere 是一个跨设备的开源 Agent 工作台（当前主线为 **v3**）。工作设备上的 **Connector v3**（`anywhere-cli` / Desktop 内嵌主机）连接并驱动 19 款内置编码 Agent（含原生 AAP 与 ACP v1/v2）及自定义 Agent；**Server v3** 负责账号/OIDC、设备路由发票、云盘、分享、端口预览与移动端推送/灵动岛；**Desktop / Web / iOS / Android** 客户端支持云端访问（标准保护或端到端加密）以及同一 Wi-Fi / Tailscale 下的 **本地直连（LAN Mode + 严格单跳中转）**。
+Agents Anywhere 是一个跨设备的开源 Agent 工作台（当前主线为 **v3**）。工作设备上的 **Connector v3**（`anywhere-cli` / Desktop 内嵌主机）连接并驱动 20 款内置编码 Agent（含原生 AAP 与 ACP v1/v2）及自定义 Agent；**Server v3** 负责账号/OIDC、设备路由发票、云盘、分享、端口预览与移动端推送/灵动岛；**Desktop / Web / iOS / Android** 客户端支持云端访问（标准保护或端到端加密）以及同一 Wi-Fi / Tailscale 下的 **本地直连（LAN Mode + 严格单跳中转）**。
 
 ## 目录地图
 

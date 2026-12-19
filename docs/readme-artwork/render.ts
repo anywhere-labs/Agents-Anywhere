@@ -72,6 +72,7 @@ const [
 const [
   markClaude,
   markCodex,
+  markZCode,
   markAntigravity,
   markDeepseek,
   markPi,
@@ -93,6 +94,7 @@ const [
   [
     "claude",
     "codex",
+    "zcode",
     "antigravity",
     "deepseek",
     "pi",
@@ -364,8 +366,8 @@ try {
         : "Runs locally · Local Direct & optional E2EE · Multi-agent orchestration · Model Gateway";
     const more =
       locale === "zh"
-        ? "内置 19 款主流 Agent · 支持任意 ACP / AAP"
-        : "19 built-in agents · Any ACP / AAP agent";
+        ? "内置 20 款主流 Agent · 支持任意 ACP / AAP"
+        : "20 built-in agents · Any ACP / AAP agent";
     const ctaHint =
       locale === "zh"
         ? "点击图片任意位置前往官网下载"
@@ -413,10 +415,11 @@ try {
     );
   }
 
-  // 2. Clean 19 Built-in Agents Grid (5 × 4 = 19 agents + ••• on left, editorial copy on right)
+  // 2. Clean 20 Built-in Agents Grid (5 × 4 = 20 agents, editorial copy on right)
   const ecosystemAgents: Array<{ name: string; mark: string }> = [
     { name: "Claude Code", mark: markClaude },
     { name: "Codex", mark: markCodex },
+    { name: "ZCode", mark: markZCode },
     { name: "Antigravity", mark: markAntigravity },
     { name: "DeepSeek Harness", mark: markDeepseek },
     { name: "Pi", mark: markPi },
@@ -442,13 +445,10 @@ try {
       ? "一个工作台，<br><span>驱动全部编码 Agent。</span>"
       : "One workbench.<br><span>Every coding agent.</span>";
     const desc = isZh
-      ? "内置兼容 <strong>19 款</strong>主流编码 Agent，开箱自动发现、一键安装与更新。<br>同时兼容更多支持 <strong>ACP v1 / v2</strong> 的 Agent，并原生兼容 <strong>AAP</strong> 协议。"
-      : "Built-in support for <strong>19 coding agents</strong> — auto-discovery, install &amp; updates.<br>Also supports additional <strong>ACP v1 &amp; v2</strong> agents and the <strong>AAP</strong> protocol.";
+      ? "内置兼容 <strong>20 款</strong>主流编码 Agent，开箱自动发现、一键安装与更新。<br>同时兼容更多支持 <strong>ACP v1 / v2</strong> 的 Agent，并原生兼容 <strong>AAP</strong> 协议。"
+      : "Built-in support for <strong>20 coding agents</strong> — auto-discovery, install &amp; updates.<br>Also supports additional <strong>ACP v1 &amp; v2</strong> agents and the <strong>AAP</strong> protocol.";
 
-    const iconsHtml = [
-      ...ecosystemAgents.map((a) => `<img src="${a.mark}" alt="${a.name}">`),
-      `<div class="eco-dots" aria-label="More agents"><svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg"><circle cx="7" cy="18" r="3.2" fill="#8e8e98"/><circle cx="18" cy="18" r="3.2" fill="#8e8e98"/><circle cx="29" cy="18" r="3.2" fill="#8e8e98"/></svg></div>`,
-    ].join("");
+    const iconsHtml = ecosystemAgents.map((a) => `<img src="${a.mark}" alt="${a.name}">`).join("");
 
     await render(
       `readme-agents-${locale}`,

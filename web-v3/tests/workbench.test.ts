@@ -724,7 +724,7 @@ describe("agents of a device", () => {
   it("have marks that fill a square box", () => {
     expect(Object.keys(AGENT_MARKS).sort()).toEqual([
       "amp", "antigravity", "auggie", "claude", "codebuddy", "codex", "copilot", "cursor", "devin", "dirac", "droid", "dsh", "goose",
-      "grok", "junie", "kilo", "kimi", "minimax", "omp", "opencode", "pi", "qoder", "qwen", "vibe", "vtcode", "workbuddy",
+      "grok", "junie", "kilo", "kimi", "minimax", "omp", "opencode", "pi", "qoder", "qwen", "vibe", "vtcode", "workbuddy", "zcode",
     ])
     for (const [id, mark] of Object.entries(AGENT_MARKS)) {
       const [, , width, height] = mark.viewBox.split(" ").map(Number)
@@ -747,6 +747,14 @@ describe("agents of a device", () => {
     expect(resolveAgentMarkForNotification("cbc")).toBe(AGENT_MARKS.codebuddy)
     expect(agentLabel("workbuddy")).toBe("WorkBuddy")
     expect(agentLabel("wb")).toBe("WorkBuddy")
+    expect(agentLabel("zcode")).toBe("ZCode")
+    expect(agentLabel("zcode-cli")).toBe("ZCode")
+    expect(agentLabel("zcodecli")).toBe("ZCode")
+    expect(agentLabel("z-code")).toBe("ZCode")
+    expect(resolveAgentMarkForNotification("zcode")).toBe(AGENT_MARKS.zcode)
+    expect(resolveAgentMarkForNotification("zcode-cli")).toBe(AGENT_MARKS.zcode)
+    expect(resolveAgentMarkForNotification("zcodecli")).toBe(AGENT_MARKS.zcode)
+    expect(resolveAgentMarkForNotification("z-code")).toBe(AGENT_MARKS.zcode)
   })
 
   it("maps empty login arrays (interactive CLI sign-in like CodeBuddy) to a terminal sign-in method", () => {

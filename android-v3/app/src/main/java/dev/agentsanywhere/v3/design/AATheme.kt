@@ -188,7 +188,7 @@ fun AAWordmark(fontSize: Float = AABrandMetrics.wordmarkSizeSp, modifier: Modifi
     )
 }
 
-/** 1:1 iOS `SessionAgentIcon` agent-id to asset-name resolver (all 23 Agent marks + `Bot` fallback). */
+/** 1:1 iOS `SessionAgentIcon` agent-id to asset-name resolver (all supported Agent marks + `Bot` fallback). */
 fun resolveAgentIconName(agent: String): String {
     val id = agent.trim().lowercase()
     val compact = id.filter { it.isLetterOrDigit() }
@@ -198,6 +198,7 @@ fun resolveAgentIconName(agent: String): String {
         compact == "claude" || compact == "claudecode" || id.startsWith("claude") -> "AgentClaudeCode"
         compact == "dsh" || compact == "deepseek" || compact == "deepseekharness" || id.startsWith("dsh") -> "AgentDeepSeek"
         compact == "antigravity" || compact == "agy" || id.startsWith("antigravity") -> "AgentAntigravity"
+        compact == "zcode" || compact == "zcodecli" -> "AgentZCode"
         compact == "amp" -> "AgentAmp"
         compact == "auggie" -> "AgentAuggie"
         compact == "codebuddy" || compact == "codebuddycode" || compact == "cbc" || id.startsWith("codebuddy") -> "AgentCodebuddy"
@@ -223,7 +224,7 @@ fun resolveAgentIconName(agent: String): String {
     }
 }
 
-/** 1:1 iOS `SessionAgentIcon.displayName(for:fallback:)` across all 23 supported agents. */
+/** 1:1 iOS `SessionAgentIcon.displayName(for:fallback:)` across all supported agents. */
 fun resolveAgentDisplayName(agent: String, fallback: String? = null): String {
     if (!fallback.isNullOrBlank()) return fallback.trim()
     return when (agent.trim().lowercase()) {
@@ -231,6 +232,7 @@ fun resolveAgentDisplayName(agent: String, fallback: String? = null): String {
         "codebuddy", "codebuddy-code", "codebuddycode", "cbc" -> "CodeBuddy"
         "codex" -> "Codex"
         "antigravity", "agy" -> "Antigravity"
+        "zcode", "zcode-cli", "zcodecli", "z-code", "zcode_cli" -> "ZCode"
         "dsh", "deepseek", "deepseek-harness", "deepseekharness" -> "DeepSeek Harness"
         "copilot" -> "GitHub Copilot"
         "cursor" -> "Cursor"

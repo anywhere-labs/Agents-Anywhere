@@ -15,8 +15,8 @@ README 使用统一的纯色暗黑画布（`#080808`）与 Agents Anywhere v3 �
 
 | 输出 | 内容 |
 | --- | --- |
-| `../images/readme-hero-zh.webp` / `readme-hero-en.webp` | 独立 Caveat wordmark、双语主标题、6 款主力 Agent 标识矩阵（含 19 款内置 Agent 说明）与「立即下载」官网引导按钮，搭配 MacBook Pro 14"（完整 macOS 桌面与三栏工作区）与浅色 Star White iPhone Duo 展开态的 Apple 设备家族组合。 |
-| `../images/readme-agents-zh.webp` / `readme-agents-en.webp` | 无边框极简左右构图：左侧 5×4 均匀排布 19 款内置 Agent 图标与「•••」省略号，右侧配双语大标题与 ACP v1 / v2、AAP 协议兼容说明。 |
+| `../images/readme-hero-zh.webp` / `readme-hero-en.webp` | 独立 Caveat wordmark、双语主标题、6 款主力 Agent 标识矩阵（含 20 款内置 Agent 说明）与「立即下载」官网引导按钮，搭配 MacBook Pro 14"（完整 macOS 桌面与三栏工作区）与浅色 Star White iPhone Duo 展开态的 Apple 设备家族组合。 |
+| `../images/readme-agents-zh.webp` / `readme-agents-en.webp` | 无边框极简左右构图：左侧 5×4 均匀排布 20 款内置 Agent 图标，右侧配双语大标题与 ACP v1 / v2、AAP 协议兼容说明。 |
 | `../images/readme-mobile.webp` | 两行五设备零遮挡矩阵：第一行为官方 iPhone + 无框 Android 手机并排对照 + 官方 iPad Pro 11"（高风险命令审批卡片）；第二行为官方 iPhone Duo 展开态（Star White 边框）+ 无框 Android 平板（多 Agent 设备管理页）。 |
 | `../images/readme-orches-zh.webp` / `readme-orches-en.webp` | 无边框极简左右构图：左侧呈现双语大标题、简介与三栏协同要点（`@` 跨对话引用、跨设备分工与测试、CLI 与 MCP），右侧呈现官方 iPhone `@` 资源选择器浮层。 |
 

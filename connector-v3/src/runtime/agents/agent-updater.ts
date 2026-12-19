@@ -117,6 +117,8 @@ const AGENT_UPDATE_SOURCES: Readonly<Record<string, LatestVersionSource>> = {
     npmPackage: "@anthropic-ai/claude-code",
   },
   codex: { kind: "npm", npmPackage: "@openai/codex" },
+  // 0.118+ requires Node 24; keep update checks on the Node 22-compatible bridge line.
+  zcode: { kind: "npm", npmPackage: "zcode-acp-server@0.117.0" },
   antigravity: { kind: "antigravity_manifest", baseUrl: ANTIGRAVITY_UPDATER_BASE_URL },
   pi: { kind: "npm", npmPackage: "@earendil-works/pi-coding-agent" },
   omp: {

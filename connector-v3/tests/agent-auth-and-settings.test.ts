@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { LocalRouter, Mesh, MeshCallError } from "meshcall";
 
-import { AGENT_CATALOG, findCatalogAgent, resolveAgentLaunchSpec, scanAgents } from "../src/runtime/agents/agent-catalog.js";
+import { AGENT_CATALOG, findCatalogAgent, isNodeVersionAtLeast, resolveAgentLaunchSpec, scanAgents } from "../src/runtime/agents/agent-catalog.js";
 import { readAgentAuthStatus, runAgentSignOut } from "../src/runtime/agents/agent-auth.js";
 import { CcSwitchStore } from "../src/runtime/agents/cc-switch.js";
 import { MultiAgentAapHub } from "../src/runtime/agents/multi-agent-aap-hub.js";
@@ -631,6 +631,81 @@ test("CodeBuddy catalog entry resolves companion codebuddy-acp-server with ACP v
   assert.equal(scanned[0]?.installed, true);
   assert.equal(scanned[0]?.version, "2.191.1");
   assert.equal(scanned[0]?.missing, "codebuddy-acp-server");
+});
+
+test("ZCode catalog entry launches the managed ACP bridge and enforces its Node runtime", async (t) => {
+  const zcode = findCatalogAgent(AGENT_CATALOG, "zcode");
+  assert.ok(zcode, "zcode must be registered in AGENT_CATALOG");
+  assert.equal(zcode.protocol, "acp");
+  assert.deepEqual(zcode.programs, ["zcode-acp-server"]);
+  assert.deepEqual(zcode.args, undefined);
+  assert.equal(zcode.native, undefined);
+  assert.equal(zcode.login, undefined);
+  assert.deepEqual(zcode.scratchDirs, ["~/.zcode"]);
+  assert.equal(zcode.minNodeVersion, "22.16.0");
+  assert.deepEqual(zcode.install, [
+    {
+      id: "npm",
+      platforms: ["macos", "linux", "windows"],
+      command: "npm install -g zcode-acp-server@0.117.0",
+      needs: "npm",
+    },
+  ]);
+  assert.equal(isNodeVersionAtLeast("22.16.0", "22.16.0"), true);
+  assert.equal(isNodeVersionAtLeast("24.22.3", "22.16.0"), true);
+  assert.equal(isNodeVersionAtLeast("22.15.0", "22.16.0"), false);
+
+  const bridgePath = "/home/zhi/.npm-global/bin/zcode-acp-server";
+  const launch = resolveAgentLaunchSpec({
+    agentId: "zcode",
+    catalog: AGENT_CATALOG,
+    config: null,
+    custom: null,
+    installed: true,
+    program: bridgePath,
+    platform: "linux",
+    env: { PATH: "" },
+    nodeVersion: "24.22.3",
+  });
+  assert.equal(launch.ok, true);
+  assert.equal(launch.spec.command, bridgePath);
+  assert.deepEqual(launch.spec.args, []);
+  assert.equal(launch.spec.protocol, "acp");
+  assert.equal(launch.spec.native, null);
+
+  const tooOld = resolveAgentLaunchSpec({
+    agentId: "zcode",
+    catalog: AGENT_CATALOG,
+    config: null,
+    custom: null,
+    installed: true,
+    program: bridgePath,
+    platform: "linux",
+    env: { PATH: "" },
+    nodeVersion: "22.15.0",
+  });
+  assert.equal(tooOld.ok, false);
+  assert.match((tooOld as { error: string }).error, /requires Node\.js 22\.16\.0/);
+
+  const cacheDb = new CacheDb(makeTempDir(t, "aa-zcode-cache-"));
+  t.after(() => cacheDb.close());
+  const scanned = await scanAgents({
+    catalog: [zcode],
+    customAgents: [],
+    cacheDb,
+    forceRefresh: true,
+    platform: "linux",
+    env: { PATH: "" },
+    probeBinary: async (programs) =>
+      programs[0] === "zcode-acp-server"
+        ? { path: bridgePath, version: "0.117.0" }
+        : { path: undefined, version: null },
+    probeTool: async (tool) => tool === "npm",
+  });
+  assert.equal(scanned.length, 1);
+  assert.equal(scanned[0]?.installed, true);
+  assert.equal(scanned[0]?.version, "0.117.0");
+  assert.equal(scanned[0]?.missing, null);
 });
 
 test("readAgentAuthStatus inspects CodeBuddy env credentials and ACP auth/status", async () => {
