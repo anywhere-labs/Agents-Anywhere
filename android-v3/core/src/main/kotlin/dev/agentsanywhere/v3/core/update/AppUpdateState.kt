@@ -5,6 +5,7 @@ enum class AppUpdateStatus {
     CHECKING,
     UP_TO_DATE,
     AVAILABLE,
+    PACKAGE_UNAVAILABLE,
     DOWNLOADING,
     VERIFYING,
     READY,
@@ -38,6 +39,10 @@ data class AppUpdateState(
     val errorMessage: String? = null,
 ) {
     val supportsInAppApkUpdate: Boolean get() = channel == InstallChannel.DIRECT_APK
+
+    /** True only when direct in-app APK install is supported AND both download URL and SHA-256 checksum are present. */
+    val hasVerifiedDirectApk: Boolean
+        get() = supportsInAppApkUpdate && !apkUrl.isNullOrBlank() && !expectedSha256.isNullOrBlank()
 
     val isIgnored: Boolean
         get() = !latestVersion.isNullOrBlank() && latestVersion == ignoredVersion

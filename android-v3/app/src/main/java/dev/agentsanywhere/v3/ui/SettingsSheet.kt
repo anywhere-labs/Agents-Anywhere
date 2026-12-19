@@ -2165,7 +2165,24 @@ private fun SettingsAboutPage(
                             )
                         }
 
-                        !latestClean.isNullOrBlank() && (
+                        update.status == AppUpdateStatus.PACKAGE_UNAVAILABLE -> {
+                            val releaseUrl = update.releasePageUrl?.takeIf { it.isNotBlank() }
+                                ?: dev.agentsanywhere.v3.core.update.GitHubReleaseFeed.DEFAULT_RELEASES_WEB_URL
+                            SettingsUpdatePill(
+                                title = "前往发布页面",
+                                symbol = "ArrowUpRight",
+                                prominent = true,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    if (!SystemBrowserLauncher.open(context, releaseUrl)) {
+                                        state.copyToClipboard(releaseUrl)
+                                        state.showToast("未找到可用浏览器，已复制版本发布页链接")
+                                    }
+                                },
+                            )
+                        }
+
+                        !latestClean.isNullOrBlank() && update.hasVerifiedDirectApk && (
                             update.status == AppUpdateStatus.AVAILABLE ||
                                 update.status == AppUpdateStatus.ERROR
                         ) -> {
@@ -2235,8 +2252,7 @@ private fun SettingsAboutPage(
                 title = "接收预览版更新",
                 subtitle = "抢先体验测试版新功能，稳定性可能不如正式版",
                 checked = update.allowPrerelease,
-                enabled = update.status != AppUpdateStatus.CHECKING &&
-                    update.status != AppUpdateStatus.VERIFYING &&
+                enabled = update.status != AppUpdateStatus.VERIFYING &&
                     update.status != AppUpdateStatus.INSTALLING,
                 onCheckedChange = { state.updateAllowPrerelease(it) },
             )
@@ -2285,7 +2301,7 @@ private fun formatLastCheckedAgo(epochMs: Long?): String? {
     }
 }
 
-private fun formatAboutUpdateStatus(update: AppUpdateState, latestClean: String?): String {
+internal fun formatAboutUpdateStatus(update: AppUpdateState, latestClean: String?): String {
     val lastChecked = formatLastCheckedAgo(update.lastCheckedAtMs)
     return when (update.status) {
         AppUpdateStatus.CHECKING -> "正在检查更新…"
@@ -2301,6 +2317,9 @@ private fun formatAboutUpdateStatus(update: AppUpdateState, latestClean: String?
             val base = if (!latestClean.isNullOrBlank()) "发现新版本 v$latestClean" else "发现新版本"
             if (update.isIgnored) "$base（已忽略提醒）" else base
         }
+        AppUpdateStatus.PACKAGE_UNAVAILABLE ->
+            if (!latestClean.isNullOrBlank()) "发现新版本 v$latestClean，安装包暂不可用"
+            else "发现新版本，安装包暂不可用"
         AppUpdateStatus.ERROR -> "检查或下载未完成"
         AppUpdateStatus.UP_TO_DATE -> if (lastChecked != null) "已是最新版本 · 上次检查：$lastChecked" else "已是最新版本"
         AppUpdateStatus.IDLE -> if (lastChecked != null) "上次检查：$lastChecked" else "自动检查新版本更新"

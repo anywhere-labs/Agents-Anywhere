@@ -66,14 +66,14 @@ object AppUpdateManager {
         File(updatesCacheDir(context), GitHubReleaseFeed.apkAssetName(version))
 
     /**
-     * Deletes abandoned `.part` downloads and obsolete `.apk` files whose version is
-     * `<= currentVersion` or older than 7 days.
+     * Deletes abandoned `.part` downloads (only when [deletePartFiles] is true or older than 1 hour)
+     * and obsolete `.apk` files whose version is `<= currentVersion` or older than 7 days.
      */
     fun cleanupStaleApks(
         context: Context,
         currentVersion: String,
         keepFile: File? = null,
-        deletePartFiles: Boolean = true,
+        deletePartFiles: Boolean = false,
     ) {
         val dir = File(context.cacheDir, UPDATES_SUBDIR)
         if (!dir.isDirectory) return

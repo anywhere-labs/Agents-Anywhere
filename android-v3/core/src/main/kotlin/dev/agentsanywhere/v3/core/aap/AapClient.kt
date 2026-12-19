@@ -133,10 +133,13 @@ class AapSessionsClient(
         selections: Map<String, AapSelectionUpdate>? = null,
         initialParts: List<AapContentPart>? = null,
         clientRequestId: String = UUID.randomUUID().toString(),
+        initialClientMsgId: String? = null,
         options: CallOptions = CallOptions.DEFAULT,
     ): AapCreateSessionResponse {
+        val stableRequestId = clientRequestId.ifBlank { UUID.randomUUID().toString() }
+        val stableInitialMsgId = initialClientMsgId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
         val req = buildJsonObject {
-            put("client_request_id", clientRequestId)
+            put("client_request_id", stableRequestId)
             agent?.let { put("agent", it) }
             cwd?.let { put("cwd", it) }
             title?.let { put("title", it) }
@@ -147,7 +150,7 @@ class AapSessionsClient(
                 put(
                     "initial_send",
                     buildJsonObject {
-                        put("client_msg_id", UUID.randomUUID().toString())
+                        put("client_msg_id", stableInitialMsgId)
                         put("parts", JsonArray(initialParts.map { it.toWireJson() }))
                     },
                 )
@@ -157,7 +160,7 @@ class AapSessionsClient(
             SERVICE_NAME,
             "create",
             req,
-            opts(options, idempotent = true, idempotencyKey = clientRequestId),
+            opts(options, idempotent = true, idempotencyKey = stableRequestId),
         )
         return AAJson.decodeFromJsonElement(raw)
     }
@@ -238,9 +241,10 @@ class AapSessionsClient(
         clientMsgId: String = UUID.randomUUID().toString(),
         options: CallOptions = CallOptions.DEFAULT,
     ): AapSendResult {
+        val stableClientMsgId = clientMsgId.ifBlank { UUID.randomUUID().toString() }
         val req = buildJsonObject {
             put("session_id", sessionId)
-            put("client_msg_id", clientMsgId)
+            put("client_msg_id", stableClientMsgId)
             put("parts", JsonArray(parts.map { it.toWireJson() }))
             slotId?.let { put("slot_id", it) }
             delivery?.let { put("delivery", it) }
@@ -259,7 +263,7 @@ class AapSessionsClient(
             SERVICE_NAME,
             "send",
             req,
-            opts(options, idempotent = true, idempotencyKey = clientMsgId),
+            opts(options, idempotent = true, idempotencyKey = stableClientMsgId),
         )
         return AAJson.decodeFromJsonElement(raw)
     }
