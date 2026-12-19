@@ -17,6 +17,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
 import dev.agentsanywhere.v3.push.AndroidJPushTokenProvider
+import dev.agentsanywhere.v3.push.PushRuntimeBridge
 import dev.agentsanywhere.v3.ui.Root
 import kotlinx.coroutines.launch
 
@@ -129,8 +130,15 @@ class MainActivity : ComponentActivity() {
             }
         }
         intent?.data?.let { uri -> appInstance.state.handleDeepLink(uri) }
-        AndroidJPushTokenProvider.parseIntent(intent)?.let { dest ->
-            appInstance.state.handlePushDestination(dest)
+        val alreadyEnqueued = intent?.getBooleanExtra(PushRuntimeBridge.EXTRA_ALREADY_ENQUEUED, false) == true
+        if (!alreadyEnqueued) {
+            AndroidJPushTokenProvider.parseIntent(intent)?.let { dest ->
+                appInstance.state.handlePushDestination(dest)
+            }
         }
+        // Clear consumed notification extras so Activity recreation doesn't re-open stale targets.
+        intent?.removeExtra("aa_device_id")
+        intent?.removeExtra("aa_session_id")
+        intent?.removeExtra(PushRuntimeBridge.EXTRA_ALREADY_ENQUEUED)
     }
 }

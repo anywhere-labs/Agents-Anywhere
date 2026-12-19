@@ -512,7 +512,7 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
                     onSelect = { state.updateSendWhileRunning(it) },
                 )
 
-                SettingsPage.Notifications -> SettingsNotificationsPage(state = state)
+                SettingsPage.Notifications -> NotificationsSettingsPage(state = state)
 
                 SettingsPage.Encryption -> SettingsEncryptionPage(state = state)
 
@@ -544,13 +544,12 @@ private fun SettingsRootPage(
         userEnabled = state.pushEnabled && state.privacyConsented,
         osPermissionGranted = notifGranted,
     )
-    val pushShort = when (availability) {
-        PushAvailability.ENABLED -> "已开启"
-        PushAvailability.USER_DISABLED -> "已关闭"
-        PushAvailability.SERVER_DISABLED, PushAvailability.SDK_NOT_CONFIGURED -> "仅前台"
-        PushAvailability.PERMISSION_REQUIRED, PushAvailability.ERROR -> "需检查"
-        PushAvailability.PENDING_TOKEN -> "连接中"
-    }
+    val pushShort = resolveNotificationsRootBadge(
+        pushEnabled = state.pushEnabled,
+        liveUpdatesEnabled = state.liveUpdatesEnabled,
+        isSignedInCloud = state.isSignedInCloud,
+        availability = availability,
+    )
 
     Column(
         Modifier
@@ -1790,123 +1789,7 @@ private fun SettingsChoiceListPage(
     }
 }
 
-// ── Notifications Subpage ──
-
-@Composable
-private fun SettingsNotificationsPage(state: AppState) {
-    val c = UIKit.colors
-    val ctx = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    var notifPermissionGranted by remember { mutableStateOf(state.liveUpdates.hasNotificationPermission()) }
-    var ignoringBatteryOpt by remember { mutableStateOf(BatteryOptimizationHelper.isIgnoringBatteryOptimizations(ctx)) }
-    val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        notifPermissionGranted = granted
-        if (granted) state.updatePushEnabled(true)
-    }
-
-    // Hydrate synced shared/collaborator notification preference from server whenever this page opens.
-    LaunchedEffect(Unit) {
-        state.syncPushPreferencesFromServer(force = true)
-    }
-
-    // Re-check OS notification & battery optimization status when returning from system Settings.
-    DisposableEffect(lifecycleOwner, ctx) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                notifPermissionGranted = state.liveUpdates.hasNotificationPermission()
-                ignoringBatteryOpt = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(ctx)
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    val availability = state.pushState.availability(
-        userEnabled = state.pushEnabled && state.privacyConsented,
-        osPermissionGranted = notifPermissionGranted,
-    )
-    val statusSummary = when (availability) {
-        PushAvailability.ENABLED -> "已开启，端到端加密设备仅发送不含正文的提醒"
-        PushAvailability.USER_DISABLED -> if (!state.privacyConsented) "开启后即可在任务完成或需要审批时收到提醒" else "已关闭消息推送"
-        PushAvailability.PERMISSION_REQUIRED -> "系统尚未授予通知权限，点击下方按钮开启"
-        PushAvailability.SERVER_DISABLED -> "当前服务器未开启消息推送服务"
-        PushAvailability.SDK_NOT_CONFIGURED -> "当前安装包未包含推送服务"
-        PushAvailability.PENDING_TOKEN -> "正在开启消息推送…"
-        PushAvailability.ERROR -> "暂时无法开启消息推送，请稍后重试"
-    }
-    val keepAliveSubtitle = when {
-        state.keepAliveServiceActive -> "当前正在后台保持连接，空闲后自动暂停"
-        state.keepAliveTimedOut -> "已达系统今日后台时长上限，切回前台后自动恢复"
-        state.backgroundKeepAliveEnabled -> "有任务运行或终端打开时不易断连，耗电略增"
-        else -> "切出应用后将尽快释放连接，由推送提醒进度"
-    }
-
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        GroupedSection(
-            header = "推送通道",
-            footer = "对开启端到端加密的设备，推送通知仅发送不含正文的通用提醒，确保对话内容不会经过推送服务商。",
-        ) {
-            GroupedToggleRow(
-                title = "消息推送通知",
-                subtitle = statusSummary,
-                checked = state.pushEnabled && state.privacyConsented && availability != PushAvailability.SERVER_DISABLED,
-                enabled = availability != PushAvailability.SERVER_DISABLED,
-                onCheckedChange = { enabled ->
-                    if (enabled && !state.privacyConsented) state.grantPrivacyConsent()
-                    state.updatePushEnabled(enabled)
-                },
-            )
-            if (!notifPermissionGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                GroupedDivider(indent = 18.dp)
-                Box(Modifier.padding(horizontal = 18.dp, vertical = 12.dp)) {
-                    GlassButton(
-                        title = "授予系统通知权限",
-                        height = 42.dp,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
-                    )
-                }
-            }
-        }
-
-        GroupedSection(header = "共享与协作") {
-            GroupedToggleRow(
-                title = "接收共享与协作通知",
-                subtitle = "协作者使用你的设备，或他人共享给你的设备产生动态时提醒。",
-                checked = state.notifySharedActivity,
-                enabled = !state.notifySharedActivitySaving,
-                onCheckedChange = { state.updateNotifySharedActivity(it) },
-            )
-        }
-
-        GroupedSection(
-            header = "后台连接",
-            footer = "仅在有 Agent 正在运行、等待审批或打开远程终端时生效；所有任务空闲 1 分钟后自动停止，不会全天候驻留后台。",
-        ) {
-            GroupedToggleRow(
-                title = "任务运行期间保持连接",
-                subtitle = keepAliveSubtitle,
-                checked = state.backgroundKeepAliveEnabled,
-                enabled = true,
-                onCheckedChange = { state.updateBackgroundKeepAliveEnabled(it) },
-            )
-            GroupedDivider(indent = 18.dp)
-            GroupedNavigationRow(
-                title = "电池用量设置",
-                subtitle = if (ignoringBatteryOpt) "系统不会在锁屏后主动冻结连接" else "设为「无限制」可减少锁屏断连，待机耗电略增",
-                value = if (ignoringBatteryOpt) "已设为无限制" else "去设置",
-                valueColor = if (ignoringBatteryOpt) c.green else c.secondaryLabel,
-                onClick = { BatteryOptimizationHelper.openBatterySettings(ctx) },
-            )
-        }
-    }
-}
+// ── Notifications Subpage extracted to `NotificationsSettingsPage.kt` ──
 
 // ── Encryption & Advanced Subpage ──
 

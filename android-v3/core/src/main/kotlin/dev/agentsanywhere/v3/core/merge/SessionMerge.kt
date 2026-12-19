@@ -1,6 +1,7 @@
 package dev.agentsanywhere.v3.core.merge
 
 import dev.agentsanywhere.v3.core.AAJson
+import dev.agentsanywhere.v3.core.aap.AapPendingInteractionSummary
 import dev.agentsanywhere.v3.core.aap.AapSession
 import dev.agentsanywhere.v3.core.aap.AapSessionsWatchEvent
 import dev.agentsanywhere.v3.core.asObj
@@ -47,6 +48,7 @@ data class MergedSessionSummary(
     @SerialName("last_actor_role") val lastActorRole: String? = null,
     @SerialName("last_actor_user_id") val lastActorUserId: String? = null,
     @SerialName("last_interrupted_at") val lastInterruptedAt: String? = null,
+    @SerialName("pending_interactions") val pendingInteractions: List<AapPendingInteractionSummary> = emptyList(),
     @SerialName("updated_at") val updatedAt: String,
 ) {
     /** True when explicitly hidden by user (`archived`) or internally suppressed (`hidden`). */
@@ -151,6 +153,7 @@ object SessionMerge {
             lastActorRole = session.lastActorRole,
             lastActorUserId = session.lastActorUserId,
             lastInterruptedAt = session.lastInterruptedAt,
+            pendingInteractions = session.pendingInteractions,
             updatedAt = session.updatedAt,
         )
     }
