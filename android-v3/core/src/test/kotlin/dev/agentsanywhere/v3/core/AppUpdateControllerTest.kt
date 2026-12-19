@@ -363,4 +363,218 @@ class AppUpdateControllerTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun ignoringAvailableVersionDuringFailingBackgroundCheckPreservesIgnoredVersionAndIsIgnored() = runBlocking {
+        val checkEntered = CompletableDeferred<Unit>()
+        val releaseCheck = CompletableDeferred<Unit>()
+        val persistedIgnored = mutableListOf<String?>()
+        val scope = kotlinx.coroutines.CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+        try {
+            val controller = AppUpdateController(
+                scope = scope,
+                initialState = AppUpdateState(
+                    currentVersion = "3.0.0-beta.11",
+                    channel = InstallChannel.DIRECT_APK,
+                    status = AppUpdateStatus.AVAILABLE,
+                    latestVersion = "3.0.0-beta.12",
+                    latestTag = "v3.0.0-beta.12",
+                    apkUrl = "https://example.com/beta12.apk",
+                    expectedSha256 = "c".repeat(64),
+                    allowPrerelease = true,
+                    autoDownload = false,
+                    ignoredVersion = null,
+                ),
+                checkForUpdate = { _, _, _ ->
+                    checkEntered.complete(Unit)
+                    releaseCheck.await()
+                    throw IllegalStateException("background network timeout")
+                },
+                downloadAndVerifyApk = { _, _, _, _ -> error("must not download") },
+                apkFileForVersion = { File(tempDir, "unused.apk") },
+                onPersistIgnoredVersion = { persistedIgnored.add(it) },
+            )
+
+            assertFalse(controller.state.isIgnored)
+            assertTrue(controller.state.showsSidebarIndicator)
+
+            // 1. Background check starts while AVAILABLE update beta.12 is displayed
+            controller.checkForUpdates(manual = false)
+            withTimeout(2_000L) { checkEntered.await() }
+            assertEquals(AppUpdateStatus.AVAILABLE, controller.state.status)
+
+            // 2. While background check is in flight, user clicks "忽略此版本"
+            controller.ignoreUpdate()
+            assertEquals("3.0.0-beta.12", controller.state.ignoredVersion)
+            assertTrue(controller.state.isIgnored)
+            assertFalse(controller.state.showsSidebarIndicator)
+            assertEquals(listOf<String?>("3.0.0-beta.12"), persistedIgnored)
+
+            // 3. Background check now fails / times out
+            releaseCheck.complete(Unit)
+            withTimeout(2_000L) {
+                while (controller.isCheckActive) delay(15)
+            }
+
+            // 4. Recovery MUST preserve ignoredVersion + isIgnored = true (never pop ignored version back up!)
+            assertEquals(AppUpdateStatus.AVAILABLE, controller.state.status)
+            assertEquals("3.0.0-beta.12", controller.state.latestVersion)
+            assertEquals("3.0.0-beta.12", controller.state.ignoredVersion)
+            assertTrue(controller.state.isIgnored, "isIgnored MUST remain true after failing background check")
+            assertFalse(controller.state.showsSidebarIndicator, "Sidebar indicator MUST stay hidden after ignore")
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun midFlightIgnoreSurvivesManualCheckFailureAndSuccessfulBackgroundCheckWithoutAutoDownload() = runBlocking {
+        // Case A: Manual check fails after user ignored beta.12 mid-flight -> ERROR state preserves ignoredVersion
+        run {
+            val checkEntered = CompletableDeferred<Unit>()
+            val releaseCheck = CompletableDeferred<Unit>()
+            val scope = kotlinx.coroutines.CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val controller = AppUpdateController(
+                    scope = scope,
+                    initialState = AppUpdateState(
+                        currentVersion = "3.0.0-beta.11",
+                        channel = InstallChannel.DIRECT_APK,
+                        status = AppUpdateStatus.AVAILABLE,
+                        latestVersion = "3.0.0-beta.12",
+                        latestTag = "v3.0.0-beta.12",
+                        apkUrl = "https://example.com/beta12.apk",
+                        expectedSha256 = "d".repeat(64),
+                        allowPrerelease = true,
+                        autoDownload = false,
+                    ),
+                    checkForUpdate = { _, _, _ ->
+                        checkEntered.complete(Unit)
+                        releaseCheck.await()
+                        throw IllegalStateException("offline")
+                    },
+                    downloadAndVerifyApk = { _, _, _, _ -> error("must not download") },
+                    apkFileForVersion = { File(tempDir, "unused.apk") },
+                )
+
+                controller.checkForUpdates(manual = true)
+                withTimeout(2_000L) { checkEntered.await() }
+                controller.ignoreUpdate()
+                releaseCheck.complete(Unit)
+                withTimeout(2_000L) {
+                    while (controller.isCheckActive) delay(15)
+                }
+
+                assertEquals(AppUpdateStatus.ERROR, controller.state.status)
+                assertEquals("3.0.0-beta.12", controller.state.ignoredVersion)
+                assertTrue(controller.state.isIgnored)
+            } finally {
+                scope.cancel()
+            }
+        }
+
+        // Case B: Background check SUCCEEDS after user ignored beta.12 mid-flight -> stays ignored and does NOT autoDownload or reopen sheet
+        run {
+            val checkEntered = CompletableDeferred<Unit>()
+            val releaseCheck = CompletableDeferred<Unit>()
+            val downloadCalls = AtomicInteger(0)
+            var sheetOpenedCount = 0
+            val scope = kotlinx.coroutines.CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val controller = AppUpdateController(
+                    scope = scope,
+                    initialState = AppUpdateState(
+                        currentVersion = "3.0.0-beta.11",
+                        channel = InstallChannel.DIRECT_APK,
+                        status = AppUpdateStatus.AVAILABLE,
+                        latestVersion = "3.0.0-beta.12",
+                        latestTag = "v3.0.0-beta.12",
+                        apkUrl = "https://example.com/beta12.apk",
+                        expectedSha256 = "e".repeat(64),
+                        allowPrerelease = true,
+                        autoDownload = true,
+                    ),
+                    checkForUpdate = { _, _, _ ->
+                        checkEntered.complete(Unit)
+                        releaseCheck.await()
+                        UpdateCheckResult.UpdateAvailable(
+                            ResolvedUpdateCandidate(
+                                entry = betaEntry("3.0.0-beta.12"),
+                                apkAssetName = "AgentsAnywhere-3.0.0-beta.12-android.apk",
+                                apkUrl = "https://example.com/beta12.apk",
+                                expectedSha256 = "e".repeat(64),
+                            ),
+                        )
+                    },
+                    downloadAndVerifyApk = { _, _, _, _ ->
+                        downloadCalls.incrementAndGet()
+                        error("must not auto-download ignored version")
+                    },
+                    apkFileForVersion = { File(tempDir, "unused.apk") },
+                    onOpenUpdateSheet = { sheetOpenedCount += 1 },
+                )
+
+                controller.checkForUpdates(manual = false)
+                withTimeout(2_000L) { checkEntered.await() }
+                controller.ignoreUpdate()
+                releaseCheck.complete(Unit)
+                withTimeout(2_000L) {
+                    while (controller.isCheckActive) delay(15)
+                }
+
+                assertEquals(AppUpdateStatus.AVAILABLE, controller.state.status)
+                assertEquals("3.0.0-beta.12", controller.state.ignoredVersion)
+                assertTrue(controller.state.isIgnored)
+                assertFalse(controller.state.showsSidebarIndicator)
+                assertEquals(0, downloadCalls.get(), "Must NEVER auto-download a version ignored mid-flight")
+                assertEquals(0, sheetOpenedCount)
+            } finally {
+                scope.cancel()
+            }
+        }
+
+        // Case C: PACKAGE_UNAVAILABLE background check fails after ignore -> stays PACKAGE_UNAVAILABLE with ignoredVersion preserved
+        run {
+            val checkEntered = CompletableDeferred<Unit>()
+            val releaseCheck = CompletableDeferred<Unit>()
+            val scope = kotlinx.coroutines.CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val controller = AppUpdateController(
+                    scope = scope,
+                    initialState = AppUpdateState(
+                        currentVersion = "3.0.0-beta.11",
+                        channel = InstallChannel.DIRECT_APK,
+                        status = AppUpdateStatus.PACKAGE_UNAVAILABLE,
+                        latestVersion = "3.0.0-beta.12",
+                        latestTag = "v3.0.0-beta.12",
+                        allowPrerelease = true,
+                        autoDownload = false,
+                    ),
+                    checkForUpdate = { _, _, _ ->
+                        checkEntered.complete(Unit)
+                        releaseCheck.await()
+                        throw IllegalStateException("timeout")
+                    },
+                    downloadAndVerifyApk = { _, _, _, _ -> error("must not download") },
+                    apkFileForVersion = { File(tempDir, "unused.apk") },
+                )
+
+                controller.checkForUpdates(manual = false)
+                withTimeout(2_000L) { checkEntered.await() }
+                assertEquals(AppUpdateStatus.PACKAGE_UNAVAILABLE, controller.state.status)
+                controller.ignoreUpdate()
+                releaseCheck.complete(Unit)
+                withTimeout(2_000L) {
+                    while (controller.isCheckActive) delay(15)
+                }
+
+                assertEquals(AppUpdateStatus.PACKAGE_UNAVAILABLE, controller.state.status)
+                assertEquals("3.0.0-beta.12", controller.state.ignoredVersion)
+                assertTrue(controller.state.isIgnored)
+            } finally {
+                scope.cancel()
+            }
+        }
+    }
 }

@@ -219,4 +219,80 @@ class DeviceProjectsStoreTest {
         )
         assertTrue(store.snapshotMap().isEmpty())
     }
+
+    @Test
+    fun lateProjectMutationCommitsAfterRemoveDeviceNeverResurrectRemovedDeviceCache() {
+        val acct = "acct-1"
+        val dev1 = "dev-1"
+        val dev2 = "dev-2"
+        val store = DeviceProjectsStore(acct)
+        val projA = project("proj-a", name = "Alpha", sortKey = "100")
+        val projB = project("proj-b", name = "Beta", sortKey = "200")
+
+        // Seed dev-1 and dev-2
+        assertTrue(store.commitRefresh(store.beginRefresh(acct, dev1), listOf(projA, projB)))
+        assertTrue(store.commitRefresh(store.beginRefresh(acct, dev2), listOf(projA)))
+
+        // Start create, update, reorder, delete mutations and open watch stream on dev-1
+        val createToken = store.beginCreate(acct, dev1, cwd = "/work/proj-c", name = "Gamma")
+        val updateToken = store.beginUpdate(acct, dev1, projectId = "proj-a", name = "Alpha v2")
+        val reorderToken = store.beginReorder(acct, dev1, projectId = "proj-b", targetSortKey = "050", nextId = "proj-a")
+        val deleteToken = store.beginDelete(acct, dev1, projectId = "proj-a")
+        val watchToken = store.beginWatchStream(acct, dev1)
+        val genBeforeRemove = store.deviceGeneration(dev1)
+
+        // Device dev-1 is removed while all those mutations are in flight
+        store.removeDevice(acct, dev1)
+        assertEquals(genBeforeRemove + 1L, store.deviceGeneration(dev1))
+        assertTrue(store.projectsForDevice(dev1).isEmpty())
+        assertFalse(dev1 in store.snapshotMap())
+        assertFalse(store.isCurrentDeviceLifecycle(createToken))
+        assertFalse(store.isCurrentDeviceLifecycle(watchToken))
+
+        // Late RPCs succeed and try to commit -> ALL MUST return false and write ZERO records!
+        val createdItem = project("proj-c", name = "Gamma", sortKey = "300")
+        val updatedItem = projA.copy(name = "Alpha v2")
+        val reorderedItem = projB.copy(sortKey = "050")
+
+        assertFalse(store.commitCreate(createToken, createdItem))
+        assertTrue(store.projectsForDevice(dev1).isEmpty())
+        assertFalse(dev1 in store.snapshotMap())
+
+        assertFalse(store.commitUpdate(updateToken, updatedItem))
+        assertTrue(store.projectsForDevice(dev1).isEmpty())
+        assertFalse(dev1 in store.snapshotMap())
+
+        assertFalse(store.commitReorder(reorderToken, reorderedItem))
+        assertTrue(store.projectsForDevice(dev1).isEmpty())
+        assertFalse(dev1 in store.snapshotMap())
+
+        assertFalse(store.commitDelete(deleteToken))
+        assertTrue(store.projectsForDevice(dev1).isEmpty())
+        assertFalse(dev1 in store.snapshotMap())
+
+        assertFalse(store.rollbackMutation(updateToken))
+        assertFalse(dev1 in store.snapshotMap())
+
+        // Late watch update from removed device's stream must also be rejected
+        assertFalse(store.applyWatchProjectsUpdated(watchToken, listOf(projA, projB)))
+        assertFalse(dev1 in store.snapshotMap())
+
+        // Even if dev-1 is later re-paired and seeded fresh, old-lifecycle tokens STILL cannot mutate it!
+        val freshProj = project("proj-fresh", name = "Fresh")
+        assertTrue(store.commitRefresh(store.beginRefresh(acct, dev1), listOf(freshProj)))
+        assertFalse(store.commitCreate(createToken, createdItem))
+        assertFalse(store.commitUpdate(updateToken, updatedItem))
+        assertFalse(store.commitReorder(reorderToken, reorderedItem))
+        assertEquals(listOf(freshProj), store.projectsForDevice(dev1))
+
+        // retainDevices also invalidates in-flight mutations on dropped devices
+        val retainedCreate = store.beginCreate(acct, dev1, cwd = "/work/proj-d", name = "Delta")
+        store.retainDevices(acct, setOf(dev2))
+        assertFalse(dev1 in store.snapshotMap())
+        assertFalse(store.commitCreate(retainedCreate, project("proj-d", name = "Delta")))
+        assertFalse(dev1 in store.snapshotMap())
+
+        // Unaffected dev-2 stays completely intact
+        assertEquals(listOf(projA), store.projectsForDevice(dev2))
+    }
 }

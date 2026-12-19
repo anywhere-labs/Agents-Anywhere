@@ -1952,6 +1952,7 @@ final class AppModel {
                 async let agentsTask = agentsClient.list()
                 return (try? await infoTask, try await projectsTask, try? await agentsTask)
             }
+            guard projectsStore.isCurrentDeviceLifecycle(refreshToken) else { return }
             if let info {
                 let watchInfo = DeviceWatchEventDeviceInfo(
                     deviceID: info.deviceID,
@@ -2551,6 +2552,7 @@ final class AppModel {
         event: DeviceWatchEvent,
         watchToken: ProjectWatchStreamToken
     ) {
+        guard projectsStore.isCurrentDeviceLifecycle(watchToken) else { return }
         switch event.type {
         case "snapshot":
             if let projects = event.projects,

@@ -23,6 +23,7 @@ data class ProjectRefreshToken(
     val accountScope: String,
     val deviceId: String,
     val startedVersion: Long,
+    val deviceGeneration: Long = 0L,
 )
 
 data class ProjectWatchToken(
@@ -30,6 +31,7 @@ data class ProjectWatchToken(
     val accountScope: String,
     val deviceId: String,
     val openedVersion: Long,
+    val deviceGeneration: Long = 0L,
 )
 
 enum class ProjectMutationKind {
@@ -45,6 +47,7 @@ data class ProjectMutationToken(
     val deviceId: String,
     val mutationId: Long,
     val kind: ProjectMutationKind,
+    val deviceGeneration: Long = 0L,
 )
 
 private sealed interface PendingProjectMutation {
@@ -96,6 +99,7 @@ class DeviceProjectsStore(initialAccountScope: String = DEFAULT_ACCOUNT_SCOPE) {
     private var nextMutationId: Long = 0L
 
     private val versionByDevice = HashMap<String, Long>()
+    private val deviceGenerationByDevice = HashMap<String, Long>()
     private val authoritativeByDevice = HashMap<String, List<SidebarProjectInput>>()
     private val pendingByDevice = HashMap<String, MutableList<PendingProjectMutation>>()
     private var visibleSnapshot: Map<String, List<SidebarProjectInput>> = emptyMap()
@@ -105,6 +109,8 @@ class DeviceProjectsStore(initialAccountScope: String = DEFAULT_ACCOUNT_SCOPE) {
     fun currentAccountEpoch(): Long = synchronized(lock) { activeAccountEpoch }
 
     fun deviceVersion(deviceId: String): Long = synchronized(lock) { versionByDevice[deviceId] ?: 0L }
+
+    fun deviceGeneration(deviceId: String): Long = synchronized(lock) { deviceGenerationByDevice[deviceId] ?: 0L }
 
     fun snapshotMap(): Map<String, List<SidebarProjectInput>> = synchronized(lock) { visibleSnapshot }
 
@@ -119,11 +125,24 @@ class DeviceProjectsStore(initialAccountScope: String = DEFAULT_ACCOUNT_SCOPE) {
         token.accountEpoch == activeAccountEpoch && token.accountScope == activeAccountScope
     }
 
+    fun isCurrentDeviceLifecycle(token: ProjectRefreshToken): Boolean = synchronized(lock) {
+        matchesActiveLifecycleLocked(token.accountEpoch, token.accountScope, token.deviceId, token.deviceGeneration)
+    }
+
+    fun isCurrentDeviceLifecycle(token: ProjectWatchToken): Boolean = synchronized(lock) {
+        matchesActiveLifecycleLocked(token.accountEpoch, token.accountScope, token.deviceId, token.deviceGeneration)
+    }
+
+    fun isCurrentDeviceLifecycle(token: ProjectMutationToken): Boolean = synchronized(lock) {
+        matchesActiveLifecycleLocked(token.accountEpoch, token.accountScope, token.deviceId, token.deviceGeneration)
+    }
+
     /** Switches to [accountScope], clearing cached project state and invalidating all prior tokens. */
     fun switchAccount(accountScope: String) = synchronized(lock) {
         activeAccountScope = accountScope
         activeAccountEpoch += 1L
         versionByDevice.clear()
+        deviceGenerationByDevice.clear()
         authoritativeByDevice.clear()
         pendingByDevice.clear()
         visibleSnapshot = emptyMap()
@@ -133,6 +152,7 @@ class DeviceProjectsStore(initialAccountScope: String = DEFAULT_ACCOUNT_SCOPE) {
     fun replaceAllForDebugDemo(projectsByDevice: Map<String, List<SidebarProjectInput>>) = synchronized(lock) {
         activeAccountEpoch += 1L
         versionByDevice.clear()
+        deviceGenerationByDevice.clear()
         authoritativeByDevice.clear()
         pendingByDevice.clear()
         val next = LinkedHashMap<String, List<SidebarProjectInput>>(projectsByDevice.size)
@@ -140,34 +160,48 @@ class DeviceProjectsStore(initialAccountScope: String = DEFAULT_ACCOUNT_SCOPE) {
             val copy = list.toList()
             authoritativeByDevice[deviceId] = copy
             versionByDevice[deviceId] = 1L
+            deviceGenerationByDevice[deviceId] = 0L
             next[deviceId] = copy
         }
         visibleSnapshot = next
     }
 
-    /** Removes a device's projects and bumps its monotonic version so in-flight refreshes are discarded. */
+    /**
+     * Removes a device's projects and bumps its monotonic lifecycle generation and version so
+     * no in-flight refresh, watch event, or late mutation commit can resurrect cached state.
+     */
     fun removeDevice(accountScope: String, deviceId: String) = synchronized(lock) {
         if (accountScope != activeAccountScope) return@synchronized
         authoritativeByDevice.remove(deviceId)
         pendingByDevice.remove(deviceId)
+        bumpDeviceGenerationLocked(deviceId)
         bumpVersionLocked(deviceId)
         if (deviceId in visibleSnapshot) {
             visibleSnapshot = visibleSnapshot - deviceId
         }
     }
 
-    /** Retains only [retainedDeviceIds], clearing removed devices and bumping their versions. */
+    /** Retains only [retainedDeviceIds], clearing removed devices and bumping their generations & versions. */
     fun retainDevices(accountScope: String, retainedDeviceIds: Set<String>) = synchronized(lock) {
         if (accountScope != activeAccountScope) return@synchronized
-        val removedIds = (authoritativeByDevice.keys + pendingByDevice.keys + visibleSnapshot.keys)
-            .filterTo(HashSet()) { it !in retainedDeviceIds }
+        val removedIds = (
+            authoritativeByDevice.keys +
+                pendingByDevice.keys +
+                visibleSnapshot.keys +
+                deviceGenerationByDevice.keys
+            ).filterTo(HashSet()) { it !in retainedDeviceIds }
         if (removedIds.isEmpty()) return@synchronized
+        var touchedVisible = false
         for (id in removedIds) {
             authoritativeByDevice.remove(id)
             pendingByDevice.remove(id)
+            bumpDeviceGenerationLocked(id)
             bumpVersionLocked(id)
+            if (id in visibleSnapshot) touchedVisible = true
         }
-        visibleSnapshot = visibleSnapshot.filterKeys { it in retainedDeviceIds }
+        if (touchedVisible) {
+            visibleSnapshot = visibleSnapshot.filterKeys { it in retainedDeviceIds }
+        }
     }
 
     // ── Refresh Snapshot Protocol ──
@@ -179,13 +213,16 @@ class DeviceProjectsStore(initialAccountScope: String = DEFAULT_ACCOUNT_SCOPE) {
                 accountScope = accountScope,
                 deviceId = deviceId,
                 startedVersion = -1L,
+                deviceGeneration = EXPIRED_GENERATION,
             )
         }
+        val gen = deviceGenerationByDevice.getOrPut(deviceId) { 0L }
         ProjectRefreshToken(
             accountEpoch = activeAccountEpoch,
             accountScope = accountScope,
             deviceId = deviceId,
             startedVersion = versionByDevice[deviceId] ?: 0L,
+            deviceGeneration = gen,
         )
     }
 
@@ -199,12 +236,13 @@ class DeviceProjectsStore(initialAccountScope: String = DEFAULT_ACCOUNT_SCOPE) {
         }
 
     /**
-     * Commits a refresh snapshot ONLY if the account scope/epoch is unchanged, no newer snapshot,
-     * watch event, mutation, or device removal advanced [token.deviceId]'s version since [beginRefresh],
-     * and no local optimistic mutation is currently in flight for that device.
+     * Commits a refresh snapshot ONLY if the account scope/epoch and device lifecycle generation
+     * are unchanged, no newer snapshot, watch event, mutation, or device removal advanced
+     * [token.deviceId]'s version since [beginRefresh], and no local optimistic mutation is currently
+     * in flight for that device.
      */
     fun commitRefresh(token: ProjectRefreshToken, projects: List<SidebarProjectInput>): Boolean = synchronized(lock) {
-        if (token.accountEpoch != activeAccountEpoch || token.accountScope != activeAccountScope) {
+        if (!matchesActiveLifecycleLocked(token.accountEpoch, token.accountScope, token.deviceId, token.deviceGeneration)) {
             return@synchronized false
         }
         val curVersion = versionByDevice[token.deviceId] ?: 0L
@@ -247,22 +285,26 @@ class DeviceProjectsStore(initialAccountScope: String = DEFAULT_ACCOUNT_SCOPE) {
                 accountScope = accountScope,
                 deviceId = deviceId,
                 openedVersion = -1L,
+                deviceGeneration = EXPIRED_GENERATION,
             )
         }
+        val gen = deviceGenerationByDevice.getOrPut(deviceId) { 0L }
         ProjectWatchToken(
             accountEpoch = activeAccountEpoch,
             accountScope = accountScope,
             deviceId = deviceId,
             openedVersion = versionByDevice[deviceId] ?: 0L,
+            deviceGeneration = gen,
         )
     }
 
     /**
-     * Applies an initial `Device/watch` `"snapshot"` event ONLY if no newer mutation/watch event
-     * occurred after the watch stream began opening and no local mutation is currently pending.
+     * Applies an initial `Device/watch` `"snapshot"` event ONLY if the device lifecycle is current,
+     * no newer mutation/watch event occurred after the watch stream began opening, and no local
+     * mutation is currently pending.
      */
     fun applyWatchSnapshot(token: ProjectWatchToken, projects: List<SidebarProjectInput>): Boolean = synchronized(lock) {
-        if (token.accountEpoch != activeAccountEpoch || token.accountScope != activeAccountScope) {
+        if (!matchesActiveLifecycleLocked(token.accountEpoch, token.accountScope, token.deviceId, token.deviceGeneration)) {
             return@synchronized false
         }
         val curVersion = versionByDevice[token.deviceId] ?: 0L
@@ -282,7 +324,7 @@ class DeviceProjectsStore(initialAccountScope: String = DEFAULT_ACCOUNT_SCOPE) {
      */
     fun applyWatchProjectsUpdated(token: ProjectWatchToken, projects: List<SidebarProjectInput>): Boolean =
         synchronized(lock) {
-            if (token.accountEpoch != activeAccountEpoch || token.accountScope != activeAccountScope) {
+            if (!matchesActiveLifecycleLocked(token.accountEpoch, token.accountScope, token.deviceId, token.deviceGeneration)) {
                 return@synchronized false
             }
             authoritativeByDevice[token.deviceId] = projects.toList()
@@ -328,26 +370,29 @@ class DeviceProjectsStore(initialAccountScope: String = DEFAULT_ACCOUNT_SCOPE) {
             archived = false,
             updatedAt = updatedAt,
         )
+        val gen = deviceGenerationByDevice.getOrPut(deviceId) { 0L }
         pendingByDevice.getOrPut(deviceId) { mutableListOf() }
             .add(PendingProjectMutation.Create(mutationId, tempId, canonicalCwd, item))
         bumpVersionLocked(deviceId)
         recomputeVisibleLocked(deviceId)
-        ProjectMutationToken(activeAccountEpoch, accountScope, deviceId, mutationId, ProjectMutationKind.CREATE)
+        ProjectMutationToken(activeAccountEpoch, accountScope, deviceId, mutationId, ProjectMutationKind.CREATE, gen)
     }
 
     fun commitCreate(token: ProjectMutationToken, resolvedItem: SidebarProjectInput): Boolean = synchronized(lock) {
-        if (!matchesActiveAccount(token)) return@synchronized false
-        val removed = removePendingLocked(token.deviceId, token.mutationId)
+        if (!matchesActiveLifecycleLocked(token)) return@synchronized false
+        val removed = removePendingLocked(token.deviceId, token.mutationId) as? PendingProjectMutation.Create
+            ?: return@synchronized false
         val canonical = canonicalCwdOf(resolvedItem.cwd)
         val current = authoritativeByDevice[token.deviceId].orEmpty()
         val filtered = current.filterNot { existing ->
             existing.id == resolvedItem.id ||
+                existing.id == removed.tempId ||
                 (canonical.isNotEmpty() && canonicalCwdOf(existing.cwd) == canonical && existing.id.startsWith("pending"))
         }
         authoritativeByDevice[token.deviceId] = listOf(resolvedItem) + filtered
         bumpVersionLocked(token.deviceId)
         recomputeVisibleLocked(token.deviceId)
-        removed != null
+        true
     }
 
     fun beginUpdate(
@@ -366,6 +411,7 @@ class DeviceProjectsStore(initialAccountScope: String = DEFAULT_ACCOUNT_SCOPE) {
         if (accountScope != activeAccountScope) {
             return@synchronized expiredMutationToken(accountScope, deviceId, mutationId, ProjectMutationKind.UPDATE)
         }
+        val gen = deviceGenerationByDevice.getOrPut(deviceId) { 0L }
         val canonicalCwd = cwd?.let(::canonicalCwdOf).orEmpty()
         pendingByDevice.getOrPut(deviceId) { mutableListOf() }.add(
             PendingProjectMutation.Update(
@@ -383,21 +429,22 @@ class DeviceProjectsStore(initialAccountScope: String = DEFAULT_ACCOUNT_SCOPE) {
         )
         bumpVersionLocked(deviceId)
         recomputeVisibleLocked(deviceId)
-        ProjectMutationToken(activeAccountEpoch, accountScope, deviceId, mutationId, ProjectMutationKind.UPDATE)
+        ProjectMutationToken(activeAccountEpoch, accountScope, deviceId, mutationId, ProjectMutationKind.UPDATE, gen)
     }
 
     fun commitUpdate(
         token: ProjectMutationToken,
         resolvedRecord: SidebarProjectInput? = null,
     ): Boolean = synchronized(lock) {
-        if (!matchesActiveAccount(token)) return@synchronized false
+        if (!matchesActiveLifecycleLocked(token)) return@synchronized false
         val pending = removePendingLocked(token.deviceId, token.mutationId) as? PendingProjectMutation.Update
+            ?: return@synchronized false
         val current = authoritativeByDevice[token.deviceId].orEmpty()
         val next = if (resolvedRecord != null) {
             val resolvedCanonical = canonicalCwdOf(resolvedRecord.cwd)
             val idx = current.indexOfFirst { item ->
                 item.id == resolvedRecord.id ||
-                    (pending?.projectId != null && item.id == pending.projectId) ||
+                    (pending.projectId != null && item.id == pending.projectId) ||
                     (resolvedCanonical.isNotEmpty() && canonicalCwdOf(item.cwd) == resolvedCanonical)
             }
             if (idx >= 0) {
@@ -405,15 +452,13 @@ class DeviceProjectsStore(initialAccountScope: String = DEFAULT_ACCOUNT_SCOPE) {
             } else {
                 current + resolvedRecord
             }
-        } else if (pending != null) {
-            applySingleMutation(current, pending)
         } else {
-            current
+            applySingleMutation(current, pending)
         }
         authoritativeByDevice[token.deviceId] = next
         bumpVersionLocked(token.deviceId)
         recomputeVisibleLocked(token.deviceId)
-        pending != null
+        true
     }
 
     fun beginDelete(
@@ -426,6 +471,7 @@ class DeviceProjectsStore(initialAccountScope: String = DEFAULT_ACCOUNT_SCOPE) {
         if (accountScope != activeAccountScope) {
             return@synchronized expiredMutationToken(accountScope, deviceId, mutationId, ProjectMutationKind.DELETE)
         }
+        val gen = deviceGenerationByDevice.getOrPut(deviceId) { 0L }
         pendingByDevice.getOrPut(deviceId) { mutableListOf() }.add(
             PendingProjectMutation.Delete(
                 mutationId = mutationId,
@@ -435,19 +481,18 @@ class DeviceProjectsStore(initialAccountScope: String = DEFAULT_ACCOUNT_SCOPE) {
         )
         bumpVersionLocked(deviceId)
         recomputeVisibleLocked(deviceId)
-        ProjectMutationToken(activeAccountEpoch, accountScope, deviceId, mutationId, ProjectMutationKind.DELETE)
+        ProjectMutationToken(activeAccountEpoch, accountScope, deviceId, mutationId, ProjectMutationKind.DELETE, gen)
     }
 
     fun commitDelete(token: ProjectMutationToken): Boolean = synchronized(lock) {
-        if (!matchesActiveAccount(token)) return@synchronized false
+        if (!matchesActiveLifecycleLocked(token)) return@synchronized false
         val pending = removePendingLocked(token.deviceId, token.mutationId) as? PendingProjectMutation.Delete
-        if (pending != null) {
-            val current = authoritativeByDevice[token.deviceId].orEmpty()
-            authoritativeByDevice[token.deviceId] = applySingleMutation(current, pending)
-        }
+            ?: return@synchronized false
+        val current = authoritativeByDevice[token.deviceId].orEmpty()
+        authoritativeByDevice[token.deviceId] = applySingleMutation(current, pending)
         bumpVersionLocked(token.deviceId)
         recomputeVisibleLocked(token.deviceId)
-        pending != null
+        true
     }
 
     fun beginReorder(
@@ -462,6 +507,7 @@ class DeviceProjectsStore(initialAccountScope: String = DEFAULT_ACCOUNT_SCOPE) {
         if (accountScope != activeAccountScope) {
             return@synchronized expiredMutationToken(accountScope, deviceId, mutationId, ProjectMutationKind.REORDER)
         }
+        val gen = deviceGenerationByDevice.getOrPut(deviceId) { 0L }
         pendingByDevice.getOrPut(deviceId) { mutableListOf() }.add(
             PendingProjectMutation.Reorder(
                 mutationId = mutationId,
@@ -473,17 +519,18 @@ class DeviceProjectsStore(initialAccountScope: String = DEFAULT_ACCOUNT_SCOPE) {
         )
         bumpVersionLocked(deviceId)
         recomputeVisibleLocked(deviceId)
-        ProjectMutationToken(activeAccountEpoch, accountScope, deviceId, mutationId, ProjectMutationKind.REORDER)
+        ProjectMutationToken(activeAccountEpoch, accountScope, deviceId, mutationId, ProjectMutationKind.REORDER, gen)
     }
 
     fun commitReorder(
         token: ProjectMutationToken,
         resolvedRecord: SidebarProjectInput? = null,
     ): Boolean = synchronized(lock) {
-        if (!matchesActiveAccount(token)) return@synchronized false
+        if (!matchesActiveLifecycleLocked(token)) return@synchronized false
         val pending = removePendingLocked(token.deviceId, token.mutationId) as? PendingProjectMutation.Reorder
+            ?: return@synchronized false
         val current = authoritativeByDevice[token.deviceId].orEmpty()
-        val afterPosition = if (pending != null) applySingleMutation(current, pending) else current
+        val afterPosition = applySingleMutation(current, pending)
         val next = if (resolvedRecord != null) {
             val idx = afterPosition.indexOfFirst { it.id == resolvedRecord.id }
             if (idx >= 0) {
@@ -497,7 +544,7 @@ class DeviceProjectsStore(initialAccountScope: String = DEFAULT_ACCOUNT_SCOPE) {
         authoritativeByDevice[token.deviceId] = next
         bumpVersionLocked(token.deviceId)
         recomputeVisibleLocked(token.deviceId)
-        pending != null
+        true
     }
 
     /**
@@ -505,7 +552,7 @@ class DeviceProjectsStore(initialAccountScope: String = DEFAULT_ACCOUNT_SCOPE) {
      * (including any concurrent watch updates) and all other pending mutations completely intact.
      */
     fun rollbackMutation(token: ProjectMutationToken): Boolean = synchronized(lock) {
-        if (!matchesActiveAccount(token)) return@synchronized false
+        if (!matchesActiveLifecycleLocked(token)) return@synchronized false
         val removed = removePendingLocked(token.deviceId, token.mutationId) ?: return@synchronized false
         @Suppress("UNUSED_VARIABLE")
         val unused = removed
@@ -516,15 +563,37 @@ class DeviceProjectsStore(initialAccountScope: String = DEFAULT_ACCOUNT_SCOPE) {
 
     // ── Internals ──
 
-    private fun matchesActiveAccount(token: ProjectMutationToken): Boolean =
-        token.accountEpoch == activeAccountEpoch && token.accountScope == activeAccountScope
+    private fun matchesActiveLifecycleLocked(
+        accountEpoch: Long,
+        accountScope: String,
+        deviceId: String,
+        deviceGeneration: Long,
+    ): Boolean = accountEpoch == activeAccountEpoch &&
+        accountScope == activeAccountScope &&
+        (deviceGenerationByDevice[deviceId] ?: 0L) == deviceGeneration
+
+    private fun matchesActiveLifecycleLocked(token: ProjectMutationToken): Boolean =
+        matchesActiveLifecycleLocked(token.accountEpoch, token.accountScope, token.deviceId, token.deviceGeneration)
 
     private fun expiredMutationToken(
         accountScope: String,
         deviceId: String,
         mutationId: Long,
         kind: ProjectMutationKind,
-    ): ProjectMutationToken = ProjectMutationToken(EXPIRED_EPOCH, accountScope, deviceId, mutationId, kind)
+    ): ProjectMutationToken = ProjectMutationToken(
+        accountEpoch = EXPIRED_EPOCH,
+        accountScope = accountScope,
+        deviceId = deviceId,
+        mutationId = mutationId,
+        kind = kind,
+        deviceGeneration = EXPIRED_GENERATION,
+    )
+
+    private fun bumpDeviceGenerationLocked(deviceId: String): Long {
+        val next = (deviceGenerationByDevice[deviceId] ?: 0L) + 1L
+        deviceGenerationByDevice[deviceId] = next
+        return next
+    }
 
     private fun bumpVersionLocked(deviceId: String): Long {
         val next = (versionByDevice[deviceId] ?: 0L) + 1L
@@ -631,5 +700,6 @@ class DeviceProjectsStore(initialAccountScope: String = DEFAULT_ACCOUNT_SCOPE) {
     companion object {
         const val DEFAULT_ACCOUNT_SCOPE = "__signed_out__"
         private const val EXPIRED_EPOCH = -1L
+        private const val EXPIRED_GENERATION = -1L
     }
 }

@@ -45,7 +45,11 @@ data class AppUpdateState(
         get() = supportsInAppApkUpdate && !apkUrl.isNullOrBlank() && !expectedSha256.isNullOrBlank()
 
     val isIgnored: Boolean
-        get() = !latestVersion.isNullOrBlank() && latestVersion == ignoredVersion
+        get() {
+            val latest = normalizedVersionKey(latestVersion)
+            val ignored = normalizedVersionKey(ignoredVersion)
+            return latest.isNotEmpty() && latest == ignored
+        }
 
     val progressFraction: Float?
         get() {
@@ -76,4 +80,12 @@ data class AppUpdateState(
             status == AppUpdateStatus.DOWNLOADING ||
             status == AppUpdateStatus.VERIFYING ||
             status == AppUpdateStatus.INSTALLING
+
+    companion object {
+        fun normalizedVersionKey(version: String?): String {
+            val trimmed = version?.trim().orEmpty()
+            if (trimmed.isEmpty()) return ""
+            return trimmed.removePrefix("v").removePrefix("V").lowercase()
+        }
+    }
 }

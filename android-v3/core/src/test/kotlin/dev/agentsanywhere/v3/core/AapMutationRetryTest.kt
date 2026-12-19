@@ -3,6 +3,7 @@ package dev.agentsanywhere.v3.core
 import dev.agentsanywhere.v3.core.aap.AapContentPart
 import dev.agentsanywhere.v3.core.aap.AapSessionsClient
 import dev.agentsanywhere.v3.core.generated.OpenTunnelResponse
+import dev.agentsanywhere.v3.core.mesh.DeviceBusinessServices
 import dev.agentsanywhere.v3.core.mesh.DeviceTunnelInfo
 import dev.agentsanywhere.v3.core.mesh.DeviceTunnelPool
 import dev.agentsanywhere.v3.core.mesh.TunnelIssuer
@@ -20,6 +21,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -330,5 +332,186 @@ class AapMutationRetryTest {
                 },
             ),
         )
+        assertTrue(
+            DeviceTunnelPool.isPreDispatchOnlyUnary(
+                AapSessionsClient.SERVICE_NAME,
+                "send",
+                buildJsonObject {
+                    put("session_id", "s1")
+                    put("client_msg_id", JsonNull)
+                },
+            ),
+            "JsonNull client_msg_id must NOT be treated as a valid idempotency key",
+        )
+        assertTrue(
+            DeviceTunnelPool.isPreDispatchOnlyUnary(
+                AapSessionsClient.SERVICE_NAME,
+                "send",
+                buildJsonObject {
+                    put("session_id", "s1")
+                    put("client_msg_id", "   ")
+                },
+            ),
+            "Whitespace-only client_msg_id must NOT be treated as a valid idempotency key",
+        )
+    }
+
+    @Test
+    fun whitelistedUnarySafeByDefaultBlocksPostDispatchReplayAcrossAllServices() = runTest {
+        val nonIdempotentMutations = listOf(
+            Triple("aa.v3.Terminals", "create", buildJsonObject { put("cwd", "/work/app") }),
+            Triple("aa.v3.Terminals", "exec_command", buildJsonObject { put("command", "echo hi") }),
+            Triple("aa.v3.Terminals", "write_input", buildJsonObject { put("terminal_id", "t1"); put("data", "ls\n") }),
+            Triple("aa.v3.Agents", "install", buildJsonObject { put("agent_id", "codex") }),
+            Triple("aa.v3.Agents", "update", buildJsonObject { put("agent_id", "codex") }),
+            Triple(
+                AapSessionsClient.SERVICE_NAME,
+                "interact",
+                buildJsonObject {
+                    put("session_id", "s1")
+                    put("interaction_id", "int-1")
+                    put("action_id", "approve")
+                },
+            ),
+            Triple("aa.v3.Device", "fs_write", buildJsonObject { put("file_path", "/tmp/a.txt"); put("content", "x") }),
+            Triple("aa.v3.Device", "fs_mkdir", buildJsonObject { put("dir_path", "/tmp/newdir") }),
+            Triple("aa.v3.Device", "save_attachment", buildJsonObject { put("filename", "a.png") }),
+            Triple("aa.v3.Device", "revoke_paired_client", buildJsonObject { put("client_pub_key", "pub") }),
+            Triple("aa.v3.Previews", "open", buildJsonObject { put("port", 3000) }),
+            Triple("aa.v3.Device", "unknown_future_mutation", buildJsonObject {}),
+        )
+
+        for ((service, method, payload) in nonIdempotentMutations) {
+            assertFalse(
+                DeviceBusinessServices.isPostDispatchRetrySafe(service, method, payload),
+                "Expected $service/$method to NOT be post-dispatch retry safe",
+            )
+            assertTrue(
+                DeviceTunnelPool.isPreDispatchOnlyUnary(service, method, payload),
+                "Expected $service/$method to require preDispatchOnly = true",
+            )
+
+            // Post-dispatch `UnavailableException` -> MUST execute strictly ONCE (never replay)
+            val postCalls = mutableListOf<RecordedCall>()
+            val postPool = newTestPool(postCalls) {
+                throw UnavailableException("post-dispatch transport drop", retryable = true)
+            }
+            assertFailsWith<UnavailableException> {
+                postPool.invokeWhitelistedUnary("dev-1", service, method, payload)
+            }
+            assertEquals(
+                1,
+                postCalls.size,
+                "$service/$method MUST NOT execute twice on post-dispatch UnavailableException",
+            )
+
+            // Confirmed pre-dispatch `Client is closed` -> rotates onto fresh tunnel and succeeds
+            val preCalls = mutableListOf<RecordedCall>()
+            val prePool = newTestPool(preCalls) {
+                if (preCalls.size == 1) {
+                    throw UnavailableException("Client is closed")
+                }
+                buildJsonObject { put("ok", true) }
+            }
+            val resp = prePool.invokeWhitelistedUnary("dev-1", service, method, payload)
+            assertEquals(2, preCalls.size, "$service/$method should recover once on pre-dispatch Client is closed")
+            assertEquals(1, preCalls[0].tunnelIndex)
+            assertEquals(2, preCalls[1].tunnelIndex)
+            assertEquals(JsonPrimitive(true), (resp as JsonObject)["ok"])
+        }
+    }
+
+    @Test
+    fun whitelistedUnaryPureReadsAndKeyedSendStillRetryCleanly() = runTest {
+        val retrySafeCalls = listOf(
+            Triple("aa.v3.Terminals", "list", buildJsonObject {}),
+            Triple("aa.v3.Terminals", "get", buildJsonObject { put("terminal_id", "t1") }),
+            Triple("aa.v3.Agents", "list", buildJsonObject {}),
+            Triple("aa.v3.Agents", "check_updates", buildJsonObject {}),
+            Triple("aa.v3.Agents", "auth_status", buildJsonObject { put("agent_id", "claude") }),
+            Triple("aa.v3.Agents", "subscription_usage", buildJsonObject { put("agent_id", "claude") }),
+            Triple("aa.v3.Device", "info", buildJsonObject {}),
+            Triple("aa.v3.Device", "fs_read", buildJsonObject { put("file_path", "/work/README.md") }),
+            Triple("aa.v3.Device", "fs_stat", buildJsonObject { put("path", "/work/README.md") }),
+            Triple("aa.v3.Device", "git_status", buildJsonObject { put("cwd", "/work") }),
+            Triple("aa.v3.Device", "git_diff", buildJsonObject { put("cwd", "/work") }),
+            Triple("aa.v3.Logs", "read", buildJsonObject { put("name", "connector.log") }),
+            Triple("aa.v3.Previews", "list", buildJsonObject {}),
+            Triple("aap.v1.Agents", "inspect_context", buildJsonObject {}),
+            Triple(AapSessionsClient.SERVICE_NAME, "get_sessions", buildJsonObject {}),
+            Triple(
+                AapSessionsClient.SERVICE_NAME,
+                "send",
+                buildJsonObject {
+                    put("session_id", "s1")
+                    put("client_msg_id", "stable-bridge-msg-1")
+                },
+            ),
+        )
+
+        for ((service, method, payload) in retrySafeCalls) {
+            assertTrue(
+                DeviceBusinessServices.isPostDispatchRetrySafe(service, method, payload),
+                "Expected $service/$method to be post-dispatch retry safe",
+            )
+            assertFalse(
+                DeviceTunnelPool.isPreDispatchOnlyUnary(service, method, payload),
+                "Expected $service/$method to allow normal post-dispatch retry",
+            )
+
+            val calls = mutableListOf<RecordedCall>()
+            val pool = newTestPool(calls) {
+                if (calls.size == 1) {
+                    throw UnavailableException("Connection was lost", retryable = true)
+                }
+                buildJsonObject { put("ok", true) }
+            }
+            val resp = pool.invokeWhitelistedUnary("dev-1", service, method, payload)
+            assertEquals(2, calls.size, "$service/$method should retry once on UnavailableException")
+            assertEquals(1, calls[0].tunnelIndex)
+            assertEquals(2, calls[1].tunnelIndex)
+            assertEquals(JsonPrimitive(true), (resp as JsonObject)["ok"])
+        }
+    }
+
+    @Test
+    fun interactAapSessionDoesNotReplayPostDispatchButRetriesPreDispatch() = runTest {
+        // 1. Post-dispatch UnavailableException -> executes ONLY once (never replays approval/interaction)
+        val postCalls = mutableListOf<RecordedCall>()
+        val postPool = newTestPool(postCalls) {
+            throw UnavailableException("Connection was lost", retryable = true)
+        }
+        assertFailsWith<UnavailableException> {
+            postPool.interactAapSession(
+                deviceId = "dev-1",
+                sessionId = "sess-1",
+                interactionId = "int-1",
+                actionId = "approve",
+            )
+        }
+        assertEquals(1, postCalls.size, "Native interactAapSession MUST NOT replay after post-dispatch unavailable")
+        assertEquals("interact", postCalls[0].method)
+
+        // 2. Confirmed pre-dispatch router UnauthenticatedException -> rotates tunnel & retries once
+        val preCalls = mutableListOf<RecordedCall>()
+        val prePool = newTestPool(preCalls) {
+            if (preCalls.size == 1) {
+                throw UnauthenticatedException(
+                    "router token expired",
+                    details = buildJsonObject { put("source", JsonPrimitive("router")) },
+                )
+            }
+            buildJsonObject { put("resolved", true) }
+        }
+        val resolved = prePool.interactAapSession(
+            deviceId = "dev-1",
+            sessionId = "sess-1",
+            interactionId = "int-1",
+            actionId = "approve",
+        )
+        assertTrue(resolved)
+        assertEquals(2, preCalls.size)
+        assertEquals(1, preCalls[0].tunnelIndex)
+        assertEquals(2, preCalls[1].tunnelIndex)
     }
 }

@@ -221,4 +221,78 @@ struct DeviceProjectsStoreTests {
         #expect(!preResetWatchApplied)
         #expect(store.projects(for: "dev-2") == nil)
     }
+
+    @Test("Late create / update / reorder / delete mutation commits after clearDevice do NOT resurrect removed device cache (P2-5)")
+    func lateMutationCommitsAfterClearDeviceNeverResurrectCache() {
+        var store = DeviceProjectsStore()
+        let p1 = makeProject(id: "p1", name: "Alpha", sortKey: "a0")
+        let p2 = makeProject(id: "p2", name: "Beta", sortKey: "b0")
+
+        // Seed dev-1 and dev-2.
+        let seedD1 = store.beginRefresh(deviceID: "dev-1")
+        let seededD1 = store.applyRefreshSnapshot(seedD1, projects: [p1, p2])
+        #expect(seededD1)
+        let seedD2 = store.beginRefresh(deviceID: "dev-2")
+        let seededD2 = store.applyRefreshSnapshot(seedD2, projects: [p1])
+        #expect(seededD2)
+
+        // Start create, update, reorder, and delete mutations on dev-1 while device is active.
+        let createToken = store.beginCreate(deviceID: "dev-1")
+        let updateToken = store.beginPatch(deviceID: "dev-1", projectID: "p1", name: "Alpha Renamed")
+        let reorderToken = store.beginReorder(deviceID: "dev-1", projectID: "p2")
+        let deleteToken = store.beginDelete(deviceID: "dev-1", projectID: "p1")
+        let watchToken = store.beginWatchStream(deviceID: "dev-1")
+        let genBeforeClear = store.deviceGeneration(for: "dev-1")
+
+        // Device dev-1 is removed / unpaired while all those RPCs are still in flight.
+        store.clearDevice("dev-1")
+        #expect(store.deviceGeneration(for: "dev-1") == genBeforeClear + 1)
+        #expect(store.projects(for: "dev-1") == nil)
+        #expect(!store.isCurrentDeviceLifecycle(createToken))
+        #expect(!store.isCurrentDeviceLifecycle(watchToken))
+
+        // Late RPCs succeed and attempt to commit -> ALL MUST be discarded with ZERO writes!
+        let createdRecord = makeProject(id: "p3", name: "Gamma", sortKey: "c0")
+        let updatedRecord = makeProject(id: "p1", name: "Alpha Renamed", sortKey: "a0")
+        let reorderedRecord = makeProject(id: "p2", name: "Beta", sortKey: "01")
+
+        let lateCreateCommitted = store.commitMutation(createToken, updatedRecord: createdRecord)
+        #expect(!lateCreateCommitted)
+        #expect(store.projects(for: "dev-1") == nil)
+
+        let lateUpdateCommitted = store.commitMutation(updateToken, updatedRecord: updatedRecord)
+        #expect(!lateUpdateCommitted)
+        #expect(store.projects(for: "dev-1") == nil)
+
+        let lateReorderCommitted = store.commitMutation(reorderToken, updatedRecord: reorderedRecord)
+        #expect(!lateReorderCommitted)
+        #expect(store.projects(for: "dev-1") == nil)
+
+        let lateDeleteCommitted = store.commitMutation(deleteToken)
+        #expect(!lateDeleteCommitted)
+        #expect(store.projects(for: "dev-1") == nil)
+
+        let lateRollbackApplied = store.rollbackMutation(updateToken)
+        #expect(!lateRollbackApplied)
+        #expect(store.projects(for: "dev-1") == nil)
+
+        // Late watch update from before clearDevice is also rejected.
+        let lateWatchApplied = store.applyWatchProjectsUpdated(watchToken, projects: [p1, p2])
+        #expect(!lateWatchApplied)
+        #expect(store.projects(for: "dev-1") == nil)
+
+        // Even if dev-1 is later re-paired and seeded fresh, old-lifecycle tokens STILL cannot mutate it!
+        let freshSeed = store.beginRefresh(deviceID: "dev-1")
+        let freshProject = makeProject(id: "p-fresh", name: "Fresh", sortKey: "a0")
+        let freshSeedApplied = store.applyRefreshSnapshot(freshSeed, projects: [freshProject])
+        #expect(freshSeedApplied)
+        let staleCreateAfterRepair = store.commitMutation(createToken, updatedRecord: createdRecord)
+        let staleUpdateAfterRepair = store.commitMutation(updateToken, updatedRecord: updatedRecord)
+        #expect(!staleCreateAfterRepair)
+        #expect(!staleUpdateAfterRepair)
+        #expect(store.projects(for: "dev-1")?.map(\.id) == ["p-fresh"])
+
+        // Unaffected dev-2 stays completely intact.
+        #expect(store.projects(for: "dev-2")?.map(\.id) == ["p1"])
+    }
 }

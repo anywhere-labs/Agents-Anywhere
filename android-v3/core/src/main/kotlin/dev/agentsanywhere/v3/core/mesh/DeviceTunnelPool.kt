@@ -131,6 +131,129 @@ object DeviceBusinessServices {
     )
 
     fun isAllowed(service: String): Boolean = service in allowed
+
+    private val idempotentMethodsByService: Map<String, Set<String>> = mapOf(
+        "aap.v1.Agents" to setOf(
+            "get_agents",
+            "inspect_context",
+        ),
+        "aap.v1.Sessions" to setOf(
+            "get_sessions",
+            "get_session",
+            "get_snapshot",
+            "get_timeline",
+            "get_commands",
+            "get_slot",
+            "rename",
+            "delete",
+            "interrupt",
+            "cancel_queued",
+            "set_selections",
+        ),
+        "aa.v3.Device" to setOf(
+            "info",
+            "list_projects",
+            "ensure_project",
+            "update_project",
+            "reorder_project",
+            "delete_project",
+            "update_settings",
+            "set_session_pinned",
+            "reorder_session",
+            "mark_session_read",
+            "set_session_layout",
+            "update_session_tab",
+            "close_session_tabs",
+            "reorder_session_tabs",
+            "rename_session",
+            "set_session_archived",
+            "export_session_context",
+            "fs_list",
+            "fs_search",
+            "fs_stat",
+            "fs_read",
+            "git_status",
+            "git_diff",
+            "get_update_state",
+            "check_update",
+            "get_orches_setup_status",
+            "lan_list_peers",
+            "lan_set_peer_relay",
+            "lan_get_info",
+            "lan_list_paired_clients",
+            "list_paired_clients",
+        ),
+        "aa.v3.Agents" to setOf(
+            "list",
+            "get_config",
+            "get_settings",
+            "auth_status",
+            "subscription_usage",
+            "check_updates",
+            "probe_models",
+            "list_providers",
+            "list_provider_bindings",
+            "list_agent_configs",
+            "inspect_agent_config",
+            "list_local_profiles",
+            "diff_agent_config",
+        ),
+        "aa.v3.Logs" to setOf(
+            "list",
+            "read",
+            "tail",
+            "get",
+            "query",
+        ),
+        "aa.v3.Previews" to setOf(
+            "list",
+            "list_ports",
+            "get",
+        ),
+        "aa.v3.Terminals" to setOf(
+            "list",
+            "get",
+            "read_output",
+            "resize",
+        ),
+    )
+
+    /**
+     * Single source of truth for whether a generic unary device RPC is safe to auto-retry after
+     * transport dispatch on [UnavailableException] (1:1 aligned with iOS
+     * `DeviceBusinessServices.isPostDispatchRetrySafe`). Defaults to `false` (pre-dispatch retry
+     * only) so non-idempotent mutations (`aap.v1.Sessions/interact`, `fork`, `create`,
+     * `run_command`, `promote_queued`, `Terminals/create`, `Terminals/exec_command`,
+     * `Agents/install`, `Agents/update`, `Device/fs_write`, `Device/fs_mkdir`, `Previews/open`,
+     * etc.) are never blindly executed twice.
+     */
+    fun isPostDispatchRetrySafe(
+        service: String,
+        method: String,
+        payload: JsonElement? = null,
+        options: CallOptions = CallOptions.DEFAULT,
+    ): Boolean {
+        if (options.idempotent || !options.idempotencyKey.isNullOrBlank()) {
+            return true
+        }
+        val obj = payload as? JsonObject
+        if (service == AapSessionsClient.SERVICE_NAME) {
+            if (method == "send") {
+                val clientMsgId = (obj?.get("client_msg_id") as? JsonPrimitive)
+                    ?.takeIf { it.isString }
+                    ?.content
+                return !clientMsgId.isNullOrBlank()
+            }
+            if (method == "run_action") {
+                val actionId = (obj?.get("action_id") as? JsonPrimitive)
+                    ?.takeIf { it.isString }
+                    ?.content
+                    .orEmpty()
+                return DeviceTunnelPool.isIdempotentAapSessionAction(actionId)
+            }
+        }
+        return idempotentMethodsByService[service]?.contains(method) == true
+    }
 }
 
 /**
@@ -821,20 +944,45 @@ class DeviceTunnelPool(
         sessions.promoteQueued(sessionId = sessionId, queueId = queueId, mode = mode)
     }
 
-    suspend fun <T> withDeviceClient(deviceId: String, operation: suspend (DeviceClient) -> T): T =
-        withTunnel(deviceId) { pooled ->
-            operation(DeviceClient(pooled.rpc, deviceId).withOptions(clientCallOptions()))
-        }
+    /** Non-idempotent `aap.v1.Sessions/interact`: strictly `preDispatchOnly = true`. */
+    suspend fun interactAapSession(
+        deviceId: String,
+        sessionId: String,
+        interactionId: String,
+        actionId: String,
+        input: JsonElement? = null,
+    ): Boolean = withAapSessions(deviceId, preDispatchOnly = true) { sessions ->
+        sessions.interact(
+            sessionId = sessionId,
+            interactionId = interactionId,
+            actionId = actionId,
+            input = input,
+        )
+    }
 
-    suspend fun <T> withAgentsClient(deviceId: String, operation: suspend (AgentsClient) -> T): T =
-        withTunnel(deviceId) { pooled ->
-            operation(AgentsClient(pooled.rpc, deviceId).withOptions(clientCallOptions()))
-        }
+    suspend fun <T> withDeviceClient(
+        deviceId: String,
+        preDispatchOnly: Boolean = false,
+        operation: suspend (DeviceClient) -> T,
+    ): T = withTunnel(deviceId, preDispatchOnly = preDispatchOnly) { pooled ->
+        operation(DeviceClient(pooled.rpc, deviceId).withOptions(clientCallOptions()))
+    }
 
-    suspend fun <T> withTerminalsClient(deviceId: String, operation: suspend (TerminalsClient) -> T): T =
-        withTunnel(deviceId) { pooled ->
-            operation(TerminalsClient(pooled.rpc, deviceId).withOptions(clientCallOptions()))
-        }
+    suspend fun <T> withAgentsClient(
+        deviceId: String,
+        preDispatchOnly: Boolean = false,
+        operation: suspend (AgentsClient) -> T,
+    ): T = withTunnel(deviceId, preDispatchOnly = preDispatchOnly) { pooled ->
+        operation(AgentsClient(pooled.rpc, deviceId).withOptions(clientCallOptions()))
+    }
+
+    suspend fun <T> withTerminalsClient(
+        deviceId: String,
+        preDispatchOnly: Boolean = false,
+        operation: suspend (TerminalsClient) -> T,
+    ): T = withTunnel(deviceId, preDispatchOnly = preDispatchOnly) { pooled ->
+        operation(TerminalsClient(pooled.rpc, deviceId).withOptions(clientCallOptions()))
+    }
 
     // ── Direct Typed Accessors (prefer `with*` for unary calls; streams use these directly) ──
 
@@ -934,7 +1082,7 @@ class DeviceTunnelPool(
             }
         }
         val callOpts = if (baseOpts.instance == null) baseOpts.withInstance(deviceId) else baseOpts
-        val preDispatchOnly = isPreDispatchOnlyUnary(service, method, payload)
+        val preDispatchOnly = isPreDispatchOnlyUnary(service, method, payload, callOpts)
         return withTunnel(deviceId, preDispatchOnly = preDispatchOnly) { pooled ->
             pooled.rpc.unary(service, method, payload, callOpts)
         }
@@ -1134,23 +1282,19 @@ class DeviceTunnelPool(
 
         /**
          * Single source of truth for whether a bridged unary RPC must restrict retries to confirmed
-         * pre-dispatch tunnel errors (`preDispatchOnly = true`).
+         * pre-dispatch tunnel errors (`preDispatchOnly = true`). Safe by default across all 7
+         * device services via [DeviceBusinessServices.isPostDispatchRetrySafe].
          */
-        fun isPreDispatchOnlyUnary(service: String, method: String, payload: JsonElement): Boolean {
-            if (service != AapSessionsClient.SERVICE_NAME) return false
-            val obj = payload as? JsonObject
-            return when (method) {
-                "create", "fork", "run_command", "promote_queued" -> true
-                "run_action" -> {
-                    val actionId = (obj?.get("action_id") as? JsonPrimitive)?.content.orEmpty()
-                    !isIdempotentAapSessionAction(actionId)
-                }
-                "send" -> {
-                    val clientMsgId = (obj?.get("client_msg_id") as? JsonPrimitive)?.content
-                    clientMsgId.isNullOrBlank()
-                }
-                else -> false
-            }
-        }
+        fun isPreDispatchOnlyUnary(
+            service: String,
+            method: String,
+            payload: JsonElement,
+            options: CallOptions = CallOptions.DEFAULT,
+        ): Boolean = !DeviceBusinessServices.isPostDispatchRetrySafe(
+            service = service,
+            method = method,
+            payload = payload,
+            options = options,
+        )
     }
 }
