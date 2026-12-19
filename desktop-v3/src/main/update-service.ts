@@ -17,6 +17,17 @@ import type {
 } from "../shared/bridge.js";
 import { htmlToMarkdown } from "./release-notes.js";
 import {
+  createAutoUpdaterAdapterFromElectronUpdater,
+  createElectronAutoUpdaterAdapter,
+  doesCompletedCheckMatchDownload,
+  waitForSettlementOrAbort,
+  type AutoUpdaterAdapter,
+  type AutoUpdaterCheckIdentity,
+  type AutoUpdaterFeedConfig,
+  type AutoUpdaterProgressInfo,
+  type AutoUpdaterUpdateInfo,
+} from "./update-auto-adapter.js";
+import {
   candidateChannelOf,
   extractHttpOrigin,
   extractTagFromChannelNotFoundError,
@@ -44,6 +55,8 @@ import {
 } from "./update-version.js";
 
 export {
+  createAutoUpdaterAdapterFromElectronUpdater,
+  createElectronAutoUpdaterAdapter,
   isCodeSignatureVerificationError,
   isReadOnlyRuntimeUpdateError,
   isUpdateCandidateEligible,
@@ -52,54 +65,17 @@ export {
   pickInstallerAssetFromUrls,
   pickInstallerAssetFromYaml,
   selectWinningUpdateCandidate,
+  type AutoUpdaterAdapter,
+  type AutoUpdaterCheckIdentity,
+  type AutoUpdaterFeedConfig,
+  type AutoUpdaterProgressInfo,
+  type AutoUpdaterUpdateInfo,
   type ParsedGenericFeedYaml,
   type ParsedGitHubAtomEntry,
   type UpdateCandidate,
   type UpdateCandidateChannel,
   type UpdateCandidateProvider,
 };
-
-export interface AutoUpdaterUpdateInfo {
-  version: string;
-  releaseNotes?: string | Array<{ version?: string; note?: string | null }> | null;
-  releaseDate?: string | null;
-  tag?: string | null;
-  files?: Array<{ url?: string }>;
-}
-
-export interface AutoUpdaterProgressInfo {
-  percent: number;
-  transferred: number;
-  total: number;
-  bytesPerSecond: number;
-}
-
-export type AutoUpdaterFeedConfig =
-  | {
-      provider?: "generic";
-      feedUrl: string;
-      allowPrerelease: boolean;
-      channel?: string;
-      autoInstallOnAppQuit?: boolean;
-    }
-  | {
-      provider: "github";
-      owner: string;
-      repo: string;
-      allowPrerelease: boolean;
-      autoInstallOnAppQuit?: boolean;
-    };
-
-export interface AutoUpdaterAdapter {
-  configure(options: AutoUpdaterFeedConfig): void;
-  checkForUpdates(): Promise<AutoUpdaterUpdateInfo | null>;
-  downloadUpdate(signal?: AbortSignal): Promise<void>;
-  quitAndInstall(options?: { silent?: boolean }): void;
-  onDownloadProgress(listener: (info: AutoUpdaterProgressInfo) => void): () => void;
-  onUpdateDownloaded(listener: (info: AutoUpdaterUpdateInfo) => void): () => void;
-  onError(listener: (err: Error) => void): () => void;
-  dispose?(): void;
-}
 
 export interface DesktopUpdateGitHubConfig {
   owner: string;
@@ -169,8 +145,12 @@ interface ActiveDownloadTask {
   sourceOrigin: string | null;
   isUnofficial: boolean;
   failed: boolean;
-  pendingReadOnlyError: unknown | null;
   downloadedInfo: AutoUpdaterUpdateInfo | null;
+}
+
+interface ActiveUnderlyingAutoUpdaterCheck {
+  identity: AutoUpdaterCheckIdentity;
+  settlement: Promise<void>;
 }
 
 interface StagedAutoUpdate {
@@ -215,104 +195,6 @@ function formatErrorDetail(err: unknown, fallback = "Update failed"): string {
   return err instanceof Error ? err.message : String(err ?? fallback);
 }
 
-/**
- * Wraps `electron-updater`'s singleton `autoUpdater` lazily so Node unit tests never trigger
- * Electron runtime imports.
- */
-export async function createElectronAutoUpdaterAdapter(): Promise<AutoUpdaterAdapter> {
-  const mod = await import("electron-updater");
-  const fallbackDefault = (mod as unknown as {
-    default?: {
-      autoUpdater?: typeof mod.autoUpdater;
-      CancellationToken?: typeof mod.CancellationToken;
-    };
-  }).default;
-  const updater = mod.autoUpdater ?? fallbackDefault?.autoUpdater;
-  const CancellationTokenCtor = mod.CancellationToken ?? fallbackDefault?.CancellationToken;
-  if (!updater) {
-    throw new Error("electron-updater did not export autoUpdater");
-  }
-  updater.autoDownload = false;
-  updater.autoInstallOnAppQuit = true;
-  updater.autoRunAppAfterInstall = true;
-  updater.allowDowngrade = false;
-  updater.logger = null;
-
-  return {
-    configure(options) {
-      updater.autoDownload = false;
-      updater.autoInstallOnAppQuit = options.autoInstallOnAppQuit ?? true;
-      updater.allowPrerelease = options.allowPrerelease;
-      updater.allowDowngrade = false;
-      if (options.provider === "github") {
-        updater.setFeedURL({
-          provider: "github",
-          owner: options.owner,
-          repo: options.repo,
-        });
-      } else {
-        updater.setFeedURL({
-          provider: "generic",
-          url: options.feedUrl,
-          ...(options.channel ? { channel: options.channel } : {}),
-        });
-      }
-    },
-    async checkForUpdates() {
-      const result = await updater.checkForUpdates();
-      if (!result?.updateInfo?.version) return null;
-      const info = result.updateInfo as AutoUpdaterUpdateInfo;
-      return {
-        version: info.version,
-        releaseNotes: info.releaseNotes,
-        releaseDate: info.releaseDate,
-        ...(typeof info.tag === "string" ? { tag: info.tag } : {}),
-        ...(Array.isArray(info.files) ? { files: info.files } : {}),
-      };
-    },
-    async downloadUpdate(signal) {
-      if (!signal || !CancellationTokenCtor) {
-        await updater.downloadUpdate();
-        return;
-      }
-      const token = new CancellationTokenCtor();
-      const onAbort = () => token.cancel();
-      if (signal.aborted) {
-        token.cancel();
-      } else {
-        signal.addEventListener("abort", onAbort, { once: true });
-      }
-      try {
-        await updater.downloadUpdate(token);
-      } finally {
-        signal.removeEventListener("abort", onAbort);
-      }
-    },
-    quitAndInstall(options) {
-      // On Windows NSIS (`oneClick: false`), passing `isSilent = true` (`/S`) + `isForceRunAfter = true`
-      // (`--force-run`) performs an in-place silent upgrade with zero interactive setup wizard and
-      // automatically relaunches the new version immediately after files are replaced.
-      const isSilent = process.platform === "win32" ? true : Boolean(options?.silent);
-      updater.quitAndInstall(isSilent, true);
-    },
-    onDownloadProgress(listener) {
-      const handler = (info: AutoUpdaterProgressInfo) => listener(info);
-      updater.on("download-progress", handler);
-      return () => updater.off("download-progress", handler);
-    },
-    onUpdateDownloaded(listener) {
-      const handler = (info: AutoUpdaterUpdateInfo) => listener(info);
-      updater.on("update-downloaded", handler);
-      return () => updater.off("update-downloaded", handler);
-    },
-    onError(listener) {
-      const handler = (err: Error) => listener(err);
-      updater.on("error", handler);
-      return () => updater.off("error", handler);
-    },
-  };
-}
-
 export class DesktopUpdateService {
   private state: DesktopUpdateState;
   private serverUrl: string | null = null;
@@ -321,6 +203,9 @@ export class DesktopUpdateService {
   private checkGeneration = 0;
   private checkPromise: Promise<DesktopUpdateState> | null = null;
   private checkManualRequested = false;
+  private underlyingCheckSeq = 0;
+  private activeUnderlyingCheck: ActiveUnderlyingAutoUpdaterCheck | null = null;
+  private lastCompletedUnderlyingCheck: AutoUpdaterCheckIdentity | null = null;
   private downloadPromise: Promise<DesktopUpdateState> | null = null;
   private checkAbort: AbortController | null = null;
   private downloadAbort: AbortController | null = null;
@@ -458,18 +343,34 @@ export class DesktopUpdateService {
     }
     if (this.state.mode === "auto" && this.state.status === "downloading") {
       const task = this.activeDownloadTask;
-      if (!task || task.mode !== "auto" || this.activeAutoDownloadOwnerTaskId !== task.id) {
+      if (
+        !task ||
+        task.mode !== "auto" ||
+        task.failed ||
+        this.activeAutoDownloadOwnerTaskId !== task.id ||
+        task.generation !== this.generation
+      ) {
         return;
       }
-      return this.handleAutoUpdaterFailure(err, { downloadTaskId: task.id });
+      // In `electron-updater@6.8.11`, every real download failure rejects the scoped
+      // `downloadUpdate()` Promise (handled in `download()`'s catch block). An untagged global
+      // `error` event while a healthy download Promise is pending may belong to a previously
+      // cancelled download settling late, so ignore it here unless it is a fail-closed code
+      // signature verification error.
+      if (isCodeSignatureVerificationError(err)) {
+        return this.handleAutoUpdaterFailure(err, { downloadTaskId: task.id });
+      }
+      return;
     }
 
     // During `checking` (or idle/available), let `check()` handle fallback to GitHub/Control
     // while still remembering macOS read-only runtime status for official updates.
+    const activeCheckIsUnofficial = this.activeUnderlyingCheck?.identity.isUnofficial ?? false;
     if (
       !isCodeSignatureVerificationError(err) &&
       this.options.platform === "darwin" &&
       !this.state.isUnofficialUpdate &&
+      !activeCheckIsUnofficial &&
       isReadOnlyRuntimeUpdateError(err)
     ) {
       this.autoInstallDisabled = true;
@@ -583,25 +484,13 @@ export class DesktopUpdateService {
       return Promise.resolve(this.getState());
     }
 
-    // Phase 3: Active download failure (sync/async `onError` or rejected `downloadUpdate()`).
+    // Phase 3: Active download failure (signature verification `onError` or rejected `downloadUpdate()`).
     if (this.state.mode === "auto" && this.state.status === "downloading") {
       const task = this.activeDownloadTask;
       if (opts?.downloadTaskId != null && task?.id !== opts.downloadTaskId) {
         return Promise.resolve(this.getState());
       }
       if (task?.failed) {
-        return Promise.resolve(this.getState());
-      }
-      if (
-        !opts?.fromDownloadCatch &&
-        isOfficialDarwinReadOnly &&
-        task &&
-        this.downloadAbort &&
-        this.resolveOfficialBuiltInInstallerDownloadUrl()
-      ) {
-        // Defer to `download()`'s catch / post-await path so the official read-only DMG fallback
-        // runs once without double-triggering.
-        task.pendingReadOnlyError = err;
         return Promise.resolve(this.getState());
       }
 
@@ -1183,7 +1072,6 @@ export class DesktopUpdateService {
         sourceOrigin: this.state.updateSourceOrigin ?? null,
         isUnofficial: Boolean(this.state.isUnofficialUpdate),
         failed: false,
-        pendingReadOnlyError: null,
         downloadedInfo: null,
       };
       this.activeDownloadTask = task;
@@ -1207,22 +1095,13 @@ export class DesktopUpdateService {
         generation === this.generation &&
         !controller.signal.aborted;
 
-      const waitForPriorSettlement = (prior: Promise<void>): Promise<void> => {
-        if (controller.signal.aborted) return Promise.resolve();
-        return new Promise<void>((resolve) => {
-          const onAbort = () => resolve();
-          controller.signal.addEventListener("abort", onAbort, { once: true });
-          void prior.finally(() => {
-            controller.signal.removeEventListener("abort", onAbort);
-            resolve();
-          });
-        });
-      };
-
       const promise = (async () => {
         try {
-          while (this.pendingAutoDownloadSettlement) {
-            await waitForPriorSettlement(this.pendingAutoDownloadSettlement);
+          while (this.pendingAutoDownloadSettlement || this.activeUnderlyingCheck) {
+            const prior =
+              this.pendingAutoDownloadSettlement ?? this.activeUnderlyingCheck?.settlement;
+            if (!prior) break;
+            await waitForSettlementOrAbort(prior, controller.signal);
             if (!isTaskCurrent()) {
               return this.getState();
             }
@@ -1230,23 +1109,37 @@ export class DesktopUpdateService {
           if (!isTaskCurrent()) {
             return this.getState();
           }
+          if (
+            !doesCompletedCheckMatchDownload(this.lastCompletedUnderlyingCheck, {
+              expectedVersion: task.expectedVersion,
+              feedUrl: this.activeCandidate?.feedUrl ?? null,
+              sourceOrigin: task.sourceOrigin,
+              isUnofficial: task.isUnofficial,
+            })
+          ) {
+            return await this.handleAutoUpdaterFailure(
+              new Error(
+                "Update feed state changed before download could start; please check for updates again.",
+              ),
+              { downloadTaskId: task.id, fromDownloadCatch: true },
+            );
+          }
 
           this.activeAutoDownloadOwnerTaskId = task.id;
           const rawDownload = this.options.autoUpdater!.downloadUpdate(controller.signal);
-          const settlement = rawDownload.then(
-            () => undefined,
-            () => undefined,
-          );
-          this.pendingAutoDownloadSettlement = settlement;
-          void settlement.finally(() => {
-            if (this.pendingAutoDownloadSettlement === settlement) {
+          let settlement: Promise<void> | null = null;
+          const clearSettlement = () => {
+            if (settlement && this.pendingAutoDownloadSettlement === settlement) {
               this.pendingAutoDownloadSettlement = null;
             }
-          });
+          };
+          settlement = rawDownload.then(clearSettlement, clearSettlement);
+          this.pendingAutoDownloadSettlement = settlement;
 
-          await rawDownload;
-          if (task.pendingReadOnlyError) {
-            throw task.pendingReadOnlyError;
+          try {
+            await rawDownload;
+          } finally {
+            clearSettlement();
           }
           if (!isTaskCurrent()) {
             return this.getState();
@@ -1369,7 +1262,6 @@ export class DesktopUpdateService {
       sourceOrigin: this.state.updateSourceOrigin ?? null,
       isUnofficial: Boolean(this.state.isUnofficialUpdate),
       failed: false,
-      pendingReadOnlyError: null,
       downloadedInfo: null,
     };
     this.activeDownloadTask = task;
@@ -1759,6 +1651,7 @@ export class DesktopUpdateService {
         this.activeAutoDownloadOwnerTaskId = null;
         this.stagedAutoUpdate = null;
         this.activeCandidate = null;
+        this.lastCompletedUnderlyingCheck = null;
         this.cleanupDownloadsDir(null);
         this.installerPath = null;
         this.installerVersion = null;
@@ -1832,6 +1725,7 @@ export class DesktopUpdateService {
     this.stagedAutoUpdate = null;
     this.activeInstallAttempt = null;
     this.activeCandidate = null;
+    this.lastCompletedUnderlyingCheck = null;
     if (this.startupTimer) {
       clearTimeout(this.startupTimer);
       this.startupTimer = null;
@@ -1999,6 +1893,74 @@ export class DesktopUpdateService {
     return null;
   }
 
+  /**
+   * Serializes underlying `autoUpdater.configure()` + `autoUpdater.checkForUpdates()` calls so
+   * a new check for a different server/feed/channel NEVER mutates `setFeedURL` or reuses
+   * `electron-updater`'s internal in-flight `checkForUpdatesPromise` from an earlier feed.
+   */
+  private async runAutoUpdaterCheck(
+    buildRequest: () => {
+      config: AutoUpdaterFeedConfig;
+      identity: Omit<AutoUpdaterCheckIdentity, "id" | "resolvedVersion">;
+    },
+    ctx: CheckContext,
+    canStillUseAutoUpdater: () => boolean,
+  ): Promise<
+    | { kind: "ok"; info: AutoUpdaterUpdateInfo | null; identity: AutoUpdaterCheckIdentity }
+    | { kind: "stale" }
+    | { kind: "unavailable" }
+  > {
+    while (this.activeUnderlyingCheck) {
+      await waitForSettlementOrAbort(this.activeUnderlyingCheck.settlement, ctx.signal);
+      if (!this.isCheckContextCurrent(ctx)) {
+        return { kind: "stale" };
+      }
+    }
+    if (!this.isCheckContextCurrent(ctx)) {
+      return { kind: "stale" };
+    }
+    if (!this.options.autoUpdater || !canStillUseAutoUpdater()) {
+      return { kind: "unavailable" };
+    }
+
+    const { config, identity: identityInput } = buildRequest();
+    const underlyingCheckId = ++this.underlyingCheckSeq;
+    const identity: AutoUpdaterCheckIdentity = {
+      id: underlyingCheckId,
+      ...identityInput,
+      resolvedVersion: null,
+    };
+
+    this.options.autoUpdater.configure(config);
+    const rawCheck = this.options.autoUpdater.checkForUpdates();
+
+    const clearActive = () => {
+      if (this.activeUnderlyingCheck?.identity.id === underlyingCheckId) {
+        this.activeUnderlyingCheck = null;
+      }
+    };
+    const settlement = rawCheck.then(clearActive, clearActive);
+    this.activeUnderlyingCheck = { identity, settlement };
+
+    try {
+      const info = await rawCheck;
+      const resolvedVersion = info?.version?.trim() || null;
+      const completed: AutoUpdaterCheckIdentity = {
+        ...identity,
+        resolvedVersion,
+      };
+      if (resolvedVersion) {
+        this.lastCompletedUnderlyingCheck = completed;
+      }
+      if (!this.isCheckContextCurrent(ctx)) {
+        return { kind: "stale" };
+      }
+      return { kind: "ok", info: resolvedVersion ? info : null, identity: completed };
+    } finally {
+      clearActive();
+    }
+  }
+
   private async checkFeed(
     feedUrl: string,
     ctx: CheckContext,
@@ -2019,53 +1981,82 @@ export class DesktopUpdateService {
         : "latest";
 
     if (this.options.autoUpdater && this.canUseAutoUpdater(ctx.allowPrerelease, feedUrl, ctx.serverUrl)) {
-      this.options.autoUpdater.configure({
-        provider: "generic",
-        feedUrl,
-        allowPrerelease: ctx.allowPrerelease,
-        channel,
-        autoInstallOnAppQuit: feedIsOfficial || this.isCurrentUnofficialServerTrusted(ctx.serverUrl),
-      });
-      const info = await this.options.autoUpdater.checkForUpdates();
-      if (!info?.version) return null;
-      const version = info.version.trim();
-      let installerUrl: string | null = null;
-      if (Array.isArray(info.files) && info.files.length > 0) {
-        const assetPath = pickInstallerAssetFromUrls(
-          info.files.map((f) => f?.url ?? "").filter(Boolean),
-          this.options.platform,
-          arch,
-        );
-        if (assetPath) {
-          try {
-            const resolved = new URL(assetPath, `${feedUrl}/`).href;
-            if (
-              isValidUpdateUrl(resolved, this.options.allowInsecureLocalhost) &&
-              (!feedIsOfficial || this.isOfficialUpdateOrigin(resolved))
-            ) {
-              installerUrl = resolved;
+      const autoResult = await this.runAutoUpdaterCheck(
+        () => {
+          const autoInstallOnAppQuit =
+            feedIsOfficial || this.isCurrentUnofficialServerTrusted(ctx.serverUrl);
+          return {
+            config: {
+              provider: "generic",
+              feedUrl,
+              allowPrerelease: ctx.allowPrerelease,
+              channel,
+              autoInstallOnAppQuit,
+            },
+            identity: {
+              checkGeneration: ctx.checkGeneration,
+              sessionGeneration: ctx.sessionGeneration,
+              provider: "generic",
+              feedUrl,
+              feedOrigin,
+              channel,
+              allowPrerelease: ctx.allowPrerelease,
+              isUnofficial: !feedIsOfficial,
+              serverUrl: ctx.serverUrl,
+              serverOrigin: ctx.serverOrigin,
+              autoInstallOnAppQuit,
+            },
+          };
+        },
+        ctx,
+        () => this.canUseAutoUpdater(ctx.allowPrerelease, feedUrl, ctx.serverUrl),
+      );
+      if (autoResult.kind === "stale") {
+        return null;
+      }
+      if (autoResult.kind === "ok") {
+        const { info, identity } = autoResult;
+        if (!info?.version) return null;
+        const version = info.version.trim();
+        const identityIsOfficial = !identity.isUnofficial;
+        let installerUrl: string | null = null;
+        if (Array.isArray(info.files) && info.files.length > 0) {
+          const assetPath = pickInstallerAssetFromUrls(
+            info.files.map((f) => f?.url ?? "").filter(Boolean),
+            this.options.platform,
+            arch,
+          );
+          if (assetPath) {
+            try {
+              const resolved = new URL(assetPath, `${identity.feedUrl}/`).href;
+              if (
+                isValidUpdateUrl(resolved, this.options.allowInsecureLocalhost) &&
+                (!identityIsOfficial || this.isOfficialUpdateOrigin(resolved))
+              ) {
+                installerUrl = resolved;
+              }
+            } catch {
+              installerUrl = null;
             }
-          } catch {
-            installerUrl = null;
           }
         }
+        return {
+          version,
+          channel: candidateChannelOf(version),
+          source: "feed",
+          provider: "generic-feed",
+          mode: "auto",
+          platform: this.options.platform,
+          arch,
+          installerUrl,
+          feedUrl: identity.feedUrl,
+          releaseNotes: formatReleaseNotes(info.releaseNotes),
+          releaseDate: info.releaseDate ?? null,
+          sourceOrigin: identity.feedOrigin,
+          trustedSource: identityIsOfficial,
+          serverOrigin: identityIsOfficial ? null : identity.serverOrigin,
+        };
       }
-      return {
-        version,
-        channel: candidateChannelOf(version),
-        source: "feed",
-        provider: "generic-feed",
-        mode: "auto",
-        platform: this.options.platform,
-        arch,
-        installerUrl,
-        feedUrl,
-        releaseNotes: formatReleaseNotes(info.releaseNotes),
-        releaseDate: info.releaseDate ?? null,
-        sourceOrigin: feedOrigin,
-        trustedSource: feedIsOfficial,
-        serverOrigin: feedIsOfficial ? null : ctx.serverOrigin,
-      };
     }
 
     // Unpackaged / unsigned fallback: fetch the Generic Feed YAML directly.
@@ -2112,46 +2103,70 @@ export class DesktopUpdateService {
     const githubFeedUrl = `https://github.com/${github.owner}/${github.repo}/releases`;
 
     if (this.options.autoUpdater && this.canUseAutoUpdater(ctx.allowPrerelease, null, ctx.serverUrl)) {
-      this.options.autoUpdater.configure({
-        provider: "github",
-        owner: github.owner,
-        repo: github.repo,
-        allowPrerelease: ctx.allowPrerelease,
-      });
       try {
-        const info = await this.options.autoUpdater.checkForUpdates();
-        if (!info?.version) return null;
-        const version = info.version.trim();
-        let installerUrl: string | null = null;
-        if (info.tag && Array.isArray(info.files) && info.files.length > 0) {
-          const assetName = pickInstallerAssetFromUrls(
-            info.files.map((f) => f?.url ?? "").filter(Boolean),
-            this.options.platform,
-            arch,
-          );
-          if (assetName) {
-            const candidate = `https://github.com/${github.owner}/${github.repo}/releases/download/${encodeURIComponent(info.tag)}/${encodeURIComponent(assetName)}`;
-            if (isValidUpdateUrl(candidate, this.options.allowInsecureLocalhost)) {
-              installerUrl = candidate;
+        const autoResult = await this.runAutoUpdaterCheck(
+          () => ({
+            config: {
+              provider: "github",
+              owner: github.owner,
+              repo: github.repo,
+              allowPrerelease: ctx.allowPrerelease,
+            },
+            identity: {
+              checkGeneration: ctx.checkGeneration,
+              sessionGeneration: ctx.sessionGeneration,
+              provider: "github",
+              feedUrl: githubFeedUrl,
+              feedOrigin: "https://github.com",
+              channel: ctx.allowPrerelease ? this.preferredPrereleaseChannel() : "latest",
+              allowPrerelease: ctx.allowPrerelease,
+              isUnofficial: false,
+              serverUrl: ctx.serverUrl,
+              serverOrigin: null,
+              autoInstallOnAppQuit: true,
+            },
+          }),
+          ctx,
+          () => this.canUseAutoUpdater(ctx.allowPrerelease, null, ctx.serverUrl),
+        );
+        if (autoResult.kind === "stale") {
+          return null;
+        }
+        if (autoResult.kind === "ok") {
+          const { info, identity } = autoResult;
+          if (!info?.version) return null;
+          const version = info.version.trim();
+          let installerUrl: string | null = null;
+          if (info.tag && Array.isArray(info.files) && info.files.length > 0) {
+            const assetName = pickInstallerAssetFromUrls(
+              info.files.map((f) => f?.url ?? "").filter(Boolean),
+              this.options.platform,
+              arch,
+            );
+            if (assetName) {
+              const candidate = `https://github.com/${github.owner}/${github.repo}/releases/download/${encodeURIComponent(info.tag)}/${encodeURIComponent(assetName)}`;
+              if (isValidUpdateUrl(candidate, this.options.allowInsecureLocalhost)) {
+                installerUrl = candidate;
+              }
             }
           }
+          return {
+            version,
+            channel: candidateChannelOf(version),
+            source: "feed",
+            provider: "github",
+            mode: "auto",
+            platform: this.options.platform,
+            arch,
+            installerUrl,
+            feedUrl: identity.feedUrl,
+            releaseNotes: formatReleaseNotes(info.releaseNotes),
+            releaseDate: info.releaseDate ?? null,
+            sourceOrigin: identity.feedOrigin,
+            trustedSource: !identity.isUnofficial,
+            serverOrigin: null,
+          };
         }
-        return {
-          version,
-          channel: candidateChannelOf(version),
-          source: "feed",
-          provider: "github",
-          mode: "auto",
-          platform: this.options.platform,
-          arch,
-          installerUrl,
-          feedUrl: githubFeedUrl,
-          releaseNotes: formatReleaseNotes(info.releaseNotes),
-          releaseDate: info.releaseDate ?? null,
-          sourceOrigin: "https://github.com",
-          trustedSource: true,
-          serverOrigin: null,
-        };
       } catch (err) {
         // Legacy stable releases (e.g. v2.x) lack v3 `latest-*.yml` assets; if GitHub's latest
         // stable tag is older than or equal to the installed version, treat as up-to-date.
@@ -2511,6 +2526,7 @@ export class DesktopUpdateService {
     this.activeAutoDownloadOwnerTaskId = null;
     this.stagedAutoUpdate = null;
     this.activeCandidate = null;
+    this.lastCompletedUnderlyingCheck = null;
     this.activeInstallAttempt = null;
     this.cleanupDownloadsDir(null);
     this.installerPath = null;
