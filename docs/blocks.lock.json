@@ -29,12 +29,12 @@
       "zh-CN": {
         "file": "docs/zh-CN/architecture.md",
         "line": 132,
-        "sha256": "2d323ce40b0d9806"
+        "sha256": "5a2d7ed10aaa0aef"
       },
       "en": {
         "file": "docs/en/architecture.md",
         "line": 132,
-        "sha256": "214669891aac4b5e"
+        "sha256": "387a80f618dba130"
       }
     },
     "arch.desktop-and-mobile": {
@@ -125,12 +125,12 @@
       "zh-CN": {
         "file": "docs/zh-CN/design-decisions.md",
         "line": 64,
-        "sha256": "656a768a64afa41a"
+        "sha256": "d930906a68d1e4be"
       },
       "en": {
         "file": "docs/en/design-decisions.md",
         "line": 64,
-        "sha256": "d86bae8c60f155ab"
+        "sha256": "0a8bd0235ce4768d"
       }
     },
     "decisions.header": {
@@ -185,12 +185,12 @@
       "zh-CN": {
         "file": "docs/zh-CN/design-decisions.md",
         "line": 92,
-        "sha256": "7584ebd1410ec537"
+        "sha256": "2a46a5ebbb85b773"
       },
       "en": {
         "file": "docs/en/design-decisions.md",
         "line": 92,
-        "sha256": "0b5ee7ae69b5ab0f"
+        "sha256": "034b8b0ad059db9b"
       }
     },
     "dev.checks-matrix": {
@@ -581,24 +581,24 @@
       "zh-CN": {
         "file": "docs/zh-CN/protocols-and-contracts.md",
         "line": 57,
-        "sha256": "6cf18e4de73b696d"
+        "sha256": "0530a54f15ef55c3"
       },
       "en": {
         "file": "docs/en/protocols-and-contracts.md",
         "line": 57,
-        "sha256": "92c8d6a3b394dd82"
+        "sha256": "269ac9c20e0fd947"
       }
     },
     "proto.migrations-and-compat": {
       "zh-CN": {
         "file": "docs/zh-CN/protocols-and-contracts.md",
-        "line": 92,
-        "sha256": "c6e80f983124b105"
+        "line": 93,
+        "sha256": "1bc9f939480e77cc"
       },
       "en": {
         "file": "docs/en/protocols-and-contracts.md",
-        "line": 92,
-        "sha256": "a236bb35bbeeee3f"
+        "line": 93,
+        "sha256": "0290a35fd0b265f7"
       }
     },
     "proto.overview": {
@@ -629,12 +629,12 @@
       "zh-CN": {
         "file": "docs/zh-CN/protocols-and-contracts.md",
         "line": 77,
-        "sha256": "15ba3cde21058ade"
+        "sha256": "2ae213ba3e5ca530"
       },
       "en": {
         "file": "docs/en/protocols-and-contracts.md",
         "line": 77,
-        "sha256": "843bc6850a191624"
+        "sha256": "4a16318bfe6f4a03"
       }
     },
     "readme.agents": {

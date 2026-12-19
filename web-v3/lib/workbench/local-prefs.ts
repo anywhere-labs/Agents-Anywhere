@@ -45,6 +45,10 @@ export interface WorkbenchLocalPrefs {
   notificationsEnabled?: boolean
   /** Notify when an Agent session or Orches run awaits approval / confirmation (defaults to true). */
   notifyOnApproval?: boolean
+  /** Notify when an Agent asks a non-blocking question (defaults to true, silent by default). */
+  notifyOnQuestion?: boolean
+  /** Play notification sound for non-blocking Agent questions (defaults to false). */
+  notifyQuestionSound?: boolean
   /** Notify when a running turn finishes (defaults to true). */
   notifyOnComplete?: boolean
   /** Notify when an Agent session or Orches run fails with an error (defaults to true). */

@@ -159,6 +159,8 @@ const IPC = {
 
   notificationsShow: "aa:notifications:show",
   notificationsSetBadge: "aa:notifications:set-badge",
+  notificationsIsWindowFocused: "aa:notifications:is-window-focused",
+  notificationsWindowFocusEvent: "aa:notifications:window-focus-event",
 
   lanStatus: "aa:lan:status",
   lanUpdateSettings: "aa:lan:update-settings",
@@ -329,6 +331,9 @@ const bridge: DesktopBridge = {
   notifications: Object.freeze({
     show: (payload: DesktopNotificationPayload) => invoke<boolean>(IPC.notificationsShow, payload),
     setBadge: (count: number) => invoke<void>(IPC.notificationsSetBadge, count),
+    isWindowFocused: () => invoke<boolean>(IPC.notificationsIsWindowFocused),
+    onWindowFocusChange: (listener: (focused: boolean) => void) =>
+      subscribe<boolean>(IPC.notificationsWindowFocusEvent, listener),
   }),
   clipboard: Object.freeze({
     readText: () => invoke<string>(IPC.clipboardReadText),

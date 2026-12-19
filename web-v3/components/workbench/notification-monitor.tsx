@@ -1,8 +1,10 @@
 "use client"
 
 // Headless workbench notification observer:
-// - Watches live session transitions across all connected devices (`approval`, `complete`, `error`)
+// - Watches live session transitions & `ext["aa/pending_interactions"]` across all connected devices
+//   (`approval`, non-blocking silent-by-default `question`, `complete`, `error`)
 // - Watches Orches assistant runs for tool confirmation, turn completion, and failures
+// - Respects Desktop `mainWindow` focus (including embedded `sideBrowser` WebContentsView)
 // - Synchronizes Dock / taskbar / PWA App Badging / tab title unread counts
 // - Listens for Service Worker notification-click navigation messages and keeps Web Push subscriptions synced
 
@@ -13,33 +15,46 @@ import { useI18n } from "@/components/i18n-provider"
 import { fetchPushPreferences, fetchWebPushVapidKey } from "@/lib/api/control-http"
 import {
   consumeRecentOrchesRunInterrupt,
-  consumeRecentSessionInterrupt,
   deliverClientNotification,
-  detectSessionTransition,
+  evaluateClientChannelPolicy,
   isSharedActivitySession,
-  shouldDeliverClientNotification,
   syncAppBadgeCount,
   type NotificationEventKind,
 } from "@/lib/notifications/dispatcher"
-import { resolveNotificationPrefs } from "@/lib/notifications/prefs"
+import { pushPreferencesToLocalPatch, resolveNotificationPrefs } from "@/lib/notifications/prefs"
+import { SessionNotificationObserver } from "@/lib/notifications/session-observer"
 import {
   isWebPushSupported,
   subscribeWebPush,
   SW_NAVIGATE_MESSAGE_TYPE,
 } from "@/lib/notifications/web-push"
-import { isDesktopApp } from "@/lib/platform/desktop"
+import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { clientLabel } from "@/lib/terminal/label"
-import { isSharedDevice, type SessionState } from "@/lib/types/v3"
+import { isSharedDevice } from "@/lib/types/v3"
 import { useLocalPrefs } from "@/lib/workbench/local-prefs"
-import { agentLabel, sessionHref, sessionKey } from "@/lib/workbench/tree"
+import { agentLabel, sessionHref } from "@/lib/workbench/tree"
 
-const CLIENT_DEDUP_WINDOW_MS = 4_000
+function normalizeRouteForMatch(raw: string): string {
+  const pathOnly = raw.split(/[?#]/, 1)[0] ?? ""
+  return pathOnly
+    .split("/")
+    .map((seg) => {
+      try {
+        return decodeURIComponent(seg)
+      } catch {
+        return seg
+      }
+    })
+    .join("/")
+}
 
-function isWindowActivelyFocused(): boolean {
-  if (typeof document === "undefined") return false
-  return document.visibilityState === "visible" && document.hasFocus()
+function routesMatch(currentPath: string, targetRoute: string): boolean {
+  if (currentPath === targetRoute) return true
+  const normCurrent = normalizeRouteForMatch(currentPath)
+  const normTarget = normalizeRouteForMatch(targetRoute)
+  return Boolean(normTarget) && normCurrent === normTarget
 }
 
 function isSafeRelativeRoute(raw: unknown): raw is string {
@@ -72,8 +87,39 @@ export function NotificationMonitor() {
   const [localPrefs, setLocalPrefs] = useLocalPrefs(accountId)
   const prefs = useMemo(() => resolveNotificationPrefs(localPrefs), [localPrefs])
 
-  // Hydrate account-wide shared/collaborator notification preference once per account+server
-  // so changes made on mobile or another desktop sync here automatically.
+  // Track native Desktop window focus (including when embedded `sideBrowser` WebContentsView has focus).
+  const desktopWindowFocusedRef = useRef<boolean | null>(null)
+  useEffect(() => {
+    const bridge = getDesktopBridge()
+    if (!bridge?.notifications) return
+    let active = true
+    if (bridge.notifications.isWindowFocused) {
+      void bridge.notifications
+        .isWindowFocused()
+        .then((focused) => {
+          if (active) desktopWindowFocusedRef.current = Boolean(focused)
+        })
+        .catch(() => undefined)
+    }
+    const off = bridge.notifications.onWindowFocusChange?.((focused) => {
+      desktopWindowFocusedRef.current = Boolean(focused)
+    })
+    return () => {
+      active = false
+      off?.()
+    }
+  }, [])
+
+  const isWindowActivelyFocused = (): boolean => {
+    if (typeof document === "undefined") return false
+    if (desktopWindowFocusedRef.current !== null) {
+      return document.visibilityState !== "hidden" && desktopWindowFocusedRef.current
+    }
+    return document.visibilityState === "visible" && document.hasFocus()
+  }
+
+  // Hydrate account-wide synced notification preferences once per account+server
+  // so category/sound/shared changes made on mobile or another desktop sync here automatically.
   const pushPrefHydratedKeyRef = useRef<string | null>(null)
   useEffect(() => {
     if (!ready || !accountId || !serverUrl) return
@@ -86,7 +132,10 @@ export function NotificationMonitor() {
         const token = await getFreshAccessToken()
         const remote = await fetchPushPreferences(serverUrl, token)
         if (!cancelled && remote) {
-          setLocalPrefs({ notifySharedActivity: remote.notify_shared_activity })
+          const patch = pushPreferencesToLocalPatch(remote)
+          if (Object.keys(patch).length > 0) {
+            setLocalPrefs(patch)
+          }
         }
       } catch {
         if (!cancelled && pushPrefHydratedKeyRef.current === syncKey) {
@@ -116,139 +165,90 @@ export function NotificationMonitor() {
     return map
   }, [devices, preferences.deviceColors])
 
-  // Track last observed session states per account so initial hydration never floods notifications.
-  const prevAccountRef = useRef<string | null | undefined>(undefined)
-  const sessionStatesRef = useRef<Map<string, SessionState>>(new Map())
-  const seededDevicesRef = useRef<Set<string>>(new Set())
-  const recentDeliveredRef = useRef<Map<string, number>>(new Map())
-
-  const shouldEmitDeduped = (dedupKey: string): boolean => {
-    const now = Date.now()
-    const last = recentDeliveredRef.current.get(dedupKey)
-    if (last !== undefined && now - last < CLIENT_DEDUP_WINDOW_MS) {
-      return false
+  const observerRef = useRef<SessionNotificationObserver | null>(null)
+  const getObserver = () => {
+    if (observerRef.current === null) {
+      observerRef.current = new SessionNotificationObserver()
     }
-    recentDeliveredRef.current.set(dedupKey, now)
-    if (recentDeliveredRef.current.size > 120) {
-      for (const [k, ts] of recentDeliveredRef.current) {
-        if (now - ts >= CLIENT_DEDUP_WINDOW_MS) recentDeliveredRef.current.delete(k)
-      }
-    }
-    return true
+    return observerRef.current
   }
 
-  // 1) Observe live session transitions across connected devices.
+  // Mark disconnected devices so reconnect snapshots re-seed states silently without re-popping.
+  const prevOnlineDevicesRef = useRef<Set<string>>(new Set())
+  useEffect(() => {
+    const onlineNow = new Set<string>()
+    for (const dev of devices) {
+      if (dev.presence === "online") onlineNow.add(dev.id)
+    }
+    for (const prevId of prevOnlineDevicesRef.current) {
+      if (!onlineNow.has(prevId)) {
+        observerRef.current?.markDeviceDisconnected(prevId)
+      }
+    }
+    prevOnlineDevicesRef.current = onlineNow
+  }, [devices])
+
+  // 1) Observe live session transitions & pending interactions across connected devices.
   useEffect(() => {
     if (!ready) return
-
-    // Account switch: clear previous baseline so the newly loaded account hydrates silently.
-    if (prevAccountRef.current !== accountId) {
-      prevAccountRef.current = accountId
-      sessionStatesRef.current.clear()
-      seededDevicesRef.current.clear()
-    }
-
-    const nextStates = new Map<string, SessionState>()
-    const newlySeenDevices = new Set<string>()
-    const events: Array<{
-      kind: NotificationEventKind
-      key: string
-      title: string
-      body: string
-      route: string
-      agent: string
-      agentName: string
-      deviceId: string
-      deviceColor: string | null
-      isSharedActivity: boolean
-    }> = []
-
-    for (const session of sessions) {
-      const key = sessionKey(session)
-      nextStates.set(key, session.state)
-
-      if (!seededDevicesRef.current.has(session.device_id)) {
-        newlySeenDevices.add(session.device_id)
-        continue
-      }
-
-      const prevState = sessionStatesRef.current.get(key)
-      const kind = detectSessionTransition(prevState, session.state)
-      if (!kind) continue
-
-      // Never pop a completion/error notification when the turn ended because the user manually clicked Stop.
-      if (kind === "complete" || kind === "error") {
-        const locallyInterrupted = consumeRecentSessionInterrupt(session.device_id, session.id)
-        const remotelyInterrupted = Boolean(session.last_interrupted_at)
-        if (locallyInterrupted || remotelyInterrupted) continue
-      }
-
-      const resolvedAgentName = agentLabel(session.agent)
-      const sessionTitle = session.title.trim() || resolvedAgentName || session.agent || "Session"
-      const devMeta = deviceMetaById.get(session.device_id)
-      const deviceName = devMeta?.name ?? ""
-      const bodyParts = [resolvedAgentName || session.agent, deviceName].filter(Boolean)
-      const titleKey =
-        kind === "approval"
-          ? "notifications.event.approvalTitle"
-          : kind === "error"
-            ? "notifications.event.errorTitle"
-            : "notifications.event.completeTitle"
-
-      events.push({
-        kind,
-        key,
-        title: t(titleKey, { title: sessionTitle }),
-        body: bodyParts.join(" · "),
-        route: sessionHref(session.device_id, session.id),
-        agent: session.agent,
-        agentName: resolvedAgentName,
-        deviceId: session.device_id,
-        deviceColor: devMeta?.color ?? null,
-        isSharedActivity: isSharedActivitySession({
-          isSharedDevice: Boolean(devMeta?.shared),
-          lastActorRole: session.last_actor_role,
-          lastActorUserId: session.last_actor_user_id,
-          currentUserId,
-        }),
-      })
-    }
-
-    for (const devId of newlySeenDevices) {
-      seededDevicesRef.current.add(devId)
-    }
-    sessionStatesRef.current = nextStates
-
-    if (events.length === 0) return
+    const observer = getObserver()
+    const alerts = observer.observe(sessions, { accountId })
+    if (alerts.length === 0) return
 
     const focused = isWindowActivelyFocused()
     const currentPath = pathnameRef.current || "/"
 
-    for (const ev of events) {
-      const isViewingTarget = currentPath === ev.route
-      if (
-        !shouldDeliverClientNotification({
-          prefs,
-          kind: ev.kind,
-          isWindowFocused: focused,
-          isViewingTarget,
-          isSharedActivity: ev.isSharedActivity,
-        })
-      ) {
-        continue
-      }
-      if (!shouldEmitDeduped(`session:${ev.key}:${ev.kind}`)) continue
+    for (const alert of alerts) {
+      const { session, kind, eventId, interactionTitle } = alert
+      const resolvedAgentName = agentLabel(session.agent)
+      const baseSessionTitle = session.title.trim() || resolvedAgentName || session.agent || "Session"
+      const cleanInteraction = interactionTitle?.trim() || ""
+      const displaySubject =
+        (kind === "approval" || kind === "question") && cleanInteraction
+          ? `${baseSessionTitle} · ${cleanInteraction}`
+          : baseSessionTitle
+      const devMeta = deviceMetaById.get(session.device_id)
+      const deviceName = devMeta?.name ?? ""
+      const bodyParts = [resolvedAgentName || session.agent, deviceName].filter(Boolean)
+      const route = sessionHref(session.device_id, session.id)
+      const isViewingTarget = routesMatch(currentPath, route)
+      const sharedActivity = isSharedActivitySession({
+        isSharedDevice: Boolean(devMeta?.shared),
+        lastActorRole: session.last_actor_role,
+        lastActorUserId: session.last_actor_user_id,
+        currentUserId,
+      })
+
+      const decision = evaluateClientChannelPolicy({
+        prefs,
+        kind,
+        isWindowFocused: focused,
+        isViewingTarget,
+        isSharedActivity: sharedActivity,
+      })
+      if (!decision.showBanner) continue
+
+      const titleKey =
+        kind === "approval"
+          ? "notifications.event.approvalTitle"
+          : kind === "question"
+            ? "notifications.event.questionTitle"
+            : kind === "error"
+              ? "notifications.event.errorTitle"
+              : "notifications.event.completeTitle"
+
       void deliverClientNotification({
-        title: ev.title,
-        body: ev.body,
-        route: ev.route,
-        kind: ev.kind,
-        playSound: prefs.sound,
-        agent: ev.agent,
-        agentName: ev.agentName,
-        deviceId: ev.deviceId,
-        deviceColor: ev.deviceColor,
-        onNavigate: (route) => router.push(route),
+        title: t(titleKey, { title: displaySubject }),
+        body: bodyParts.join(" · "),
+        route,
+        kind,
+        playSound: decision.playSound,
+        ...(eventId ? { eventId } : {}),
+        agent: session.agent,
+        agentName: resolvedAgentName,
+        deviceId: session.device_id,
+        deviceColor: devMeta?.color ?? null,
+        onNavigate: (dest) => router.push(dest),
       })
     }
   }, [accountId, currentUserId, deviceMetaById, prefs, ready, router, sessions, t])
@@ -260,6 +260,7 @@ export function NotificationMonitor() {
 
   useEffect(() => {
     if (!ready) return
+    const observer = getObserver()
     const nextMap = new Map<string, { running: boolean; confirmId: string | null; error: string | null }>()
     const titleById = new Map(conversations.map((c) => [c.id, c.title]))
     const focused = isWindowActivelyFocused()
@@ -286,19 +287,19 @@ export function NotificationMonitor() {
 
       const route = convId === "__draft__" ? "/orches" : `/orches/${encodeURIComponent(convId)}`
       const isViewingTarget =
-        currentPath === route || (convId === "__draft__" && currentPath === "/orches")
+        routesMatch(currentPath, route) || (convId === "__draft__" && currentPath === "/orches")
 
-      if (
-        !shouldDeliverClientNotification({
-          prefs,
-          kind,
-          isWindowFocused: focused,
-          isViewingTarget,
-        })
-      ) {
-        continue
-      }
-      if (!shouldEmitDeduped(`orches:${convId}:${kind}:${confirmId ?? ""}`)) continue
+      const decision = evaluateClientChannelPolicy({
+        prefs,
+        kind,
+        isWindowFocused: focused,
+        isViewingTarget,
+      })
+      if (!decision.showBanner) continue
+
+      const eventId = confirmId ? `orches:${convId}:${confirmId}` : undefined
+      const fallbackKey = `orches:${convId}:${kind}:${confirmId ?? ""}`
+      if (!observer.claimAlert({ eventId, fallbackKey })) continue
 
       const convTitle = titleById.get(convId)?.trim() || "Orches"
       const titleKey =
@@ -313,7 +314,8 @@ export function NotificationMonitor() {
         body: t("notifications.event.orchesBody"),
         route,
         kind,
-        playSound: prefs.sound,
+        playSound: decision.playSound,
+        ...(eventId ? { eventId } : {}),
         isOrches: true,
         onNavigate: (dest) => router.push(dest),
       })
@@ -375,10 +377,10 @@ export function NotificationMonitor() {
     }
   }, [router])
 
-  // 5) Keep an opted-in Web Push subscription synced with the active server & account.
+  // 5) Keep an opted-in Web Push subscription synced independently of local live notifications.
   const webPushSyncedKeyRef = useRef<string | null>(null)
   useEffect(() => {
-    if (!ready || !prefs.enabled || !prefs.webPushEnabled) return
+    if (!ready || !prefs.webPushEnabled) return
     if (!serverUrl || !accountId || !clientId || !isWebPushSupported()) return
     if (typeof Notification === "undefined" || Notification.permission !== "granted") return
 
@@ -411,7 +413,7 @@ export function NotificationMonitor() {
     return () => {
       cancelled = true
     }
-  }, [accountId, clientId, getFreshAccessToken, prefs.enabled, prefs.webPushEnabled, ready, serverUrl])
+  }, [accountId, clientId, getFreshAccessToken, prefs.webPushEnabled, ready, serverUrl])
 
   return null
 }

@@ -324,14 +324,23 @@ export function MobileEmbedProviders({ children }: { children: ReactNode }) {
       if (msg.notify_sound !== undefined) {
         patch.notifySound = Boolean(msg.notify_sound)
       }
+      if (msg.notify_question_sound !== undefined) {
+        patch.notifyQuestionSound = Boolean(msg.notify_question_sound)
+      }
       if (msg.notify_on_approval !== undefined) {
         patch.notifyOnApproval = Boolean(msg.notify_on_approval)
+      }
+      if (msg.notify_on_question !== undefined) {
+        patch.notifyOnQuestion = Boolean(msg.notify_on_question)
       }
       if (msg.notify_on_complete !== undefined) {
         patch.notifyOnComplete = Boolean(msg.notify_on_complete)
       }
       if (msg.notify_on_error !== undefined) {
         patch.notifyOnError = Boolean(msg.notify_on_error)
+      }
+      if (msg.notify_shared_activity !== undefined) {
+        patch.notifySharedActivity = Boolean(msg.notify_shared_activity)
       }
       if (Object.keys(patch).length > 0) {
         updateLocalPrefs(SYNTHETIC_MOBILE_ACCOUNT.accountId, patch)

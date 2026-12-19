@@ -343,6 +343,41 @@ export interface OpenTunnelResponse {
   mode: DeviceMode
 }
 
+export type PushEventType =
+  | "started"
+  | "progress"
+  | "approval"
+  | "question"
+  | "activity"
+  | "error"
+  | "interrupted"
+
+export interface PendingInteractionSummary {
+  id: string
+  role: string
+  blocking: boolean
+  title: string
+  created_at: string
+}
+
+export interface PushPreferencesView {
+  notify_shared_activity: boolean
+  notify_on_approval?: boolean
+  notify_on_question?: boolean
+  notify_on_complete?: boolean
+  notify_on_error?: boolean
+  notify_sound?: boolean
+}
+
+export interface PutPushPreferencesRequest {
+  notify_shared_activity?: boolean
+  notify_on_approval?: boolean
+  notify_on_question?: boolean
+  notify_on_complete?: boolean
+  notify_on_error?: boolean
+  notify_sound?: boolean
+}
+
 export interface SessionSummary {
   id: string
   title: string
@@ -365,6 +400,8 @@ export interface SessionSummary {
   last_actor_user_id?: string | null
   /** Set when the session's latest active turn was manually interrupted (`aa/last_interrupted_at`). */
   last_interrupted_at?: string | null
+  /** Unresolved live interactions (`aa/pending_interactions`) emitted by Connector v3 for approval & question alerts. */
+  pending_interactions?: PendingInteractionSummary[]
   updated_at: Instant
 }
 

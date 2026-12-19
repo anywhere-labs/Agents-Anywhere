@@ -2,7 +2,7 @@
 
 // Subtle synthesized Web Audio chimes for live notifications (zero external audio assets).
 
-export type NotificationSoundKind = "approval" | "complete" | "error"
+export type NotificationSoundKind = "approval" | "question" | "complete" | "error"
 
 let sharedAudioCtx: AudioContext | null = null
 
@@ -40,6 +40,10 @@ const CHIME_PATTERNS: Record<NotificationSoundKind, readonly ToneStep[]> = {
   approval: [
     { freq: 783.99, startOffset: 0, duration: 0.13, gain: 0.085, type: "triangle" },
     { freq: 1046.5, startOffset: 0.12, duration: 0.24, gain: 0.08, type: "sine" },
+  ],
+  // Soft single chime for non-blocking agent questions (only when explicitly enabled)
+  question: [
+    { freq: 739.99, startOffset: 0, duration: 0.16, gain: 0.055, type: "sine" },
   ],
   // Soft descending minor interval for error notices
   error: [

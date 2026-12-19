@@ -105,6 +105,7 @@ import {
 import {
   ActiveNotificationTracker,
   formatDockBadge,
+  isDesktopWindowFocused,
   sanitizeNotificationCount,
   sanitizeNotificationPayload,
 } from "./notifications.js";
@@ -551,11 +552,20 @@ function createWindow(options?: { deferAppLoad?: boolean }): BrowserWindow {
   win.on("move", () => scheduleBoundsSave(win));
   win.on("maximize", () => saveWindowBoundsNow(win));
   win.on("unmaximize", () => saveWindowBoundsNow(win));
+  const broadcastWindowFocus = () => {
+    broadcast(IPC.notificationsWindowFocusEvent, isDesktopWindowFocused(mainWindow, sideBrowser));
+  };
   win.on("focus", () => {
     if (process.platform === "win32" && !win.isDestroyed()) {
       win.flashFrame(false);
     }
+    broadcastWindowFocus();
   });
+  win.on("blur", broadcastWindowFocus);
+  win.on("show", broadcastWindowFocus);
+  win.on("hide", broadcastWindowFocus);
+  win.on("minimize", broadcastWindowFocus);
+  win.on("restore", broadcastWindowFocus);
 
   win.on("close", (event) => {
     flushBoundsSave(win);
@@ -753,8 +763,7 @@ function applyBadgeCount(count: number): void {
 }
 
 function handlePairingApprovalNeeded(pairing: LocalAdminPairing): void {
-  const needsNotification =
-    !mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || !mainWindow.isFocused();
+  const needsNotification = !isDesktopWindowFocused(mainWindow, sideBrowser);
   if (needsNotification && Notification.isSupported()) {
     const body = pairing.sas_code
       ? tr(
@@ -1666,6 +1675,7 @@ function installIpc(): void {
   handleIpc(IPC.notificationsShow, (rawPayload): boolean => {
     const payload = sanitizeNotificationPayload(rawPayload);
     if (!payload || !Notification.isSupported()) return false;
+    if (!activeNotifications.claimPayload(payload)) return false;
     let customIcon: Electron.NativeImage | undefined;
     if (payload.iconDataUrl) {
       try {
@@ -1687,9 +1697,9 @@ function installIpc(): void {
     });
     activeNotifications.track(note, () => {
       showWindow(payload.route);
-    });
+    }, { tag: payload.tag });
     note.show();
-    const winUnfocused = !mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || !mainWindow.isFocused();
+    const winUnfocused = !isDesktopWindowFocused(mainWindow, sideBrowser);
     if (winUnfocused) {
       if (process.platform === "win32" && mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.flashFrame(true);
@@ -1702,6 +1712,9 @@ function installIpc(): void {
   handleIpc(IPC.notificationsSetBadge, (rawCount): void => {
     applyBadgeCount(sanitizeNotificationCount(rawCount));
   });
+  handleIpc(IPC.notificationsIsWindowFocused, (): boolean =>
+    isDesktopWindowFocused(mainWindow, sideBrowser),
+  );
 
   // Push events from ConnectorSupervisor to tray & renderer windows
   supervisor.on("state", (state: DesktopStateSnapshot) => {
@@ -1977,6 +1990,8 @@ if (!app.requestSingleInstanceLock()) {
       openExternal: (url) => safeOpenExternal(url),
       tr,
       onEvent: (event) => broadcast(IPC.browserEvent, event),
+      onFocusChange: () =>
+        broadcast(IPC.notificationsWindowFocusEvent, isDesktopWindowFocused(mainWindow, sideBrowser)),
     });
 
     const buildInfo = readBuildInfo();
