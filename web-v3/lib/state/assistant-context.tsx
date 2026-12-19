@@ -64,6 +64,7 @@ import {
   OrchesRunController,
 } from "@/lib/assistant/run-lifecycle"
 import {
+  applyRemoteConversationDeletion,
   newConversationId,
   pushConversationToCloud,
   reconcileAssistantConversations,
@@ -625,8 +626,25 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       }),
       isConversationWritable: (conversationId) =>
         runControllerRef.current.canCommitConversation(acctId, accountEpoch, conversationId),
+      localCopySuffix: t("assistant.localCopySuffix"),
+      onRemoteConversationDeleted: (conversationId) => {
+        if (!runControllerRef.current.isCurrentAccountEpoch(acctId, accountEpoch)) return
+        setConversations((prev) => prev.filter((c) => c.id !== conversationId))
+        setActiveConversationId((prev) => (prev === conversationId ? null : prev))
+        setConflict((prev) => (prev?.id === conversationId ? null : prev))
+      },
+      onRemoteConversationForked: (fromId, forked) => {
+        if (!runControllerRef.current.isCurrentAccountEpoch(acctId, accountEpoch)) return
+        setConversations((prev) =>
+          [forked, ...prev.filter((c) => c.id !== fromId && c.id !== forked.id)].sort(
+            (a, b) => b.updatedAt - a.updatedAt
+          )
+        )
+        setActiveConversationId((prev) => (prev === fromId ? forked.id : prev))
+        setConflict((prev) => (prev?.id === fromId ? null : prev))
+      },
     }
-  }, [activeAccount, getFreshAccessToken])
+  }, [activeAccount, getFreshAccessToken, t])
 
   const makeVfs = useCallback((): AssistantVfsManager | null => {
     if (!effectiveAccountId) return null
@@ -666,7 +684,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
             return
           }
           setSyncError(null)
-          if (!synced) return
+          if (!synced || synced.id !== conv.id) return
           setConversations((prev) =>
             prev.map((c) => (c.id === synced.id && c.hash === synced.hash ? synced : c))
           )
@@ -1006,10 +1024,16 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     setSyncing(true)
     try {
       const openId = activeConvIdRef.current
-      const isOpenRunning = Boolean(openId && runsRef.current[openId]?.running)
+      const runningConversationIds = new Set(
+        Object.entries(runsRef.current)
+          .filter(([, run]) => run.running)
+          .map(([id]) => id)
+      )
+      const isOpenRunning = Boolean(openId && runningConversationIds.has(openId))
       const res = await reconcileAssistantConversations(ctx, {
         openConversationId: openId,
         isOpenRunning,
+        runningConversationIds,
       })
       if (!runControllerRef.current.isCurrentAccountEpoch(ctx.accountId, accountEpoch)) return
       setConversations(
@@ -1019,6 +1043,19 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
             (c.messages.length > 0 || Boolean(c.syncedHash))
         )
       )
+      if (res.deletedIds.length > 0 || Object.keys(res.forkedFromDeleted).length > 0) {
+        setActiveConversationId((prev) => {
+          if (!prev) return prev
+          if (res.forkedFromDeleted[prev]) return res.forkedFromDeleted[prev]
+          if (res.deletedIds.includes(prev)) return null
+          return prev
+        })
+        setConflict((prev) =>
+          prev && (res.deletedIds.includes(prev.id) || Boolean(res.forkedFromDeleted[prev.id]))
+            ? null
+            : prev
+        )
+      }
       setSyncError(null)
       if (res.conflict && !runControllerRef.current.isDeleted(ctx.accountId, res.conflict.id)) {
         setConflict(res.conflict)
@@ -1136,6 +1173,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   // and reconnect whenever unrelated state (e.g. encryption, tokens, conversations) refreshes.
   const activeAccountRef = useRef(activeAccount)
   const getFreshAccessTokenRef = useRef(getFreshAccessToken)
+  const makeSyncCtxRef = useRef(makeSyncCtx)
   const makeVfsRef = useRef(makeVfs)
   const refreshTokensRef = useRef(refreshTokens)
   const syncNowRef = useRef(syncNow)
@@ -1145,12 +1183,13 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     activeAccountRef.current = activeAccount
     getFreshAccessTokenRef.current = getFreshAccessToken
+    makeSyncCtxRef.current = makeSyncCtx
     makeVfsRef.current = makeVfs
     refreshTokensRef.current = refreshTokens
     syncNowRef.current = syncNow
     syncProvidersNowRef.current = syncProvidersNow
     orchesEnabledRef.current = orchesEnabled
-  }, [activeAccount, getFreshAccessToken, makeVfs, orchesEnabled, refreshTokens, syncNow, syncProvidersNow])
+  }, [activeAccount, getFreshAccessToken, makeSyncCtx, makeVfs, orchesEnabled, refreshTokens, syncNow, syncProvidersNow])
 
   // Hydrate shared account encryption, local-first model providers, Tokens Anywhere, and shared SSE stream
   // (always active regardless of whether experimental Orches Assistant is opted in).
@@ -1279,7 +1318,18 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
                 void syncProvidersNowRef.current()
               } else if (msg.event === "assistant") {
                 if (!orchesEnabledRef.current || msg.data.device === deviceTabId.current) return
-                void syncNowRef.current()
+                if (msg.data.deleted === true && typeof msg.data.id === "string" && msg.data.id) {
+                  const ctx = makeSyncCtxRef.current()
+                  if (ctx) {
+                    const deletedId = msg.data.id
+                    void applyRemoteConversationDeletion(ctx, deletedId, {
+                      isOpen: activeConvIdRef.current === deletedId,
+                      isRunning: Boolean(runsRef.current[deletedId]?.running),
+                    }).catch(() => undefined)
+                  }
+                } else {
+                  void syncNowRef.current()
+                }
               } else if (msg.event === "assistant_encryption") {
                 if (msg.data.reset) {
                   void vault.clearCachedAssistantDek(acct.accountId)
@@ -2347,46 +2397,57 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     [deleteConversation, pushNonBlocking]
   )
 
-  const resolveConflictKeepLocal = useCallback(async () => {
-    const ctx = makeSyncCtx()
-    if (!ctx || !conflict) return
-    const { accountEpoch } = runControllerRef.current.getAccountScope()
-    const targetId = conflict.id
-    const list = await resolveConversationConflict(ctx, {
-      conversationId: targetId,
-      mode: "keep_local",
-      localCopySuffix: t("assistant.localCopySuffix"),
-    })
-    if (!runControllerRef.current.isCurrentAccountEpoch(ctx.accountId, accountEpoch)) return
-    setConflict((prev) => (prev?.id === targetId ? null : prev))
-    setConversations(
-      list.filter(
-        (c) =>
-          !runControllerRef.current.isDeleted(ctx.accountId, c.id) &&
-          (c.messages.length > 0 || Boolean(c.syncedHash))
-      )
-    )
-  }, [conflict, makeSyncCtx, t])
+  const applyConflictResolution = useCallback(
+    async (mode: "keep_local" | "use_cloud") => {
+      const ctx = makeSyncCtx()
+      if (!ctx || !conflict) return
+      const { accountEpoch } = runControllerRef.current.getAccountScope()
+      const targetId = conflict.id
+      try {
+        const res = await resolveConversationConflict(ctx, {
+          conversationId: targetId,
+          mode,
+          expectedLocalHash: conflict.localHash,
+          localCopySuffix: t("assistant.localCopySuffix"),
+        })
+        if (!runControllerRef.current.isCurrentAccountEpoch(ctx.accountId, accountEpoch)) return
+        setConflict((prev) => (prev?.id === targetId ? null : prev))
+        setConversations(
+          res.conversations.filter(
+            (c) =>
+              !runControllerRef.current.isDeleted(ctx.accountId, c.id) &&
+              (c.messages.length > 0 || Boolean(c.syncedHash))
+          )
+        )
+        if (!res.applied) {
+          if (res.currentLocalHash === null) {
+            setActiveConversationId((prev) => (prev === targetId ? null : prev))
+          } else {
+            void syncNowRef.current()
+          }
+        }
+      } catch (err) {
+        if (!runControllerRef.current.isCurrentAccountEpoch(ctx.accountId, accountEpoch)) return
+        if (err instanceof ControlApiError && err.status === 404) {
+          setConflict((prev) => (prev?.id === targetId ? null : prev))
+          void syncNowRef.current()
+          return
+        }
+        setSyncError(err instanceof Error ? err.message : String(err))
+      }
+    },
+    [conflict, makeSyncCtx, t]
+  )
 
-  const resolveConflictUseCloud = useCallback(async () => {
-    const ctx = makeSyncCtx()
-    if (!ctx || !conflict) return
-    const { accountEpoch } = runControllerRef.current.getAccountScope()
-    const targetId = conflict.id
-    const list = await resolveConversationConflict(ctx, {
-      conversationId: targetId,
-      mode: "use_cloud",
-    })
-    if (!runControllerRef.current.isCurrentAccountEpoch(ctx.accountId, accountEpoch)) return
-    setConflict((prev) => (prev?.id === targetId ? null : prev))
-    setConversations(
-      list.filter(
-        (c) =>
-          !runControllerRef.current.isDeleted(ctx.accountId, c.id) &&
-          (c.messages.length > 0 || Boolean(c.syncedHash))
-      )
-    )
-  }, [conflict, makeSyncCtx])
+  const resolveConflictKeepLocal = useCallback(
+    () => applyConflictResolution("keep_local"),
+    [applyConflictResolution]
+  )
+
+  const resolveConflictUseCloud = useCallback(
+    () => applyConflictResolution("use_cloud"),
+    [applyConflictResolution]
+  )
 
   // ── KEK/DEK Encryption Actions ──
 

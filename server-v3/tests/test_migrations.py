@@ -177,4 +177,48 @@ def test_alembic_v3_1_upgrade_and_downgrade(tmp_path: Path) -> None:
         command.upgrade(cfg, "head")
         assert "drive_share_links" in set(inspect(conn).get_table_names())
 
+        # Incremental v3_11 -> v3_12 -> v3_11 -> head check (assistant_conversations tombstones).
+        command.downgrade(cfg, "v3_11")
+        asst_cols_v3_11 = {col["name"] for col in inspect(conn).get_columns("assistant_conversations")}
+        assert "deleted" not in asst_cols_v3_11
+        assert "deleted_at" not in asst_cols_v3_11
+
+        # Insert an existing user + live assistant conversation before upgrading to v3_12
+        # to verify Expand-First migration preserves existing rows with deleted=0, deleted_at=NULL.
+        conn.execute(
+            text(
+                "INSERT INTO users (id, password_hash, role, disabled, display_name, created_at, updated_at) "
+                "VALUES ('u_mig_12', 'h', 'member', 0, 'Mig', '2026-12-19T00:00:00Z', '2026-12-19T00:00:00Z')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO assistant_conversations "
+                "(user_id, conversation_id, encrypted, title, updated_at, content_hash, device, size_bytes, server_updated_at) "
+                "VALUES ('u_mig_12', 'conv_pre_12', 0, 'Pre-v3_12', 1700000000000, 'h_pre', 'web-1', 12, '2026-12-19T00:00:00Z')"
+            )
+        )
+        conn.commit()
+
+        command.upgrade(cfg, "v3_12")
+        asst_cols_v3_12 = {col["name"] for col in inspect(conn).get_columns("assistant_conversations")}
+        assert {"deleted", "deleted_at"} <= asst_cols_v3_12
+        migrated_row = conn.execute(
+            text(
+                "SELECT deleted, deleted_at, title FROM assistant_conversations "
+                "WHERE user_id = 'u_mig_12' AND conversation_id = 'conv_pre_12'"
+            )
+        ).first()
+        assert migrated_row == (0, None, "Pre-v3_12")
+
+        command.downgrade(cfg, "v3_11")
+        asst_cols_after_down = {col["name"] for col in inspect(conn).get_columns("assistant_conversations")}
+        assert "deleted" not in asst_cols_after_down
+        assert "deleted_at" not in asst_cols_after_down
+
+        command.upgrade(cfg, "head")
+        assert {"deleted", "deleted_at"} <= {
+            col["name"] for col in inspect(conn).get_columns("assistant_conversations")
+        }
+
     sync_engine.dispose()

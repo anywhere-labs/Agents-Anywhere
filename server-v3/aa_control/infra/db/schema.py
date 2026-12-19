@@ -329,6 +329,8 @@ assistant_conversations = Table(
     Column("user_id", Text, ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
     Column("conversation_id", Text, nullable=False),
     Column("encrypted", Integer, nullable=False, server_default="0"),
+    Column("deleted", Integer, nullable=False, server_default="0"),
+    Column("deleted_at", BigInteger),
     Column("title", Text),
     Column("updated_at", BigInteger, nullable=False),
     Column("content_hash", Text, nullable=False),

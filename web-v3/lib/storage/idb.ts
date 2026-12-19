@@ -934,6 +934,73 @@ export const vault = {
   },
 
   /**
+   * Atomic compare-and-swap write inside a single IDB `"readwrite"` transaction.
+   * Writes `conv` ONLY if `shouldWrite` (when provided) passes AND
+   * `(existing?.hash ?? null) === expectedLocalHash`.
+   *
+   * - `expectedLocalHash === null` requires the row to be absent (avoids clobbering a
+   *   concurrently created local conversation).
+   * - `expectedLocalHash === "h1"` requires the row to exist with `hash === "h1"`
+   *   (avoids clobbering newer local edits AND avoids resurrecting a row deleted by another tab).
+   */
+  async putAssistantConversationIfHashMatches(
+    conv: LocalAssistantConversation,
+    expectedLocalHash: string | null,
+    options?: {
+      shouldWrite?: (existing: LocalAssistantConversation | null) => boolean
+    }
+  ): Promise<{ applied: boolean; currentLocalHash: string | null }> {
+    const key = `${conv.accountId}::${conv.id}`
+    return serializeAssistantConvOp(key, async () => {
+      const res = await backend.updateIf<LocalAssistantConversation>(
+        "assistant_conversations",
+        key,
+        (existing) => {
+          if (options?.shouldWrite && !options.shouldWrite(existing)) {
+            return { write: false }
+          }
+          const currentHash = existing?.hash ?? null
+          if (currentHash !== expectedLocalHash) {
+            return { write: false }
+          }
+          return { write: true, value: conv }
+        }
+      )
+      return {
+        applied: res.written,
+        currentLocalHash: res.value?.hash ?? null,
+      }
+    })
+  },
+
+  /**
+   * Atomic conditional delete inside a single IDB `"readwrite"` transaction.
+   * Deletes the row ONLY if it exists, passes `shouldDelete` (when provided), and its
+   * current `hash` still equals `expectedLocalHash`.
+   */
+  async deleteAssistantConversationIfHashMatches(
+    accountId: string,
+    id: string,
+    expectedLocalHash: string,
+    options?: {
+      shouldDelete?: (existing: LocalAssistantConversation | null) => boolean
+    }
+  ): Promise<boolean> {
+    const key = `${accountId}::${id}`
+    return serializeAssistantConvOp(key, async () => {
+      return backend.deleteIf<LocalAssistantConversation>(
+        "assistant_conversations",
+        key,
+        (existing) => {
+          if (!existing) return false
+          if (options?.shouldDelete && !options.shouldDelete(existing)) return false
+          return existing.hash === expectedLocalHash
+        }
+      )
+    })
+  },
+
+  /**
    * Conditionally marks a stored conversation as synced ONLY if the row still exists in IDB,
    * passes `shouldWrite`, AND its current local content `hash` still equals `expectedHash`.
    * Never overwrites newer local content written while an older upload was in flight.
