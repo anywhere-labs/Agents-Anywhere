@@ -266,6 +266,43 @@ private actor FakePushRegistrar: PushTokenRegistrar {
     ]))
     #expect(pairDev == .navPairDevice(deviceID: "dev_enc"))
 
+    let openRoute = WebToNativeMessage.parse(.object([
+        "v": .int(3),
+        "type": .string("nav.open_route"),
+        "kind": .string("device"),
+        "device_id": .string("dev_1"),
+        "tab": .string("previews"),
+        "canonical_url": .string("aa://devices/dev_1?tab=previews"),
+    ]))
+    #expect(openRoute == .navOpenRoute(
+        kind: "device",
+        deviceID: "dev_1",
+        tab: "previews",
+        section: nil,
+        slug: nil,
+        canonicalURL: "aa://devices/dev_1?tab=previews"
+    ))
+
+    let openOrchesRoute = WebToNativeMessage.parse(.object([
+        "v": .int(3),
+        "type": .string("nav.open_route"),
+        "kind": .string("orches"),
+    ]))
+    #expect(openOrchesRoute == .navOpenRoute(
+        kind: "orches",
+        deviceID: nil,
+        tab: nil,
+        section: nil,
+        slug: nil,
+        canonicalURL: nil
+    ))
+
+    let missingKindRoute = WebToNativeMessage.parse(.object([
+        "v": .int(3),
+        "type": .string("nav.open_route"),
+    ]))
+    #expect(missingKindRoute == nil)
+
     let route = NativeToWebMessage.chromeRoute(BridgeRoute(
         kind: "device",
         deviceID: "dev_enc",
@@ -280,6 +317,40 @@ private actor FakePushRegistrar: PushTokenRegistrar {
     )).toJSONValue()
     #expect(providersRoute["kind"]?.stringValue == "providers")
     #expect(providersRoute["user_id"]?.stringValue == "usr_123")
+    #expect(providersRoute["is_shared"] == nil)
+    #expect(providersRoute["paired_device_ids"] == nil)
+
+    let orchesRoute = NativeToWebMessage.chromeRoute(BridgeRoute(
+        kind: "orches",
+        userID: "usr_123",
+        pairedDeviceIDs: ["dev_enc_1", "dev_enc_2"]
+    )).toJSONValue()
+    #expect(orchesRoute["kind"]?.stringValue == "orches")
+    #expect(orchesRoute["paired_device_ids"] == .array([.string("dev_enc_1"), .string("dev_enc_2")]))
+
+    // Backward compatibility: older BridgeRoute payloads lacking `paired_device_ids` still decode cleanly.
+    let legacyData = Data(#"{"kind":"drive","path":"/"}"#.utf8)
+    let legacyDecoded = try? JSONDecoder().decode(BridgeRoute.self, from: legacyData)
+    #expect(legacyDecoded?.kind == "drive")
+    #expect(legacyDecoded?.pairedDeviceIDs == nil)
+
+    let sharedChatRoute = NativeToWebMessage.chromeRoute(BridgeRoute(
+        kind: "chat",
+        deviceID: "dev_shared",
+        sessionID: "claude:s1",
+        userID: "usr_collab",
+        isShared: true,
+        sharedOwnerName: "Alice"
+    )).toJSONValue()
+    #expect(sharedChatRoute["is_shared"]?.boolValue == true)
+    #expect(sharedChatRoute["shared_owner_name"]?.stringValue == "Alice")
+
+    // Backward-compatibility: legacy BridgeRoute JSON without `is_shared` / `shared_owner_name` decodes cleanly.
+    let legacyRouteData = Data(#"{"kind":"chat","device_id":"dev_1","session_id":"s1","user_id":"usr_1"}"#.utf8)
+    let decodedLegacy = try? JSONDecoder().decode(BridgeRoute.self, from: legacyRouteData)
+    #expect(decodedLegacy?.kind == "chat")
+    #expect(decodedLegacy?.isShared == nil)
+    #expect(decodedLegacy?.sharedOwnerName == nil)
 
     let prefsMsg = NativeToWebMessage.chromePrefs([
         "detail": .string("normal"),

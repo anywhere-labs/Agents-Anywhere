@@ -3,9 +3,17 @@ import { describe, expect, it, vi } from "vitest"
 
 import { ThreadEnvContext, type ThreadEnv } from "@/components/conversation/env"
 import { textNeedsMathPlugin } from "@/components/conversation/markdown"
+import { MarkdownImage, stableImageDimsKey } from "@/components/conversation/markdown-image"
+import { ReadImagePreview } from "@/components/conversation/read-image-preview"
 import { Thread, type ThreadItem } from "@/components/conversation/thread"
 import { segmentsOf, turnsOf } from "@/components/conversation/turns"
-import { threadMemory, VirtualChunkList } from "@/components/conversation/virtual"
+import {
+  createDeferredHydrationController,
+  memoryPressure,
+  shouldDeferAboveViewportHydration,
+  threadMemory,
+  VirtualChunkList,
+} from "@/components/conversation/virtual"
 import { isBrowserShrinkClamp } from "@/components/mobile-embed/embed-chat-view"
 import { isScrollerShrinkClamp } from "@/components/ui/message-scroller"
 import { TooltipProvider } from "@/components/ui/tooltip"
@@ -423,11 +431,281 @@ describe("Chat timeline jump & flicker regressions", () => {
     expect(threadMemory.heights.get("turn-1")).toBe(420.5)
     expect(threadMemory.userFold.get("u1")).toEqual({ long: true, collapsedMaxPx: 200 })
 
-    // Docked side-panel resize changes width bucket -> stale heights & userFold cleared, opened preserved.
+    // Docked side-panel resize changes width bucket -> stale heights & userFold cleared, opened & natural imageDims preserved.
+    threadMemory.setImageDims("md-dev:/demo.png", 1200, 800)
     threadMemory.syncContainerWidth(560)
     expect(threadMemory.heights.size).toBe(0)
     expect(threadMemory.userFold.size).toBe(0)
     expect(threadMemory.opened.get("step-1")).toBe(true)
+    expect(threadMemory.imageDims.get("md-dev:/demo.png")).toEqual({ w: 1200, h: 800 })
     threadMemory.reset()
+    expect(threadMemory.imageDims.size).toBe(0)
+  })
+
+  it("defers hydrating unmeasured above-viewport blocks during active scroll while hydrating measured or approaching blocks immediately", () => {
+    // Unmeasured block far above viewport during active drag/deceleration -> defer until velocity == 0
+    expect(
+      shouldDeferAboveViewportHydration({
+        isNear: true,
+        alreadyDrawn: false,
+        hasMeasuredHeight: false,
+        scrollActive: true,
+        rectBottom: -400,
+        viewportTop: 0,
+        viewportHeight: 800,
+      })
+    ).toBe(true)
+
+    // Already-measured block above viewport -> hydrate immediately (0.00px height delta, no blank flash)
+    expect(
+      shouldDeferAboveViewportHydration({
+        isNear: true,
+        alreadyDrawn: false,
+        hasMeasuredHeight: true,
+        scrollActive: true,
+        rectBottom: -400,
+        viewportTop: 0,
+        viewportHeight: 800,
+      })
+    ).toBe(false)
+
+    // Unmeasured block still > 96px above viewport (e.g. -150px during slow drag) -> stays deferred
+    expect(
+      shouldDeferAboveViewportHydration({
+        isNear: true,
+        alreadyDrawn: false,
+        hasMeasuredHeight: false,
+        scrollActive: true,
+        rectBottom: -150,
+        viewportTop: 0,
+        viewportHeight: 800,
+      })
+    ).toBe(true)
+
+    // Unmeasured block within min(96px, 12% vh) of visible top edge -> hydrates just-in-time on mega-flings
+    expect(
+      shouldDeferAboveViewportHydration({
+        isNear: true,
+        alreadyDrawn: false,
+        hasMeasuredHeight: false,
+        scrollActive: true,
+        rectBottom: -40,
+        viewportTop: 0,
+        viewportHeight: 800,
+      })
+    ).toBe(false)
+
+    // Unmeasured block below viewport or when scroll is at rest -> hydrate immediately
+    expect(
+      shouldDeferAboveViewportHydration({
+        isNear: true,
+        alreadyDrawn: false,
+        hasMeasuredHeight: false,
+        scrollActive: true,
+        rectBottom: 240,
+        viewportTop: 0,
+        viewportHeight: 800,
+      })
+    ).toBe(false)
+    expect(
+      shouldDeferAboveViewportHydration({
+        isNear: true,
+        alreadyDrawn: false,
+        hasMeasuredHeight: false,
+        scrollActive: false,
+        rectBottom: -400,
+        viewportTop: 0,
+        viewportHeight: 800,
+      })
+    ).toBe(false)
+  })
+
+  it("isolates unmount height snapshots by session scope, honors PathKeyed releaseScope ownership, and preserves unscoped sidebar/panel caching", () => {
+    threadMemory.reset("dev-1:sess-A")
+    threadMemory.setHeight("turn-1", 412.75, "dev-1:sess-A")
+    expect(threadMemory.heights.get("turn-1")).toBe(412.75)
+
+    // Switch to sess-B: stale unmount snapshot from sess-A MUST be rejected.
+    threadMemory.reset("dev-1:sess-B")
+    threadMemory.setHeight("turn-1", 980.5, "dev-1:sess-A")
+    expect(threadMemory.heights.get("turn-1")).toBeUndefined()
+
+    // Departing PathKeyed page A running passive cleanup AFTER page B mounted MUST NOT wipe B's activeScope!
+    threadMemory.setHeight("turn-1", 215.25, "dev-1:sess-B")
+    threadMemory.releaseScope("dev-1:sess-A")
+    expect(threadMemory.activeScope).toBe("dev-1:sess-B")
+    expect(threadMemory.heights.get("turn-1")).toBe(215.25)
+
+    // Unscoped LazyBlocks outside Thread (workbench sidebar, side panel, subagent view) pass scope=undefined
+    // and MUST continue caching real heights while a main chat session is active.
+    threadMemory.setHeight("sidebar:proj:c0", 520, undefined)
+    expect(threadMemory.heights.get("sidebar:proj:c0")).toBe(520)
+
+    // Releasing the active owner scope cleans up cleanly.
+    threadMemory.releaseScope("dev-1:sess-B")
+    expect(threadMemory.activeScope).toBe("")
+    expect(threadMemory.heights.size).toBe(0)
+  })
+
+  it("mounts initial-tail multi-segment turns eagerly and preserves both Desktop fold and manual expand state on remount", () => {
+    threadMemory.reset()
+    // Pre-seed cached Desktop fold measurement for a narrow-pane wrapped CJK prompt (< 900 chars)
+    threadMemory.setUserFold("u_wrapped", { long: true, collapsedMaxPx: 256 })
+
+    const msgs: Message[] = [makeUser("u_wrapped", 1, "这是一段在窄列中自动换行的中文需求说明")]
+    for (let i = 0; i < 10; i++) {
+      msgs.push(makeAssistantText(`seg_${i}`, i + 2, `Initial segment content ${i}`, true, "u_wrapped"))
+    }
+    const state = applyWatchEvent(EMPTY_TIMELINE, {
+      type: "snapshot",
+      session: makeSession(),
+      messages: msgs,
+      has_more: false,
+      control: makeControl({ state: "idle" }),
+    })
+
+    const htmlCollapsed = renderToStaticMarkup(
+      <TooltipProvider>
+        <ThreadEnvContext.Provider value={makeEnv()}>
+          <Thread state={state} Item={PlainItem} />
+        </ThreadEnvContext.Provider>
+      </TooltipProvider>
+    )
+
+    // Frame 0 renders collapsed immediately from `threadMemory.userFold` (no uncollapsed -> collapsed flash).
+    expect(htmlCollapsed).toContain('data-user-text-collapsed="true"')
+    // All 10 segments (including middle segments 2..6) mount eagerly on frame 0 so exact heights cache at rest.
+    for (let i = 0; i < 10; i++) {
+      expect(htmlCollapsed).toContain(`Initial segment content ${i}`)
+    }
+
+    // If user manually expanded the long prompt before scrolling away, remount MUST keep it expanded (no snap back).
+    threadMemory.setOpened("user-expand:u_wrapped", true)
+    const htmlExpanded = renderToStaticMarkup(
+      <TooltipProvider>
+        <ThreadEnvContext.Provider value={makeEnv()}>
+          <Thread state={state} Item={PlainItem} />
+        </ThreadEnvContext.Provider>
+      </TooltipProvider>
+    )
+    expect(htmlExpanded).toContain('data-user-text-collapsed="false"')
+    threadMemory.reset()
+  })
+
+  it("reserves cached image aspect-ratio during async loading placeholders and hashes large data URIs safely", () => {
+    threadMemory.reset()
+    const hugeDataUri = `data:image/png;base64,${"A".repeat(120_000)}`
+    const hashedKey = stableImageDimsKey("md-rem", hugeDataUri)
+    expect(hashedKey.length).toBeLessThan(64)
+    expect(hashedKey).not.toContain("AAAA")
+    expect(stableImageDimsKey("md-rem", hugeDataUri)).toBe(hashedKey)
+
+    const devMdKey = stableImageDimsKey("md-dev", "/tmp/demo/shot.png")
+    const readImgKey = stableImageDimsKey("read-img", "/tmp/demo/shot.png")
+    threadMemory.setImageDims(devMdKey, 800, 1200)
+    threadMemory.setImageDims(readImgKey, 800, 1200)
+
+    const asyncImageEnv: ThreadEnv = {
+      ...makeEnv(),
+      sessionMeta: { id: "s1", title: "Test", agent: "codex", cwd: "/tmp/demo" },
+      imageSrc: () => "",
+      loadImage: async () => "blob:mock",
+    }
+
+    const mdHtml = renderToStaticMarkup(
+      <TooltipProvider>
+        <ThreadEnvContext.Provider value={asyncImageEnv}>
+          <MarkdownImage src="/file?path=%2Ftmp%2Fdemo%2Fshot.png" alt="shot" />
+        </ThreadEnvContext.Provider>
+      </TooltipProvider>
+    )
+    expect(mdHtml).toContain('data-md-image="device-loading"')
+    expect(mdHtml).toContain("aspect-ratio:800 / 1200")
+    expect(mdHtml).toContain("min(800px, calc(28rem * 800 / 1200))")
+
+    const readHtml = renderToStaticMarkup(
+      <TooltipProvider>
+        <ThreadEnvContext.Provider value={asyncImageEnv}>
+          <ReadImagePreview
+            target={{ path: "/tmp/demo/shot.png", name: "shot.png", mime: "image/png", isSvg: false, inlineSrc: null }}
+            output=""
+            active
+          />
+        </ThreadEnvContext.Provider>
+      </TooltipProvider>
+    )
+    expect(readHtml).toContain("aspect-ratio:800 / 1200")
+    expect(readHtml).toContain("min(800px, calc(18rem * 800 / 1200))")
+
+    // Critical memory pressure clears imageDims to free cache cleanly.
+    memoryPressure("critical")
+    expect(threadMemory.imageDims.size).toBe(0)
+    threadMemory.setLevel("normal")
+    threadMemory.reset()
+  })
+
+  it("keeps staggered above-viewport deferred blocks held across >2.5s continuous scroll and flushes cleanly only on rest or inactivity", () => {
+    vi.useFakeTimers()
+    try {
+      const target = new EventTarget()
+      let scrollActive = true
+      let pointerHeld = true
+      const hydrated: string[] = []
+      const makeMockEl = (bottom: number) =>
+        ({
+          isConnected: true,
+          getBoundingClientRect: () => ({ bottom }),
+        }) as unknown as Element
+
+      const elA = makeMockEl(-450)
+      const elB = makeMockEl(-700)
+      const ctrl = createDeferredHydrationController({
+        root: null,
+        eventTarget: target,
+        idleEventName: "aa:native-scroll-idle",
+        isScrollActive: () => scrollActive,
+        isPointerHeld: () => pointerHeld,
+        getViewportBounds: () => ({ top: 0, height: 800 }),
+        inactivityMs: 1200,
+      })
+
+      ctrl.defer(elA, () => hydrated.push("A"))
+      // Simulate continuous user scrolling for 3000ms (past old 2500ms fixed ceiling), with block B enqueued at t=2400ms
+      for (let t = 0; t < 3000; t += 300) {
+        vi.advanceTimersByTime(300)
+        target.dispatchEvent(new Event("scroll"))
+        if (t === 2400) {
+          ctrl.defer(elB, () => hydrated.push("B"))
+        }
+      }
+      // NEITHER A nor B may force-flush while scroll events are still actively firing!
+      expect(hydrated).toEqual([])
+      expect(ctrl.size).toBe(2)
+
+      // Finger pauses stationary on screen for 2400ms without lifting (`pointerHeld === true`, no scroll events):
+      // inactivity safety timer MUST keep waiting instead of force-flushing while finger is held!
+      vi.advanceTimersByTime(2400)
+      expect(hydrated).toEqual([])
+      expect(ctrl.size).toBe(2)
+
+      // Finger lifts (`pointerHeld = false`), simulating a dropped idle event: safety net flushes cleanly after inactivityMs.
+      pointerHeld = false
+      vi.advanceTimersByTime(1199)
+      expect(hydrated).toEqual([])
+      vi.advanceTimersByTime(1)
+      expect(hydrated).toEqual(["A", "B"])
+      expect(ctrl.size).toBe(0)
+
+      // Explicit idle event flushes immediately without waiting for inactivityMs.
+      const elC = makeMockEl(-500)
+      ctrl.defer(elC, () => hydrated.push("C"))
+      scrollActive = false
+      target.dispatchEvent(new Event("aa:native-scroll-idle"))
+      expect(hydrated).toEqual(["A", "B", "C"])
+
+      ctrl.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

@@ -19,6 +19,36 @@ type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
 
 /** How often a running install is asked about: it reports nothing by itself. */
 const INSTALL_POLL_MS = 2_000
+const MAX_CACHED_DEVICES = 32
+
+interface CachedDeviceAgents {
+  deviceId: string
+  managed: boolean
+  entries: AgentEntry[]
+}
+
+/**
+ * Stale-while-revalidate cache of authoritative `listAgents` results per device.
+ * Prevents reopening a device page from flashing back to partial `status.runtimes`
+ * (which lack sleeping/disabled status & switches and caused visible row-height CLS).
+ */
+const deviceAgentsCache = new Map<string, CachedDeviceAgents>()
+
+function writeDeviceAgentsCache(entry: CachedDeviceAgents): void {
+  if (deviceAgentsCache.has(entry.deviceId)) {
+    deviceAgentsCache.delete(entry.deviceId)
+  }
+  deviceAgentsCache.set(entry.deviceId, entry)
+  if (deviceAgentsCache.size > MAX_CACHED_DEVICES) {
+    const oldest = deviceAgentsCache.keys().next().value
+    if (oldest !== undefined) deviceAgentsCache.delete(oldest)
+  }
+}
+
+export function clearDeviceAgentsCache(deviceId?: string): void {
+  if (deviceId) deviceAgentsCache.delete(deviceId)
+  else deviceAgentsCache.clear()
+}
 
 /** What the Connector reports about an agent's process, on top of the entry's settings. */
 function withLifecycle(entry: AgentEntry, info: AgentsListResponseAgentInfo): AgentEntry {
@@ -101,11 +131,17 @@ export function useDeviceAgents({
   /** An agent was installed since it was last read, or its install failed. */
   onNews: (news: InstallNews) => void
 }): DeviceAgentsState {
-  const [list, setList] = useState<{ deviceId: string; managed: boolean; entries: AgentEntry[] } | null>(null)
+  const [list, setList] = useState<CachedDeviceAgents | null>(() => deviceAgentsCache.get(deviceId) ?? null)
   const [errorState, setErrorState] = useState<{ deviceId: string; message: string } | null>(null)
-  const current = list?.deviceId === deviceId ? list : null
+  const current = list?.deviceId === deviceId ? list : (deviceAgentsCache.get(deviceId) ?? null)
   const currentError = errorState?.deviceId === deviceId ? errorState.message : null
   const online = device?.presence === "online"
+
+  useEffect(() => {
+    if (list && list.deviceId === deviceId) {
+      writeDeviceAgentsCache(list)
+    }
+  }, [deviceId, list])
 
   const tell = useRef(onNews)
   useEffect(() => {
@@ -171,23 +207,24 @@ export function useDeviceAgents({
         for await (const ev of tunnelManager.watchAgents(device, abort.signal)) {
           if (abort.signal.aborted) return
           setList((cur) => {
-            if (!cur || cur.deviceId !== deviceId) return cur
+            const base = cur?.deviceId === deviceId ? cur : (deviceAgentsCache.get(deviceId) ?? null)
+            if (!base) return cur
             if (ev.type === "snapshot") {
-              const prevById = new Map(cur.entries.map((e) => [e.id, e]))
+              const prevById = new Map(base.entries.map((e) => [e.id, e]))
               const nextEntries = (ev.agents ?? []).map((a) => {
                 const existing = prevById.get(a.agent_id)
                 return existing ? withLifecycle(existing, a) : mapGeneratedAgentToEntry(a)
               })
-              return { ...cur, entries: nextEntries }
+              return { ...base, entries: nextEntries }
             }
             const info = ev.agent
-            if (!info) return cur
-            const exists = cur.entries.some((e) => e.id === info.agent_id)
+            if (!info) return base
+            const exists = base.entries.some((e) => e.id === info.agent_id)
             return {
-              ...cur,
+              ...base,
               entries: exists
-                ? cur.entries.map((e) => (e.id === info.agent_id ? withLifecycle(e, info) : e))
-                : [...cur.entries, mapGeneratedAgentToEntry(info)],
+                ? base.entries.map((e) => (e.id === info.agent_id ? withLifecycle(e, info) : e))
+                : [...base.entries, mapGeneratedAgentToEntry(info)],
             }
           })
         }
@@ -248,14 +285,19 @@ export function useDeviceAgents({
   const put = useCallback(
     (entry: AgentEntry) =>
       setList((cur) => {
-        if (!cur || cur.deviceId !== deviceId) return cur
-        const known = cur.entries.some((e) => e.id === entry.id)
-        return { ...cur, entries: known ? cur.entries.map((e) => (e.id === entry.id ? entry : e)) : [...cur.entries, entry] }
+        const base = cur?.deviceId === deviceId ? cur : (deviceAgentsCache.get(deviceId) ?? null)
+        if (!base) return cur
+        const known = base.entries.some((e) => e.id === entry.id)
+        return { ...base, entries: known ? base.entries.map((e) => (e.id === entry.id ? entry : e)) : [...base.entries, entry] }
       }),
     [deviceId]
   )
   const drop = useCallback(
-    (id: string) => setList((cur) => (cur && cur.deviceId === deviceId ? { ...cur, entries: cur.entries.filter((e) => e.id !== id) } : cur)),
+    (id: string) =>
+      setList((cur) => {
+        const base = cur?.deviceId === deviceId ? cur : (deviceAgentsCache.get(deviceId) ?? null)
+        return base ? { ...base, entries: base.entries.filter((e) => e.id !== id) } : cur
+      }),
     [deviceId]
   )
 

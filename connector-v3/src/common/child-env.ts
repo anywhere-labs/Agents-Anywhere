@@ -5,7 +5,13 @@
  * Connector's own process; passed on, it turns every Electron program the user starts from an agent or a terminal
  * (an editor, a dev server's window) into a plain Node, so it is dropped here.
  */
-const PRIVATE_KEYS = ["ELECTRON_RUN_AS_NODE"] as const;
+const PRIVATE_KEYS = [
+  "ELECTRON_RUN_AS_NODE",
+  "AA_ORCHES_BIN",
+  "AA_CONNECTOR_USE_ELECTRON_NODE",
+  "AA_CONNECTOR_EXEC_PATH",
+  "AA_CONNECTOR_CLI_ENTRY",
+] as const;
 
 export function inheritedEnv(source: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const out: Record<string, string> = {};

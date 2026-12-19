@@ -1926,6 +1926,607 @@ export const DeviceInstallUpdateResponseSchema: JsonSchema = {
   }
 };
 
+export interface DeviceServiceGetOrchesSetupStatusRequest {
+}
+
+export interface OrchesCliCommandStatus {
+  command: "orches" | "anywhere-cli";
+  path: string;
+  installed: boolean;
+  managed: boolean;
+  up_to_date: boolean;
+  conflict: boolean;
+  external_path?: string | null;
+}
+
+export interface OrchesSkillTargetStatus {
+  id: string;
+  label: string;
+  dir: string;
+  detected: boolean;
+  installed: boolean;
+  up_to_date: boolean;
+}
+
+export interface OrchesSetupStatus {
+  platform: "macos" | "linux" | "windows";
+  host_kind: "desktop" | "cli";
+  can_install_cli: boolean;
+  bin_dir: string;
+  in_path: boolean;
+  cli_installed: boolean;
+  cli_managed: boolean;
+  cli_up_to_date: boolean;
+  needs_shell_restart: boolean;
+  path_export_line: string;
+  orches_command: OrchesCliCommandStatus;
+  anywhere_cli_command: OrchesCliCommandStatus;
+  skill_targets: Array<OrchesSkillTargetStatus>;
+}
+
+export const OrchesSetupStatusSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "platform": {
+      "type": "string",
+      "enum": [
+        "macos",
+        "linux",
+        "windows"
+      ]
+    },
+    "host_kind": {
+      "type": "string",
+      "enum": [
+        "desktop",
+        "cli"
+      ]
+    },
+    "can_install_cli": {
+      "type": "boolean"
+    },
+    "bin_dir": {
+      "type": "string"
+    },
+    "in_path": {
+      "type": "boolean"
+    },
+    "cli_installed": {
+      "type": "boolean"
+    },
+    "cli_managed": {
+      "type": "boolean"
+    },
+    "cli_up_to_date": {
+      "type": "boolean"
+    },
+    "needs_shell_restart": {
+      "type": "boolean"
+    },
+    "path_export_line": {
+      "type": "string"
+    },
+    "orches_command": {
+      "$ref": "#/$defs/OrchesCliCommandStatus"
+    },
+    "anywhere_cli_command": {
+      "$ref": "#/$defs/OrchesCliCommandStatus"
+    },
+    "skill_targets": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/OrchesSkillTargetStatus"
+      }
+    }
+  },
+  "required": [
+    "platform",
+    "host_kind",
+    "can_install_cli",
+    "bin_dir",
+    "in_path",
+    "cli_installed",
+    "cli_managed",
+    "cli_up_to_date",
+    "needs_shell_restart",
+    "path_export_line",
+    "orches_command",
+    "anywhere_cli_command",
+    "skill_targets"
+  ],
+  "$defs": {
+    "OrchesCliCommandStatus": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string",
+          "enum": [
+            "orches",
+            "anywhere-cli"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "managed": {
+          "type": "boolean"
+        },
+        "up_to_date": {
+          "type": "boolean"
+        },
+        "conflict": {
+          "type": "boolean"
+        },
+        "external_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command",
+        "path",
+        "installed",
+        "managed",
+        "up_to_date",
+        "conflict"
+      ]
+    },
+    "OrchesSkillTargetStatus": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "dir": {
+          "type": "string"
+        },
+        "detected": {
+          "type": "boolean"
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "up_to_date": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "dir",
+        "detected",
+        "installed",
+        "up_to_date"
+      ]
+    }
+  }
+};
+
+export interface DeviceServiceInstallOrchesCliRequest {
+}
+
+export interface OrchesCliInstallResponseOrchesSetupStatus {
+  platform: "macos" | "linux" | "windows";
+  host_kind: "desktop" | "cli";
+  can_install_cli: boolean;
+  bin_dir: string;
+  in_path: boolean;
+  cli_installed: boolean;
+  cli_managed: boolean;
+  cli_up_to_date: boolean;
+  needs_shell_restart: boolean;
+  path_export_line: string;
+  orches_command: OrchesCliCommandStatus;
+  anywhere_cli_command: OrchesCliCommandStatus;
+  skill_targets: Array<OrchesSkillTargetStatus>;
+}
+
+export interface OrchesCliInstallResponse {
+  ok: boolean;
+  error?: string | null;
+  updated_shell_profile?: string | null;
+  status: OrchesCliInstallResponseOrchesSetupStatus;
+}
+
+export const OrchesCliInstallResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "ok": {
+      "type": "boolean"
+    },
+    "error": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "updated_shell_profile": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "status": {
+      "$ref": "#/$defs/OrchesSetupStatus"
+    }
+  },
+  "required": [
+    "ok",
+    "status"
+  ],
+  "$defs": {
+    "OrchesSetupStatus": {
+      "type": "object",
+      "properties": {
+        "platform": {
+          "type": "string",
+          "enum": [
+            "macos",
+            "linux",
+            "windows"
+          ]
+        },
+        "host_kind": {
+          "type": "string",
+          "enum": [
+            "desktop",
+            "cli"
+          ]
+        },
+        "can_install_cli": {
+          "type": "boolean"
+        },
+        "bin_dir": {
+          "type": "string"
+        },
+        "in_path": {
+          "type": "boolean"
+        },
+        "cli_installed": {
+          "type": "boolean"
+        },
+        "cli_managed": {
+          "type": "boolean"
+        },
+        "cli_up_to_date": {
+          "type": "boolean"
+        },
+        "needs_shell_restart": {
+          "type": "boolean"
+        },
+        "path_export_line": {
+          "type": "string"
+        },
+        "orches_command": {
+          "$ref": "#/$defs/OrchesCliCommandStatus"
+        },
+        "anywhere_cli_command": {
+          "$ref": "#/$defs/OrchesCliCommandStatus"
+        },
+        "skill_targets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OrchesSkillTargetStatus"
+          }
+        }
+      },
+      "required": [
+        "platform",
+        "host_kind",
+        "can_install_cli",
+        "bin_dir",
+        "in_path",
+        "cli_installed",
+        "cli_managed",
+        "cli_up_to_date",
+        "needs_shell_restart",
+        "path_export_line",
+        "orches_command",
+        "anywhere_cli_command",
+        "skill_targets"
+      ]
+    },
+    "OrchesCliCommandStatus": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string",
+          "enum": [
+            "orches",
+            "anywhere-cli"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "managed": {
+          "type": "boolean"
+        },
+        "up_to_date": {
+          "type": "boolean"
+        },
+        "conflict": {
+          "type": "boolean"
+        },
+        "external_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command",
+        "path",
+        "installed",
+        "managed",
+        "up_to_date",
+        "conflict"
+      ]
+    },
+    "OrchesSkillTargetStatus": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "dir": {
+          "type": "string"
+        },
+        "detected": {
+          "type": "boolean"
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "up_to_date": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "dir",
+        "detected",
+        "installed",
+        "up_to_date"
+      ]
+    }
+  }
+};
+
+export interface DeviceServiceUninstallOrchesCliRequest {
+}
+
+export interface DeviceServiceInstallOrchesSkillsRequest {
+  targets?: Array<string>;
+}
+
+export interface OrchesSkillInstallEntry {
+  id: string;
+  label: string;
+  dir: string;
+  status: string;
+}
+
+export interface OrchesSkillInstallResponse {
+  ok: boolean;
+  error?: string | null;
+  entries: Array<OrchesSkillInstallEntry>;
+  status: OrchesCliInstallResponseOrchesSetupStatus;
+}
+
+export const OrchesSkillInstallResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "ok": {
+      "type": "boolean"
+    },
+    "error": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/OrchesSkillInstallEntry"
+      }
+    },
+    "status": {
+      "$ref": "#/$defs/OrchesSetupStatus"
+    }
+  },
+  "required": [
+    "ok",
+    "entries",
+    "status"
+  ],
+  "$defs": {
+    "OrchesSkillInstallEntry": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "dir": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "dir",
+        "status"
+      ]
+    },
+    "OrchesSetupStatus": {
+      "type": "object",
+      "properties": {
+        "platform": {
+          "type": "string",
+          "enum": [
+            "macos",
+            "linux",
+            "windows"
+          ]
+        },
+        "host_kind": {
+          "type": "string",
+          "enum": [
+            "desktop",
+            "cli"
+          ]
+        },
+        "can_install_cli": {
+          "type": "boolean"
+        },
+        "bin_dir": {
+          "type": "string"
+        },
+        "in_path": {
+          "type": "boolean"
+        },
+        "cli_installed": {
+          "type": "boolean"
+        },
+        "cli_managed": {
+          "type": "boolean"
+        },
+        "cli_up_to_date": {
+          "type": "boolean"
+        },
+        "needs_shell_restart": {
+          "type": "boolean"
+        },
+        "path_export_line": {
+          "type": "string"
+        },
+        "orches_command": {
+          "$ref": "#/$defs/OrchesCliCommandStatus"
+        },
+        "anywhere_cli_command": {
+          "$ref": "#/$defs/OrchesCliCommandStatus"
+        },
+        "skill_targets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OrchesSkillTargetStatus"
+          }
+        }
+      },
+      "required": [
+        "platform",
+        "host_kind",
+        "can_install_cli",
+        "bin_dir",
+        "in_path",
+        "cli_installed",
+        "cli_managed",
+        "cli_up_to_date",
+        "needs_shell_restart",
+        "path_export_line",
+        "orches_command",
+        "anywhere_cli_command",
+        "skill_targets"
+      ]
+    },
+    "OrchesCliCommandStatus": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string",
+          "enum": [
+            "orches",
+            "anywhere-cli"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "managed": {
+          "type": "boolean"
+        },
+        "up_to_date": {
+          "type": "boolean"
+        },
+        "conflict": {
+          "type": "boolean"
+        },
+        "external_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command",
+        "path",
+        "installed",
+        "managed",
+        "up_to_date",
+        "conflict"
+      ]
+    },
+    "OrchesSkillTargetStatus": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "dir": {
+          "type": "string"
+        },
+        "detected": {
+          "type": "boolean"
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "up_to_date": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "dir",
+        "detected",
+        "installed",
+        "up_to_date"
+      ]
+    }
+  }
+};
+
 export interface DeviceServiceLanListPeersRequest {
   include_disabled?: boolean;
 }
@@ -2223,6 +2824,172 @@ export const LanRelayTerminalOutputFrameSchema: JsonSchema = {
     "type": "string"
   },
   "additionalProperties": {}
+};
+
+export interface ExportToolCategories {
+  read_search?: boolean;
+  edit?: boolean;
+  execute?: boolean;
+  web_other?: boolean;
+  subagent?: boolean;
+}
+
+export interface DeviceServiceExportSessionContextRequest {
+  session_id: string;
+  max_turns?: number;
+  include_metadata?: boolean;
+  include_user_attachments?: boolean;
+  include_thinking?: boolean;
+  include_plans?: boolean;
+  include_compactions?: boolean;
+  include_tools?: boolean;
+  tool_detail?: "compact" | "summary" | "full";
+  max_tool_chars?: number;
+  tool_categories?: ExportToolCategories;
+}
+
+export interface ExportToolCounts {
+  read_search: number;
+  edit: number;
+  execute: number;
+  web_other: number;
+  subagent: number;
+}
+
+export interface ExportSessionContextResponse {
+  session_id: string;
+  file_name: string;
+  markdown: string;
+  total_turns: number;
+  included_turns: number;
+  turn_stops: Array<number>;
+  default_stop_index: number;
+  selected_stop_index: number;
+  message_count: number;
+  tool_count: number;
+  modified_files: Array<string>;
+  char_count: number;
+  estimated_tokens: number;
+  available_thinking_count: number;
+  available_tool_counts: ExportToolCounts;
+}
+
+export const ExportSessionContextResponseSchema: JsonSchema = {
+  "type": "object",
+  "properties": {
+    "session_id": {
+      "type": "string"
+    },
+    "file_name": {
+      "type": "string"
+    },
+    "markdown": {
+      "type": "string"
+    },
+    "total_turns": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "included_turns": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "turn_stops": {
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "exclusiveMinimum": 0
+      }
+    },
+    "default_stop_index": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "selected_stop_index": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "message_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "tool_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "modified_files": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "char_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "estimated_tokens": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "available_thinking_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "available_tool_counts": {
+      "$ref": "#/$defs/ExportToolCounts"
+    }
+  },
+  "required": [
+    "session_id",
+    "file_name",
+    "markdown",
+    "total_turns",
+    "included_turns",
+    "turn_stops",
+    "default_stop_index",
+    "selected_stop_index",
+    "message_count",
+    "tool_count",
+    "modified_files",
+    "char_count",
+    "estimated_tokens",
+    "available_thinking_count",
+    "available_tool_counts"
+  ],
+  "$defs": {
+    "ExportToolCounts": {
+      "type": "object",
+      "properties": {
+        "read_search": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "edit": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "execute": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "web_other": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "subagent": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "read_search",
+        "edit",
+        "execute",
+        "web_other",
+        "subagent"
+      ]
+    }
+  }
 };
 
 export interface DeviceServiceWatchRequest {
@@ -3430,6 +4197,65 @@ export class DeviceClient {
   }
 
   /**
+   * Inspect `orches` / `anywhere-cli` PATH shim installation and bundled Agent Skill sync status on this device (owner-only).
+   */
+  public get_orches_setup_status(
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<OrchesSetupStatus> {
+    return this.rpc.unary<DeviceServiceGetOrchesSetupStatusRequest, OrchesSetupStatus>(
+      "aa.v3.Device",
+      "get_orches_setup_status",
+      {},
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: OrchesSetupStatusSchema },
+    );
+  }
+
+  /**
+   * Install or update managed `orches` and `anywhere-cli` PATH shims on this device without overwriting non-managed binaries (owner-only).
+   */
+  public install_orches_cli(
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<OrchesCliInstallResponse> {
+    return this.rpc.unary<DeviceServiceInstallOrchesCliRequest, OrchesCliInstallResponse>(
+      "aa.v3.Device",
+      "install_orches_cli",
+      {},
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: OrchesCliInstallResponseSchema },
+    );
+  }
+
+  /**
+   * Remove managed `orches` and `anywhere-cli` PATH shims previously installed by Agents Anywhere on this device (owner-only).
+   */
+  public uninstall_orches_cli(
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<OrchesCliInstallResponse> {
+    return this.rpc.unary<DeviceServiceUninstallOrchesCliRequest, OrchesCliInstallResponse>(
+      "aa.v3.Device",
+      "uninstall_orches_cli",
+      {},
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: OrchesCliInstallResponseSchema },
+    );
+  }
+
+  /**
+   * Install or update the bundled `agents-anywhere` Agent Skill across detected or explicitly requested agent skill directories on this device (owner-only).
+   */
+  public install_orches_skills(
+    targets?: Array<string>,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<OrchesSkillInstallResponse> {
+    return this.rpc.unary<DeviceServiceInstallOrchesSkillsRequest, OrchesSkillInstallResponse>(
+      "aa.v3.Device",
+      "install_orches_skills",
+      {
+        targets: targets,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: OrchesSkillInstallResponseSchema },
+    );
+  }
+
+  /**
    * List local direct peers added on this machine (local Desktop UI & remote owner with include_disabled=true see all; remote owner default and direct hop=0 LAN clients see only relay-enabled peers; collaborators, MCP, and chained hop>=1 callers are always rejected).
    */
   public lan_list_peers(
@@ -3542,6 +4368,43 @@ export class DeviceClient {
         label: label,
       },
       { ...options, instance: this.#instance, itemSchema: LanRelayTerminalOutputFrameSchema },
+    );
+  }
+
+  /**
+   * Export filtered conversation context Markdown directly on this device host with smart adaptive turn stops.
+   */
+  public export_session_context(
+    session_id: string,
+    max_turns?: number,
+    include_metadata?: boolean,
+    include_user_attachments?: boolean,
+    include_thinking?: boolean,
+    include_plans?: boolean,
+    include_compactions?: boolean,
+    include_tools?: boolean,
+    tool_detail?: "compact" | "summary" | "full",
+    max_tool_chars?: number,
+    tool_categories?: ExportToolCategories,
+    options?: Omit<CallOptions, "instance">,
+  ): Promise<ExportSessionContextResponse> {
+    return this.rpc.unary<DeviceServiceExportSessionContextRequest, ExportSessionContextResponse>(
+      "aa.v3.Device",
+      "export_session_context",
+      {
+        session_id: session_id,
+        max_turns: max_turns,
+        include_metadata: include_metadata,
+        include_user_attachments: include_user_attachments,
+        include_thinking: include_thinking,
+        include_plans: include_plans,
+        include_compactions: include_compactions,
+        include_tools: include_tools,
+        tool_detail: tool_detail,
+        max_tool_chars: max_tool_chars,
+        tool_categories: tool_categories,
+      },
+      { idempotent: true, ...options, instance: this.#instance, responseSchema: ExportSessionContextResponseSchema },
     );
   }
 

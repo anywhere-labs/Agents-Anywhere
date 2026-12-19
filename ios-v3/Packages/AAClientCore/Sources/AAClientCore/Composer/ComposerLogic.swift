@@ -68,11 +68,15 @@ public enum ComposerModeLevel: String, Sendable, Hashable {
         self == .all
     }
 
-    /// 1:1 port of `modeLevel(value)` in `web-v3/components/conversation/config-pickers.tsx`.
-    public static func resolve(value: String) -> ComposerModeLevel {
+    /// 1:1 port of `modeLevel(value, tone)` in `web-v3/components/conversation/config-pickers.tsx`.
+    public static func resolve(value: String, tone: String? = nil) -> ComposerModeLevel {
         let v = value.lowercased()
-        if v.range(of: #"bypass|full|yolo|danger|never|turbo"#, options: .regularExpression) != nil {
-            return .all
+        if tone == "danger" { return .all }
+        if tone == "warning" {
+            return v.range(of: #"bypass|full|yolo|danger|never|turbo"#, options: .regularExpression) != nil ? .all : .auto
+        }
+        if v.range(of: #"request[-_]?review"#, options: .regularExpression) != nil {
+            return .ask
         }
         if v.range(of: #"plan"#, options: .regularExpression) != nil {
             return .plan
@@ -80,10 +84,32 @@ public enum ComposerModeLevel: String, Sendable, Hashable {
         if v.range(of: #"read|review"#, options: .regularExpression) != nil {
             return .read
         }
+        if tone == "default" || tone == "accent" || tone == "success" {
+            if v.range(of: #"accept|auto|edit|write|agent|bypass"#, options: .regularExpression) != nil {
+                return .auto
+            }
+            return .ask
+        }
+        if v.range(of: #"bypass|full|yolo|danger|never|turbo"#, options: .regularExpression) != nil {
+            return .all
+        }
         if v.range(of: #"accept|auto|edit|write|agent"#, options: .regularExpression) != nil {
             return .auto
         }
         return .ask
+    }
+
+    public static func isElevatedWarning(
+        value: String,
+        choiceTone: String? = nil,
+        optionTone: String? = nil,
+        anyOptionHasTone: Bool = false
+    ) -> Bool {
+        let tone = choiceTone ?? optionTone
+        if tone == "danger" || tone == "warning" { return true }
+        if tone == "default" || tone == "accent" || tone == "success" { return false }
+        if anyOptionHasTone { return false }
+        return resolve(value: value) == .all
     }
 }
 
@@ -194,8 +220,7 @@ public struct ComposerSelectionPartition: Sendable, Equatable {
                 options: [.regularExpression, .caseInsensitive]
             ).trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        var cleaned = strippedSuffix
-        for pattern in [
+        let wrapperPatterns = [
             #"^custom_provider:magpie/"#,
             #"^custom_provider:[^/]+/"#,
             #"^magpie/"#,
@@ -203,26 +228,38 @@ public struct ComposerSelectionPartition: Sendable, Equatable {
             #"^group/"#,
             #"^aa-[a-z0-9._-]+/"#,
             #"^aa-[a-z0-9._-]+~"#,
-        ] {
-            let next = cleaned.replacingOccurrences(
-                of: pattern,
-                with: "",
-                options: [.regularExpression, .caseInsensitive]
-            )
-            if next != cleaned {
-                cleaned = next
-                break
+        ]
+        var cleaned = strippedSuffix
+        for _ in 0..<4 {
+            var changed = false
+            for pattern in wrapperPatterns {
+                let next = cleaned.replacingOccurrences(
+                    of: pattern,
+                    with: "",
+                    options: [.regularExpression, .caseInsensitive]
+                )
+                if next != cleaned {
+                    cleaned = next
+                    changed = true
+                }
             }
+            if !changed { break }
         }
         return cleaned
     }
 
-    public static func displayLabel(for sel: AAPSelection) -> String {
+    public static func displayLabel(for sel: AAPSelection, emptyFallback: String? = nil) -> String {
         if let opt = currentOption(for: sel), !opt.label.isEmpty {
             return opt.label
         }
         let raw = currentStringValue(for: sel)
-        return raw.isEmpty ? sel.label : raw
+        if !raw.isEmpty {
+            if raw == "default" && isModelSelection(sel) {
+                return emptyFallback ?? "默认模型"
+            }
+            return raw
+        }
+        return emptyFallback ?? (isModelSelection(sel) ? "默认模型" : "—")
     }
 
     /// Backwards-compatible alias for `displayLabel(for:)`.
@@ -259,7 +296,7 @@ public struct ComposerSelectionPartition: Sendable, Equatable {
                 modelText = Self.cleanModelName(cur.label)
             } else {
                 let raw = Self.currentStringValue(for: model)
-                modelText = raw.isEmpty ? defaultModelLabel : Self.cleanModelName(raw)
+                modelText = (raw.isEmpty || raw == "default") ? defaultModelLabel : Self.cleanModelName(raw)
             }
         } else {
             modelText = agentLabel
@@ -279,7 +316,20 @@ public struct ComposerSelectionPartition: Sendable, Equatable {
 
     public var activeModeLevel: ComposerModeLevel? {
         guard let mode else { return nil }
-        return ComposerModeLevel.resolve(value: Self.currentStringValue(for: mode))
+        let opt = Self.currentOption(for: mode)
+        return ComposerModeLevel.resolve(value: Self.currentStringValue(for: mode), tone: opt?.tone ?? mode.tone)
+    }
+
+    public static func isModeWarning(_ mode: AAPSelection) -> Bool {
+        let cur = currentStringValue(for: mode)
+        let opt = currentOption(for: mode)
+        let anyTone = (mode.options ?? []).contains(where: { $0.tone != nil })
+        return ComposerModeLevel.isElevatedWarning(
+            value: cur,
+            choiceTone: opt?.tone,
+            optionTone: mode.tone,
+            anyOptionHasTone: anyTone
+        )
     }
 
     /// Groups options consecutively by `option.group` (1:1 with Web v3 `Radio` in `config-pickers.tsx`).
@@ -299,13 +349,68 @@ public struct ComposerSelectionPartition: Sendable, Equatable {
 // MARK: - Pre-Session Selection Overrides & Diff (1:1 with `web-v3/lib/workbench/prepared-agent.ts`)
 
 public enum ComposerSelectionDiff {
-    /// Applies persisted / draft user picks onto the agent's reported selections without inventing unsupported values.
+    private static let dependentEffortIDs: Set<String> = ["effort", "reasoning_effort", "thought_level", "thinking"]
+    private static let dependentEffortRoles: Set<String> = ["effort", "thought_level", "reasoning"]
+
+    /// Updates ephemeral `/new` draft picks; changing `model` clears stale dependent effort/thinking picks.
+    public static func applyDraftPick(
+        _ prev: [String: JSONValue],
+        id: String,
+        value: JSONValue,
+        selections: [AAPSelection] = []
+    ) -> [String: JSONValue] {
+        var next = prev
+        next[id] = value
+        let picked = selections.first(where: { $0.id == id })
+        let isModel = picked.map(ComposerSelectionPartition.isModelSelection) ?? (id == "model")
+        if isModel {
+            for key in Array(next.keys) where key != id {
+                let candidate = selections.first(where: { $0.id == key })
+                if dependentEffortIDs.contains(key) || (candidate != nil && dependentEffortRoles.contains(candidate!.role)) {
+                    next.removeValue(forKey: key)
+                }
+            }
+        }
+        return next
+    }
+
+    /// Prunes draft picks whose selection ID disappeared or whose value(s) are no longer offered.
+    public static func pruneDraftPicks(
+        _ picks: [String: JSONValue],
+        against selections: [AAPSelection]
+    ) -> [String: JSONValue] {
+        let byID = Dictionary(uniqueKeysWithValues: selections.map { ($0.id, $0) })
+        var out: [String: JSONValue] = [:]
+        for (id, value) in picks {
+            guard let sel = byID[id], sel.disabled != true else { continue }
+            if sel.kind == "multi" {
+                guard let arr = value.arrayValue else { continue }
+                let allowed = Set((sel.options ?? []).map(\.value))
+                let filtered = arr.compactMap(\.stringValue).filter { allowed.isEmpty || allowed.contains($0) }
+                if !filtered.isEmpty || arr.isEmpty {
+                    out[id] = .array(filtered.map { .string($0) })
+                }
+            } else if sel.kind == "toggle" {
+                if value.boolValue != nil || value.stringValue == "true" || value.stringValue == "false" {
+                    out[id] = value
+                }
+            } else if let str = value.stringValue {
+                let opts = sel.options ?? []
+                if opts.isEmpty || opts.contains(where: { $0.value == str }) {
+                    out[id] = value
+                }
+            }
+        }
+        return out
+    }
+
+    /// Applies draft user picks onto the agent's reported selections without mutating disabled or unsupported values.
     public static func withPicks(
         _ selections: [AAPSelection],
         picks: [String: JSONValue]
     ) -> [AAPSelection] {
         selections.map { sel in
-            guard let picked = picks[sel.id] else { return sel }
+            guard sel.disabled != true, let picked = picks[sel.id] else { return sel }
             var copy = sel
             if sel.kind == "multi" {
                 guard let arr = picked.arrayValue else { return sel }
@@ -343,6 +448,7 @@ public enum ComposerSelectionDiff {
     ) -> [String: JSONValue] {
         var out: [String: JSONValue] = [:]
         for sel in shown {
+            guard sel.disabled != true else { continue }
             let was = baseline.first(where: { $0.id == sel.id })
             let explicit = explicitPicks?[sel.id] != nil
             if sel.kind == "multi" {
@@ -360,7 +466,8 @@ public enum ComposerSelectionDiff {
             } else {
                 let prev = was.map(ComposerSelectionPartition.currentStringValue)
                 let next = ComposerSelectionPartition.currentStringValue(for: sel)
-                if (explicit || was == nil || prev != next), !next.isEmpty {
+                let validEmpty = next.isEmpty && (sel.options ?? []).contains(where: { $0.value == "" })
+                if (explicit || was == nil || prev != next), (!next.isEmpty || validEmpty) {
                     out[sel.id] = .string(next)
                 }
             }

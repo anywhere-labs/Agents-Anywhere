@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import secrets
 import time
@@ -40,6 +41,7 @@ from aa_control.core.models import (
     SessionListPayload,
     WatchDevicesEvent,
 )
+from aa_control.core.push import live_activity_session_hash
 
 PRESENCE_PREFIX = "aa:v3:presence:"
 PRESENCE_ONLINE_ZSET = "aa:v3:presence:index:online"
@@ -59,10 +61,17 @@ OIDC_PROFILE_SYNC_PREFIX = "aa:v3:oidc:synced:"
 PREVIEW_AUTH_CODE_PREFIX = "aa:v3:prvcode:"
 PUSH_READY_KEY = "aa:v3:push:ready"
 PUSH_DELAYED_KEY = "aa:v3:push:delayed"
+PUSH_V2_READY_KEY = "aa:v3:push:v2:ready"
+PUSH_V2_DELAYED_KEY = "aa:v3:push:v2:delayed"
 PUSH_DEAD_KEY = "aa:v3:push:dead"
 PUSH_DEDUP_PREFIX = "aa:v3:push:dedup:"
+PUSH_ENQUEUE_ONCE_PREFIX = "aa:v3:push:enq:"
 LIVE_ACTIVITY_ITEM_PREFIX = "aa:v3:push:la:item:"
 LIVE_ACTIVITY_INDEX_PREFIX = "aa:v3:push:la:idx:"
+LIVE_ACTIVITY_PROGRESS_ALERT_COOLDOWN_PREFIX = "aa:v3:push:la:prog_alert:"
+LIVE_ACTIVITY_DEDUP_PREFIX = "aa:v3:push:la:dedup:"
+LIVE_ACTIVITY_CLIENT_ALERT_PREFIX = "aa:v3:push:la:client_alert:"
+LIVE_ACTIVITY_ENCRYPTED_SET_PREFIX = "aa:v3:push:la:enc:"
 LIVE_ACTIVITY_DEFAULT_TTL_SECONDS = 8 * 3600
 ANALYTICS_CACHE_PREFIX = "aa:v3:analytics:cache:"
 ANALYTICS_RECENT_TZ_KEY = "aa:v3:analytics:recent_tzs"
@@ -79,6 +88,193 @@ if redis.call("get", KEYS[1]) == ARGV[1] then
 else
     return 0
 end
+"""
+
+_DELETE_LIVE_ACTIVITY_IF_EQUAL_LUA = """
+if KEYS[3] ~= "" and ARGV[3] ~= "" then
+    local t = redis.call("type", KEYS[3]).ok
+    if t ~= "none" and t ~= "list" then
+        return redis.error_reply("WRONGTYPE push ready queue")
+    end
+end
+if redis.call("get", KEYS[1]) == ARGV[1] then
+    if KEYS[5] ~= "" and ARGV[4] == "1" and redis.call("scard", KEYS[5]) > 0 then
+        return -1
+    end
+    redis.call("del", KEYS[1])
+    if KEYS[2] ~= "" then
+        redis.call("srem", KEYS[2], ARGV[2])
+    end
+    if KEYS[5] ~= "" then
+        redis.call("srem", KEYS[5], ARGV[2])
+    end
+    if KEYS[4] ~= "" then
+        redis.call("del", KEYS[4])
+    end
+    if KEYS[3] ~= "" and ARGV[3] ~= "" then
+        redis.call("rpush", KEYS[3], ARGV[3])
+    end
+    return 1
+end
+return 0
+"""
+
+_UPSERT_LIVE_ACTIVITY_LUA = """
+local cur = redis.call("get", KEYS[1])
+if ARGV[1] == "" then
+    if cur ~= false then
+        return 0
+    end
+else
+    if cur ~= ARGV[1] then
+        return 0
+    end
+end
+local ttl = tonumber(ARGV[4])
+local aid = ARGV[5]
+local is_enc = ARGV[6] == "1"
+if KEYS[6] ~= "" and KEYS[6] ~= KEYS[2] then
+    redis.call("srem", KEYS[6], aid)
+end
+local rec_json = ARGV[2]
+local target_idx = KEYS[3]
+if is_enc then
+    if KEYS[2] ~= "" then
+        redis.call("sadd", KEYS[2], aid)
+        redis.call("expire", KEYS[2], ttl)
+    end
+else
+    if KEYS[2] ~= "" then
+        redis.call("srem", KEYS[2], aid)
+        if ARGV[3] ~= "" and redis.call("scard", KEYS[2]) > 0 then
+            rec_json = ARGV[3]
+            target_idx = KEYS[4]
+        end
+    end
+end
+redis.call("set", KEYS[1], rec_json, "EX", ttl)
+if target_idx ~= "" then
+    redis.call("sadd", target_idx, aid)
+    redis.call("expire", target_idx, ttl)
+end
+if KEYS[5] ~= "" and KEYS[5] ~= target_idx then
+    redis.call("srem", KEYS[5], aid)
+end
+for i = 7, #KEYS do
+    if KEYS[i] ~= "" then
+        redis.call("del", KEYS[i])
+    end
+end
+return 1
+"""
+
+_CAS_UPDATE_LIVE_ACTIVITY_LUA = """
+if KEYS[4] ~= "" and ARGV[5] ~= "" then
+    local t = redis.call("type", KEYS[4]).ok
+    if t ~= "none" and t ~= "list" then
+        return redis.error_reply("WRONGTYPE push ready queue")
+    end
+end
+if KEYS[6] ~= "" and ARGV[8] ~= "" and ARGV[8] ~= "__CLEAR__" then
+    local ct = redis.call("type", KEYS[6]).ok
+    if ct ~= "none" and ct ~= "string" then
+        return redis.error_reply("WRONGTYPE client alert key")
+    end
+end
+if redis.call("get", KEYS[1]) == ARGV[1] then
+    if KEYS[7] ~= "" and ARGV[11] == "1" and redis.call("scard", KEYS[7]) > 0 then
+        return -1
+    end
+    redis.call("set", KEYS[1], ARGV[2], "EX", tonumber(ARGV[3]))
+    if KEYS[2] ~= "" and KEYS[2] ~= KEYS[3] then
+        redis.call("srem", KEYS[2], ARGV[4])
+    end
+    if KEYS[3] ~= "" then
+        redis.call("sadd", KEYS[3], ARGV[4])
+        redis.call("expire", KEYS[3], tonumber(ARGV[3]))
+    end
+    if KEYS[7] ~= "" and ARGV[12] == "1" then
+        redis.call("sadd", KEYS[7], ARGV[4])
+        redis.call("expire", KEYS[7], tonumber(ARGV[3]))
+    end
+    local result_code = 1
+    local job_to_push = ARGV[5]
+    if KEYS[6] ~= "" and ARGV[8] ~= "" then
+        if ARGV[8] == "__CLEAR__" then
+            redis.call("del", KEYS[6])
+        elseif redis.call("get", KEYS[6]) == ARGV[8] then
+            result_code = 2
+            if ARGV[9] ~= "" then
+                job_to_push = ARGV[9]
+            end
+        elseif tonumber(ARGV[10]) > 0 then
+            redis.call("set", KEYS[6], ARGV[8], "EX", tonumber(ARGV[10]))
+        end
+    end
+    if KEYS[4] ~= "" and job_to_push ~= "" then
+        redis.call("rpush", KEYS[4], job_to_push)
+    end
+    if KEYS[5] ~= "" and tonumber(ARGV[6]) > 0 then
+        local dval = ARGV[7]
+        if dval == "" then
+            dval = "1"
+        end
+        redis.call("set", KEYS[5], dval, "EX", tonumber(ARGV[6]))
+    end
+    return result_code
+end
+return 0
+"""
+
+_ENQUEUE_PUSH_JOB_CHECKED_LUA = """
+local t = redis.call("type", KEYS[1]).ok
+if t ~= "none" and t ~= "list" then
+    return redis.error_reply("WRONGTYPE push ready queue")
+end
+if KEYS[2] ~= "" and ARGV[2] ~= "" and redis.call("scard", KEYS[2]) > 0 then
+    redis.call("rpush", KEYS[1], ARGV[2])
+    return 2
+end
+redis.call("rpush", KEYS[1], ARGV[1])
+return 1
+"""
+
+_ENQUEUE_PUSH_JOB_ONCE_LUA = """
+local t = redis.call("type", KEYS[1]).ok
+if t ~= "none" and t ~= "list" then
+    return redis.error_reply("WRONGTYPE push ready queue")
+end
+if redis.call("set", KEYS[2], "1", "NX", "EX", tonumber(ARGV[2])) then
+    redis.call("rpush", KEYS[1], ARGV[1])
+    return 1
+end
+return 0
+"""
+
+_SCHEDULE_PUSH_RETRY_ONCE_LUA = """
+local t = redis.call("type", KEYS[1]).ok
+if t ~= "none" and t ~= "zset" then
+    return redis.error_reply("WRONGTYPE push delayed queue")
+end
+if redis.call("set", KEYS[2], "1", "NX", "EX", tonumber(ARGV[3])) then
+    redis.call("zadd", KEYS[1], tonumber(ARGV[2]), ARGV[1])
+    return 1
+end
+return 0
+"""
+
+_SREM_IF_ITEM_ABSENT_LUA = """
+if redis.call("exists", KEYS[1]) == 0 then
+    return redis.call("srem", KEYS[2], ARGV[1])
+end
+return 0
+"""
+
+_SREM_IF_ITEM_EQUAL_LUA = """
+if redis.call("get", KEYS[1]) == ARGV[2] then
+    return redis.call("srem", KEYS[2], ARGV[1])
+end
+return 0
 """
 
 _EXTEND_LOCK_LUA = """
@@ -1379,15 +1575,80 @@ class RedisControlStore:
     # Push notification queue & delayed retry ZSET
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _push_ready_key_for_job(job: dict[str, Any]) -> str:
+        return PUSH_V2_READY_KEY if int(job.get("schema_version") or 1) >= 2 else PUSH_READY_KEY
+
+    @staticmethod
+    def _push_delayed_key_for_job(job: dict[str, Any]) -> str:
+        return PUSH_V2_DELAYED_KEY if int(job.get("schema_version") or 1) >= 2 else PUSH_DELAYED_KEY
+
     async def enqueue_push_job(self, job: dict[str, Any]) -> None:
-        await self._redis.rpush(PUSH_READY_KEY, json.dumps(job))
+        await self._redis.rpush(self._push_ready_key_for_job(job), json.dumps(job))
+
+    async def enqueue_push_job_checked(
+        self,
+        job: dict[str, Any],
+        *,
+        user_id: str,
+        device_id: str,
+        encrypted_fallback_job: dict[str, Any] | None = None,
+    ) -> int:
+        """Atomically enqueue `job`, switching to `encrypted_fallback_job` if an encrypted Live Activity exists on commit.
+
+        Returns `1` if `job` was enqueued, or `2` if `encrypted_fallback_job` was substituted at commit time.
+        """
+        if encrypted_fallback_job is None or not user_id or not device_id:
+            await self.enqueue_push_job(job)
+            return 1
+        await self._prune_dead_encrypted_set_members(user_id=user_id, device_id=device_id)
+        ready_key = self._push_ready_key_for_job(job)
+        enc_set_key = self._live_activity_encrypted_set_key(user_id, device_id)
+        return int(
+            await self._redis.eval(
+                _ENQUEUE_PUSH_JOB_CHECKED_LUA,
+                2,
+                ready_key,
+                enc_set_key,
+                json.dumps(job),
+                json.dumps(encrypted_fallback_job),
+            )
+            or 1
+        )
+
+    async def enqueue_push_job_once(self, job: dict[str, Any], *, ttl_seconds: int = 300) -> bool:
+        """Atomically enqueue a push job at most once per `job_id` (prevents duplicate fallback on response drop)."""
+        job_id = str(job.get("job_id") or "").strip()
+        if not job_id:
+            await self.enqueue_push_job(job)
+            return True
+        ready_key = self._push_ready_key_for_job(job)
+        guard_key = f"{PUSH_ENQUEUE_ONCE_PREFIX}{job_id}"
+        enqueued = int(
+            await self._redis.eval(
+                _ENQUEUE_PUSH_JOB_ONCE_LUA,
+                2,
+                ready_key,
+                guard_key,
+                json.dumps(job),
+                str(max(30, int(ttl_seconds))),
+            )
+            or 0
+        )
+        return enqueued > 0
+
+    async def requeue_push_job_front(self, job: dict[str, Any]) -> None:
+        """Push an interrupted in-flight job back onto the front of its ready list for recovery."""
+        await self._redis.lpush(self._push_ready_key_for_job(job), json.dumps(job))
 
     async def pop_push_job(self, *, timeout: float = 0.0) -> dict[str, Any] | None:
         if timeout > 0:
-            res = await self._redis.blpop(PUSH_READY_KEY, timeout=timeout)
+            res = await self._redis.blpop([PUSH_V2_READY_KEY, PUSH_READY_KEY], timeout=timeout)
             raw = res[1] if res else None
         else:
-            raw = await self._redis.lpop(PUSH_READY_KEY)
+            raw = await self._redis.lpop(PUSH_V2_READY_KEY)
+            if raw is None:
+                raw = await self._redis.lpop(PUSH_READY_KEY)
         if raw is None:
             return None
         if isinstance(raw, bytes):
@@ -1395,27 +1656,73 @@ class RedisControlStore:
         return json.loads(raw)
 
     async def schedule_push_retry(self, job: dict[str, Any], *, deliver_at_unix: float) -> None:
-        await self._redis.zadd(PUSH_DELAYED_KEY, {json.dumps(job): deliver_at_unix})
+        await self._redis.zadd(self._push_delayed_key_for_job(job), {json.dumps(job): deliver_at_unix})
 
-    async def promote_due_push_retries(self, *, now_unix: float | None = None, batch_size: int = 200) -> int:
+    async def schedule_push_retry_once(
+        self,
+        job: dict[str, Any],
+        *,
+        deliver_at_unix: float,
+        dedup_id: str | None = None,
+        ttl_seconds: int = 86_400,
+    ) -> bool:
+        """Atomically schedule a delayed retry/end job at most once per `dedup_id` (defaults to `job_id`).
+
+        Prevents duplicate delayed entries or `Retry-After` bypasses if a previous `ZADD` committed on Redis
+        before its response was dropped or the worker task was cancelled.
+        """
+        key_id = str(dedup_id or job.get("job_id") or "").strip()
+        if not key_id:
+            await self.schedule_push_retry(job, deliver_at_unix=deliver_at_unix)
+            return True
+        delayed_key = self._push_delayed_key_for_job(job)
+        marker_key = f"{PUSH_ENQUEUE_ONCE_PREFIX}retry:{key_id}"
+        scheduled = int(
+            await self._redis.eval(
+                _SCHEDULE_PUSH_RETRY_ONCE_LUA,
+                2,
+                delayed_key,
+                marker_key,
+                json.dumps(job),
+                str(float(deliver_at_unix)),
+                str(max(60, int(ttl_seconds))),
+            )
+            or 0
+        )
+        return scheduled > 0
+
+    async def promote_due_push_retries(
+        self,
+        *,
+        now_unix: float | None = None,
+        batch_size: int = 200,
+        include_v1: bool = True,
+        include_v2: bool = True,
+    ) -> int:
         now = now_unix if now_unix is not None else time.time()
         limit = max(1, batch_size)
         promoted = 0
-        while True:
-            moved = int(
-                await self._redis.eval(
-                    _PROMOTE_DUE_PUSH_LUA,
-                    2,
-                    PUSH_DELAYED_KEY,
-                    PUSH_READY_KEY,
-                    str(now),
-                    str(limit),
+        queues: list[tuple[str, str]] = []
+        if include_v2:
+            queues.append((PUSH_V2_DELAYED_KEY, PUSH_V2_READY_KEY))
+        if include_v1:
+            queues.append((PUSH_DELAYED_KEY, PUSH_READY_KEY))
+        for delayed_key, ready_key in queues:
+            while True:
+                moved = int(
+                    await self._redis.eval(
+                        _PROMOTE_DUE_PUSH_LUA,
+                        2,
+                        delayed_key,
+                        ready_key,
+                        str(now),
+                        str(limit),
+                    )
+                    or 0
                 )
-                or 0
-            )
-            promoted += moved
-            if moved < limit:
-                break
+                promoted += moved
+                if moved < limit:
+                    break
         return promoted
 
     async def record_dead_push_job(self, job: dict[str, Any]) -> None:
@@ -1424,8 +1731,8 @@ class RedisControlStore:
 
     async def push_queue_lengths(self) -> dict[str, int]:
         return {
-            "ready": int(await self._redis.llen(PUSH_READY_KEY)),
-            "delayed": int(await self._redis.zcard(PUSH_DELAYED_KEY)),
+            "ready": int(await self._redis.llen(PUSH_READY_KEY)) + int(await self._redis.llen(PUSH_V2_READY_KEY)),
+            "delayed": int(await self._redis.zcard(PUSH_DELAYED_KEY)) + int(await self._redis.zcard(PUSH_V2_DELAYED_KEY)),
             "dead": int(await self._redis.llen(PUSH_DEAD_KEY)),
         }
 
@@ -1453,59 +1760,585 @@ class RedisControlStore:
     def _live_activity_index_key(user_id: str, device_id: str, session_key: str) -> str:
         return f"{LIVE_ACTIVITY_INDEX_PREFIX}{user_id}:{device_id}:{session_key}"
 
+    @staticmethod
+    def _live_activity_encrypted_set_key(user_id: str, device_id: str) -> str:
+        return f"{LIVE_ACTIVITY_ENCRYPTED_SET_PREFIX}{user_id}:{device_id}"
+
+    @staticmethod
+    def _live_activity_progress_alert_cooldown_key(user_id: str, activity_id: str) -> str:
+        return f"{LIVE_ACTIVITY_PROGRESS_ALERT_COOLDOWN_PREFIX}{user_id}:{activity_id}"
+
+    @staticmethod
+    def _live_activity_dedup_key(dedup_key: str) -> str:
+        return f"{LIVE_ACTIVITY_DEDUP_PREFIX}{dedup_key}"
+
+    @staticmethod
+    def _live_activity_client_alert_key(
+        user_id: str,
+        client_id: str,
+        device_id: str,
+        session_key: str,
+    ) -> str:
+        raw = f"{user_id}:{client_id}:{device_id}:{session_key}"
+        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+        return f"{LIVE_ACTIVITY_CLIENT_ALERT_PREFIX}{digest}"
+
+    async def clear_live_activity_client_alert(
+        self,
+        *,
+        user_id: str,
+        client_id: str,
+        device_id: str,
+        session_id: str | None = None,
+    ) -> None:
+        """Clear short-window per-client Live Activity alert arbitration state on fresh registration."""
+        keys = [self._live_activity_client_alert_key(user_id, client_id, device_id, "*")]
+        if session_id:
+            keys.append(self._live_activity_client_alert_key(user_id, client_id, device_id, session_id))
+        await self._redis.delete(*keys)
+
+    async def get_live_activity_dedup(self, dedup_key: str) -> dict[str, Any] | str | None:
+        """Read-only lookup for a short-window per-Live-Activity deduplication record.
+
+        Returns a parsed dict for versioned records, `"1"` for legacy markers during rolling upgrades, or `None`.
+        """
+        raw = await self._redis.get(self._live_activity_dedup_key(dedup_key))
+        if raw is None:
+            return None
+        text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+        if text.startswith("{"):
+            try:
+                parsed = json.loads(text)
+                if isinstance(parsed, dict):
+                    return parsed
+            except ValueError:
+                return None
+        return text
+
+    async def has_live_activity_dedup(self, dedup_key: str) -> bool:
+        """Read-only check whether a short-window per-Live-Activity deduplication key is active."""
+        return bool(await self._redis.exists(self._live_activity_dedup_key(dedup_key)))
+
+    async def claim_live_activity_dedup(
+        self,
+        dedup_key: str,
+        *,
+        ttl_seconds: int,
+        value: dict[str, Any] | str = "1",
+    ) -> bool:
+        """Atomically claim a short-window per-Live-Activity deduplication key."""
+        if ttl_seconds <= 0:
+            return True
+        stored = json.dumps(value) if isinstance(value, dict) else str(value)
+        claimed = await self._redis.set(
+            self._live_activity_dedup_key(dedup_key),
+            stored,
+            nx=True,
+            ex=ttl_seconds,
+        )
+        return bool(claimed)
+
+    async def get_live_activity(self, *, user_id: str, activity_id: str) -> dict[str, Any] | None:
+        raw = await self._redis.get(self._live_activity_item_key(user_id, activity_id))
+        if raw is None:
+            return None
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8")
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            return None
+        return parsed if isinstance(parsed, dict) else None
+
+    async def claim_live_activity_progress_alert_cooldown(
+        self,
+        *,
+        user_id: str,
+        activity_id: str,
+        ttl_seconds: int,
+    ) -> bool:
+        """Atomically claim a per-activity cooldown for silent progress alert expansions."""
+        if ttl_seconds <= 0:
+            return True
+        claimed = await self._redis.set(
+            self._live_activity_progress_alert_cooldown_key(user_id, activity_id),
+            "1",
+            nx=True,
+            ex=ttl_seconds,
+        )
+        return bool(claimed)
+
+    @staticmethod
+    def _live_activity_session_index_token(record: dict[str, Any]) -> str:
+        """Compute the Redis index session token (`*`, plaintext `session_id`, or irreversible `h:<digest>`)."""
+        if record.get("encrypted"):
+            return "*"
+        sess = record.get("session_id")
+        if isinstance(sess, str) and sess:
+            return sess
+        sess_hash = record.get("session_id_hash")
+        if isinstance(sess_hash, str) and sess_hash:
+            return f"h:{sess_hash}"
+        return "*"
+
+    async def _prune_dead_encrypted_set_members(self, *, user_id: str, device_id: str) -> None:
+        """Atomically prune TTL-expired activity IDs from the per-device encrypted set before commit checks."""
+        enc_set_key = self._live_activity_encrypted_set_key(user_id, device_id)
+        members = await self._redis.smembers(enc_set_key)
+        for raw_member in members or ():
+            aid = raw_member.decode("utf-8") if isinstance(raw_member, bytes) else str(raw_member)
+            item_key = self._live_activity_item_key(user_id, aid)
+            await self._redis.eval(_SREM_IF_ITEM_ABSENT_LUA, 2, item_key, enc_set_key, aid)
+
     async def upsert_live_activity(
         self,
         *,
         user_id: str,
         activity_id: str,
         record: dict[str, Any],
+        scrubbed_record: dict[str, Any] | None = None,
         ttl_seconds: int = LIVE_ACTIVITY_DEFAULT_TTL_SECONDS,
+        clear_alert_session_id: str | None = None,
     ) -> int:
+        """Atomically persist a Live Activity, update indexes, enforce sibling-encrypted scrubbing, and clear alert keys.
+
+        When `scrubbed_record` is supplied for a normal-mode registration, the Lua transaction atomically checks
+        the device's encrypted-activity set at commit time and writes `scrubbed_record` instead of `record` if an
+        encrypted sibling registered concurrently (zero plaintext race window).
+        """
         ttl = max(60, min(ttl_seconds, 12 * 3600))
         item_key = self._live_activity_item_key(user_id, activity_id)
-        existing_raw = await self._redis.get(item_key)
-        if existing_raw is not None:
-            if isinstance(existing_raw, bytes):
-                existing_raw = existing_raw.decode("utf-8")
-            try:
-                prev = json.loads(existing_raw)
-                prev_dev = str(prev.get("device_id") or "")
-                prev_sess_key = "*" if (prev.get("encrypted") or not prev.get("session_id")) else str(prev["session_id"])
-                new_dev = str(record.get("device_id") or "")
-                new_sess_key = "*" if (record.get("encrypted") or not record.get("session_id")) else str(record["session_id"])
-                if prev_dev and (prev_dev != new_dev or prev_sess_key != new_sess_key):
-                    await self._redis.srem(self._live_activity_index_key(user_id, prev_dev, prev_sess_key), activity_id)
-            except (ValueError, TypeError):
-                pass
-
         device_id = str(record["device_id"])
-        session_key = "*" if (record.get("encrypted") or not record.get("session_id")) else str(record["session_id"])
-        idx_key = self._live_activity_index_key(user_id, device_id, session_key)
+        enc_set_key = self._live_activity_encrypted_set_key(user_id, device_id)
+        is_enc = bool(record.get("encrypted"))
 
-        pipe = self._redis.pipeline()
-        pipe.set(item_key, json.dumps(record), ex=ttl)
-        pipe.sadd(idx_key, activity_id)
-        pipe.expire(idx_key, ttl)
-        await pipe.execute()
-        return ttl
+        if not is_enc and scrubbed_record is not None:
+            await self._prune_dead_encrypted_set_members(user_id=user_id, device_id=device_id)
+
+        plain_sess_key = self._live_activity_session_index_token(record)
+        plain_idx_key = self._live_activity_index_key(user_id, device_id, plain_sess_key)
+        scrubbed_idx_key = (
+            self._live_activity_index_key(
+                user_id,
+                device_id,
+                self._live_activity_session_index_token(scrubbed_record),
+            )
+            if scrubbed_record is not None
+            else ""
+        )
+        plain_json = json.dumps(record)
+        scrubbed_json = json.dumps(scrubbed_record) if scrubbed_record is not None else ""
+
+        client_id = str(record.get("client_id") or "").strip()
+        base_alert_keys: set[str] = set()
+        if client_id and device_id:
+            base_alert_keys.add(self._live_activity_client_alert_key(user_id, client_id, device_id, "*"))
+            eff_sess = clear_alert_session_id or (
+                str(record["session_id"]) if isinstance(record.get("session_id"), str) and record.get("session_id") else None
+            )
+            if eff_sess:
+                base_alert_keys.add(self._live_activity_client_alert_key(user_id, client_id, device_id, eff_sess))
+
+        for _attempt in range(5):
+            existing_raw = await self._redis.get(item_key)
+            expected_raw_str = ""
+            stale_idx_key = ""
+            stale_enc_set_key = ""
+            alert_keys_to_clear = set(base_alert_keys)
+
+            if existing_raw is not None:
+                expected_raw_str = (
+                    existing_raw.decode("utf-8") if isinstance(existing_raw, bytes) else str(existing_raw)
+                )
+                try:
+                    prev = json.loads(expected_raw_str)
+                    prev_dev = str(prev.get("device_id") or "")
+                    prev_sess_key = self._live_activity_session_index_token(prev)
+                    if prev_dev:
+                        stale_idx_key = self._live_activity_index_key(user_id, prev_dev, prev_sess_key)
+                        if prev_dev != device_id:
+                            stale_enc_set_key = self._live_activity_encrypted_set_key(user_id, prev_dev)
+                    prev_cid = str(prev.get("client_id") or "").strip()
+                    if prev_cid and prev_dev:
+                        alert_keys_to_clear.add(self._live_activity_client_alert_key(user_id, prev_cid, prev_dev, "*"))
+                        if isinstance(prev.get("session_id"), str) and prev["session_id"]:
+                            alert_keys_to_clear.add(
+                                self._live_activity_client_alert_key(user_id, prev_cid, prev_dev, str(prev["session_id"]))
+                            )
+                except (ValueError, TypeError):
+                    pass
+
+            keys = [
+                item_key,
+                enc_set_key,
+                plain_idx_key,
+                scrubbed_idx_key,
+                stale_idx_key,
+                stale_enc_set_key,
+                *sorted(alert_keys_to_clear),
+            ]
+            committed = int(
+                await self._redis.eval(
+                    _UPSERT_LIVE_ACTIVITY_LUA,
+                    len(keys),
+                    *keys,
+                    expected_raw_str,
+                    plain_json,
+                    scrubbed_json,
+                    str(ttl),
+                    activity_id,
+                    "1" if is_enc else "0",
+                )
+                or 0
+            )
+            if committed > 0:
+                return ttl
+        raise RuntimeError(f"concurrent modification prevented upserting live activity {activity_id}")
 
     async def delete_live_activity(self, *, user_id: str, activity_id: str) -> bool:
+        """Atomically delete a Live Activity bound to its `registration_id` (or legacy token+device).
+
+        Survives concurrent in-turn content updates (`progress` changing `activity_version`) while never wiping
+        a freshly re-registered activity with a new `registration_id`.
+        """
+        item_key = self._live_activity_item_key(user_id, activity_id)
+        orig_reg_id: str | None = None
+        orig_token: str | None = None
+        orig_device: str | None = None
+        for attempt in range(5):
+            raw = await self._redis.get(item_key)
+            if raw is None:
+                return False
+            raw_str = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+            idx_key = ""
+            enc_set_key = ""
+            try:
+                rec = json.loads(raw_str)
+                if isinstance(rec, dict):
+                    cur_reg_id = str(rec.get("registration_id") or "")
+                    cur_token = str(rec.get("push_token") or "")
+                    cur_device = str(rec.get("device_id") or "")
+                    if attempt == 0:
+                        orig_reg_id = cur_reg_id
+                        orig_token = cur_token
+                        orig_device = cur_device
+                    else:
+                        if orig_reg_id:
+                            if cur_reg_id != orig_reg_id:
+                                return False
+                        elif cur_reg_id or cur_token != orig_token or cur_device != orig_device:
+                            return False
+                    session_key = self._live_activity_session_index_token(rec)
+                    if cur_device:
+                        idx_key = self._live_activity_index_key(user_id, cur_device, session_key)
+                        enc_set_key = self._live_activity_encrypted_set_key(user_id, cur_device)
+            except (ValueError, TypeError):
+                if attempt > 0:
+                    return False
+            deleted = int(
+                await self._redis.eval(
+                    _DELETE_LIVE_ACTIVITY_IF_EQUAL_LUA,
+                    5,
+                    item_key,
+                    idx_key,
+                    "",
+                    "",
+                    enc_set_key,
+                    raw_str,
+                    activity_id,
+                    "",
+                    "0",
+                )
+                or 0
+            )
+            if deleted > 0:
+                return True
+        return False
+
+    async def cas_update_live_activity_status(
+        self,
+        *,
+        user_id: str,
+        activity_id: str,
+        expected_push_token: str,
+        expected_version: str | None = None,
+        expected_device_id: str | None = None,
+        expected_session_id: str | None = None,
+        expected_session_id_hash: str | None = None,
+        check_session_id: bool = False,
+        new_record: dict[str, Any],
+        enqueue_job: dict[str, Any] | None = None,
+        silent_enqueue_job: dict[str, Any] | None = None,
+        dedup_key: str | None = None,
+        dedup_value: dict[str, Any] | str | None = None,
+        dedup_ttl_seconds: int = 0,
+        client_alert_scope: tuple[str, str, str] | None = None,
+        client_alert_sig: str | None = None,
+        client_alert_ttl_seconds: int = 0,
+        require_no_encrypted_sibling: bool = False,
+        ttl_seconds: int = LIVE_ACTIVITY_DEFAULT_TTL_SECONDS,
+    ) -> int:
+        """Atomically update a Live Activity record, enqueue its job, write versioned dedup, and arbitrate client alert.
+
+        Returns:
+          - `-1`: Aborted because `require_no_encrypted_sibling=True` and an encrypted sibling appeared concurrently.
+          - `0`: CAS conflict (record vanished or changed).
+          - `1`: Committed with `enqueue_job` (claimed per-client alert right if `client_alert_sig` was provided).
+          - `2`: Committed with `silent_enqueue_job` (another Live Activity/request already alerted this client).
+        """
+        ttl = max(60, min(ttl_seconds, 12 * 3600))
         item_key = self._live_activity_item_key(user_id, activity_id)
         raw = await self._redis.get(item_key)
         if raw is None:
-            return False
-        if isinstance(raw, bytes):
-            raw = raw.decode("utf-8")
+            return 0
+        raw_str = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
         try:
-            rec = json.loads(raw)
-            device_id = str(rec.get("device_id") or "")
-            session_key = "*" if (rec.get("encrypted") or not rec.get("session_id")) else str(rec["session_id"])
-            if device_id:
-                await self._redis.srem(self._live_activity_index_key(user_id, device_id, session_key), activity_id)
-        except (ValueError, TypeError):
-            pass
-        deleted = await self._redis.delete(item_key)
-        return bool(deleted)
+            cur = json.loads(raw_str)
+        except ValueError:
+            return 0
+        if not isinstance(cur, dict):
+            return 0
+        if str(cur.get("push_token") or "") != expected_push_token:
+            return 0
+        if expected_device_id is not None and str(cur.get("device_id") or "") != expected_device_id:
+            return 0
+        if expected_version is not None and str(cur.get("activity_version") or "") != expected_version:
+            return 0
+        if check_session_id and (
+            (cur.get("session_id") or None) != (expected_session_id or None)
+            or (cur.get("session_id_hash") or None) != (expected_session_id_hash or None)
+        ):
+            return 0
+
+        old_dev = str(cur.get("device_id") or "")
+        old_sess_key = self._live_activity_session_index_token(cur)
+        old_idx_key = self._live_activity_index_key(user_id, old_dev, old_sess_key) if old_dev else ""
+
+        new_dev = str(new_record.get("device_id") or "")
+        new_sess_key = self._live_activity_session_index_token(new_record)
+        new_idx_key = self._live_activity_index_key(user_id, new_dev, new_sess_key) if new_dev else ""
+        enc_set_key = self._live_activity_encrypted_set_key(user_id, new_dev) if new_dev else ""
+        if require_no_encrypted_sibling and new_dev:
+            await self._prune_dead_encrypted_set_members(user_id=user_id, device_id=new_dev)
+
+        queue_key = self._push_ready_key_for_job(enqueue_job) if enqueue_job is not None else ""
+        job_json = json.dumps(enqueue_job) if enqueue_job is not None else ""
+        silent_job_json = json.dumps(silent_enqueue_job) if silent_enqueue_job is not None else ""
+        redis_dedup_key = self._live_activity_dedup_key(dedup_key) if (dedup_key and dedup_ttl_seconds > 0) else ""
+        dedup_val_str = (
+            json.dumps(dedup_value)
+            if isinstance(dedup_value, dict)
+            else (str(dedup_value) if dedup_value is not None else "1")
+        )
+        client_alert_key = ""
+        if client_alert_scope is not None and client_alert_sig:
+            scope_cid, scope_dev, scope_sess = client_alert_scope
+            if scope_cid and scope_dev:
+                client_alert_key = self._live_activity_client_alert_key(
+                    user_id,
+                    scope_cid,
+                    scope_dev,
+                    scope_sess or "*",
+                )
+
+        return int(
+            await self._redis.eval(
+                _CAS_UPDATE_LIVE_ACTIVITY_LUA,
+                7,
+                item_key,
+                old_idx_key,
+                new_idx_key,
+                queue_key,
+                redis_dedup_key,
+                client_alert_key,
+                enc_set_key,
+                raw_str,
+                json.dumps(new_record),
+                str(ttl),
+                activity_id,
+                job_json,
+                str(max(0, int(dedup_ttl_seconds))),
+                dedup_val_str,
+                client_alert_sig or "",
+                silent_job_json,
+                str(max(0, int(client_alert_ttl_seconds))),
+                "1" if require_no_encrypted_sibling else "0",
+                "1" if bool(new_record.get("encrypted")) else "0",
+            )
+            or 0
+        )
+
+    async def cas_update_live_activity(
+        self,
+        *,
+        user_id: str,
+        activity_id: str,
+        expected_push_token: str,
+        expected_version: str | None = None,
+        expected_device_id: str | None = None,
+        expected_session_id: str | None = None,
+        expected_session_id_hash: str | None = None,
+        check_session_id: bool = False,
+        new_record: dict[str, Any],
+        enqueue_job: dict[str, Any] | None = None,
+        silent_enqueue_job: dict[str, Any] | None = None,
+        dedup_key: str | None = None,
+        dedup_value: dict[str, Any] | str | None = None,
+        dedup_ttl_seconds: int = 0,
+        client_alert_scope: tuple[str, str, str] | None = None,
+        client_alert_sig: str | None = None,
+        client_alert_ttl_seconds: int = 0,
+        ttl_seconds: int = LIVE_ACTIVITY_DEFAULT_TTL_SECONDS,
+    ) -> bool:
+        """Atomically update a Live Activity record (boolean wrapper over `cas_update_live_activity_status`)."""
+        return (
+            await self.cas_update_live_activity_status(
+                user_id=user_id,
+                activity_id=activity_id,
+                expected_push_token=expected_push_token,
+                expected_version=expected_version,
+                expected_device_id=expected_device_id,
+                expected_session_id=expected_session_id,
+                expected_session_id_hash=expected_session_id_hash,
+                check_session_id=check_session_id,
+                new_record=new_record,
+                enqueue_job=enqueue_job,
+                silent_enqueue_job=silent_enqueue_job,
+                dedup_key=dedup_key,
+                dedup_value=dedup_value,
+                dedup_ttl_seconds=dedup_ttl_seconds,
+                client_alert_scope=client_alert_scope,
+                client_alert_sig=client_alert_sig,
+                client_alert_ttl_seconds=client_alert_ttl_seconds,
+                ttl_seconds=ttl_seconds,
+            )
+            > 0
+        )
+
+    async def delete_live_activity_if_match_status(
+        self,
+        *,
+        user_id: str,
+        activity_id: str,
+        expected_push_token: str | None = None,
+        expected_version: str | None = None,
+        expected_device_id: str | None = None,
+        expected_session_id: str | None = None,
+        expected_session_id_hash: str | None = None,
+        check_session_id: bool = False,
+        enqueue_job: dict[str, Any] | None = None,
+        clear_client_alert_scope: tuple[str, str, str] | None = None,
+        require_no_encrypted_sibling: bool = False,
+    ) -> int:
+        """Atomically delete a Live Activity record on exact match.
+
+        Returns `-1` if `require_no_encrypted_sibling=True` and an encrypted sibling appeared concurrently,
+        `0` on mismatch/absent, or `1` when deleted and enqueued.
+        """
+        item_key = self._live_activity_item_key(user_id, activity_id)
+        raw = await self._redis.get(item_key)
+        if raw is None:
+            return 0
+        raw_str = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+        try:
+            rec = json.loads(raw_str)
+        except ValueError:
+            return 0
+        if not isinstance(rec, dict):
+            return 0
+        if expected_push_token is not None and str(rec.get("push_token") or "") != expected_push_token:
+            return 0
+        if expected_device_id is not None and str(rec.get("device_id") or "") != expected_device_id:
+            return 0
+        if expected_version is not None and str(rec.get("activity_version") or "") != expected_version:
+            return 0
+        if check_session_id and (
+            (rec.get("session_id") or None) != (expected_session_id or None)
+            or (rec.get("session_id_hash") or None) != (expected_session_id_hash or None)
+        ):
+            return 0
+        device_id = str(rec.get("device_id") or "")
+        session_key = self._live_activity_session_index_token(rec)
+        idx_key = self._live_activity_index_key(user_id, device_id, session_key) if device_id else ""
+        enc_set_key = self._live_activity_encrypted_set_key(user_id, device_id) if device_id else ""
+        if require_no_encrypted_sibling and device_id:
+            await self._prune_dead_encrypted_set_members(user_id=user_id, device_id=device_id)
+        queue_key = self._push_ready_key_for_job(enqueue_job) if enqueue_job is not None else ""
+        job_json = json.dumps(enqueue_job) if enqueue_job is not None else ""
+        client_alert_key = ""
+        if clear_client_alert_scope is not None:
+            scope_cid, scope_dev, scope_sess = clear_client_alert_scope
+            if scope_cid and scope_dev:
+                client_alert_key = self._live_activity_client_alert_key(
+                    user_id,
+                    scope_cid,
+                    scope_dev,
+                    scope_sess or "*",
+                )
+        return int(
+            await self._redis.eval(
+                _DELETE_LIVE_ACTIVITY_IF_EQUAL_LUA,
+                5,
+                item_key,
+                idx_key,
+                queue_key,
+                client_alert_key,
+                enc_set_key,
+                raw_str,
+                activity_id,
+                job_json,
+                "1" if require_no_encrypted_sibling else "0",
+            )
+            or 0
+        )
+
+    async def delete_live_activity_if_match(
+        self,
+        *,
+        user_id: str,
+        activity_id: str,
+        expected_push_token: str | None = None,
+        expected_version: str | None = None,
+        expected_device_id: str | None = None,
+        expected_session_id: str | None = None,
+        expected_session_id_hash: str | None = None,
+        check_session_id: bool = False,
+        enqueue_job: dict[str, Any] | None = None,
+        clear_client_alert_scope: tuple[str, str, str] | None = None,
+    ) -> bool:
+        """Atomically delete a Live Activity record (and optionally enqueue its push job) only on exact match.
+
+        `expected_version=""` strictly matches legacy records with empty/missing `activity_version`.
+        """
+        return (
+            await self.delete_live_activity_if_match_status(
+                user_id=user_id,
+                activity_id=activity_id,
+                expected_push_token=expected_push_token,
+                expected_version=expected_version,
+                expected_device_id=expected_device_id,
+                expected_session_id=expected_session_id,
+                expected_session_id_hash=expected_session_id_hash,
+                check_session_id=check_session_id,
+                enqueue_job=enqueue_job,
+                clear_client_alert_scope=clear_client_alert_scope,
+            )
+            > 0
+        )
+
+    async def delete_live_activity_if_version(
+        self,
+        *,
+        user_id: str,
+        activity_id: str,
+        expected_version: str,
+    ) -> bool:
+        """Atomically delete a Live Activity record only if its stored `activity_version` matches."""
+        return await self.delete_live_activity_if_match(
+            user_id=user_id,
+            activity_id=activity_id,
+            expected_version=expected_version,
+        )
 
     async def list_live_activities(
         self,
@@ -1517,6 +2350,13 @@ class RedisControlStore:
         index_keys = [self._live_activity_index_key(user_id, device_id, "*")]
         if session_id:
             index_keys.append(self._live_activity_index_key(user_id, device_id, session_id))
+            index_keys.append(
+                self._live_activity_index_key(
+                    user_id,
+                    device_id,
+                    f"h:{live_activity_session_hash(device_id, session_id)}",
+                )
+            )
 
         seen_ids: set[str] = set()
         results: list[dict[str, Any]] = []
@@ -1524,26 +2364,37 @@ class RedisControlStore:
             members = await self._redis.smembers(idx_key)
             if not members:
                 continue
-            stale_ids: list[str] = []
             for raw_member in members:
                 aid = raw_member.decode("utf-8") if isinstance(raw_member, bytes) else str(raw_member)
                 if aid in seen_ids:
                     continue
-                seen_ids.add(aid)
-                raw_item = await self._redis.get(self._live_activity_item_key(user_id, aid))
+                item_key = self._live_activity_item_key(user_id, aid)
+                raw_item = await self._redis.get(item_key)
                 if raw_item is None:
-                    stale_ids.append(aid)
+                    # Atomically prune only if the item is still absent (never delete a concurrently re-created index).
+                    await self._redis.eval(_SREM_IF_ITEM_ABSENT_LUA, 2, item_key, idx_key, aid)
                     continue
-                if isinstance(raw_item, bytes):
-                    raw_item = raw_item.decode("utf-8")
+                raw_str = raw_item.decode("utf-8") if isinstance(raw_item, bytes) else str(raw_item)
                 try:
-                    parsed = json.loads(raw_item)
-                    if isinstance(parsed, dict):
-                        results.append(parsed)
+                    parsed = json.loads(raw_str)
+                    if not isinstance(parsed, dict):
+                        await self._redis.eval(_SREM_IF_ITEM_EQUAL_LUA, 2, item_key, idx_key, aid, raw_str)
+                        continue
+                    # Strictly verify the fetched record still belongs to this (device_id, idx_key) so an
+                    # `activity_id` rebound concurrently between SMEMBERS and GET is never returned under
+                    # the old session's index, and atomic CAS pruning never deletes an A->B->A rebind.
+                    parsed_dev = str(parsed.get("device_id") or "")
+                    parsed_sess_key = self._live_activity_session_index_token(parsed)
+                    if (
+                        parsed_dev != device_id
+                        or self._live_activity_index_key(user_id, parsed_dev, parsed_sess_key) != idx_key
+                    ):
+                        await self._redis.eval(_SREM_IF_ITEM_EQUAL_LUA, 2, item_key, idx_key, aid, raw_str)
+                        continue
+                    seen_ids.add(aid)
+                    results.append(parsed)
                 except ValueError:
-                    stale_ids.append(aid)
-            if stale_ids:
-                await self._redis.srem(idx_key, *stale_ids)
+                    await self._redis.eval(_SREM_IF_ITEM_EQUAL_LUA, 2, item_key, idx_key, aid, raw_str)
         return results
 
     # ------------------------------------------------------------------

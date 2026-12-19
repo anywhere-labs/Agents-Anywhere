@@ -1,6 +1,6 @@
 import type { AapHandler, SlotSummary, SlotsWatchEvent } from "@anywhere-labs/aap";
 
-export const DEFAULT_PROGRESS_PUSH_THROTTLE_MS = 2_500;
+export const DEFAULT_PROGRESS_PUSH_THROTTLE_MS = 1_000;
 const MAX_PROGRESS_DETAIL_CHARS = 120;
 const BARE_FRACTION_RE = /^\d+\s*\/\s*\d+$/;
 
@@ -96,7 +96,7 @@ interface TrackedSession {
 }
 
 export interface SessionProgressWatcherOptions {
-  /** Minimum interval (ms) between emitted checklist progress events per session (default `2500`; `0` disables throttling). */
+  /** Minimum interval (ms) between emitted checklist progress events per session (default `1000`; `0` disables throttling). */
   throttleMs?: number;
   now?: () => number;
   onProgress: (compositeSessionId: string, progress: ChecklistProgressSnapshot) => void;

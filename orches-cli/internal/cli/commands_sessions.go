@@ -558,6 +558,9 @@ func (a *App) cmdSessionsCreate(ctx context.Context, p *parsedArgs, args []strin
 	} else {
 		fmt.Fprintf(a.io.Stdout, "Created %s %s (idempotency_key: %s).\n", agentID, formatSessionTarget(target, a.style), returnedKey)
 	}
+	if link := format.SessionNavLink(target.DeviceID, target.SessionID); link != "" {
+		fmt.Fprintf(a.io.Stdout, "Link: %s\n", link)
+	}
 	if hasPrompt {
 		fmt.Fprintf(a.io.Stdout, "Prompt dispatched. Next: `orches sessions wait %s` or `orches sessions read %s`.\n", cmdRef, cmdRef)
 	} else {
@@ -785,12 +788,16 @@ func (a *App) cmdSessionsSend(ctx context.Context, p *parsedArgs, args []string)
 		return a.emitJSON(out.Mode, out.Tool, out.Data)
 	}
 	if deduplicated {
-		fmt.Fprintf(a.io.Stdout, "Message already delivered (deduplicated) to %s (client_msg_id: %s).\nNext: `orches sessions wait %s` or `orches sessions read %s`.\n",
-			formatSessionTarget(target, a.style), returnedKey, cmdRef, cmdRef)
+		fmt.Fprintf(a.io.Stdout, "Message already delivered (deduplicated) to %s (client_msg_id: %s).\n",
+			formatSessionTarget(target, a.style), returnedKey)
 	} else {
-		fmt.Fprintf(a.io.Stdout, "Sent message to %s (client_msg_id: %s).\nNext: `orches sessions wait %s` or `orches sessions read %s`.\n",
-			formatSessionTarget(target, a.style), returnedKey, cmdRef, cmdRef)
+		fmt.Fprintf(a.io.Stdout, "Sent message to %s (client_msg_id: %s).\n",
+			formatSessionTarget(target, a.style), returnedKey)
 	}
+	if link := format.SessionNavLink(target.DeviceID, target.SessionID); link != "" {
+		fmt.Fprintf(a.io.Stdout, "Link: %s\n", link)
+	}
+	fmt.Fprintf(a.io.Stdout, "Next: `orches sessions wait %s` or `orches sessions read %s`.\n", cmdRef, cmdRef)
 	return mcp.ExitOK
 }
 

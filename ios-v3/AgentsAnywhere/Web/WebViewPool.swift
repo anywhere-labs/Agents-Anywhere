@@ -50,6 +50,10 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
     @ObservationIgnored private var pendingOlderDeliveries: [PendingOlderDelivery] = []
     @ObservationIgnored private var pendingOlderSettleTask: Task<Void, Never>?
     @ObservationIgnored private var pendingOlderRecheckTask: Task<Void, Never>?
+    @ObservationIgnored private var jsNativeScrollActive: Bool = false
+    @ObservationIgnored private var jsNativeTouchHeld: Bool = false
+    @ObservationIgnored private var nativeScrollIdleTask: Task<Void, Never>?
+    @ObservationIgnored private var nativeScrollRecheckTask: Task<Void, Never>?
     @ObservationIgnored private var suppressBottomFollowUntil: CFAbsoluteTime = 0
     @ObservationIgnored private var sendFollowBottomUntil: CFAbsoluteTime = 0
     @ObservationIgnored private var sendFollowHandedOffToJS: Bool = false
@@ -304,6 +308,7 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
         displayLink?.invalidate()
         displayLink = nil
         clearPendingOlderDeliveries()
+        resetNativeScrollActivityState(notifyJS: false)
         cancelScrollToBottomRelay()
         cancelSendFollowToBottom()
         wasAnchoredAtBottomBeforeKeyboardTransition = false
@@ -363,6 +368,7 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
             lastRoute = route
             if !isSameChatRoute {
                 clearPendingOlderDeliveries()
+                resetNativeScrollActivityState(notifyJS: true)
                 cancelScrollToBottomRelay()
                 cancelSendFollowToBottom()
                 wasAnchoredAtBottomBeforeKeyboardTransition = false
@@ -1026,6 +1032,11 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
             if !isReady { isReady = true }
             inFlight = false
             resetHorizontalGestureLock()
+            resetNativeScrollActivityState(notifyJS: false)
+            if shouldDeferOlderPrepend() {
+                let held = (webView?.scrollView.isTracking ?? false) || (webView?.scrollView.isDragging ?? false)
+                syncNativeScrollActiveToJS(true, touchHeld: held)
+            }
             if dynamicBottomInset > 0 {
                 syncDynamicBottomInsetToJS(dynamicBottomInset, suppressIntentMs: 0)
             }
@@ -1066,6 +1077,99 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
         pendingOlderRecheckTask?.cancel()
         pendingOlderRecheckTask = nil
         pendingOlderDeliveries.removeAll()
+    }
+
+    private func resetNativeScrollActivityState(notifyJS: Bool) {
+        nativeScrollIdleTask?.cancel()
+        nativeScrollIdleTask = nil
+        nativeScrollRecheckTask?.cancel()
+        nativeScrollRecheckTask = nil
+        let wasActive = jsNativeScrollActive
+        let wasHeld = jsNativeTouchHeld
+        jsNativeScrollActive = false
+        jsNativeTouchHeld = false
+        if notifyJS, (wasActive || wasHeld), isReady, let wv = webView {
+            wv.evaluateJavaScript(
+                "window.__aaNativeScrollActive=false;window.__aaNativeTouchHeld=false;window.dispatchEvent(new Event('aa:native-scroll-idle'));",
+                completionHandler: nil
+            )
+        }
+    }
+
+    /// Mirrors UIKit drag/deceleration/overscroll activity & finger-held state into WebContent so
+    /// `LazyTurn`/`LazyBlock` defer hydrating unmeasured above-viewport blocks until velocity reaches 0
+    /// and never force-flush while the user holds their finger stationary on screen.
+    private func syncNativeScrollActiveToJS(_ active: Bool, touchHeld: Bool? = nil) {
+        guard isReady, let wv = webView else {
+            nativeScrollIdleTask?.cancel()
+            nativeScrollIdleTask = nil
+            nativeScrollRecheckTask?.cancel()
+            nativeScrollRecheckTask = nil
+            jsNativeScrollActive = false
+            jsNativeTouchHeld = false
+            return
+        }
+        let nextHeld = active ? (touchHeld ?? jsNativeTouchHeld) : false
+        if active {
+            if !jsNativeScrollActive || jsNativeTouchHeld != nextHeld {
+                jsNativeScrollActive = true
+                jsNativeTouchHeld = nextHeld
+                wv.evaluateJavaScript(
+                    "window.__aaNativeScrollActive=true;window.__aaNativeTouchHeld=\(nextHeld ? "true" : "false");",
+                    completionHandler: nil
+                )
+            }
+            ensureNativeScrollRecheck()
+            return
+        }
+        nativeScrollIdleTask?.cancel()
+        nativeScrollIdleTask = nil
+        nativeScrollRecheckTask?.cancel()
+        nativeScrollRecheckTask = nil
+        guard jsNativeScrollActive || jsNativeTouchHeld else { return }
+        jsNativeScrollActive = false
+        jsNativeTouchHeld = false
+        wv.evaluateJavaScript(
+            "window.__aaNativeScrollActive=false;window.__aaNativeTouchHeld=false;window.dispatchEvent(new Event('aa:native-scroll-idle'));",
+            completionHandler: nil
+        )
+    }
+
+    /// Persistent non-forcing recheck loop (mirroring `schedulePendingOlderRecheck`) kept alive for
+    /// as long as `jsNativeScrollActive == true` so even if UIKit aborts deceleration without firing
+    /// `scrollViewDidEndDecelerating` or `.ready` attaches mid-drag, JS still receives `aa:native-scroll-idle`.
+    private func ensureNativeScrollRecheck() {
+        guard nativeScrollRecheckTask == nil, jsNativeScrollActive else { return }
+        nativeScrollRecheckTask = Task { @MainActor [weak self] in
+            while let self, !Task.isCancelled, self.jsNativeScrollActive {
+                try? await Task.sleep(for: .milliseconds(180))
+                guard !Task.isCancelled, self.jsNativeScrollActive else { break }
+                if let sv = self.webView?.scrollView {
+                    let held = sv.isTracking || sv.isDragging
+                    if self.jsNativeTouchHeld != held {
+                        self.syncNativeScrollActiveToJS(true, touchHeld: held)
+                    }
+                }
+                if !self.shouldDeferOlderPrepend() {
+                    self.scheduleNativeScrollIdleFlush(delayMs: 60)
+                }
+            }
+            self?.nativeScrollRecheckTask = nil
+        }
+    }
+
+    private func scheduleNativeScrollIdleFlush(delayMs: Int = 60) {
+        guard jsNativeScrollActive, nativeScrollIdleTask == nil else { return }
+        nativeScrollIdleTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(delayMs))
+            guard let self, !Task.isCancelled else { return }
+            self.nativeScrollIdleTask = nil
+            if self.shouldDeferOlderPrepend() {
+                self.ensureNativeScrollRecheck()
+            } else {
+                self.syncNativeScrollActiveToJS(false)
+            }
+        }
     }
 
     /// Prepending turns above the viewport while UIKit's `UIScrollView` is actively tracking a touch,
@@ -1192,6 +1296,9 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         pendingOlderSettleTask?.cancel()
         pendingOlderSettleTask = nil
+        nativeScrollIdleTask?.cancel()
+        nativeScrollIdleTask = nil
+        syncNativeScrollActiveToJS(true, touchHeld: true)
         cancelScrollToBottomRelay()
         cancelSendFollowToBottom()
         wasAnchoredAtBottomBeforeKeyboardTransition = false
@@ -1213,8 +1320,16 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
             advanceScrollToBottomRelayIfNeeded(fromJSState: false)
         }
         updateEndButton()
+        let deferring = shouldDeferOlderPrepend()
+        if deferring {
+            nativeScrollIdleTask?.cancel()
+            nativeScrollIdleTask = nil
+            syncNativeScrollActiveToJS(true, touchHeld: scrollView.isTracking || scrollView.isDragging)
+        } else if jsNativeScrollActive {
+            scheduleNativeScrollIdleFlush(delayMs: 60)
+        }
         guard !pendingOlderDeliveries.isEmpty else { return }
-        if shouldDeferOlderPrepend() {
+        if deferring {
             pendingOlderSettleTask?.cancel()
             pendingOlderSettleTask = nil
         } else {
@@ -1223,15 +1338,32 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-        if !decelerate && !pendingOlderDeliveries.isEmpty && !shouldDeferOlderPrepend() {
-            schedulePendingOlderSettleFlush()
+        if jsNativeScrollActive {
+            syncNativeScrollActiveToJS(true, touchHeld: false)
+        }
+        if !decelerate {
+            if !shouldDeferOlderPrepend() {
+                scheduleNativeScrollIdleFlush(delayMs: 60)
+                if !pendingOlderDeliveries.isEmpty {
+                    schedulePendingOlderSettleFlush()
+                }
+            } else {
+                ensureNativeScrollRecheck()
+            }
+        } else {
+            ensureNativeScrollRecheck()
         }
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        scheduleNativeScrollIdleFlush(delayMs: 60)
         if !pendingOlderDeliveries.isEmpty && !shouldDeferOlderPrepend() {
             schedulePendingOlderSettleFlush()
         }
+    }
+
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        scheduleNativeScrollIdleFlush(delayMs: 60)
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? {
@@ -1246,6 +1378,7 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         resetHorizontalGestureLock()
+        resetNativeScrollActivityState(notifyJS: false)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -1295,6 +1428,7 @@ final class NativeWebViewHost: NSObject, WKScriptMessageHandler, WKNavigationDel
         wasAnchoredAtBottomBeforeKeyboardTransition = false
         jsSuppressIntentUntil = 0
         clearPendingOlderDeliveries()
+        resetNativeScrollActivityState(notifyJS: false)
         let prevPrefs = lastPrefs
         lastPrefs = nil
         pageEpoch += 1
@@ -1736,6 +1870,68 @@ final class PrewarmedSettingsWebHost {
                         deviceID: deviceID,
                         initialSection: parsedSection
                     )
+                }
+
+            case .navOpenSession(let deviceID, let sessionID):
+                self.onDismissSheet?()
+                Task { await self.model.markSessionRead(deviceID: deviceID, sessionID: sessionID) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    self.model.destination = .conversation(deviceID: deviceID, sessionID: sessionID)
+                }
+
+            case .navOpenNewSession(let deviceID, let agentID, let cwd):
+                self.onDismissSheet?()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    self.model.destination = .newSession(deviceID: deviceID, agentID: agentID, cwd: cwd)
+                }
+
+            case .navOpenDrive(let refOrPath):
+                if self.model.isLanOnlyMode {
+                    self.overlays?.presentToast(message: "云盘需要登录云端账号后使用。", tone: "info")
+                    return
+                }
+                self.onDismissSheet?()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    self.model.destination = .drive(path: refOrPath)
+                }
+
+            case .navOpenRoute(let kind, let deviceID, let tab, let section, let slug, _):
+                switch kind {
+                case "device":
+                    guard let deviceID, !deviceID.isEmpty else { return }
+                    if let parsedSection = DeviceSettingsSection.fromBridgeSection(section) {
+                        self.onDismissSheet?()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                            self.model.deviceSettingsTarget = DeviceSettingsRequest(
+                                deviceID: deviceID,
+                                initialSection: parsedSection
+                            )
+                        }
+                        return
+                    }
+                    if let validTab = AppModel.validatedDeviceTab(tab) {
+                        self.model.pendingDeviceTab = (deviceID: deviceID, tab: validTab)
+                    }
+                    self.onDismissSheet?()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        self.model.destination = .device(deviceID: deviceID)
+                    }
+                case "orches":
+                    self.onDismissSheet?()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        self.model.destination = .orches
+                    }
+                case "settings":
+                    self.onDismissSheet?()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        self.model.pendingSettingsSection = section
+                        self.model.showingSettings = true
+                    }
+                case "help":
+                    let url = self.model.helpCenterURL(slug: slug)
+                    self.overlays?.presentSafari(urlString: url.absoluteString)
+                default:
+                    break
                 }
 
             case .uiConfirm(let reqID, let title, let message, let confirmLabel, let cancelLabel, let destructive, let anchor):

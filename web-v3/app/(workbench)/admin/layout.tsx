@@ -39,8 +39,11 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-      <ProgressiveBlur direction="top" className="z-10 hidden md:block" />
-      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable_both-edges] scroll-pt-18 pt-[calc(3.5rem+env(safe-area-inset-top,0px))] pb-[env(safe-area-inset-bottom,0px)] md:pt-10">
+      <ProgressiveBlur direction="top" variant="compact" layers={2} className="z-10 hidden md:block" />
+      <div
+        data-soft-edge-scroller=""
+        className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable_both-edges] scroll-pt-18 pt-[calc(3.5rem+env(safe-area-inset-top,0px))] pb-[env(safe-area-inset-bottom,0px)] md:pt-10"
+      >
         {children}
       </div>
     </div>

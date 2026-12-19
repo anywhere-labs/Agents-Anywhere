@@ -75,6 +75,26 @@ import {
 import type { SortMode } from "../../contracts/timeline-types.js";
 import { compactToolDiffs } from "./compact-diff.js";
 import {
+  filterCompatibleRememberedDraft,
+  filterRememberedSelections,
+  isCreateOnlySelectionId,
+  isDependentEffortSelection,
+  isModelSelection,
+  isPermissionSelection,
+  isRememberedSelectionCompatible as isRememberedSelectionCompatibleWithPrefixes,
+  prioritizeManagedModelSelections as prioritizeManagedModelSelectionsWithPrefixes,
+  selectionValues,
+  valueFitsSelection,
+  withSelectionValue,
+} from "./selection-policy.js";
+import {
+  buildSessionExportResponse,
+  loadSessionExportSource,
+  SessionExportCache,
+  type ExportSessionContextRequest,
+  type ExportSessionContextResponse,
+} from "./session-export.js";
+import {
   HISTORY_PAGE_TAIL_BUDGET,
   INITIAL_SNAPSHOT_DEFAULT_TURNS,
   SNAPSHOT_TAIL_BUDGET,
@@ -163,56 +183,7 @@ function coldCapabilities(reason: string): SessionCapabilities {
   };
 }
 
-export function isPermissionSelection(sel: Pick<Selection, "id" | "role">): boolean {
-  return (
-    sel.role === "mode" ||
-    sel.role === "permission" ||
-    sel.role === "sandbox" ||
-    sel.id === "mode" ||
-    sel.id === "permission" ||
-    sel.id === "sandbox"
-  );
-}
-
-function filterRememberedSelections(
-  selections: readonly Selection[],
-  values: Record<string, unknown>,
-): Record<string, unknown> {
-  const permIds = new Set<string>(["mode", "permission", "sandbox"]);
-  for (const sel of selections) {
-    if (isPermissionSelection(sel)) permIds.add(sel.id);
-  }
-  const out: Record<string, unknown> = {};
-  for (const [key, val] of Object.entries(values)) {
-    if (!permIds.has(key)) out[key] = val;
-  }
-  return out;
-}
-
-function selectionValues(selections: readonly Selection[]): Record<string, SelectionValue> {
-  const values: Record<string, SelectionValue> = {};
-  for (const s of selections) {
-    if (s.kind === "multi") {
-      if (s.values !== undefined) values[s.id] = [...s.values];
-    } else if (s.value !== undefined) {
-      values[s.id] = s.value;
-    }
-  }
-  return values;
-}
-
-function valueFitsSelection(sel: Selection, value: SelectionValue): boolean {
-  if (sel.kind === "toggle") return typeof value === "boolean";
-  if (sel.kind === "multi") {
-    return Array.isArray(value) && (sel.options === undefined || value.every((v) => sel.options!.some((o) => o.value === v)));
-  }
-  return typeof value === "string" && (sel.options === undefined || sel.options.some((o) => o.value === value));
-}
-
-function withSelectionValue(sel: Selection, value: SelectionValue): Selection {
-  if (sel.kind === "multi") return { ...sel, values: value as string[] };
-  return { ...sel, value: value as string | boolean };
-}
+export { isPermissionSelection } from "./selection-policy.js";
 
 // ── Types ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -431,6 +402,10 @@ export class MultiAgentAapHub implements AapHandler {
   private readonly recentlyInterrupted = new Map<string, number>();
   private readonly lastInterruptedAtBySession = new Map<string, string>();
   private readonly lastActorBySession = new Map<string, { role: CallerRole; userId?: string }>();
+  /** Per-session ISO timestamp floor for live created/forked/sent/restored sessions so stale adapter upserts never move them backwards. */
+  private readonly sessionFreshnessFloor = new Map<string, string>();
+  /** Refcounted newly targeted project cwds while `createSession`/`forkSession`/`runSessionAction` is in flight, so racing watch upserts insert at top. */
+  private readonly pendingNewProjectCwds = new Map<string, number>();
   private readonly createIdempotency: TtlIdempotencyCache<CreateSessionResponse>;
   private readonly sendIdempotency: TtlIdempotencyCache<SendResult>;
   private readonly progressWatcher: SessionProgressWatcher;
@@ -838,14 +813,9 @@ export class MultiAgentAapHub implements AapHandler {
         throw new AapError("internal", resolved.error, { retryable: false });
       }
       rt.process.title = this.agentName(rt.id);
-      const cachedCaps = this.cacheDb.getAgentCaps<AgentCapsCache>(rt.id);
-      const initialCatalog =
-        cachedCaps &&
-        (cachedCaps.sourceFingerprint === null || cachedCaps.sourceFingerprint === resolved.spec.fingerprint) &&
-        cachedCaps.data.selections.length > 0
-          ? { selections: cachedCaps.data.selections, commands: cachedCaps.data.commands }
-          : undefined;
-      await rt.process.start(resolved.spec, initialCatalog ? { initialCatalog } : undefined);
+      // Do NOT cache or seed AAP `selections` in the upper-layer Connector host:
+      // each AAP adapter owns its own live probing/caching so stale session values never poison startup.
+      await rt.process.start(resolved.spec);
       const liveAgyDir = this.effectiveAgyAppDataDir(rt.id);
       if (liveAgyDir) {
         rt.process.setCreateAppDataDir(liveAgyDir);
@@ -1245,14 +1215,38 @@ export class MultiAgentAapHub implements AapHandler {
     return { ...s, created_at: createdAt, updated_at: updatedAt };
   }
 
+  private beginPendingNewProjectCreate(agentId: string, hintCwd?: string): {
+    preExistingProjectCwds: Set<string>;
+    release: () => void;
+  } {
+    const preExistingProjectCwds = new Set(this.stateDb.listProjects({ includeArchived: true }).map((p) => p.cwd));
+    const projectCwd = hintCwd ? this.resolveProjectCwd(agentId, hintCwd) : null;
+    const trackedCwd = projectCwd && !preExistingProjectCwds.has(projectCwd) ? projectCwd : null;
+    if (trackedCwd) {
+      this.pendingNewProjectCwds.set(trackedCwd, (this.pendingNewProjectCwds.get(trackedCwd) ?? 0) + 1);
+    }
+    let released = false;
+    return {
+      preExistingProjectCwds,
+      release: () => {
+        if (released || !trackedCwd) return;
+        released = true;
+        const next = (this.pendingNewProjectCwds.get(trackedCwd) ?? 1) - 1;
+        if (next <= 0) this.pendingNewProjectCwds.delete(trackedCwd);
+        else this.pendingNewProjectCwds.set(trackedCwd, next);
+      },
+    };
+  }
+
   private persistChildSession(
     agentId: string,
     raw: Session,
     batch = false,
-    opts?: { insertAt?: "start" | "end" },
+    opts?: { insertAt?: "start" | "end"; promoteAutoProject?: boolean },
   ): void {
-    const s = this.normalizeSessionTimestamps(raw);
-    const composite = this.composite(agentId, s.id);
+    const composite = this.composite(agentId, raw.id);
+    const floor = this.sessionFreshnessFloor.get(composite);
+    const s = this.normalizeSessionTimestamps(raw, floor);
     const cwd = canonicalizePath(s.cwd ?? this.defaultCwd());
     const existing = this.stateDb.getSessionMeta(composite);
     const forkedFrom = s.forked_from ? this.composite(agentId, s.forked_from.session_id) : null;
@@ -1263,7 +1257,7 @@ export class MultiAgentAapHub implements AapHandler {
       existing.updated_at === s.updated_at &&
       existing.created_at <= s.updated_at &&
       (existing.forked_from ?? null) === forkedFrom;
-    if (!sameShape || opts?.insertAt === "start") {
+    if (!sameShape || opts?.insertAt === "start" || opts?.promoteAutoProject) {
       this.stateDb.upsertSessionMeta({
         id: composite,
         nativeSessionId: s.id,
@@ -1278,9 +1272,17 @@ export class MultiAgentAapHub implements AapHandler {
       });
       const projectCwd = this.resolveProjectCwd(agentId, cwd);
       if (projectCwd) {
-        const existed = this.stateDb.getProjectByCwd(projectCwd) !== null;
-        this.stateDb.ensureProjectForCwd(projectCwd, undefined, { updatedAt: s.updated_at });
-        if (!existed) this.onProjectsChanged?.();
+        const prevProject = this.stateDb.getProjectByCwd(projectCwd);
+        const shouldInsertTop = opts?.insertAt === "start" || this.pendingNewProjectCwds.has(projectCwd);
+        const ensured = this.stateDb.ensureProjectForCwd(projectCwd, undefined, {
+          updatedAt: s.updated_at,
+          insertAt: shouldInsertTop ? "start" : "chronological",
+          bumpUpdatedAt: true,
+          ...(opts?.promoteAutoProject ? { promoteAutoProject: true } : {}),
+        });
+        if (!prevProject || prevProject.sort_key !== ensured.sort_key) {
+          this.onProjectsChanged?.();
+        }
       }
     }
     if (!batch) {
@@ -1294,18 +1296,19 @@ export class MultiAgentAapHub implements AapHandler {
       protocol_version: rt.process.protocolVersion,
       agent_capabilities: rt.lastDescriptor?.capabilities ?? previous?.agent_capabilities ?? null,
       session_capabilities: previous?.session_capabilities ?? null,
-      selections: previous?.selections ?? [],
       commands: previous?.commands ?? [],
       observed_at: new Date(this.now()).toISOString(),
       ...patch,
+      // Upper-layer Connector never caches `selections` across sessions or restarts; adapters own their catalogs.
+      selections: [],
     };
     this.cacheDb.setAgentCaps(rt.id, next, rt.process.fingerprint);
-    this.lastCapsJson.set(rt.id, JSON.stringify({ selections: next.selections, commands: next.commands }));
+    this.lastCapsJson.set(rt.id, JSON.stringify({ commands: next.commands }));
   }
 
   /**
-   * Learn selections and commands passively from hydrated sessions or live updates without overwriting
-   * an already-cached default permission mode with a historical/overridden session value.
+   * Learn session capabilities and slash commands passively from hydrated sessions or live updates.
+   * Selections are intentionally NOT cached here so single-session overrides never leak into future sessions.
    */
   private rememberObservedCaps(
     rt: AgentRuntime,
@@ -1315,32 +1318,18 @@ export class MultiAgentAapHub implements AapHandler {
       commands: readonly InspectContextResponse["commands"][number][];
     },
   ): void {
-    if (observed.selections.length === 0 && observed.commands.length === 0) return;
+    if (observed.commands.length === 0 && !observed.capabilities) return;
     const previous = this.cacheDb.getAgentCaps<AgentCapsCache>(rt.id)?.data;
-    const nextSelections =
-      observed.selections.length > 0
-        ? observed.selections.map((sel) => {
-            if (isPermissionSelection(sel)) {
-              const prevSel = previous?.selections.find((p) => p.id === sel.id);
-              const prevVal = prevSel?.kind === "multi" ? prevSel.values : prevSel?.value;
-              if (prevVal !== undefined && valueFitsSelection(sel, prevVal)) {
-                return withSelectionValue(sel, prevVal);
-              }
-            }
-            return sel;
-          })
-        : (previous?.selections ?? []);
     const lockedReadOnly =
       observed.capabilities?.send?.available === false &&
       (observed.capabilities.send.reason === "locked_by_other_writer" ||
         observed.capabilities.send.reason === "model_provider_not_configured");
     const nextCommands =
       !lockedReadOnly && observed.commands.length > 0 ? [...observed.commands] : (previous?.commands ?? []);
-    const digest = JSON.stringify({ selections: nextSelections, commands: nextCommands });
-    if (this.lastCapsJson.get(rt.id) === digest) return;
+    const digest = JSON.stringify({ commands: nextCommands });
+    if (this.lastCapsJson.get(rt.id) === digest && (!observed.capabilities || lockedReadOnly)) return;
     this.persistCaps(rt, {
       ...(!lockedReadOnly && observed.capabilities ? { session_capabilities: observed.capabilities } : {}),
-      selections: nextSelections,
       commands: nextCommands,
     });
   }
@@ -1538,11 +1527,11 @@ export class MultiAgentAapHub implements AapHandler {
     return this.enabledAgentIds().map((id) => this.descriptorOf(this.runtimeFor(id)));
   }
 
-  private managedModelPrefix(agentId: string): string | undefined {
-    return (
-      this.agentConfig?.activeManagedModelPrefix(agentId) ??
-      this.ccSwitch?.activeManagedModelPrefix(agentId)
-    );
+  private managedModelPrefixes(agentId: string): string[] {
+    const enginePrefixes = this.agentConfig?.activeManagedModelPrefixes(agentId);
+    if (enginePrefixes && enginePrefixes.length > 0) return enginePrefixes;
+    const ccPrefix = this.ccSwitch?.activeManagedModelPrefix(agentId);
+    return ccPrefix ? [ccPrefix] : [];
   }
 
   private isRememberedSelectionCompatible(
@@ -1551,27 +1540,11 @@ export class MultiAgentAapHub implements AapHandler {
     selId: string,
     value: unknown,
   ): boolean {
-    const isModel = sel?.role === "model" || selId === "model";
-    if (!isModel || typeof value !== "string") return true;
-    const prefix = this.managedModelPrefix(agentId);
-    if (!prefix) return true;
-    return value.startsWith(prefix);
+    return isRememberedSelectionCompatibleWithPrefixes(this.managedModelPrefixes(agentId), sel, selId, value);
   }
 
   private prioritizeManagedModelSelections(agentId: string, selections: readonly Selection[]): Selection[] {
-    const prefix = this.managedModelPrefix(agentId);
-    if (!prefix || selections.length === 0) return [...selections];
-    return selections.map((sel) => {
-      if (sel.kind !== "single" || !sel.options?.length || (sel.role !== "model" && sel.id !== "model")) return sel;
-      const managed: NonNullable<typeof sel.options> = [];
-      const others: NonNullable<typeof sel.options> = [];
-      for (const opt of sel.options) {
-        if (opt.value.startsWith(prefix)) managed.push(opt);
-        else others.push(opt);
-      }
-      if (managed.length === 0 || others.length === 0) return sel;
-      return { ...sel, options: [...managed, ...others] };
-    });
+    return prioritizeManagedModelSelectionsWithPrefixes(this.managedModelPrefixes(agentId), selections);
   }
 
   // ── Session views ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -1702,6 +1675,7 @@ export class MultiAgentAapHub implements AapHandler {
     this.lastSummaryViewJson.delete(composite);
     this.lastInterruptedAtBySession.delete(composite);
     this.lastActorBySession.delete(composite);
+    this.sessionFreshnessFloor.delete(composite);
     this.legacyForwardedSlotIds.delete(composite);
     this.sessionsBus.emit({ event: { type: "session_deleted", session_id: composite }, agentId, cwd: meta?.cwd });
     this.metaBus.emit({ composite, session: null });
@@ -2219,14 +2193,8 @@ export class MultiAgentAapHub implements AapHandler {
     const running = await this.ensureRunning(agentId);
     const last = this.stateDb.getLastSessionConfig(agentId) ?? {};
     const draft = params.draft_selections ?? {};
-    const rawRememberedDraft = filterRememberedSelections(cachedData?.selections ?? [], last) as Record<string, SelectionValue>;
-    const rememberedDraft: Record<string, SelectionValue> = {};
-    for (const [id, val] of Object.entries(rawRememberedDraft)) {
-      const sel = (cachedData?.selections ?? []).find((s) => s.id === id);
-      if (this.isRememberedSelectionCompatible(agentId, sel, id, val)) {
-        rememberedDraft[id] = val;
-      }
-    }
+    const managedPrefixes = this.managedModelPrefixes(agentId);
+    const rememberedDraft = filterCompatibleRememberedDraft(last, draft, managedPrefixes);
     const mergedDraft: Record<string, SelectionValue> = { ...rememberedDraft, ...draft };
     const hasDraft = Object.keys(mergedDraft).length > 0;
     const base = await this.needingAuth(running, () =>
@@ -2240,35 +2208,25 @@ export class MultiAgentAapHub implements AapHandler {
         ctx,
       ),
     );
-    if (base.selections.length > 0 || base.commands.length > 0) {
-      const hasPermissionDraft = Object.keys(draft).some((id) =>
-        isPermissionSelection({ id, role: base.selections.find((s) => s.id === id)?.role ?? "" }),
-      );
-      if (hasPermissionDraft) {
-        this.rememberObservedCaps(running, {
-          capabilities: base.capabilities,
-          selections: base.selections,
-          commands: base.commands,
-        });
-      } else {
-        this.persistCaps(running, {
-          session_capabilities: base.capabilities,
-          ...(base.selections.length > 0 ? { selections: base.selections } : {}),
-          ...(base.commands.length > 0 ? { commands: base.commands } : {}),
-        });
-      }
+    if (base.commands.length > 0) {
+      this.persistCaps(running, {
+        session_capabilities: base.capabilities,
+        commands: base.commands,
+      });
     }
-    const selections = this.prioritizeManagedModelSelections(
-      agentId,
-      base.selections.length > 0 ? base.selections : (cachedData?.selections ?? []),
-    );
+    const selections = this.prioritizeManagedModelSelections(agentId, base.selections);
     const commands = base.commands.length > 0 ? base.commands : (cachedData?.commands ?? []);
+    const modelChangedInDraft =
+      draft.model !== undefined && typeof draft.model === "string" && draft.model !== last.model;
     const applied = selections.map((sel) => {
+      if (sel.disabled) return sel;
       // Permission modes always follow the agent's own authoritative settings (e.g. settings.json / config.toml)
       // unless explicitly overridden in `draft_selections`, never a stale remembered value from a previous session.
-      // Similarly, when an AA-managed custom provider is active (e.g. MiniMax `custom_provider:aa-active/`),
+      // Similarly, when an AA-managed custom provider is active (across all its managed protocol prefixes),
       // ignore stale remembered official model IDs so they never override the active managed defaultModel.
-      const rawRemembered = isPermissionSelection(sel) ? undefined : (last[sel.id] as SelectionValue | undefined);
+      const skipRemembered =
+        isPermissionSelection(sel) || (modelChangedInDraft && isDependentEffortSelection(sel, sel.id));
+      const rawRemembered = skipRemembered ? undefined : (last[sel.id] as SelectionValue | undefined);
       const remembered =
         rawRemembered !== undefined && this.isRememberedSelectionCompatible(agentId, sel, sel.id, rawRemembered)
           ? rawRemembered
@@ -2369,19 +2327,52 @@ export class MultiAgentAapHub implements AapHandler {
       const handler = this.handlerOf(rt);
       const explicit = params.selections ?? {};
       const lastConfig = this.stateDb.getLastSessionConfig(agentId) ?? {};
+      const managedPrefixes = this.managedModelPrefixes(agentId);
+      const compatibleRemembered = filterCompatibleRememberedDraft(lastConfig, explicit, managedPrefixes);
+      // Create-only selections (e.g. Antigravity `agent` persona, WorkBuddy `workspace`) cannot be applied via
+      // post-create `setSelections`; pass remembered create-only picks at creation time with clean fallback if stale.
+      const createOnlyRemembered: Record<string, SelectionValue> = {};
+      for (const [id, val] of Object.entries(compatibleRemembered)) {
+        if (!(id in explicit) && isCreateOnlySelectionId(id)) {
+          createOnlyRemembered[id] = val;
+        }
+      }
+      const createSelections: Record<string, SelectionValue> = { ...createOnlyRemembered, ...explicit };
       // Any title at creation can disable the runtime's own naming (including external AAP agents).
       const { initial_send: initialSend, agent: _agent, title, ...rest } = params;
       void _agent;
       const cwd = this.resolveExplicitCwd(params.cwd) ?? allocateScratchWorkspaceSync(this.dataDir, this.now);
-      const created = await this.needingAuth(rt, () => handler.createSession({ ...rest, agent: agentId, cwd, selections: explicit }, ctx));
+      const pendingProject = this.beginPendingNewProjectCreate(agentId, cwd);
+      let created: CreateSessionResponse;
+      try {
+        try {
+          created = await this.needingAuth(rt, () =>
+            handler.createSession({ ...rest, agent: agentId, cwd, selections: createSelections }, ctx),
+          );
+        } catch (err) {
+          if (Object.keys(createOnlyRemembered).length === 0 || !(err instanceof AapError) || err.code !== "invalid_argument") {
+            throw err;
+          }
+          created = await this.needingAuth(rt, () =>
+            handler.createSession({ ...rest, agent: agentId, cwd, selections: explicit }, ctx),
+          );
+        }
+      } finally {
+        pendingProject.release();
+      }
       const createdNow = new Date(this.now()).toISOString();
       const initialSession = this.normalizeSessionTimestamps(created.session, createdNow);
       const childId = initialSession.id;
       const composite = this.composite(agentId, childId);
+      const resolvedCreatedProject = this.resolveProjectCwd(agentId, canonicalizePath(initialSession.cwd ?? cwd));
+      const promoteAutoProject = Boolean(
+        resolvedCreatedProject && !pendingProject.preExistingProjectCwds.has(resolvedCreatedProject),
+      );
+      this.sessionFreshnessFloor.set(composite, createdNow);
       this.stateDb.undismissSession(composite);
       rt.aligned.add(childId);
       rt.childSessions.set(childId, initialSession);
-      this.persistChildSession(agentId, initialSession, false, { insertAt: "start" });
+      this.persistChildSession(agentId, initialSession, false, { insertAt: "start", promoteAutoProject });
       this.recordSessionActor(composite);
       // Explicit API / CLI names belong to AA. Record them before the first send, without naming the native thread.
       if (title?.trim() && this.stateDb.canAutoTitleSession(composite)) {
@@ -2389,29 +2380,31 @@ export class MultiAgentAapHub implements AapHandler {
       }
 
       // Last config of this agent on this device (model first, then dependent options like effort/thought_level), best effort:
-      // permission modes are never replayed from stale history so the agent's live settings stay authoritative.
+      // permission modes are never replayed from stale history so the agent's live settings stay authoritative,
+      // and stale dependent effort/thinking picks are dropped when the user explicitly chose a different model.
       let session = initialSession;
-      const rememberedEntries = Object.entries(lastConfig)
-        .filter(([id]) => !(id in explicit))
+      const rememberedEntries = Object.entries(compatibleRemembered)
+        .filter(([id]) => !(id in explicit) && !isCreateOnlySelectionId(id))
         .sort(([aId], [bId]) => {
           const aSel = session.selections.find((s) => s.id === aId);
           const bSel = session.selections.find((s) => s.id === bId);
-          const aIsModel = aSel?.role === "model" || aId === "model" ? 0 : 1;
-          const bIsModel = bSel?.role === "model" || bId === "model" ? 0 : 1;
+          const aIsModel = isModelSelection(aSel, aId) ? 0 : 1;
+          const bIsModel = isModelSelection(bSel, bId) ? 0 : 1;
           return aIsModel - bIsModel;
         });
       for (const [id, value] of rememberedEntries) {
         const sel = session.selections.find((s) => s.id === id);
         if (
           !sel ||
+          sel.disabled ||
           isPermissionSelection(sel) ||
           !this.isRememberedSelectionCompatible(agentId, sel, id, value) ||
-          !valueFitsSelection(sel, value as SelectionValue)
+          !valueFitsSelection(sel, value)
         ) {
           continue;
         }
         try {
-          const updated = await handler.setSelections({ session_id: childId, values: { [id]: value as SelectionValue } }, ctx);
+          const updated = await handler.setSelections({ session_id: childId, values: { [id]: value } }, ctx);
           if (updated?.selections) {
             session = { ...session, selections: updated.selections };
             rt.childSessions.set(childId, session);
@@ -2437,7 +2430,6 @@ export class MultiAgentAapHub implements AapHandler {
       );
       this.persistCaps(rt, {
         session_capabilities: session.capabilities,
-        selections: session.selections,
         commands: session.commands,
       });
 
@@ -2553,6 +2545,13 @@ export class MultiAgentAapHub implements AapHandler {
     }
     const updated = this.stateDb.updateSessionMeta(params.session_id, { archived: params.archived });
     if (!updated) throw new AapError("not_found", `Session not found: ${params.session_id}`);
+    if (!params.archived && meta.archived) {
+      this.sessionFreshnessFloor.set(params.session_id, updated.updated_at);
+      const projectCwd = this.resolveProjectCwd(updated.agent_id, updated.cwd);
+      if (projectCwd) {
+        this.stateDb.touchProjectUpdatedAt(projectCwd, updated.updated_at);
+      }
+    }
     this.notifySessionMetaChanged(params.session_id);
     return { session: this.viewOfMeta(updated) };
   }
@@ -2586,13 +2585,28 @@ export class MultiAgentAapHub implements AapHandler {
     ctx: CallOptions,
   ): Promise<{ session: Session }> {
     return this.scoped(params.session_id, async (handler, childId, rt) => {
-      const res = await handler.forkSession({ ...params, session_id: childId }, ctx);
-      rt.aligned.add(res.session.id);
-      rt.childSessions.set(res.session.id, res.session);
-      this.persistChildSession(rt.id, res.session, false, { insertAt: "start" });
-      this.recordSessionActor(this.composite(rt.id, res.session.id));
-      this.broadcastSession(rt.id, res.session);
-      return { session: this.mapSession(rt.id, res.session) };
+      const hintCwd = rt.childSessions.get(childId)?.cwd ?? this.stateDb.getSessionMeta(params.session_id)?.cwd;
+      const pendingProject = this.beginPendingNewProjectCreate(rt.id, hintCwd);
+      let res: { session: Session };
+      try {
+        res = await handler.forkSession({ ...params, session_id: childId }, ctx);
+      } finally {
+        pendingProject.release();
+      }
+      const createdNow = new Date(this.now()).toISOString();
+      const forkedSession = this.normalizeSessionTimestamps(res.session, createdNow);
+      const composite = this.composite(rt.id, forkedSession.id);
+      const resolvedForkProject = this.resolveProjectCwd(rt.id, canonicalizePath(forkedSession.cwd ?? this.defaultCwd()));
+      const promoteAutoProject = Boolean(
+        resolvedForkProject && !pendingProject.preExistingProjectCwds.has(resolvedForkProject),
+      );
+      this.sessionFreshnessFloor.set(composite, createdNow);
+      rt.aligned.add(forkedSession.id);
+      rt.childSessions.set(forkedSession.id, forkedSession);
+      this.persistChildSession(rt.id, forkedSession, false, { insertAt: "start", promoteAutoProject });
+      this.recordSessionActor(composite);
+      this.broadcastSession(rt.id, forkedSession);
+      return { session: this.mapSession(rt.id, forkedSession) };
     });
   }
 
@@ -2600,7 +2614,11 @@ export class MultiAgentAapHub implements AapHandler {
     params: { session_id: ID; after_turn_id: ID | null; mode?: "conversation" | "files" | "both" },
     ctx: CallOptions,
   ): Promise<{ epoch: string }> {
-    return this.scoped(params.session_id, (handler, childId) => handler.rewindSession({ ...params, session_id: childId }, ctx));
+    return this.scoped(params.session_id, async (handler, childId) => {
+      const res = await handler.rewindSession({ ...params, session_id: childId }, ctx);
+      this.exportCache.invalidate(params.session_id);
+      return res;
+    });
   }
 
   async runSessionAction(
@@ -2608,17 +2626,33 @@ export class MultiAgentAapHub implements AapHandler {
     ctx: CallOptions,
   ): Promise<RunSessionActionResponse> {
     return this.scoped(params.session_id, async (handler, childId, rt) => {
-      const res = await handler.runSessionAction({ ...params, session_id: childId }, ctx);
+      const hintCwd = rt.childSessions.get(childId)?.cwd ?? this.stateDb.getSessionMeta(params.session_id)?.cwd;
+      const pendingProject = this.beginPendingNewProjectCreate(rt.id, hintCwd);
+      let res: RunSessionActionResponse;
+      try {
+        res = await handler.runSessionAction({ ...params, session_id: childId }, ctx);
+      } finally {
+        pendingProject.release();
+      }
       if (res.deleted) {
         rt.childSessions.delete(childId);
         this.removeSessionLocal(rt.id, childId);
       }
+      let createdSession: Session | undefined;
       if (res.created_session) {
-        rt.aligned.add(res.created_session.id);
-        rt.childSessions.set(res.created_session.id, res.created_session);
-        this.persistChildSession(rt.id, res.created_session, false, { insertAt: "start" });
-        this.recordSessionActor(this.composite(rt.id, res.created_session.id));
-        this.broadcastSession(rt.id, res.created_session);
+        const createdNow = new Date(this.now()).toISOString();
+        createdSession = this.normalizeSessionTimestamps(res.created_session, createdNow);
+        const composite = this.composite(rt.id, createdSession.id);
+        const resolvedCreatedProject = this.resolveProjectCwd(rt.id, canonicalizePath(createdSession.cwd ?? this.defaultCwd()));
+        const promoteAutoProject = Boolean(
+          resolvedCreatedProject && !pendingProject.preExistingProjectCwds.has(resolvedCreatedProject),
+        );
+        this.sessionFreshnessFloor.set(composite, createdNow);
+        rt.aligned.add(createdSession.id);
+        rt.childSessions.set(createdSession.id, createdSession);
+        this.persistChildSession(rt.id, createdSession, false, { insertAt: "start", promoteAutoProject });
+        this.recordSessionActor(composite);
+        this.broadcastSession(rt.id, createdSession);
       }
       if (res.session) {
         rt.childSessions.set(res.session.id, res.session);
@@ -2627,7 +2661,7 @@ export class MultiAgentAapHub implements AapHandler {
       return {
         ...res,
         ...(res.session ? { session: this.mapSession(rt.id, res.session) } : {}),
-        ...(res.created_session ? { created_session: this.mapSession(rt.id, res.created_session) } : {}),
+        ...(createdSession ? { created_session: this.mapSession(rt.id, createdSession) } : {}),
       };
     });
   }
@@ -2651,6 +2685,33 @@ export class MultiAgentAapHub implements AapHandler {
         ...(params.slot_kinds !== undefined ? { slotKinds: params.slot_kinds } : {}),
       });
     });
+  }
+
+  private readonly exportCache = new SessionExportCache();
+
+  async exportSessionContext(
+    request: ExportSessionContextRequest,
+    deviceName: string | undefined,
+    ctx: CallOptions,
+  ): Promise<ExportSessionContextResponse> {
+    const compositeId = request.session_id;
+    let source = this.exportCache.get(compositeId);
+    if (!source) {
+      source = await this.scoped(compositeId, (handler, childId, rt) =>
+        loadSessionExportSource({
+          handler,
+          compositeSessionId: compositeId,
+          childSessionId: childId,
+          mapSession: (raw) => this.mapSession(rt.id, raw),
+          mapTurn: (raw) => this.mapTurn(compositeId, raw),
+          onObservedSession: (raw) => this.rememberObservedCaps(rt, raw),
+          deviceName,
+          ctx,
+        }),
+      );
+      this.exportCache.set(compositeId, source);
+    }
+    return buildSessionExportResponse(source, request);
   }
 
   async getTimeline(
@@ -2946,8 +3007,16 @@ export class MultiAgentAapHub implements AapHandler {
         // Keep backend updated_at current immediately on send so recent ordering reflects user activity without waiting for turn end.
         const existing = this.stateDb.getSessionMeta(params.session_id);
         const cached = rt.childSessions.get(childId);
+        const prevFloor = this.sessionFreshnessFloor.get(params.session_id);
+        if (!prevFloor || sentNow > prevFloor) {
+          this.sessionFreshnessFloor.set(params.session_id, sentNow);
+        }
         if (existing && existing.updated_at < sentNow) {
           this.stateDb.updateSessionMeta(params.session_id, { updatedAt: sentNow });
+          const projectCwd = this.resolveProjectCwd(rt.id, existing.cwd);
+          if (projectCwd) {
+            this.stateDb.touchProjectUpdatedAt(projectCwd, sentNow);
+          }
           if (cached) {
             const bumped = this.normalizeSessionTimestamps(cached, sentNow);
             rt.childSessions.set(childId, bumped);
@@ -3018,7 +3087,6 @@ export class MultiAgentAapHub implements AapHandler {
         rt.id,
         filterRememberedSelections(res.selections, { ...last, ...canonicalValues }),
       );
-      this.rememberObservedCaps(rt, { selections: res.selections, commands: [] });
       return { selections: this.prioritizeManagedModelSelections(rt.id, res.selections) };
     });
   }

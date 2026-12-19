@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Agents Anywhere v3"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Agents Anywhere v3"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Agents Anywhere"
+    }
+  ]
+}

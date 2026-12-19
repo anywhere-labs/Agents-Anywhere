@@ -15,14 +15,17 @@ import {
 } from "react"
 import type * as React from "react"
 import { LoaderCircleIcon } from "lucide-react"
+import { toast } from "sonner"
 
 import { ThreadEnvContext, type OpenTarget, type ThreadEnv } from "@/components/conversation/env"
+import { RemoteLoopbackDialog, useRemoteLoopbackLink } from "@/components/conversation/remote-loopback-dialog"
 import { Thread, type ThreadItem } from "@/components/conversation/thread"
 import { ScrollRootContext, threadMemory, useWindowTrimmer } from "@/components/conversation/virtual"
 import { useI18n } from "@/components/i18n-provider"
 import { useMobileEmbed } from "@/components/mobile-embed/mobile-embed-providers"
 import { Button } from "@/components/ui/button"
 import { resolveOpenTarget } from "@/lib/file-refs"
+import { dispatchAppRouteToMobileBridge } from "@/lib/nav-links"
 import type { AapChatController } from "@/lib/mobile-embed/aap-chat-controller"
 import type { BridgeRoute } from "@/lib/mobile-embed/protocol"
 import { useWorkbench } from "@/lib/state/workbench-context"
@@ -32,6 +35,8 @@ import { isOtherUserMessage, resolveMessageAuthorLabel, type ClientAuthorPlatfor
 import { bytesOfReadResult } from "@/lib/workbench/file-preview-utils"
 import { mimeOfPath } from "@/lib/workbench/file-lang"
 import { useLocalPrefs } from "@/lib/workbench/local-prefs"
+import { resolvePreviewOpenUrl } from "@/lib/workbench/preview-auth"
+import { mergePreviewUrlWithSourcePath } from "@/lib/workbench/remote-loopback"
 import { resolveDevicePath } from "@/lib/workbench/tree"
 
 const AT_BOTTOM_PX = 48
@@ -92,7 +97,7 @@ function distanceFromBottom(): number {
 export default function EmbedChatView({ route }: { route: BridgeRoute }) {
   const { t } = useI18n()
   const { bridge, theme, chatController: controller } = useMobileEmbed()
-  const { tunnelManager, activeAccount, devices } = useWorkbench()
+  const { tunnelManager, activeAccount, devices, getFreshAccessToken } = useWorkbench()
   const [localPrefs] = useLocalPrefs(activeAccount?.accountId ?? "mobile::native")
 
   const deviceId = route.device_id ?? ""
@@ -146,12 +151,47 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
   )
 
   const currentPlatform = useMemo(() => detectNativeEmbedPlatform(), [])
-  const sharedDevice = useMemo(() => {
-    const dev =
+  const deviceRecord = useMemo(
+    () =>
       route.devices?.find((d) => d.id === deviceId) ??
-      devices.find((d) => d.id === deviceId)
-    return Boolean(dev && isSharedDevice(dev))
-  }, [deviceId, devices, route.devices])
+      devices.find((d) => d.id === deviceId),
+    [deviceId, devices, route.devices]
+  )
+  const sharedDevice = route.is_shared ?? Boolean(deviceRecord && isSharedDevice(deviceRecord))
+  const sharedOwnerName = sharedDevice ? (route.shared_owner_name ?? deviceRecord?.owner_display_name ?? null) : null
+  const deviceDisplayName = deviceRecord?.name ?? deviceId
+
+  const openMobilePreviewLink = useCallback(
+    async (
+      preview: { preview_id: string; url: string; visibility: "public" | "private" },
+      sourceUrl: string
+    ) => {
+      const merged = mergePreviewUrlWithSourcePath(preview.url, sourceUrl)
+      const targetUrl =
+        preview.visibility === "private"
+          ? await resolvePreviewOpenUrl({
+              preview,
+              serverUrl: activeAccount?.serverUrl,
+              getFreshAccessToken,
+              nextPath: merged.nextPath,
+            }).catch(() => merged.displayUrl)
+          : merged.displayUrl
+      bridge.navOpenLink(targetUrl)
+    },
+    [activeAccount?.serverUrl, bridge, getFreshAccessToken]
+  )
+
+  const remoteLoopback = useRemoteLoopbackLink({
+    deviceName: deviceDisplayName,
+    isLocalDevice: false,
+    deviceOnline: true,
+    serverUrl: activeAccount?.serverUrl,
+    tunnelManager,
+    tunnelDevice,
+    onOpenOriginal: (url) => bridge.navOpenLink(url),
+    onOpenPreview: openMobilePreviewLink,
+    onNotifyExisting: (name) => toast.success(t("loopbackPrompt.openedExisting", { device: name })),
+  })
   const sessionMetaId = state.session?.id
   const sessionMetaAgent = state.session?.agent
   const sessionMetaCwd = state.session?.cwd
@@ -168,6 +208,8 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
           authorName,
           currentPlatform,
           myUserId: route.user_id ?? null,
+          isSharedDevice: sharedDevice,
+          sharedOwnerName,
           t,
         }),
       isOtherUser: (author, authorUserId) =>
@@ -261,8 +303,13 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
       },
       open: (target: OpenTarget) => {
         const resolved = resolveOpenTarget(target, sessionMetaCwd)
-        if (resolved.kind === "url") {
-          bridge.navOpenLink(resolved.url)
+        if (resolved.kind === "app_route") {
+          bridge.haptic("light")
+          dispatchAppRouteToMobileBridge(bridge, resolved.route, {
+            unsupportedMessage: t("nav.updateAppForLink"),
+          })
+        } else if (resolved.kind === "url") {
+          remoteLoopback.openUrl(resolved.url)
         } else if (resolved.kind === "drive") {
           bridge.navOpenDrive(resolved.ref)
         } else if (deviceId && resolved.path) {
@@ -316,6 +363,8 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
       sessionMetaTitle,
       t,
       sharedDevice,
+      sharedOwnerName,
+      remoteLoopback.openUrl,
       tunnelDevice,
       tunnelManager,
     ]
@@ -391,6 +440,17 @@ export default function EmbedChatView({ route }: { route: BridgeRoute }) {
             )}
           </div>
         </main>
+        <RemoteLoopbackDialog
+          target={remoteLoopback.pending}
+          deviceName={deviceDisplayName}
+          serverUrl={activeAccount?.serverUrl}
+          opensInSideBrowser={false}
+          onOpenChange={(open) => {
+            if (!open) remoteLoopback.setPending(null)
+          }}
+          onStartForward={remoteLoopback.startForward}
+          onOpenOriginal={(url) => bridge.navOpenLink(url)}
+        />
       </ScrollRootContext.Provider>
     </ThreadEnvContext.Provider>
   )
@@ -680,29 +740,35 @@ function useDocumentChatScroller({
     const existing = anchorRef.current
     if (existing && existing.node.isConnected) {
       const rect = existing.node.getBoundingClientRect()
-      const turnEl = existing.blockId
-        ? existing.node.closest<HTMLElement>("[data-turn-id]")
-        : existing.node
-      const isFirstTurnAtTop =
-        turnEl !== null &&
-        rect.top > thresholdTop + 2 &&
-        !(turnEl.previousElementSibling?.matches("[data-turn-id]") ?? false)
-      if ((rect.top <= thresholdTop + 2 || isFirstTurnAtTop) && rect.bottom > thresholdTop + 1) {
-        if (existing.blockId) {
-          anchorRef.current = {
-            ...existing,
-            turnContentTop: turnEl
-              ? turnEl.getBoundingClientRect().top - containerTop
-              : existing.turnContentTop,
-            blockContentTop: rect.top - containerTop,
+      const viewportHeight = typeof window !== "undefined" && window.innerHeight > 0 ? window.innerHeight : 800
+      // If a turn-level anchor hydrated into a tall multi-segment turn, fall through to refine to
+      // its leaf `[data-virtual-anchor]` so shifts above the reader inside the same turn compensate 1:1.
+      const shouldRefineTallTurn = !existing.blockId && rect.height > viewportHeight * 0.6
+      if (!shouldRefineTallTurn) {
+        const turnEl = existing.blockId
+          ? existing.node.closest<HTMLElement>("[data-turn-id]")
+          : existing.node
+        const isFirstTurnAtTop =
+          turnEl !== null &&
+          rect.top > thresholdTop + 2 &&
+          !(turnEl.previousElementSibling?.matches("[data-turn-id]") ?? false)
+        if ((rect.top <= thresholdTop + 2 || isFirstTurnAtTop) && rect.bottom > thresholdTop + 1) {
+          if (existing.blockId) {
+            anchorRef.current = {
+              ...existing,
+              turnContentTop: turnEl
+                ? turnEl.getBoundingClientRect().top - containerTop
+                : existing.turnContentTop,
+              blockContentTop: rect.top - containerTop,
+            }
+          } else {
+            anchorRef.current = {
+              ...existing,
+              turnContentTop: rect.top - containerTop,
+            }
           }
-        } else {
-          anchorRef.current = {
-            ...existing,
-            turnContentTop: rect.top - containerTop,
-          }
+          return
         }
-        return
       }
     }
 
@@ -1098,13 +1164,20 @@ function useDocumentChatScroller({
   // never on in-session watch reconnect `epoch` bumps (1:1 with Web v3 `MessageScroller`).
   // Registered BEFORE `settle()` so switching sessions resets `threadMemory` and `stickRef` first.
   useLayoutEffect(() => {
-    threadMemory.reset()
+    threadMemory.reset(sessionKey)
     cancelSmoothTracking()
     programmaticWindowRef.current = null
     setStick(true)
     const el = scroller()
     writeScrollTop(el, el.scrollHeight)
   }, [cancelSmoothTracking, sessionKey, setStick, writeScrollTop])
+
+  useEffect(() => {
+    const scope = sessionKey
+    return () => {
+      threadMemory.releaseScope(scope)
+    }
+  }, [sessionKey])
 
   useLayoutEffect(() => {
     settle()
@@ -1244,7 +1317,12 @@ function useDocumentChatScroller({
         captureAnchor()
         controller.requestLoadOlder()
       } else if (!isProgrammatic && !stickRef.current && !smoothScrollingToEndRef.current && !suppressIntent) {
-        scheduleAnchorCapture()
+        if (!anchorRef.current) {
+          cancelAnchorCapture()
+          captureAnchor()
+        } else {
+          scheduleAnchorCapture()
+        }
       }
     }
     window.addEventListener("touchstart", onTouchStart, { passive: true })

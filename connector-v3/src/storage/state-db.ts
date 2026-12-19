@@ -19,11 +19,15 @@ import { randomBytes, randomUUID } from "node:crypto";
 import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
-import { generateInitialSortKeys, midpoint } from "../common/fractional-index.js";
+import { midpoint } from "../common/fractional-index.js";
 import {
+  REPAIR_TAIL_PROJECT_SORT_KEYS_MIGRATION,
   REPAIR_TAIL_SORT_KEYS_MIGRATION,
+  computeChronologicalProjectSortKey,
   computeChronologicalSessionSortKey,
+  normalizeProjectPartitionSortKeys,
   normalizeSessionPartitionSortKeys,
+  repairDegenerateTailProjectSortKeys,
   repairDegenerateTailSessionSortKeys,
 } from "./session-sort-keys.js";
 import { DEFAULT_PROXY_CONFIG, normalizeProxyConfig, type ProxyConfig } from "../common/network-proxy.js";
@@ -534,6 +538,12 @@ export class StateDb {
       this.transaction(() => {
         repairDegenerateTailSessionSortKeys(this.db);
         this.setKv(REPAIR_TAIL_SORT_KEYS_MIGRATION, true);
+      });
+    }
+    if (!this.getKv<boolean>(REPAIR_TAIL_PROJECT_SORT_KEYS_MIGRATION)) {
+      this.transaction(() => {
+        repairDegenerateTailProjectSortKeys(this.db);
+        this.setKv(REPAIR_TAIL_PROJECT_SORT_KEYS_MIGRATION, true);
       });
     }
   }
@@ -1050,6 +1060,13 @@ export class StateDb {
     return row ? this.mapProject(row) : null;
   }
 
+  private firstProjectSortKey(pinned: boolean): string | null {
+    const row = this.db
+      .prepare("SELECT sort_key FROM projects WHERE pinned = ? AND archived = 0 AND sort_key != '' ORDER BY sort_key ASC LIMIT 1")
+      .get(pinned ? 1 : 0) as SqlRow | undefined;
+    return row ? String(row.sort_key) : null;
+  }
+
   private lastProjectSortKey(pinned: boolean): string | null {
     const row = this.db
       .prepare("SELECT sort_key FROM projects WHERE pinned = ? ORDER BY sort_key DESC LIMIT 1")
@@ -1057,32 +1074,89 @@ export class StateDb {
     return row ? String(row.sort_key) : null;
   }
 
+  touchProjectUpdatedAt(cwd: string, updatedAt: string): void {
+    const normalized = normalizeProjectCwd(cwd);
+    const trimmed = updatedAt.trim();
+    if (!trimmed) return;
+    this.db
+      .prepare("UPDATE projects SET updated_at = ? WHERE cwd = ? AND updated_at < ?")
+      .run(trimmed, normalized, trimmed);
+  }
+
   ensureProjectForCwd(
     cwd: string,
     customName?: string,
-    opts?: { unarchive?: boolean; manual?: boolean; updatedAt?: string },
+    opts?: {
+      unarchive?: boolean;
+      manual?: boolean;
+      updatedAt?: string;
+      /**
+       * Where to place a brand-new (or freshly unarchived) project in manual `sort_key` order:
+       * - `"start"`: always at the very top of unpinned projects (default when no historical `updatedAt` is supplied);
+       * - `"chronological"`: natural `updated_at DESC` bracket (default when historical `updatedAt` is supplied);
+       * - `"end"`: explicitly append after the last existing row.
+       */
+      insertAt?: "start" | "chronological" | "end";
+      /** When true, bumps an existing project's `updated_at` if `opts.updatedAt` is newer. */
+      bumpUpdatedAt?: boolean;
+      /**
+       * When true, promotes an existing auto-discovered (`manual = 0`, `pinned = 0`, `archived = 0`)
+       * project to the top of the unpinned manual partition — used when a watch `session_upsert`
+       * raced ahead of `createSession`/`forkSession` for a brand-new project directory.
+       */
+      promoteAutoProject?: boolean;
+    },
   ): ProjectRecord {
     const normalized = normalizeProjectCwd(cwd);
     const existing = this.getProjectByCwd(normalized);
     if (existing) {
       const needsManual = Boolean(opts?.manual) && !existing.manual;
       const needsUnarchive = Boolean(opts?.unarchive) && existing.archived;
+      const incomingUpdatedAt = opts?.updatedAt?.trim();
+      const shouldBumpTime = Boolean(opts?.bumpUpdatedAt && incomingUpdatedAt && incomingUpdatedAt > existing.updated_at);
+      const shouldPromoteAuto = Boolean(
+        opts?.promoteAutoProject && !existing.manual && !existing.pinned && !existing.archived,
+      );
       if (needsManual || needsUnarchive) {
         const updated = this.updateProject(existing.id, {
           ...(needsUnarchive ? { archived: false } : {}),
           ...(needsManual ? { manual: true } : {}),
           ...(customName?.trim() ? { name: customName.trim() } : {}),
+          ...(shouldBumpTime && incomingUpdatedAt ? { updatedAt: incomingUpdatedAt } : {}),
         });
         if (updated) return updated;
+      } else if (shouldPromoteAuto) {
+        const firstKey = this.firstProjectSortKey(false);
+        const nextSortKey =
+          firstKey && existing.sort_key !== firstKey ? midpoint(null, firstKey) : existing.sort_key;
+        const nextUpdatedAt = shouldBumpTime && incomingUpdatedAt ? incomingUpdatedAt : existing.updated_at;
+        if (nextSortKey !== existing.sort_key || nextUpdatedAt !== existing.updated_at) {
+          this.db
+            .prepare("UPDATE projects SET sort_key = ?, updated_at = ? WHERE id = ?")
+            .run(nextSortKey, nextUpdatedAt, existing.id);
+          return { ...existing, sort_key: nextSortKey, updated_at: nextUpdatedAt };
+        }
+      } else if (shouldBumpTime && incomingUpdatedAt) {
+        this.db
+          .prepare("UPDATE projects SET updated_at = ? WHERE id = ?")
+          .run(incomingUpdatedAt, existing.id);
+        return { ...existing, updated_at: incomingUpdatedAt };
       }
       return existing;
     }
 
     const now = nowIso();
-    const updatedAt = opts?.updatedAt?.trim() || now;
+    const explicitUpdatedAt = opts?.updatedAt?.trim() || "";
+    const updatedAt = explicitUpdatedAt || now;
     const id = randomUUID();
     const name = customName?.trim() || path.basename(normalized) || normalized;
-    const sortKey = midpoint(this.lastProjectSortKey(false), null);
+    const insertAt = opts?.insertAt ?? (explicitUpdatedAt ? "chronological" : "start");
+    const sortKey =
+      insertAt === "start"
+        ? midpoint(null, this.firstProjectSortKey(false))
+        : insertAt === "end"
+          ? midpoint(this.lastProjectSortKey(false), null)
+          : computeChronologicalProjectSortKey(this.db, false, updatedAt);
     const manual = Boolean(opts?.manual);
     this.db
       .prepare(
@@ -1119,11 +1193,12 @@ export class StateDb {
 
   updateProject(
     id: string,
-    patch: { name?: string; pinned?: boolean; archived?: boolean; manual?: boolean; updatedAt?: string },
+    patch: { name?: string; pinned?: boolean; archived?: boolean; manual?: boolean; updatedAt?: string; sortKey?: string },
   ): ProjectRecord | null {
     const existing = this.getProject(id);
     if (!existing) return null;
     const nextArchived = patch.archived ?? existing.archived;
+    const restoringFromArchive = existing.archived && !nextArchived;
     // Hiding a project automatically unpins it unless the caller explicitly sets `pinned`.
     const nextPinned =
       patch.pinned !== undefined
@@ -1131,15 +1206,30 @@ export class StateDb {
         : patch.archived === true
           ? false
           : existing.pinned;
-    let nextSortKey = existing.sort_key;
-    if (nextPinned !== existing.pinned) {
-      nextSortKey = midpoint(this.lastProjectSortKey(nextPinned), null);
+    // Preserve true last activity time on pin/unpin/rename so unpinning an older project returns it
+    // to its real chronological slot; restoring from archive bumps to now so it surfaces at the top.
+    const updatedAt =
+      patch.updatedAt ??
+      (restoringFromArchive
+        ? (() => {
+            const now = nowIso();
+            return now > existing.updated_at ? now : existing.updated_at;
+          })()
+        : existing.updated_at);
+    let nextSortKey = patch.sortKey ?? existing.sort_key;
+    if (patch.sortKey === undefined) {
+      if (restoringFromArchive) {
+        nextSortKey = midpoint(null, this.firstProjectSortKey(nextPinned));
+      } else if (nextPinned !== existing.pinned) {
+        nextSortKey = nextPinned
+          ? midpoint(null, this.firstProjectSortKey(true))
+          : computeChronologicalProjectSortKey(this.db, false, updatedAt);
+      }
     }
     const nextName = patch.name !== undefined ? patch.name.trim() || existing.name : existing.name;
     const nextManual =
       patch.manual ??
       (existing.manual || patch.name !== undefined || patch.pinned !== undefined || patch.archived !== undefined);
-    const updatedAt = patch.updatedAt ?? nowIso();
     this.db
       .prepare(
         `UPDATE projects SET name = ?, pinned = ?, sort_key = ?, archived = ?, manual = ?, updated_at = ? WHERE id = ?`,
@@ -1157,14 +1247,7 @@ export class StateDb {
   }
 
   private normalizeProjectPartitionSortKeys(pinned: boolean): void {
-    const rows = this.db
-      .prepare("SELECT id FROM projects WHERE pinned = ? ORDER BY updated_at DESC, id ASC")
-      .all(pinned ? 1 : 0) as SqlRow[];
-    const keys = generateInitialSortKeys(rows.length);
-    const stmt = this.db.prepare("UPDATE projects SET sort_key = ? WHERE id = ?");
-    for (let i = 0; i < rows.length; i += 1) {
-      stmt.run(keys[i]!, String(rows[i]!.id));
-    }
+    normalizeProjectPartitionSortKeys(this.db, pinned);
   }
 
   reorderProject(
@@ -1266,7 +1349,9 @@ export class StateDb {
 
   private firstSessionSortKey(pinned: boolean): string | null {
     const row = this.db
-      .prepare("SELECT sort_key FROM sessions_meta WHERE pinned = ? AND sort_key != '' ORDER BY sort_key ASC LIMIT 1")
+      .prepare(
+        "SELECT sort_key FROM sessions_meta WHERE pinned = ? AND archived = 0 AND hidden = 0 AND sort_key != '' ORDER BY sort_key ASC LIMIT 1",
+      )
       .get(pinned ? 1 : 0) as SqlRow | undefined;
     return row ? String(row.sort_key) : null;
   }
@@ -1323,18 +1408,20 @@ export class StateDb {
     };
     if (existing) {
       const nextPinned = input.pinned ?? existing.pinned;
+      const incomingCreatedAt = nonEmptyIso(input.createdAt);
+      const incomingUpdatedAt = nonEmptyIso(input.updatedAt);
+      const nextUpdatedAt = incomingUpdatedAt ?? (existing.updated_at || now);
       let sortKey = existing.sort_key;
       if (input.pinned !== undefined && input.pinned !== existing.pinned) {
-        sortKey = midpoint(this.lastSessionSortKey(nextPinned), null);
+        sortKey = nextPinned
+          ? midpoint(null, this.firstSessionSortKey(true))
+          : computeChronologicalSessionSortKey(this.db, false, normalizedCwd, nextUpdatedAt);
       } else if (input.insertAt === "start") {
         const firstKey = this.firstSessionSortKey(nextPinned);
         if (firstKey && existing.sort_key !== firstKey) {
           sortKey = midpoint(null, firstKey);
         }
       }
-      const incomingCreatedAt = nonEmptyIso(input.createdAt);
-      const incomingUpdatedAt = nonEmptyIso(input.updatedAt);
-      const nextUpdatedAt = incomingUpdatedAt ?? (existing.updated_at || now);
       let nextCreatedAt = existing.created_at || incomingCreatedAt || nextUpdatedAt;
       if (incomingCreatedAt && incomingCreatedAt < nextCreatedAt) nextCreatedAt = incomingCreatedAt;
       if (nextUpdatedAt < nextCreatedAt) nextCreatedAt = nextUpdatedAt;
@@ -1484,16 +1571,32 @@ export class StateDb {
     const existing = this.getSessionMeta(id);
     if (!existing) return null;
     const nextArchived = patch.archived ?? existing.archived;
+    const nextHidden = patch.hidden ?? existing.hidden;
+    const restoringFromHidden =
+      (existing.archived && !nextArchived && !nextHidden) ||
+      (existing.hidden && !nextHidden && !nextArchived);
     // Hiding a conversation automatically unpins it unless the caller explicitly sets `pinned`.
     const nextPinned =
       patch.pinned !== undefined
         ? patch.pinned
-        : patch.archived === true
+        : patch.archived === true || patch.hidden === true
           ? false
           : existing.pinned;
+    const nextUpdatedAt =
+      patch.updatedAt ??
+      (restoringFromHidden
+        ? (() => {
+            const now = nowIso();
+            return now > existing.updated_at ? now : existing.updated_at;
+          })()
+        : existing.updated_at);
     let sortKey = existing.sort_key;
-    if (nextPinned !== existing.pinned) {
-      sortKey = midpoint(this.lastSessionSortKey(nextPinned), null);
+    if (restoringFromHidden) {
+      sortKey = midpoint(null, this.firstSessionSortKey(nextPinned));
+    } else if (nextPinned !== existing.pinned) {
+      sortKey = nextPinned
+        ? midpoint(null, this.firstSessionSortKey(true))
+        : computeChronologicalSessionSortKey(this.db, false, existing.cwd, nextUpdatedAt);
     }
     const updated: WorkbenchSessionMeta = {
       ...existing,
@@ -1503,7 +1606,7 @@ export class StateDb {
       unread: patch.unread ?? existing.unread,
       archived: nextArchived,
       hidden: patch.hidden ?? existing.hidden,
-      updated_at: patch.updatedAt ?? existing.updated_at,
+      updated_at: nextUpdatedAt,
       selections: patch.selections ?? existing.selections,
       layout: patch.layout !== undefined ? patch.layout : existing.layout,
     };

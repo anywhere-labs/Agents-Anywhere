@@ -569,6 +569,13 @@ fun ConversationScreen(
         canSteer = canSteer,
     )
     val composerDisabled = isOffline || isDeviceDowngraded || isUnpairedEncrypted || isSessionReadOnly
+    val canEditSelections = ComposerSessionAccess.canEditSelections(
+        session = session,
+        isOffline = isOffline,
+        isDeviceDowngraded = isDeviceDowngraded,
+        isUnpairedEncrypted = isUnpairedEncrypted,
+        isSessionReadOnly = isSessionReadOnly,
+    )
     val composerDisabledPlaceholder = when {
         isDeviceNormalDowngraded -> "设备已切回标准保护，请先更新信任"
         isDeviceDowngraded -> "请确认更新信任后再连接"
@@ -1069,6 +1076,7 @@ fun ConversationScreen(
                                 canQueue = canQueue,
                                 canSteer = canSteer,
                                 canCompact = canCompact,
+                                canEditSelections = canEditSelections,
                                 selections = session?.selections.orEmpty(),
                                 commands = session?.commands.orEmpty(),
                                 usage = session?.usage,
