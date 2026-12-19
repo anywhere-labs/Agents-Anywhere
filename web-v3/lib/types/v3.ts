@@ -860,16 +860,21 @@ export interface AgentUpdateInfo {
   error: string | null
 }
 
+export type AgentUpdateOutcome = "updated" | "up_to_date" | "unchanged" | "unverified" | "failed"
+
 export interface UpdateAgentPackageResult {
   agent_id: string
   method: string
   state: "succeeded" | "failed"
+  outcome?: AgentUpdateOutcome
+  installed?: boolean
   exit_code: number | null
   error: string | null
   output: string
   previous_version: string | null
   version: string | null
   restarted: boolean
+  restart_error?: string | null
 }
 
 export type DeviceRemoteUpdateStatus =

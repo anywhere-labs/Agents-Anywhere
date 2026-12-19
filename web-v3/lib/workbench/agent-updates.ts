@@ -4,8 +4,12 @@ import { useSyncExternalStore } from "react"
 
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import type { AgentEntry, AgentUpdateInfo, DeviceRecord, UpdateAgentPackageResult } from "@/lib/types/v3"
+import { applyAgentUpdateResult } from "@/lib/workbench/agent-update-feedback"
 
 type TunnelDevice = Pick<DeviceRecord, "id" | "mode_hint" | "presence">
+
+/** Matches the Connector's 6-hour device-side update cache TTL so long-lived tabs eventually re-check. */
+export const AGENT_UPDATES_TTL_MS = 6 * 60 * 60 * 1000
 
 export interface DeviceAgentUpdatesSnapshot {
   updates: Record<string, AgentUpdateInfo>
@@ -13,6 +17,9 @@ export interface DeviceAgentUpdatesSnapshot {
   checkingAgentIds: Record<string, boolean>
   updatingAgentIds: Record<string, boolean>
   lastError: string | null
+  /** Epoch ms of the last full device check completion (null = never checked or cleared). */
+  checkedAt: number | null
+  /** Derived backward-compatible flag (`checkedAt !== null`). */
   checkedOnce: boolean
 }
 
@@ -22,7 +29,22 @@ const EMPTY_SNAPSHOT: DeviceAgentUpdatesSnapshot = {
   checkingAgentIds: {},
   updatingAgentIds: {},
   lastError: null,
+  checkedAt: null,
   checkedOnce: false,
+}
+
+/**
+ * Returns true when a silent background device-wide update check should run (never checked yet,
+ * or the cached check timestamp has exceeded `ttlMs`), while not already checking.
+ */
+export function isAgentUpdatesCheckDue(
+  snapshot: Pick<DeviceAgentUpdatesSnapshot, "checkedAt" | "checkingAll">,
+  nowMs: number = Date.now(),
+  ttlMs: number = AGENT_UPDATES_TTL_MS
+): boolean {
+  if (snapshot.checkingAll) return false
+  if (snapshot.checkedAt === null) return true
+  return nowMs - snapshot.checkedAt >= ttlMs
 }
 
 class AgentUpdatesStore {
@@ -30,6 +52,19 @@ class AgentUpdatesStore {
   private readonly listeners = new Set<() => void>()
   private readonly inflightAll = new Map<string, Promise<AgentUpdateInfo[]>>()
   private readonly inflightOne = new Map<string, Promise<AgentUpdateInfo | null>>()
+
+  /** Monotonic request sequence across all check/update/clear operations. */
+  private seqCounter = 0
+  /** Highest committed sequence per `${deviceId}:${agentId}` so slower older bulk/single checks never clobber newer info. */
+  private readonly committedAgentSeq = new Map<string, number>()
+  /** Highest committed bulk check sequence per deviceId. */
+  private readonly committedBulkSeq = new Map<string, number>()
+  /** Latest started bulk check sequence per deviceId (guards clearing `checkingAll`). */
+  private readonly latestBulkReqSeq = new Map<string, number>()
+  /** Latest started single-agent check sequence per `${deviceId}:${agentId}` (guards clearing `checkingAgentIds`). */
+  private readonly latestOneReqSeq = new Map<string, number>()
+  /** Sequence at which `clearDevice` was last called for a deviceId. */
+  private readonly deviceClearSeq = new Map<string, number>()
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
@@ -44,9 +79,22 @@ class AgentUpdatesStore {
     }
   }
 
+  private agentKey(deviceId: string, agentId: string): string {
+    return `${deviceId}:${agentId}`
+  }
+
   getSnapshot(deviceId: string | null | undefined): DeviceAgentUpdatesSnapshot {
     if (!deviceId) return EMPTY_SNAPSHOT
     return this.snapshots.get(deviceId) ?? EMPTY_SNAPSHOT
+  }
+
+  isCheckDue(
+    deviceId: string | null | undefined,
+    nowMs: number = Date.now(),
+    ttlMs: number = AGENT_UPDATES_TTL_MS
+  ): boolean {
+    if (!deviceId) return false
+    return isAgentUpdatesCheckDue(this.getSnapshot(deviceId), nowMs, ttlMs)
   }
 
   private patch(deviceId: string, updater: (prev: DeviceAgentUpdatesSnapshot) => DeviceAgentUpdatesSnapshot): void {
@@ -67,31 +115,70 @@ class AgentUpdatesStore {
     const existing = this.inflightAll.get(key)
     if (existing && !force) return existing
 
+    const reqSeq = ++this.seqCounter
+    this.latestBulkReqSeq.set(key, reqSeq)
+
     this.patch(key, (prev) => ({ ...prev, checkingAll: true, lastError: null }))
     const run = tunnelManager
       .checkAgentUpdates(device, { force })
       .then((list) => {
-        this.patch(key, (prev) => {
-          const merged = { ...prev.updates }
-          for (const item of list) {
-            merged[item.agent_id] = item
+        const isLatestBulk = this.latestBulkReqSeq.get(key) === reqSeq
+        const clearSeq = this.deviceClearSeq.get(key) ?? 0
+        const prevBulkCommit = this.committedBulkSeq.get(key) ?? 0
+        if (reqSeq < clearSeq || reqSeq < prevBulkCommit) {
+          if (isLatestBulk) {
+            this.patch(key, (prev) => ({ ...prev, checkingAll: false }))
           }
+          return list
+        }
+        this.committedBulkSeq.set(key, reqSeq)
+
+        const completedAt = Date.now()
+        this.patch(key, (prev) => {
+          const nextUpdates: Record<string, AgentUpdateInfo> = {}
+
+          // Preserve any per-agent record written by a newer single-agent check or runUpdate
+          // (committedAgentSeq > reqSeq), while dropping stale cached records omitted by this full check
+          // (including when the full check returns an empty array `[]`).
+          for (const [agentId, existingInfo] of Object.entries(prev.updates)) {
+            const committed = this.committedAgentSeq.get(this.agentKey(key, agentId)) ?? 0
+            if (committed > reqSeq) {
+              nextUpdates[agentId] = existingInfo
+            }
+          }
+
+          for (const item of list) {
+            const aKey = this.agentKey(key, item.agent_id)
+            const committed = this.committedAgentSeq.get(aKey) ?? 0
+            if (committed > reqSeq) continue
+            nextUpdates[item.agent_id] = item
+            this.committedAgentSeq.set(aKey, reqSeq)
+          }
+
           return {
             ...prev,
-            updates: merged,
-            checkingAll: false,
+            updates: nextUpdates,
+            checkingAll: isLatestBulk ? false : prev.checkingAll,
             lastError: null,
+            checkedAt: completedAt,
             checkedOnce: true,
           }
         })
         return list
       })
       .catch((err) => {
+        const isLatestBulk = this.latestBulkReqSeq.get(key) === reqSeq
+        const clearSeq = this.deviceClearSeq.get(key) ?? 0
+        if (reqSeq < clearSeq) {
+          return []
+        }
         const message = err instanceof Error ? err.message : String(err)
+        const completedAt = Date.now()
         this.patch(key, (prev) => ({
           ...prev,
-          checkingAll: false,
-          lastError: message,
+          checkingAll: isLatestBulk ? false : prev.checkingAll,
+          lastError: isLatestBulk ? message : prev.lastError,
+          checkedAt: prev.checkedAt ?? completedAt,
           checkedOnce: true,
         }))
         return []
@@ -113,9 +200,12 @@ class AgentUpdatesStore {
     options?: { force?: boolean }
   ): Promise<AgentUpdateInfo | null> {
     const force = Boolean(options?.force)
-    const key = `${device.id}:${agentId}`
+    const key = this.agentKey(device.id, agentId)
     const existing = this.inflightOne.get(key)
     if (existing && !force) return existing
+
+    const reqSeq = ++this.seqCounter
+    this.latestOneReqSeq.set(key, reqSeq)
 
     this.patch(device.id, (prev) => ({
       ...prev,
@@ -126,22 +216,40 @@ class AgentUpdatesStore {
       .checkAgentUpdates(device, { agentId, force })
       .then((list) => {
         const found = list.find((item) => item.agent_id === agentId) ?? list[0] ?? null
+        const isLatestOne = this.latestOneReqSeq.get(key) === reqSeq
+        const clearSeq = this.deviceClearSeq.get(device.id) ?? 0
+        const committed = this.committedAgentSeq.get(key) ?? 0
+        const canCommit = reqSeq >= clearSeq && reqSeq >= committed
+
+        if (canCommit && found) {
+          this.committedAgentSeq.set(key, reqSeq)
+        }
+
         this.patch(device.id, (prev) => {
-          const nextChecking = { ...prev.checkingAgentIds }
-          delete nextChecking[agentId]
+          const nextChecking = isLatestOne ? { ...prev.checkingAgentIds } : prev.checkingAgentIds
+          if (isLatestOne) delete nextChecking[agentId]
           return {
             ...prev,
             checkingAgentIds: nextChecking,
-            updates: found ? { ...prev.updates, [agentId]: found } : prev.updates,
+            updates: canCommit && found ? { ...prev.updates, [agentId]: found } : prev.updates,
           }
         })
         return found
       })
       .catch((err) => {
+        const isLatestOne = this.latestOneReqSeq.get(key) === reqSeq
+        const clearSeq = this.deviceClearSeq.get(device.id) ?? 0
+        const committed = this.committedAgentSeq.get(key) ?? 0
+        const canCommit = reqSeq >= clearSeq && reqSeq >= committed
         const message = err instanceof Error ? err.message : String(err)
+
         this.patch(device.id, (prev) => {
-          const nextChecking = { ...prev.checkingAgentIds }
-          delete nextChecking[agentId]
+          const nextChecking = isLatestOne ? { ...prev.checkingAgentIds } : prev.checkingAgentIds
+          if (isLatestOne) delete nextChecking[agentId]
+          if (!canCommit) {
+            return { ...prev, checkingAgentIds: nextChecking }
+          }
+          this.committedAgentSeq.set(key, reqSeq)
           const prevInfo = prev.updates[agentId]
           return {
             ...prev,
@@ -183,34 +291,25 @@ class AgentUpdatesStore {
     device: TunnelDevice,
     agentId: string
   ): Promise<{ result: UpdateAgentPackageResult; entry: AgentEntry | null }> {
+    const aKey = this.agentKey(device.id, agentId)
     this.patch(device.id, (prev) => ({
       ...prev,
       updatingAgentIds: { ...prev.updatingAgentIds, [agentId]: true },
     }))
     try {
       const outcome = await tunnelManager.updateAgentPackage(device, agentId)
+      const commitSeq = ++this.seqCounter
+      const clearSeq = this.deviceClearSeq.get(device.id) ?? 0
+      if (commitSeq >= clearSeq) {
+        this.committedAgentSeq.set(aKey, commitSeq)
+      }
       this.patch(device.id, (prev) => {
         const nextUpdating = { ...prev.updatingAgentIds }
         delete nextUpdating[agentId]
         const nextUpdates = { ...prev.updates }
-        if (outcome.result.state === "succeeded") {
-          const prevInfo = nextUpdates[agentId]
-          const nextVer = outcome.result.version ?? prevInfo?.latest_version ?? prevInfo?.current_version ?? null
-          nextUpdates[agentId] = {
-            agent_id: agentId,
-            supported: true,
-            status: "up_to_date",
-            current_version: nextVer,
-            latest_version: nextVer,
-            update_available: false,
-            can_update: prevInfo?.can_update ?? true,
-            update_method: prevInfo?.update_method ?? null,
-            update_command: prevInfo?.update_command ?? null,
-            ...(prevInfo?.update_managed_by ? { update_managed_by: prevInfo.update_managed_by } : {}),
-            checked_at: new Date().toISOString(),
-            cached: false,
-            error: null,
-          }
+        const applied = applyAgentUpdateResult(nextUpdates[agentId], outcome.result)
+        if (applied) {
+          nextUpdates[agentId] = applied
         }
         return {
           ...prev,
@@ -230,6 +329,21 @@ class AgentUpdatesStore {
   }
 
   clearDevice(deviceId: string): void {
+    const clearSeq = ++this.seqCounter
+    this.deviceClearSeq.set(deviceId, clearSeq)
+    this.committedBulkSeq.delete(deviceId)
+    this.latestBulkReqSeq.delete(deviceId)
+    this.inflightAll.delete(deviceId)
+    const prefix = `${deviceId}:`
+    for (const k of this.committedAgentSeq.keys()) {
+      if (k.startsWith(prefix)) this.committedAgentSeq.delete(k)
+    }
+    for (const k of this.latestOneReqSeq.keys()) {
+      if (k.startsWith(prefix)) this.latestOneReqSeq.delete(k)
+    }
+    for (const k of this.inflightOne.keys()) {
+      if (k.startsWith(prefix)) this.inflightOne.delete(k)
+    }
     if (this.snapshots.delete(deviceId)) {
       this.emit()
     }

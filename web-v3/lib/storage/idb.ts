@@ -58,6 +58,8 @@ export interface StoredAccountSession {
   expiresAt: number
   user: UserView
   lastUsedAt: number
+  /** Unique login session epoch assigned on explicit sign-in; preserved across refreshes & profile updates. */
+  loginEpoch?: string
 }
 
 export interface CachedDeviceSessions {
@@ -350,6 +352,99 @@ class VaultBackend {
     })
   }
 
+  /**
+   * Atomic read-modify-write inside a single IDB `"readwrite"` transaction so concurrent writers
+   * (including across browser tabs) cannot re-insert a deleted key or clobber a newer login epoch.
+   */
+  async updateIf<T>(
+    store: StoreName,
+    key: string,
+    updater: (existing: T | null) => { write: true; value: T } | { write: false }
+  ): Promise<{ written: boolean; value: T | null }> {
+    if (!this.hasIndexedDb()) {
+      const map = this.memory.get(store)
+      const existing = map?.has(key) ? (structuredClone(map.get(key)) as T) : null
+      const decision = updater(existing)
+      if (!decision.write) return { written: false, value: existing }
+      map?.set(key, structuredClone(decision.value))
+      return { written: true, value: structuredClone(decision.value) }
+    }
+    const db = await this.open()
+    return new Promise<{ written: boolean; value: T | null }>((resolve, reject) => {
+      const tx = db.transaction(store, "readwrite")
+      const objStore = tx.objectStore(store)
+      const getReq = objStore.get(key)
+      let written = false
+      let resultValue: T | null = null
+      getReq.onsuccess = () => {
+        const existing = (getReq.result as T | undefined) ?? null
+        let decision: { write: true; value: T } | { write: false }
+        try {
+          decision = updater(existing)
+        } catch (err) {
+          tx.abort()
+          reject(err)
+          return
+        }
+        if (decision.write) {
+          written = true
+          resultValue = decision.value
+          objStore.put(decision.value, key)
+        } else {
+          written = false
+          resultValue = existing
+        }
+      }
+      getReq.onerror = () => reject(getReq.error ?? new Error(`IDB updateIf get failed: ${store}/${key}`))
+      tx.oncomplete = () => resolve({ written, value: resultValue })
+      tx.onerror = () => reject(tx.error ?? new Error(`IDB updateIf failed: ${store}/${key}`))
+      tx.onabort = () => reject(tx.error ?? new Error(`IDB updateIf aborted: ${store}/${key}`))
+    })
+  }
+
+  /**
+   * Atomic conditional delete inside a single IDB `"readwrite"` transaction.
+   */
+  async deleteIf<T>(
+    store: StoreName,
+    key: string,
+    predicate: (existing: T | null) => boolean
+  ): Promise<boolean> {
+    if (!this.hasIndexedDb()) {
+      const map = this.memory.get(store)
+      const existing = map?.has(key) ? (structuredClone(map.get(key)) as T) : null
+      if (!predicate(existing)) return false
+      map?.delete(key)
+      return true
+    }
+    const db = await this.open()
+    return new Promise<boolean>((resolve, reject) => {
+      const tx = db.transaction(store, "readwrite")
+      const objStore = tx.objectStore(store)
+      const getReq = objStore.get(key)
+      let deleted = false
+      getReq.onsuccess = () => {
+        const existing = (getReq.result as T | undefined) ?? null
+        let shouldDelete = false
+        try {
+          shouldDelete = predicate(existing)
+        } catch (err) {
+          tx.abort()
+          reject(err)
+          return
+        }
+        if (shouldDelete) {
+          deleted = true
+          objStore.delete(key)
+        }
+      }
+      getReq.onerror = () => reject(getReq.error ?? new Error(`IDB deleteIf get failed: ${store}/${key}`))
+      tx.oncomplete = () => resolve(deleted)
+      tx.onerror = () => reject(tx.error ?? new Error(`IDB deleteIf failed: ${store}/${key}`))
+      tx.onabort = () => reject(tx.error ?? new Error(`IDB deleteIf aborted: ${store}/${key}`))
+    })
+  }
+
   async listAll<T>(store: StoreName): Promise<T[]> {
     if (!this.hasIndexedDb()) {
       return [...(this.memory.get(store)?.values() ?? [])].map((v) => structuredClone(v) as T)
@@ -394,6 +489,35 @@ function serializePrefsUpdate<T>(fn: () => Promise<T>): Promise<T> {
   const next = prefsQueue.then(fn, fn)
   prefsQueue = next.catch(() => undefined)
   return next
+}
+
+let accountSessionQueue: Promise<unknown> = Promise.resolve()
+function serializeAccountSessionOp<T>(fn: () => Promise<T>): Promise<T> {
+  const next = accountSessionQueue.then(fn, fn)
+  accountSessionQueue = next.catch(() => undefined)
+  return next
+}
+
+const assistantConvQueues = new Map<string, Promise<unknown>>()
+function serializeAssistantConvOp<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = assistantConvQueues.get(key) ?? Promise.resolve()
+  const next = prev.then(fn, fn)
+  const cleanup = next.then(
+    () => {
+      if (assistantConvQueues.get(key) === cleanup) assistantConvQueues.delete(key)
+    },
+    () => {
+      if (assistantConvQueues.get(key) === cleanup) assistantConvQueues.delete(key)
+    }
+  )
+  assistantConvQueues.set(key, cleanup)
+  return next
+}
+
+function randomLoginEpoch(): string {
+  const bytes = new Uint8Array(12)
+  crypto.getRandomValues(bytes)
+  return `ep_${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`
 }
 
 function randomClientId(): string {
@@ -540,49 +664,162 @@ export const vault = {
     else await backend.put("meta", "active_account_id", accountId)
   },
 
-  async saveAccountSession(session: StoredAccountSession): Promise<void> {
-    const [refreshToken, accessToken] = await Promise.all([
-      sealSecret(refreshTokenSecret(session.accountId), session.refreshToken),
-      sealSecret(accessTokenSecret(session.accountId), session.accessToken),
-    ])
-    await backend.put("account_sessions", session.accountId, {
-      ...session,
-      user: stripPersistedEntitlements(session.user),
-      refreshToken,
-      accessToken: accessToken ?? "",
+  async saveAccountSession(session: StoredAccountSession): Promise<StoredAccountSession> {
+    return serializeAccountSessionOp(async () => {
+      const withEpoch: StoredAccountSession = {
+        ...session,
+        loginEpoch: session.loginEpoch ?? randomLoginEpoch(),
+      }
+      const [refreshToken, accessToken] = await Promise.all([
+        sealSecret(refreshTokenSecret(withEpoch.accountId), withEpoch.refreshToken),
+        sealSecret(accessTokenSecret(withEpoch.accountId), withEpoch.accessToken),
+      ])
+      await backend.put("account_sessions", withEpoch.accountId, {
+        ...withEpoch,
+        user: stripPersistedEntitlements(withEpoch.user),
+        refreshToken,
+        accessToken: accessToken ?? "",
+      })
+      await backend.put("meta", "active_account_id", withEpoch.accountId)
+      return withEpoch
     })
-    await backend.put("meta", "active_account_id", session.accountId)
   },
 
-  async removeAccountSession(accountId: string): Promise<void> {
-    await backend.del("account_sessions", accountId)
-    await Promise.all([
-      forgetSecret(refreshTokenSecret(accountId)),
-      forgetSecret(accessTokenSecret(accountId)),
-      forgetSecret(assistantDekSecret(accountId)),
-      forgetSecret(controlledDeviceSecret(accountId)),
-    ])
-    await backend.del("assistant_keys", accountId)
-    const active = await this.getActiveAccountId()
-    if (active === accountId) {
-      const rest = await this.listAccounts()
-      await this.setActiveAccountId(rest[0]?.accountId ?? null)
-    }
+  /**
+   * Explicitly switches the active persisted account and refreshes its `lastUsedAt` without
+   * overwriting fresher tokens written concurrently by a background refresh.
+   */
+  async selectAccountSession(accountId: string): Promise<StoredAccountSession | null> {
+    return serializeAccountSessionOp(async () => {
+      const now = Date.now()
+      const res = await backend.updateIf<StoredAccountSession>("account_sessions", accountId, (existing) => {
+        if (!existing) return { write: false }
+        return {
+          write: true,
+          value: {
+            ...existing,
+            lastUsedAt: now,
+          },
+        }
+      })
+      if (!res.written || !res.value) return null
+      await backend.put("meta", "active_account_id", accountId)
+      return openAccountSession(res.value)
+    })
+  },
+
+  /**
+   * Conditionally updates credentials or profile for an existing account session WITHOUT changing
+   * `active_account_id` and WITHOUT resurrecting a signed-out account or clobbering a newer login epoch.
+   *
+   * Returns the updated session if written, or `null` if the account was removed or its login epoch changed.
+   */
+  async updateAccountSessionIfCurrent(
+    session: StoredAccountSession,
+    options?: { expectedEpoch?: string | null; updateCredentials?: boolean }
+  ): Promise<StoredAccountSession | null> {
+    return serializeAccountSessionOp(async () => {
+      const expectedEpoch = options && "expectedEpoch" in options ? (options.expectedEpoch ?? null) : undefined
+      const precheck = await backend.get<StoredAccountSession>("account_sessions", session.accountId)
+      if (!precheck) return null
+      if (expectedEpoch !== undefined && (precheck.loginEpoch ?? null) !== expectedEpoch) {
+        return null
+      }
+
+      const updateCredentials = options?.updateCredentials !== false
+      let sealedRefresh = precheck.refreshToken
+      let sealedAccess = precheck.accessToken
+      if (updateCredentials) {
+        const [rTok, aTok] = await Promise.all([
+          sealSecret(refreshTokenSecret(session.accountId), session.refreshToken),
+          sealSecret(accessTokenSecret(session.accountId), session.accessToken),
+        ])
+        sealedRefresh = rTok
+        sealedAccess = aTok ?? ""
+      }
+
+      const res = await backend.updateIf<StoredAccountSession>(
+        "account_sessions",
+        session.accountId,
+        (current) => {
+          if (!current) return { write: false }
+          if (expectedEpoch !== undefined && (current.loginEpoch ?? null) !== expectedEpoch) {
+            return { write: false }
+          }
+          const nextRow: StoredAccountSession = updateCredentials
+            ? {
+                ...current,
+                ...session,
+                // Preserve existing loginEpoch and lastUsedAt so background refresh never reorders or shifts epochs.
+                loginEpoch: current.loginEpoch,
+                lastUsedAt: current.lastUsedAt,
+                user: stripPersistedEntitlements(session.user),
+                refreshToken: sealedRefresh,
+                accessToken: sealedAccess,
+              }
+            : {
+                ...current,
+                user: stripPersistedEntitlements(session.user),
+              }
+          return { write: true, value: nextRow }
+        }
+      )
+      if (!res.written || !res.value) return null
+      return openAccountSession(res.value)
+    })
+  },
+
+  async removeAccountSession(
+    accountId: string,
+    options?: { expectedEpoch?: string | null }
+  ): Promise<boolean> {
+    return serializeAccountSessionOp(async () => {
+      const expectedEpoch = options && "expectedEpoch" in options ? (options.expectedEpoch ?? null) : undefined
+      const deleted = await backend.deleteIf<StoredAccountSession>(
+        "account_sessions",
+        accountId,
+        (existing) => {
+          if (!existing) return false
+          if (expectedEpoch !== undefined && (existing.loginEpoch ?? null) !== expectedEpoch) {
+            return false
+          }
+          return true
+        }
+      )
+      if (!deleted && expectedEpoch !== undefined) {
+        return false
+      }
+      await Promise.all([
+        forgetSecret(refreshTokenSecret(accountId)),
+        forgetSecret(accessTokenSecret(accountId)),
+        forgetSecret(assistantDekSecret(accountId)),
+        forgetSecret(controlledDeviceSecret(accountId)),
+      ])
+      await backend.del("assistant_keys", accountId)
+      const active = await this.getActiveAccountId()
+      if (active === accountId) {
+        const rest = await this.listAccounts()
+        await this.setActiveAccountId(rest[0]?.accountId ?? null)
+      }
+      return true
+    })
   },
 
   async clearAllAccountSessions(): Promise<void> {
-    const rows = await backend.listAll<StoredAccountSession>("account_sessions")
-    await Promise.all(
-      rows.flatMap((row) => [
-        forgetSecret(refreshTokenSecret(row.accountId)),
-        forgetSecret(accessTokenSecret(row.accountId)),
-        forgetSecret(assistantDekSecret(row.accountId)),
-        forgetSecret(controlledDeviceSecret(row.accountId)),
-      ])
-    )
-    await backend.clearStore("account_sessions")
-    await backend.clearStore("assistant_keys")
-    await backend.del("meta", "active_account_id")
+    return serializeAccountSessionOp(async () => {
+      const rows = await backend.listAll<StoredAccountSession>("account_sessions")
+      await Promise.all(
+        rows.flatMap((row) => [
+          forgetSecret(refreshTokenSecret(row.accountId)),
+          forgetSecret(accessTokenSecret(row.accountId)),
+          forgetSecret(assistantDekSecret(row.accountId)),
+          forgetSecret(controlledDeviceSecret(row.accountId)),
+        ])
+      )
+      await backend.clearStore("account_sessions")
+      await backend.clearStore("assistant_keys")
+      await backend.del("meta", "active_account_id")
+    })
   },
 
   // ── Pinned E2EE device trust records (locally immutable require_e2ee) ──
@@ -675,12 +912,23 @@ export const vault = {
     return backend.get<LocalAssistantConversation>("assistant_conversations", `${accountId}::${id}`)
   },
 
-  async saveAssistantConversation(conv: LocalAssistantConversation): Promise<void> {
-    await backend.put("assistant_conversations", `${conv.accountId}::${conv.id}`, conv)
+  async saveAssistantConversation(
+    conv: LocalAssistantConversation,
+    options?: { shouldWrite?: () => boolean }
+  ): Promise<boolean> {
+    const key = `${conv.accountId}::${conv.id}`
+    return serializeAssistantConvOp(key, async () => {
+      if (options?.shouldWrite && !options.shouldWrite()) return false
+      await backend.put("assistant_conversations", key, conv)
+      return true
+    })
   },
 
   async deleteAssistantConversation(accountId: string, id: string): Promise<void> {
-    await backend.del("assistant_conversations", `${accountId}::${id}`)
+    const key = `${accountId}::${id}`
+    return serializeAssistantConvOp(key, async () => {
+      await backend.del("assistant_conversations", key)
+    })
   },
 
   async clearEncryptedAssistantConversations(accountId: string): Promise<void> {

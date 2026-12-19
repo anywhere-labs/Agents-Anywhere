@@ -49,7 +49,11 @@ import { isNativeConfigurableAgent } from "@/lib/providers/vendor-models"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { AgentEntry, AgentUpdate, AgyAppDataDir, DeviceRecord, AgentAuthStatus, ProxyMode, UpdateAgentPackageResult } from "@/lib/types/v3"
 import { agentUpdatesStore, useDeviceAgentUpdates } from "@/lib/workbench/agent-updates"
-import { summarizeUpdateFailure } from "@/lib/workbench/agent-update-feedback"
+import {
+  describeAgentUpdateFeedback,
+  inspectAgentRestartResult,
+  summarizeUpdateFailure,
+} from "@/lib/workbench/agent-update-feedback"
 import { joinArgs, splitArgs } from "@/lib/workbench/args"
 import { deviceInfoCache } from "@/lib/workbench/device-info"
 import { subscriptionUsageCache } from "@/lib/workbench/subscription-usage"
@@ -278,23 +282,16 @@ function AgentSettingsBody({
       const { result, entry: updated } = await agentUpdatesStore.runUpdate(tunnelManager, device, agent.id)
       setLastUpdateResult(result)
       if (updated) onEntry(updated)
-      if (result.state === "succeeded") {
-        setShowUpdateLog(false)
-        const nextVer = result.version ?? agentUpdateInfo?.latest_version ?? ""
-        toast.success(
-          result.restarted
-            ? t("agent.updateSuccessRestarted", { agent: name, version: nextVer })
-            : t("agent.updateSuccess", { agent: name, version: nextVer })
-        )
+      const feedback = describeAgentUpdateFeedback(result, name, t, summarizeUpdateFailure(result))
+      setShowUpdateLog(feedback.showLogByDefault)
+      if (feedback.level === "success") {
+        toast.success(feedback.message)
+        onStopped()
+      } else if (feedback.level === "warning") {
+        toast.warning(feedback.message)
         onStopped()
       } else {
-        setShowUpdateLog(true)
-        const detail = summarizeUpdateFailure(result)
-        toast.error(
-          detail
-            ? t("agent.updateFailedBecause", { error: detail })
-            : t("agent.updateFailed", { code: result.exit_code ?? "?" })
-        )
+        toast.error(feedback.message)
       }
     } catch (err) {
       toast.error(inspectRpcError(err).message)
@@ -302,6 +299,9 @@ function AgentSettingsBody({
   }
 
   const lastUpdateFailure = summarizeUpdateFailure(lastUpdateResult)
+  const lastUpdateFeedback = lastUpdateResult
+    ? describeAgentUpdateFeedback(lastUpdateResult, name, t, lastUpdateFailure)
+    : null
   const savedEnvKeys = loadedSettings?.env_keys ?? entry?.env_keys ?? []
   const supportsArgs = loadedSettings ? loadedSettings.supports_args : (entry?.custom === true || agent.id !== "claude")
   const baseArgs = loadedSettings?.base_args ?? []
@@ -528,7 +528,16 @@ function AgentSettingsBody({
     try {
       const next = await tunnelManager.restartAgent(device, agent.id)
       onEntry(next)
-      toast.success(t("agent.restarted"))
+      const inspection = inspectAgentRestartResult(next)
+      if (!inspection.ok) {
+        toast.error(
+          inspection.error
+            ? t("agent.restartFailedBecause", { error: inspection.error })
+            : t("agent.restartFailed")
+        )
+      } else {
+        toast.success(t("agent.restarted"))
+      }
       onStopped()
     } catch (err) {
       toast.error(inspectRpcError(err).message)
@@ -801,12 +810,16 @@ function AgentSettingsBody({
                           </div>
                         )}
                       </div>
-                      {lastUpdateResult && lastUpdateResult.state === "failed" && (
+                      {lastUpdateResult && lastUpdateFeedback && lastUpdateFeedback.level !== "success" && (
                         <div className="mt-2.5 space-y-2 border-t border-border pt-2.5">
-                          <p className="text-xs text-destructive">
-                            {lastUpdateFailure
-                              ? t("agent.updateFailedBecause", { error: lastUpdateFailure })
-                              : t("agent.updateFailed", { code: lastUpdateResult.exit_code ?? "?" })}
+                          <p
+                            className={
+                              lastUpdateFeedback.level === "error"
+                                ? "text-xs text-destructive"
+                                : "text-xs text-warning"
+                            }
+                          >
+                            {lastUpdateFeedback.message}
                           </p>
                           {lastUpdateResult.output && (
                             <div className="space-y-1.5">

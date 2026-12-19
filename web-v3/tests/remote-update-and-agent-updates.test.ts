@@ -1,9 +1,27 @@
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import type { DeviceInfo } from "@/lib/generated/device"
+import { translate } from "@/lib/i18n"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
-import type { AgentUpdateInfo, DeviceRecord, DeviceRemoteUpdateState } from "@/lib/types/v3"
-import { agentUpdatesStore } from "@/lib/workbench/agent-updates"
+import { installAgent } from "@/lib/mesh/tunnel/agents-api"
+import type { TunnelRpcHost } from "@/lib/mesh/tunnel/types"
+import type {
+  AgentUpdateInfo,
+  DeviceRecord,
+  DeviceRemoteUpdateState,
+  UpdateAgentPackageResult,
+} from "@/lib/types/v3"
+import {
+  AGENT_UPDATES_TTL_MS,
+  agentUpdatesStore,
+  isAgentUpdatesCheckDue,
+} from "@/lib/workbench/agent-updates"
+import {
+  applyAgentUpdateResult,
+  describeAgentUpdateFeedback,
+  inspectAgentRestartResult,
+  resolveAgentUpdateOutcome,
+} from "@/lib/workbench/agent-update-feedback"
 import { deviceInfoCache } from "@/lib/workbench/device-info"
 
 const FAKE_DEVICE: Pick<DeviceRecord, "id" | "mode_hint" | "presence"> = {
@@ -12,22 +30,42 @@ const FAKE_DEVICE: Pick<DeviceRecord, "id" | "mode_hint" | "presence"> = {
   presence: "online",
 }
 
+function makeUpdateInfo(agentId: string, overrides: Partial<AgentUpdateInfo> = {}): AgentUpdateInfo {
+  return {
+    agent_id: agentId,
+    supported: true,
+    status: "update_available",
+    current_version: "0.177.3",
+    latest_version: "0.177.4",
+    update_available: true,
+    can_update: true,
+    update_method: "brew",
+    update_command: "brew upgrade --cask codex",
+    checked_at: "2026-12-13T12:00:00Z",
+    cached: false,
+    error: null,
+    ...overrides,
+  }
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
 describe("agentUpdatesStore and deviceInfoCache remoteUpdate + terminal_proxy", () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    agentUpdatesStore.clearDevice(FAKE_DEVICE.id)
+  })
+
   it("tracks device-wide check, single check, and one-click update state transitions", async () => {
-    const codexAvail: AgentUpdateInfo = {
-      agent_id: "codex",
-      supported: true,
-      status: "update_available",
-      current_version: "0.177.3",
-      latest_version: "0.177.4",
-      update_available: true,
-      can_update: true,
-      update_method: "brew",
-      update_command: "brew upgrade --cask codex",
-      checked_at: "2026-12-13T12:00:00Z",
-      cached: false,
-      error: null,
-    }
+    const codexAvail = makeUpdateInfo("codex")
 
     const fakeTunnel = {
       checkAgentUpdates: vi.fn().mockResolvedValue([codexAvail]),
@@ -51,6 +89,7 @@ describe("agentUpdatesStore and deviceInfoCache remoteUpdate + terminal_proxy", 
     await agentUpdatesStore.checkDevice(fakeTunnel, FAKE_DEVICE)
     const snap1 = agentUpdatesStore.getSnapshot(FAKE_DEVICE.id)
     expect(snap1.checkedOnce).toBe(true)
+    expect(snap1.checkedAt).not.toBeNull()
     expect(snap1.updates.codex?.update_available).toBe(true)
     expect(snap1.updates.codex?.latest_version).toBe("0.177.4")
 
@@ -61,6 +100,289 @@ describe("agentUpdatesStore and deviceInfoCache remoteUpdate + terminal_proxy", 
     expect(snap2.updates.codex?.status).toBe("up_to_date")
     expect(snap2.updates.codex?.update_available).toBe(false)
     expect(snap2.updates.codex?.current_version).toBe("0.177.4")
+  })
+
+  it("handles legacy missing-new-fields payloads and unverified outcomes honestly without fabricating latest_version (P1-9)", async () => {
+    const prev = makeUpdateInfo("codex", {
+      current_version: "0.177.3",
+      latest_version: "0.177.4",
+    })
+
+    // Legacy Connector returns state="succeeded", version=null (no `outcome`, `installed`, `restart_error`).
+    const legacyUnverified: UpdateAgentPackageResult = {
+      agent_id: "codex",
+      method: "npm",
+      state: "succeeded",
+      exit_code: 0,
+      error: null,
+      output: "done",
+      previous_version: "0.177.3",
+      version: null,
+      restarted: false,
+    }
+    expect(resolveAgentUpdateOutcome(legacyUnverified).outcome).toBe("unverified")
+
+    const appliedLegacy = applyAgentUpdateResult(prev, legacyUnverified)
+    expect(appliedLegacy?.current_version).toBe("0.177.3")
+    expect(appliedLegacy?.current_version).not.toBe("0.177.4")
+    expect(appliedLegacy?.status).toBe("update_available")
+    expect(appliedLegacy?.update_available).toBe(true)
+
+    const zhFeedback = describeAgentUpdateFeedback(legacyUnverified, "Codex", (k, p) => translate("zh-CN", k, p))
+    expect(zhFeedback.level).toBe("warning")
+    expect(zhFeedback.message).toContain("更新命令已完成，版本待确认")
+
+    // Modern Connector explicit `outcome: "unverified"` behaves identically via store.runUpdate.
+    const fakeTunnel = {
+      checkAgentUpdates: vi.fn().mockResolvedValue([prev]),
+      updateAgentPackage: vi.fn().mockResolvedValue({
+        result: { ...legacyUnverified, outcome: "unverified", installed: true },
+        entry: null,
+      }),
+    } as unknown as DeviceTunnelManager
+    await agentUpdatesStore.checkDevice(fakeTunnel, FAKE_DEVICE)
+    await agentUpdatesStore.runUpdate(fakeTunnel, FAKE_DEVICE, "codex")
+    const snap = agentUpdatesStore.getSnapshot(FAKE_DEVICE.id)
+    expect(snap.updates.codex?.current_version).toBe("0.177.3")
+    expect(snap.updates.codex?.status).not.toBe("up_to_date")
+  })
+
+  it("surfaces updated+restart_error, up_to_date, unchanged, failed, and installed=false honestly (P1-9)", () => {
+    const prev = makeUpdateInfo("codex", {
+      current_version: "0.177.3",
+      latest_version: "0.177.4",
+    })
+    const tZh = (k: Parameters<typeof translate>[1], p?: Record<string, string | number>) =>
+      translate("zh-CN", k, p)
+    const tEn = (k: Parameters<typeof translate>[1], p?: Record<string, string | number>) =>
+      translate("en", k, p)
+
+    // 1. updated + restart_error -> warning with real restart error, real version updated.
+    const updatedRestartErr: UpdateAgentPackageResult = {
+      agent_id: "codex",
+      method: "brew",
+      state: "succeeded",
+      outcome: "updated",
+      installed: true,
+      exit_code: 0,
+      error: null,
+      output: "",
+      previous_version: "0.177.3",
+      version: "0.177.4",
+      restarted: false,
+      restart_error: "bridge socket refused",
+    }
+    expect(applyAgentUpdateResult(prev, updatedRestartErr)?.current_version).toBe("0.177.4")
+    const fbRestartErrZh = describeAgentUpdateFeedback(updatedRestartErr, "Codex", tZh)
+    expect(fbRestartErrZh.level).toBe("warning")
+    expect(fbRestartErrZh.message).toContain("已更新至 0.177.4，但重启失败：bridge socket refused")
+    const fbRestartErrEn = describeAgentUpdateFeedback(updatedRestartErr, "Codex", tEn)
+    expect(fbRestartErrEn.level).toBe("warning")
+    expect(fbRestartErrEn.message).toContain("updated to 0.177.4, but restart failed: bridge socket refused")
+
+    // 2. up_to_date -> marks up_to_date with real version.
+    const alreadyLatest: UpdateAgentPackageResult = {
+      agent_id: "codex",
+      method: "brew",
+      state: "succeeded",
+      outcome: "up_to_date",
+      installed: true,
+      exit_code: 0,
+      error: null,
+      output: "",
+      previous_version: "0.177.4",
+      version: "0.177.4",
+      restarted: false,
+    }
+    const appliedLatest = applyAgentUpdateResult(prev, alreadyLatest)
+    expect(appliedLatest?.status).toBe("up_to_date")
+    expect(appliedLatest?.current_version).toBe("0.177.4")
+    expect(describeAgentUpdateFeedback(alreadyLatest, "Codex", tZh).level).toBe("success")
+
+    // 3. unchanged -> never flips to up_to_date, reports error.
+    const unchanged: UpdateAgentPackageResult = {
+      agent_id: "codex",
+      method: "npm",
+      state: "failed",
+      outcome: "unchanged",
+      installed: true,
+      exit_code: 0,
+      error: "Codex remained at 0.177.3 (latest known: 0.177.4).",
+      output: "",
+      previous_version: "0.177.3",
+      version: "0.177.3",
+      restarted: false,
+    }
+    const appliedUnchanged = applyAgentUpdateResult(prev, unchanged)
+    expect(appliedUnchanged?.status).toBe("update_available")
+    expect(appliedUnchanged?.current_version).toBe("0.177.3")
+    expect(describeAgentUpdateFeedback(unchanged, "Codex", tZh).level).toBe("error")
+
+    // 4. installed === false (even if state were somehow succeeded) -> forced failed!
+    const missingAfter: UpdateAgentPackageResult = {
+      agent_id: "codex",
+      method: "npm",
+      state: "succeeded",
+      outcome: "updated",
+      installed: false,
+      exit_code: 0,
+      error: "Codex executable was not found after update",
+      output: "",
+      previous_version: "0.177.3",
+      version: null,
+      restarted: false,
+    }
+    expect(resolveAgentUpdateOutcome(missingAfter).outcome).toBe("failed")
+    const appliedMissing = applyAgentUpdateResult(prev, missingAfter)
+    expect(appliedMissing?.status).toBe("error")
+    expect(appliedMissing?.current_version).toBeNull()
+    expect(describeAgentUpdateFeedback(missingAfter, "Codex", tZh).level).toBe("error")
+  })
+
+  it("guards per-(device, agent) seq so a slower older bulk check never overwrites a newer single-agent check (P2-9)", async () => {
+    const bulkDeferred = deferred<AgentUpdateInfo[]>()
+    const singleDeferred = deferred<AgentUpdateInfo[]>()
+
+    const fakeTunnel = {
+      checkAgentUpdates: vi.fn((_dev, opts?: { agentId?: string }) =>
+        opts?.agentId ? singleDeferred.promise : bulkDeferred.promise
+      ),
+    } as unknown as DeviceTunnelManager
+
+    // 1. Slower bulk check starts first.
+    const bulkPromise = agentUpdatesStore.checkDevice(fakeTunnel, FAKE_DEVICE)
+
+    // 2. Single-agent check for codex starts AFTER bulk and completes FIRST with newer `codex_app` info.
+    const singlePromise = agentUpdatesStore.checkOne(fakeTunnel, FAKE_DEVICE, "codex", { force: true })
+    singleDeferred.resolve([
+      makeUpdateInfo("codex", {
+        can_update: false,
+        update_managed_by: "codex_app",
+        current_version: "0.177.3",
+        latest_version: "0.177.4",
+      }),
+    ])
+    await singlePromise
+    expect(agentUpdatesStore.getSnapshot(FAKE_DEVICE.id).updates.codex?.update_managed_by).toBe("codex_app")
+
+    // 3. Slower older bulk check returns stale codex + fresh claude.
+    bulkDeferred.resolve([
+      makeUpdateInfo("codex", {
+        can_update: true,
+        update_managed_by: undefined,
+        current_version: "0.177.2",
+        latest_version: "0.177.4",
+      }),
+      makeUpdateInfo("claude", {
+        current_version: "1.0.0",
+        latest_version: "1.1.0",
+      }),
+    ])
+    await bulkPromise
+
+    const snap = agentUpdatesStore.getSnapshot(FAKE_DEVICE.id)
+    // Codex MUST retain the newer single-agent record!
+    expect(snap.updates.codex?.update_managed_by).toBe("codex_app")
+    expect(snap.updates.codex?.can_update).toBe(false)
+    expect(snap.updates.codex?.current_version).toBe("0.177.3")
+    // Meanwhile Claude from the bulk check IS applied.
+    expect(snap.updates.claude?.latest_version).toBe("1.1.0")
+  })
+
+  it("clears stale cached records when a full device check returns updates: [] and expires check TTL after 6h (P2-9)", async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date("2026-12-19T00:00:00Z"))
+
+    const checkMock = vi
+      .fn()
+      .mockResolvedValueOnce([makeUpdateInfo("codex"), makeUpdateInfo("claude")])
+      .mockResolvedValueOnce([])
+
+    const fakeTunnel = { checkAgentUpdates: checkMock } as unknown as DeviceTunnelManager
+
+    // Initially due.
+    expect(agentUpdatesStore.isCheckDue(FAKE_DEVICE.id)).toBe(true)
+
+    await agentUpdatesStore.checkDevice(fakeTunnel, FAKE_DEVICE)
+    const snap1 = agentUpdatesStore.getSnapshot(FAKE_DEVICE.id)
+    expect(Object.keys(snap1.updates).sort()).toEqual(["claude", "codex"])
+    expect(isAgentUpdatesCheckDue(snap1, Date.now())).toBe(false)
+
+    // Still fresh before 6h TTL.
+    vi.advanceTimersByTime(AGENT_UPDATES_TTL_MS - 1_000)
+    expect(agentUpdatesStore.isCheckDue(FAKE_DEVICE.id)).toBe(false)
+
+    // Becomes due again once 6h TTL elapses!
+    vi.advanceTimersByTime(1_000)
+    expect(agentUpdatesStore.isCheckDue(FAKE_DEVICE.id)).toBe(true)
+
+    // Empty full device check clears all stale cached records.
+    await agentUpdatesStore.checkDevice(fakeTunnel, FAKE_DEVICE)
+    const snap2 = agentUpdatesStore.getSnapshot(FAKE_DEVICE.id)
+    expect(snap2.updates).toEqual({})
+    expect(agentUpdatesStore.isCheckDue(FAKE_DEVICE.id)).toBe(false)
+  })
+
+  it("decouples installAgent result from follow-up refresh_scan failure (P2-9)", async () => {
+    const unaryMock = vi.fn(async (_service: string, method: string) => {
+      if (method === "install") {
+        return {
+          agent_id: "codex",
+          method: "npm",
+          state: "succeeded",
+          exit_code: 0,
+          error: null,
+          output: "installed ok",
+        }
+      }
+      if (method === "refresh_scan") {
+        throw new Error("refresh_scan timeout")
+      }
+      throw new Error(`unexpected method ${method}`)
+    })
+
+    const fakeHost = {
+      withRefresh: async (_device: unknown, fn: (mesh: unknown) => Promise<unknown>) =>
+        fn({
+          unary: unaryMock,
+        }),
+      streamWithRefresh: vi.fn(),
+    } as unknown as TunnelRpcHost
+
+    const res = await installAgent(fakeHost, FAKE_DEVICE, "codex", "npm")
+    expect(res.result.state).toBe("succeeded")
+    expect(res.result.agent_id).toBe("codex")
+    expect(res.entry).toBeNull()
+    expect(res.refreshError).toContain("refresh_scan timeout")
+    // `install` was called exactly ONCE (not retried due to refresh_scan failing).
+    expect(unaryMock.mock.calls.filter(([, m]) => m === "install")).toHaveLength(1)
+  })
+
+  it("inspects real restartAgent status and surfaces error/last_error instead of false success (DSH P2-2)", () => {
+    expect(inspectAgentRestartResult({ status: "running", last_error: null })).toEqual({
+      ok: true,
+      error: null,
+    })
+    expect(inspectAgentRestartResult({ status: "starting", last_error: null })).toEqual({
+      ok: true,
+      error: null,
+    })
+    expect(
+      inspectAgentRestartResult({ status: "error", last_error: "DSH bridge port unreachable" })
+    ).toEqual({
+      ok: false,
+      error: "DSH bridge port unreachable",
+    })
+    expect(inspectAgentRestartResult({ status: "error", last_error: null })).toEqual({
+      ok: false,
+      error: null,
+    })
+    expect(
+      inspectAgentRestartResult({ status: "running", last_error: "stale health check failure" })
+    ).toEqual({
+      ok: false,
+      error: "stale health check failure",
+    })
   })
 
   it("preserves terminal_proxy and tracks live remoteUpdate in deviceInfoCache", () => {

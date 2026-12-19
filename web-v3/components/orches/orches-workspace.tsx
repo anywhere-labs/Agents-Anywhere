@@ -766,8 +766,8 @@ export function OrchesWorkspace({
       approvals: "host",
       reduceMotion: false,
       imageSrc: () => "",
-      answer: (_requestId, optionId) => {
-        answerToolConfirm(optionId === "allow", effectiveId)
+      answer: (requestId, optionId) => {
+        answerToolConfirm(optionId === "allow", effectiveId, requestId, run?.runId)
       },
       copy: copyText,
       open: (target) => {
@@ -832,6 +832,7 @@ export function OrchesWorkspace({
       retryLastTurn,
       rewindBeforeMessage,
       router,
+      run?.runId,
     ]
   )
 
@@ -1453,8 +1454,8 @@ export function OrchesWorkspace({
                       pending={pendingApprovals}
                       messages={timelineState.messages}
                       agent="Orches"
-                      onAnswer={async (_requestId, optionId) => {
-                        answerToolConfirm(optionId === "allow", effectiveId)
+                      onAnswer={async (requestId, optionId) => {
+                        answerToolConfirm(optionId === "allow", effectiveId, requestId, run?.runId)
                       }}
                     />
                   ) : (
@@ -1464,8 +1465,8 @@ export function OrchesWorkspace({
                         messages={timelineState.messages}
                         agent="Orches"
                         className="mb-2"
-                        onAnswer={async (_requestId, optionId) => {
-                          answerToolConfirm(optionId === "allow", effectiveId)
+                        onAnswer={async (requestId, optionId) => {
+                          answerToolConfirm(optionId === "allow", effectiveId, requestId, run?.runId)
                         }}
                       />
                       <Composer

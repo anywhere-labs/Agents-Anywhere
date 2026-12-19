@@ -104,21 +104,32 @@ export async function installAgent(
   device: TunnelDeviceRef,
   id: string,
   method: string
-): Promise<{ result: InstallAgentResponse; entry: AgentEntry | null }> {
-  return host.withRefresh(device, async (mesh) => {
-    const client = new AgentsClient(mesh, device.id)
-    const result = await client.install(
+): Promise<{ result: InstallAgentResponse; entry: AgentEntry | null; refreshError?: string }> {
+  const result = await host.withRefresh(device, (mesh) =>
+    new AgentsClient(mesh, device.id).install(
       id,
       method as "script" | "npm" | "brew" | "winget" | "uv",
       { timeoutMs: 30 * 60_000 }
     )
-    const list = await client.refresh_scan({ timeoutMs: 30_000 })
+  )
+  // Decouple follow-up scan from install outcome: a transient refresh_scan failure must NEVER
+  // discard a completed install result or cause `withRefresh` to retry `install`.
+  let entry: AgentEntry | null = null
+  let refreshError: string | undefined
+  try {
+    const list = await host.withRefresh(device, (mesh) =>
+      new AgentsClient(mesh, device.id).refresh_scan({ timeoutMs: 30_000 })
+    )
     const found = list.agents.find((a) => a.agent_id === id)
-    return {
-      result,
-      entry: found ? mapGeneratedAgentToEntry(found) : null,
-    }
-  })
+    entry = found ? mapGeneratedAgentToEntry(found) : null
+  } catch (err) {
+    refreshError = err instanceof Error ? err.message : String(err)
+  }
+  return {
+    result,
+    entry,
+    ...(refreshError ? { refreshError } : {}),
+  }
 }
 
 export async function setAgentProgram(
