@@ -1840,7 +1840,9 @@ test("AgentsService inflightUpdates isolates fingerprints, defaultInstallRunner 
         ].join("\n"),
         "utf8",
       );
-      const cmd = `'${process.execPath.replace(/'/gu, "'\\''")}' '${trapScript.replace(/'/gu, "'\\''")}'`;
+      // Trailing `; true` forces `sh` (both macOS bash and Linux dash) to fork node as a grandchild
+      // so `sh` itself exits on SIGTERM while the grandchild ignores SIGTERM, proving -pgid SIGKILL escalation!
+      const cmd = `'${process.execPath.replace(/'/gu, "'\\''")}' '${trapScript.replace(/'/gu, "'\\''")}'; true`;
       const ac = new AbortController();
       const runPromise = defaultInstallRunner(cmd, { timeoutMs: 30_000, signal: ac.signal });
       const startDeadline = Date.now() + 3_000;

@@ -1473,7 +1473,7 @@ test("WorkBuddy honors explicit spec.command, deduplicates launch until IPC read
       "utf8",
     );
   }, 20);
-  rewriteTimer.unref?.();
+  t.after(() => clearTimeout(rewriteTimer));
   const discovered = await readWbipcDiscovery(configDir, { retryDelaysMs: [15, 30, 50] });
   assert.deepEqual(discovered, { endpoint: "/tmp/wb-ok.sock", ticket: "tk_retry_ok" });
 

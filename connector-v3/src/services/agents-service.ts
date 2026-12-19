@@ -706,7 +706,7 @@ const USAGE_TTL_MS = 10 * 60_000;
 const USAGE_NON_OK_TTL_MS = 60_000;
 const MAX_AGENTS_WATCH_QUEUE = 512;
 
-function killInstallTree(pid: number | undefined, force: boolean): void {
+function killInstallTree(pid: number | undefined, force: boolean, childAlive = true): void {
   if (pid === undefined) return;
   if (process.platform === "win32") {
     const killer = execFile(
@@ -714,7 +714,7 @@ function killInstallTree(pid: number | undefined, force: boolean): void {
       ["/pid", String(pid), "/T", ...(force ? ["/F"] : [])],
       { windowsHide: true, timeout: 1500 },
       (err) => {
-        if (!err) return;
+        if (!err || !childAlive) return;
         try {
           process.kill(pid, force ? "SIGKILL" : "SIGTERM");
         } catch {
@@ -729,10 +729,12 @@ function killInstallTree(pid: number | undefined, force: boolean): void {
   try {
     process.kill(-pid, sig);
   } catch {
-    try {
-      process.kill(pid, sig);
-    } catch {
-      // ESRCH
+    if (childAlive) {
+      try {
+        process.kill(pid, sig);
+      } catch {
+        // ESRCH
+      }
     }
   }
 }
@@ -787,13 +789,13 @@ export const defaultInstallRunner: InstallRunner = (command, { timeoutMs, signal
       resolve(result);
     };
     const terminate = (errorMessage: string) => {
-      killInstallTree(child.pid, false);
+      killInstallTree(child.pid, false, child.exitCode === null && child.signalCode === null);
       if (!killEscalation) {
         killEscalation = setTimeout(() => {
           killEscalation = undefined;
-          if (child.exitCode === null && child.signalCode === null) {
-            killInstallTree(child.pid, true);
-          }
+          // Always escalate to the detached process group even if the outer `sh` exited on SIGTERM
+          // (e.g. Linux `dash` leaving a SIGTERM-ignoring grandchild alive in `-child.pid`).
+          killInstallTree(child.pid, true, child.exitCode === null && child.signalCode === null);
         }, 2_000);
         killEscalation.unref?.();
       }
@@ -805,7 +807,6 @@ export const defaultInstallRunner: InstallRunner = (command, { timeoutMs, signal
       terminate(`the install did not finish in ${Math.round(timeoutMs / 60_000)} minutes`);
     }, timeoutMs);
     timer.unref?.();
-    child.once("exit", clearEscalation);
     child.on("error", (err) => {
       clearEscalation();
       finish({ exitCode: null, output, error: err.message });

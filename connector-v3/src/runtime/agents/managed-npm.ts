@@ -662,6 +662,7 @@ function ensureToolsPackageJson(toolsRoot: string): void {
 function killManagedNpmTree(child: ChildProcess, force: boolean, platform: NodeJS.Platform): void {
   const pid = child.pid;
   if (pid === undefined) return;
+  const childAlive = child.exitCode === null && child.signalCode === null;
   if (platform === "win32") {
     killChildProcessTree(child, { signal: force ? "SIGKILL" : "SIGTERM" });
     return;
@@ -670,10 +671,12 @@ function killManagedNpmTree(child: ChildProcess, force: boolean, platform: NodeJ
   try {
     process.kill(-pid, sig);
   } catch {
-    try {
-      child.kill(sig);
-    } catch {
-      // already exited
+    if (childAlive) {
+      try {
+        child.kill(sig);
+      } catch {
+        // already exited
+      }
     }
   }
 }
@@ -745,9 +748,9 @@ function spawnNpmProcess(
       if (!killEscalation) {
         killEscalation = setTimeout(() => {
           killEscalation = undefined;
-          if (child.exitCode === null && child.signalCode === null) {
-            killManagedNpmTree(child, true, options.platform);
-          }
+          // Escalate to the entire detached process group even if the direct npm child already exited
+          // leaving grandchildren alive holding stdio open.
+          killManagedNpmTree(child, true, options.platform);
         }, 2_000);
         killEscalation.unref?.();
       }
@@ -760,7 +763,6 @@ function spawnNpmProcess(
     }, options.timeoutMs);
     timer.unref?.();
 
-    child.once("exit", clearEscalation);
     child.on("error", (err) => {
       clearEscalation();
       finish({ exitCode: null, output, error: err.message });
