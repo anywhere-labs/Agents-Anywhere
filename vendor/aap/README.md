@@ -15,8 +15,10 @@ change behavior there, then re-vendor. Do not edit the tarballs by hand.
 | `anywhere-labs-aap-adapter-acp-0.1.0.tgz` | `0c2f636493a193ccf863904c4670cea80dc32442` | `adapters/acp` |
 | `anywhere-labs-aap-adapter-agy-0.1.0.tgz` | `0c2f636493a193ccf863904c4670cea80dc32442` | `adapters/agy` |
 | `anywhere-labs-aap-adapter-claude-0.1.0.tgz` | `0c2f636493a193ccf863904c4670cea80dc32442` | `adapters/claude` |
-| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `0c2f636493a193ccf863904c4670cea80dc32442` | `adapters/codex` |
+| `anywhere-labs-aap-adapter-codex-0.1.0.tgz` | `9bf32d35f1b31f8b0f6291fbe9901ea754863bca` | `adapters/codex` |
 | `anywhere-labs-aap-adapter-pi-0.1.0.tgz` | `0c2f636493a193ccf863904c4670cea80dc32442` | `adapters/pi` |
+
+`9bf32d3` ([#29](https://github.com/anywhere-labs/anywhere-agent-protocol/pull/29)) keeps Codex child approvals and questions with their originating conversation. The five other packages have identical contents.
 
 `0c2f636` (PRs `#25`, `#26`, `#27`) merges: `#25` (`aap-adapter-codex` opt-in desktop App Server handoff via per-thread lock routing, zombie-turn steer recovery fixing `Cannot steer: no active turn to steer` after stopped turns, paginated `model/list`, config-backed default model/effort, atomic `setSelections`, 0-turn rewind header/usage/children cleanup, and anti-silent-privilege-escalation on historical resume); `#26` (`aap-adapter-agy` Connect RPC Sidecar/managed backend support, per-conversation permission mode annotations, and model/thought/rewind fixes; Connector v3 keeps `transport: "acp"` as the default unless `AA_AGY_TRANSPORT=native` is set); and `#27` (`packages/aap-ts` `resetTimelineEpoch` isolating cached/in-flight sends, `aap-adapter-claude` validating 0-turn conversation rewind before `rewindFiles` + reading user/project settings & env defaults + atomic `setSelections` rollback, `aap-adapter-pi` preserving pre-send/0-turn selections across worker respawn + clearing 0-turn/branched usage + per-model thinking levels, and `aap-adapter-acp` isolating historical sessions from new-session defaults + buffering early setup updates + skipping disabled/no-op RPCs + projecting legacy `current_mode_update`/`current_model_update`).
 `0940eef` (PR `#22`) fixes `aap-adapter-codex` `thread/list` to send `modelProviders: []` (with legacy fallback) and raises the refresh cap to 2000 so threads across all Codex model providers are listed; reads Codex's own configured/active providers via `modelProvider/list` (with `config/read` fallback), locks sessions whose recorded `modelProvider` is not configured (`capabilities.send.reason = "model_provider_not_configured"` + optional `ext["codex/*"]` provider metadata while preserving read-only `thread/read` history), and adds the `continue_with_provider` session action that forks history onto a chosen active Codex provider via `thread/fork` and returns `created_session`.
@@ -57,7 +59,7 @@ SHA-256 of the files:
 4783ddd5d8a6a74358ef1a6310e70d66a1fb30418c97ad9118cb7704a07bee4c  anywhere-labs-aap-adapter-acp-0.1.0.tgz
 f0b3ca16b69b5d0ce9734e47cb59ff17388c869e22231796a9e2f404bb624996  anywhere-labs-aap-adapter-agy-0.1.0.tgz
 d6705db902f1fe2174292078cb9f4138ce6ce6e2e90b280d88656e257d67ad50  anywhere-labs-aap-adapter-claude-0.1.0.tgz
-d06849e85db6e54b32b7f08366452a5943399ed2b1c644c3df4b551068796e57  anywhere-labs-aap-adapter-codex-0.1.0.tgz
+6ab1a12e98a29bd7c1c9affabdd6e645e41ae9134b86c27697ee057605cbe954  anywhere-labs-aap-adapter-codex-0.1.0.tgz
 193990f14116b6fb86bd43de8ad3832a052e5cd6039ff79c25ead5d9167e1b92  anywhere-labs-aap-adapter-pi-0.1.0.tgz
 ```
 

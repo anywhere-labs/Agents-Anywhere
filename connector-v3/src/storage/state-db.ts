@@ -1377,6 +1377,15 @@ export class StateDb {
     return row ? this.mapSessionMeta(row) : null;
   }
 
+  /** Older Codex versions omit forkedFromId. Strip only the matching agent prefix. */
+  getNativeForkParent(agentId: string, nativeSessionId: string): string | undefined {
+    const parent = this.getSessionMetaByNative(agentId, nativeSessionId)?.forked_from;
+    const prefix = agentId + ":";
+    if (!parent?.startsWith(prefix)) return undefined;
+    const id = parent.slice(prefix.length);
+    return id && id !== nativeSessionId ? id : undefined;
+  }
+
   upsertSessionMeta(input: {
     id?: string;
     nativeSessionId: string;
