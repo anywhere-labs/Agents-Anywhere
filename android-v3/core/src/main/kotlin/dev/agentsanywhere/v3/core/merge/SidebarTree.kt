@@ -1,5 +1,6 @@
 package dev.agentsanywhere.v3.core.merge
 
+import dev.agentsanywhere.v3.core.generated.ProjectRecord
 import dev.agentsanywhere.v3.core.generated.ProjectsListResponseProjectRecord
 import java.time.Instant
 import java.time.ZoneId
@@ -25,6 +26,17 @@ data class SidebarProjectInput(
 ) {
     companion object {
         fun fromRecord(rec: ProjectsListResponseProjectRecord): SidebarProjectInput = SidebarProjectInput(
+            id = rec.id,
+            cwd = rec.cwd,
+            name = rec.name,
+            pinned = rec.pinned,
+            manual = rec.manual,
+            sortKey = rec.sortKey,
+            archived = rec.archived,
+            updatedAt = rec.updatedAt,
+        )
+
+        fun fromProjectRecord(rec: ProjectRecord): SidebarProjectInput = SidebarProjectInput(
             id = rec.id,
             cwd = rec.cwd,
             name = rec.name,

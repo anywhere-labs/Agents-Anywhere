@@ -440,7 +440,25 @@ fun AppUpdateSheet(
                     )
                 }
 
-                !latestClean.isNullOrBlank() -> {
+                update.status == AppUpdateStatus.PACKAGE_UNAVAILABLE -> {
+                    val releaseUrl = update.releasePageUrl?.takeIf { it.isNotBlank() }
+                        ?: GitHubReleaseFeed.DEFAULT_RELEASES_WEB_URL
+                    GlassButton(
+                        title = "前往发布页面",
+                        symbol = "ArrowUpRight",
+                        prominent = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            if (!SystemBrowserLauncher.open(context, releaseUrl)) {
+                                state.copyToClipboard(releaseUrl)
+                                state.showToast("未找到可用浏览器，已复制版本发布页链接")
+                            }
+                        },
+                    )
+                }
+
+                !latestClean.isNullOrBlank() && update.hasVerifiedDirectApk -> {
                     GlassButton(
                         title = "立即下载",
                         symbol = "ArrowDownToLine",
@@ -500,6 +518,31 @@ fun AppUpdateSheet(
                         onClick = onDismiss,
                     )
                 }
+            } else if (update.status == AppUpdateStatus.PACKAGE_UNAVAILABLE) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    GlassButton(
+                        title = "重新检查",
+                        symbol = "RefreshCw",
+                        enabled = !update.isBusy,
+                        height = 44.dp,
+                        font = UIKitFonts.subheadline,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            state.checkForAppUpdates(manual = true)
+                        },
+                    )
+                    GlassButton(
+                        title = "关闭",
+                        height = 44.dp,
+                        font = UIKitFonts.subheadline,
+                        modifier = Modifier.weight(1f),
+                        onClick = onDismiss,
+                    )
+                }
             } else {
                 val hasPendingUpdate = !latestClean.isNullOrBlank() &&
                     update.status in setOf(
@@ -528,6 +571,7 @@ private fun UpdateStatusBadge(update: AppUpdateState) {
     val (bgColor, iconName, iconTint) = when {
         update.status == AppUpdateStatus.READY -> Triple(c.green.copy(alpha = 0.16f), "RotateCcw", c.green)
         update.status == AppUpdateStatus.ERROR -> Triple(c.orange.copy(alpha = 0.16f), "CircleAlert", c.orange)
+        update.status == AppUpdateStatus.PACKAGE_UNAVAILABLE -> Triple(c.groupedFill, "ArrowUpRight", c.label)
         !update.supportsInAppApkUpdate -> Triple(c.groupedFill, "ArrowUpRight", c.label)
         else -> Triple(c.groupedFill, "ArrowDownToLine", c.label)
     }
@@ -838,18 +882,19 @@ private fun formatReleaseDate(iso: String?): String? {
     }
 }
 
-private fun resolveSheetHeroTitle(update: AppUpdateState): String = when (update.status) {
+internal fun resolveSheetHeroTitle(update: AppUpdateState): String = when (update.status) {
     AppUpdateStatus.READY -> "新版本已准备就绪"
     AppUpdateStatus.VERIFYING -> "正在校验安装包"
     AppUpdateStatus.INSTALLING -> "正在打开安装程序"
     AppUpdateStatus.DOWNLOADING -> "正在下载新版本"
     AppUpdateStatus.AVAILABLE -> "发现新版本"
+    AppUpdateStatus.PACKAGE_UNAVAILABLE -> "安装包暂不可用"
     AppUpdateStatus.CHECKING -> "正在检查更新"
     AppUpdateStatus.ERROR -> if (!update.latestVersion.isNullOrBlank()) "更新下载未完成" else "无法检查更新"
     AppUpdateStatus.UP_TO_DATE, AppUpdateStatus.IDLE -> "当前已是最新版本"
 }
 
-private fun resolveSheetHeroSubtitle(update: AppUpdateState): String = when (update.status) {
+internal fun resolveSheetHeroSubtitle(update: AppUpdateState): String = when (update.status) {
     AppUpdateStatus.READY ->
         "安装包已通过完整性与签名校验，安装后不会影响已有账号与设置。"
     AppUpdateStatus.VERIFYING ->
@@ -867,6 +912,8 @@ private fun resolveSheetHeroSubtitle(update: AppUpdateState): String = when (upd
             val trail = if (storeName.last().code < 128 && storeName.last().isLetterOrDigit()) " " else ""
             "此应用通过${lead}${storeName}${trail}安装，请前往商店获取最新更新。"
         }
+    AppUpdateStatus.PACKAGE_UNAVAILABLE ->
+        "已发现新版本，但当前安装包仍在发布准备中。你可以前往发布页面查看，或稍后再试。"
     AppUpdateStatus.CHECKING ->
         "正在查询最新版本信息…"
     AppUpdateStatus.ERROR ->

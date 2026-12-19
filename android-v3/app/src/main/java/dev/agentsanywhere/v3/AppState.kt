@@ -127,20 +127,22 @@ import dev.agentsanywhere.v3.core.sync.BackgroundKeepAlivePolicy
 import dev.agentsanywhere.v3.core.sync.CachedDeviceInfoState
 import dev.agentsanywhere.v3.core.sync.ConversationSyncPhase
 import dev.agentsanywhere.v3.core.sync.ConversationSyncStateMachine
+import dev.agentsanywhere.v3.core.sync.DeviceProjectsStore
 import dev.agentsanywhere.v3.core.sync.DeviceSync
 import dev.agentsanywhere.v3.core.sync.KeepAliveDecision
 import dev.agentsanywhere.v3.core.sync.KeepAliveSnapshot
 import dev.agentsanywhere.v3.core.sync.SubscriptionUsageEntry
 import dev.agentsanywhere.v3.core.sync.SubscriptionUsageStore
 import dev.agentsanywhere.v3.core.sync.UsageFreshness
+import dev.agentsanywhere.v3.core.update.ApkSignatureVerdict
 import dev.agentsanywhere.v3.core.update.AppUpdateClient
+import dev.agentsanywhere.v3.core.update.AppUpdateController
 import dev.agentsanywhere.v3.core.update.AppUpdateState
 import dev.agentsanywhere.v3.core.update.AppUpdateStatus
 import dev.agentsanywhere.v3.core.update.AppUpdateVersion
 import dev.agentsanywhere.v3.core.update.GitHubReleaseFeed
 import dev.agentsanywhere.v3.core.update.InstallChannel
 import dev.agentsanywhere.v3.core.update.InstallSourceClassification
-import dev.agentsanywhere.v3.core.update.UpdateCheckResult
 import dev.agentsanywhere.v3.data.FileCacheStore
 import dev.agentsanywhere.v3.data.KeystoreSecureStore
 import dev.agentsanywhere.v3.platform.ApkVerificationResult
@@ -449,6 +451,7 @@ class AppState(
     var unpairConfirmDeviceId by mutableStateOf<String?>(null); private set
     var unpairingDevice by mutableStateOf(false); private set
     var mergeState by mutableStateOf(SessionMerge.createState()); private set
+    private val projectsStore = DeviceProjectsStore(DeviceProjectsStore.DEFAULT_ACCOUNT_SCOPE)
     var projectsByDevice by mutableStateOf<Map<String, List<SidebarProjectInput>>>(emptyMap()); private set
     var sortModeByDevice by mutableStateOf<Map<String, SessionSortMode>>(emptyMap()); private set
     var destination by mutableStateOf<PrimaryDestination>(PrimaryDestination.NewSession()); private set
@@ -540,25 +543,80 @@ class AppState(
     private val appStartedAtMs: Long = System.currentTimeMillis()
     private val installChannelClassification: InstallSourceClassification = AppUpdateManager.detectInstallChannel(app)
     private val appUpdateClient: AppUpdateClient = AppUpdateClient()
-    private var appUpdateCheckJob: Job? = null
-    private var appUpdateDownloadJob: Job? = null
-    @Volatile private var pendingManualUpdateCheckFeedback: Boolean = false
-    var appUpdateState by mutableStateOf(
-        AppUpdateState(
-            currentVersion = BuildConfig.VERSION_NAME,
-            channel = installChannelClassification.channel,
-            installerPackage = installChannelClassification.installerPackage,
-            storeDisplayName = installChannelClassification.storeDisplayName,
-            storeWebUrlTemplate = installChannelClassification.storeWebUrlTemplate,
-            allowPrerelease = prefs.getBoolean(
-                PREF_UPDATE_ALLOW_PRERELEASE,
-                AppUpdateVersion.defaultAllowPrerelease(BuildConfig.VERSION_NAME),
-            ),
-            autoDownload = prefs.getBoolean(PREF_UPDATE_AUTO_DOWNLOAD, true),
-            ignoredVersion = prefs.getString(PREF_UPDATE_IGNORED_VERSION, null)?.trim()?.takeIf { it.isNotEmpty() },
-            lastCheckedAtMs = prefs.getLong(PREF_UPDATE_LAST_CHECKED_MS, 0L).takeIf { it > 0L },
+    private val initialAppUpdateState: AppUpdateState = AppUpdateState(
+        currentVersion = BuildConfig.VERSION_NAME,
+        channel = installChannelClassification.channel,
+        installerPackage = installChannelClassification.installerPackage,
+        storeDisplayName = installChannelClassification.storeDisplayName,
+        storeWebUrlTemplate = installChannelClassification.storeWebUrlTemplate,
+        allowPrerelease = prefs.getBoolean(
+            PREF_UPDATE_ALLOW_PRERELEASE,
+            AppUpdateVersion.defaultAllowPrerelease(BuildConfig.VERSION_NAME),
         ),
-    ); private set
+        autoDownload = prefs.getBoolean(PREF_UPDATE_AUTO_DOWNLOAD, true),
+        ignoredVersion = prefs.getString(PREF_UPDATE_IGNORED_VERSION, null)?.trim()?.takeIf { it.isNotEmpty() },
+        lastCheckedAtMs = prefs.getLong(PREF_UPDATE_LAST_CHECKED_MS, 0L).takeIf { it > 0L },
+    )
+    var appUpdateState by mutableStateOf(initialAppUpdateState); private set
+    private val appUpdateController: AppUpdateController = AppUpdateController(
+        scope = scope,
+        initialState = initialAppUpdateState,
+        checkForUpdate = { currentVersion, allowPrerelease, requireDirectApkAsset ->
+            appUpdateClient.checkForUpdate(
+                currentVersion = currentVersion,
+                allowPrerelease = allowPrerelease,
+                requireDirectApkAsset = requireDirectApkAsset,
+            )
+        },
+        downloadAndVerifyApk = { downloadUrl, expectedSha256, targetFile, onProgress ->
+            appUpdateClient.downloadAndVerifyApk(
+                downloadUrl = downloadUrl,
+                expectedSha256 = expectedSha256,
+                targetFile = targetFile,
+                onProgress = onProgress,
+            )
+        },
+        apkFileForVersion = { version -> AppUpdateManager.apkFileForVersion(app, version) },
+        verifyExistingCachedApk = ::verifyExistingCachedApk,
+        verifyDownloadedApkSignature = { apkFile ->
+            when (
+                val verdict = withContext(Dispatchers.IO) {
+                    AppUpdateManager.verifyApkPackageAndSignature(app, apkFile)
+                }
+            ) {
+                ApkVerificationResult.Valid -> ApkSignatureVerdict.Valid
+                is ApkVerificationResult.Invalid -> ApkSignatureVerdict.Invalid(verdict.message)
+            }
+        },
+        onCleanupAfterReady = { currentVersion, downloadedFile ->
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    AppUpdateManager.cleanupStaleApks(
+                        context = app,
+                        currentVersion = currentVersion,
+                        keepFile = downloadedFile,
+                        deletePartFiles = false,
+                    )
+                }
+            }
+        },
+        onStateChanged = { next -> appUpdateState = next },
+        onPersistLastCheckedAtMs = { now -> prefs.edit().putLong(PREF_UPDATE_LAST_CHECKED_MS, now).apply() },
+        onPersistAllowPrerelease = { allow -> prefs.edit().putBoolean(PREF_UPDATE_ALLOW_PRERELEASE, allow).apply() },
+        onPersistAutoDownload = { enabled -> prefs.edit().putBoolean(PREF_UPDATE_AUTO_DOWNLOAD, enabled).apply() },
+        onPersistIgnoredVersion = { version ->
+            prefs.edit().apply {
+                if (version.isNullOrBlank()) remove(PREF_UPDATE_IGNORED_VERSION)
+                else putString(PREF_UPDATE_IGNORED_VERSION, version)
+            }.apply()
+        },
+        onShowToast = { msg, tone, actionLabel, onAction ->
+            showToast(message = msg, tone = tone, actionLabel = actionLabel, onAction = onAction)
+        },
+        onOpenUpdateSheet = { updateSheetOpen = true },
+        onCloseUpdateSheet = { updateSheetOpen = false },
+        isUpdateSheetOpen = { updateSheetOpen },
+    )
 
     // Pending OIDC state while Chrome Custom Tabs is active
     private var pendingOidcServerUrl: String? = null
@@ -795,7 +853,8 @@ class AppState(
                 deviceUsageSupportedAgents = emptyMap()
                 deviceAgentMetadataLoaded = emptySet()
                 sharedDeviceColors = emptyMap()
-                projectsByDevice = emptyMap()
+                projectsStore.switchAccount(DeviceProjectsStore.DEFAULT_ACCOUNT_SCOPE)
+                projectsByDevice = projectsStore.snapshotMap()
                 sortModeByDevice = emptyMap()
                 encryptedConnectionErrorByDevice = emptyMap()
                 dismissedNormalFallbackIds = emptySet()
@@ -866,7 +925,8 @@ class AppState(
                 deviceUsageSupportedAgents = emptyMap()
                 deviceAgentMetadataLoaded = emptySet()
                 sharedDeviceColors = loadSharedDeviceColors(accountScope)
-                projectsByDevice = emptyMap()
+                projectsStore.switchAccount(accountScope)
+                projectsByDevice = projectsStore.snapshotMap()
                 sortModeByDevice = emptyMap()
                 encryptedConnectionErrorByDevice = emptyMap()
                 dismissedNormalFallbackIds = emptySet()
@@ -929,6 +989,8 @@ class AppState(
 
     private fun activateLanOnlyWorkspaceScope() {
         activeAccountScopeKey = LAN_ONLY_CACHE_SCOPE
+        projectsStore.switchAccount(LAN_ONLY_CACHE_SCOPE)
+        projectsByDevice = projectsStore.snapshotMap()
         accountCacheStore = FileCacheStore(app, LAN_ONLY_CACHE_SCOPE)
         trustStore = TrustStore(secureStore, LAN_ONLY_CACHE_SCOPE)
         cache = LocalCache(accountCacheStore).also { it.purgeLegacySnapshots() }
@@ -2230,7 +2292,8 @@ class AppState(
         }
 
         mergeState = SessionMerge.retainDevices(mergeState, retainedIds)
-        projectsByDevice = projectsByDevice.filterKeys { it in retainedIds }
+        projectsStore.retainDevices(currentProjectAccountScope(), retainedIds)
+        projectsByDevice = projectsStore.snapshotMap()
         deviceInfoById = deviceInfoById.filterKeys { it in retainedIds }
         sortModeByDevice = sortModeByDevice.filterKeys { it in retainedIds }
         encryptedConnectionErrorByDevice = nextErrMap
@@ -2314,7 +2377,8 @@ class AppState(
         deviceInfoById = deviceInfoById - deviceId
         deviceUsageSupportedAgents = deviceUsageSupportedAgents - deviceId
         deviceAgentMetadataLoaded = deviceAgentMetadataLoaded - deviceId
-        projectsByDevice = projectsByDevice - deviceId
+        projectsStore.removeDevice(currentProjectAccountScope(), deviceId)
+        projectsByDevice = projectsStore.snapshotMap()
         sortModeByDevice = sortModeByDevice - deviceId
         encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - deviceId
         activatedEncryptedDevices.remove(deviceId)
@@ -2398,7 +2462,8 @@ class AppState(
             deviceInfoById = deviceInfoById - id
             deviceUsageSupportedAgents = deviceUsageSupportedAgents - id
             deviceAgentMetadataLoaded = deviceAgentMetadataLoaded - id
-            projectsByDevice = projectsByDevice - id
+            projectsStore.removeDevice(currentProjectAccountScope(), id)
+            projectsByDevice = projectsStore.snapshotMap()
             sortModeByDevice = sortModeByDevice - id
             encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - id
             mergeState = SessionMerge.removeDevice(mergeState, id)
@@ -2610,6 +2675,7 @@ class AppState(
             if (dev == null || !isDeviceAccessible(dev)) return
             val streamStartedAt = System.currentTimeMillis()
             var tunnelId: String? = null
+            val watchToken = projectsStore.beginWatchStream(currentProjectAccountScope(), deviceId)
             try {
                 val (openedTunnelId, flow) = tunnelPool.openDeviceWatchStream(deviceId)
                 tunnelId = openedTunnelId
@@ -2624,7 +2690,15 @@ class AppState(
                     when (ev.type) {
                         "snapshot", "projects_updated" -> {
                             ev.projects?.let { list ->
-                                projectsByDevice = projectsByDevice + (deviceId to list.map(SidebarProjectInput::fromRecord))
+                                val mapped = list.map(SidebarProjectInput::fromRecord)
+                                val applied = if (ev.type == "snapshot") {
+                                    projectsStore.applyWatchSnapshot(watchToken, mapped)
+                                } else {
+                                    projectsStore.applyWatchProjectsUpdated(watchToken, mapped)
+                                }
+                                if (applied) {
+                                    projectsByDevice = projectsStore.snapshotMap()
+                                }
                             }
                             if (ev.type == "snapshot") {
                                 ev.info?.let { applyLiveDeviceInfo(deviceId, it) }
@@ -3030,13 +3104,20 @@ class AppState(
         }
     }
 
+    private fun currentProjectAccountScope(): String =
+        activeAccountScopeKey
+            ?: if (lanOnlyMode) LAN_ONLY_CACHE_SCOPE else DeviceProjectsStore.DEFAULT_ACCOUNT_SCOPE
+
     suspend fun refreshDeviceProjects(deviceId: String) {
         if (debugDemoActive) return
+        val refreshToken = projectsStore.beginRefresh(currentProjectAccountScope(), deviceId)
         runCatching {
             val resp = tunnelPool.withDeviceClient(deviceId) { it.listProjects(includeArchived = true) }
-            projectsByDevice = projectsByDevice + (deviceId to resp.projects.map(SidebarProjectInput::fromRecord))
+            if (projectsStore.commitRefresh(refreshToken, resp.projects.map(SidebarProjectInput::fromRecord))) {
+                projectsByDevice = projectsStore.snapshotMap()
+            }
             val info = runCatching { tunnelPool.withDeviceClient(deviceId) { it.info() } }.getOrNull()
-            if (info != null) {
+            if (info != null && projectsStore.isSameAccount(refreshToken)) {
                 val dev = devices.firstOrNull { it.id == deviceId }
                 val prevInfo = deviceInfoById[deviceId] ?: CachedDeviceInfoState()
                 deviceInfoById = deviceInfoById + (deviceId to prevInfo.patchFromDeviceInfo(info, fallbackMode = dev?.modeHint))
@@ -3073,6 +3154,16 @@ class AppState(
             (projectId != null && it.id == projectId) || SidebarTree.projectCwdOf(it.cwd) == SidebarTree.projectCwdOf(cwd)
         }
         val wasPinned = prevRec?.pinned == true
+        val mutationToken = projectsStore.beginUpdate(
+            accountScope = currentProjectAccountScope(),
+            deviceId = deviceId,
+            projectId = projectId,
+            cwd = cwd,
+            fallbackName = name,
+            pinned = false,
+            archived = true,
+        )
+        projectsByDevice = projectsStore.snapshotMap()
         scope.launch {
             try {
                 val resolvedId = if (debugDemoActive) {
@@ -3080,31 +3171,42 @@ class AppState(
                 } else {
                     projectId ?: tunnelPool.withDeviceClient(deviceId) { it.ensureProject(cwd = cwd, name = name).id }
                 }
-                if (!debugDemoActive) {
+                val updatedRecord = if (!debugDemoActive) {
                     tunnelPool.withDeviceClient(deviceId) {
                         it.updateProject(id = resolvedId, pinned = false, archived = true)
                     }
+                } else {
+                    null
                 }
-                val updated = projectsByDevice[deviceId].orEmpty().let { list ->
-                    if (list.any { it.id == resolvedId }) {
-                        list.map { if (it.id == resolvedId) it.copy(archived = true, pinned = false) else it }
-                    } else {
-                        list + SidebarProjectInput(id = resolvedId, cwd = cwd, name = name, pinned = false, archived = true)
-                    }
-                }
-                projectsByDevice = projectsByDevice + (deviceId to updated)
+                val committed = updatedRecord?.let(SidebarProjectInput::fromProjectRecord)
+                    ?: SidebarProjectInput(id = resolvedId, cwd = cwd, name = name, pinned = false, archived = true)
+                projectsStore.commitUpdate(mutationToken, committed)
+                projectsByDevice = projectsStore.snapshotMap()
                 showToast(
                     message = "已隐藏项目「$name」",
                     actionLabel = "撤销",
                     onAction = { restoreProject(deviceId, resolvedId, restorePinned = wasPinned) },
                 )
             } catch (err: Throwable) {
+                projectsStore.rollbackMutation(mutationToken)
+                projectsByDevice = projectsStore.snapshotMap()
                 showToast(err.message ?: "隐藏项目失败", "danger")
             }
         }
     }
 
     fun restoreProject(deviceId: String, projectId: String, restorePinned: Boolean = false) {
+        val existing = projectsByDevice[deviceId].orEmpty().firstOrNull { it.id == projectId }
+        val mutationToken = projectsStore.beginUpdate(
+            accountScope = currentProjectAccountScope(),
+            deviceId = deviceId,
+            projectId = projectId,
+            cwd = existing?.cwd,
+            fallbackName = existing?.name,
+            pinned = if (restorePinned) true else null,
+            archived = false,
+        )
+        projectsByDevice = projectsStore.snapshotMap()
         scope.launch {
             try {
                 val updatedRecord = if (!debugDemoActive) {
@@ -3115,22 +3217,18 @@ class AppState(
                     null
                 }
                 val fallbackNow = java.time.Instant.now().toString()
-                projectsByDevice = projectsByDevice + (
-                    deviceId to projectsByDevice[deviceId].orEmpty().map {
-                        if (it.id == projectId) {
-                            it.copy(
-                                archived = false,
-                                pinned = updatedRecord?.pinned ?: if (restorePinned) true else it.pinned,
-                                sortKey = updatedRecord?.sortKey ?: it.sortKey,
-                                updatedAt = updatedRecord?.updatedAt?.takeIf { u -> u.isNotBlank() } ?: fallbackNow,
-                            )
-                        } else {
-                            it
-                        }
-                    }
-                )
+                val committed = updatedRecord?.let(SidebarProjectInput::fromProjectRecord)
+                    ?: existing?.copy(
+                        archived = false,
+                        pinned = if (restorePinned) true else existing.pinned,
+                        updatedAt = fallbackNow,
+                    )
+                projectsStore.commitUpdate(mutationToken, committed)
+                projectsByDevice = projectsStore.snapshotMap()
                 showToast("已恢复项目显示", "success")
             } catch (err: Throwable) {
+                projectsStore.rollbackMutation(mutationToken)
+                projectsByDevice = projectsStore.snapshotMap()
                 showToast(err.message ?: "恢复项目失败", "danger")
             }
         }
@@ -3172,26 +3270,31 @@ class AppState(
         scope.launch {
             try {
                 if (hiddenParent != null) {
-                    val updatedParent = if (!debugDemoActive) {
-                        tunnelPool.withDeviceClient(deviceId) { it.updateProject(id = hiddenParent.id, archived = false) }
-                    } else {
-                        null
-                    }
-                    val fallbackNow = java.time.Instant.now().toString()
-                    projectsByDevice = projectsByDevice + (
-                        deviceId to projectsByDevice[deviceId].orEmpty().map {
-                            if (it.id == hiddenParent.id) {
-                                it.copy(
-                                    archived = false,
-                                    pinned = updatedParent?.pinned ?: it.pinned,
-                                    sortKey = updatedParent?.sortKey ?: it.sortKey,
-                                    updatedAt = updatedParent?.updatedAt?.takeIf { u -> u.isNotBlank() } ?: fallbackNow,
-                                )
-                            } else {
-                                it
-                            }
-                        }
+                    val parentToken = projectsStore.beginUpdate(
+                        accountScope = currentProjectAccountScope(),
+                        deviceId = deviceId,
+                        projectId = hiddenParent.id,
+                        cwd = hiddenParent.cwd,
+                        fallbackName = hiddenParent.name,
+                        archived = false,
                     )
+                    projectsByDevice = projectsStore.snapshotMap()
+                    try {
+                        val updatedParent = if (!debugDemoActive) {
+                            tunnelPool.withDeviceClient(deviceId) { it.updateProject(id = hiddenParent.id, archived = false) }
+                        } else {
+                            null
+                        }
+                        val fallbackNow = java.time.Instant.now().toString()
+                        val committedParent = updatedParent?.let(SidebarProjectInput::fromProjectRecord)
+                            ?: hiddenParent.copy(archived = false, updatedAt = fallbackNow)
+                        projectsStore.commitUpdate(parentToken, committedParent)
+                        projectsByDevice = projectsStore.snapshotMap()
+                    } catch (err: Throwable) {
+                        projectsStore.rollbackMutation(parentToken)
+                        projectsByDevice = projectsStore.snapshotMap()
+                        throw err
+                    }
                 }
                 val restoredMeta = if (!debugDemoActive) {
                     tunnelPool.withDeviceClient(deviceId) { client ->
@@ -3257,6 +3360,15 @@ class AppState(
     }
 
     fun togglePinProject(deviceId: String, projectId: String?, cwd: String, name: String, pinned: Boolean) {
+        val mutationToken = projectsStore.beginUpdate(
+            accountScope = currentProjectAccountScope(),
+            deviceId = deviceId,
+            projectId = projectId,
+            cwd = cwd,
+            fallbackName = name,
+            pinned = pinned,
+        )
+        projectsByDevice = projectsStore.snapshotMap()
         scope.launch {
             try {
                 val resolvedId = if (debugDemoActive) {
@@ -3264,19 +3376,18 @@ class AppState(
                 } else {
                     projectId ?: tunnelPool.withDeviceClient(deviceId) { it.ensureProject(cwd = cwd, name = name).id }
                 }
-                if (!debugDemoActive) {
+                val updatedRecord = if (!debugDemoActive) {
                     tunnelPool.withDeviceClient(deviceId) { it.updateProject(id = resolvedId, pinned = pinned) }
+                } else {
+                    null
                 }
-                projectsByDevice = projectsByDevice + (
-                    deviceId to projectsByDevice[deviceId].orEmpty().let { list ->
-                        if (list.any { it.id == resolvedId }) {
-                            list.map { if (it.id == resolvedId) it.copy(pinned = pinned) else it }
-                        } else {
-                            list + SidebarProjectInput(id = resolvedId, cwd = cwd, name = name, pinned = pinned)
-                        }
-                    }
-                )
+                val committed = updatedRecord?.let(SidebarProjectInput::fromProjectRecord)
+                    ?: SidebarProjectInput(id = resolvedId, cwd = cwd, name = name, pinned = pinned)
+                projectsStore.commitUpdate(mutationToken, committed)
+                projectsByDevice = projectsStore.snapshotMap()
             } catch (err: Throwable) {
+                projectsStore.rollbackMutation(mutationToken)
+                projectsByDevice = projectsStore.snapshotMap()
                 showToast(err.message ?: "更新项目置顶失败", "danger")
             }
         }
@@ -3285,6 +3396,16 @@ class AppState(
     fun renameProject(deviceId: String, projectId: String?, cwd: String, currentName: String, newName: String) {
         val trimmed = newName.trim()
         if (trimmed.isEmpty() || trimmed == currentName) return
+        val mutationToken = projectsStore.beginUpdate(
+            accountScope = currentProjectAccountScope(),
+            deviceId = deviceId,
+            projectId = projectId,
+            cwd = cwd,
+            fallbackName = currentName,
+            name = trimmed,
+            manual = true,
+        )
+        projectsByDevice = projectsStore.snapshotMap()
         scope.launch {
             try {
                 val resolvedId = if (debugDemoActive) {
@@ -3292,20 +3413,19 @@ class AppState(
                 } else {
                     projectId ?: tunnelPool.withDeviceClient(deviceId) { it.ensureProject(cwd = cwd, name = currentName).id }
                 }
-                if (!debugDemoActive) {
+                val updatedRecord = if (!debugDemoActive) {
                     tunnelPool.withDeviceClient(deviceId) { it.updateProject(id = resolvedId, name = trimmed) }
+                } else {
+                    null
                 }
-                projectsByDevice = projectsByDevice + (
-                    deviceId to projectsByDevice[deviceId].orEmpty().let { list ->
-                        if (list.any { it.id == resolvedId }) {
-                            list.map { if (it.id == resolvedId) it.copy(name = trimmed) else it }
-                        } else {
-                            list + SidebarProjectInput(id = resolvedId, cwd = cwd, name = trimmed, pinned = false, manual = true)
-                        }
-                    }
-                )
+                val committed = updatedRecord?.let(SidebarProjectInput::fromProjectRecord)
+                    ?: SidebarProjectInput(id = resolvedId, cwd = cwd, name = trimmed, pinned = false, manual = true)
+                projectsStore.commitUpdate(mutationToken, committed)
+                projectsByDevice = projectsStore.snapshotMap()
                 showToast("已重命名项目", "success")
             } catch (err: Throwable) {
+                projectsStore.rollbackMutation(mutationToken)
+                projectsByDevice = projectsStore.snapshotMap()
                 showToast(err.message ?: "重命名项目失败", "danger")
             }
         }
@@ -3314,6 +3434,16 @@ class AppState(
     fun createProject(deviceId: String, cwd: String, name: String? = null) {
         val trimmedCwd = cwd.trim()
         if (trimmedCwd.isEmpty()) return
+        val optimisticName = name?.trim()?.ifEmpty { null }
+            ?: trimmedCwd.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { trimmedCwd }
+        val mutationToken = projectsStore.beginCreate(
+            accountScope = currentProjectAccountScope(),
+            deviceId = deviceId,
+            cwd = trimmedCwd,
+            name = optimisticName,
+            updatedAt = java.time.Instant.now().toString(),
+        )
+        projectsByDevice = projectsStore.snapshotMap()
         scope.launch {
             try {
                 val record = if (debugDemoActive) {
@@ -3322,8 +3452,7 @@ class AppState(
                     tunnelPool.withDeviceClient(deviceId) { it.ensureProject(cwd = trimmedCwd, name = name?.trim()?.ifEmpty { null }) }
                 }
                 val resolvedId = record?.id ?: "demo-proj-${trimmedCwd.hashCode()}"
-                val resolvedName = record?.name ?: name?.trim()?.ifEmpty { null }
-                    ?: trimmedCwd.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifBlank { trimmedCwd }
+                val resolvedName = record?.name ?: optimisticName
                 val entry = SidebarProjectInput(
                     id = resolvedId,
                     cwd = record?.cwd ?: trimmedCwd,
@@ -3334,11 +3463,12 @@ class AppState(
                     manual = true,
                     updatedAt = record?.updatedAt?.takeIf { it.isNotBlank() } ?: java.time.Instant.now().toString(),
                 )
-                projectsByDevice = projectsByDevice + (
-                    deviceId to (listOf(entry) + projectsByDevice[deviceId].orEmpty().filterNot { it.id == resolvedId })
-                )
+                projectsStore.commitCreate(mutationToken, entry)
+                projectsByDevice = projectsStore.snapshotMap()
                 showToast("已添加项目「$resolvedName」", "success")
             } catch (err: Throwable) {
+                projectsStore.rollbackMutation(mutationToken)
+                projectsByDevice = projectsStore.snapshotMap()
                 showToast(err.message ?: "添加项目失败", "danger")
             }
         }
@@ -4158,9 +4288,12 @@ class AppState(
                     }
                     isUploadingAttachment = false
                 }
-                tunnelPool.withAapSessions(conv.deviceId) {
-                    it.send(sessionId = conv.sessionId, parts = parts, delivery = delivery)
-                }
+                tunnelPool.sendAapMessage(
+                    deviceId = conv.deviceId,
+                    sessionId = conv.sessionId,
+                    parts = parts,
+                    delivery = delivery,
+                )
                 webPool.main.extendSendFollowToBottomIfActive()
             } catch (err: Throwable) {
                 webPool.main.cancelSendFollowToBottom()
@@ -4180,9 +4313,12 @@ class AppState(
         manualInterrupts.clear(conv.deviceId, conv.sessionId)
         scope.launch {
             try {
-                tunnelPool.withAapSessions(conv.deviceId) {
-                    it.runCommand(sessionId = conv.sessionId, commandId = command.id, args = args)
-                }
+                tunnelPool.runAapSessionCommand(
+                    deviceId = conv.deviceId,
+                    sessionId = conv.sessionId,
+                    commandId = command.id,
+                    args = args,
+                )
             } catch (err: Throwable) {
                 showToast(err.message ?: "执行命令失败", "danger")
             }
@@ -4195,9 +4331,11 @@ class AppState(
         manualInterrupts.clear(conv.deviceId, conv.sessionId)
         scope.launch {
             try {
-                tunnelPool.withAapSessions(conv.deviceId) {
-                    it.runAction(sessionId = conv.sessionId, actionId = compactAction.id)
-                }
+                tunnelPool.runAapSessionAction(
+                    deviceId = conv.deviceId,
+                    sessionId = conv.sessionId,
+                    actionId = compactAction.id,
+                )
                 showToast("已开始压缩上下文", "success")
             } catch (err: Throwable) {
                 showToast(err.message ?: "压缩上下文失败", "danger")
@@ -4209,7 +4347,7 @@ class AppState(
         val conv = destination as? PrimaryDestination.Conversation ?: return
         scope.launch {
             try {
-                val forked = tunnelPool.withAapSessions(conv.deviceId) { it.fork(sessionId = conv.sessionId) }
+                val forked = tunnelPool.forkAapSession(deviceId = conv.deviceId, sessionId = conv.sessionId)
                 val summary = SessionMerge.fromAapSession(conv.deviceId, forked)
                 mergeState = SessionMerge.prependSession(mergeState, summary)
                 scheduleSlicePersist(conv.deviceId)
@@ -4227,13 +4365,12 @@ class AppState(
         isContinuingWithProvider = true
         scope.launch {
             try {
-                val res = tunnelPool.withAapSessions(conv.deviceId) {
-                    it.runAction(
-                        sessionId = conv.sessionId,
-                        actionId = "continue_with_provider",
-                        input = providerId,
-                    )
-                }
+                val res = tunnelPool.runAapSessionAction(
+                    deviceId = conv.deviceId,
+                    sessionId = conv.sessionId,
+                    actionId = "continue_with_provider",
+                    input = providerId,
+                )
                 val createdObj = (res as? kotlinx.serialization.json.JsonObject)?.get("created_session")
                     as? kotlinx.serialization.json.JsonObject
                 val createdSession = createdObj?.let {
@@ -4264,9 +4401,11 @@ class AppState(
         val conv = destination as? PrimaryDestination.Conversation ?: return
         scope.launch {
             try {
-                tunnelPool.withAapSessions(conv.deviceId) {
-                    it.runAction(sessionId = conv.sessionId, actionId = "reload")
-                }
+                tunnelPool.runAapSessionAction(
+                    deviceId = conv.deviceId,
+                    sessionId = conv.sessionId,
+                    actionId = "reload",
+                )
                 showToast("已重载会话", "success")
             } catch (err: Throwable) {
                 showToast(err.message ?: "重载会话失败", "danger")
@@ -4485,7 +4624,7 @@ class AppState(
         val conv = destination as? PrimaryDestination.Conversation ?: return
         scope.launch {
             runCatching {
-                tunnelPool.withAapSessions(conv.deviceId) { it.promoteQueued(conv.sessionId, queueId, mode) }
+                tunnelPool.promoteQueuedAapMessage(conv.deviceId, conv.sessionId, queueId, mode)
             }.onFailure { showToast(it.message ?: "插话发送失败", "danger") }
         }
     }
@@ -4635,15 +4774,14 @@ class AppState(
                 isUploadingAttachment = false
             }
         }
-        // Non-idempotent `sessions.create`: strictly `preDispatchOnly = true` (`a46cf8752`)!
-        val created = tunnelPool.withAapSessions(deviceId, preDispatchOnly = true) {
-            it.create(
-                agent = agentId,
-                cwd = cwd?.trim()?.takeIf { c -> c.isNotEmpty() },
-                selections = selections.takeIf { s -> s.isNotEmpty() },
-                initialParts = parts.takeIf { p -> p.isNotEmpty() },
-            )
-        }
+        // Non-idempotent `sessions.create`: strictly `preDispatchOnly = true` with pinned IDs (`a46cf8752`)!
+        val created = tunnelPool.createAapSession(
+            deviceId = deviceId,
+            agent = agentId,
+            cwd = cwd?.trim()?.takeIf { c -> c.isNotEmpty() },
+            selections = selections.takeIf { s -> s.isNotEmpty() },
+            initialParts = parts.takeIf { p -> p.isNotEmpty() },
+        )
         val summary = SessionMerge.fromAapSession(deviceId, created.session)
         val previewTitle = SessionTitles.titleFromMessage(initialPrompt)
         mergeState = SessionMerge.prependSession(mergeState, summary, previewTitle = previewTitle)
@@ -4940,7 +5078,8 @@ class AppState(
         deviceInfoById = deviceInfoById - deviceId
         deviceUsageSupportedAgents = deviceUsageSupportedAgents - deviceId
         deviceAgentMetadataLoaded = deviceAgentMetadataLoaded - deviceId
-        projectsByDevice = projectsByDevice - deviceId
+        projectsStore.removeDevice(currentProjectAccountScope(), deviceId)
+        projectsByDevice = projectsStore.snapshotMap()
         sortModeByDevice = sortModeByDevice - deviceId
         subscriptionUsageStore.invalidateDevice(deviceId)
         mergeState = SessionMerge.removeDevice(mergeState, deviceId)
@@ -5742,7 +5881,11 @@ class AppState(
     private fun initAppUpdater() {
         scope.launch(Dispatchers.IO) {
             runCatching {
-                AppUpdateManager.cleanupStaleApks(app, BuildConfig.VERSION_NAME)
+                AppUpdateManager.cleanupStaleApks(
+                    context = app,
+                    currentVersion = BuildConfig.VERSION_NAME,
+                    deletePartFiles = !appUpdateController.isDownloadActive,
+                )
             }
         }
         scope.launch {
@@ -5763,7 +5906,7 @@ class AppState(
 
     private fun resumePendingApkInstallIfPermitted(context: Context) {
         if (appUpdateState.awaitingInstallPermission && AppUpdateManager.canRequestPackageInstalls(app)) {
-            appUpdateState = appUpdateState.copy(awaitingInstallPermission = false, errorMessage = null)
+            appUpdateController.updateState { it.copy(awaitingInstallPermission = false, errorMessage = null) }
             installAppUpdate(context)
         }
     }
@@ -5778,144 +5921,7 @@ class AppState(
 
     fun checkForAppUpdates(manual: Boolean = true) {
         if (debugDemoActive && !manual) return
-        val cur = appUpdateState
-        if (
-            appUpdateDownloadJob?.isActive == true ||
-            cur.status == AppUpdateStatus.DOWNLOADING ||
-            cur.status == AppUpdateStatus.VERIFYING ||
-            cur.status == AppUpdateStatus.INSTALLING
-        ) {
-            if (manual) {
-                updateSheetOpen = true
-            }
-            return
-        }
-        if (appUpdateCheckJob?.isActive == true) {
-            if (manual) {
-                pendingManualUpdateCheckFeedback = true
-            }
-            return
-        }
-
-        val previousState = cur
-        if (manual || (cur.status != AppUpdateStatus.READY && cur.status != AppUpdateStatus.AVAILABLE)) {
-            appUpdateState = cur.copy(status = AppUpdateStatus.CHECKING, errorMessage = null)
-        }
-
-        appUpdateCheckJob = scope.launch {
-            try {
-                val allowPre = appUpdateState.allowPrerelease
-                val directApk = appUpdateState.supportsInAppApkUpdate
-                val result = appUpdateClient.checkForUpdate(
-                    currentVersion = appUpdateState.currentVersion,
-                    allowPrerelease = allowPre,
-                    requireDirectApkAsset = directApk,
-                )
-                val now = System.currentTimeMillis()
-                prefs.edit().putLong(PREF_UPDATE_LAST_CHECKED_MS, now).apply()
-                val notifyManual = manual || consumePendingManualUpdateFeedback()
-
-                when (result) {
-                    UpdateCheckResult.UpToDate -> {
-                        appUpdateState = appUpdateState.copy(
-                            status = AppUpdateStatus.UP_TO_DATE,
-                            latestVersion = null,
-                            latestTag = null,
-                            releaseDate = null,
-                            releaseNotes = null,
-                            releasePageUrl = null,
-                            apkUrl = null,
-                            expectedSha256 = null,
-                            downloadedApkPath = null,
-                            downloadedBytes = 0L,
-                            totalBytes = null,
-                            bytesPerSecond = null,
-                            awaitingInstallPermission = false,
-                            lastCheckedAtMs = now,
-                            errorMessage = null,
-                        )
-                        if (notifyManual) {
-                            showToast("当前已是最新版本", "success")
-                        }
-                    }
-
-                    is UpdateCheckResult.UpdateAvailable -> {
-                        val cand = result.candidate
-                        val entry = cand.entry
-                        val candSha256 = cand.expectedSha256
-                        val cachedReadyFile = if (directApk && !candSha256.isNullOrBlank()) {
-                            verifyExistingCachedApk(entry.version, candSha256)
-                        } else {
-                            null
-                        }
-
-                        if (cachedReadyFile != null) {
-                            val fileSize = cachedReadyFile.length()
-                            appUpdateState = appUpdateState.copy(
-                                status = AppUpdateStatus.READY,
-                                latestVersion = entry.version,
-                                latestTag = entry.tag,
-                                releaseDate = entry.releaseDate,
-                                releaseNotes = entry.releaseNotes,
-                                releasePageUrl = entry.htmlUrl,
-                                apkUrl = cand.apkUrl,
-                                expectedSha256 = cand.expectedSha256,
-                                downloadedApkPath = cachedReadyFile.absolutePath,
-                                downloadedBytes = fileSize,
-                                totalBytes = fileSize,
-                                bytesPerSecond = null,
-                                lastCheckedAtMs = now,
-                                errorMessage = null,
-                            )
-                            if (notifyManual) {
-                                updateSheetOpen = true
-                            }
-                        } else {
-                            val nextState = appUpdateState.copy(
-                                status = AppUpdateStatus.AVAILABLE,
-                                latestVersion = entry.version,
-                                latestTag = entry.tag,
-                                releaseDate = entry.releaseDate,
-                                releaseNotes = entry.releaseNotes,
-                                releasePageUrl = entry.htmlUrl,
-                                apkUrl = cand.apkUrl,
-                                expectedSha256 = cand.expectedSha256,
-                                downloadedApkPath = null,
-                                downloadedBytes = 0L,
-                                totalBytes = null,
-                                bytesPerSecond = null,
-                                awaitingInstallPermission = false,
-                                lastCheckedAtMs = now,
-                                errorMessage = null,
-                            )
-                            appUpdateState = nextState
-                            if (notifyManual) {
-                                updateSheetOpen = true
-                            }
-                            if (directApk && nextState.autoDownload && !nextState.isIgnored) {
-                                downloadAppUpdate()
-                            }
-                        }
-                    }
-                }
-            } catch (err: CancellationException) {
-                throw err
-            } catch (err: Throwable) {
-                val notifyManual = manual || consumePendingManualUpdateFeedback()
-                val msg = err.message?.takeIf { it.isNotBlank() } ?: "无法检查更新，请确认网络连接后重试。"
-                if (!notifyManual && (previousState.status == AppUpdateStatus.READY || previousState.status == AppUpdateStatus.AVAILABLE)) {
-                    appUpdateState = previousState
-                } else {
-                    appUpdateState = previousState.copy(
-                        status = AppUpdateStatus.ERROR,
-                        errorMessage = msg,
-                    )
-                    if (notifyManual) {
-                        showToast(msg, "danger")
-                    }
-                }
-            }
-        }
+        appUpdateController.checkForUpdates(manual = manual)
     }
 
     private suspend fun verifyExistingCachedApk(version: String, expectedSha256: String): File? =
@@ -5938,160 +5944,12 @@ class AppState(
             }
         }
 
-    private fun consumePendingManualUpdateFeedback(): Boolean {
-        val pending = pendingManualUpdateCheckFeedback
-        pendingManualUpdateCheckFeedback = false
-        return pending
-    }
-
     fun downloadAppUpdate() {
-        val cur = appUpdateState
-        if (!cur.supportsInAppApkUpdate) return
-        if (
-            appUpdateDownloadJob?.isActive == true ||
-            cur.status == AppUpdateStatus.VERIFYING ||
-            cur.status == AppUpdateStatus.INSTALLING
-        ) {
-            return
-        }
-        val version = cur.latestVersion
-        val url = cur.apkUrl
-        val expectedSha = cur.expectedSha256
-        if (version.isNullOrBlank() || url.isNullOrBlank() || expectedSha.isNullOrBlank()) {
-            appUpdateState = cur.copy(
-                status = AppUpdateStatus.ERROR,
-                errorMessage = "当前版本暂未提供直装安装包。",
-            )
-            return
-        }
-
-        if (cur.ignoredVersion == version) {
-            prefs.edit().remove(PREF_UPDATE_IGNORED_VERSION).apply()
-        }
-
-        appUpdateState = cur.copy(
-            status = AppUpdateStatus.DOWNLOADING,
-            ignoredVersion = if (cur.ignoredVersion == version) null else cur.ignoredVersion,
-            downloadedApkPath = null,
-            downloadedBytes = 0L,
-            totalBytes = null,
-            bytesPerSecond = null,
-            awaitingInstallPermission = false,
-            errorMessage = null,
-        )
-
-        appUpdateDownloadJob = scope.launch {
-            val targetFile = AppUpdateManager.apkFileForVersion(app, version)
-            try {
-                val downloadedFile = appUpdateClient.downloadAndVerifyApk(
-                    downloadUrl = url,
-                    expectedSha256 = expectedSha,
-                    targetFile = targetFile,
-                    onProgress = { downloaded, total, bps ->
-                        scope.launch {
-                            if (
-                                appUpdateState.status == AppUpdateStatus.DOWNLOADING &&
-                                appUpdateState.latestVersion == version
-                            ) {
-                                appUpdateState = appUpdateState.copy(
-                                    downloadedBytes = downloaded,
-                                    totalBytes = total,
-                                    bytesPerSecond = bps,
-                                )
-                            }
-                        }
-                    },
-                )
-                val finalBytes = downloadedFile.length()
-                appUpdateState = appUpdateState.copy(
-                    status = AppUpdateStatus.VERIFYING,
-                    downloadedBytes = finalBytes,
-                    totalBytes = finalBytes,
-                    bytesPerSecond = null,
-                    errorMessage = null,
-                )
-
-                val signatureCheck = withContext(Dispatchers.IO) {
-                    AppUpdateManager.verifyApkPackageAndSignature(app, downloadedFile)
-                }
-                when (signatureCheck) {
-                    ApkVerificationResult.Valid -> {
-                        withContext(Dispatchers.IO) {
-                            runCatching {
-                                AppUpdateManager.cleanupStaleApks(
-                                    context = app,
-                                    currentVersion = appUpdateState.currentVersion,
-                                    keepFile = downloadedFile,
-                                    deletePartFiles = true,
-                                )
-                            }
-                        }
-                        appUpdateState = appUpdateState.copy(
-                            status = AppUpdateStatus.READY,
-                            downloadedApkPath = downloadedFile.absolutePath,
-                            downloadedBytes = finalBytes,
-                            totalBytes = finalBytes,
-                            bytesPerSecond = null,
-                            errorMessage = null,
-                        )
-                        if (!updateSheetOpen) {
-                            showToast(
-                                message = "新版本 v$version 已准备就绪",
-                                tone = "success",
-                                actionLabel = "安装",
-                                onAction = { updateSheetOpen = true },
-                            )
-                        }
-                    }
-
-                    is ApkVerificationResult.Invalid -> {
-                        withContext(Dispatchers.IO) {
-                            runCatching { downloadedFile.delete() }
-                        }
-                        appUpdateState = appUpdateState.copy(
-                            status = AppUpdateStatus.ERROR,
-                            downloadedApkPath = null,
-                            bytesPerSecond = null,
-                            errorMessage = signatureCheck.message,
-                        )
-                    }
-                }
-            } catch (_: CancellationException) {
-                // Download cancelled by user; state is reset in `cancelAppUpdateDownload`.
-            } catch (err: Throwable) {
-                val msg = err.message?.takeIf { it.isNotBlank() } ?: "下载安装包失败，请检查网络后重试。"
-                appUpdateState = appUpdateState.copy(
-                    status = AppUpdateStatus.ERROR,
-                    downloadedApkPath = null,
-                    bytesPerSecond = null,
-                    errorMessage = msg,
-                )
-            }
-        }
+        appUpdateController.downloadUpdate()
     }
 
     fun cancelAppUpdateDownload() {
-        appUpdateDownloadJob?.cancel()
-        appUpdateDownloadJob = null
-        val cur = appUpdateState
-        appUpdateState = cur.copy(
-            status = if (!cur.latestVersion.isNullOrBlank()) AppUpdateStatus.AVAILABLE else AppUpdateStatus.IDLE,
-            downloadedApkPath = null,
-            downloadedBytes = 0L,
-            totalBytes = null,
-            bytesPerSecond = null,
-            awaitingInstallPermission = false,
-            errorMessage = null,
-        )
-        scope.launch(Dispatchers.IO) {
-            runCatching {
-                AppUpdateManager.cleanupStaleApks(
-                    context = app,
-                    currentVersion = cur.currentVersion,
-                    deletePartFiles = true,
-                )
-            }
-        }
+        appUpdateController.cancelDownload()
     }
 
     fun installAppUpdate(activityContext: Context) {
@@ -6103,13 +5961,15 @@ class AppState(
         if (cur.status == AppUpdateStatus.INSTALLING) return
 
         if (!AppUpdateManager.canRequestPackageInstalls(app)) {
-            appUpdateState = cur.copy(awaitingInstallPermission = true, errorMessage = null)
+            appUpdateController.updateState { it.copy(awaitingInstallPermission = true, errorMessage = null) }
             val opened = AppUpdateManager.openUnknownSourcesSettings(activityContext)
             if (!opened) {
-                appUpdateState = appUpdateState.copy(
-                    awaitingInstallPermission = false,
-                    errorMessage = "无法打开系统设置，请在系统设置中允许本应用安装未知应用。",
-                )
+                appUpdateController.updateState {
+                    it.copy(
+                        awaitingInstallPermission = false,
+                        errorMessage = "无法打开系统设置，请在系统设置中允许本应用安装未知应用。",
+                    )
+                }
             }
             return
         }
@@ -6118,19 +5978,23 @@ class AppState(
         val targetFile = cur.downloadedApkPath?.let(::File)
             ?: version?.let { AppUpdateManager.apkFileForVersion(app, it) }
         if (targetFile == null) {
-            appUpdateState = cur.copy(
-                status = AppUpdateStatus.ERROR,
-                awaitingInstallPermission = false,
-                errorMessage = "找不到已下载的安装包，请重新下载。",
-            )
+            appUpdateController.updateState {
+                it.copy(
+                    status = AppUpdateStatus.ERROR,
+                    awaitingInstallPermission = false,
+                    errorMessage = "找不到已下载的安装包，请重新下载。",
+                )
+            }
             return
         }
 
-        appUpdateState = cur.copy(
-            status = AppUpdateStatus.INSTALLING,
-            awaitingInstallPermission = false,
-            errorMessage = null,
-        )
+        appUpdateController.updateState {
+            it.copy(
+                status = AppUpdateStatus.INSTALLING,
+                awaitingInstallPermission = false,
+                errorMessage = null,
+            )
+        }
 
         scope.launch {
             val expectedSha = cur.expectedSha256
@@ -6152,24 +6016,32 @@ class AppState(
 
             when (verification) {
                 null -> {
-                    appUpdateState = appUpdateState.copy(
-                        status = if (!cur.latestVersion.isNullOrBlank()) AppUpdateStatus.AVAILABLE else AppUpdateStatus.ERROR,
-                        downloadedApkPath = null,
-                        downloadedBytes = 0L,
-                        errorMessage = "安装包缓存已被系统清理，请重新下载。",
-                    )
+                    appUpdateController.updateState { s ->
+                        s.copy(
+                            status = if (!s.latestVersion.isNullOrBlank()) {
+                                if (s.hasVerifiedDirectApk) AppUpdateStatus.AVAILABLE else AppUpdateStatus.PACKAGE_UNAVAILABLE
+                            } else {
+                                AppUpdateStatus.ERROR
+                            },
+                            downloadedApkPath = null,
+                            downloadedBytes = 0L,
+                            errorMessage = "安装包缓存已被系统清理，请重新下载。",
+                        )
+                    }
                 }
 
                 is ApkVerificationResult.Invalid -> {
                     withContext(Dispatchers.IO) {
                         runCatching { targetFile.delete() }
                     }
-                    appUpdateState = appUpdateState.copy(
-                        status = AppUpdateStatus.ERROR,
-                        downloadedApkPath = null,
-                        downloadedBytes = 0L,
-                        errorMessage = verification.message,
-                    )
+                    appUpdateController.updateState {
+                        it.copy(
+                            status = AppUpdateStatus.ERROR,
+                            downloadedApkPath = null,
+                            downloadedBytes = 0L,
+                            errorMessage = verification.message,
+                        )
+                    }
                 }
 
                 ApkVerificationResult.Valid -> {
@@ -6179,13 +6051,15 @@ class AppState(
                         // the OS install dialog, they can tap "立即安装更新" again immediately.
                         delay(500L)
                         if (appUpdateState.status == AppUpdateStatus.INSTALLING) {
-                            appUpdateState = appUpdateState.copy(status = AppUpdateStatus.READY)
+                            appUpdateController.updateState { it.copy(status = AppUpdateStatus.READY) }
                         }
                     } else {
-                        appUpdateState = appUpdateState.copy(
-                            status = AppUpdateStatus.ERROR,
-                            errorMessage = "无法唤起系统安装程序，请稍后重试。",
-                        )
+                        appUpdateController.updateState {
+                            it.copy(
+                                status = AppUpdateStatus.ERROR,
+                                errorMessage = "无法唤起系统安装程序，请稍后重试。",
+                            )
+                        }
                     }
                 }
             }
@@ -6208,70 +6082,15 @@ class AppState(
     }
 
     fun ignoreAppUpdate() {
-        val version = appUpdateState.latestVersion?.trim()?.takeIf { it.isNotEmpty() } ?: return
-        if (appUpdateDownloadJob?.isActive == true) {
-            appUpdateDownloadJob?.cancel()
-            appUpdateDownloadJob = null
-        }
-        prefs.edit().putString(PREF_UPDATE_IGNORED_VERSION, version).apply()
-        appUpdateState = appUpdateState.copy(
-            ignoredVersion = version,
-            status = if (appUpdateState.status == AppUpdateStatus.DOWNLOADING) AppUpdateStatus.AVAILABLE else appUpdateState.status,
-            bytesPerSecond = null,
-            errorMessage = null,
-        )
-        updateSheetOpen = false
-        showToast("已忽略 v$version 更新提醒")
+        appUpdateController.ignoreUpdate()
     }
 
     fun updateAllowPrerelease(allow: Boolean) {
-        if (appUpdateState.allowPrerelease == allow) return
-        prefs.edit().putBoolean(PREF_UPDATE_ALLOW_PRERELEASE, allow).apply()
-        val curLatest = appUpdateState.latestVersion
-        val droppingPrereleaseCandidate = !allow && !curLatest.isNullOrBlank() && AppUpdateVersion.isPrerelease(curLatest)
-        if (droppingPrereleaseCandidate && appUpdateDownloadJob?.isActive == true) {
-            appUpdateDownloadJob?.cancel()
-            appUpdateDownloadJob = null
-        }
-        appUpdateState = if (droppingPrereleaseCandidate) {
-            appUpdateState.copy(
-                allowPrerelease = allow,
-                status = AppUpdateStatus.IDLE,
-                latestVersion = null,
-                latestTag = null,
-                releaseDate = null,
-                releaseNotes = null,
-                releasePageUrl = null,
-                apkUrl = null,
-                expectedSha256 = null,
-                downloadedApkPath = null,
-                downloadedBytes = 0L,
-                totalBytes = null,
-                bytesPerSecond = null,
-                awaitingInstallPermission = false,
-                errorMessage = null,
-            )
-        } else {
-            appUpdateState.copy(allowPrerelease = allow)
-        }
-        if (!debugDemoActive) {
-            checkForAppUpdates(manual = false)
-        }
+        appUpdateController.setAllowPrerelease(allow = allow, triggerRecheck = !debugDemoActive)
     }
 
     fun updateAutoDownload(enabled: Boolean) {
-        if (appUpdateState.autoDownload == enabled) return
-        prefs.edit().putBoolean(PREF_UPDATE_AUTO_DOWNLOAD, enabled).apply()
-        appUpdateState = appUpdateState.copy(autoDownload = enabled)
-        if (
-            !debugDemoActive &&
-            enabled &&
-            appUpdateState.supportsInAppApkUpdate &&
-            appUpdateState.status == AppUpdateStatus.AVAILABLE &&
-            !appUpdateState.isIgnored
-        ) {
-            downloadAppUpdate()
-        }
+        appUpdateController.setAutoDownload(enabled = enabled, allowImmediateDownload = !debugDemoActive)
     }
 
     fun showToast(
@@ -6365,12 +6184,15 @@ class AppState(
         cloudRelayedByHost = emptyMap()
         lanRelayedPeers = emptyList()
         devices = baseDemoDevices
-        projectsByDevice = mapOf(
-            "dev-mac" to listOf(
-                SidebarProjectInput("p-aa", "/Users/t4wefan/code/Agents-Anywhere", "Agents-Anywhere", pinned = true, manual = true, updatedAt = "2026-12-12T14:00:00Z"),
-                SidebarProjectInput("p-hidden", "/Users/t4wefan/code/legacy-poc", "legacy-poc", pinned = false, manual = true, archived = true, updatedAt = "2026-12-10T09:00:00Z"),
+        projectsStore.replaceAllForDebugDemo(
+            mapOf(
+                "dev-mac" to listOf(
+                    SidebarProjectInput("p-aa", "/Users/t4wefan/code/Agents-Anywhere", "Agents-Anywhere", pinned = true, manual = true, updatedAt = "2026-12-12T14:00:00Z"),
+                    SidebarProjectInput("p-hidden", "/Users/t4wefan/code/legacy-poc", "legacy-poc", pinned = false, manual = true, archived = true, updatedAt = "2026-12-10T09:00:00Z"),
+                ),
             ),
         )
+        projectsByDevice = projectsStore.snapshotMap()
         val demoSessions = listOf(
             MergedSessionSummary(
                 id = "antigravity:s0",
@@ -6966,8 +6788,6 @@ class AppState(
             applyDebugDemoScreen("chat")
         }
         debugDemoActive = true
-        appUpdateCheckJob?.cancel()
-        appUpdateDownloadJob?.cancel()
 
         val sampleNotes = """
             ### 新增与改进
@@ -7015,10 +6835,15 @@ class AppState(
             lastCheckedAtMs = now,
         )
 
-        appUpdateState = when (key) {
+        val previewState = when (key) {
             "available" -> baseState.copy(
                 status = AppUpdateStatus.AVAILABLE,
                 autoDownload = false,
+            )
+            "package_unavailable" -> baseState.copy(
+                status = AppUpdateStatus.PACKAGE_UNAVAILABLE,
+                apkUrl = null,
+                expectedSha256 = null,
             )
             "downloading" -> baseState.copy(
                 status = AppUpdateStatus.DOWNLOADING,
@@ -7059,6 +6884,7 @@ class AppState(
             )
             else -> return
         }
+        appUpdateController.resetForDebugPreview(previewState)
 
         val keepHostScreenVisible = demoScreen in setOf("drawer", "sidebar", "settings", "settings_about")
         updateSheetOpen = !keepHostScreenVisible

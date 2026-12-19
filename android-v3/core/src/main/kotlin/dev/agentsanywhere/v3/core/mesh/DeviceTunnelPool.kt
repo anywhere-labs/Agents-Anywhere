@@ -18,7 +18,13 @@
 package dev.agentsanywhere.v3.core.mesh
 
 import dev.agentsanywhere.v3.core.aap.AapAgentsClient
+import dev.agentsanywhere.v3.core.aap.AapCommandInvocation
+import dev.agentsanywhere.v3.core.aap.AapContentPart
+import dev.agentsanywhere.v3.core.aap.AapCreateSessionResponse
 import dev.agentsanywhere.v3.core.aap.AapRawWatchEnvelope
+import dev.agentsanywhere.v3.core.aap.AapSelectionUpdate
+import dev.agentsanywhere.v3.core.aap.AapSendResult
+import dev.agentsanywhere.v3.core.aap.AapSession
 import dev.agentsanywhere.v3.core.aap.AapSessionsClient
 import dev.agentsanywhere.v3.core.aap.AapSessionsWatchEvent
 import dev.agentsanywhere.v3.core.generated.AgentsClient
@@ -70,6 +76,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.OkHttpClient
 import java.time.Instant
 import java.util.UUID
@@ -182,6 +190,10 @@ class DeviceTunnelPool(
     private val pubKeyHints = ConcurrentHashMap<String, String>()
     private val verifyingPairingDevices = ConcurrentHashMap.newKeySet<String>()
     private val clientRevokedListeners = CopyOnWriteArraySet<(String) -> Unit>()
+
+    /** Test-only override to supply deterministic fake [PooledTunnel] instances without real sockets. */
+    @Volatile
+    internal var tunnelOpenerForTest: (suspend (String) -> PooledTunnel)? = null
 
     /**
      * Subscribes to remote client-revocation events detected on encrypted tunnels
@@ -381,6 +393,7 @@ class DeviceTunnelPool(
     }
 
     private suspend fun openTunnelNetwork(deviceId: String): PooledTunnel {
+        tunnelOpenerForTest?.let { return it(deviceId) }
         val lanRoute = lanRouteResolver?.resolve(deviceId)
         if (lanRoute is LanDeviceRoute.Direct) {
             return openDirectLanTunnel(lanRoute.record)
@@ -667,7 +680,14 @@ class DeviceTunnelPool(
             } else {
                 isRefreshableTunnelError(err, first)
             }
-            if (!retry) handlePossibleRevocation(deviceId, first, err)
+            if (!retry) {
+                // Evict dead pooled socket on post-dispatch transport failures even when we must NOT
+                // re-execute a non-idempotent operation, so subsequent calls open a fresh tunnel.
+                if (preDispatchOnly && isRefreshableTunnelError(err, first)) {
+                    invalidate(deviceId, ifMatching = first.id)
+                }
+                handlePossibleRevocation(deviceId, first, err)
+            }
             invalidate(deviceId, ifMatching = first.id)
             val fresh = tunnel(deviceId)
             try {
@@ -689,6 +709,116 @@ class DeviceTunnelPool(
         operation: suspend (AapSessionsClient) -> T,
     ): T = withTunnel(deviceId, preDispatchOnly = preDispatchOnly) { pooled ->
         operation(AapSessionsClient(pooled.rpc.withOptions(clientCallOptions()), deviceId))
+    }
+
+    /**
+     * Single source of truth for sending a chat message over `aap.v1.Sessions/send`:
+     * generates ONE stable `clientMsgId` BEFORE entering the tunnel retry closure so any retry
+     * across `unavailable` reuses the exact same `client_msg_id` and hits Connector deduplication.
+     */
+    suspend fun sendAapMessage(
+        deviceId: String,
+        sessionId: String,
+        parts: List<AapContentPart>,
+        delivery: String? = null,
+        command: AapCommandInvocation? = null,
+        slotId: String? = null,
+        clientMsgId: String = UUID.randomUUID().toString(),
+    ): AapSendResult {
+        val stableClientMsgId = clientMsgId.ifBlank { UUID.randomUUID().toString() }
+        return withAapSessions(deviceId, preDispatchOnly = false) { sessions ->
+            sessions.send(
+                sessionId = sessionId,
+                parts = parts,
+                delivery = delivery,
+                command = command,
+                slotId = slotId,
+                clientMsgId = stableClientMsgId,
+            )
+        }
+    }
+
+    /**
+     * Single source of truth for `aap.v1.Sessions/create`:
+     * strictly `preDispatchOnly = true`, and pins a single stable `clientRequestId` (and
+     * `initialClientMsgId` when `initialParts` is present) across any confirmed pre-dispatch retry.
+     */
+    suspend fun createAapSession(
+        deviceId: String,
+        agent: String? = null,
+        cwd: String? = null,
+        title: String? = null,
+        selections: Map<String, AapSelectionUpdate>? = null,
+        initialParts: List<AapContentPart>? = null,
+        clientRequestId: String = UUID.randomUUID().toString(),
+        initialClientMsgId: String? = if (!initialParts.isNullOrEmpty()) UUID.randomUUID().toString() else null,
+    ): AapCreateSessionResponse {
+        val stableRequestId = clientRequestId.ifBlank { UUID.randomUUID().toString() }
+        val stableInitialMsgId = if (!initialParts.isNullOrEmpty()) {
+            initialClientMsgId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+        } else {
+            null
+        }
+        return withAapSessions(deviceId, preDispatchOnly = true) { sessions ->
+            sessions.create(
+                agent = agent,
+                cwd = cwd,
+                title = title,
+                selections = selections,
+                initialParts = initialParts,
+                clientRequestId = stableRequestId,
+                initialClientMsgId = stableInitialMsgId,
+            )
+        }
+    }
+
+    /**
+     * Non-idempotent `aap.v1.Sessions/fork` lacks an idempotency key: strictly `preDispatchOnly = true`
+     * so post-dispatch `unavailable` never creates duplicate forked conversations.
+     */
+    suspend fun forkAapSession(
+        deviceId: String,
+        sessionId: String,
+        uptoTurnId: String? = null,
+        title: String? = null,
+    ): AapSession = withAapSessions(deviceId, preDispatchOnly = true) { sessions ->
+        sessions.fork(sessionId = sessionId, uptoTurnId = uptoTurnId, title = title)
+    }
+
+    /**
+     * Centralized retry policy for `aap.v1.Sessions/run_action`:
+     * only explicitly idempotent actions (e.g. `"reload"`) retry post-dispatch `unavailable`;
+     * session-creating or mutating actions like `"continue_with_provider"` and `"compact"` use
+     * `preDispatchOnly = true` to avoid duplicate execution.
+     */
+    suspend fun runAapSessionAction(
+        deviceId: String,
+        sessionId: String,
+        actionId: String,
+        input: String? = null,
+        idempotent: Boolean = isIdempotentAapSessionAction(actionId),
+    ): JsonElement = withAapSessions(deviceId, preDispatchOnly = !idempotent) { sessions ->
+        sessions.runAction(sessionId = sessionId, actionId = actionId, input = input)
+    }
+
+    /** Non-idempotent `aap.v1.Sessions/run_command`: strictly `preDispatchOnly = true`. */
+    suspend fun runAapSessionCommand(
+        deviceId: String,
+        sessionId: String,
+        commandId: String,
+        args: String? = null,
+    ): String? = withAapSessions(deviceId, preDispatchOnly = true) { sessions ->
+        sessions.runCommand(sessionId = sessionId, commandId = commandId, args = args)
+    }
+
+    /** Non-idempotent `aap.v1.Sessions/promote_queued`: strictly `preDispatchOnly = true`. */
+    suspend fun promoteQueuedAapMessage(
+        deviceId: String,
+        sessionId: String,
+        queueId: String,
+        mode: String = "steer",
+    ): AapSendResult = withAapSessions(deviceId, preDispatchOnly = true) { sessions ->
+        sessions.promoteQueued(sessionId = sessionId, queueId = queueId, mode = mode)
     }
 
     suspend fun <T> withDeviceClient(deviceId: String, operation: suspend (DeviceClient) -> T): T =
@@ -804,7 +934,8 @@ class DeviceTunnelPool(
             }
         }
         val callOpts = if (baseOpts.instance == null) baseOpts.withInstance(deviceId) else baseOpts
-        return withTunnel(deviceId) { pooled ->
+        val preDispatchOnly = isPreDispatchOnlyUnary(service, method, payload)
+        return withTunnel(deviceId, preDispatchOnly = preDispatchOnly) { pooled ->
             pooled.rpc.unary(service, method, payload, callOpts)
         }
     }
@@ -990,12 +1121,36 @@ class DeviceTunnelPool(
         const val MAX_USER_NAME_LENGTH = 64
         private const val TUNNEL_FRESH_MARGIN_MS = 60_000L
 
-        /** Errors guaranteed to happen before the server ever received the RPC (safe for `sessions.create`). */
+        /** Errors guaranteed to happen before the server ever received the RPC (safe for non-idempotent writes). */
         fun isPreDispatchTunnelError(err: Throwable): Boolean = when (err) {
             is UnauthenticatedException ->
                 err.source == "router" || (err.source == null && err.reason != "client_revoked" && err.reason != "client_not_paired")
             is UnavailableException -> err.message?.contains("client is closed", ignoreCase = true) == true
             else -> false
+        }
+
+        /** Single source of truth for whether an `aap.v1.Sessions/run_action` action is safe to retry post-dispatch. */
+        fun isIdempotentAapSessionAction(actionId: String): Boolean = actionId == "reload"
+
+        /**
+         * Single source of truth for whether a bridged unary RPC must restrict retries to confirmed
+         * pre-dispatch tunnel errors (`preDispatchOnly = true`).
+         */
+        fun isPreDispatchOnlyUnary(service: String, method: String, payload: JsonElement): Boolean {
+            if (service != AapSessionsClient.SERVICE_NAME) return false
+            val obj = payload as? JsonObject
+            return when (method) {
+                "create", "fork", "run_command", "promote_queued" -> true
+                "run_action" -> {
+                    val actionId = (obj?.get("action_id") as? JsonPrimitive)?.content.orEmpty()
+                    !isIdempotentAapSessionAction(actionId)
+                }
+                "send" -> {
+                    val clientMsgId = (obj?.get("client_msg_id") as? JsonPrimitive)?.content
+                    clientMsgId.isNullOrBlank()
+                }
+                else -> false
+            }
         }
     }
 }
