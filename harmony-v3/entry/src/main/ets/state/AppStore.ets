@@ -168,6 +168,10 @@ export class AppStore {
 
   private watchRunning: boolean = false;
   private watchStream: ServerStream<WatchDevicesEvent> | null = null;
+  private accountEpoch: number = 0;
+  private devicesMutationSeq: number = 0;
+  private devicesRefreshSeq: number = 0;
+  private latestAppliedDevicesRefreshSeq: number = 0;
   private sessionsRefreshSeq: number = 0;
   private rev: number = 0;
   private previewMode: boolean = false;
@@ -509,6 +513,11 @@ export class AppStore {
     if (this.auth === null) {
       return;
     }
+    this.accountEpoch += 1;
+    this.devicesMutationSeq += 1;
+    this.devicesRefreshSeq += 1;
+    this.latestAppliedDevicesRefreshSeq = this.devicesRefreshSeq;
+    this.sessionsRefreshSeq += 1;
     this.isSignedIn = this.auth.isSignedIn;
     this.user = this.auth.user;
     this.serverUrl = this.auth.serverUrl;
@@ -520,6 +529,11 @@ export class AppStore {
   }
 
   public async signOut(): Promise<void> {
+    this.accountEpoch += 1;
+    this.devicesMutationSeq += 1;
+    this.devicesRefreshSeq += 1;
+    this.latestAppliedDevicesRefreshSeq = this.devicesRefreshSeq;
+    this.sessionsRefreshSeq += 1;
     this.stopWorkspaceSync();
     if (this.tunnels !== null) {
       this.tunnels.closeAll();
@@ -535,7 +549,6 @@ export class AppStore {
     this.devices = [];
     this.devicesLoaded = false;
     this.devicesError = "";
-    this.sessionsRefreshSeq += 1;
     this.sessions = [];
     this.sessionsLoading = false;
     this.showingSettings = false;
@@ -599,11 +612,20 @@ export class AppStore {
     if (this.control === null || !this.isSignedIn) {
       return;
     }
+    const reqEpoch: number = this.accountEpoch;
+    const baseMutationSeq: number = this.devicesMutationSeq;
+    const reqSeq: number = ++this.devicesRefreshSeq;
     try {
       const list: Array<ListDevicesResponseDeviceRecord> = await this.control.listDevices();
-      if (!this.isSignedIn) {
+      if (
+        !this.isSignedIn ||
+        reqEpoch !== this.accountEpoch ||
+        baseMutationSeq !== this.devicesMutationSeq ||
+        reqSeq < this.latestAppliedDevicesRefreshSeq
+      ) {
         return;
       }
+      this.latestAppliedDevicesRefreshSeq = reqSeq;
       this.devices = list;
       this.pruneRemovedDeviceState();
       this.devicesLoaded = true;
@@ -611,6 +633,14 @@ export class AppStore {
       this.bump();
       await this.refreshSessions();
     } catch (err) {
+      if (
+        !this.isSignedIn ||
+        reqEpoch !== this.accountEpoch ||
+        baseMutationSeq !== this.devicesMutationSeq ||
+        reqSeq < this.latestAppliedDevicesRefreshSeq
+      ) {
+        return;
+      }
       const msg: string = err instanceof Error ? err.message : String(err);
       hilog.warn(LOG_DOMAIN, LOG_TAG, "listDevices failed: %{public}s", msg);
       this.devicesLoaded = true;
@@ -624,25 +654,33 @@ export class AppStore {
       return;
     }
     this.watchRunning = true;
+    const loopEpoch: number = this.accountEpoch;
     let backoffMs: number = 1500;
-    while (this.watchRunning && this.isSignedIn && this.control !== null) {
+    while (this.watchRunning && this.isSignedIn && this.control !== null && loopEpoch === this.accountEpoch) {
       try {
         const stream: ServerStream<WatchDevicesEvent> = await this.control.watchDevices();
+        if (!this.watchRunning || !this.isSignedIn || loopEpoch !== this.accountEpoch) {
+          stream.cancel();
+          break;
+        }
         this.watchStream = stream;
         backoffMs = 1500;
-        while (this.watchRunning) {
+        while (this.watchRunning && loopEpoch === this.accountEpoch) {
           const ev: WatchDevicesEvent | null = await stream.next();
           if (ev === null) {
             break;
           }
-          this.applyWatchEvent(ev);
+          if (!this.isSignedIn || loopEpoch !== this.accountEpoch) {
+            break;
+          }
+          this.applyWatchEvent(ev, loopEpoch);
         }
       } catch (err) {
         hilog.warn(LOG_DOMAIN, LOG_TAG, "watchDevices stream ended: %{public}s", String(err));
       } finally {
         this.watchStream = null;
       }
-      if (!this.watchRunning || !this.isSignedIn) {
+      if (!this.watchRunning || !this.isSignedIn || loopEpoch !== this.accountEpoch) {
         break;
       }
       await this.sleep(backoffMs);
@@ -651,8 +689,12 @@ export class AppStore {
     this.watchRunning = false;
   }
 
-  private applyWatchEvent(ev: WatchDevicesEvent): void {
+  private applyWatchEvent(ev: WatchDevicesEvent, expectedEpoch: number = this.accountEpoch): void {
+    if (!this.isSignedIn || expectedEpoch !== this.accountEpoch) {
+      return;
+    }
     if (ev.typeValue === "snapshot" && ev.devices !== undefined) {
+      this.devicesMutationSeq += 1;
       this.devices = ev.devices;
       this.pruneRemovedDeviceState();
       this.devicesLoaded = true;
@@ -662,6 +704,7 @@ export class AppStore {
       return;
     }
     if (ev.typeValue === "upsert" && ev.device !== undefined) {
+      this.devicesMutationSeq += 1;
       const updated: ListDevicesResponseDeviceRecord = ev.device;
       const next: Array<ListDevicesResponseDeviceRecord> = [];
       let found: boolean = false;
@@ -682,6 +725,8 @@ export class AppStore {
       return;
     }
     if (ev.typeValue === "delete" && ev.deviceId !== undefined) {
+      this.devicesMutationSeq += 1;
+      this.sessionsRefreshSeq += 1;
       const removedId: string = ev.deviceId;
       const next: Array<ListDevicesResponseDeviceRecord> = [];
       for (let i = 0; i < this.devices.length; i++) {
@@ -702,6 +747,7 @@ export class AppStore {
     if (this.control === null || !this.isSignedIn) {
       return;
     }
+    const reqEpoch: number = this.accountEpoch;
     const reqSeq: number = ++this.sessionsRefreshSeq;
     this.pruneRemovedDeviceState();
     const onlineNormalIds: Array<string> = [];
@@ -723,7 +769,7 @@ export class AppStore {
         onlineNormalIds,
         25,
       );
-      if (!this.isSignedIn || reqSeq !== this.sessionsRefreshSeq) {
+      if (!this.isSignedIn || reqEpoch !== this.accountEpoch || reqSeq !== this.sessionsRefreshSeq) {
         return;
       }
       const activeIds: Set<string> = this.activeDeviceIdSet();
@@ -776,7 +822,7 @@ export class AppStore {
     } catch (err) {
       hilog.warn(LOG_DOMAIN, LOG_TAG, "listSessionsOnce failed: %{public}s", String(err));
     } finally {
-      if (reqSeq === this.sessionsRefreshSeq) {
+      if (reqEpoch === this.accountEpoch && reqSeq === this.sessionsRefreshSeq) {
         this.sessionsLoading = false;
         this.bump();
       }
@@ -835,7 +881,13 @@ export class AppStore {
     if (this.control === null) {
       throw new Error("控制面未初始化");
     }
+    const reqEpoch: number = this.accountEpoch;
     await this.control.deleteDevice(deviceId);
+    if (!this.isSignedIn || reqEpoch !== this.accountEpoch) {
+      return;
+    }
+    this.devicesMutationSeq += 1;
+    this.sessionsRefreshSeq += 1;
     const nextDevices: Array<ListDevicesResponseDeviceRecord> = [];
     for (let i = 0; i < this.devices.length; i++) {
       if (this.devices[i].id !== deviceId) {
@@ -848,6 +900,9 @@ export class AppStore {
     }
     if (this.trust !== null) {
       await this.trust.unpin(deviceId);
+    }
+    if (!this.isSignedIn || reqEpoch !== this.accountEpoch) {
+      return;
     }
     this.pruneRemovedDeviceState();
     this.bump();
