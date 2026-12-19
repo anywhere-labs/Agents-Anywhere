@@ -211,7 +211,7 @@
 
 ### 本机连接
 
-- 新增全栈独立的 Alpha 测试通道与 `alpha/` 并行实验区：支持通过 `node scripts/alpha-dev.mjs` 与正式版在同一台电脑和手机上完全隔离并存运行（独立数据目录 `~/.agents-anywhere-alpha`、本地端口 `18941` / `17430`、应用包名与 URL Scheme），提供面向 `alpha.agents-anywhere.com` 的隔离部署栈与一键更新脚本，以及基于三方合并的 `scripts/alpha-sync.mjs` 双向同步工作流与外部 PR 隔离门禁。
+- 新增全栈独立的 Alpha 测试通道与 `alpha/` 并行实验区：支持通过 `node scripts/alpha-dev.mjs` 与正式版在同一台电脑和手机上完全隔离并存运行（独立数据目录 `~/.agents-anywhere-alpha`、本地端口 `18941` / `17430`、应用包名与 URL Scheme），提供面向 `alpha.agents-anywhere.com` 的隔离部署栈与一键更新脚本，以及基于三方合并的 `scripts/alpha-sync.mjs` 双向同步工作流与外部 PR 隔离门禁。（[#1273](https://github.com/anywhere-labs/Agents-Anywhere/pull/1273)、[#1274](https://github.com/anywhere-labs/Agents-Anywhere/pull/1274)）
 - 补齐非阻塞「Agent 提问」实时提醒与连续独立审批的逐条触发，并在设备端、服务端与客户端引入统一事件去重，避免短时冷却折叠独立审批或因重连、历史回放与分叉会话重复提醒，端到端加密设备继续严格保持无明文红线。（[#1263](https://github.com/anywhere-labs/Agents-Anywhere/issues/1263)）
 - 修复局域网本地直连移除或重配对设备时，尚未完成的旧连接在返回后把已移除设备重新写回连接池与本地记录的问题。（[#1254](https://github.com/anywhere-labs/Agents-Anywhere/pull/1254)）
 - 用 `chsh` 更换登录 Shell 后，新建终端会直接使用新的 Shell（例如 zsh 与 oh-my-zsh），与 SSH 登录一致，不再沿用 Connector 启动时的旧 Shell，也无需重启 Connector。（[#1193](https://github.com/anywhere-labs/Agents-Anywhere/pull/1193)）

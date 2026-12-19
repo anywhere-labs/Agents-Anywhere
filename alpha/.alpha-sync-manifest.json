@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "base_commit": "7a7179721fe6a49a0c3655cb8d8e5498b83794ef",
-  "updated_at": "2026-12-19T17:36:03.130Z",
+  "base_commit": "50e270d2a1a7189aff03d6c536e1b123deaaff37",
+  "updated_at": "2026-12-19T18:13:09.807Z",
   "modules": {
     "connector": {
       "stable": "connector-v3",
@@ -2264,8 +2264,8 @@
           "base_git_blob": "6ce040f0dec755fbdf203b41976f4611303bf3fe"
         },
         "components/workbench/alpha-channel-banner.tsx": {
-          "sha256": "b1dd7b9ce3d13209e6d09428196b2a57b380562497583ca744d80bdceb026b94",
-          "base_git_blob": "537f65709d88c529f6a92e8e64c4956ae0cccfe6"
+          "sha256": "74dd258965cc7bea8d7856b9a7e92b0c42485c20a8c862e16f66c3ef78ba4026",
+          "base_git_blob": "bf2789b226d5ce27e3f983b4dceedd3010b601c7"
         },
         "components/workbench/assistant-panel.tsx": {
           "sha256": "feeaea4dafc7dd621174c9e7df343da8f0f14b1ce5b81d565b08a3e4f5eaa89b",
@@ -2500,8 +2500,8 @@
           "base_git_blob": "14c3f24035fde6db30e3bd2a462b8277278f404c"
         },
         "components/workbench/workbench-shell.tsx": {
-          "sha256": "e1ae05ccc010b19855c76d0885c7e8c081a07299557fa6685d7fd8016db2a118",
-          "base_git_blob": "7b68cca0356b00a5ca79ec4413c4ed76e0a46236"
+          "sha256": "f70213cf96673c35e26a9f3d35625a6f377ab5f53dcc248aa40e6b2ab3d87c55",
+          "base_git_blob": "7457c9630ba9c11716aeecde00e6316860e668ef"
         },
         "components/workbench/workbench-sidebar.tsx": {
           "sha256": "47754278e61d49c1ab402a2cb6f751b1ecb7e5a0741c746255ef1cc6dd2d35fe",

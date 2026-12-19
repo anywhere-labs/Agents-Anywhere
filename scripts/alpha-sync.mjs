@@ -133,6 +133,7 @@ const IGNORED_DIR_SEGMENTS = new Set([
   ".turbo",
   "xcuserdata",
   ".test-results",
+  ".artifacts",
 ]);
 
 // Ignored ONLY at module root (e.g. `android-v3/release/` is output, while `android-v3/app/src/release/` is source!)

@@ -91,10 +91,10 @@ export function AlphaChannelBanner({
       role="status"
       aria-live="polite"
       className={cn(
-        "pointer-events-none absolute inset-x-0 z-25 flex justify-center px-3 md:px-44",
+        "pointer-events-none absolute inset-x-0 z-25 flex justify-center px-3 transition-[top] duration-200 motion-reduce:transition-none md:px-44",
         offsetBelowHeader
-          ? "top-[calc(3.75rem+env(safe-area-inset-top,0px))]"
-          : "top-[calc(3.75rem+env(safe-area-inset-top,0px))] md:top-[calc(0.625rem+env(safe-area-inset-top,0px))]"
+          ? "top-[calc(3.75rem+env(safe-area-inset-top,0px))] group-has-[[data-slot=status-capsule-host]]/workbench-pane:top-[calc(6.375rem+env(safe-area-inset-top,0px))]"
+          : "top-[calc(3.75rem+env(safe-area-inset-top,0px))] group-has-[[data-slot=status-capsule-host]]/workbench-pane:top-[calc(6.375rem+env(safe-area-inset-top,0px))] md:top-[calc(0.75rem+env(safe-area-inset-top,0px))] md:group-has-[[data-slot=status-capsule-host]]/workbench-pane:top-[calc(3.25rem+env(safe-area-inset-top,0px))]"
       )}
     >
       <div
