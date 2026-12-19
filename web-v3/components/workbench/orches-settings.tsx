@@ -365,7 +365,7 @@ export function OrchesSettings({
               hint={
                 cliStatus
                   ? t("orches.skillInstalledCount", {
-                      count: cliStatus.skillTargets.filter((s) => s.installed).length,
+                      count: (Array.isArray(cliStatus.skillTargets) ? cliStatus.skillTargets : []).filter((s) => s.installed).length,
                     })
                   : t("orches.skillCardDesc")
               }

@@ -23,6 +23,11 @@ describe("Orches pages, workspace, side panel & settings polish contracts", () =
     expect(src).not.toContain("assistantFooterOffDesc")
     expect(src).not.toContain('openSettings("orches")')
     expect(src).toContain('openSettings("developer")')
+    // EmbedOrchesView wraps OrchesCliLanding in `.aa-mobile-embed-page`, which already applies
+    // `--aa-inset-top`, `--aa-inset-bottom`, and 20px/24px horizontal safe-area gutters.
+    // Re-applying `--aa-inset-top` inside OrchesCliLanding doubles the top blank gap on iOS & Android.
+    expect(src).not.toContain("pt-[calc(var(--aa-inset-top")
+    expect(src).toContain('Array.isArray(cliStatus?.skillTargets)')
 
     const devSrc = fs.readFileSync(path.join(ROOT, "components/workbench/settings-developer.tsx"), "utf8")
     expect(devSrc).toContain("orchesAssistantEnabled")
