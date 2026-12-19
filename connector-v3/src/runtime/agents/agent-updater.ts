@@ -63,6 +63,10 @@ export interface AgentUpdateInfo {
 export interface AgentUpdatePlan {
   method: AgentUpdateMethodKind;
   command: string;
+  /** Resolved absolute path of the external package manager executable (e.g. `/opt/homebrew/bin/npm`). */
+  managerPath?: string;
+  /** Directory containing the resolved external package manager (and colocated Node runtime) to prepend to `PATH`. */
+  managerBinDir?: string;
   /** Managed npm installation under `~/.agents-anywhere/tools/` (updated via `runManagedNpmInstall`). */
   managedNpm?: {
     packageSpec: string;
@@ -473,11 +477,38 @@ export function detectInstallOrigin(
   return resolveInstallOrigin(agentId, program, platform, realpathFn, readTextFn).origin;
 }
 
+/**
+ * Builds the cache fingerprint for an agent update check so cached `latest_version` entries
+ * never bleed across version changes, install-path switches, platform changes, or origin reclassifications.
+ */
+export function buildAgentUpdateSourceFingerprint(
+  version: string | null | undefined,
+  program: string | null | undefined,
+  platform: AgentPlatform,
+  origin: DetectedOrigin,
+): string {
+  return `${version ?? ""}|${program ?? ""}|${platform}|${origin}`;
+}
+
 export function shellQuote(value: string, platform: AgentPlatform): string {
   if (platform === "windows") {
     return `'${value.replace(/'/gu, "''")}'`;
   }
   return `'${value.replace(/'/gu, "'\\''")}'`;
+}
+
+function formatExecutableInvocation(executablePath: string, platform: AgentPlatform): string {
+  if (platform === "windows") {
+    return `& ${shellQuote(executablePath, "windows")}`;
+  }
+  return shellQuote(executablePath, platform);
+}
+
+function quoteCommandArgsForPlatform(args: readonly string[], platform: AgentPlatform): string[] {
+  if (platform !== "windows") return [...args];
+  return args.map((tok) =>
+    !isAlreadyQuoted(tok) && /[@,;&|$`'"\s]/u.test(tok) ? shellQuote(tok, "windows") : tok,
+  );
 }
 
 function isAlreadyQuoted(token: string): boolean {
@@ -523,6 +554,42 @@ export function appendPathDirsEnv(
   return {
     ...env,
     [pathKey]: [...existing, ...additions].join(sep),
+  };
+}
+
+/**
+ * Prepends directories to the front of `PATH` (deduplicating against existing entries so the
+ * selected directories always take precedence, case-insensitively on Windows).
+ */
+export function prependPathDirsEnv(
+  env: NodeJS.ProcessEnv,
+  dirs: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
+  const cleaned = dirs.map((d) => d.trim()).filter(Boolean);
+  if (cleaned.length === 0) return env;
+  const isWin = platform === "win32";
+  const sep = isWin ? ";" : ":";
+  const pathKey = isWin ? (Object.keys(env).find((k) => k.toUpperCase() === "PATH") ?? "PATH") : "PATH";
+  const existing = (env[pathKey] ?? "").split(sep).filter(Boolean);
+  const head: string[] = [];
+  const seen = new Set<string>();
+  for (const dir of cleaned) {
+    const key = isWin ? dir.toLowerCase() : dir;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    head.push(dir);
+  }
+  const tail: string[] = [];
+  for (const dir of existing) {
+    const key = isWin ? dir.toLowerCase() : dir;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    tail.push(dir);
+  }
+  return {
+    ...env,
+    [pathKey]: [...head, ...tail].join(sep),
   };
 }
 
@@ -612,9 +679,21 @@ export function externalManagerBinDirs(
     seen.add(key);
     dirs.push(trimmed);
   };
+  // Prioritize `<prefix>/bin` inferred from `lib/node_modules/` so symlinks placed in an unrelated
+  // directory (e.g. `/usr/local/bin/claude -> /opt/homebrew/lib/node_modules/...`) resolve the
+  // package manager from the real prefix first.
+  if (!isWin) {
+    for (const raw of [resolvedProgram, program]) {
+      if (!raw || !raw.startsWith("/")) continue;
+      const libNm = /^(.*)\/lib\/node_modules\//u.exec(raw);
+      if (libNm?.[1]) {
+        add(path.posix.join(libNm[1], "bin"));
+      }
+    }
+  }
   for (const raw of [program, resolvedProgram]) {
     if (!raw) continue;
-    const isAbs = isWin ? /^(?:[A-Za-z]:[\\/]|\\\\)/u.test(raw) : raw.startsWith("/");
+    const isAbs = isWin ? path.win32.isAbsolute(raw) : raw.startsWith("/");
     if (!isAbs) continue;
     if (isWin) {
       add(path.win32.dirname(raw));
@@ -650,20 +729,32 @@ export function findExternalNodeManager(
     options.platform === "windows" ? "win32" : options.platform === "macos" ? "darwin" : "linux";
   const baseEnv = stripManagedToolsFromPath(options.env ?? process.env, nodePlat);
   const siblingDirs = externalManagerBinDirs(options.program, options.resolvedProgram, options.platform);
+  const normalizeWinManager = (found: string | undefined): string | undefined => {
+    if (!found || options.platform !== "windows") return found;
+    if (/\.ps1$/iu.test(found)) {
+      const cmdCandidate = found.replace(/\.ps1$/iu, ".cmd");
+      if (existsSync(cmdCandidate)) return cmdCandidate;
+    }
+    return found;
+  };
   if (siblingDirs.length > 0) {
-    const siblingFound = findExecutable([manager], {
-      folders: siblingDirs,
-      env: baseEnv,
-      pathEnv: "",
-      platform: nodePlat,
-    });
+    const siblingFound = normalizeWinManager(
+      findExecutable([manager], {
+        folders: siblingDirs,
+        env: baseEnv,
+        pathEnv: "",
+        platform: nodePlat,
+      }),
+    );
     if (siblingFound) return siblingFound;
   }
   if (options.siblingOnly) return undefined;
-  return findExecutable([manager], {
-    env: baseEnv,
-    platform: nodePlat,
-  });
+  return normalizeWinManager(
+    findExecutable([manager], {
+      env: baseEnv,
+      platform: nodePlat,
+    }),
+  );
 }
 
 export function buildExternalNodeManagerUpgradeCommand(
@@ -671,24 +762,35 @@ export function buildExternalNodeManagerUpgradeCommand(
   pkgWithTag: string,
   platform: AgentPlatform,
   extraFlags: readonly string[] = [],
+  managerPath?: string,
 ): string {
   const forwardedFlags = extraFlags.filter((flag) => {
     if (flag === "--ignore-scripts") return true;
     return manager === "npm";
   });
-  const flagPrefix = forwardedFlags.length > 0 ? `${forwardedFlags.join(" ")} ` : "";
-  const raw =
+  const subArgs =
     manager === "pnpm"
-      ? `pnpm add -g ${flagPrefix}${pkgWithTag}`
+      ? ["add", "-g"]
       : manager === "bun"
-        ? `bun install -g ${flagPrefix}${pkgWithTag}`
+        ? ["install", "-g"]
         : manager === "yarn"
-          ? `yarn global add ${flagPrefix}${pkgWithTag}`
-          : `npm install -g ${flagPrefix}${pkgWithTag}`;
-  return prepareInstallCommandForPlatform(raw, "npm", platform);
+          ? ["global", "add"]
+          : ["install", "-g"];
+  const args = quoteCommandArgsForPlatform([...subArgs, ...forwardedFlags, pkgWithTag], platform);
+  const trimmedPath = managerPath?.trim();
+  const executable = trimmedPath
+    ? formatExecutableInvocation(trimmedPath, platform)
+    : platform === "windows" && (manager === "npm" || manager === "pnpm" || manager === "yarn")
+      ? `${manager}.cmd`
+      : manager;
+  return `${executable} ${args.join(" ")}`;
 }
 
-function toNpmUpgradeCommand(installCommand: string, platform: AgentPlatform): string {
+function toNpmUpgradeCommand(
+  installCommand: string,
+  platform: AgentPlatform,
+  managerPath?: string,
+): string {
   const parts = installCommand.trim().split(/\s+/u);
   if (parts.length === 0) return installCommand;
   const last = parts[parts.length - 1]!;
@@ -697,6 +799,11 @@ function toNpmUpgradeCommand(installCommand: string, platform: AgentPlatform): s
   const tagIdx = last.indexOf("@", slashIdx >= 0 ? slashIdx + 1 : 1);
   if (tagIdx === -1) {
     parts[parts.length - 1] = `${last}@latest`;
+  }
+  const trimmedPath = managerPath?.trim();
+  if (trimmedPath) {
+    const rest = quoteCommandArgsForPlatform(parts.slice(1), platform);
+    return `${formatExecutableInvocation(trimmedPath, platform)}${rest.length > 0 ? ` ${rest.join(" ")}` : ""}`;
   }
   return prepareInstallCommandForPlatform(parts.join(" "), "npm", platform);
 }
@@ -764,18 +871,23 @@ export function resolveAgentUpdatePlan(options: ResolveAgentUpdatePlanOptions): 
   const originInfo = resolveInstallOrigin(agent.id, program, platform, realpathFn, readTextFn);
   const resolvedProgram = originInfo.resolvedProgram;
 
-  const hasManager = (manager: "npm" | "pnpm" | "bun" | "yarn"): boolean => {
+  const managerBinDirOf = (managerPath: string): string =>
+    platform === "windows" ? path.win32.dirname(managerPath) : path.posix.dirname(managerPath);
+
+  const resolveManager = (
+    manager: "npm" | "pnpm" | "bun" | "yarn",
+  ): { found: boolean; managerPath?: string; managerBinDir?: string } => {
     if (options.hasExecutableFn) {
-      return options.hasExecutableFn(manager);
+      return { found: options.hasExecutableFn(manager) };
     }
-    return Boolean(
-      findExternalNodeManager(manager, {
-        program,
-        resolvedProgram,
-        platform,
-        ...(options.env ? { env: options.env } : {}),
-      }),
-    );
+    const detectedPath = findExternalNodeManager(manager, {
+      program,
+      resolvedProgram,
+      platform,
+      ...(options.env ? { env: options.env } : {}),
+    });
+    if (!detectedPath) return { found: false };
+    return { found: true, managerPath: detectedPath, managerBinDir: managerBinDirOf(detectedPath) };
   };
 
   const findMethod = (id: AgentInstallMethod["id"]) =>
@@ -855,16 +967,22 @@ export function resolveAgentUpdatePlan(options: ResolveAgentUpdatePlanOptions): 
     const npmCatalog = catalogForPlatform.find((m) => m.id === "npm");
     const parsedNpm = npmCatalog ? parseCatalogNpmCommand(npmCatalog.command, { appendLatest: true }) : null;
     const pkgWithTag = parsedNpm?.packageSpec ?? (npmCatalog ? extractNpmPackageWithLatest(npmCatalog.command) : null);
-    if (pkgWithTag && hasManager(origin)) {
-      return {
-        method: "npm",
-        command: buildExternalNodeManagerUpgradeCommand(
-          origin,
-          pkgWithTag,
-          platform,
-          parsedNpm?.extraFlags ?? [],
-        ),
-      };
+    if (pkgWithTag) {
+      const resolved = resolveManager(origin);
+      if (resolved.found) {
+        return {
+          method: "npm",
+          command: buildExternalNodeManagerUpgradeCommand(
+            origin,
+            pkgWithTag,
+            platform,
+            parsedNpm?.extraFlags ?? [],
+            resolved.managerPath,
+          ),
+          ...(resolved.managerPath ? { managerPath: resolved.managerPath } : {}),
+          ...(resolved.managerBinDir ? { managerBinDir: resolved.managerBinDir } : {}),
+        };
+      }
     }
     // Never silently fall back from pnpm/bun/yarn to `npm install -g` (or native/script),
     // which would either fail or create a duplicate install in a different prefix.
@@ -887,24 +1005,29 @@ export function resolveAgentUpdatePlan(options: ResolveAgentUpdatePlanOptions): 
   if (origin === "npm") {
     const npmCatalog = catalogForPlatform.find((m) => m.id === "npm") ?? availableMethods.find((m) => m.id === "npm") ?? null;
     if (!npmCatalog) return null;
-    const siblingNpmAvailable = Boolean(
-      findExternalNodeManager("npm", {
-        program,
-        resolvedProgram,
-        platform,
-        ...(options.env ? { env: options.env } : {}),
-        siblingOnly: true,
-      }),
-    );
-    if (options.externalNpmAvailable === false && !siblingNpmAvailable) {
+    const siblingNpmPath = options.hasExecutableFn
+      ? undefined
+      : findExternalNodeManager("npm", {
+          program,
+          resolvedProgram,
+          platform,
+          ...(options.env ? { env: options.env } : {}),
+          siblingOnly: true,
+        });
+    if (options.externalNpmAvailable === false && !siblingNpmPath) {
       return null;
     }
-    if (platform !== "windows" && options.externalNpmAvailable !== true && !hasManager("npm")) {
+    const resolvedNpm = siblingNpmPath
+      ? { found: true, managerPath: siblingNpmPath, managerBinDir: managerBinDirOf(siblingNpmPath) }
+      : resolveManager("npm");
+    if (platform !== "windows" && options.externalNpmAvailable !== true && !resolvedNpm.found) {
       return null;
     }
     return {
       method: "npm",
-      command: toNpmUpgradeCommand(npmCatalog.command, platform),
+      command: toNpmUpgradeCommand(npmCatalog.command, platform, resolvedNpm.managerPath),
+      ...(resolvedNpm.managerPath ? { managerPath: resolvedNpm.managerPath } : {}),
+      ...(resolvedNpm.managerBinDir ? { managerBinDir: resolvedNpm.managerBinDir } : {}),
     };
   }
 
@@ -949,9 +1072,12 @@ export function resolveAgentUpdatePlan(options: ResolveAgentUpdatePlanOptions): 
 
   const npmMethod = findMethod("npm") ?? effectiveMethod("npm");
   if (npmMethod) {
+    const resolved = resolveManager("npm");
     return {
       method: "npm",
-      command: toNpmUpgradeCommand(npmMethod.command, platform),
+      command: toNpmUpgradeCommand(npmMethod.command, platform, resolved.managerPath),
+      ...(resolved.managerPath ? { managerPath: resolved.managerPath } : {}),
+      ...(resolved.managerBinDir ? { managerBinDir: resolved.managerBinDir } : {}),
     };
   }
 
@@ -1417,11 +1543,13 @@ export interface ClassifiedPostUpdateOutcome {
 
 /**
  * Single source of truth for interpreting post-update verification results honestly:
- * - `failed`: updater exited non-zero, executable disappeared, or binary failed health checks
+ * - `failed`: updater exited non-zero, executable disappeared, binary failed health checks,
+ *   or confirmed SemVer downgrade (`post < previous`)
  * - `unchanged`: updater exited 0, binary exists, but version stayed strictly below known latest
- * - `unverified`: updater exited 0 and binary exists, but version could not be read
+ * - `unverified`: updater exited 0 and binary exists, but post version could not be read OR
+ *   version stayed unchanged while target latest version is unknown
  * - `updated`: version advanced (or became readable at/above latest)
- * - `up_to_date`: version is already at or above known latest (or unchanged with no newer version known)
+ * - `up_to_date`: version is confirmed at or above a known latest version
  */
 export function classifyPostUpdateOutcome(input: ClassifyPostUpdateOutcomeInput): ClassifiedPostUpdateOutcome {
   if (!input.commandSucceeded) {
@@ -1458,6 +1586,14 @@ export function classifyPostUpdateOutcome(input: ClassifyPostUpdateOutcomeInput)
     if (prevToPost === -1 || (isCursorSameDateAdvance(prevVer, postVer) && (latestVer === null || postVer === latestVer))) {
       return { state: "succeeded", outcome: "updated", error: null };
     }
+    // Confirmed SemVer downgrade (`post < prev`) is ALWAYS a failure, never "up_to_date".
+    if (prevToPost === 1 && !isCursorSameDateAdvance(prevVer, postVer)) {
+      return {
+        state: "failed",
+        outcome: "failed",
+        error: `${input.agentName} downgraded from ${prevVer} to ${postVer} after the update command finished.`,
+      };
+    }
     if (latestVer !== null) {
       const postToLatest = compareAgentVersions(postVer, latestVer);
       const stillBehind =
@@ -1469,8 +1605,10 @@ export function classifyPostUpdateOutcome(input: ClassifyPostUpdateOutcomeInput)
           error: `${input.agentName} remained at ${postVer} after the update command finished (latest known: ${latestVer}).`,
         };
       }
+      return { state: "succeeded", outcome: "up_to_date", error: null };
     }
-    return { state: "succeeded", outcome: "up_to_date", error: null };
+    // Version is unchanged and target latest is unknown: cannot honestly claim up_to_date.
+    return { state: "succeeded", outcome: "unverified", error: null };
   }
 
   if (latestVer !== null) {
@@ -1497,24 +1635,27 @@ export async function runAgentUpdatePlan(
     renameFn?: typeof renameSync;
   },
 ): Promise<AgentUpdateRunnerResult> {
+  const nodePlat: NodeJS.Platform =
+    options.platform === "windows" ? "win32" : options.platform === "macos" ? "darwin" : "linux";
+  const effectiveEnv = plan.managerBinDir
+    ? prependPathDirsEnv(options.env ?? inheritedEnv(), [plan.managerBinDir], nodePlat)
+    : options.env;
   if (!plan.stagedBinary) {
     return options.runner(plan.command, {
       timeoutMs: options.timeoutMs,
       ...(options.signal ? { signal: options.signal } : {}),
-      ...(options.env ? { env: options.env } : {}),
+      ...(effectiveEnv ? { env: effectiveEnv } : {}),
     });
   }
 
   const { targetPath, binaryName, buildCommand } = plan.stagedBinary;
   const inspectFn = options.inspectBinaryFn ?? inspectNativeBinaryFile;
   const doRename = options.renameFn ?? renameSync;
-  const nodePlat: NodeJS.Platform =
-    options.platform === "windows" ? "win32" : options.platform === "macos" ? "darwin" : "linux";
   const verifyFn =
     options.verifyStagedBinary ??
     ((binPath: string) =>
       verifyInstalledAgentBinary(binPath, {
-        ...(options.env ? { env: options.env } : {}),
+        ...(effectiveEnv ? { env: effectiveEnv } : {}),
         platform: nodePlat,
       }));
 
@@ -1564,7 +1705,7 @@ export async function runAgentUpdatePlan(
     const runRes = await options.runner(cmd, {
       timeoutMs: options.timeoutMs,
       ...(options.signal ? { signal: options.signal } : {}),
-      ...(options.env ? { env: options.env } : {}),
+      ...(effectiveEnv ? { env: effectiveEnv } : {}),
     });
     if (runRes.exitCode !== 0 || runRes.error) {
       return runRes;

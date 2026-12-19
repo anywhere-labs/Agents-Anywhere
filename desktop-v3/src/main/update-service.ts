@@ -163,7 +163,6 @@ interface CheckContext {
 interface ActiveDownloadTask {
   id: number;
   generation: number;
-  sessionGeneration: number;
   mode: "auto" | "installer";
   expectedVersion: string;
   channel: UpdateCandidateChannel;
@@ -171,6 +170,7 @@ interface ActiveDownloadTask {
   isUnofficial: boolean;
   failed: boolean;
   pendingReadOnlyError: unknown | null;
+  downloadedInfo: AutoUpdaterUpdateInfo | null;
 }
 
 interface StagedAutoUpdate {
@@ -326,6 +326,8 @@ export class DesktopUpdateService {
   private downloadAbort: AbortController | null = null;
   private downloadTaskSeq = 0;
   private activeDownloadTask: ActiveDownloadTask | null = null;
+  private pendingAutoDownloadSettlement: Promise<void> | null = null;
+  private activeAutoDownloadOwnerTaskId: number | null = null;
   private stagedAutoUpdate: StagedAutoUpdate | null = null;
   private installAttemptSeq = 0;
   private activeInstallAttempt: ActiveInstallAttempt | null = null;
@@ -401,7 +403,8 @@ export class DesktopUpdateService {
     if (this.disposed || this.state.mode !== "auto" || this.state.status !== "downloading") return;
     const task = this.activeDownloadTask;
     if (!task || task.mode !== "auto" || task.failed) return;
-    if (task.generation !== this.generation || task.sessionGeneration !== this.sessionGeneration) return;
+    if (this.activeAutoDownloadOwnerTaskId !== task.id) return;
+    if (task.generation !== this.generation) return;
     if (!isVersionEligibleForChannel(task.expectedVersion, this.state.allowPrerelease)) return;
 
     const pct = Number.isFinite(info.percent)
@@ -421,7 +424,12 @@ export class DesktopUpdateService {
     if (this.disposed || this.state.mode !== "auto" || this.state.status !== "downloading") return;
     const task = this.activeDownloadTask;
     if (!task || task.mode !== "auto" || task.failed) return;
-    if (task.generation !== this.generation || task.sessionGeneration !== this.sessionGeneration) return;
+    // Only record metadata for the task that currently owns `autoUpdater.downloadUpdate()`,
+    // and never transition to `ready` directly from this global listener: `ready` is committed
+    // strictly when that task's own `downloadUpdate()` Promise resolves so a late event from a
+    // cancelled prior download of the same version cannot prematurely mark a new download ready.
+    if (this.activeAutoDownloadOwnerTaskId !== task.id) return;
+    if (task.generation !== this.generation) return;
 
     const reportedVersion = info.version?.trim() || null;
     if (reportedVersion && compareUpdateVersions(reportedVersion, task.expectedVersion) !== 0) {
@@ -431,25 +439,7 @@ export class DesktopUpdateService {
     if (!isVersionEligibleForChannel(effectiveVersion, this.state.allowPrerelease)) {
       return;
     }
-
-    this.stagedAutoUpdate = {
-      taskId: task.id,
-      version: effectiveVersion,
-      channel: candidateChannelOf(effectiveVersion),
-      sourceOrigin: task.sourceOrigin,
-      isUnofficial: task.isUnofficial,
-    };
-    this.publish({
-      status: "ready",
-      latestVersion: effectiveVersion,
-      releaseNotes: formatReleaseNotes(info.releaseNotes) ?? this.state.releaseNotes,
-      releaseDate: info.releaseDate ?? this.state.releaseDate,
-      progressPercent: 100,
-      downloadedBytes: this.state.totalBytes ?? this.state.downloadedBytes,
-      bytesPerSecond: null,
-      error: null,
-      errorDetail: null,
-    });
+    task.downloadedInfo = info;
   }
 
   private handleAutoUpdaterError(err: unknown): Promise<DesktopUpdateState> | void {
@@ -463,8 +453,15 @@ export class DesktopUpdateService {
         installAttemptId: this.activeInstallAttempt?.id ?? null,
       });
     }
-    if (this.state.mode === "auto" && (this.state.status === "ready" || this.state.status === "downloading")) {
+    if (this.state.mode === "auto" && this.state.status === "ready") {
       return this.handleAutoUpdaterFailure(err);
+    }
+    if (this.state.mode === "auto" && this.state.status === "downloading") {
+      const task = this.activeDownloadTask;
+      if (!task || task.mode !== "auto" || this.activeAutoDownloadOwnerTaskId !== task.id) {
+        return;
+      }
+      return this.handleAutoUpdaterFailure(err, { downloadTaskId: task.id });
     }
 
     // During `checking` (or idle/available), let `check()` handle fallback to GitHub/Control
@@ -533,6 +530,7 @@ export class DesktopUpdateService {
       const attempt = this.activeInstallAttempt;
       this.stagedAutoUpdate = null;
       this.activeDownloadTask = null;
+      this.activeAutoDownloadOwnerTaskId = null;
 
       const rollbackPromise = (async (): Promise<DesktopUpdateState> => {
         try {
@@ -570,6 +568,7 @@ export class DesktopUpdateService {
       if (this.activeDownloadTask) this.activeDownloadTask.failed = true;
       this.stagedAutoUpdate = null;
       this.activeDownloadTask = null;
+      this.activeAutoDownloadOwnerTaskId = null;
       this.publish({
         status: "error",
         mode: "auto",
@@ -608,6 +607,7 @@ export class DesktopUpdateService {
 
       if (task) task.failed = true;
       this.activeDownloadTask = null;
+      this.activeAutoDownloadOwnerTaskId = null;
       this.stagedAutoUpdate = null;
       if (!opts?.fromDownloadCatch && this.downloadAbort) {
         const activeAbort = this.downloadAbort;
@@ -731,6 +731,32 @@ export class DesktopUpdateService {
     return { ...this.state };
   }
 
+  /**
+   * Returns true when an active `downloading` or `ready` update comes from an official built-in
+   * feed that remains valid across control-plane server switches.
+   */
+  private isOfficialBuiltInUpdatePreservable(): boolean {
+    if (this.state.isUnofficialUpdate) return false;
+    if (this.state.source !== "feed") return false;
+    const version =
+      this.stagedAutoUpdate?.version ??
+      this.activeDownloadTask?.expectedVersion ??
+      this.activeCandidate?.version ??
+      this.state.latestVersion;
+    if (!version || !isVersionEligibleForChannel(version, this.state.allowPrerelease)) {
+      return false;
+    }
+    const sourceOrigin =
+      this.activeDownloadTask?.sourceOrigin ??
+      this.stagedAutoUpdate?.sourceOrigin ??
+      this.activeCandidate?.sourceOrigin ??
+      this.state.updateSourceOrigin;
+    if (sourceOrigin && !this.isOfficialUpdateOrigin(sourceOrigin)) {
+      return false;
+    }
+    return true;
+  }
+
   syncSession(serverUrl: string | null): Promise<DesktopUpdateState> {
     const normalized = serverUrl?.trim().replace(/\/+$/u, "") || null;
     if (normalized === this.serverUrl) {
@@ -746,13 +772,30 @@ export class DesktopUpdateService {
     const nextUnofficialOrigin = this.currentUnofficialServerOrigin();
     const nextTrusted = this.isCurrentUnofficialServerTrusted();
     if (!normalized) {
-      // Offline mode keeps any official feed-discovered update intact; clear server-only,
-      // unofficial, or interrupted checking states.
+      if (this.state.status === "installing") {
+        this.publish({
+          unofficialServerOrigin: null,
+          unofficialAutoDownloadTrusted: false,
+        });
+        return Promise.resolve(this.getState());
+      }
       if (
-        (this.state.source === "server" ||
-          this.state.isUnofficialUpdate ||
-          this.state.status === "checking") &&
-        this.state.status !== "installing"
+        (this.state.status === "downloading" || this.state.status === "ready") &&
+        this.isOfficialBuiltInUpdatePreservable()
+      ) {
+        this.publish({
+          unofficialServerOrigin: null,
+          unofficialAutoDownloadTrusted: false,
+        });
+        return Promise.resolve(this.getState());
+      }
+      // Offline mode clears server-only, unofficial, non-official downloads, or interrupted checks.
+      if (
+        this.state.source === "server" ||
+        this.state.isUnofficialUpdate ||
+        this.state.status === "checking" ||
+        this.state.status === "downloading" ||
+        this.state.status === "ready"
       ) {
         this.resetToIdle();
       } else {
@@ -764,12 +807,33 @@ export class DesktopUpdateService {
       return Promise.resolve(this.getState());
     }
 
+    if (this.state.status === "installing") {
+      this.publish({
+        unofficialServerOrigin: nextUnofficialOrigin,
+        unofficialAutoDownloadTrusted: nextTrusted,
+      });
+      return Promise.resolve(this.getState());
+    }
+
+    if (this.state.status === "downloading" || this.state.status === "ready") {
+      if (this.isOfficialBuiltInUpdatePreservable()) {
+        // Keep a valid official built-in download/ready update running seamlessly across server switches.
+        this.publish({
+          unofficialServerOrigin: nextUnofficialOrigin,
+          unofficialAutoDownloadTrusted: nextTrusted,
+        });
+        return Promise.resolve(this.getState());
+      }
+      // Non-official or server-specific download/ready state is invalid for the new server:
+      // cleanly cancel & reset before checking the new server (never leaving UI stuck in `downloading`).
+      this.resetToIdle();
+      return this.check({ manual: false });
+    }
+
     const shouldClearStaleUpdate =
-      this.state.status !== "installing" &&
-      (this.state.isUnofficialUpdate ||
-        (this.state.source === "server" &&
-          this.state.status !== "downloading" &&
-          this.state.status !== "ready"));
+      this.state.isUnofficialUpdate ||
+      this.state.source === "server" ||
+      this.state.status === "checking";
 
     if (shouldClearStaleUpdate) {
       this.resetToIdle();
@@ -778,15 +842,6 @@ export class DesktopUpdateService {
         unofficialServerOrigin: nextUnofficialOrigin,
         unofficialAutoDownloadTrusted: nextTrusted,
       });
-    }
-
-    // Don't interrupt an active download or an already-ready seamless official update.
-    if (
-      this.state.status === "downloading" ||
-      this.state.status === "ready" ||
-      this.state.status === "installing"
-    ) {
-      return Promise.resolve(this.getState());
     }
     return this.check({ manual: false });
   }
@@ -1115,7 +1170,6 @@ export class DesktopUpdateService {
     }
 
     const generation = this.generation;
-    const sessionGeneration = this.sessionGeneration;
     const controller = new AbortController();
     this.downloadAbort = controller;
 
@@ -1123,7 +1177,6 @@ export class DesktopUpdateService {
       const task: ActiveDownloadTask = {
         id: ++this.downloadTaskSeq,
         generation,
-        sessionGeneration,
         mode: "auto",
         expectedVersion: targetVersion,
         channel: candidateChannelOf(targetVersion),
@@ -1131,6 +1184,7 @@ export class DesktopUpdateService {
         isUnofficial: Boolean(this.state.isUnofficialUpdate),
         failed: false,
         pendingReadOnlyError: null,
+        downloadedInfo: null,
       };
       this.activeDownloadTask = task;
       this.stagedAutoUpdate = null;
@@ -1146,48 +1200,90 @@ export class DesktopUpdateService {
         errorDetail: null,
       });
 
+      const isTaskCurrent = (): boolean =>
+        !this.disposed &&
+        !task.failed &&
+        this.activeDownloadTask?.id === task.id &&
+        generation === this.generation &&
+        !controller.signal.aborted;
+
+      const waitForPriorSettlement = (prior: Promise<void>): Promise<void> => {
+        if (controller.signal.aborted) return Promise.resolve();
+        return new Promise<void>((resolve) => {
+          const onAbort = () => resolve();
+          controller.signal.addEventListener("abort", onAbort, { once: true });
+          void prior.finally(() => {
+            controller.signal.removeEventListener("abort", onAbort);
+            resolve();
+          });
+        });
+      };
+
       const promise = (async () => {
         try {
-          await this.options.autoUpdater!.downloadUpdate(controller.signal);
+          while (this.pendingAutoDownloadSettlement) {
+            await waitForPriorSettlement(this.pendingAutoDownloadSettlement);
+            if (!isTaskCurrent()) {
+              return this.getState();
+            }
+          }
+          if (!isTaskCurrent()) {
+            return this.getState();
+          }
+
+          this.activeAutoDownloadOwnerTaskId = task.id;
+          const rawDownload = this.options.autoUpdater!.downloadUpdate(controller.signal);
+          const settlement = rawDownload.then(
+            () => undefined,
+            () => undefined,
+          );
+          this.pendingAutoDownloadSettlement = settlement;
+          void settlement.finally(() => {
+            if (this.pendingAutoDownloadSettlement === settlement) {
+              this.pendingAutoDownloadSettlement = null;
+            }
+          });
+
+          await rawDownload;
           if (task.pendingReadOnlyError) {
             throw task.pendingReadOnlyError;
           }
-          if (
-            this.disposed ||
-            task.failed ||
-            this.activeDownloadTask?.id !== task.id ||
-            generation !== this.generation ||
-            sessionGeneration !== this.sessionGeneration ||
-            controller.signal.aborted
-          ) {
+          if (!isTaskCurrent()) {
             return this.getState();
           }
-          if (!isVersionEligibleForChannel(task.expectedVersion, this.state.allowPrerelease)) {
+          const downloadedInfo = task.downloadedInfo;
+          const reportedVersion = downloadedInfo?.version?.trim() || null;
+          const effectiveVersion =
+            reportedVersion && compareUpdateVersions(reportedVersion, task.expectedVersion) === 0
+              ? reportedVersion
+              : task.expectedVersion;
+          if (!isVersionEligibleForChannel(effectiveVersion, this.state.allowPrerelease)) {
             return this.getState();
           }
-          if (this.state.status !== "ready") {
-            this.stagedAutoUpdate = {
-              taskId: task.id,
-              version: task.expectedVersion,
-              channel: task.channel,
-              sourceOrigin: task.sourceOrigin,
-              isUnofficial: task.isUnofficial,
-            };
-            this.publish({
-              status: "ready",
-              progressPercent: 100,
-              bytesPerSecond: null,
-              error: null,
-              errorDetail: null,
-            });
-          }
+          this.stagedAutoUpdate = {
+            taskId: task.id,
+            version: effectiveVersion,
+            channel: candidateChannelOf(effectiveVersion),
+            sourceOrigin: task.sourceOrigin,
+            isUnofficial: task.isUnofficial,
+          };
+          this.publish({
+            status: "ready",
+            latestVersion: effectiveVersion,
+            releaseNotes: formatReleaseNotes(downloadedInfo?.releaseNotes) ?? this.state.releaseNotes,
+            releaseDate: downloadedInfo?.releaseDate ?? this.state.releaseDate,
+            progressPercent: 100,
+            downloadedBytes: this.state.totalBytes ?? this.state.downloadedBytes,
+            bytesPerSecond: null,
+            error: null,
+            errorDetail: null,
+          });
           return this.getState();
         } catch (err) {
           if (
             this.disposed ||
             task.failed ||
             generation !== this.generation ||
-            sessionGeneration !== this.sessionGeneration ||
             controller.signal.aborted
           ) {
             return this.getState();
@@ -1203,6 +1299,9 @@ export class DesktopUpdateService {
               : null;
           if (officialReadOnlyFallbackUrl) {
             this.autoInstallDisabled = true;
+            if (this.activeAutoDownloadOwnerTaskId === task.id) {
+              this.activeAutoDownloadOwnerTaskId = null;
+            }
             if (this.activeDownloadTask?.id === task.id) {
               this.activeDownloadTask = null;
             }
@@ -1231,6 +1330,9 @@ export class DesktopUpdateService {
             fromDownloadCatch: true,
           });
         } finally {
+          if (this.activeAutoDownloadOwnerTaskId === task.id) {
+            this.activeAutoDownloadOwnerTaskId = null;
+          }
           if (this.activeDownloadTask?.id === task.id) {
             this.activeDownloadTask = null;
           }
@@ -1257,10 +1359,10 @@ export class DesktopUpdateService {
       return Promise.resolve(this.getState());
     }
 
+    const attemptId = ++this.downloadTaskSeq;
     const task: ActiveDownloadTask = {
-      id: ++this.downloadTaskSeq,
+      id: attemptId,
       generation,
-      sessionGeneration,
       mode: "installer",
       expectedVersion: targetVersion,
       channel: candidateChannelOf(targetVersion),
@@ -1268,6 +1370,7 @@ export class DesktopUpdateService {
       isUnofficial: Boolean(this.state.isUnofficialUpdate),
       failed: false,
       pendingReadOnlyError: null,
+      downloadedInfo: null,
     };
     this.activeDownloadTask = task;
 
@@ -1291,6 +1394,12 @@ export class DesktopUpdateService {
       error: null,
       errorDetail: null,
     });
+
+    const isAttemptCurrent = (): boolean =>
+      !this.disposed &&
+      this.activeDownloadTask?.id === attemptId &&
+      generation === this.generation &&
+      !controller.signal.aborted;
 
     const promise = (async () => {
       try {
@@ -1318,12 +1427,7 @@ export class DesktopUpdateService {
             signal: controller.signal,
             allowInsecureLocalhost: this.options.allowInsecureLocalhost,
             onProgress: (progress) => {
-              if (
-                this.disposed ||
-                this.activeDownloadTask?.id !== task.id ||
-                generation !== this.generation ||
-                sessionGeneration !== this.sessionGeneration
-              ) {
+              if (!isAttemptCurrent()) {
                 return;
               }
               const pct =
@@ -1339,15 +1443,11 @@ export class DesktopUpdateService {
             },
           });
           if (
-            this.disposed ||
-            this.activeDownloadTask?.id !== task.id ||
-            generation !== this.generation ||
-            sessionGeneration !== this.sessionGeneration ||
-            controller.signal.aborted ||
+            !isAttemptCurrent() ||
             !isVersionEligibleForChannel(targetVersion, this.state.allowPrerelease)
           ) {
             fs.rmSync(downloadedPath, { force: true });
-            if (timedOut && generation === this.generation && sessionGeneration === this.sessionGeneration) {
+            if (timedOut && this.activeDownloadTask?.id === attemptId && generation === this.generation) {
               throw new Error(`Update download timed out after ${Math.round(timeoutMs / 1000)}s`);
             }
             return this.getState();
@@ -1362,10 +1462,7 @@ export class DesktopUpdateService {
         }
         controller.signal.throwIfAborted();
         if (
-          this.disposed ||
-          this.activeDownloadTask?.id !== task.id ||
-          generation !== this.generation ||
-          sessionGeneration !== this.sessionGeneration ||
+          !isAttemptCurrent() ||
           !isVersionEligibleForChannel(targetVersion, this.state.allowPrerelease)
         ) {
           return this.getState();
@@ -1384,8 +1481,8 @@ export class DesktopUpdateService {
       } catch (err) {
         if (
           !this.disposed &&
+          this.activeDownloadTask?.id === attemptId &&
           generation === this.generation &&
-          sessionGeneration === this.sessionGeneration &&
           (!controller.signal.aborted || timedOut)
         ) {
           const code: DesktopUpdateErrorCode =
@@ -1401,7 +1498,7 @@ export class DesktopUpdateService {
         return this.getState();
       } finally {
         clearTimeout(timeout);
-        if (this.activeDownloadTask?.id === task.id) {
+        if (this.activeDownloadTask?.id === attemptId) {
           this.activeDownloadTask = null;
         }
         if (this.downloadAbort === controller) {
@@ -1425,6 +1522,7 @@ export class DesktopUpdateService {
     }
     ++this.generation;
     this.activeDownloadTask = null;
+    this.activeAutoDownloadOwnerTaskId = null;
     this.stagedAutoUpdate = null;
     this.downloadAbort?.abort();
     this.downloadAbort = null;
@@ -1658,6 +1756,7 @@ export class DesktopUpdateService {
         this.downloadAbort = null;
         this.downloadPromise = null;
         this.activeDownloadTask = null;
+        this.activeAutoDownloadOwnerTaskId = null;
         this.stagedAutoUpdate = null;
         this.activeCandidate = null;
         this.cleanupDownloadsDir(null);
@@ -1729,6 +1828,7 @@ export class DesktopUpdateService {
     this.checkAbort?.abort();
     this.downloadAbort?.abort();
     this.activeDownloadTask = null;
+    this.activeAutoDownloadOwnerTaskId = null;
     this.stagedAutoUpdate = null;
     this.activeInstallAttempt = null;
     this.activeCandidate = null;
@@ -2408,6 +2508,7 @@ export class DesktopUpdateService {
     this.downloadAbort = null;
     this.downloadPromise = null;
     this.activeDownloadTask = null;
+    this.activeAutoDownloadOwnerTaskId = null;
     this.stagedAutoUpdate = null;
     this.activeCandidate = null;
     this.activeInstallAttempt = null;

@@ -58,15 +58,17 @@ import {
 } from "../runtime/agents/agent-catalog.js";
 import {
   AGENT_UPDATE_CACHE_TTL_MS,
-  appendPathDirsEnv,
+  buildAgentUpdateSourceFingerprint,
   buildCodexDaemonStopCommand,
   buildExternalNodeManagerUpgradeCommand,
   checkAgentUpdate,
   classifyPostUpdateOutcome,
   detectCodexExternalManagerFromOutput,
   externalManagerBinDirs,
+  findExternalNodeManager,
   isWindowsFileLockOutput,
   prepareInstallCommandForPlatform,
+  prependPathDirsEnv,
   resolveAgentUpdatePlan,
   resolveInstallOrigin,
   runAgentUpdatePlan,
@@ -839,6 +841,8 @@ export interface AgentsServiceOptions {
   /** On-demand sign-out runner (injectable for tests). */
   signOutRunner?: (options: RunAgentSignOutOptions) => Promise<{ message: string | null }>;
   platform?: AgentPlatform;
+  /** Optional base process environment override (injectable for tests). */
+  env?: NodeJS.ProcessEnv;
   now?: () => number;
   /** Windows handle-release delay after stopping an agent before updating (default 400ms; injectable for tests). */
   windowsUpdateSettleMs?: number;
@@ -957,6 +961,7 @@ export class AgentsService {
   private readonly authStatusReader: (options: ReadAgentAuthStatusOptions) => Promise<AgentAuthStatus>;
   private readonly signOutRunner: (options: RunAgentSignOutOptions) => Promise<{ message: string | null }>;
   private readonly platform: AgentPlatform;
+  private readonly env: NodeJS.ProcessEnv | undefined;
   private readonly now: () => number;
   private readonly windowsUpdateSettleMs: number;
   private readonly windowsUpdateRetryDelayMs: number;
@@ -1023,6 +1028,7 @@ export class AgentsService {
         return readSubscriptionUsage(agent, { ...(codexHome ? { codexHome } : {}), fetch: proxyFetch });
       });
     this.platform = options.platform ?? platformOf();
+    this.env = options.env;
     this.now = options.now ?? Date.now;
     this.windowsUpdateSettleMs = options.windowsUpdateSettleMs ?? 400;
     this.windowsUpdateRetryDelayMs = options.windowsUpdateRetryDelayMs ?? 1200;
@@ -1582,7 +1588,7 @@ export class AgentsService {
             source: "none" as const,
           }))
         : { httpUrl: null, httpsUrl: null, socksUrl: null, noProxy: null, source: "none" };
-    return applyAgentProxyEnv(inheritedEnv(), serviceProxy, systemProxy);
+    return applyAgentProxyEnv(inheritedEnv(this.env), serviceProxy, systemProxy);
   }
 
   private invalidateAgentUpdate(agentId: string): void {
@@ -1888,7 +1894,7 @@ export class AgentsService {
         // Include the install origin so cached results survive neither an install-path change nor an
         // origin-classification change (e.g. a CLI later recognized as bundled in a desktop app).
         const origin = resolveInstallOrigin(id, program, this.platform).origin;
-        const fp = `${entry?.version ?? ""}|${program ?? ""}|${this.platform}|${origin}`;
+        const fp = buildAgentUpdateSourceFingerprint(entry?.version, program, this.platform, origin);
         if (!force) {
           const cached = this.cacheDb.getAgentUpdate<AgentUpdateInfo>(id);
           if (cached && cached.sourceFingerprint === fp && cached.data.status !== "error") {
@@ -1934,11 +1940,13 @@ export class AgentsService {
     }
     const program = this.stateDb.getAgentConfig(agent_id)?.command ?? entry.program;
     const originInfo = resolveInstallOrigin(agent_id, program, this.platform);
+    const lookupEnv = inheritedEnv(this.env);
     const plan = resolveAgentUpdatePlan({
       agent: catalogAgent,
       program,
       platform: this.platform,
       availableMethods: entry.install_methods,
+      env: lookupEnv,
       ...(entry.external_npm_available !== undefined ? { externalNpmAvailable: entry.external_npm_available } : {}),
     });
     if (!plan) {
@@ -1968,9 +1976,21 @@ export class AgentsService {
 
     this.installing.add(agent_id);
     const previousVersion = entry.version;
+    const currentFingerprint = buildAgentUpdateSourceFingerprint(
+      entry.version,
+      program,
+      this.platform,
+      originInfo.origin,
+    );
     const cachedUpdate = this.cacheDb.getAgentUpdate<AgentUpdateInfo>(agent_id);
+    const cachedAgeMs = cachedUpdate ? this.now() - Date.parse(cachedUpdate.updatedAt) : Number.NaN;
     const knownLatestVersion =
-      cachedUpdate?.data && cachedUpdate.data.supported && cachedUpdate.data.status !== "error"
+      cachedUpdate &&
+      cachedUpdate.sourceFingerprint === currentFingerprint &&
+      cachedUpdate.data.supported &&
+      cachedUpdate.data.status !== "error" &&
+      Number.isFinite(cachedAgeMs) &&
+      cachedAgeMs < AGENT_UPDATE_CACHE_TTL_MS
         ? cachedUpdate.data.latest_version
         : null;
     const runtimeBefore = this.hub.runtimeInfo(agent_id);
@@ -2015,8 +2035,11 @@ export class AgentsService {
       const baseEnv = await this.buildServiceProxyEnv();
       const nodePlat: NodeJS.Platform =
         this.platform === "windows" ? "win32" : this.platform === "macos" ? "darwin" : "linux";
-      const managerDirs = externalManagerBinDirs(program, originInfo.resolvedProgram, this.platform);
-      const env = managerDirs.length > 0 ? appendPathDirsEnv(baseEnv, managerDirs, nodePlat) : baseEnv;
+      const managerDirs = [
+        ...(plan.managerBinDir ? [plan.managerBinDir] : []),
+        ...externalManagerBinDirs(program, originInfo.resolvedProgram, this.platform),
+      ];
+      const env = managerDirs.length > 0 ? prependPathDirsEnv(baseEnv, managerDirs, nodePlat) : baseEnv;
       if (this.platform === "windows") {
         await stopCodexDaemonIfWindows(env);
         if (stoppedBeforeUpdate || agent_id === "codex") {
@@ -2063,16 +2086,32 @@ export class AgentsService {
       ) {
         const detectedManager = detectCodexExternalManagerFromOutput(result.output);
         if (detectedManager) {
+          const detectedManagerPath = findExternalNodeManager(detectedManager, {
+            program,
+            resolvedProgram: originInfo.resolvedProgram,
+            platform: this.platform,
+            env: baseEnv,
+          });
+          const detectedManagerBinDir = detectedManagerPath
+            ? this.platform === "windows"
+              ? path.win32.dirname(detectedManagerPath)
+              : path.posix.dirname(detectedManagerPath)
+            : undefined;
+          const fallbackEnv = detectedManagerBinDir
+            ? prependPathDirsEnv(env, [detectedManagerBinDir], nodePlat)
+            : env;
           const fallbackCmd = buildExternalNodeManagerUpgradeCommand(
             detectedManager,
             "@openai/codex@latest",
             this.platform,
+            [],
+            detectedManagerPath,
           );
           effectiveMethod = "npm";
           result = await this.installRunner(fallbackCmd, {
             timeoutMs: INSTALL_TIMEOUT_MS,
             signal: ctx.signal,
-            env,
+            env: fallbackEnv,
           });
         }
       }

@@ -1891,3 +1891,360 @@ test("P2-10(channel-toggle): disabling allowPrerelease clears ineligible beta re
   inflightBetaMock.emitDownloaded({ version: "3.0.0-beta.12" });
   assert.equal(svcInflight.getState().status, "upToDate", "late beta downloaded event after turning off prereleases must be ignored");
 });
+
+test("Round-2 P2-1: syncSession() server switch preserves official downloads to ready and cleanly cancels invalid unofficial downloads (never stuck in downloading)", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-updates-r2-p2-1-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  // Case 1A: Track 1 official auto-update download stays alive across syncSession() server switch and finishes cleanly to `ready`.
+  {
+    const mock = createMockAutoUpdater({
+      available: { version: "3.0.1", releaseNotes: "Official 3.0.1" },
+      holdDownload: true,
+    });
+    const svc = new DesktopUpdateService({
+      directory: path.join(dir, "official-auto"),
+      currentVersion: "3.0.0",
+      serverVersion: "3.0.0",
+      defaultControlUrl: "https://v3.agents-anywhere.com/api/control",
+      platform: "darwin",
+      isPackaged: true,
+      initialAutoDownload: false,
+      config: { feedUrl: "https://www.agents-anywhere.com/api/download/v3/update" },
+      fetcher: async (input) => {
+        const url = String(input);
+        if (url.endsWith("/healthz")) {
+          return fakeResponse(JSON.stringify({ ok: true, status: "ok", version: "3.0.0" }));
+        }
+        return fakeResponse("not found", { status: 404 });
+      },
+      openInstaller: async () => undefined,
+      autoUpdater: mock.adapter,
+      onState: () => undefined,
+    });
+    t.after(() => svc.dispose());
+
+    const checked = await svc.syncSession("https://v3.agents-anywhere.com/api/control");
+    assert.equal(checked.status, "available");
+    assert.equal(checked.isUnofficialUpdate, false);
+
+    const dlPromise = svc.download({ silent: false });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(svc.getState().status, "downloading");
+
+    // Switch to another server URL while the official built-in download is in flight!
+    const afterSwitch = await svc.syncSession("https://selfhost.corp.test/api/control");
+    assert.equal(afterSwitch.status, "downloading");
+    assert.equal(afterSwitch.unofficialServerOrigin, "https://selfhost.corp.test");
+
+    // Progress updates and completion MUST still apply instead of being discarded by sessionGeneration!
+    mock.emitProgress({ percent: 60, transferred: 60, total: 100, bytesPerSecond: 1000 });
+    assert.equal(svc.getState().progressPercent, 60);
+
+    // Also switch to offline mode mid-download -> official download STILL completes cleanly to ready!
+    await svc.syncSession(null);
+    assert.equal(svc.getState().status, "downloading");
+
+    mock.emitDownloaded({ version: "3.0.1", releaseNotes: "Official 3.0.1 final" });
+    mock.resolveDownload();
+    const finalState = await dlPromise;
+    assert.equal(finalState.status, "ready", "official download must finish to ready after syncSession() switch");
+    assert.equal(finalState.latestVersion, "3.0.1");
+    assert.equal(finalState.progressPercent, 100);
+    assert.equal(finalState.releaseNotes, "Official 3.0.1 final");
+  }
+
+  // Case 1B: Track 2 official direct installer download also finishes cleanly to `ready` across syncSession() switch.
+  {
+    let releaseBody!: () => void;
+    const bodyGate = new Promise<void>((resolve) => {
+      releaseBody = resolve;
+    });
+    const svc = new DesktopUpdateService({
+      directory: path.join(dir, "official-installer"),
+      currentVersion: "3.0.0",
+      serverVersion: "3.0.0",
+      defaultControlUrl: "https://v3.agents-anywhere.com/api/control",
+      platform: "darwin",
+      arch: "arm64",
+      isPackaged: false,
+      initialAutoDownload: false,
+      config: { feedUrl: "https://www.agents-anywhere.com/api/download/v3/update" },
+      fetcher: async (input) => {
+        const url = String(input);
+        if (url.endsWith("/healthz")) {
+          return fakeResponse(JSON.stringify({ ok: true, status: "ok", version: "3.0.0" }));
+        }
+        if (url.endsWith("latest-mac.yml")) {
+          return fakeResponse(
+            "version: 3.0.1\npath: AgentsAnywhere-3.0.1-mac-arm64.dmg\n",
+            { contentType: "text/yaml" },
+          );
+        }
+        if (url.endsWith("AgentsAnywhere-3.0.1-mac-arm64.dmg")) {
+          await bodyGate;
+          return fakeResponse(new Uint8Array([1, 2, 3, 4, 5, 6]), {
+            contentType: "application/octet-stream",
+            url,
+          });
+        }
+        return fakeResponse("not found", { status: 404 });
+      },
+      openInstaller: async () => undefined,
+      onState: () => undefined,
+    });
+    t.after(() => svc.dispose());
+
+    const checked = await svc.syncSession("https://v3.agents-anywhere.com/api/control");
+    assert.equal(checked.status, "available");
+    const dlPromise = svc.download({ silent: true });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(svc.getState().status, "downloading");
+
+    await svc.syncSession("https://other-server.corp.test");
+    assert.equal(svc.getState().status, "downloading");
+
+    releaseBody();
+    const done = await dlPromise;
+    assert.equal(done.status, "ready", "official Track 2 download must finish to ready after syncSession() switch");
+    assert.equal(done.latestVersion, "3.0.1");
+  }
+
+  // Case 1C: Unofficial custom-feed download IS cancelled & reset cleanly when switching to a different server.
+  {
+    const mock = createMockAutoUpdater({
+      checkByProvider: async (cfg) => {
+        if (cfg.provider === "generic" && cfg.feedUrl === "https://cdn-a.corp.test/update") {
+          return { version: "3.0.5", releaseNotes: "Unofficial A" };
+        }
+        if (cfg.provider === "generic" && cfg.feedUrl === "https://cdn-b.corp.test/update") {
+          return { version: "3.0.6", releaseNotes: "Unofficial B" };
+        }
+        return null;
+      },
+      holdDownload: true,
+    });
+    const svc = new DesktopUpdateService({
+      directory: path.join(dir, "unofficial-switch"),
+      currentVersion: "3.0.0",
+      serverVersion: "3.0.0",
+      defaultControlUrl: "https://v3.agents-anywhere.com/api/control",
+      platform: "darwin",
+      isPackaged: true,
+      initialAutoDownload: false,
+      config: { feedUrl: "https://www.agents-anywhere.com/api/download/v3/update" },
+      fetcher: async (input) => {
+        const url = String(input);
+        if (url === "https://server-a.corp.test/healthz") {
+          return fakeResponse(
+            JSON.stringify({
+              ok: true,
+              status: "ok",
+              version: "3.0.0",
+              desktop_update_feed_url: "https://cdn-a.corp.test/update",
+            }),
+          );
+        }
+        if (url === "https://server-b.corp.test/healthz") {
+          return fakeResponse(
+            JSON.stringify({
+              ok: true,
+              status: "ok",
+              version: "3.0.0",
+              desktop_update_feed_url: "https://cdn-b.corp.test/update",
+            }),
+          );
+        }
+        return fakeResponse("not found", { status: 404 });
+      },
+      openInstaller: async () => undefined,
+      autoUpdater: mock.adapter,
+      onState: () => undefined,
+    });
+    t.after(() => svc.dispose());
+
+    const stateA = await svc.syncSession("https://server-a.corp.test");
+    assert.equal(stateA.status, "available");
+    assert.equal(stateA.latestVersion, "3.0.5");
+    assert.equal(stateA.isUnofficialUpdate, true);
+
+    const dlA = svc.download({ silent: false });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(svc.getState().status, "downloading");
+
+    // Switching to Server B cancels Server A's unofficial download and checks Server B (never stuck in downloading).
+    const stateB = await svc.syncSession("https://server-b.corp.test");
+    await dlA;
+    assert.equal(stateB.status, "available");
+    assert.equal(stateB.latestVersion, "3.0.6");
+    assert.equal(stateB.updateSourceOrigin, "https://cdn-b.corp.test");
+
+    // Late downloaded event from cancelled Server A download must be ignored.
+    mock.emitDownloaded({ version: "3.0.5", releaseNotes: "Late A" });
+    assert.equal(svc.getState().status, "available");
+    assert.equal(svc.getState().latestVersion, "3.0.6");
+  }
+});
+
+test("Round-2 P2-2: same-version cancel + immediate redownload ignores late events from download A until download B completes", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-updates-r2-p2-2-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  // Case 2A: Download A settles asynchronously AFTER cancel() while download B (same version) is already requested.
+  {
+    const progressListeners = new Set<(info: AutoUpdaterProgressInfo) => void>();
+    const downloadedListeners = new Set<(info: AutoUpdaterUpdateInfo) => void>();
+    const errorListeners = new Set<(err: Error) => void>();
+    const runs: Array<{
+      signal: AbortSignal | undefined;
+      resolve: () => void;
+      reject: (err: Error) => void;
+    }> = [];
+
+    const adapter: AutoUpdaterAdapter = {
+      configure() {},
+      async checkForUpdates() {
+        return { version: "3.0.0-beta.12", releaseNotes: "Beta 12" };
+      },
+      downloadUpdate(signal) {
+        return new Promise<void>((resolve, reject) => {
+          runs.push({ signal, resolve, reject });
+        });
+      },
+      quitAndInstall() {},
+      onDownloadProgress(listener) {
+        progressListeners.add(listener);
+        return () => progressListeners.delete(listener);
+      },
+      onUpdateDownloaded(listener) {
+        downloadedListeners.add(listener);
+        return () => downloadedListeners.delete(listener);
+      },
+      onError(listener) {
+        errorListeners.add(listener);
+        return () => errorListeners.delete(listener);
+      },
+    };
+
+    const svc = new DesktopUpdateService({
+      directory: path.join(dir, "async-settle"),
+      currentVersion: "3.0.0-beta.11",
+      serverVersion: "3.0.0-beta.11",
+      platform: "darwin",
+      isPackaged: true,
+      initialAutoDownload: false,
+      initialAllowPrerelease: true,
+      config: { feedUrl: "https://updates.example.com/v3" },
+      fetcher: async () => fakeResponse("", { status: 404 }),
+      openInstaller: async () => undefined,
+      autoUpdater: adapter,
+      onState: () => undefined,
+    });
+    t.after(() => svc.dispose());
+
+    await svc.check({ manual: true });
+    const dlA = svc.download({ silent: false });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(runs.length, 1);
+    assert.equal(svc.getState().status, "downloading");
+
+    // Cancel A (note: adapter has NOT settled run[0] yet!) and immediately start B for the SAME version.
+    svc.cancel();
+    assert.equal(runs[0]!.signal?.aborted, true);
+    const dlB = svc.download({ silent: false });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(svc.getState().status, "downloading");
+    assert.equal(runs.length, 1, "download B must wait for cancelled download A to settle before invoking downloadUpdate()");
+
+    // Late events from A arrive while B is waiting for A to settle -> ALL must be ignored!
+    for (const l of progressListeners) {
+      l({ percent: 99, transferred: 99, total: 100, bytesPerSecond: 1000 });
+    }
+    for (const l of downloadedListeners) {
+      l({ version: "3.0.0-beta.12", releaseNotes: "Late from A" });
+    }
+    for (const l of errorListeners) {
+      l(new Error("Late cancellation error from A"));
+    }
+    assert.equal(svc.getState().status, "downloading", "late events from A must NEVER mark B ready or failed");
+    assert.equal(svc.getState().progressPercent, 0, "late progress from A must NOT pollute B");
+
+    // Now settle cancelled A -> B starts its own downloadUpdate() call!
+    runs[0]!.reject(new Error("Download A cancelled"));
+    await dlA;
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(runs.length, 2, "download B must start after A settles");
+    assert.equal(svc.getState().status, "downloading");
+
+    // Progress and update-downloaded for B before B's Promise resolves:
+    for (const l of progressListeners) {
+      l({ percent: 45, transferred: 45, total: 100, bytesPerSecond: 2000 });
+    }
+    assert.equal(svc.getState().progressPercent, 45);
+    for (const l of downloadedListeners) {
+      l({ version: "3.0.0-beta.12", releaseNotes: "Fresh from B" });
+    }
+    assert.equal(
+      svc.getState().status,
+      "downloading",
+      "ready transition must be driven by B's downloadUpdate() Promise resolving, not global event alone",
+    );
+
+    // Resolve B's Promise -> transitions cleanly to ready with B's releaseNotes!
+    runs[1]!.resolve();
+    const finalB = await dlB;
+    assert.equal(finalB.status, "ready");
+    assert.equal(finalB.latestVersion, "3.0.0-beta.12");
+    assert.equal(finalB.releaseNotes, "Fresh from B");
+    assert.equal(finalB.progressPercent, 100);
+  }
+
+  // Case 2B: Even if A rejected immediately on abort and B is already running downloadUpdate(),
+  // a stray late `update-downloaded` event from A for the same version MUST NOT mark B `ready` before B completes.
+  {
+    const mock = createMockAutoUpdater({
+      available: { version: "3.0.0-beta.12", releaseNotes: "Beta 12" },
+      holdDownload: true,
+    });
+    const svc = new DesktopUpdateService({
+      directory: path.join(dir, "stray-late-event"),
+      currentVersion: "3.0.0-beta.11",
+      serverVersion: "3.0.0-beta.11",
+      platform: "darwin",
+      isPackaged: true,
+      initialAutoDownload: false,
+      initialAllowPrerelease: true,
+      config: { feedUrl: "https://updates.example.com/v3" },
+      fetcher: async () => fakeResponse("", { status: 404 }),
+      openInstaller: async () => undefined,
+      autoUpdater: mock.adapter,
+      onState: () => undefined,
+    });
+    t.after(() => svc.dispose());
+
+    await svc.check({ manual: true });
+    const dlA = svc.download({ silent: false });
+    await new Promise((r) => setTimeout(r, 10));
+    svc.cancel();
+    await dlA;
+
+    const dlB = svc.download({ silent: false });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(svc.getState().status, "downloading");
+    assert.equal(mock.getDownloadCalls(), 2);
+
+    // Stray late `update-downloaded` from A arrives while B is still downloading:
+    mock.emitDownloaded({ version: "3.0.0-beta.12", releaseNotes: "Stray late A" });
+    assert.equal(
+      svc.getState().status,
+      "downloading",
+      "stray late update-downloaded from A must NOT prematurely mark B ready while B is still downloading",
+    );
+
+    // If B later fails, state transitions cleanly to `error` (not stuck in false `ready`).
+    mock.rejectDownload(new Error("Network dropped during B"));
+    const failedB = await dlB;
+    assert.equal(failedB.status, "error");
+    assert.equal(failedB.error, "downloadFailed");
+  }
+});

@@ -1643,3 +1643,243 @@ test("DSH transient plugin-reload disconnect recovers automatically via bounded 
   assert.equal(hub.runtimeInfo("dsh").enabled, false);
   assert.equal(hub.runtimeInfo("dsh").status, "disabled");
 });
+
+test("Round-2 P2-3: manual restart/start supersedes in-flight DSH auto-reconnect (dshAutoStart=true) and disable+reenable during resolveSpec never spawns dropped runtime", { timeout: 20_000 }, async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "aa-dsh-r2-p2-3-"));
+  const stateDir = path.join(root, "aa-state");
+  await mkdir(stateDir, { recursive: true });
+  const stateDb = new StateDb(stateDir);
+  const cacheDb = new CacheDb(stateDir);
+  t.after(async () => {
+    cacheDb.close();
+    stateDb.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const dshCatalog = [findCatalogAgent(AGENT_CATALOG, "dsh")!];
+  const waitUntil = async (pred: () => boolean, timeoutMs = 4_000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (!pred() && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    return pred();
+  };
+
+  // ── Race 1A & 1B: Manual restart during resolveSpec AND manual ensureStarted during in-flight dshAutoStart=false connect ──
+  {
+    const dir1 = path.join(root, "race1");
+    await mkdir(dir1, { recursive: true });
+    const sdb1 = new StateDb(dir1);
+    const cdb1 = new CacheDb(dir1);
+    t.after(() => {
+      cdb1.close();
+      sdb1.close();
+    });
+
+    interface SpawnRecord {
+      dshAutoStart: boolean | undefined;
+      signal: AbortSignal | undefined;
+      closed: boolean;
+      fireExit: (reason: string) => void;
+    }
+    const spawns: SpawnRecord[] = [];
+    let holdNextProbe = false;
+    let probeReached = false;
+    const probeGate: { release: (() => void) | null } = { release: null };
+
+    let holdAutoReconnectFactory = false;
+    let factoryReached = false;
+
+    const handlerFactory: AgentHandlerFactory = async ({ spec, dshAutoStart, signal }) => {
+      const exitListeners = new Set<(reason: string) => void>();
+      const rec: SpawnRecord = {
+        dshAutoStart,
+        signal,
+        closed: false,
+        fireExit: (reason: string) => {
+          for (const cb of [...exitListeners]) cb(reason);
+        },
+      };
+      spawns.push(rec);
+
+      if (holdAutoReconnectFactory && dshAutoStart === false) {
+        holdAutoReconnectFactory = false;
+        factoryReached = true;
+        // Simulate an in-flight auto-reconnect that rejects when aborted by a superseding manual start.
+        await new Promise<void>((_resolve, reject) => {
+          const onAbort = () => reject(new AapError("cancelled", "aborted by superseding start"));
+          if (signal?.aborted) {
+            onAbort();
+            return;
+          }
+          signal?.addEventListener("abort", onAbort, { once: true });
+        });
+      }
+
+      return {
+        handler: minimalAapHandler(spec.agentId),
+        protocolVersion: 1,
+        close: async () => {
+          rec.closed = true;
+        },
+        onExit: (cb) => {
+          exitListeners.add(cb);
+          return () => exitListeners.delete(cb);
+        },
+      };
+    };
+
+    const hub = new MultiAgentAapHub({
+      stateDb: sdb1,
+      cacheDb: cdb1,
+      dataDir: dir1,
+      catalog: dshCatalog,
+      tickIntervalMs: 0,
+      dshReconnectBackoffMs: [15, 50],
+      handlerFactory,
+      probeBinary: async () => {
+        if (holdNextProbe) {
+          holdNextProbe = false;
+          probeReached = true;
+          await new Promise<void>((resolve) => {
+            probeGate.release = resolve;
+          });
+        }
+        return { path: "/mock/dsh-agent-bridge", version: "1.2.5" };
+      },
+    });
+    t.after(async () => {
+      await hub.dispose();
+    });
+
+    sdb1.upsertAgentConfig("dsh", { enabled: true, args: [], env: {} });
+    await hub.ensureStarted("dsh");
+    assert.equal(spawns.length, 1);
+    assert.equal(spawns[0]!.dshAutoStart, true);
+
+    // Trigger Race 1A: auto-reconnect enters resolveSpec() and pauses inside probeBinary.
+    cdb1.invalidateAgentsScan();
+    holdNextProbe = true;
+    probeReached = false;
+    spawns[0]!.fireExit("plugin reload");
+    assert.equal(await waitUntil(() => probeReached), true, "auto-reconnect must enter probeBinary");
+
+    // While auto-reconnect (dshAutoStart: false) is awaiting resolveSpec(), user clicks manual Restart!
+    const restartP = hub.restartAgent("dsh");
+    // Unblock resolveSpec() so BOTH old auto-reconnect and manual restart resume.
+    probeGate.release?.();
+    const restarted = await restartP;
+    assert.equal(restarted.status, "running");
+    assert.equal(spawns.length, 2, "only the manual restart must spawn (superseded auto-reconnect must NOT spawn)");
+    assert.equal(
+      spawns[1]!.dshAutoStart,
+      true,
+      "manual restart during in-flight auto-reconnect MUST run with dshAutoStart: true",
+    );
+
+    // Trigger Race 1B: auto-reconnect advances INTO handlerFactory with dshAutoStart: false;
+    // user calls ensureStarted("dsh") -> must abort the background attempt and start fresh with dshAutoStart: true!
+    holdAutoReconnectFactory = true;
+    factoryReached = false;
+    spawns[1]!.fireExit("plugin reload 2");
+    assert.equal(await waitUntil(() => factoryReached), true, "auto-reconnect must enter handlerFactory");
+    assert.equal(spawns.length, 3);
+    assert.equal(spawns[2]!.dshAutoStart, false);
+
+    await hub.ensureStarted("dsh");
+    assert.equal(spawns[2]!.signal?.aborted, true, "superseded background reconnect signal must be aborted");
+    assert.equal(spawns.length, 4, "manual ensureStarted must spawn a fresh attempt");
+    assert.equal(spawns[3]!.dshAutoStart, true, "superseding manual start must use dshAutoStart: true");
+    assert.equal(hub.runtimeInfo("dsh").status, "running");
+  }
+
+  // ── Race 2: Disable + re-enable while auto-reconnect is awaiting resolveSpec() must NEVER spawn dropped runtime ──
+  {
+    const dir2 = path.join(root, "race2");
+    await mkdir(dir2, { recursive: true });
+    const sdb2 = new StateDb(dir2);
+    const cdb2 = new CacheDb(dir2);
+    t.after(() => {
+      cdb2.close();
+      sdb2.close();
+    });
+
+    const spawns: Array<{ dshAutoStart: boolean | undefined; fireExit: (reason: string) => void }> = [];
+    let holdNextProbe = false;
+    let probeReached2 = false;
+    const probeGate2: { release: (() => void) | null } = { release: null };
+
+    const handlerFactory: AgentHandlerFactory = async ({ spec, dshAutoStart }) => {
+      const exitListeners = new Set<(reason: string) => void>();
+      spawns.push({
+        dshAutoStart,
+        fireExit: (reason: string) => {
+          for (const cb of [...exitListeners]) cb(reason);
+        },
+      });
+      return {
+        handler: minimalAapHandler(spec.agentId),
+        protocolVersion: 1,
+        close: async () => {},
+        onExit: (cb) => {
+          exitListeners.add(cb);
+          return () => exitListeners.delete(cb);
+        },
+      };
+    };
+
+    const hub = new MultiAgentAapHub({
+      stateDb: sdb2,
+      cacheDb: cdb2,
+      dataDir: dir2,
+      catalog: dshCatalog,
+      tickIntervalMs: 0,
+      dshReconnectBackoffMs: [15, 50],
+      handlerFactory,
+      probeBinary: async () => {
+        if (holdNextProbe) {
+          holdNextProbe = false;
+          probeReached2 = true;
+          await new Promise<void>((resolve) => {
+            probeGate2.release = resolve;
+          });
+        }
+        return { path: "/mock/dsh-agent-bridge", version: "1.2.5" };
+      },
+    });
+    t.after(async () => {
+      await hub.dispose();
+    });
+
+    sdb2.upsertAgentConfig("dsh", { enabled: true, args: [], env: {} });
+    await hub.ensureStarted("dsh");
+    assert.equal(spawns.length, 1);
+
+    // Pause auto-reconnect on old runtime rt1 inside resolveSpec()
+    cdb2.invalidateAgentsScan();
+    holdNextProbe = true;
+    probeReached2 = false;
+    spawns[0]!.fireExit("plugin reload");
+    assert.equal(await waitUntil(() => probeReached2), true, "auto-reconnect on rt1 must enter probeBinary");
+
+    // User disables DSH (dropping rt1) and immediately re-enables DSH (creating rt2) BEFORE rt1's resolveSpec() resolves!
+    await hub.disableAgent("dsh");
+    const enableP = hub.enableAgent("dsh");
+
+    // Release the paused resolveSpec() so BOTH dropped rt1 and fresh rt2 resume.
+    probeGate2.release?.();
+    const enabledInfo = await enableP;
+    // Allow any stray async continuations from dropped rt1 to settle.
+    await new Promise((r) => setTimeout(r, 60));
+
+    assert.equal(enabledInfo.enabled, true);
+    assert.equal(enabledInfo.status, "running");
+    assert.equal(
+      spawns.length,
+      2,
+      "dropped old runtime MUST NOT spawn when its stale resolveSpec() completes after disable+reenable",
+    );
+    assert.equal(spawns[1]!.dshAutoStart, true);
+    assert.equal(await waitUntil(() => hub.runtimeInfo("dsh").status === "running"), true);
+  }
+});
