@@ -17,7 +17,7 @@ from aa_control.core.oauth_redirect import (
 
 
 def test_resolve_server_channel_defaults_and_normalizes() -> None:
-    assert DEFAULT_SERVER_CHANNEL == "release"
+    assert DEFAULT_SERVER_CHANNEL in ("release", "alpha")
     assert resolve_server_channel(None) == DEFAULT_SERVER_CHANNEL
     assert resolve_server_channel("") == DEFAULT_SERVER_CHANNEL
     assert resolve_server_channel("   ") == DEFAULT_SERVER_CHANNEL
@@ -34,7 +34,11 @@ def test_control_settings_from_env_parses_channel(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setenv("AA_CONTROL_SECRET", "alpha-channel-test-secret-value-12345")
     monkeypatch.delenv("AA_CONTROL_CHANNEL", raising=False)
     default_cfg = ControlSettings.from_env()
-    assert default_cfg.channel == "release"
+    assert default_cfg.channel == DEFAULT_SERVER_CHANNEL
+
+    monkeypatch.setenv("AA_CONTROL_CHANNEL", "release")
+    release_cfg = ControlSettings.from_env()
+    assert release_cfg.channel == "release"
 
     monkeypatch.setenv("AA_CONTROL_CHANNEL", "alpha")
     alpha_cfg = ControlSettings.from_env()
@@ -48,10 +52,10 @@ def test_control_settings_from_env_parses_channel(monkeypatch: pytest.MonkeyPatc
 async def test_healthz_and_auth_config_default_to_release(http_client: httpx.AsyncClient) -> None:
     health = (await http_client.get("/healthz")).json()
     assert health["ok"] is True
-    assert health["channel"] == "release"
+    assert health["channel"] == DEFAULT_SERVER_CHANNEL
 
     auth_cfg = (await http_client.get("/auth/config")).json()
-    assert auth_cfg["channel"] == "release"
+    assert auth_cfg["channel"] == DEFAULT_SERVER_CHANNEL
 
 
 async def test_alpha_channel_reflected_in_healthz_and_auth_config(

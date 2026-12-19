@@ -1,0 +1,443 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "version": "1",
+  "description": "Cross-client SSOT contract and deterministic test vectors for AI-clickable in-app navigation links (`aa://` canonical scheme and explicit safe app-relative route allowlist).",
+  "scheme": "aa",
+  "allowed_device_tabs": [
+    "overview",
+    "conversations",
+    "terminals",
+    "files",
+    "previews",
+    "logs"
+  ],
+  "device_tab_aliases": {
+    "sessions": "conversations"
+  },
+  "allowed_device_settings": [
+    "general",
+    "lan",
+    "permissions",
+    "encryption",
+    "sharing",
+    "hidden"
+  ],
+  "device_settings_aliases": {
+    "remote": "encryption",
+    "security": "encryption",
+    "local-network": "lan",
+    "network": "lan",
+    "mcp": "permissions",
+    "external": "permissions",
+    "share": "sharing",
+    "collaborators": "sharing",
+    "archived": "hidden"
+  },
+  "allowed_settings_sections": [
+    "account",
+    "providers",
+    "cloudServices",
+    "orches",
+    "apps",
+    "syncPin",
+    "general",
+    "notifications",
+    "advanced",
+    "developer",
+    "about"
+  ],
+  "settings_section_aliases": {
+    "appearance": "general",
+    "local": "general",
+    "alerts": "notifications",
+    "push": "notifications",
+    "vault": "advanced",
+    "encryption": "advanced",
+    "releases": "about",
+    "changelog": "about",
+    "models": "providers",
+    "drive": "cloudServices",
+    "previews": "cloudServices",
+    "cloud-services": "cloudServices",
+    "assistant": "orches",
+    "mcp": "apps",
+    "pin": "syncPin",
+    "sync-pin": "syncPin"
+  },
+  "vectors": {
+    "valid": [
+      {
+        "input": "aa://sessions/mac-01/codex%3A01a28979",
+        "expected": {
+          "kind": "session",
+          "deviceId": "mac-01",
+          "sessionId": "codex:01a28979",
+          "canonicalUrl": "aa://sessions/mac-01/codex%3A01a28979",
+          "webHref": "/sessions/mac-01/codex%3A01a28979"
+        }
+      },
+      {
+        "input": "aa://sessions/28a4b4de-9a2e-4b29-bc1f-8cc112b2c470/codex:01a28979-2f85-7f72-aa19-ddef9736fc71",
+        "expected": {
+          "kind": "session",
+          "deviceId": "28a4b4de-9a2e-4b29-bc1f-8cc112b2c470",
+          "sessionId": "codex:01a28979-2f85-7f72-aa19-ddef9736fc71",
+          "canonicalUrl": "aa://sessions/28a4b4de-9a2e-4b29-bc1f-8cc112b2c470/codex%3A01a28979-2f85-7f72-aa19-ddef9736fc71",
+          "webHref": "/sessions/28a4b4de-9a2e-4b29-bc1f-8cc112b2c470/codex%3A01a28979-2f85-7f72-aa19-ddef9736fc71"
+        }
+      },
+      {
+        "input": "/sessions/dev-1/claude%3Asess-99",
+        "expected": {
+          "kind": "session",
+          "deviceId": "dev-1",
+          "sessionId": "claude:sess-99",
+          "canonicalUrl": "aa://sessions/dev-1/claude%3Asess-99",
+          "webHref": "/sessions/dev-1/claude%3Asess-99"
+        }
+      },
+      {
+        "input": "aa://devices/dev-mac",
+        "expected": {
+          "kind": "device",
+          "deviceId": "dev-mac",
+          "canonicalUrl": "aa://devices/dev-mac",
+          "webHref": "/devices/dev-mac"
+        }
+      },
+      {
+        "input": "aa://devices/dev-mac?tab=previews",
+        "expected": {
+          "kind": "device",
+          "deviceId": "dev-mac",
+          "tab": "previews",
+          "canonicalUrl": "aa://devices/dev-mac?tab=previews",
+          "webHref": "/devices/dev-mac?tab=previews"
+        }
+      },
+      {
+        "input": "/devices/dev-mac?tab=sessions",
+        "expected": {
+          "kind": "device",
+          "deviceId": "dev-mac",
+          "tab": "conversations",
+          "canonicalUrl": "aa://devices/dev-mac?tab=conversations",
+          "webHref": "/devices/dev-mac?tab=conversations"
+        }
+      },
+      {
+        "input": "aa://devices/dev-mac?settings=security",
+        "expected": {
+          "kind": "device",
+          "deviceId": "dev-mac",
+          "settings": "encryption",
+          "canonicalUrl": "aa://devices/dev-mac?settings=encryption",
+          "webHref": "/devices/dev-mac?settings=encryption"
+        }
+      },
+      {
+        "input": "aa://devices/dev-mac?tab=files&settings=mcp",
+        "expected": {
+          "kind": "device",
+          "deviceId": "dev-mac",
+          "tab": "files",
+          "settings": "permissions",
+          "canonicalUrl": "aa://devices/dev-mac?tab=files&settings=permissions",
+          "webHref": "/devices/dev-mac?tab=files&settings=permissions"
+        }
+      },
+      {
+        "input": "aa://new",
+        "expected": {
+          "kind": "new",
+          "canonicalUrl": "aa://new",
+          "webHref": "/new"
+        }
+      },
+      {
+        "input": "aa://new?device=dev-1&agent=codex&cwd=%2FUsers%2Falice%2Fmy%20app",
+        "expected": {
+          "kind": "new",
+          "deviceId": "dev-1",
+          "agent": "codex",
+          "cwd": "/Users/alice/my app",
+          "canonicalUrl": "aa://new?device=dev-1&agent=codex&cwd=%2FUsers%2Falice%2Fmy%20app",
+          "webHref": "/new?device=dev-1&agent=codex&cwd=%2FUsers%2Falice%2Fmy%20app"
+        }
+      },
+      {
+        "input": "/new?device=dev-1&cwd=D%3A%5CWork%5Crepo",
+        "expected": {
+          "kind": "new",
+          "deviceId": "dev-1",
+          "cwd": "D:\\Work\\repo",
+          "canonicalUrl": "aa://new?device=dev-1&cwd=D%3A%5CWork%5Crepo",
+          "webHref": "/new?device=dev-1&cwd=D%3A%5CWork%5Crepo"
+        }
+      },
+      {
+        "input": "aa://drive",
+        "expected": {
+          "kind": "drive",
+          "path": "/",
+          "canonicalUrl": "aa://drive",
+          "webHref": "/drive"
+        }
+      },
+      {
+        "input": "aa://drive/Exports/Q3%20Report.pdf",
+        "expected": {
+          "kind": "drive",
+          "path": "/Exports/Q3 Report.pdf",
+          "canonicalUrl": "aa://drive/Exports/Q3%20Report.pdf",
+          "webHref": "/drive?ref=drive%3A%2FExports%2FQ3%2520Report.pdf"
+        }
+      },
+      {
+        "input": "aa://drive?path=%2FNotes%2Fsummary.md",
+        "expected": {
+          "kind": "drive",
+          "path": "/Notes/summary.md",
+          "canonicalUrl": "aa://drive/Notes/summary.md",
+          "webHref": "/drive?ref=drive%3A%2FNotes%2Fsummary.md"
+        }
+      },
+      {
+        "input": "/drive",
+        "expected": {
+          "kind": "drive",
+          "path": "/",
+          "canonicalUrl": "aa://drive",
+          "webHref": "/drive"
+        }
+      },
+      {
+        "input": "/drive?path=%2FExports",
+        "expected": {
+          "kind": "drive",
+          "path": "/Exports",
+          "canonicalUrl": "aa://drive/Exports",
+          "webHref": "/drive?ref=drive%3A%2FExports"
+        }
+      },
+      {
+        "input": "aa://orches",
+        "expected": {
+          "kind": "orches",
+          "canonicalUrl": "aa://orches",
+          "webHref": "/orches"
+        }
+      },
+      {
+        "input": "aa://orches/conv-42",
+        "expected": {
+          "kind": "orches",
+          "conversationId": "conv-42",
+          "canonicalUrl": "aa://orches/conv-42",
+          "webHref": "/orches/conv-42"
+        }
+      },
+      {
+        "input": "/orches",
+        "expected": {
+          "kind": "orches",
+          "canonicalUrl": "aa://orches",
+          "webHref": "/orches"
+        }
+      },
+      {
+        "input": "aa://settings",
+        "expected": {
+          "kind": "settings",
+          "canonicalUrl": "aa://settings",
+          "webHref": "/settings"
+        }
+      },
+      {
+        "input": "aa://settings/notifications",
+        "expected": {
+          "kind": "settings",
+          "section": "notifications",
+          "canonicalUrl": "aa://settings/notifications",
+          "webHref": "/settings#notifications"
+        }
+      },
+      {
+        "input": "aa://settings/cloud-services",
+        "expected": {
+          "kind": "settings",
+          "section": "cloudServices",
+          "canonicalUrl": "aa://settings/cloudServices",
+          "webHref": "/settings#cloudServices"
+        }
+      },
+      {
+        "input": "/settings#providers",
+        "expected": {
+          "kind": "settings",
+          "section": "providers",
+          "canonicalUrl": "aa://settings/providers",
+          "webHref": "/settings#providers"
+        }
+      },
+      {
+        "input": "aa://help",
+        "expected": {
+          "kind": "help",
+          "canonicalUrl": "aa://help",
+          "webHref": "/help"
+        }
+      },
+      {
+        "input": "aa://help/orches",
+        "expected": {
+          "kind": "help",
+          "slug": "orches",
+          "canonicalUrl": "aa://help/orches",
+          "webHref": "/help/orches"
+        }
+      },
+      {
+        "input": "aa://help/agents/codex",
+        "expected": {
+          "kind": "help",
+          "slug": "agents/codex",
+          "canonicalUrl": "aa://help/agents/codex",
+          "webHref": "/help/agents/codex"
+        }
+      },
+      {
+        "input": "/help/security/boundary",
+        "expected": {
+          "kind": "help",
+          "slug": "security/boundary",
+          "canonicalUrl": "aa://help/security/boundary",
+          "webHref": "/help/security/boundary"
+        }
+      }
+    ],
+    "invalid": [
+      "",
+      "   ",
+      "/Users/alice/code/app.ts",
+      "/etc/passwd",
+      "/var/log/system.log",
+      "/home/alice/settings/config.json",
+      "/sessions/only-one",
+      "/sessions/dev/sess/extra",
+      "/devices",
+      "/devices/dev/extra",
+      "aa://sessions/mac/..",
+      "aa://sessions/mac/%2e%2e",
+      "aa://sessions/mac/a%2fb",
+      "aa://devices/a\\b",
+      "aa://devices/dev-1?tab=evil",
+      "aa://devices/dev-1?settings=evil",
+      "aa://drive/../secret",
+      "aa://drive/%2e%2e/secret",
+      "aa://settings/unknown-section",
+      "aa://settings/a/b",
+      "aa://help/../../etc/passwd",
+      "aa://help/a/b/c",
+      "aa://help/BAD_UPPER",
+      "aa://admin",
+      "aa://admin/users",
+      "/admin",
+      "aa://auth/oidc/callback?code=123",
+      "/auth/oidc/callback?code=123",
+      "aa://oauth/authorize",
+      "aa://claim?code=XXXX",
+      "aa://share/accept?token=abc",
+      "aa://evil/path",
+      "javascript:alert(1)",
+      "data:text/html,<script>alert(1)</script>",
+      "https://v3.agents-anywhere.com/sessions/a/b",
+      "file:///Users/alice/test.md",
+      "aa://sessions/mac/s1\n",
+      "aa://new?cwd=bad\u0000path",
+      "aa://new?cwd=%0A%2Fetc%09",
+      "aa://devices/dev?tab=files%0A",
+      "aa://settings?section=%2561bout",
+      "aa://settings/constructor",
+      "aa://settings/__proto__",
+      "aa://drive?ref=drive%3A%2F..%2Fx",
+      "aa://drive?ref=drive%3A%2F%252e%252e%2Fx",
+      "aa://drive?ref=drive%3A%2Fa%3Fb",
+      "aa://drive?ref=drive%3A%2Fa%23b",
+      "aa://help/-bad",
+      "aa://help/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ],
+    "sessionEncoding": [
+      {
+        "deviceId": "d",
+        "sessionId": "c:1",
+        "expected": "aa://sessions/d/c%3A1"
+      },
+      {
+        "deviceId": "d",
+        "sessionId": "c:a+b@x&y=z",
+        "expected": "aa://sessions/d/c%3Aa%2Bb%40x%26y%3Dz"
+      },
+      {
+        "deviceId": "d",
+        "sessionId": "a()!*'~_-.",
+        "expected": "aa://sessions/d/a%28%29%21%2A%27%7E%5F-%2E"
+      },
+      {
+        "deviceId": "d",
+        "sessionId": "_temp_",
+        "expected": "aa://sessions/d/%5Ftemp%5F"
+      },
+      {
+        "deviceId": "d",
+        "sessionId": "a~b~c",
+        "expected": "aa://sessions/d/a%7Eb%7Ec"
+      },
+      {
+        "deviceId": "d",
+        "sessionId": "x...",
+        "expected": "aa://sessions/d/x%2E%2E%2E"
+      },
+      {
+        "deviceId": "d",
+        "sessionId": "a.b-1~2",
+        "expected": "aa://sessions/d/a.b-1%7E2"
+      },
+      {
+        "deviceId": "设备-1",
+        "sessionId": "codex:测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测测",
+        "expected": "aa://sessions/%E8%AE%BE%E5%A4%87-1/codex%3A%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B%E6%B5%8B"
+      },
+      {
+        "deviceId": "d",
+        "sessionId": "has space",
+        "expected": null
+      },
+      {
+        "deviceId": "d",
+        "sessionId": "..",
+        "expected": null
+      },
+      {
+        "deviceId": "d",
+        "sessionId": "a/b",
+        "expected": null
+      },
+      {
+        "deviceId": "d",
+        "sessionId": "a\\b",
+        "expected": null
+      },
+      {
+        "deviceId": "d",
+        "sessionId": "a\nb",
+        "expected": null
+      },
+      {
+        "deviceId": "d",
+        "sessionId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "expected": null
+      }
+    ]
+  }
+}

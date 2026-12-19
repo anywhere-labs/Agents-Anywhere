@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "description": "Cross-platform golden vectors for AA v3 LAN tunnel open proof (X25519 + SHA256 domain key + HMAC-SHA256)",
+  "domain_separator": "aa-lan-tunnel-v1\\0",
+  "vectors": [
+    {
+      "name": "rfc7748-pair-standard",
+      "host_private_key": "dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo",
+      "host_public_key": "hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo",
+      "client_private_key": "XasIfmJKikt54X-Lg4AO5m87sSkmGLb9HC-LJ_-I4Os",
+      "client_public_key": "3p7bfXt9wbTTW2HC7OQ1Nz-DQ8hbeGdNrfx-FG-IK08",
+      "device_id": "550e8400-e29b-41d4-a716-446655440000",
+      "timestamp_ms": 1797334000000,
+      "nonce": "nonce-test-0001-abcdefghijklmnop",
+      "expected_shared_secret": "Sl2dW6TOLeFyjjv0gDUPJeB-IclH0Z4zdvCbPB4WF0I",
+      "expected_proof": "ikbeCXAuk5CRyqT-CtGCS7_eZ7Uo7xLqf0ePxkNOd-k"
+    }
+  ]
+}

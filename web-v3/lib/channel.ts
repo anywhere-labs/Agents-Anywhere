@@ -6,8 +6,10 @@
 export type AppChannel = "release" | "alpha"
 
 export const DEFAULT_WEB_CHANNEL: "release" | "alpha" = "release"
+export const RELEASE_CLOUD_SERVER_URL = "https://v3.agents-anywhere.com/api/control"
 export const DEFAULT_CLOUD_SERVER_URL = "https://v3.agents-anywhere.com/api/control"
 export const ALPHA_CLOUD_SERVER_URL = "https://alpha.agents-anywhere.com/api/control"
+export const RELEASE_DESKTOP_DEEP_LINK_SCHEME = "dev.agentsanywhere.desktop.v3"
 export const DEFAULT_DESKTOP_DEEP_LINK_SCHEME = "dev.agentsanywhere.desktop.v3"
 export const ALPHA_DESKTOP_DEEP_LINK_SCHEME = "dev.agentsanywhere.desktop.v3.alpha"
 
@@ -62,7 +64,7 @@ export function resolveDesktopDeepLinkScheme(opts?: {
     .replace(/:+$/, "")
   if (explicit) return explicit
   const channel = opts?.channel ?? DEFAULT_WEB_CHANNEL
-  return channel === "alpha" ? ALPHA_DESKTOP_DEEP_LINK_SCHEME : DEFAULT_DESKTOP_DEEP_LINK_SCHEME
+  return channel === "alpha" ? ALPHA_DESKTOP_DEEP_LINK_SCHEME : RELEASE_DESKTOP_DEEP_LINK_SCHEME
 }
 
 export function resolveDefaultCloudServerUrl(opts?: {
@@ -72,5 +74,5 @@ export function resolveDefaultCloudServerUrl(opts?: {
   const explicit = (opts?.envUrl ?? "").trim().replace(/\/+$/, "")
   if (explicit) return explicit
   const channel = opts?.channel ?? DEFAULT_WEB_CHANNEL
-  return channel === "alpha" ? ALPHA_CLOUD_SERVER_URL : DEFAULT_CLOUD_SERVER_URL
+  return channel === "alpha" ? ALPHA_CLOUD_SERVER_URL : RELEASE_CLOUD_SERVER_URL
 }

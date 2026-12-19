@@ -1,0 +1,148 @@
+# Agents Anywhere Alpha reverse proxy (Caddy 2)
+# Single primary domain architecture (`alpha.agents-anywhere.com`):
+#   https://{$AA_DOMAIN}                 -> Web Alpha workbench (Next.js)
+#   https://{$AA_DOMAIN}/api/control/*   -> Control plane Alpha (server-alpha HTTP / SSE / MCP)
+#   wss://{$AA_DOMAIN}/mesh              -> MeshCall Router (WebSocket & HTTP /v1/call)
+#   https://{$AA_DOMAIN}/<bucket>/*      -> Bundled Alpha Cloud Drive S3 (RustFS, path-style)
+#   https://*.{$AA_PREVIEW_DOMAIN}       -> Optional Alpha Port Previews gateway (`--profile previews`)
+{
+	on_demand_tls {
+		# AA_PREVIEW_TLS_ASK_SECRET is required for on-demand TLS checks (server-alpha fails closed if unset).
+		ask http://control:8080/internal/previews/tls-ask?secret={$AA_PREVIEW_TLS_ASK_SECRET}
+	}
+}
+
+{$AA_DOMAIN} {
+	# Never expose internal control-plane endpoints (frps plugin, preview check, tls-ask) publicly.
+	handle /api/control/internal/* {
+		respond 404
+	}
+	handle /internal/* {
+		respond 404
+	}
+
+	# Short revocable Cloud Drive public download links (/d/<code>)
+	handle /d/* {
+		reverse_proxy control:8080
+	}
+
+	# Control plane HTTP + SSE + MCP API under /api/control/*
+	handle_path /api/control/* {
+		# Never compress long-lived SSE / streaming endpoints: each open zstd encoder retains
+		# ~2.7–4.3 MiB of dictionary/window buffers for the entire lifetime of the stream.
+		@control_compressible {
+			not header Accept *text/event-stream*
+			not path /mcp /mcp/* */events
+		}
+		encode @control_compressible zstd gzip {
+			match {
+				header Content-Type application/json*
+				header Content-Type text/plain*
+				header Content-Type text/html*
+				header Content-Type application/javascript*
+				header Content-Type text/css*
+				header Content-Type image/svg+xml*
+			}
+		}
+		reverse_proxy control:8080 {
+			flush_interval -1
+		}
+	}
+
+	# Root-level MCP OAuth discovery (RFC 8414 / RFC 9728) + MCP endpoint + health probes
+	@well_known_protected path /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/*
+	handle @well_known_protected {
+		rewrite * /.well-known/oauth-protected-resource
+		reverse_proxy control:8080
+	}
+	@well_known_auth path /.well-known/oauth-authorization-server /.well-known/oauth-authorization-server/*
+	handle @well_known_auth {
+		rewrite * /.well-known/oauth-authorization-server
+		reverse_proxy control:8080
+	}
+	handle /mcp {
+		reverse_proxy control:8080 {
+			flush_interval -1
+		}
+	}
+	@health path /healthz /readyz
+	handle @health {
+		reverse_proxy control:8080
+	}
+
+	# MeshCall Router (WebSocket at /mesh and HTTP /v1/call under /mesh/*)
+	handle /mesh {
+		rewrite * /
+		reverse_proxy router:8765 {
+			flush_interval -1
+		}
+	}
+	handle_path /mesh/* {
+		reverse_proxy router:8765 {
+			flush_interval -1
+		}
+	}
+
+	# Bundled Cloud Drive S3 (RustFS, path-style) under /<bucket>/* — preserves URI & Host for SigV4.
+	handle /{$AA_S3_BUCKET:aa-alpha-drive}/* {
+		@s3_preflight method OPTIONS
+		handle @s3_preflight {
+			header Access-Control-Allow-Origin "*"
+			header Access-Control-Allow-Methods "GET, HEAD, PUT, OPTIONS"
+			header Access-Control-Allow-Headers "Content-Type, Content-MD5, Content-Disposition, Content-Length, Authorization, X-Amz-Content-Sha256, X-Amz-Date, X-Amz-Security-Token, X-Amz-User-Agent"
+			header Access-Control-Max-Age "86400"
+			respond 204
+		}
+		request_body {
+			max_size 2GB
+		}
+		header Content-Security-Policy "default-src 'none'; sandbox"
+		header X-Content-Type-Options "nosniff"
+		header Access-Control-Allow-Origin "*"
+		header Access-Control-Expose-Headers "ETag, Content-Length, Content-Type"
+		reverse_proxy s3:9000
+	}
+
+	# Web Alpha workbench (Next.js standalone)
+	handle {
+		encode zstd gzip
+		reverse_proxy web:3000
+	}
+}
+
+# Optional Alpha Port Previews gateway (`--profile previews`).
+# Set AA_PREVIEW_DOMAIN=preview.alpha.agents-anywhere.com with a wildcard DNS A record pointing to this host.
+https:// {
+	tls {
+		on_demand
+	}
+
+	@preview host *.{$AA_PREVIEW_DOMAIN:preview.alpha.localhost}
+	handle @preview {
+		# One-time auth code exchange -> sets host-only __Host-aa_preview cookie & 302 redirects.
+		handle /__aa/auth {
+			reverse_proxy control:8080 {
+				header_up X-AA-Frps-Secret {$AA_PREVIEW_FRP_PLUGIN_SECRET}
+			}
+		}
+
+		# Strip Upgrade/Connection on the forward_auth subrequest so Uvicorn dispatches /internal/previews/check as HTTP
+		# instead of trying to upgrade the auth check itself to WebSocket.
+		handle {
+			forward_auth control:8080 {
+				uri /internal/previews/check
+				header_up X-AA-Frps-Secret {$AA_PREVIEW_FRP_PLUGIN_SECRET}
+				header_up -Upgrade
+				header_up -Connection
+				copy_headers X-Robots-Tag
+			}
+			reverse_proxy frps:8081 {
+				flush_interval -1
+			}
+		}
+	}
+
+	handle {
+		respond 404
+	}
+}

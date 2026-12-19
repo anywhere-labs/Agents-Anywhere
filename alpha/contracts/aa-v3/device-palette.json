@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "contract": "aa-v3/device-palette",
+  "description": "Single source of truth for the 16-swatch semantic device color palette (2x8 order), notification badge hex values, and primary-8 UTF-16 * 31 deterministic hash fallback shared across server-v3, web-v3, ios-v3, and android-v3.",
+  "default_fallback_count": 8,
+  "swatches": [
+    { "id": "emerald", "hex": "#199e70", "primary": true },
+    { "id": "blue",    "hex": "#3987e5", "primary": true },
+    { "id": "violet",  "hex": "#9085e9", "primary": true },
+    { "id": "amber",   "hex": "#eda100", "primary": true },
+    { "id": "rose",    "hex": "#e87ba4", "primary": true },
+    { "id": "orange",  "hex": "#eb6834", "primary": true },
+    { "id": "green",   "hex": "#22a559", "primary": true },
+    { "id": "crimson", "hex": "#e66767", "primary": true },
+    { "id": "teal",    "hex": "#14b8a6", "primary": false },
+    { "id": "cyan",    "hex": "#06b6d4", "primary": false },
+    { "id": "sky",     "hex": "#0ea5e9", "primary": false },
+    { "id": "indigo",  "hex": "#6366f1", "primary": false },
+    { "id": "purple",  "hex": "#a855f7", "primary": false },
+    { "id": "fuchsia", "hex": "#d946ef", "primary": false },
+    { "id": "lime",    "hex": "#84cc16", "primary": false },
+    { "id": "yellow",  "hex": "#eab308", "primary": false }
+  ],
+  "hash_vectors": [
+    { "device_id": "dev-alpha", "expected_id": "green" },
+    { "device_id": "28a4b4de-9a2e-4b29-bc1f-8cc112b2c470", "expected_id": "rose" },
+    { "device_id": "work-mac-01", "expected_id": "amber" },
+    { "device_id": "prod-linux-99", "expected_id": "crimson" }
+  ]
+}

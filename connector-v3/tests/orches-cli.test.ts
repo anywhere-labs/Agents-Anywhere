@@ -20,7 +20,11 @@ import { LOCAL_MCP_DISCOVERY_FILE } from "../src/runtime/mcp/local-mcp-server.js
 import { StateDb } from "../src/storage/state-db.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(__dirname, "..", "..", "..");
+const REPO_ROOT = [
+  path.resolve(__dirname, "..", "..", ".."),
+  path.resolve(__dirname, "..", "..", "..", ".."),
+].find((candidate) => existsSync(path.join(candidate, "skills", "agents-anywhere", "SKILL.md"))) ??
+  path.resolve(__dirname, "..", "..", "..");
 
 function createMemoryIo(inputText = "") {
   let stdoutText = "";
