@@ -493,6 +493,7 @@ final class AppModel {
         didSet {
             UserDefaults.standard.set(notifyOnlyWhenBackground, forKey: "aa.v3.notifyOnlyWhenBackground")
             broadcastChromePrefs()
+            syncLiveActivity()
         }
     }
 
@@ -500,6 +501,7 @@ final class AppModel {
         didSet {
             UserDefaults.standard.set(notifySound, forKey: "aa.v3.notifySound")
             broadcastChromePrefs()
+            syncLiveActivity()
         }
     }
 
@@ -507,6 +509,7 @@ final class AppModel {
         didSet {
             UserDefaults.standard.set(notifyOnApproval, forKey: "aa.v3.notifyOnApproval")
             broadcastChromePrefs()
+            syncLiveActivity()
         }
     }
 
@@ -514,6 +517,7 @@ final class AppModel {
         didSet {
             UserDefaults.standard.set(notifyOnComplete, forKey: "aa.v3.notifyOnComplete")
             broadcastChromePrefs()
+            syncLiveActivity()
         }
     }
 
@@ -521,6 +525,7 @@ final class AppModel {
         didSet {
             UserDefaults.standard.set(notifyOnError, forKey: "aa.v3.notifyOnError")
             broadcastChromePrefs()
+            syncLiveActivity()
         }
     }
 
@@ -537,6 +542,13 @@ final class AppModel {
     var liveActivitiesEnabled: Bool = UserDefaults.standard.object(forKey: "aa.v3.liveActivitiesEnabled") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(liveActivitiesEnabled, forKey: "aa.v3.liveActivitiesEnabled")
+            syncLiveActivity()
+        }
+    }
+
+    var liveActivityExpandOnProgress: Bool = UserDefaults.standard.object(forKey: "aa.v3.liveActivityExpandOnProgress") as? Bool ?? false {
+        didSet {
+            UserDefaults.standard.set(liveActivityExpandOnProgress, forKey: "aa.v3.liveActivityExpandOnProgress")
             syncLiveActivity()
         }
     }
@@ -1315,6 +1327,18 @@ final class AppModel {
         }
 
         let encrypted = dev?.modeHint == "encrypted"
+        if liveActivitiesEnabled,
+           liveActivity.didAlertOnIslandRecently(
+               deviceID: deviceID,
+               sessionID: encrypted ? nil : session.sessionID,
+               encrypted: encrypted,
+               kind: kind
+           )
+        {
+            // Dynamic Island already expanded with an alert for this exact session transition;
+            // skip posting a duplicate local notification banner on this iPhone.
+            return
+        }
         let deviceName = resolveDeviceDisplayName(deviceID: deviceID)
         let agentDisplay = SessionAgentIcon.displayName(for: session.agent)
         let resolvedColor = DevicePalette.resolve(deviceID: deviceID, customColorID: dev?.color).id
@@ -1447,6 +1471,13 @@ final class AppModel {
 
     func syncLiveActivity() {
         guard hasActiveWorkspace else { return }
+        let alertPrefs = LiveActivityAlertPreferences(
+            expandOnProgress: liveActivityExpandOnProgress,
+            notifyOnApproval: notifyOnApproval,
+            notifyOnComplete: notifyOnComplete,
+            notifyOnError: notifyOnError,
+            soundEnabled: notifySound
+        )
         liveActivity.sync(
             enabled: liveActivitiesEnabled,
             devices: devices,
@@ -1455,6 +1486,8 @@ final class AppModel {
             observedConversation: observedConversation,
             notifySharedActivity: notifySharedActivity,
             currentUserID: currentUser?.id,
+            alertPreferences: alertPrefs,
+            notifyOnlyWhenBackground: notifyOnlyWhenBackground,
             isSessionManuallyInterrupted: { [weak self] devID, sessID in
                 self?.interruptTracker.isRecentlyInterrupted(deviceID: devID, sessionID: sessID) ?? false
             }

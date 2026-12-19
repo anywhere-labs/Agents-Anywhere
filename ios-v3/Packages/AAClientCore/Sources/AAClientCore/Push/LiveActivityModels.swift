@@ -1016,6 +1016,196 @@ public enum LiveActivityLifecyclePlanner {
     }
 }
 
+public enum LiveActivityAlertSoundName {
+    /// Bundled 50 ms silent CAF audio at app bundle root (`aa-silent.caf`).
+    /// Used when expanding the Dynamic Island on Todo progress updates (or when notification sound is muted)
+    /// because ActivityKit `AlertConfiguration` / APNs `aps.alert` require a sound to trigger expansion.
+    public static let silent = "aa-silent.caf"
+}
+
+public enum LiveActivityAlertReason: String, Equatable, Hashable, Sendable {
+    case waitingApproval = "waiting_approval"
+    case completed
+    case error
+    case progress
+}
+
+public struct LiveActivityAlertDecision: Equatable, Hashable, Sendable {
+    public let reason: LiveActivityAlertReason
+    public let title: String
+    public let body: String
+    /// `true` plays the system default notification sound; `false` uses `LiveActivityAlertSoundName.silent`
+    /// so the Dynamic Island expands without ringing.
+    public let playsDefaultSound: Bool
+    public let targetDeviceID: String
+    public let targetSessionID: String?
+    public let targetEncrypted: Bool
+
+    public var soundFilename: String? {
+        playsDefaultSound ? nil : LiveActivityAlertSoundName.silent
+    }
+
+    public init(
+        reason: LiveActivityAlertReason,
+        title: String,
+        body: String,
+        playsDefaultSound: Bool,
+        targetDeviceID: String,
+        targetSessionID: String?,
+        targetEncrypted: Bool
+    ) {
+        self.reason = reason
+        self.title = title
+        self.body = body
+        self.playsDefaultSound = playsDefaultSound
+        self.targetDeviceID = targetDeviceID
+        self.targetSessionID = targetEncrypted ? nil : targetSessionID
+        self.targetEncrypted = targetEncrypted
+    }
+}
+
+public struct LiveActivityAlertPreferences: Equatable, Hashable, Sendable {
+    public var expandOnProgress: Bool
+    public var notifyOnApproval: Bool
+    public var notifyOnComplete: Bool
+    public var notifyOnError: Bool
+    public var soundEnabled: Bool
+    public var progressCooldownSeconds: TimeInterval
+
+    public init(
+        expandOnProgress: Bool = false,
+        notifyOnApproval: Bool = true,
+        notifyOnComplete: Bool = true,
+        notifyOnError: Bool = true,
+        soundEnabled: Bool = true,
+        progressCooldownSeconds: TimeInterval = 5.0
+    ) {
+        self.expandOnProgress = expandOnProgress
+        self.notifyOnApproval = notifyOnApproval
+        self.notifyOnComplete = notifyOnComplete
+        self.notifyOnError = notifyOnError
+        self.soundEnabled = soundEnabled
+        self.progressCooldownSeconds = max(0, progressCooldownSeconds)
+    }
+}
+
+public enum LiveActivityAlertPlanner {
+    /// Decides whether a Live Activity state transition should attach an `AlertConfiguration`
+    /// so iOS automatically expands the Dynamic Island (and replaces duplicate local banners):
+    ///
+    /// 1. `completed` / `error` transitions always expand (respecting `notifyOnComplete` / `notifyOnError`).
+    /// 2. Any visible row newly entering `waiting_approval` always expands (respecting `notifyOnApproval`).
+    /// 3. Running Todo counter advances (`todoDone` / `todoTotal` change, ignoring pure detail text tweaks)
+    ///    expand silently (`aa-silent.caf`) ONLY when `expandOnProgress` is enabled and cooldown elapsed.
+    /// 4. Strict E2EE redline: encrypted devices never include session title, agent name, or todo counts.
+    public static func evaluate(
+        previousState: SessionActivityState?,
+        nextState: SessionActivityState,
+        fallbackContext: SessionActivityStaticContext,
+        preferences: LiveActivityAlertPreferences,
+        nowEpoch: Double,
+        lastProgressAlertEpoch: Double?
+    ) -> LiveActivityAlertDecision? {
+        let nextRows = nextState.resolvedSessions(fallback: fallbackContext)
+        guard let primary = nextRows.first else { return nil }
+        let prevRows = previousState?.resolvedSessions(fallback: fallbackContext) ?? []
+        let prevByID = Dictionary(prevRows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+
+        // 1. Terminal completion / error transitions
+        if nextState.phase == .completed, previousState?.phase != .completed {
+            guard preferences.notifyOnComplete else { return nil }
+            let encrypted = primary.encrypted || nextState.encrypted
+            return LiveActivityAlertDecision(
+                reason: .completed,
+                title: encrypted ? "Agents Anywhere" : "回复已完成",
+                body: encrypted
+                    ? "加密设备有新动态，请打开应用查看。"
+                    : formatAlertBody(title: primary.title, deviceName: primary.deviceName),
+                playsDefaultSound: preferences.soundEnabled,
+                targetDeviceID: primary.deviceID,
+                targetSessionID: primary.sessionID,
+                targetEncrypted: encrypted
+            )
+        }
+
+        if nextState.phase == .error, previousState?.phase != .error {
+            guard preferences.notifyOnError else { return nil }
+            let encrypted = primary.encrypted || nextState.encrypted
+            return LiveActivityAlertDecision(
+                reason: .error,
+                title: encrypted ? "Agents Anywhere" : "运行出错",
+                body: encrypted
+                    ? "加密设备有新动态，请打开应用查看。"
+                    : formatAlertBody(title: primary.title, deviceName: primary.deviceName),
+                playsDefaultSound: preferences.soundEnabled,
+                targetDeviceID: primary.deviceID,
+                targetSessionID: primary.sessionID,
+                targetEncrypted: encrypted
+            )
+        }
+
+        // 2. Any visible row newly entering `.waitingApproval`
+        if preferences.notifyOnApproval,
+           let newlyWaiting = nextRows.first(where: { row in
+               row.phase == .waitingApproval && prevByID[row.id]?.phase != .waitingApproval
+           })
+        {
+            return LiveActivityAlertDecision(
+                reason: .waitingApproval,
+                title: newlyWaiting.encrypted ? "Agents Anywhere" : "等待审批",
+                body: newlyWaiting.encrypted
+                    ? "加密设备有新动态，请打开应用查看。"
+                    : formatAlertBody(title: newlyWaiting.title, deviceName: newlyWaiting.deviceName),
+                playsDefaultSound: preferences.soundEnabled,
+                targetDeviceID: newlyWaiting.deviceID,
+                targetSessionID: newlyWaiting.sessionID,
+                targetEncrypted: newlyWaiting.encrypted
+            )
+        }
+
+        // 3. Optional silent expansion on Todo counter progress (never rings, ignores detail-only tweaks)
+        guard preferences.expandOnProgress, previousState != nil else { return nil }
+        if let lastProgressAlertEpoch,
+           nowEpoch - lastProgressAlertEpoch < preferences.progressCooldownSeconds
+        {
+            return nil
+        }
+
+        if let progressedRow = nextRows.first(where: { row in
+            guard !row.encrypted, row.hasTodoProgress else { return false }
+            guard let prev = prevByID[row.id] else {
+                // Newly added row already carrying active todo counters
+                return row.todoTotal > 0
+            }
+            return row.todoDone != prev.todoDone || row.todoTotal != prev.todoTotal
+        }) {
+            let shortTitle = LiveActivityPrivacy.truncate(progressedRow.title, limit: 40)
+            let bodyText = progressedRow.detail
+                ?? (progressedRow.subtitleText.isEmpty ? "任务进度已更新" : progressedRow.subtitleText)
+            return LiveActivityAlertDecision(
+                reason: .progress,
+                title: "\(progressedRow.todoDone)/\(progressedRow.todoTotal) · \(shortTitle)",
+                body: bodyText,
+                playsDefaultSound: false,
+                targetDeviceID: progressedRow.deviceID,
+                targetSessionID: progressedRow.sessionID,
+                targetEncrypted: false
+            )
+        }
+
+        return nil
+    }
+
+    private static func formatAlertBody(title: String, deviceName: String) -> String {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanDevice = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanTitle.isEmpty && !cleanDevice.isEmpty {
+            return "\(cleanTitle) · \(cleanDevice)"
+        }
+        return !cleanTitle.isEmpty ? cleanTitle : cleanDevice
+    }
+}
+
 // MARK: - Server APNs Live Activity Registration Models (`PUT/DELETE /push/live-activity`)
 
 public struct PutLiveActivityTokenRequest: Encodable, Hashable, Sendable {
@@ -1034,6 +1224,12 @@ public struct PutLiveActivityTokenRequest: Encodable, Hashable, Sendable {
     public let todoDone: Int
     public let todoTotal: Int
     public let apnsEnvironment: String
+    /// Optional v3.x server hint: when `true`, APNs `progress` pushes include a silent `aps.alert` (`aa-silent.caf`).
+    public let expandOnProgress: Bool?
+    /// Optional v3.x server hint: when `true`, APNs `approval`/`activity`/`error` expand the island and skip duplicate banners on this `client_id`.
+    public let expandOnAlerts: Bool?
+    /// Optional v3.x server hint: respects the user's notification sound toggle when building APNs Live Activity alerts.
+    public let alertSoundEnabled: Bool?
 
     enum CodingKeys: String, CodingKey {
         case clientID = "client_id"
@@ -1051,6 +1247,9 @@ public struct PutLiveActivityTokenRequest: Encodable, Hashable, Sendable {
         case todoDone = "todo_done"
         case todoTotal = "todo_total"
         case apnsEnvironment = "apns_environment"
+        case expandOnProgress = "expand_on_progress"
+        case expandOnAlerts = "expand_on_alerts"
+        case alertSoundEnabled = "alert_sound_enabled"
     }
 
     public init(
@@ -1059,7 +1258,10 @@ public struct PutLiveActivityTokenRequest: Encodable, Hashable, Sendable {
         pushToken: String,
         context: SessionActivityStaticContext,
         state: SessionActivityState,
-        apnsEnvironment: String
+        apnsEnvironment: String,
+        expandOnProgress: Bool? = nil,
+        expandOnAlerts: Bool? = nil,
+        alertSoundEnabled: Bool? = nil
     ) {
         self.clientID = clientID
         self.activityID = activityID
@@ -1077,6 +1279,77 @@ public struct PutLiveActivityTokenRequest: Encodable, Hashable, Sendable {
         self.todoDone = context.encrypted ? 0 : state.todoDone
         self.todoTotal = context.encrypted ? 0 : state.todoTotal
         self.apnsEnvironment = apnsEnvironment
+        self.expandOnProgress = expandOnProgress
+        self.expandOnAlerts = expandOnAlerts
+        self.alertSoundEnabled = alertSoundEnabled
+    }
+
+    public var hasExtendedFields: Bool {
+        expandOnProgress != nil || expandOnAlerts != nil || alertSoundEnabled != nil
+    }
+
+    /// Returns a legacy-compatible copy omitting extended fields for older `server-v3` (`extra="forbid"`).
+    public func strippingExtendedFields() -> PutLiveActivityTokenRequest {
+        PutLiveActivityTokenRequest(
+            clientID: clientID,
+            activityID: activityID,
+            pushToken: pushToken,
+            deviceID: deviceID,
+            sessionID: sessionID,
+            encrypted: encrypted,
+            deviceName: deviceName,
+            deviceColor: deviceColor,
+            title: title,
+            agentID: agentID,
+            agentName: agentName,
+            startedAtEpoch: startedAtEpoch,
+            todoDone: todoDone,
+            todoTotal: todoTotal,
+            apnsEnvironment: apnsEnvironment,
+            expandOnProgress: nil,
+            expandOnAlerts: nil,
+            alertSoundEnabled: nil
+        )
+    }
+
+    private init(
+        clientID: String,
+        activityID: String,
+        pushToken: String,
+        deviceID: String,
+        sessionID: String?,
+        encrypted: Bool,
+        deviceName: String,
+        deviceColor: String?,
+        title: String?,
+        agentID: String?,
+        agentName: String?,
+        startedAtEpoch: Double,
+        todoDone: Int,
+        todoTotal: Int,
+        apnsEnvironment: String,
+        expandOnProgress: Bool?,
+        expandOnAlerts: Bool?,
+        alertSoundEnabled: Bool?
+    ) {
+        self.clientID = clientID
+        self.activityID = activityID
+        self.pushToken = pushToken
+        self.deviceID = deviceID
+        self.sessionID = sessionID
+        self.encrypted = encrypted
+        self.deviceName = deviceName
+        self.deviceColor = deviceColor
+        self.title = title
+        self.agentID = agentID
+        self.agentName = agentName
+        self.startedAtEpoch = startedAtEpoch
+        self.todoDone = todoDone
+        self.todoTotal = todoTotal
+        self.apnsEnvironment = apnsEnvironment
+        self.expandOnProgress = expandOnProgress
+        self.expandOnAlerts = expandOnAlerts
+        self.alertSoundEnabled = alertSoundEnabled
     }
 }
 
