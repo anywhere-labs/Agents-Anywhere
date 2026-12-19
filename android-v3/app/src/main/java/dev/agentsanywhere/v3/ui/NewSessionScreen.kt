@@ -57,6 +57,7 @@ import dev.agentsanywhere.v3.core.aap.AapSelection
 import dev.agentsanywhere.v3.core.aap.AapSelectionUpdate
 import dev.agentsanywhere.v3.core.auth.AuthState
 import dev.agentsanywhere.v3.core.composer.ComposerPlaceholderPolicy
+import dev.agentsanywhere.v3.core.composer.ComposerSelectionDiff
 import dev.agentsanywhere.v3.core.generated.FsEntry
 import dev.agentsanywhere.v3.core.generated.ListDevicesResponseDeviceRecord
 import dev.agentsanywhere.v3.core.lan.LanDeviceMeta
@@ -96,7 +97,6 @@ import dev.anywherelabs.uikit.iosSpring
 import dev.anywherelabs.uikit.pressable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonPrimitive
 
 private sealed interface NewSessionDirectoryChoice {
     data object NoProject : NewSessionDirectoryChoice
@@ -276,8 +276,10 @@ fun NewSessionScreen(
         }
     }
 
-    // Refresh inspect_context whenever device, agent, or directory changes
-    LaunchedEffect(selectedDeviceId, selectedAgentId, directoryChoice, isDeviceAccessible) {
+    // Refresh inspect_context whenever device, agent, directory, or a draft selection changes.
+    // Model changes can change the offered reasoning-effort levels; the old list must not stay
+    // attached to the newly selected model.
+    LaunchedEffect(selectedDeviceId, selectedAgentId, directoryChoice, isDeviceAccessible, draftSelections) {
         if (!isDeviceAccessible || selectedAgentId.isEmpty()) {
             contextSelections = emptyList()
             contextCommands = emptyList()
@@ -292,6 +294,13 @@ fun NewSessionScreen(
         if (resp != null) {
             contextSelections = resp.selections
             contextCommands = resp.commands
+            // Drop stale overrides that the refreshed option set no longer offers
+            // (for example, the previous model's Xhigh after switching to a model without it).
+            val draftPicks = draftSelections.mapValues { (_, update) -> update.toJsonElement() }
+            val kept = ComposerSelectionDiff.validPicks(resp.selections, draftPicks)
+            if (kept.size != draftSelections.size) {
+                draftSelections = draftSelections.filterKeys { it in kept }
+            }
         }
     }
 
@@ -314,15 +323,10 @@ fun NewSessionScreen(
     }
 
     val resolvedSelections = remember(contextSelections, draftSelections) {
-        if (draftSelections.isEmpty()) contextSelections
-        else contextSelections.map { sel ->
-            val upd = draftSelections[sel.id] ?: return@map sel
-            when (upd) {
-                is AapSelectionUpdate.Text -> sel.copy(value = JsonPrimitive(upd.value))
-                is AapSelectionUpdate.Toggle -> sel.copy(value = JsonPrimitive(upd.value))
-                is AapSelectionUpdate.Multi -> sel.copy(value = JsonPrimitive(upd.values.joinToString(",")))
-            }
-        }
+        ComposerSelectionDiff.withPicks(
+            contextSelections,
+            draftSelections.mapValues { (_, update) -> update.toJsonElement() },
+        )
     }
 
     val useCenteredComposer = when (state.composerPlacement) {

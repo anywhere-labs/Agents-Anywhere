@@ -315,6 +315,31 @@ object ComposerSelectionDiff {
             }
         }
 
+    /**
+     * Keep only draft picks that the current option set still offers. A model
+     * switch can change the offered reasoning levels; stale draft values must
+     * not remain selected or be sent as if they were still available.
+     */
+    fun validPicks(selections: List<AapSelection>, picks: Map<String, JsonElement>): Map<String, JsonElement> {
+        val byId = selections.associateBy { it.id }
+        return picks.filter { (id, picked) ->
+            val sel = byId[id] ?: return@filter false
+            val options = sel.options.orEmpty()
+            if (options.isEmpty()) return@filter true
+            when (sel.kind) {
+                "multi" -> {
+                    val arr = picked.asArr ?: return@filter false
+                    arr.all { value -> value.str?.let { s -> options.any { it.value == s } } == true }
+                }
+                "toggle" -> true
+                else -> {
+                    val value = picked.str ?: return@filter false
+                    options.any { it.value == value }
+                }
+            }
+        }
+    }
+
     fun changedPicks(
         baseline: List<AapSelection>,
         shown: List<AapSelection>,
