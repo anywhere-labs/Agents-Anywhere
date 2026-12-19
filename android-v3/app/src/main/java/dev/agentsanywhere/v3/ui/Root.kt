@@ -184,30 +184,33 @@ fun Root(
                 if (!state.canEnterWorkspace) {
                     SignInScreen(state = state, debugInitialSheet = debugDemoScreen)
                 } else {
-                    val drawerGestureAllowed = state.panelSheet == null &&
-                        state.complexWebSheet == null &&
-                        state.deviceSettingsRequest == null &&
-                        !state.settingsOpen &&
-                        !state.updateSheetOpen &&
-                        !state.sessionDetailsOpen &&
-                        !state.exportContextOpen &&
-                        !state.newConversationOpen &&
-                        !state.addLanDeviceSheetOpen &&
-                        state.sasPairingSheet == null &&
-                        state.shareAcceptToken == null &&
-                        state.renameSessionPrompt == null &&
-                        state.activeNormalFallbackDevice == null &&
-                        state.unpairConfirmDeviceId == null &&
-                        state.activeMenu == null &&
-                        state.activeOverlay == null &&
-                        !app.webPool.main.chromeModalOpen &&
-                        !app.webPool.main.canGoBack
+                    val drawerEdgeEnabled = !app.webPool.main.chromeModalOpen && !app.webPool.main.canGoBack
 
                     val stableSidebar = remember(state) { @Composable { Sidebar(state) } }
                     AdaptiveSplitShell(
                         open = state.drawerOpen,
                         splitSidebarOpen = state.splitSidebarOpen,
-                        gestureEnabled = drawerGestureAllowed,
+                        gestureEnabled = drawerEdgeEnabled,
+                        gestureAllowed = {
+                            state.panelSheet == null &&
+                                state.complexWebSheet == null &&
+                                state.deviceSettingsRequest == null &&
+                                !state.settingsOpen &&
+                                !state.updateSheetOpen &&
+                                !state.sessionDetailsOpen &&
+                                !state.exportContextOpen &&
+                                !state.newConversationOpen &&
+                                !state.addLanDeviceSheetOpen &&
+                                state.sasPairingSheet == null &&
+                                state.shareAcceptToken == null &&
+                                state.renameSessionPrompt == null &&
+                                state.activeNormalFallbackDevice == null &&
+                                state.unpairConfirmDeviceId == null &&
+                                state.activeMenu == null &&
+                                state.activeOverlay == null &&
+                                !app.webPool.main.chromeModalOpen &&
+                                !app.webPool.main.canGoBack
+                        },
                         isHorizontalScrollLocked = { downX, downY ->
                             app.webPool.main.isHorizontalGestureLockedAt(downX, downY)
                         },
@@ -530,66 +533,14 @@ fun Root(
                         }
                     }
 
-                    // Native Liquid Glass Sheets
-                    ConversationPanelSheet(state = state, panel = state.panelSheet)
-                    DeviceSettingsSheet(state = state, request = state.deviceSettingsRequest)
-                    SettingsSheet(state = state, glass = app.glass, visible = state.settingsOpen)
-                    SasPairingSheet(state = state, pairing = state.sasPairingSheet)
-                    ShareAcceptSheet(state = state, token = state.shareAcceptToken)
-                    val conv = state.destination as? PrimaryDestination.Conversation
-                    val convSummaryTitle = conv?.let { c ->
-                        state.mergedSessions.firstOrNull { it.deviceId == c.deviceId && it.id == c.sessionId }?.title
-                    }
-                    SessionDetailsSheet(
-                        visible = state.sessionDetailsOpen && conv != null,
-                        deviceName = conv?.deviceId?.let { state.resolveDeviceName(it) }.orEmpty(),
-                        sessionId = conv?.sessionId.orEmpty(),
-                        session = state.activeSession,
-                        summaryTitle = convSummaryTitle,
-                        onCopy = { label, value ->
-                            state.copyToClipboard(value)
-                            state.showToast("已复制$label", "success")
-                        },
-                        onDismiss = { state.sessionDetailsOpen = false },
-                    )
-                    ExportContextSheet(
-                        visible = state.exportContextOpen && conv != null,
-                        deviceId = conv?.deviceId,
-                        sessionId = conv?.sessionId,
-                        onExportRequest = { devId, sessId, maxTurns, filters ->
-                            state.exportSessionContext(devId, sessId, maxTurns, filters)
-                        },
-                        onHandoffNewSession = { state.handoffContextToNewSession(it) },
-                        onCopyMarkdown = {
-                            state.copyToClipboard(it.content)
-                            state.showToast("已复制上下文（约 ${it.estimatedTokens} tokens）", "success")
-                        },
-                        onShareFile = { state.shareExportArtifact(it, "text/markdown") },
-                        onDismiss = { state.exportContextOpen = false },
-                    )
-                    state.renameSessionPrompt?.let { (devId, sessId, curTitle) ->
-                        NativeRenameDialog(
-                            title = "重命名对话",
-                            initialValue = curTitle,
-                            onConfirm = { next ->
-                                state.renameSessionPrompt = null
-                                state.renameSession(devId, sessId, next)
-                            },
-                            onDismiss = { state.renameSessionPrompt = null },
-                        )
-                    }
+                    // Native Liquid Glass Sheets isolated in their own restartable scope so opening
+                    // or closing any sheet NEVER recomposes `Root`, `AdaptiveSplitShell`, or `Sidebar`.
+                    RootWorkspaceSheets(app = app)
                 }
 
-                    AppUpdateSheet(state = state, visible = state.updateSheetOpen)
-                    AddLanDeviceSheet(
-                        state = state,
-                        visible = state.addLanDeviceSheetOpen,
-                        initialUri = state.pendingLanPairingUri,
-                        fromSignIn = state.addLanFromSignIn,
-                        onDismiss = { state.closeAddLanDeviceSheet() },
-                    )
+                    RootGlobalSheets(app = app)
 
-                    // Root-level portal for all `AASheet` overlays (keeps bottom Composer/Queue layout rock-solid)
+                    // Root-level portal for all `ModalSheet` overlays (keeps bottom Composer/Queue layout rock-solid)
                     SheetPortalHost(sheetPortal)
                 }
 
@@ -600,12 +551,83 @@ fun Root(
                     LocalNestedGlass provides false,
                 ) {
                     ModalPortalHost(modalPortal)
-                    MenuHost(request = state.activeMenu, onDismiss = { state.activeMenu = null })
+                    RootFloatingMenuHost(app = app)
                     NativeOverlaysHost(state)
                 }
             }
         }
     }
+}
+
+@Composable
+private fun RootWorkspaceSheets(app: App) {
+    val state = app.state
+    ConversationPanelSheet(state = state, panel = state.panelSheet)
+    DeviceSettingsSheet(state = state, request = state.deviceSettingsRequest)
+    SettingsSheet(state = state, glass = app.glass, visible = state.settingsOpen)
+    SasPairingSheet(state = state, pairing = state.sasPairingSheet)
+    ShareAcceptSheet(state = state, token = state.shareAcceptToken)
+    val conv = state.destination as? PrimaryDestination.Conversation
+    val convSummaryTitle = conv?.let { c ->
+        state.mergedSessions.firstOrNull { it.deviceId == c.deviceId && it.id == c.sessionId }?.title
+    }
+    SessionDetailsSheet(
+        visible = state.sessionDetailsOpen && conv != null,
+        deviceName = conv?.deviceId?.let { state.resolveDeviceName(it) }.orEmpty(),
+        sessionId = conv?.sessionId.orEmpty(),
+        session = state.activeSession,
+        summaryTitle = convSummaryTitle,
+        onCopy = { label, value ->
+            state.copyToClipboard(value)
+            state.showToast("已复制$label", "success")
+        },
+        onDismiss = { state.sessionDetailsOpen = false },
+    )
+    ExportContextSheet(
+        visible = state.exportContextOpen && conv != null,
+        deviceId = conv?.deviceId,
+        sessionId = conv?.sessionId,
+        onExportRequest = { devId, sessId, maxTurns, filters ->
+            state.exportSessionContext(devId, sessId, maxTurns, filters)
+        },
+        onHandoffNewSession = { state.handoffContextToNewSession(it) },
+        onCopyMarkdown = {
+            state.copyToClipboard(it.content)
+            state.showToast("已复制上下文（约 ${it.estimatedTokens} tokens）", "success")
+        },
+        onShareFile = { state.shareExportArtifact(it, "text/markdown") },
+        onDismiss = { state.exportContextOpen = false },
+    )
+    state.renameSessionPrompt?.let { (devId, sessId, curTitle) ->
+        NativeRenameDialog(
+            title = "重命名对话",
+            initialValue = curTitle,
+            onConfirm = { next ->
+                state.renameSessionPrompt = null
+                state.renameSession(devId, sessId, next)
+            },
+            onDismiss = { state.renameSessionPrompt = null },
+        )
+    }
+}
+
+@Composable
+private fun RootGlobalSheets(app: App) {
+    val state = app.state
+    AppUpdateSheet(state = state, visible = state.updateSheetOpen)
+    AddLanDeviceSheet(
+        state = state,
+        visible = state.addLanDeviceSheetOpen,
+        initialUri = state.pendingLanPairingUri,
+        fromSignIn = state.addLanFromSignIn,
+        onDismiss = { state.closeAddLanDeviceSheet() },
+    )
+}
+
+@Composable
+private fun RootFloatingMenuHost(app: App) {
+    val state = app.state
+    MenuHost(request = state.activeMenu, onDismiss = { state.activeMenu = null })
 }
 
 private fun readAttachmentFromUri(context: Context, uri: Uri): LocalDraftAttachment? = runCatching {

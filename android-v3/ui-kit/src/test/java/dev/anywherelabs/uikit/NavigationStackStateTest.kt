@@ -49,5 +49,11 @@ class NavigationStackStateTest {
         assertEquals("subagent_detail", stack.current)
         assertEquals(2, stack.depth)
         assertEquals(listOf("root", "general", "subagent_detail"), stack.backStack)
+
+        // Idempotent reset matching current stack preserves exact entries without redundant mutation.
+        stack.reset("root", "general", "subagent_detail")
+        stack.reset(listOf("root", "general", "subagent_detail"))
+        assertEquals(listOf("root", "general", "subagent_detail"), stack.backStack)
+        assertEquals(2, stack.depth)
     }
 }

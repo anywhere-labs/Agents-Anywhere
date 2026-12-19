@@ -1388,6 +1388,7 @@ class AppState(
 
     fun signOut() {
         debugDemoActive = false
+        drawerOpen = false
         scope.launch {
             auth.clientId?.let { runCatching { pushCoordinator.unregister(it) } }
             auth.signOut()
@@ -3601,7 +3602,7 @@ class AppState(
 
     fun openDeviceSettings(deviceId: String, section: DeviceSettingsSection? = null) {
         activeMenu = null
-        drawerOpen = false
+        // Keep the sidebar drawer open behind the modal sheet (1:1 iOS `SidebarView.swift`).
         deviceSettingsRequest = DeviceSettingsRequest(deviceId = deviceId, initialSection = section)
     }
 

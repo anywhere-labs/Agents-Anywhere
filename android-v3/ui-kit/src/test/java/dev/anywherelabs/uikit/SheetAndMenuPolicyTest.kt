@@ -386,4 +386,70 @@ class SheetAndMenuPolicyTest {
             visibleTopOffsetBelowBottom >= -0.01f,
         )
     }
+
+    @Test
+    fun dropShadowGeometryRoutesRoundedControlsAndSheetsToFastHardwareRRectPath() {
+        // Uniform radii (circle, capsule, tablet sheet card, alerts, menus) -> single UniformRoundRect.
+        val uniform = DropShadowGeometry.classify(
+            widthPx = 660f,
+            heightPx = 740f,
+            radiiPx = floatArrayOf(84f, 84f, 84f, 84f),
+            blurRadiusPx = 63f,
+        )
+        assertEquals(DropShadowDrawMode.UniformRoundRect(84f), uniform)
+
+        // Phone `.large` sheet (`38dp` top corners, `0dp` bottom corners) -> TopRoundedBottomFlush.
+        val largePhone = DropShadowGeometry.classify(
+            widthPx = 1080f,
+            heightPx = 2251f,
+            radiiPx = floatArrayOf(100f, 100f, 0f, 0f),
+            blurRadiusPx = 52.5f,
+        )
+        assertEquals(DropShadowDrawMode.TopRoundedBottomFlush(100f), largePhone)
+
+        // Phone `.medium` floating sheet (`38dp` top, `42.3dp` bottom) -> seamless SplitTopBottomRoundRect.
+        val mediumPhone = DropShadowGeometry.classify(
+            widthPx = 1080f,
+            heightPx = 1260f,
+            radiiPx = floatArrayOf(100f, 100f, 111f, 111f),
+            blurRadiusPx = 52.5f,
+        )
+        assertEquals(DropShadowDrawMode.SplitTopBottomRoundRect(100f, 111f), mediumPhone)
+
+        // Asymmetric left-vs-right radii fall back cleanly to GenericPath.
+        val asymmetric = DropShadowGeometry.classify(
+            widthPx = 400f,
+            heightPx = 400f,
+            radiiPx = floatArrayOf(40f, 10f, 10f, 40f),
+            blurRadiusPx = 30f,
+        )
+        assertEquals(DropShadowDrawMode.GenericPath, asymmetric)
+    }
+
+    @Test
+    fun sheetPortalStateTracksContainsAndRemoveIdempotently() {
+        val portal = SheetPortalState()
+        val id = portal.nextEntryId()
+        val entry = SheetPortalEntry(
+            id = id,
+            visible = false,
+            onDismiss = {},
+            allowsLarge = true,
+            allowsMedium = false,
+            opaqueCanvas = false,
+            showGrabberHeader = true,
+            initialLarge = true,
+            tabletWide = true,
+            dismissible = true,
+            onDetentChanged = null,
+            content = {},
+        )
+        assertFalse(portal.contains(id))
+        portal.add(entry)
+        portal.add(entry)
+        assertTrue(portal.contains(id))
+        assertEquals(1, portal.entries.size)
+        portal.remove(id)
+        assertFalse(portal.contains(id))
+    }
 }

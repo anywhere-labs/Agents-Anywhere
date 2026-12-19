@@ -24,8 +24,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlin.math.roundToInt
 
 /**
@@ -69,11 +67,19 @@ class NavigationStackState<T>(initialPages: List<T>) {
 
     fun reset(pages: List<T>) {
         require(pages.isNotEmpty()) { "NavigationStackState.reset requires at least one root page." }
+        if (entries.size == pages.size && entries.indices.all { entries[it] == pages[it] }) return
         entries.clear()
         entries.addAll(pages)
     }
 
     fun reset(root: T, vararg pushed: T) {
+        val targetSize = 1 + pushed.size
+        if (entries.size == targetSize &&
+            entries[0] == root &&
+            pushed.indices.all { entries[it + 1] == pushed[it] }
+        ) {
+            return
+        }
         entries.clear()
         entries.add(root)
         entries.addAll(pushed)
@@ -151,15 +157,12 @@ fun <T> SheetNavigationStack(
     val fadeSpec = UIKitMotion.iosTween<Float>(200)
     val reducedFadeSpec = UIKitMotion.iosTween<Float>(UIKitMotion.reducedMotionFadeMs)
 
-    val navContentBackdrop = if (LocalGlassMode.current == GlassMode.Blur) rememberLayerBackdrop() else null
     val sheetFreeze = LocalBackdropFreeze.current
 
     Box(modifier.fillMaxSize()) {
         AnimatedContent(
             targetState = Pair(depth, currentPage),
-            modifier = Modifier
-                .fillMaxSize()
-                .let { if (navContentBackdrop != null) it.layerBackdrop(navContentBackdrop) else it },
+            modifier = Modifier.fillMaxSize(),
             transitionSpec = {
                 if (reducedMotion) {
                     ContentTransform(
@@ -201,8 +204,10 @@ fun <T> SheetNavigationStack(
             val corners = LocalSheetCornerMetrics.current
             val notifyDismissing = LocalSheetNotifyDismissing.current
             val hitBoxEdgeOffset = ((48.dp - UIKitMetrics.toolbarButtonDiameter) * 0.5f).coerceAtLeast(0.dp)
+            // Keep `LocalWebBackdrop` inherited (`null` inside `ModalSheet`) so pinned `[×]` and trailing
+            // glass controls use zero-FBO analytical `staticLiquidGlass` without recording a full-screen
+            // offscreen copy of the entire navigation stack on every open & animation frame.
             CompositionLocalProvider(
-                LocalWebBackdrop provides (navContentBackdrop ?: LocalWebBackdrop.current),
                 LocalBackdropFreeze provides sheetFreeze,
             ) {
                 if (trailingContent != null) {

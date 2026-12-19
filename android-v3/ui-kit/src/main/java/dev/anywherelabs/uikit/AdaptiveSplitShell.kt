@@ -26,6 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -171,6 +172,7 @@ fun AdaptiveSplitShell(
     open: Boolean,
     splitSidebarOpen: Boolean = true,
     gestureEnabled: Boolean = true,
+    gestureAllowed: (() -> Boolean)? = null,
     isHorizontalScrollLocked: (downX: Float, downY: Float) -> Boolean = { _, _ -> false },
     isUnfoldedPosture: Boolean = false,
     onOpenChange: (Boolean) -> Unit,
@@ -181,8 +183,9 @@ fun AdaptiveSplitShell(
     val c = UIKit.colors
     val dark = LocalDark.current
     val currentIsHorizontalScrollLocked by rememberUpdatedState(isHorizontalScrollLocked)
+    val currentGestureAllowed by rememberUpdatedState(gestureAllowed)
+    val overlayCount = LocalOverlayCount.current
     BoxWithConstraints(Modifier.fillMaxSize().background(c.background)) {
-        val overlayCovering = (LocalOverlayCount.current?.value ?: 0) > 0
         val isExpandedLayout = maxWidth >= 840.dp || (isUnfoldedPosture && maxWidth >= 600.dp)
         val density = LocalDensity.current
         val spring = remember {
@@ -210,11 +213,14 @@ fun AdaptiveSplitShell(
             val splitSliding by remember {
                 derivedStateOf { splitProgress.value > 0.002f && splitProgress.value < 0.998f }
             }
-            val spinnersActive by remember(overlayCovering) {
-                derivedStateOf { !overlayCovering && splitProgress.value > 0.98f }
-            }
-            LaunchedEffect(splitSliding, overlayCovering) {
-                splitBackdropFreeze.frozen = splitSliding || overlayCovering
+            LaunchedEffect(overlayCount) {
+                snapshotFlow {
+                    val sliding = splitProgress.value > 0.002f && splitProgress.value < 0.998f
+                    val covering = (overlayCount?.value ?: 0) > 0
+                    sliding || covering
+                }.collect { frozen ->
+                    splitBackdropFreeze.frozen = frozen
+                }
             }
             LaunchedEffect(showSplitSidebar) {
                 if (showSplitSidebar) splitBackdropFreeze.openEpoch++
@@ -235,8 +241,9 @@ fun AdaptiveSplitShell(
                     .pointerInput(tabletEdgeWidthPx, tabletSlop) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            val allowSplit = currentSplitEdgeGestureEnabled && (currentGestureAllowed?.invoke() ?: true)
                             if (!SidebarDrawerGesturePolicy.canStartEdgeOpen(
-                                    gestureEnabled = currentSplitEdgeGestureEnabled,
+                                    gestureEnabled = allowSplit,
                                     downX = down.position.x,
                                     edgeWidthPx = tabletEdgeWidthPx,
                                 )
@@ -273,8 +280,10 @@ fun AdaptiveSplitShell(
             ) {
                 Row(Modifier.fillMaxSize()) {
                     if (showSplitSidebar) {
+                        SpinnersActiveScope(
+                            activeProvider = { (overlayCount?.value ?: 0) == 0 && splitProgress.value > 0.98f },
+                        ) {
                         CompositionLocalProvider(
-                            LocalSpinnersActive provides spinnersActive,
                             LocalSidebarSurface provides tabletSurface,
                             LocalIsSidebarBackdropScope provides true,
                         ) {
@@ -309,9 +318,12 @@ fun AdaptiveSplitShell(
                                 }
                             }
                         }
+                        }
                     }
                     Box(Modifier.weight(1f).fillMaxHeight().background(c.background)) {
-                        CompositionLocalProvider(LocalSpinnersActive provides (!splitSliding && !overlayCovering)) {
+                        SpinnersActiveScope(
+                            activeProvider = { !splitSliding && (overlayCount?.value ?: 0) == 0 },
+                        ) {
                             content(true)
                         }
                     }
@@ -369,8 +381,14 @@ fun AdaptiveSplitShell(
         val drawerSettledOpen by remember {
             derivedStateOf { !dragging && progress.value > 0.98f }
         }
-        LaunchedEffect(drawerSliding, overlayCovering) {
-            backdropFreeze.frozen = drawerSliding || overlayCovering
+        LaunchedEffect(overlayCount) {
+            snapshotFlow {
+                val sliding = dragging || (progress.value > 0.001f && progress.value < 0.999f)
+                val covering = (overlayCount?.value ?: 0) > 0
+                sliding || covering
+            }.collect { frozen ->
+                backdropFreeze.frozen = frozen
+            }
         }
         LaunchedEffect(drawerVisible) {
             if (drawerVisible) {
@@ -441,7 +459,7 @@ fun AdaptiveSplitShell(
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                 val startP = progress.value.coerceIn(0f, 1f)
                 val isOpenNow = currentOpen
-                val allowGesture = currentGestureEnabled
+                val allowGesture = currentGestureEnabled && (currentGestureAllowed?.invoke() ?: true)
                 val splitX = revealPx * startP
 
                 val mode = when {
@@ -609,8 +627,10 @@ fun AdaptiveSplitShell(
         CompositionLocalProvider(LocalBackdropFreeze provides backdropFreeze) {
         Box(Modifier.fillMaxSize().then(rootGestureModifier)) {
             // 1. Sidebar layer underneath — pauses spinners while sliding/closed and reuses frozen VRAM backdrop.
+            SpinnersActiveScope(
+                activeProvider = { drawerSettledOpen && (overlayCount?.value ?: 0) == 0 },
+            ) {
             CompositionLocalProvider(
-                LocalSpinnersActive provides (drawerSettledOpen && !overlayCovering),
                 LocalSidebarSurface provides phoneSurface,
                 LocalIsSidebarBackdropScope provides true,
             ) {
@@ -638,6 +658,7 @@ fun AdaptiveSplitShell(
                             .background(c.background),
                     )
                 }
+            }
             }
 
             // 2. Zero-allocation C¹-continuous rounded-corner shadow hugging the card's exact
@@ -672,7 +693,9 @@ fun AdaptiveSplitShell(
                     }
                     .background(UIKit.colors.background),
             ) {
-                CompositionLocalProvider(LocalSpinnersActive provides (!drawerSliding && !overlayCovering)) {
+                SpinnersActiveScope(
+                    activeProvider = { !drawerSliding && (overlayCount?.value ?: 0) == 0 },
+                ) {
                     content(false)
                 }
                 if (drawerVisible) {
@@ -819,4 +842,18 @@ private class DrawerCornerBrushCache {
         }.toTypedArray()
         return Brush.radialGradient(colorStops = stops, center = center, radius = totalR)
     }
+}
+
+/**
+ * Isolates `LocalOverlayCount` / `LocalSpinnersActive` updates into a dedicated restartable scope
+ * so opening or closing a [ModalSheet] never recomposes [AdaptiveSplitShell] or its children.
+ */
+@Composable
+private fun SpinnersActiveScope(
+    activeProvider: () -> Boolean,
+    content: @Composable () -> Unit,
+) {
+    val latestProvider by rememberUpdatedState(activeProvider)
+    val active by remember { derivedStateOf { latestProvider() } }
+    CompositionLocalProvider(LocalSpinnersActive provides active, content = content)
 }
