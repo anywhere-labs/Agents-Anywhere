@@ -4,6 +4,14 @@
 <dict>
 	<key>AADisplayVersion</key>
 	<string>3.0.0-beta.11</string>
+	<key>AAAppChannel</key>
+	<string>$(AA_APP_CHANNEL)</string>
+	<key>AAURLScheme</key>
+	<string>$(AA_URL_SCHEME)</string>
+	<key>AAAppGroupIdentifier</key>
+	<string>$(AA_APP_GROUP_ID)</string>
+	<key>AADefaultServerURL</key>
+	<string>$(AA_DEFAULT_SERVER_URL)</string>
 	<key>UILaunchScreen</key>
 	<dict>
 		<key>UIColorName</key>
@@ -28,6 +36,7 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_agents-anywhere._tcp</string>
+		<string>_agents-anywhere-alpha._tcp</string>
 	</array>
 	<key>CFBundleURLTypes</key>
 	<array>
@@ -36,7 +45,7 @@
 			<string>$(PRODUCT_BUNDLE_IDENTIFIER).auth</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>agents-anywhere</string>
+				<string>$(AA_URL_SCHEME)</string>
 			</array>
 		</dict>
 		<dict>

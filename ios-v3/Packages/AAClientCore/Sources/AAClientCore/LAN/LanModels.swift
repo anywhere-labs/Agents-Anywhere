@@ -6,7 +6,9 @@ import Foundation
 public enum LanConstants {
     public static let defaultPort = 17420
     public static let protocolVersion = 1
-    public static let mdnsServiceType = "_agents-anywhere._tcp"
+    public static var mdnsServiceType: String {
+        AppChannelConfig.current.lanBonjourServiceType
+    }
     public static let tunnelProofDomain = "aa-lan-tunnel-v1\0"
     public static let defaultProbeTimeoutMs = 2_500
     public static let happyEyeballsStaggerMs = 250

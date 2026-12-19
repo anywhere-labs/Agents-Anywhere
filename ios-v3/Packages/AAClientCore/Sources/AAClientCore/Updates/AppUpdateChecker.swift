@@ -255,6 +255,7 @@ public actor AppUpdateChecker {
     private let fetchAtom: FetchAtomHandler
     private let now: Clock
     private let periodicInterval: TimeInterval
+    private let alphaOnly: Bool
 
     private var state: AppUpdateState
     private var cachedEntries: [GitHubReleaseEntry] = []
@@ -267,6 +268,7 @@ public actor AppUpdateChecker {
         atomFeedURL: URL = AppUpdateChecker.defaultAtomFeedURL,
         preferences: any AppUpdatePreferencesStore = UserDefaultsAppUpdatePreferencesStore(),
         periodicInterval: TimeInterval = AppUpdateChecker.defaultPeriodicInterval,
+        alphaOnly: Bool = AppChannelConfig.current.isAlpha,
         now: @escaping Clock = Date.init,
         fetchAtom: FetchAtomHandler? = nil
     ) {
@@ -275,10 +277,13 @@ public actor AppUpdateChecker {
         self.atomFeedURL = atomFeedURL
         self.preferences = preferences
         self.periodicInterval = periodicInterval
+        self.alphaOnly = alphaOnly
         self.now = now
         self.fetchAtom = fetchAtom ?? Self.defaultFetchAtom
 
-        let defaultPrerelease = preferences.loadAllowPrerelease() ?? UpdateVersion.isPrerelease(trimmedVersion)
+        let defaultPrerelease = alphaOnly
+            ? true
+            : (preferences.loadAllowPrerelease() ?? UpdateVersion.isPrerelease(trimmedVersion))
         let ignored = preferences.loadIgnoredVersions()
         let lastChecked = preferences.loadLastCheckedAt()
         self.state = AppUpdateState(
@@ -426,14 +431,25 @@ public actor AppUpdateChecker {
         return state
     }
 
+    /// Returns true when `version` belongs strictly to the Alpha prerelease channel (`-alpha` / `-alpha.N`).
+    public static func isAlphaRelease(_ version: String) -> Bool {
+        UpdateVersion.prereleaseChannel(of: version) == AppChannelConfig.alphaChannel
+    }
+
     /// Picks the highest-version eligible release strictly greater than `currentVersion`.
+    /// When `alphaOnly` is true (Alpha iOS channel), only `-alpha.*` tags are considered so
+    /// Alpha builds never prompt users to cross-install Beta or Stable releases.
     public static func selectLatestEligibleRelease(
         from entries: [GitHubReleaseEntry],
         currentVersion: String,
-        allowPrerelease: Bool
+        allowPrerelease: Bool,
+        alphaOnly: Bool = AppChannelConfig.current.isAlpha
     ) -> GitHubReleaseEntry? {
         let eligible = entries.filter { entry in
-            allowPrerelease || !UpdateVersion.isPrerelease(entry.version)
+            if alphaOnly {
+                return isAlphaRelease(entry.version)
+            }
+            return allowPrerelease || !UpdateVersion.isPrerelease(entry.version)
         }
         let sorted = eligible.sorted { lhs, rhs in
             (UpdateVersion.compare(lhs.version, rhs.version) ?? 0) > 0
@@ -533,14 +549,16 @@ public actor AppUpdateChecker {
             return Self.selectLatestEligibleRelease(
                 from: cachedEntries,
                 currentVersion: currentVersion,
-                allowPrerelease: state.allowPrerelease
+                allowPrerelease: state.allowPrerelease,
+                alphaOnly: alphaOnly
             )
         }
         guard let candidate else { return nil }
         return Self.selectLatestEligibleRelease(
             from: [candidate],
             currentVersion: currentVersion,
-            allowPrerelease: state.allowPrerelease
+            allowPrerelease: state.allowPrerelease,
+            alphaOnly: alphaOnly
         )
     }
 
@@ -585,7 +603,8 @@ public actor AppUpdateChecker {
         if let newest = Self.selectLatestEligibleRelease(
             from: entries,
             currentVersion: currentVersion,
-            allowPrerelease: allowPrerelease
+            allowPrerelease: allowPrerelease,
+            alphaOnly: alphaOnly
         ) {
             let key = Self.normalizedVersionKey(newest.version)
             var nextIgnored = ignoredVersions

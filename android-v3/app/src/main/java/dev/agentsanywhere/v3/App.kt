@@ -8,6 +8,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import dev.agentsanywhere.v3.bridge.WebViewPool
+import dev.agentsanywhere.v3.core.AppChannelConfig
 import dev.agentsanywhere.v3.design.initUiFonts
 import dev.agentsanywhere.v3.platform.AAGlassConfigStore
 import dev.agentsanywhere.v3.push.NotificationChannels
@@ -30,6 +31,7 @@ class App : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        configureChannelIdentity()
         // Pre-bind single-copy MiSans VF font family from assets/fonts/ before frame 1.
         initUiFonts(this)
         // Warm AGSL SkSL compiler paths asynchronously before the first glass surface draws.
@@ -77,6 +79,18 @@ class App : Application() {
         super.onTrimMemory(level)
         if (level >= TRIM_MEMORY_UI_HIDDEN && state.panelSheet == null && state.complexWebSheet == null && state.deviceSettingsRequest == null) {
             webPool.evictSheetNow()
+        }
+    }
+
+    companion object {
+        internal fun configureChannelIdentity() {
+            AppChannelConfig.configure(
+                channel = BuildConfig.AA_APP_CHANNEL,
+                appName = BuildConfig.AA_APP_NAME,
+                urlScheme = BuildConfig.AA_URL_SCHEME,
+                defaultServerUrl = BuildConfig.AA_DEFAULT_SERVER_URL,
+                lanServiceType = BuildConfig.AA_LAN_SERVICE_TYPE,
+            )
         }
     }
 }

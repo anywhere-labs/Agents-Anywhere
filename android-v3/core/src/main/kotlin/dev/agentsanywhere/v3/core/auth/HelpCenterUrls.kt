@@ -17,9 +17,20 @@ object HelpCenterUrls {
     private const val CONTROL_API_SUFFIX = "/api/control"
     private const val HELP_PATH = "/help"
 
-    fun resolveWebOrigin(serverUrl: String?, webOrigin: String? = null): String {
+    val defaultCloudWebOrigin: String
+        get() = dev.agentsanywhere.v3.core.AppChannelConfig.current.defaultCloudWebOrigin
+
+    val defaultCloudHelpUrl: String
+        get() = "$defaultCloudWebOrigin$HELP_PATH"
+
+    fun resolveWebOrigin(
+        serverUrl: String?,
+        webOrigin: String? = null,
+        fallbackCloudOrigin: String = defaultCloudWebOrigin,
+    ): String {
         normalizeBaseUrl(webOrigin, stripControlSuffix = false)?.let { return it }
         normalizeBaseUrl(serverUrl, stripControlSuffix = true)?.let { return it }
+        normalizeBaseUrl(fallbackCloudOrigin, stripControlSuffix = true)?.let { return it }
         return DEFAULT_CLOUD_WEB_ORIGIN
     }
 
@@ -33,8 +44,17 @@ object HelpCenterUrls {
         return parts.joinToString("/")
     }
 
-    fun resolveHelpUrl(serverUrl: String?, webOrigin: String? = null, slug: String? = null): String {
-        val base = resolveWebOrigin(serverUrl = serverUrl, webOrigin = webOrigin)
+    fun resolveHelpUrl(
+        serverUrl: String?,
+        webOrigin: String? = null,
+        slug: String? = null,
+        fallbackCloudOrigin: String = defaultCloudWebOrigin,
+    ): String {
+        val base = resolveWebOrigin(
+            serverUrl = serverUrl,
+            webOrigin = webOrigin,
+            fallbackCloudOrigin = fallbackCloudOrigin,
+        )
         val root = if (base.endsWith(HELP_PATH, ignoreCase = true)) base else "$base$HELP_PATH"
         val validSlug = validateHelpSlug(slug) ?: return root
         return "$root/$validSlug"

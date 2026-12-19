@@ -635,8 +635,14 @@ final class AppModel {
         let liveActivity = LiveActivityCoordinator(auth: auth, eventDedup: notificationDedup)
         let currentVersion = Self.currentAppVersion
         let updatePrefs = UserDefaultsAppUpdatePreferencesStore()
-        let updateChecker = AppUpdateChecker(currentVersion: currentVersion, preferences: updatePrefs)
-        let initialAllowPrerelease = updatePrefs.loadAllowPrerelease() ?? UpdateVersion.isPrerelease(currentVersion)
+        let updateChecker = AppUpdateChecker(
+            currentVersion: currentVersion,
+            preferences: updatePrefs,
+            alphaOnly: AppChannelConfig.current.isAlpha
+        )
+        let initialAllowPrerelease = AppChannelConfig.current.isAlpha
+            ? true
+            : (updatePrefs.loadAllowPrerelease() ?? UpdateVersion.isPrerelease(currentVersion))
         let initialUpdateState = AppUpdateState(
             currentVersion: currentVersion,
             status: .idle,
@@ -802,8 +808,9 @@ final class AppModel {
 
     func applyDebugUpdatePreview(version: String, openSheet: Bool = false) {
         debugPinnedUpdatePreview = true
+        let appDisplayName = AppChannelConfig.current.displayName
         let sampleHTML = """
-        <h2>Agents Anywhere v\(version)</h2>
+        <h2>\(appDisplayName) v\(version)</h2>
         <h3>主要更新</h3>
         <ul>
           <li><strong>应用内更新提醒</strong>：自动检测 GitHub Releases 新版本，侧边栏底部账号右侧安静提示并支持查看完整更新说明。</li>
@@ -818,7 +825,7 @@ final class AppModel {
         let release = GitHubReleaseEntry(
             tag: tag,
             version: version.hasPrefix("v") ? String(version.dropFirst()) : version,
-            title: "Agents Anywhere \(tag)",
+            title: "\(appDisplayName) \(tag)",
             htmlURL: URL(string: "https://github.com/anywhere-labs/Agents-Anywhere/releases/tag/\(tag)")!,
             releaseDate: "2026-12-15T08:00:00Z",
             releaseNotes: cleaned.markdown,
