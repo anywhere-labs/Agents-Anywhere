@@ -151,6 +151,7 @@
 
 ### Codex 与 Claude
 
+- 修复 macOS 上 Codex 来自 ChatGPT 桌面端或 Codex 应用自带 CLI 时「一键更新」必定失败的问题：这类由桌面端管理的安装不再提供一键更新并改为提示在对应应用中更新，更新失败时也会直接显示命令输出的首行原因，而不再只显示退出码。（[#1240](https://github.com/anywhere-labs/Agents-Anywhere/pull/1240)）
 - 修复 Codex 对话列表只显示当前激活供应商下的对话、缺少其他供应商历史对话的问题：现列出 Codex 全部供应商的未归档历史对话；当某条历史对话绑定的供应商当前未在 Codex 中配置时，与 Codex 桌面版一致保持只读浏览并锁定输入框，同时在 Web、Desktop、iOS 与 Android 提供交互选择 Codex 当前已启用的供应商基于原历史创建续聊。（[#1205](https://github.com/anywhere-labs/Agents-Anywhere/pull/1205)）
 - 修复为 Codex 应用模型网关配置后原有 ChatGPT 登录状态消失的问题：本机已有 Codex 登录态时写入配置不再使其退出登录，请求仍使用所选模型配置的密钥，未登录设备则仍可免登录直接使用。
 - Codex 新对话首轮成功后默认额外调用一次当前模型生成标题，保留手动命名，可在工作设备的「Codex › 通用」中关闭「自动生成对话标题」。（[#1074](https://github.com/anywhere-labs/Agents-Anywhere/pull/1074)）
@@ -220,6 +221,7 @@
 
 ### Web 与 Desktop 界面
 
+- 设备页与 Agent 设置中的更新失败提示现在会直接展示更新命令输出的首行原因（例如 `Could not detect the Codex installation method…`），完整输出仍可在更新日志中展开查看；由 ChatGPT 桌面端或 Codex 应用管理的内置 Agent 会显示对应的更新指引，不再出现必定失败的更新按钮。（[#1240](https://github.com/anywhere-labs/Agents-Anywhere/pull/1240)）
 - 打磨设备页（「概览」「终端」「文件与 Git」「预览」）及对话首屏加载体验：统一「终端」为无套娃单卡双栏布局、收窄「终端」与「文件与 Git」默认左侧栏宽度并支持分隔线拖拽调宽及全屏模式（全屏时可继续收起侧边栏并通过顶栏右上角按钮退出全屏）；将「预览」整合为按端口排序的统一开关列表（开关旁直达预览链接，手动添加与端口范围收进弹窗）；消除设备「概览」Agent 列表从缓存到加载完成的行高跳动；对话加载新增骨架屏并先预拉超过一页再一次性贴底显示，Web / Desktop 上滑历史消息改为松手且速度归零后再插入（顶部提示「松手加载更多」），同时修复切换对话导致原对话草稿附件与预览缩略图失效的问题。（[#1227](https://github.com/anywhere-labs/Agents-Anywhere/pull/1227)）
 - 修复 Markdown 预览与对话中中文/Unicode 页内锚点（`#标题`）、无 `href` 的 HTML 锚点标签（`<a id="...">`）与原生 HTML 相对/本地链接被误拦截显示 `[blocked]` 的问题，支持渲染 ```` ```carousel ```` 轮播代码块（含切换与一键展开全部），并在点击远程设备对话或 Markdown 中的 `localhost` / `127.0.0.1` 链接且服务端已开启端口预览时，弹窗询问一键开启私密端口转发并默认在右侧工作区浏览器打开（移动端直接跳转外部浏览器）。（[#1226](https://github.com/anywhere-labs/Agents-Anywhere/pull/1226)）
 - 修复对话输入框未能应用连续圆角（`superellipse`）且圆角半径被压缩导致右下角发送按钮与外框不同心的问题：恢复多行富文本输入框的连续圆角曲率，并按发送按钮尺寸与内边距精确校准外框圆角，使其在支持连续圆角与不支持的浏览器上均呈现同心贴合效果。（[#1224](https://github.com/anywhere-labs/Agents-Anywhere/pull/1224)）
