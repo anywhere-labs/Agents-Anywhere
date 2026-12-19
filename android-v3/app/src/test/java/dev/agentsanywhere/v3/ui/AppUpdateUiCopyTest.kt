@@ -35,5 +35,34 @@ class AppUpdateUiCopyTest {
         assertFalse(heroSubtitle.contains("SHA"))
         assertFalse(unavailable.hasVerifiedDirectApk)
         assertFalse(unavailable.showsSidebarIndicator)
+        assertFalse(shouldShowIgnoreUpdateAction(unavailable))
+    }
+
+    @Test
+    fun ignoreActionTracksLiveIgnoredVersionConsistentlyAcrossStatuses() {
+        val available = AppUpdateState(
+            currentVersion = "3.0.0-beta.11",
+            channel = InstallChannel.DIRECT_APK,
+            status = AppUpdateStatus.AVAILABLE,
+            latestVersion = "3.0.0-beta.12",
+            latestTag = "v3.0.0-beta.12",
+            apkUrl = "https://example.com/beta12.apk",
+            expectedSha256 = "a".repeat(64),
+        )
+        assertTrue(shouldShowIgnoreUpdateAction(available))
+
+        val availableIgnored = available.copy(ignoredVersion = "3.0.0-beta.12")
+        assertTrue(availableIgnored.isIgnored)
+        assertFalse(availableIgnored.showsSidebarIndicator)
+        assertFalse(shouldShowIgnoreUpdateAction(availableIgnored))
+
+        // Normalized comparison also handles optional `v` prefix cleanly
+        val availableIgnoredWithV = available.copy(ignoredVersion = "v3.0.0-beta.12")
+        assertTrue(availableIgnoredWithV.isIgnored)
+        assertFalse(shouldShowIgnoreUpdateAction(availableIgnoredWithV))
+
+        val errorUnignored = available.copy(status = AppUpdateStatus.ERROR, errorMessage = "network")
+        assertTrue(shouldShowIgnoreUpdateAction(errorUnignored))
+        assertFalse(shouldShowIgnoreUpdateAction(errorUnignored.copy(ignoredVersion = "3.0.0-beta.12")))
     }
 }

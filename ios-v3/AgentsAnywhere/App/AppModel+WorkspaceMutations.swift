@@ -67,18 +67,21 @@ extension AppModel {
                 }
                 return updated
             }
-            projectsStore.commitMutation(
+            guard projectsStore.commitMutation(
                 token,
                 updatedRecord: ProjectsListResponseProjectRecord(projectRecord: reordered)
-            )
+            ) else {
+                return
+            }
             syncDeviceProjectsFromStore(deviceID: devID)
             if shouldSetManual {
                 deviceSortModes[devID] = .manual
             }
             await refreshDeviceProjects(deviceID: devID)
         } catch {
-            projectsStore.rollbackMutation(token)
-            syncDeviceProjectsFromStore(deviceID: devID)
+            if projectsStore.rollbackMutation(token) {
+                syncDeviceProjectsFromStore(deviceID: devID)
+            }
             throw error
         }
     }
@@ -312,16 +315,18 @@ extension AppModel {
             let created = try await tunnels.withDeviceClient(for: deviceID) { client in
                 try await client.ensureProject(cwd: cwd, name: name)
             }
-            projectsStore.commitMutation(
+            if projectsStore.commitMutation(
                 token,
                 updatedRecord: ProjectsListResponseProjectRecord(projectRecord: created)
-            )
-            syncDeviceProjectsFromStore(deviceID: deviceID)
-            await refreshDeviceProjects(deviceID: deviceID)
+            ) {
+                syncDeviceProjectsFromStore(deviceID: deviceID)
+                await refreshDeviceProjects(deviceID: deviceID)
+            }
             return created
         } catch {
-            projectsStore.rollbackMutation(token)
-            syncDeviceProjectsFromStore(deviceID: deviceID)
+            if projectsStore.rollbackMutation(token) {
+                syncDeviceProjectsFromStore(deviceID: deviceID)
+            }
             throw error
         }
     }
@@ -345,15 +350,17 @@ extension AppModel {
             let updated = try await tunnels.withDeviceClient(for: deviceID) { client in
                 try await client.updateProject(id: projectID, name: name, pinned: pinned, archived: archived)
             }
-            projectsStore.commitMutation(
+            if projectsStore.commitMutation(
                 token,
                 updatedRecord: ProjectsListResponseProjectRecord(projectRecord: updated)
-            )
-            syncDeviceProjectsFromStore(deviceID: deviceID)
-            await refreshDeviceProjects(deviceID: deviceID)
+            ) {
+                syncDeviceProjectsFromStore(deviceID: deviceID)
+                await refreshDeviceProjects(deviceID: deviceID)
+            }
         } catch {
-            projectsStore.rollbackMutation(token)
-            syncDeviceProjectsFromStore(deviceID: deviceID)
+            if projectsStore.rollbackMutation(token) {
+                syncDeviceProjectsFromStore(deviceID: deviceID)
+            }
             throw error
         }
     }
@@ -365,12 +372,14 @@ extension AppModel {
             _ = try await tunnels.withDeviceClient(for: deviceID) { client in
                 try await client.deleteProject(id: projectID)
             }
-            projectsStore.commitMutation(token)
-            syncDeviceProjectsFromStore(deviceID: deviceID)
-            await refreshDeviceProjects(deviceID: deviceID)
+            if projectsStore.commitMutation(token) {
+                syncDeviceProjectsFromStore(deviceID: deviceID)
+                await refreshDeviceProjects(deviceID: deviceID)
+            }
         } catch {
-            projectsStore.rollbackMutation(token)
-            syncDeviceProjectsFromStore(deviceID: deviceID)
+            if projectsStore.rollbackMutation(token) {
+                syncDeviceProjectsFromStore(deviceID: deviceID)
+            }
             throw error
         }
     }

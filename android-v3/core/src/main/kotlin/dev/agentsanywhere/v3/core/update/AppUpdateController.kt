@@ -22,6 +22,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 sealed interface ApkSignatureVerdict {
     data object Valid : ApkSignatureVerdict
@@ -67,6 +68,7 @@ class AppUpdateController(
 
     @Volatile
     private var pendingManualFeedback: Boolean = false
+    private val inFlightNewlyIgnoredVersions: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     val isCheckActive: Boolean get() = checkJob?.isActive == true
     val isDownloadActive: Boolean get() = downloadJob?.isActive == true
@@ -90,6 +92,7 @@ class AppUpdateController(
         downloadJob?.cancel()
         downloadJob = null
         pendingManualFeedback = false
+        inFlightNewlyIgnoredVersions.clear()
         publishState(next)
     }
 
@@ -110,6 +113,8 @@ class AppUpdateController(
             if (!forceRestart) {
                 if (manual) {
                     pendingManualFeedback = true
+                    // A newer explicit manual check supersedes earlier ignores for this flight.
+                    inFlightNewlyIgnoredVersions.clear()
                 }
                 return
             }
@@ -119,11 +124,18 @@ class AppUpdateController(
         }
 
         val previousState = cur
-        if (manual || (cur.status != AppUpdateStatus.READY && cur.status != AppUpdateStatus.AVAILABLE)) {
+        if (
+            manual || (
+                cur.status != AppUpdateStatus.READY &&
+                    cur.status != AppUpdateStatus.AVAILABLE &&
+                    cur.status != AppUpdateStatus.PACKAGE_UNAVAILABLE
+            )
+        ) {
             publishState(cur.copy(status = AppUpdateStatus.CHECKING, errorMessage = null))
         }
 
         val myCheckGen = ++checkGeneration
+        inFlightNewlyIgnoredVersions.clear()
         val requestedAllowPre = state.allowPrerelease
         val directApk = state.supportsInAppApkUpdate
         val currentVersion = state.currentVersion
@@ -166,6 +178,8 @@ class AppUpdateController(
                     is UpdateCheckResult.PackageUnavailable -> {
                         val entry = result.candidate.entry
                         if (!isCandidateEligible(entry.version, state.allowPrerelease)) return@launch
+                        val ignoredMidFlight =
+                            AppUpdateState.normalizedVersionKey(entry.version) in inFlightNewlyIgnoredVersions
                         publishState(
                             state.copy(
                                 status = AppUpdateStatus.PACKAGE_UNAVAILABLE,
@@ -185,7 +199,7 @@ class AppUpdateController(
                                 errorMessage = null,
                             ),
                         )
-                        if (notifyManual) {
+                        if (notifyManual && !ignoredMidFlight) {
                             onOpenUpdateSheet()
                         }
                     }
@@ -203,6 +217,8 @@ class AppUpdateController(
                         }
                         if (!isCheckStillValid(myCheckGen, requestedAllowPre)) return@launch
                         if (!isCandidateEligible(entry.version, state.allowPrerelease)) return@launch
+                        val ignoredMidFlight =
+                            AppUpdateState.normalizedVersionKey(entry.version) in inFlightNewlyIgnoredVersions
 
                         if (cachedReadyFile != null) {
                             val fileSize = cachedReadyFile.length()
@@ -224,7 +240,7 @@ class AppUpdateController(
                                     errorMessage = null,
                                 ),
                             )
-                            if (notifyManual) {
+                            if (notifyManual && !ignoredMidFlight) {
                                 onOpenUpdateSheet()
                             }
                         } else {
@@ -246,7 +262,7 @@ class AppUpdateController(
                                 errorMessage = null,
                             )
                             publishState(nextState)
-                            if (notifyManual) {
+                            if (notifyManual && !ignoredMidFlight) {
                                 onOpenUpdateSheet()
                             }
                             if (directApk && nextState.hasVerifiedDirectApk && nextState.autoDownload && !nextState.isIgnored) {
@@ -261,13 +277,56 @@ class AppUpdateController(
                 if (!isCheckStillValid(myCheckGen, requestedAllowPre)) return@launch
                 val notifyManual = manual || consumePendingManualFeedback()
                 val msg = err.message?.takeIf { it.isNotBlank() } ?: "无法检查更新，请确认网络连接后重试。"
-                if (!notifyManual && (previousState.status == AppUpdateStatus.READY || previousState.status == AppUpdateStatus.AVAILABLE)) {
-                    publishState(previousState.copy(allowPrerelease = state.allowPrerelease, autoDownload = state.autoDownload))
-                } else {
+                // Always reconcile error recovery against LIVE user preferences (`allowPrerelease`,
+                // `autoDownload`, and `ignoredVersion`) so ignoring a version or toggling preferences
+                // while a check is in flight is NEVER undone on failure (1:1 with iOS P2-12).
+                val liveAllowPrerelease = state.allowPrerelease
+                val liveAutoDownload = state.autoDownload
+                val liveIgnoredVersion = state.ignoredVersion
+                val liveLastCheckedAtMs = state.lastCheckedAtMs
+                val prevLatest = previousState.latestVersion?.trim()?.takeIf { it.isNotEmpty() }
+                val prevCandidateEligible = prevLatest != null && isCandidateEligible(prevLatest, liveAllowPrerelease)
+                val canPreservePrevious = !notifyManual &&
+                    prevCandidateEligible &&
+                    (
+                        previousState.status == AppUpdateStatus.READY ||
+                            previousState.status == AppUpdateStatus.AVAILABLE ||
+                            previousState.status == AppUpdateStatus.PACKAGE_UNAVAILABLE
+                    )
+                if (canPreservePrevious) {
                     publishState(
                         previousState.copy(
-                            allowPrerelease = state.allowPrerelease,
-                            autoDownload = state.autoDownload,
+                            allowPrerelease = liveAllowPrerelease,
+                            autoDownload = liveAutoDownload,
+                            ignoredVersion = liveIgnoredVersion,
+                            lastCheckedAtMs = liveLastCheckedAtMs,
+                        ),
+                    )
+                } else {
+                    val base = if (prevCandidateEligible) {
+                        previousState
+                    } else {
+                        previousState.copy(
+                            latestVersion = null,
+                            latestTag = null,
+                            releaseDate = null,
+                            releaseNotes = null,
+                            releasePageUrl = null,
+                            apkUrl = null,
+                            expectedSha256 = null,
+                            downloadedApkPath = null,
+                            downloadedBytes = 0L,
+                            totalBytes = null,
+                            bytesPerSecond = null,
+                            awaitingInstallPermission = false,
+                        )
+                    }
+                    publishState(
+                        base.copy(
+                            allowPrerelease = liveAllowPrerelease,
+                            autoDownload = liveAutoDownload,
+                            ignoredVersion = liveIgnoredVersion,
+                            lastCheckedAtMs = liveLastCheckedAtMs,
                             status = AppUpdateStatus.ERROR,
                             errorMessage = msg,
                         ),
@@ -275,6 +334,10 @@ class AppUpdateController(
                     if (notifyManual) {
                         onShowToast(msg, "danger", null, null)
                     }
+                }
+            } finally {
+                if (myCheckGen == checkGeneration) {
+                    inFlightNewlyIgnoredVersions.clear()
                 }
             }
         }
@@ -307,15 +370,19 @@ class AppUpdateController(
             return
         }
 
-        if (cur.ignoredVersion == version) {
+        val versionKey = AppUpdateState.normalizedVersionKey(version)
+        val clearingIgnored = AppUpdateState.normalizedVersionKey(cur.ignoredVersion) == versionKey &&
+            versionKey.isNotEmpty()
+        if (clearingIgnored) {
             onPersistIgnoredVersion(null)
+            inFlightNewlyIgnoredVersions.remove(versionKey)
         }
 
         val myAttemptId = ++downloadAttemptId
         publishState(
             cur.copy(
                 status = AppUpdateStatus.DOWNLOADING,
-                ignoredVersion = if (cur.ignoredVersion == version) null else cur.ignoredVersion,
+                ignoredVersion = if (clearingIgnored) null else cur.ignoredVersion,
                 downloadedApkPath = null,
                 downloadedBytes = 0L,
                 totalBytes = null,
@@ -449,17 +516,31 @@ class AppUpdateController(
     }
 
     fun ignoreUpdate() {
-        val version = state.latestVersion?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val version = state.latestVersion?.trim()?.removePrefix("v")?.removePrefix("V")?.takeIf { it.isNotEmpty() }
+            ?: return
+        val normalizedKey = AppUpdateState.normalizedVersionKey(version)
         if (downloadJob?.isActive == true) {
             downloadAttemptId += 1L
             downloadJob?.cancel()
             downloadJob = null
         }
+        if (checkJob?.isActive == true && normalizedKey.isNotEmpty()) {
+            inFlightNewlyIgnoredVersions.add(normalizedKey)
+        }
         onPersistIgnoredVersion(version)
+        val nextStatus = if (state.status == AppUpdateStatus.DOWNLOADING) {
+            if (state.supportsInAppApkUpdate && !state.hasVerifiedDirectApk) {
+                AppUpdateStatus.PACKAGE_UNAVAILABLE
+            } else {
+                AppUpdateStatus.AVAILABLE
+            }
+        } else {
+            state.status
+        }
         publishState(
             state.copy(
                 ignoredVersion = version,
-                status = if (state.status == AppUpdateStatus.DOWNLOADING) AppUpdateStatus.AVAILABLE else state.status,
+                status = nextStatus,
                 bytesPerSecond = null,
                 errorMessage = null,
             ),

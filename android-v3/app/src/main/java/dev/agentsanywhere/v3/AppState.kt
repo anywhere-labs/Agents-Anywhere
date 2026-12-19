@@ -2684,6 +2684,7 @@ class AppState(
                     encryptedConnectionErrorByDevice = encryptedConnectionErrorByDevice - deviceId
                 }
                 flow.collect { ev ->
+                    if (!projectsStore.isCurrentDeviceLifecycle(watchToken)) return@collect
                     if (System.currentTimeMillis() - streamStartedAt >= HEALTHY_WATCH_RESET_MS) {
                         attempt = 0
                     }
@@ -3117,7 +3118,7 @@ class AppState(
                 projectsByDevice = projectsStore.snapshotMap()
             }
             val info = runCatching { tunnelPool.withDeviceClient(deviceId) { it.info() } }.getOrNull()
-            if (info != null && projectsStore.isSameAccount(refreshToken)) {
+            if (info != null && projectsStore.isCurrentDeviceLifecycle(refreshToken)) {
                 val dev = devices.firstOrNull { it.id == deviceId }
                 val prevInfo = deviceInfoById[deviceId] ?: CachedDeviceInfoState()
                 deviceInfoById = deviceInfoById + (deviceId to prevInfo.patchFromDeviceInfo(info, fallbackMode = dev?.modeHint))
@@ -3180,17 +3181,19 @@ class AppState(
                 }
                 val committed = updatedRecord?.let(SidebarProjectInput::fromProjectRecord)
                     ?: SidebarProjectInput(id = resolvedId, cwd = cwd, name = name, pinned = false, archived = true)
-                projectsStore.commitUpdate(mutationToken, committed)
-                projectsByDevice = projectsStore.snapshotMap()
-                showToast(
-                    message = "已隐藏项目「$name」",
-                    actionLabel = "撤销",
-                    onAction = { restoreProject(deviceId, resolvedId, restorePinned = wasPinned) },
-                )
+                if (projectsStore.commitUpdate(mutationToken, committed)) {
+                    projectsByDevice = projectsStore.snapshotMap()
+                    showToast(
+                        message = "已隐藏项目「$name」",
+                        actionLabel = "撤销",
+                        onAction = { restoreProject(deviceId, resolvedId, restorePinned = wasPinned) },
+                    )
+                }
             } catch (err: Throwable) {
-                projectsStore.rollbackMutation(mutationToken)
-                projectsByDevice = projectsStore.snapshotMap()
-                showToast(err.message ?: "隐藏项目失败", "danger")
+                if (projectsStore.rollbackMutation(mutationToken)) {
+                    projectsByDevice = projectsStore.snapshotMap()
+                    showToast(err.message ?: "隐藏项目失败", "danger")
+                }
             }
         }
     }
@@ -3223,13 +3226,15 @@ class AppState(
                         pinned = if (restorePinned) true else existing.pinned,
                         updatedAt = fallbackNow,
                     )
-                projectsStore.commitUpdate(mutationToken, committed)
-                projectsByDevice = projectsStore.snapshotMap()
-                showToast("已恢复项目显示", "success")
+                if (projectsStore.commitUpdate(mutationToken, committed)) {
+                    projectsByDevice = projectsStore.snapshotMap()
+                    showToast("已恢复项目显示", "success")
+                }
             } catch (err: Throwable) {
-                projectsStore.rollbackMutation(mutationToken)
-                projectsByDevice = projectsStore.snapshotMap()
-                showToast(err.message ?: "恢复项目失败", "danger")
+                if (projectsStore.rollbackMutation(mutationToken)) {
+                    projectsByDevice = projectsStore.snapshotMap()
+                    showToast(err.message ?: "恢复项目失败", "danger")
+                }
             }
         }
     }
@@ -3288,11 +3293,13 @@ class AppState(
                         val fallbackNow = java.time.Instant.now().toString()
                         val committedParent = updatedParent?.let(SidebarProjectInput::fromProjectRecord)
                             ?: hiddenParent.copy(archived = false, updatedAt = fallbackNow)
-                        projectsStore.commitUpdate(parentToken, committedParent)
-                        projectsByDevice = projectsStore.snapshotMap()
+                        if (projectsStore.commitUpdate(parentToken, committedParent)) {
+                            projectsByDevice = projectsStore.snapshotMap()
+                        }
                     } catch (err: Throwable) {
-                        projectsStore.rollbackMutation(parentToken)
-                        projectsByDevice = projectsStore.snapshotMap()
+                        if (projectsStore.rollbackMutation(parentToken)) {
+                            projectsByDevice = projectsStore.snapshotMap()
+                        }
                         throw err
                     }
                 }
@@ -3383,12 +3390,14 @@ class AppState(
                 }
                 val committed = updatedRecord?.let(SidebarProjectInput::fromProjectRecord)
                     ?: SidebarProjectInput(id = resolvedId, cwd = cwd, name = name, pinned = pinned)
-                projectsStore.commitUpdate(mutationToken, committed)
-                projectsByDevice = projectsStore.snapshotMap()
+                if (projectsStore.commitUpdate(mutationToken, committed)) {
+                    projectsByDevice = projectsStore.snapshotMap()
+                }
             } catch (err: Throwable) {
-                projectsStore.rollbackMutation(mutationToken)
-                projectsByDevice = projectsStore.snapshotMap()
-                showToast(err.message ?: "更新项目置顶失败", "danger")
+                if (projectsStore.rollbackMutation(mutationToken)) {
+                    projectsByDevice = projectsStore.snapshotMap()
+                    showToast(err.message ?: "更新项目置顶失败", "danger")
+                }
             }
         }
     }
@@ -3420,13 +3429,15 @@ class AppState(
                 }
                 val committed = updatedRecord?.let(SidebarProjectInput::fromProjectRecord)
                     ?: SidebarProjectInput(id = resolvedId, cwd = cwd, name = trimmed, pinned = false, manual = true)
-                projectsStore.commitUpdate(mutationToken, committed)
-                projectsByDevice = projectsStore.snapshotMap()
-                showToast("已重命名项目", "success")
+                if (projectsStore.commitUpdate(mutationToken, committed)) {
+                    projectsByDevice = projectsStore.snapshotMap()
+                    showToast("已重命名项目", "success")
+                }
             } catch (err: Throwable) {
-                projectsStore.rollbackMutation(mutationToken)
-                projectsByDevice = projectsStore.snapshotMap()
-                showToast(err.message ?: "重命名项目失败", "danger")
+                if (projectsStore.rollbackMutation(mutationToken)) {
+                    projectsByDevice = projectsStore.snapshotMap()
+                    showToast(err.message ?: "重命名项目失败", "danger")
+                }
             }
         }
     }
@@ -3463,13 +3474,15 @@ class AppState(
                     manual = true,
                     updatedAt = record?.updatedAt?.takeIf { it.isNotBlank() } ?: java.time.Instant.now().toString(),
                 )
-                projectsStore.commitCreate(mutationToken, entry)
-                projectsByDevice = projectsStore.snapshotMap()
-                showToast("已添加项目「$resolvedName」", "success")
+                if (projectsStore.commitCreate(mutationToken, entry)) {
+                    projectsByDevice = projectsStore.snapshotMap()
+                    showToast("已添加项目「$resolvedName」", "success")
+                }
             } catch (err: Throwable) {
-                projectsStore.rollbackMutation(mutationToken)
-                projectsByDevice = projectsStore.snapshotMap()
-                showToast(err.message ?: "添加项目失败", "danger")
+                if (projectsStore.rollbackMutation(mutationToken)) {
+                    projectsByDevice = projectsStore.snapshotMap()
+                    showToast(err.message ?: "添加项目失败", "danger")
+                }
             }
         }
     }
@@ -4532,14 +4545,13 @@ class AppState(
         val conv = destination as? PrimaryDestination.Conversation ?: return
         scope.launch {
             try {
-                tunnelPool.withAapSessions(conv.deviceId) {
-                    it.interact(
-                        sessionId = conv.sessionId,
-                        interactionId = interactionId,
-                        actionId = actionId,
-                        input = input,
-                    )
-                }
+                tunnelPool.interactAapSession(
+                    deviceId = conv.deviceId,
+                    sessionId = conv.sessionId,
+                    interactionId = interactionId,
+                    actionId = actionId,
+                    input = input,
+                )
             } catch (err: Throwable) {
                 showToast(err.message ?: "操作失败", "danger")
             }
@@ -4720,7 +4732,7 @@ class AppState(
         dirPath: String,
         recursive: Boolean = false,
     ): FsMkdirResponse =
-        tunnelPool.withDeviceClient(deviceId) { it.fsMkdir(dirPath = dirPath, recursive = recursive) }
+        tunnelPool.withDeviceClient(deviceId, preDispatchOnly = true) { it.fsMkdir(dirPath = dirPath, recursive = recursive) }
 
     suspend fun readRemoteDeviceFileBytes(deviceId: String, path: String): ByteArray {
         val out = java.io.ByteArrayOutputStream()

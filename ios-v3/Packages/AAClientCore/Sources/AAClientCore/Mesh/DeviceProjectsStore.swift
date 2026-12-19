@@ -35,19 +35,22 @@ public struct ProjectRefreshToken: Sendable, Hashable {
     public let refreshSeq: UInt64
     public let startMutationVersion: UInt64
     public let startWatchVersion: UInt64
+    public let deviceGeneration: UInt64
 
     public init(
         accountEpoch: UInt64,
         deviceID: String,
         refreshSeq: UInt64,
         startMutationVersion: UInt64,
-        startWatchVersion: UInt64
+        startWatchVersion: UInt64,
+        deviceGeneration: UInt64 = 0
     ) {
         self.accountEpoch = accountEpoch
         self.deviceID = deviceID
         self.refreshSeq = refreshSeq
         self.startMutationVersion = startMutationVersion
         self.startWatchVersion = startWatchVersion
+        self.deviceGeneration = deviceGeneration
     }
 }
 
@@ -56,17 +59,20 @@ public struct ProjectWatchStreamToken: Sendable, Hashable {
     public let deviceID: String
     public let streamSeq: UInt64
     public let startMutationVersion: UInt64
+    public let deviceGeneration: UInt64
 
     public init(
         accountEpoch: UInt64,
         deviceID: String,
         streamSeq: UInt64,
-        startMutationVersion: UInt64
+        startMutationVersion: UInt64,
+        deviceGeneration: UInt64 = 0
     ) {
         self.accountEpoch = accountEpoch
         self.deviceID = deviceID
         self.streamSeq = streamSeq
         self.startMutationVersion = startMutationVersion
+        self.deviceGeneration = deviceGeneration
     }
 }
 
@@ -74,11 +80,18 @@ public struct ProjectMutationToken: Sendable, Hashable {
     public let id: UInt64
     public let accountEpoch: UInt64
     public let deviceID: String
+    public let deviceGeneration: UInt64
 
-    public init(id: UInt64, accountEpoch: UInt64, deviceID: String) {
+    public init(
+        id: UInt64,
+        accountEpoch: UInt64,
+        deviceID: String,
+        deviceGeneration: UInt64 = 0
+    ) {
         self.id = id
         self.accountEpoch = accountEpoch
         self.deviceID = deviceID
+        self.deviceGeneration = deviceGeneration
     }
 }
 
@@ -102,6 +115,7 @@ public struct DeviceProjectsStore: Sendable {
 
     public private(set) var accountEpoch: UInt64 = 0
     private var baseProjects: [String: [ProjectsListResponseProjectRecord]] = [:]
+    private var deviceGenerations: [String: UInt64] = [:]
     private var mutationVersions: [String: UInt64] = [:]
     private var watchVersions: [String: UInt64] = [:]
     private var lastAppliedRefreshSeq: [String: UInt64] = [:]
@@ -150,6 +164,25 @@ public struct DeviceProjectsStore: Sendable {
         return result
     }
 
+    public func deviceGeneration(for deviceID: String) -> UInt64 {
+        deviceGenerations[deviceID, default: 0]
+    }
+
+    public func isCurrentDeviceLifecycle(_ token: ProjectRefreshToken) -> Bool {
+        token.accountEpoch == accountEpoch &&
+            deviceGenerations[token.deviceID, default: 0] == token.deviceGeneration
+    }
+
+    public func isCurrentDeviceLifecycle(_ token: ProjectWatchStreamToken) -> Bool {
+        token.accountEpoch == accountEpoch &&
+            deviceGenerations[token.deviceID, default: 0] == token.deviceGeneration
+    }
+
+    public func isCurrentDeviceLifecycle(_ token: ProjectMutationToken) -> Bool {
+        token.accountEpoch == accountEpoch &&
+            deviceGenerations[token.deviceID, default: 0] == token.deviceGeneration
+    }
+
     public func mutationVersion(for deviceID: String) -> UInt64 {
         mutationVersions[deviceID, default: 0]
     }
@@ -164,6 +197,7 @@ public struct DeviceProjectsStore: Sendable {
     public mutating func resetAll() {
         accountEpoch &+= 1
         baseProjects.removeAll()
+        deviceGenerations.removeAll()
         mutationVersions.removeAll()
         watchVersions.removeAll()
         lastAppliedRefreshSeq.removeAll()
@@ -171,11 +205,13 @@ public struct DeviceProjectsStore: Sendable {
         pendingMutations.removeAll()
     }
 
-    /// Clears cached projects for a single removed/unpaired/downgraded device and bumps its versions so
-    /// any in-flight refresh or watch snapshot for that device cannot repopulate stale state.
+    /// Clears cached projects for a single removed/unpaired/downgraded device and bumps its lifecycle
+    /// generation + versions so no in-flight refresh, watch event, or late mutation commit can
+    /// resurrect stale state for that device.
     public mutating func clearDevice(_ deviceID: String) {
         baseProjects.removeValue(forKey: deviceID)
         pendingMutations.removeValue(forKey: deviceID)
+        deviceGenerations[deviceID, default: 0] &+= 1
         mutationVersions[deviceID, default: 0] &+= 1
         watchVersions[deviceID, default: 0] &+= 1
         nextWatchStreamSeq &+= 1
@@ -184,7 +220,7 @@ public struct DeviceProjectsStore: Sendable {
 
     // MARK: - Snapshots & Watch Streams
 
-    /// Captures the current account epoch and per-device mutation/watch versions BEFORE starting a refresh RPC.
+    /// Captures the current account epoch and per-device generation/mutation/watch versions BEFORE starting a refresh RPC.
     public mutating func beginRefresh(deviceID: String) -> ProjectRefreshToken {
         nextRefreshSeq &+= 1
         return ProjectRefreshToken(
@@ -192,7 +228,8 @@ public struct DeviceProjectsStore: Sendable {
             deviceID: deviceID,
             refreshSeq: nextRefreshSeq,
             startMutationVersion: mutationVersions[deviceID, default: 0],
-            startWatchVersion: watchVersions[deviceID, default: 0]
+            startWatchVersion: watchVersions[deviceID, default: 0],
+            deviceGeneration: deviceGenerations[deviceID, default: 0]
         )
     }
 
@@ -206,14 +243,14 @@ public struct DeviceProjectsStore: Sendable {
         return tokens
     }
 
-    /// Applies a refresh snapshot ONLY if no workspace reset, local mutation, live watch update,
+    /// Applies a refresh snapshot ONLY if no workspace reset, device clear, local mutation, live watch update,
     /// or newer refresh superseded `token`. Returns `true` when accepted.
     @discardableResult
     public mutating func applyRefreshSnapshot(
         _ token: ProjectRefreshToken,
         projects: [ProjectsListResponseProjectRecord]
     ) -> Bool {
-        guard token.accountEpoch == accountEpoch else { return false }
+        guard isCurrentDeviceLifecycle(token) else { return false }
         guard mutationVersions[token.deviceID, default: 0] == token.startMutationVersion else { return false }
         guard watchVersions[token.deviceID, default: 0] == token.startWatchVersion else { return false }
         guard token.refreshSeq > lastAppliedRefreshSeq[token.deviceID, default: 0] else { return false }
@@ -230,7 +267,8 @@ public struct DeviceProjectsStore: Sendable {
             accountEpoch: accountEpoch,
             deviceID: deviceID,
             streamSeq: nextWatchStreamSeq,
-            startMutationVersion: mutationVersions[deviceID, default: 0]
+            startMutationVersion: mutationVersions[deviceID, default: 0],
+            deviceGeneration: deviceGenerations[deviceID, default: 0]
         )
     }
 
@@ -241,7 +279,7 @@ public struct DeviceProjectsStore: Sendable {
         _ token: ProjectWatchStreamToken,
         projects: [ProjectsListResponseProjectRecord]
     ) -> Bool {
-        guard token.accountEpoch == accountEpoch else { return false }
+        guard isCurrentDeviceLifecycle(token) else { return false }
         guard lastOpenedWatchStreamSeq[token.deviceID] == token.streamSeq else { return false }
         guard mutationVersions[token.deviceID, default: 0] == token.startMutationVersion else { return false }
         baseProjects[token.deviceID] = projects
@@ -257,7 +295,7 @@ public struct DeviceProjectsStore: Sendable {
         _ token: ProjectWatchStreamToken,
         projects: [ProjectsListResponseProjectRecord]
     ) -> Bool {
-        guard token.accountEpoch == accountEpoch else { return false }
+        guard isCurrentDeviceLifecycle(token) else { return false }
         guard lastOpenedWatchStreamSeq[token.deviceID] == token.streamSeq else { return false }
         baseProjects[token.deviceID] = projects
         watchVersions[token.deviceID, default: 0] &+= 1
@@ -297,13 +335,17 @@ public struct DeviceProjectsStore: Sendable {
     }
 
     /// Commits a succeeded mutation into `baseProjects`, drops its pending overlay, and advances
-    /// `mutationVersions` so any stale refresh started before commit is discarded.
+    /// `mutationVersions` ONLY if the account epoch and device lifecycle generation still match AND
+    /// the pending mutation token is still registered. Returns `false` with zero writes when stale.
+    @discardableResult
     public mutating func commitMutation(
         _ token: ProjectMutationToken,
         updatedRecord: ProjectsListResponseProjectRecord? = nil
-    ) {
-        guard token.accountEpoch == accountEpoch else { return }
-        let removed = removePendingMutation(deviceID: token.deviceID, id: token.id)
+    ) -> Bool {
+        guard isCurrentDeviceLifecycle(token) else { return false }
+        guard let removed = removePendingMutation(deviceID: token.deviceID, id: token.id) else {
+            return false
+        }
 
         if let updatedRecord {
             var list = baseProjects[token.deviceID] ?? []
@@ -313,7 +355,7 @@ public struct DeviceProjectsStore: Sendable {
                 list.append(updatedRecord)
             }
             baseProjects[token.deviceID] = list
-        } else if let removed {
+        } else {
             switch removed {
             case .patch(_, let projectID, let name, let pinned, let archived):
                 if var list = baseProjects[token.deviceID],
@@ -334,14 +376,20 @@ public struct DeviceProjectsStore: Sendable {
         }
 
         mutationVersions[token.deviceID, default: 0] &+= 1
+        return true
     }
 
     /// Rolls back ONLY the specific failed mutation identified by `token`, preserving all concurrent
     /// mutations to other projects (or other fields) and any concurrent watch updates.
-    public mutating func rollbackMutation(_ token: ProjectMutationToken) {
-        guard token.accountEpoch == accountEpoch else { return }
-        _ = removePendingMutation(deviceID: token.deviceID, id: token.id)
+    /// Returns `false` as a no-op if the account epoch, device generation, or pending token is stale.
+    @discardableResult
+    public mutating func rollbackMutation(_ token: ProjectMutationToken) -> Bool {
+        guard isCurrentDeviceLifecycle(token) else { return false }
+        guard removePendingMutation(deviceID: token.deviceID, id: token.id) != nil else {
+            return false
+        }
         mutationVersions[token.deviceID, default: 0] &+= 1
+        return true
     }
 
     private mutating func enqueueMutation(
@@ -352,7 +400,12 @@ public struct DeviceProjectsStore: Sendable {
         let id = nextMutationID
         pendingMutations[deviceID, default: []].append(build(id))
         mutationVersions[deviceID, default: 0] &+= 1
-        return ProjectMutationToken(id: id, accountEpoch: accountEpoch, deviceID: deviceID)
+        return ProjectMutationToken(
+            id: id,
+            accountEpoch: accountEpoch,
+            deviceID: deviceID,
+            deviceGeneration: deviceGenerations[deviceID, default: 0]
+        )
     }
 
     private mutating func removePendingMutation(deviceID: String, id: UInt64) -> PendingMutation? {

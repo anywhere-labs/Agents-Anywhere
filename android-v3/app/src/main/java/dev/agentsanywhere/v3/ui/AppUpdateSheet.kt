@@ -489,9 +489,7 @@ fun AppUpdateSheet(
             }
 
             // Secondary `暂不更新` + optional `忽略此版本`
-            val showIgnore = !latestClean.isNullOrBlank() &&
-                !update.isIgnored &&
-                (update.status == AppUpdateStatus.AVAILABLE || update.status == AppUpdateStatus.ERROR)
+            val showIgnore = shouldShowIgnoreUpdateAction(update)
 
             if (showIgnore) {
                 Row(
@@ -920,6 +918,13 @@ internal fun resolveSheetHeroSubtitle(update: AppUpdateState): String = when (up
         "请确认网络连接正常后重试。"
     AppUpdateStatus.UP_TO_DATE, AppUpdateStatus.IDLE ->
         "当前运行的是最新可用版本。"
+}
+
+internal fun shouldShowIgnoreUpdateAction(update: AppUpdateState): Boolean {
+    val latestClean = update.latestVersion?.trim()?.removePrefix("v")?.removePrefix("V")
+    return !latestClean.isNullOrBlank() &&
+        !update.isIgnored &&
+        (update.status == AppUpdateStatus.AVAILABLE || update.status == AppUpdateStatus.ERROR)
 }
 
 internal fun formatStoreUpdateActionLabel(storeDisplayName: String?): String {
