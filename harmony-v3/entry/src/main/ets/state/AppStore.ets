@@ -168,6 +168,7 @@ export class AppStore {
 
   private watchRunning: boolean = false;
   private watchStream: ServerStream<WatchDevicesEvent> | null = null;
+  private sessionsRefreshSeq: number = 0;
   private rev: number = 0;
   private previewMode: boolean = false;
   private previewThemeOverride: string = "";
@@ -534,7 +535,9 @@ export class AppStore {
     this.devices = [];
     this.devicesLoaded = false;
     this.devicesError = "";
+    this.sessionsRefreshSeq += 1;
     this.sessions = [];
+    this.sessionsLoading = false;
     this.showingSettings = false;
     this.showingAddDevice = false;
     this.pairingTarget = null;
@@ -561,13 +564,48 @@ export class AppStore {
     }
   }
 
+  private activeDeviceIdSet(): Set<string> {
+    const ids: Set<string> = new Set<string>();
+    for (let i = 0; i < this.devices.length; i++) {
+      ids.add(this.devices[i].id);
+    }
+    return ids;
+  }
+
+  private pruneRemovedDeviceState(): void {
+    const activeIds: Set<string> = this.activeDeviceIdSet();
+    if (this.sessions.length > 0) {
+      const kept: Array<MergedSessionItem> = [];
+      for (let i = 0; i < this.sessions.length; i++) {
+        const item: MergedSessionItem = this.sessions[i];
+        if (activeIds.has(item.deviceId)) {
+          kept.push(item);
+        }
+      }
+      this.sessions = kept;
+    }
+    if (this.destination.deviceId.length > 0 && !activeIds.has(this.destination.deviceId)) {
+      this.destination = MainDestination.newSession();
+    }
+    if (this.pairingTarget !== null && !activeIds.has(this.pairingTarget.id)) {
+      this.pairingTarget = null;
+    }
+    if (this.deviceSettingsTarget !== null && !activeIds.has(this.deviceSettingsTarget.id)) {
+      this.deviceSettingsTarget = null;
+    }
+  }
+
   public async refreshDevicesAndSessions(): Promise<void> {
     if (this.control === null || !this.isSignedIn) {
       return;
     }
     try {
       const list: Array<ListDevicesResponseDeviceRecord> = await this.control.listDevices();
+      if (!this.isSignedIn) {
+        return;
+      }
       this.devices = list;
+      this.pruneRemovedDeviceState();
       this.devicesLoaded = true;
       this.devicesError = "";
       this.bump();
@@ -616,6 +654,7 @@ export class AppStore {
   private applyWatchEvent(ev: WatchDevicesEvent): void {
     if (ev.typeValue === "snapshot" && ev.devices !== undefined) {
       this.devices = ev.devices;
+      this.pruneRemovedDeviceState();
       this.devicesLoaded = true;
       this.devicesError = "";
       this.bump();
@@ -651,6 +690,10 @@ export class AppStore {
         }
       }
       this.devices = next;
+      if (this.tunnels !== null) {
+        this.tunnels.invalidate(removedId);
+      }
+      this.pruneRemovedDeviceState();
       this.bump();
     }
   }
@@ -659,6 +702,8 @@ export class AppStore {
     if (this.control === null || !this.isSignedIn) {
       return;
     }
+    const reqSeq: number = ++this.sessionsRefreshSeq;
+    this.pruneRemovedDeviceState();
     const onlineNormalIds: Array<string> = [];
     for (let i = 0; i < this.devices.length; i++) {
       const d: ListDevicesResponseDeviceRecord = this.devices[i];
@@ -667,6 +712,8 @@ export class AppStore {
       }
     }
     if (onlineNormalIds.length === 0) {
+      this.sessionsLoading = false;
+      this.bump();
       return;
     }
     this.sessionsLoading = true;
@@ -676,10 +723,20 @@ export class AppStore {
         onlineNormalIds,
         25,
       );
+      if (!this.isSignedIn || reqSeq !== this.sessionsRefreshSeq) {
+        return;
+      }
+      const activeIds: Set<string> = this.activeDeviceIdSet();
+      const refreshedIds: Set<string> = new Set<string>();
       const merged: Array<MergedSessionItem> = [];
       for (let i = 0; i < results.length; i++) {
         const res: ListSessionsOnceResponseDeviceSessionResult = results[i];
+        // Ignore late session snapshots for devices removed while this request was in flight.
+        if (!activeIds.has(res.deviceId)) {
+          continue;
+        }
         if (res.status === "ok" && res.value !== undefined) {
+          refreshedIds.add(res.deviceId);
           const list: Array<SessionSummary> = res.value.sessions ?? [];
           for (let j = 0; j < list.length; j++) {
             const s: SessionSummary = list[j];
@@ -702,6 +759,13 @@ export class AppStore {
           }
         }
       }
+      // Preserve cached sessions for still-active devices that were offline or not refreshed in this batch.
+      for (let i = 0; i < this.sessions.length; i++) {
+        const existing: MergedSessionItem = this.sessions[i];
+        if (activeIds.has(existing.deviceId) && !refreshedIds.has(existing.deviceId)) {
+          merged.push(existing);
+        }
+      }
       merged.sort((a: MergedSessionItem, b: MergedSessionItem): number => {
         if (a.pinned !== b.pinned) {
           return a.pinned ? -1 : 1;
@@ -712,8 +776,10 @@ export class AppStore {
     } catch (err) {
       hilog.warn(LOG_DOMAIN, LOG_TAG, "listSessionsOnce failed: %{public}s", String(err));
     } finally {
-      this.sessionsLoading = false;
-      this.bump();
+      if (reqSeq === this.sessionsRefreshSeq) {
+        this.sessionsLoading = false;
+        this.bump();
+      }
     }
   }
 
@@ -770,15 +836,21 @@ export class AppStore {
       throw new Error("控制面未初始化");
     }
     await this.control.deleteDevice(deviceId);
+    const nextDevices: Array<ListDevicesResponseDeviceRecord> = [];
+    for (let i = 0; i < this.devices.length; i++) {
+      if (this.devices[i].id !== deviceId) {
+        nextDevices.push(this.devices[i]);
+      }
+    }
+    this.devices = nextDevices;
     if (this.tunnels !== null) {
       this.tunnels.invalidate(deviceId);
     }
     if (this.trust !== null) {
       await this.trust.unpin(deviceId);
     }
-    if (this.destination.deviceId === deviceId) {
-      this.destination = MainDestination.newSession();
-    }
+    this.pruneRemovedDeviceState();
+    this.bump();
     await this.refreshDevicesAndSessions();
   }
 
