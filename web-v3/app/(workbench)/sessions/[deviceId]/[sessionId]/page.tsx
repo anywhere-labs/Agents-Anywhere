@@ -87,6 +87,7 @@ import {
 import { ControlApiError } from "@/lib/api/control-http"
 import { SessionExpiredError } from "@/lib/auth/session"
 import { invalidateDeviceImages, loadDeviceImage, sentPreview } from "@/lib/attachments/previews"
+import { withPicks } from "@/lib/workbench/prepared-agent"
 import { driveRefHref } from "@/lib/drive/refs"
 import { inspectRpcError, isMissingCwdRpcError } from "@/lib/errors/rpc-error"
 import { resolveOpenTarget } from "@/lib/file-refs"
@@ -597,8 +598,10 @@ export default function SessionWorkspacePage() {
   const [reloadingSessionId, setReloadingSessionId] = useState<string | null>(null)
   const reloading = reloadingSessionId === sessionId
   const activeSessionRef = useRef(sessionId)
+  const configSeqRef = useRef(0)
   useEffect(() => {
     activeSessionRef.current = sessionId
+    configSeqRef.current += 1
   }, [sessionId])
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [exportContextOpen, setExportContextOpen] = useState(false)
@@ -1299,9 +1302,26 @@ export default function SessionWorkspacePage() {
   const handleConfig = useCallback(
     (configId: string, value: SelectionValue) => {
       if (!tunnelManager || !tunnelDevice) return
+      const targetSessionId = sessionId
+      const seq = ++configSeqRef.current
+      const prevSession = store.get().session
+      if (prevSession && prevSession.id === targetSessionId && prevSession.config?.length) {
+        const optimisticConfig = withPicks(prevSession.config, { [configId]: value })
+        if (optimisticConfig !== prevSession.config) {
+          store.apply({ type: "session", session: { ...prevSession, config: optimisticConfig } })
+        }
+      }
       void call(async () => {
-        const updated = await tunnelManager.setSessionConfig(tunnelDevice, sessionId, configId, value)
-        store.apply({ type: "session", session: updated })
+        try {
+          const updated = await tunnelManager.setSessionConfig(tunnelDevice, targetSessionId, configId, value)
+          if (activeSessionRef.current !== targetSessionId || configSeqRef.current !== seq) return
+          store.apply({ type: "session", session: updated })
+        } catch (err) {
+          if (activeSessionRef.current === targetSessionId && configSeqRef.current === seq && prevSession) {
+            store.apply({ type: "session", session: prevSession })
+          }
+          throw err
+        }
       })
     },
     [call, sessionId, store, tunnelDevice, tunnelManager]

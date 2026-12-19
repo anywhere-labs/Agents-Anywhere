@@ -35,6 +35,7 @@ struct ChatComposer: View {
     var bottomPadding: CGFloat = 10
 
     var selections: [AAPSelection] = []
+    var canEditSelections: Bool = true
     var commands: [AAPCommand] = []
     var usage: AAPUsageSummary? = nil
     var isLoadingSelections: Bool = false
@@ -510,7 +511,7 @@ struct ChatComposer: View {
                 .contentShape(Capsule())
             }
             .buttonStyle(.plain)
-            .disabled(isSending)
+            .disabled(isSending || !canEditSelections)
             .accessibilityLabel(combinedAccessibilityLabel(mode: mode))
             .accessibilityIdentifier("chat.composer.model")
         } else if hasModel, let parts = partition.composerModelParts(agentLabel: agentLabel) {
@@ -541,7 +542,7 @@ struct ChatComposer: View {
                 .contentShape(Capsule())
             }
             .buttonStyle(.plain)
-            .disabled(isSending)
+            .disabled(isSending || !canEditSelections)
             .accessibilityLabel(modelAccessibilityLabel)
             .accessibilityIdentifier("chat.composer.model")
         } else if let mode {
@@ -551,17 +552,19 @@ struct ChatComposer: View {
 
     private func permissionSharedArcCircleBadge(_ mode: AAPSelection) -> some View {
         let current = ComposerSelectionPartition.currentStringValue(for: mode)
-        let level = ComposerModeLevel.resolve(value: current)
+        let opt = ComposerSelectionPartition.currentOption(for: mode)
+        let level = ComposerModeLevel.resolve(value: current, tone: opt?.tone ?? mode.tone)
+        let isWarning = ComposerSelectionPartition.isModeWarning(mode)
 
         let circleFill: Color = {
-            if level.isElevatedWarning {
+            if isWarning {
                 return Color.orange.opacity(colorScheme == .dark ? 0.18 : 0.11)
             }
             return colorScheme == .dark
                 ? Color.white.opacity(0.085)
                 : Color.white.opacity(0.88)
         }()
-        let iconTint: Color = level.isElevatedWarning
+        let iconTint: Color = isWarning
             ? Color.orange
             : AppTheme.primaryText(colorScheme).opacity(0.82)
 
@@ -573,7 +576,9 @@ struct ChatComposer: View {
 
     private func permissionStandaloneButton(_ mode: AAPSelection) -> some View {
         let current = ComposerSelectionPartition.currentStringValue(for: mode)
-        let level = ComposerModeLevel.resolve(value: current)
+        let opt = ComposerSelectionPartition.currentOption(for: mode)
+        let level = ComposerModeLevel.resolve(value: current, tone: opt?.tone ?? mode.tone)
+        let isWarning = ComposerSelectionPartition.isModeWarning(mode)
         let label = ComposerSelectionPartition.displayLabel(for: mode)
         let options = mode.options ?? []
 
@@ -582,16 +587,16 @@ struct ChatComposer: View {
             onOpenModelSheet()
         } label: {
             AppSymbol(level.symbolName, size: 16)
-                .foregroundStyle(level.isElevatedWarning ? Color.orange : AppTheme.primaryText(colorScheme).opacity(0.82))
+                .foregroundStyle(isWarning ? Color.orange : AppTheme.primaryText(colorScheme).opacity(0.82))
                 .frame(width: 34, height: 34)
                 .background(
-                    level.isElevatedWarning ? Color.orange.opacity(colorScheme == .dark ? 0.18 : 0.11) : chipFill,
+                    isWarning ? Color.orange.opacity(colorScheme == .dark ? 0.18 : 0.11) : chipFill,
                     in: Circle()
                 )
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .disabled(mode.disabled == true || options.isEmpty || isSending)
+        .disabled(mode.disabled == true || options.isEmpty || isSending || !canEditSelections)
         .accessibilityLabel("\(agentLabel) 可以做什么：\(label)")
         .accessibilityIdentifier("chat.composer.permission")
     }
@@ -609,7 +614,9 @@ struct ChatComposer: View {
 
     private func collapsedPermissionIndicator(_ mode: AAPSelection) -> some View {
         let current = ComposerSelectionPartition.currentStringValue(for: mode)
-        let level = ComposerModeLevel.resolve(value: current)
+        let opt = ComposerSelectionPartition.currentOption(for: mode)
+        let level = ComposerModeLevel.resolve(value: current, tone: opt?.tone ?? mode.tone)
+        let isWarning = ComposerSelectionPartition.isModeWarning(mode)
         let label = ComposerSelectionPartition.displayLabel(for: mode)
         return Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -617,7 +624,7 @@ struct ChatComposer: View {
         } label: {
             AppSymbol(level.symbolName, size: 17)
                 .foregroundStyle(
-                    level.isElevatedWarning
+                    isWarning
                         ? Color.orange
                         : AppTheme.secondaryText(colorScheme)
                 )
@@ -625,7 +632,7 @@ struct ChatComposer: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .disabled(isSending)
+        .disabled(isSending || !canEditSelections)
         .accessibilityLabel("\(agentLabel) 选项，当前权限：\(label)")
     }
 

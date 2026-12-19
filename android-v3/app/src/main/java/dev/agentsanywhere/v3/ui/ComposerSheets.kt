@@ -101,7 +101,7 @@ import kotlin.math.roundToInt
 
 private sealed interface OptionsSubpage {
     data object Root : OptionsSubpage
-    data class SingleList(val selection: AapSelection, val title: String) : OptionsSubpage
+    data class SingleList(val selection: AapSelection, val title: String, val cleanLabels: Boolean = true) : OptionsSubpage
     data class PermissionList(val selection: AapSelection) : OptionsSubpage
     data class MultiList(val selection: AapSelection) : OptionsSubpage
 }
@@ -123,6 +123,7 @@ fun ModelAndThinkingSheet(
     agentLabel: String,
     state: AppState?,
     canCompact: Boolean,
+    canEditSelections: Boolean = true,
     onUpdateSelection: (String, AapSelectionUpdate) -> Unit,
     onCompactContext: () -> Unit,
     onDismiss: () -> Unit,
@@ -254,19 +255,24 @@ fun ModelAndThinkingSheet(
                             ModelSelectionListSections(
                                 selection = directModel,
                                 hairline = hairline,
+                                cleanLabels = true,
+                                canEditSelections = canEditSelections,
                                 onPick = { v ->
                                     onUpdateSelection(directModel.id, AapSelectionUpdate.Text(v))
                                     onDismiss()
                                 },
+                                onKeepCurrent = { onDismiss() },
                             )
                         } else if (showsDirectPermissionList && directMode != null) {
                             PermissionSelectionListCard(
                                 selection = directMode,
                                 hairline = hairline,
+                                canEditSelections = canEditSelections,
                                 onPick = { v ->
                                     onUpdateSelection(directMode.id, AapSelectionUpdate.Text(v))
                                     onDismiss()
                                 },
+                                onKeepCurrent = { onDismiss() },
                             )
                         } else {
                             // Section 1: Model + Effort Slider + Permission
@@ -287,9 +293,9 @@ fun ModelAndThinkingSheet(
                                             symbolTint = c.secondaryLabel,
                                             title = model.label.ifBlank { "模型" },
                                             value = cleanLabel,
-                                            enabled = model.disabled != true,
+                                            enabled = canEditSelections && model.disabled != true && !model.options.isNullOrEmpty(),
                                             onClick = {
-                                                subpage = OptionsSubpage.SingleList(model, model.label.ifBlank { "模型" })
+                                                subpage = OptionsSubpage.SingleList(model, model.label.ifBlank { "模型" }, cleanLabels = true)
                                             },
                                         )
                                         rowCount++
@@ -299,6 +305,7 @@ fun ModelAndThinkingSheet(
                                         if (rowCount > 0) UIKitHairline(indent = 50.dp, color = hairline)
                                         EffortSliderRow(
                                             thought = thought,
+                                            canEditSelections = canEditSelections,
                                             onChange = { next ->
                                                 onUpdateSelection(thought.id, AapSelectionUpdate.Text(next))
                                             },
@@ -309,15 +316,17 @@ fun ModelAndThinkingSheet(
                                     partition.mode?.let { mode ->
                                         if (rowCount > 0) UIKitHairline(indent = 50.dp, color = hairline)
                                         val cur = ComposerSelectionPartition.currentStringValue(mode)
-                                        val level = ComposerModeLevel.resolve(cur)
+                                        val curOpt = ComposerSelectionPartition.currentOption(mode)
+                                        val level = ComposerModeLevel.resolve(cur, curOpt?.tone ?: mode.tone)
+                                        val isWarning = ComposerSelectionPartition.isModeWarning(mode)
                                         val curLabel = ComposerSelectionPartition.displayLabel(mode)
                                         GroupedNavigationRow(
                                             symbol = level.symbolName,
-                                            symbolTint = if (level.isElevatedWarning) c.orange else c.secondaryLabel,
+                                            symbolTint = if (isWarning) c.orange else c.secondaryLabel,
                                             title = mode.label.ifBlank { "权限" },
                                             value = curLabel,
-                                            valueColor = if (level.isElevatedWarning) c.orange else c.secondaryLabel,
-                                            enabled = mode.disabled != true && !mode.options.isNullOrEmpty(),
+                                            valueColor = if (isWarning) c.orange else c.secondaryLabel,
+                                            enabled = canEditSelections && mode.disabled != true && !mode.options.isNullOrEmpty(),
                                             onClick = { subpage = OptionsSubpage.PermissionList(mode) },
                                         )
                                     }
@@ -470,8 +479,9 @@ fun ModelAndThinkingSheet(
                                             }
                                             ExtraOptionRow(
                                                 sel = sel,
+                                                canEditSelections = canEditSelections,
                                                 onUpdate = { upd -> onUpdateSelection(sel.id, upd) },
-                                                onOpenSingle = { subpage = OptionsSubpage.SingleList(sel, sel.label) },
+                                                onOpenSingle = { subpage = OptionsSubpage.SingleList(sel, sel.label, cleanLabels = false) },
                                                 onOpenMulti = { subpage = OptionsSubpage.MultiList(sel) },
                                             )
                                         }
@@ -500,10 +510,13 @@ fun ModelAndThinkingSheet(
                         ModelSelectionListSections(
                             selection = liveSel,
                             hairline = hairline,
+                            cleanLabels = page.cleanLabels,
+                            canEditSelections = canEditSelections,
                             onPick = { v ->
                                 onUpdateSelection(liveSel.id, AapSelectionUpdate.Text(v))
                                 subpage = OptionsSubpage.Root
                             },
+                            onKeepCurrent = { subpage = OptionsSubpage.Root },
                         )
                     }
 
@@ -512,10 +525,12 @@ fun ModelAndThinkingSheet(
                         PermissionSelectionListCard(
                             selection = liveSel,
                             hairline = hairline,
+                            canEditSelections = canEditSelections,
                             onPick = { v ->
                                 onUpdateSelection(liveSel.id, AapSelectionUpdate.Text(v))
                                 subpage = OptionsSubpage.Root
                             },
+                            onKeepCurrent = { subpage = OptionsSubpage.Root },
                         )
                     }
 
@@ -524,6 +539,7 @@ fun ModelAndThinkingSheet(
                         MultiSelectionListCard(
                             selection = liveSel,
                             hairline = hairline,
+                            canEditSelections = canEditSelections,
                             onToggle = { nextValues ->
                                 onUpdateSelection(liveSel.id, AapSelectionUpdate.Multi(nextValues))
                             },
@@ -540,13 +556,17 @@ fun ModelAndThinkingSheet(
 private fun ModelSelectionListSections(
     selection: AapSelection,
     hairline: Color,
+    cleanLabels: Boolean = true,
+    canEditSelections: Boolean = true,
     onPick: (String) -> Unit,
+    onKeepCurrent: () -> Unit = {},
 ) {
     val c = UIKit.colors
     val haptics = LocalHapticFeedback.current
     val groups = remember(selection.options) { ComposerSelectionPartition.groupedOptions(selection) }
     val current = ComposerSelectionPartition.currentStringValue(selection)
     val showGroupHeaders = groups.size > 1
+    val editable = canEditSelections && selection.disabled != true
 
     groups.forEach { (groupName, opts) ->
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -570,10 +590,12 @@ private fun ModelSelectionListSections(
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .pressable(Press.Dim, enabled = selection.disabled != true) {
+                            .pressable(Press.Dim, enabled = editable) {
                                 if (!selected) {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onPick(opt.value)
+                                } else {
+                                    onKeepCurrent()
                                 }
                             }
                             .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -582,7 +604,7 @@ private fun ModelSelectionListSections(
                     ) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             UIKitText(
-                                ComposerSelectionPartition.cleanModelName(opt.label),
+                                if (cleanLabels) ComposerSelectionPartition.cleanModelName(opt.label) else opt.label,
                                 font = UIKitFonts.body,
                                 weight = if (selected) 600 else 400,
                                 color = c.label,
@@ -606,12 +628,16 @@ private fun ModelSelectionListSections(
 private fun PermissionSelectionListCard(
     selection: AapSelection,
     hairline: Color,
+    canEditSelections: Boolean = true,
     onPick: (String) -> Unit,
+    onKeepCurrent: () -> Unit = {},
 ) {
     val c = UIKit.colors
     val haptics = LocalHapticFeedback.current
     val current = ComposerSelectionPartition.currentStringValue(selection)
     val options = selection.options.orEmpty()
+    val anyOptionHasTone = options.any { it.tone != null }
+    val editable = canEditSelections && selection.disabled != true
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Column(
@@ -623,14 +649,22 @@ private fun PermissionSelectionListCard(
             options.forEachIndexed { idx, opt ->
                 if (idx > 0) UIKitHairline(indent = 50.dp, color = hairline)
                 val selected = opt.value == current
-                val level = ComposerModeLevel.resolve(opt.value)
+                val level = ComposerModeLevel.resolve(opt.value, opt.tone ?: selection.tone)
+                val isWarning = ComposerModeLevel.isElevatedWarning(
+                    value = opt.value,
+                    choiceTone = opt.tone,
+                    optionTone = selection.tone,
+                    anyOptionHasTone = anyOptionHasTone,
+                )
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .pressable(Press.Dim, enabled = selection.disabled != true) {
+                        .pressable(Press.Dim, enabled = editable) {
                             if (!selected) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onPick(opt.value)
+                            } else {
+                                onKeepCurrent()
                             }
                         }
                         .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -641,7 +675,7 @@ private fun PermissionSelectionListCard(
                         UIKitSymbol(
                             level.symbolName,
                             size = 18.dp,
-                            tint = if (level.isElevatedWarning) c.orange else c.secondaryLabel,
+                            tint = if (isWarning) c.orange else c.secondaryLabel,
                         )
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -677,12 +711,14 @@ private fun PermissionSelectionListCard(
 private fun MultiSelectionListCard(
     selection: AapSelection,
     hairline: Color,
+    canEditSelections: Boolean = true,
     onToggle: (List<String>) -> Unit,
 ) {
     val c = UIKit.colors
     val haptics = LocalHapticFeedback.current
     val options = selection.options.orEmpty()
     val selected = (selection.values ?: listOfNotNull(selection.stringValue)).toSet()
+    val editable = canEditSelections && selection.disabled != true
 
     Column(
         Modifier
@@ -696,7 +732,7 @@ private fun MultiSelectionListCard(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .pressable(Press.Dim, enabled = selection.disabled != true) {
+                    .pressable(Press.Dim, enabled = editable) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         val next = if (checked) selected - opt.value else selected + opt.value
                         onToggle(next.sorted())
@@ -720,12 +756,14 @@ private fun MultiSelectionListCard(
 @Composable
 private fun ExtraOptionRow(
     sel: AapSelection,
+    canEditSelections: Boolean = true,
     onUpdate: (AapSelectionUpdate) -> Unit,
     onOpenSingle: () -> Unit,
     onOpenMulti: () -> Unit,
 ) {
     val c = UIKit.colors
     val switchPair = remember(sel) { ComposerSelectionPartition.switchPair(sel) }
+    val editable = canEditSelections && sel.disabled != true
     when {
         sel.kind == "toggle" -> {
             Row(
@@ -738,7 +776,7 @@ private fun ExtraOptionRow(
                 UIKitText(sel.label, font = UIKitFonts.body, color = c.label, modifier = Modifier.weight(1f))
                 GlassSwitch(
                     checked = sel.boolValue == true,
-                    enabled = sel.disabled != true,
+                    enabled = editable,
                     onChange = { onUpdate(AapSelectionUpdate.Toggle(it)) },
                 )
             }
@@ -755,7 +793,7 @@ private fun ExtraOptionRow(
                 UIKitText(sel.label, font = UIKitFonts.body, color = c.label, modifier = Modifier.weight(1f))
                 GlassSwitch(
                     checked = isOn,
-                    enabled = sel.disabled != true,
+                    enabled = editable,
                     onChange = { onUpdate(AapSelectionUpdate.Text(if (it) switchPair.first else switchPair.second)) },
                 )
             }
@@ -773,19 +811,19 @@ private fun ExtraOptionRow(
                 symbolTint = c.secondaryLabel,
                 title = sel.label,
                 value = summary,
-                enabled = sel.disabled != true && options.isNotEmpty(),
+                enabled = editable && options.isNotEmpty(),
                 onClick = onOpenMulti,
             )
         }
         else -> {
             val options = sel.options.orEmpty()
-            val summary = ComposerSelectionPartition.cleanModelName(ComposerSelectionPartition.displayLabel(sel))
+            val summary = ComposerSelectionPartition.displayLabel(sel)
             GroupedNavigationRow(
                 symbol = "SlidersHorizontal",
                 symbolTint = c.secondaryLabel,
                 title = sel.label,
                 value = summary,
-                enabled = sel.disabled != true && options.isNotEmpty(),
+                enabled = editable && options.isNotEmpty(),
                 onClick = onOpenSingle,
             )
         }
@@ -796,12 +834,14 @@ private fun ExtraOptionRow(
 @Composable
 private fun EffortSliderRow(
     thought: AapSelection,
+    canEditSelections: Boolean = true,
     onChange: (String) -> Unit,
 ) {
     val c = UIKit.colors
     val options = thought.options.orEmpty()
     val current = ComposerSelectionPartition.currentStringValue(thought)
-    val activeLabel = ComposerSelectionPartition.displayLabel(thought)
+    var draggingLabel by remember(thought.id, current) { mutableStateOf<String?>(null) }
+    val activeLabel = draggingLabel ?: ComposerSelectionPartition.displayLabel(thought)
 
     Column(
         Modifier
@@ -818,14 +858,20 @@ private fun EffortSliderRow(
                 UIKitSymbol("Zap", size = 18.dp, tint = c.secondaryLabel)
             }
             UIKitText(thought.label.ifBlank { "思考" }, font = UIKitFonts.body, color = c.label, modifier = Modifier.weight(1f))
-            UIKitText(activeLabel, font = UIKitFonts.subheadline, color = c.secondaryLabel, maxLines = 1)
+            UIKitText(
+                activeLabel,
+                font = UIKitFonts.subheadline,
+                color = if (draggingLabel != null) c.label else c.secondaryLabel,
+                maxLines = 1,
+            )
         }
 
         if (options.isNotEmpty()) {
             WebAlignedEffortSlider(
                 options = options,
                 currentValue = current,
-                disabled = thought.disabled == true,
+                disabled = !canEditSelections || thought.disabled == true,
+                onDragLabelChange = { draggingLabel = it },
                 onChange = onChange,
             )
         }
@@ -837,6 +883,7 @@ private fun WebAlignedEffortSlider(
     options: List<AapSelectionOption>,
     currentValue: String,
     disabled: Boolean,
+    onDragLabelChange: (String?) -> Unit = {},
     onChange: (String) -> Unit,
 ) {
     val c = UIKit.colors
@@ -851,9 +898,11 @@ private fun WebAlignedEffortSlider(
     val edge = thumbWidth / 2 + inset
 
     val lastIndex = (options.size - 1).coerceAtLeast(0)
-    val committedIndex = options.indexOfFirst { it.value == currentValue }.coerceAtLeast(0)
+    val rawCommittedIndex = options.indexOfFirst { it.value == currentValue }
+    val committedIndex = rawCommittedIndex.coerceAtLeast(0)
     var dragIndex by remember(options, currentValue) { mutableStateOf<Int?>(null) }
     val activeIndex = (dragIndex ?: committedIndex).coerceIn(0, lastIndex)
+    val hasMatchedValue = dragIndex != null || rawCommittedIndex >= 0
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         BoxWithConstraints(
@@ -865,7 +914,7 @@ private fun WebAlignedEffortSlider(
             val totalWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
             val edgePx = with(density) { edge.toPx() }
             val usablePx = (totalWidthPx - edgePx * 2f).coerceAtLeast(1f)
-            val ratio = if (lastIndex == 0) 0f else activeIndex.toFloat() / lastIndex.toFloat()
+            val ratio = if (lastIndex == 0 || !hasMatchedValue) 0f else activeIndex.toFloat() / lastIndex.toFloat()
             val fillWidthDp = with(density) { (edgePx * 2f + ratio * usablePx).toDp() }
             val thumbLeftPx = (edgePx + ratio * usablePx - with(density) { (thumbWidth / 2).toPx() }).roundToInt()
 
@@ -878,7 +927,7 @@ private fun WebAlignedEffortSlider(
                 Modifier
                     .fillMaxWidth()
                     .height(trackHeight)
-                    .pointerInput(options, disabled, currentValue) {
+                    .pointerInput(options, disabled, currentValue, totalWidthPx) {
                         if (disabled || lastIndex == 0) return@pointerInput
                         detectTapGestures { pos ->
                             val idx = nearestIndex(pos.x)
@@ -889,26 +938,39 @@ private fun WebAlignedEffortSlider(
                             }
                         }
                     }
-                    .pointerInput(options, disabled, currentValue) {
+                    .pointerInput(options, disabled, currentValue, totalWidthPx) {
                         if (disabled || lastIndex == 0) return@pointerInput
+                        var lastDraggedIdx = rawCommittedIndex
                         detectHorizontalDragGestures(
+                            onDragStart = { startOffset ->
+                                val next = nearestIndex(startOffset.x)
+                                lastDraggedIdx = next
+                                dragIndex = next
+                                onDragLabelChange(options[next].label)
+                            },
                             onDragEnd = {
                                 val finalIdx = dragIndex ?: committedIndex
                                 dragIndex = null
+                                onDragLabelChange(null)
                                 val target = options[finalIdx]
                                 if (target.value != currentValue) {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onChange(target.value)
                                 }
                             },
-                            onDragCancel = { dragIndex = null },
+                            onDragCancel = {
+                                dragIndex = null
+                                onDragLabelChange(null)
+                            },
                         ) { change, _ ->
                             change.consume()
                             val next = nearestIndex(change.position.x)
-                            if (next != activeIndex) {
+                            if (next != lastDraggedIdx) {
+                                lastDraggedIdx = next
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
                             dragIndex = next
+                            onDragLabelChange(options[next].label)
                         }
                     },
             ) {
@@ -921,13 +983,15 @@ private fun WebAlignedEffortSlider(
                         .background(c.groupedFill),
                 )
                 // Active filled track
-                Box(
-                    Modifier
-                        .width(fillWidthDp)
-                        .height(trackHeight)
-                        .clip(ContinuousCapsule)
-                        .background(c.label),
-                )
+                if (hasMatchedValue) {
+                    Box(
+                        Modifier
+                            .width(fillWidthDp)
+                            .height(trackHeight)
+                            .clip(ContinuousCapsule)
+                            .background(c.label),
+                    )
+                }
                 // Stepped stop dots
                 for (idx in options.indices) {
                     val stopRatio = if (lastIndex == 0) 0f else idx.toFloat() / lastIndex.toFloat()
@@ -939,27 +1003,29 @@ private fun WebAlignedEffortSlider(
                             .size(4.dp)
                             .clip(CircleShape)
                             .background(
-                                if (idx <= activeIndex) c.background.copy(alpha = 0.45f)
+                                if (hasMatchedValue && idx <= activeIndex) c.background.copy(alpha = 0.45f)
                                 else c.label.copy(alpha = 0.25f),
                             ),
                     )
                 }
                 // Concentric G2 capsule thumb using design tokens & iOS drop shadow (zero hardcoded hex / Material shadow)
-                Box(
-                    Modifier
-                        .align(Alignment.CenterStart)
-                        .offset { IntOffset(thumbLeftPx, 0) }
-                        .iosDropShadow(
-                            shape = ContinuousCapsule,
-                            radius = 4.dp,
-                            offsetY = 1.dp,
-                            color = Color.Black.copy(alpha = if (dark) 0.36f else 0.16f),
-                            punchOutInterior = false,
-                        )
-                        .size(width = thumbWidth, height = thumbHeight)
-                        .clip(ContinuousCapsule)
-                        .background(if (dark) c.primaryControlForeground else Color.White),
-                )
+                if (hasMatchedValue) {
+                    Box(
+                        Modifier
+                            .align(Alignment.CenterStart)
+                            .offset { IntOffset(thumbLeftPx, 0) }
+                            .iosDropShadow(
+                                shape = ContinuousCapsule,
+                                radius = 4.dp,
+                                offsetY = 1.dp,
+                                color = Color.Black.copy(alpha = if (dark) 0.36f else 0.16f),
+                                punchOutInterior = false,
+                            )
+                            .size(width = thumbWidth, height = thumbHeight)
+                            .clip(ContinuousCapsule)
+                            .background(if (dark) c.primaryControlForeground else Color.White),
+                    )
+                }
             }
         }
 
