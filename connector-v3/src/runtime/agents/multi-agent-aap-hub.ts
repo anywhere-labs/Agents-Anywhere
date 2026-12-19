@@ -435,6 +435,7 @@ export class MultiAgentAapHub implements AapHandler {
     this.agentConfig = options.agentConfig;
     this.ccSwitch = options.ccSwitch;
     this.factory = options.handlerFactory ?? createDefaultAgentHandlerFactory({
+      forkParent: (agentId, childId) => this.stateDb.getNativeForkParent(agentId, childId),
       hasInteractionReceipt: (agentId, childId, id) =>
         this.overlayOf(this.composite(agentId, childId)).resolvedInteractions.has(id),
       shouldAutoTitle: (agentId, childId) =>

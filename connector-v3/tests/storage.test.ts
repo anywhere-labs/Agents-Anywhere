@@ -736,3 +736,22 @@ test("StateDb restore via updateProject/updateSessionMeta puts items at top with
   db.close();
   rmSync(dir, { recursive: true, force: true });
 });
+
+test("Codex forks recover the original native ID after restart without crossing agents", (t) => {
+  const dir = makeTempDir(t);
+  const db = new StateDb(dir);
+  const session = { agentId: "codex", cwd: "/tmp", title: "Fork" };
+  db.upsertSessionMeta({ ...session, nativeSessionId: "branch", forkedFrom: "codex:parent:1" });
+  db.upsertSessionMeta({ ...session, nativeSessionId: "other", forkedFrom: "claude:parent:1" });
+  db.upsertSessionMeta({ ...session, nativeSessionId: "self", forkedFrom: "codex:self" });
+  db.close();
+
+  const reopened = new StateDb(dir);
+  t.after(() => reopened.close());
+  reopened.upsertSessionMeta({ ...session, nativeSessionId: "branch" });
+  assert.equal(reopened.getNativeForkParent("codex", "branch"), "parent:1");
+  assert.equal(reopened.getNativeForkParent("claude", "branch"), undefined);
+  assert.equal(reopened.getNativeForkParent("codex", "other"), undefined);
+  assert.equal(reopened.getNativeForkParent("codex", "self"), undefined);
+  assert.equal(reopened.getNativeForkParent("codex", "missing"), undefined);
+});
