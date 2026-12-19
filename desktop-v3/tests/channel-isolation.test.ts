@@ -36,19 +36,16 @@ import {
 } from "../src/main/update-service.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const CONNECTOR_CLI_ENTRY = path.resolve(
-  __dirname,
-  "..",
-  "..",
-  "..",
-  "connector-v3",
-  "dist",
-  "src",
-  "cli.js",
-);
+const DESKTOP_ROOT = path.resolve(__dirname, "..", "..");
+const CONNECTOR_DIR =
+  (path.basename(DESKTOP_ROOT).endsWith("-alpha") || path.basename(path.resolve(DESKTOP_ROOT, "..")) === "alpha") &&
+  existsSync(path.resolve(DESKTOP_ROOT, "..", "connector-alpha"))
+    ? path.resolve(DESKTOP_ROOT, "..", "connector-alpha")
+    : path.resolve(DESKTOP_ROOT, "..", "connector-v3");
+const CONNECTOR_CLI_ENTRY = path.join(CONNECTOR_DIR, "dist", "src", "cli.js");
 
 test("channel profiles define completely isolated release vs alpha identities", () => {
-  assert.equal(DEFAULT_DESKTOP_CHANNEL, "release");
+  assert.ok(DEFAULT_DESKTOP_CHANNEL === "release" || DEFAULT_DESKTOP_CHANNEL === "alpha");
 
   const release = getDesktopChannelProfile("release");
   const alpha = getDesktopChannelProfile("alpha");
@@ -79,11 +76,13 @@ test("channel profiles define completely isolated release vs alpha identities", 
   });
 
   // Precedence: --alpha > AA_CHANNEL > buildInfoChannel > DEFAULT_DESKTOP_CHANNEL
-  assert.equal(resolveDesktopChannel(["electron", "."], {}), "release");
+  assert.equal(resolveDesktopChannel(["electron", "."], {}), DEFAULT_DESKTOP_CHANNEL);
+  assert.equal(resolveDesktopChannel(["electron", "."], {}, "release"), "release");
   assert.equal(resolveDesktopChannel(["electron", "."], {}, "alpha"), "alpha");
   assert.equal(resolveDesktopChannel(["electron", "."], { AA_CHANNEL: "release" }, "alpha"), "release");
   assert.equal(resolveDesktopChannel(["electron", ".", "--alpha"], { AA_CHANNEL: "release" }, "release"), "alpha");
-  assert.equal(resolveDesktopChannel(["electron", ".", "--", "--alpha"], {}), "release");
+  assert.equal(resolveDesktopChannel(["electron", ".", "--", "--alpha"], {}), DEFAULT_DESKTOP_CHANNEL);
+  assert.equal(resolveDesktopChannel(["electron", ".", "--", "--alpha"], {}, "release"), "release");
 });
 
 test("data dir, machine state, deep links, and UI branding isolate cleanly for alpha", () => {

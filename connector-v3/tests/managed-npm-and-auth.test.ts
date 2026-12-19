@@ -21,6 +21,7 @@ import {
   NPM_OFFICIAL_REGISTRY,
   parseCatalogNpmCommand,
   resolveManagedRuntimeBinDir,
+  resolveManagedToolsRoot,
   runManagedNpmInstall,
   sanitizeManagedNpmEnv,
   selectFastestNpmRegistry,
@@ -328,7 +329,7 @@ test("AgentsService routes npm installs and managed_npm updates through managedN
     platform: "macos",
     managedNpmRunner: async (opts) => {
       managedCalls.push({ packageSpec: opts.packageSpec, extraFlags: opts.extraFlags });
-      installedPath = path.join(dir, ".agents-anywhere", "tools", "bin", "codex");
+      installedPath = path.join(resolveManagedToolsRoot(dir), "bin", "codex");
       return { exitCode: 0, output: "installed via managed npm", registry: NPM_MIRROR_REGISTRY };
     },
   });
@@ -490,7 +491,7 @@ test("AgentsService.install streams staged install_job progress, continues in ba
       opts.onProgress?.({ stage: "downloading", progress: 50, detail: "registry.npmmirror.com", output: "added 12 packages\n" });
       installStartedResolve();
       await installPaused;
-      installedPath = path.join(dir, ".agents-anywhere", "tools", "bin", "codex");
+      installedPath = path.join(resolveManagedToolsRoot(dir), "bin", "codex");
       opts.onProgress?.({ stage: "installing", progress: 84, detail: "registry.npmmirror.com", output: "added 12 packages\n" });
       return { exitCode: 0, output: "added 12 packages\n", registry: NPM_MIRROR_REGISTRY };
     },
@@ -632,9 +633,10 @@ test("runManagedNpmInstall always uses controlled Node + bootstrapped npm-cli.js
   assert.equal(invoked.pathHead, resolveManagedRuntimeBinDir(fakeHome));
   const userconfigIdx = invoked.argv.indexOf("--userconfig");
   assert.ok(userconfigIdx >= 0, "must isolate via --userconfig <toolsRoot>/.npmrc");
-  assert.equal(invoked.argv[userconfigIdx + 1], path.join(fakeHome, ".agents-anywhere", "tools", ".npmrc"));
+  const expectedToolsRoot = resolveManagedToolsRoot(fakeHome);
+  assert.equal(invoked.argv[userconfigIdx + 1], path.join(expectedToolsRoot, ".npmrc"));
   assert.equal(existsSync(path.join(resolveManagedRuntimeBinDir(fakeHome), process.platform === "win32" ? "npx.cmd" : "npx")), true);
-  assert.equal(existsSync(path.join(fakeHome, ".agents-anywhere", "tools", "bin", process.platform === "win32" ? "codex.cmd" : "codex")), true);
+  assert.equal(existsSync(path.join(expectedToolsRoot, "bin", process.platform === "win32" ? "codex.cmd" : "codex")), true);
 });
 
 test("readAgentAuthStatus covers MiniMax footer Not logged in, Codex config.toml bearer token, OpenCode opencode.json, CodeBuddy authority, and DSH disk credentials", async (t) => {
@@ -958,7 +960,7 @@ test("managed-npm verifies dist.integrity with mirror fallback, serializes concu
   });
   assert.equal(sriRes.exitCode, 0, sriRes.error ?? sriRes.output);
   assert.equal(sriRes.registry, goodMirror, "corrupted primary tarball must fail SRI and fall back to good mirror");
-  const toolsDirEntries = readdirSync(path.join(sriHome, ".agents-anywhere", "tools"));
+  const toolsDirEntries = readdirSync(resolveManagedToolsRoot(sriHome));
   assert.equal(
     toolsDirEntries.some((n) => n.endsWith(".tgz") || n.includes(".tmp-")),
     false,

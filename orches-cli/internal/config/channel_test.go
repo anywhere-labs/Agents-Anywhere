@@ -55,6 +55,12 @@ func TestDotDirAndCommandNames(t *testing.T) {
 func TestResolveDataDirIsolation(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "home")
 	emptyEnv := func(string) string { return "" }
+	releaseEnv := func(k string) string {
+		if k == "AA_CHANNEL" {
+			return "release"
+		}
+		return ""
+	}
 	alphaEnv := func(k string) string {
 		if k == "AA_CHANNEL" {
 			return "alpha"
@@ -72,11 +78,18 @@ func TestResolveDataDirIsolation(t *testing.T) {
 		}
 	}
 
+	wantDefault := filepath.Join(home, DotDirName(DefaultChannel), "connector-v3")
 	wantRelease := filepath.Join(home, ".agents-anywhere", "connector-v3")
 	wantAlpha := filepath.Join(home, ".agents-anywhere-alpha", "connector-v3")
 
-	if got := ResolveDataDir("", emptyEnv, home); got != wantRelease {
-		t.Fatalf("default ResolveDataDir: want %q, got %q", wantRelease, got)
+	if got := ResolveDataDir("", emptyEnv, home); got != wantDefault {
+		t.Fatalf("default ResolveDataDir: want %q, got %q", wantDefault, got)
+	}
+	if got := ResolveDataDir("", releaseEnv, home); got != wantRelease {
+		t.Fatalf("AA_CHANNEL=release ResolveDataDir: want %q, got %q", wantRelease, got)
+	}
+	if got := ResolveDataDirForChannel("", "release", emptyEnv, home); got != wantRelease {
+		t.Fatalf("ResolveDataDirForChannel(release): want %q, got %q", wantRelease, got)
 	}
 	if got := ResolveDataDir("", alphaEnv, home); got != wantAlpha {
 		t.Fatalf("AA_CHANNEL=alpha ResolveDataDir: want %q, got %q", wantAlpha, got)

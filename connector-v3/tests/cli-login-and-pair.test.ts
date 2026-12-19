@@ -22,6 +22,7 @@ import {
   normalizeCliServerUrl,
 } from "../src/cli/cli-interactive.js";
 import { EXIT_ERROR, EXIT_OK, EXIT_USAGE } from "../src/common/caller.js";
+import { DEFAULT_APP_CHANNEL, getChannelProfile } from "../src/common/channel.js";
 import { ConnectorHost } from "../src/host/connector-host.js";
 import type { ProbeBinary } from "../src/runtime/agents/agent-catalog.js";
 import { computeSasCommit } from "../src/common/crockford.js";
@@ -53,9 +54,10 @@ function jsonResp(status: number, body?: unknown): Response {
 }
 
 test("normalizeCliServerUrl, bareOriginControlFallback, displayServerUrl, and canOpenBrowser guards", () => {
-  assert.equal(normalizeCliServerUrl("v3.agents-anywhere.com"), DEFAULT_CLOUD_SERVER_URL);
-  assert.equal(normalizeCliServerUrl("https://v3.agents-anywhere.com/"), DEFAULT_CLOUD_SERVER_URL);
-  assert.equal(normalizeCliServerUrl("https://v3.agents-anywhere.com/api/control/"), DEFAULT_CLOUD_SERVER_URL);
+  assert.equal(normalizeCliServerUrl("v3.agents-anywhere.com"), "https://v3.agents-anywhere.com/api/control");
+  assert.equal(normalizeCliServerUrl("https://v3.agents-anywhere.com/"), "https://v3.agents-anywhere.com/api/control");
+  assert.equal(normalizeCliServerUrl("https://v3.agents-anywhere.com/api/control/"), "https://v3.agents-anywhere.com/api/control");
+  assert.equal(normalizeCliServerUrl("alpha.agents-anywhere.com"), "https://alpha.agents-anywhere.com/api/control");
   assert.equal(normalizeCliServerUrl("aa.company.local"), "https://aa.company.local");
   assert.equal(normalizeCliServerUrl("localhost:8000"), "http://localhost:8000");
   assert.equal(normalizeCliServerUrl("127.0.0.1:8080/api/control/"), "http://127.0.0.1:8080/api/control");
@@ -141,8 +143,9 @@ test("aa-connector login defaults to official cloud server, auto-opens browser, 
   assert.match(cap.out, /ABCD-EFGH/);
   assert.match(cap.out, /Opened your browser automatically/);
   assert.equal(cap.out.includes("Login status: pending"), false, "must never spam Login status: pending");
+  const defaultProfile = getChannelProfile(DEFAULT_APP_CHANNEL);
   assert.match(cap.out, /Signed in as alice@example\.com \(device access\)/);
-  assert.match(cap.out, /anywhere-cli online/);
+  assert.ok(cap.out.includes(`${defaultProfile.cliCommandNames[1]} online`));
 
   // 2. --no-browser suppresses browser launch; `orches login` gives `orches devices` next-step hint.
   pollCalls = 0;
@@ -163,7 +166,7 @@ test("aa-connector login defaults to official cloud server, auto-opens browser, 
   assert.equal(orchesCode, EXIT_OK, capOrches.err);
   assert.deepEqual(openedUrls, [], "--no-browser must skip browser launch");
   assert.match(capOrches.out, /Open the URL above on any device/);
-  assert.match(capOrches.out, /orches devices/);
+  assert.ok(capOrches.out.includes(`${defaultProfile.cliCommandNames[0]} devices`));
 });
 
 test("aa-connector login --server <bare-self-host> automatically retries /api/control on 404/405/HTML", async (t) => {

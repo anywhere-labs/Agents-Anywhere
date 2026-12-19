@@ -24,7 +24,11 @@ import type {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DESKTOP_ROOT = path.resolve(__dirname, "..", "..");
-const CONNECTOR_ROOT = path.resolve(DESKTOP_ROOT, "..", "connector-v3");
+const CONNECTOR_ROOT =
+  (path.basename(DESKTOP_ROOT).endsWith("-alpha") || path.basename(path.resolve(DESKTOP_ROOT, "..")) === "alpha") &&
+  existsSync(path.resolve(DESKTOP_ROOT, "..", "connector-alpha"))
+    ? path.resolve(DESKTOP_ROOT, "..", "connector-alpha")
+    : path.resolve(DESKTOP_ROOT, "..", "connector-v3");
 const CONNECTOR_CLI = path.join(CONNECTOR_ROOT, "dist", "src", "cli.js");
 const CONNECTOR_INDEX = path.join(CONNECTOR_ROOT, "dist", "src", "index.js");
 

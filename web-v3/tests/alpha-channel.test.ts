@@ -58,15 +58,15 @@ function stubWindow(opts: {
 }
 
 describe("channel identity helpers", () => {
-  it("preserves release defaults on web-v3 and detects alpha from any explicit signal", () => {
-    expect(DEFAULT_WEB_CHANNEL).toBe("release")
-    expect(configChannel).toBe("release")
-    expect(APP_CONFIG.channel).toBe("release")
+  it("preserves build-channel defaults and detects alpha from any explicit signal", () => {
+    expect(["release", "alpha"]).toContain(DEFAULT_WEB_CHANNEL)
+    expect(configChannel).toBe(DEFAULT_WEB_CHANNEL)
+    expect(APP_CONFIG.channel).toBe(DEFAULT_WEB_CHANNEL)
     expect(APP_CONFIG.cloudServerUrl).toBe(DEFAULT_CLOUD_SERVER_URL)
 
-    expect(resolveAppChannel()).toBe("release")
-    expect(resolveAppChannel({ hostname: "v3.agents-anywhere.com" })).toBe("release")
-    expect(resolveAppChannel({ hostname: "my-alpha.example.test" })).toBe("release")
+    expect(resolveAppChannel()).toBe(DEFAULT_WEB_CHANNEL)
+    expect(resolveAppChannel({ hostname: "v3.agents-anywhere.com" })).toBe(DEFAULT_WEB_CHANNEL)
+    expect(resolveAppChannel({ hostname: "my-alpha.example.test" })).toBe(DEFAULT_WEB_CHANNEL)
 
     expect(resolveAppChannel({ desktopChannel: "alpha" })).toBe("alpha")
     expect(resolveAppChannel({ envChannel: "alpha" })).toBe("alpha")
@@ -112,14 +112,20 @@ describe("deep link and OAuth callback URIs in Release vs Alpha", () => {
     expect(oidcCallbackUri()).toBe("https://alpha.agents-anywhere.com/auth/oidc/callback")
     expect(tokensCallbackUri()).toBe("https://alpha.agents-anywhere.com/oauth/tokens/callback")
 
-    // Legacy Stable Desktop build (no channel or deepLinkScheme fields on DesktopBridge)
+    // Legacy Desktop build (no channel or deepLinkScheme fields on DesktopBridge)
     stubWindow({
       origin: "app://aa",
       hostname: "aa",
       aaDesktop: { version: "3.0.0-beta.11", platform: "darwin" },
     })
-    expect(oidcCallbackUri()).toBe("dev.agentsanywhere.desktop.v3://auth/oidc/callback")
-    expect(tokensCallbackUri()).toBe("dev.agentsanywhere.desktop.v3://oauth/tokens/callback")
+    expect(oidcCallbackUri()).toBe(`${DEFAULT_DESKTOP_DEEP_LINK_SCHEME}://auth/oidc/callback`)
+    expect(tokensCallbackUri()).toBe(`${DEFAULT_DESKTOP_DEEP_LINK_SCHEME}://oauth/tokens/callback`)
+    expect(oidcCallbackUri({ channel: "release" })).toBe(
+      "dev.agentsanywhere.desktop.v3://auth/oidc/callback"
+    )
+    expect(tokensCallbackUri({ channel: "release" })).toBe(
+      "dev.agentsanywhere.desktop.v3://oauth/tokens/callback"
+    )
 
     // Alpha Desktop build announcing channel: "alpha"
     stubWindow({
@@ -153,8 +159,18 @@ describe("deep link and OAuth callback URIs in Release vs Alpha", () => {
       serverUrl: "https://v3.agents-anywhere.com/api/control",
       userId: "usr-1",
       loginToken: token,
+      channel: "release",
     })
     expect(releaseUrl.startsWith("dev.agentsanywhere.desktop.v3://auth/desktop-login?")).toBe(true)
+
+    const defaultUrl = buildDesktopLoginDeepLink({
+      serverUrl: "https://v3.agents-anywhere.com/api/control",
+      userId: "usr-1",
+      loginToken: token,
+    })
+    expect(
+      defaultUrl.startsWith(`${DEFAULT_DESKTOP_DEEP_LINK_SCHEME}://auth/desktop-login?`)
+    ).toBe(true)
 
     const alphaByServer = buildDesktopLoginDeepLink({
       serverUrl: "https://alpha.agents-anywhere.com/api/control",
@@ -219,8 +235,15 @@ describe("OAuth redirect validation and CLI command formatting for Alpha", () =>
       })
     ).toBe("anywhere-cli login --alpha --server https://aa.company.local")
     expect(
-      formatCliLoginCommand("anywhere-cli", "https://alpha.agents-anywhere.com:8443/api/control")
+      formatCliLoginCommand("anywhere-cli", "https://alpha.agents-anywhere.com:8443/api/control", {
+        channel: "release",
+      })
     ).toBe("anywhere-cli login --server https://alpha.agents-anywhere.com:8443")
+    expect(
+      formatCliLoginCommand("anywhere-cli", "https://alpha.agents-anywhere.com:8443/api/control", {
+        channel: "alpha",
+      })
+    ).toBe("anywhere-cli login --alpha --server https://alpha.agents-anywhere.com:8443")
   })
 })
 
@@ -229,7 +252,7 @@ describe("backward-compatible control plane response parsing", () => {
     const legacyHealth = JSON.parse(
       '{"status":"ok","previews_enabled":true}'
     ) as ServerHealthResponse
-    expect(resolveAppChannel({ serverChannel: legacyHealth.channel })).toBe("release")
+    expect(resolveAppChannel({ serverChannel: legacyHealth.channel })).toBe(DEFAULT_WEB_CHANNEL)
 
     const alphaHealth = JSON.parse(
       '{"status":"ok","channel":"alpha","previews_enabled":false}'
@@ -240,7 +263,7 @@ describe("backward-compatible control plane response parsing", () => {
       '{"auth_mode":"local","needs_bootstrap":false,"registration_open":true,"oauth_enabled":false,"oauth_provider_label":null,"oidc":null,"server_time":"2026-12-19T16:00:00Z"}'
     ) as AuthConfigResponse
     expect(legacyAuthCfg.channel).toBeUndefined()
-    expect(resolveAppChannel({ serverChannel: legacyAuthCfg.channel })).toBe("release")
+    expect(resolveAppChannel({ serverChannel: legacyAuthCfg.channel })).toBe(DEFAULT_WEB_CHANNEL)
 
     const alphaAuthCfg = JSON.parse(
       '{"auth_mode":"oidc","channel":"alpha","needs_bootstrap":false,"registration_open":false,"oauth_enabled":true,"oauth_provider_label":"Agents Anywhere","oidc":null,"server_time":"2026-12-19T16:00:00Z"}'

@@ -55,10 +55,11 @@ function captureStream(): { stream: Writable; text: () => string } {
 }
 
 test("channel profiles define distinct release and alpha identities", () => {
-  assert.equal(DEFAULT_APP_CHANNEL, "release");
+  assert.ok(DEFAULT_APP_CHANNEL === "release" || DEFAULT_APP_CHANNEL === "alpha");
 
   const rel = getChannelProfile("release");
   const alpha = getChannelProfile("alpha");
+  const current = getChannelProfile(DEFAULT_APP_CHANNEL);
 
   assert.equal(rel.dotDirName, ".agents-anywhere");
   assert.equal(rel.defaultLocalMcpPort, 18940);
@@ -80,14 +81,15 @@ test("channel profiles define distinct release and alpha identities", () => {
   assert.equal(alpha.cliManagedMarker, "Agents Anywhere Alpha");
   assert.equal(alpha.cliPathMarker, "Agents Anywhere Alpha CLI");
 
-  assert.equal(DEFAULT_LOCAL_MCP_PORT, 18940);
-  assert.equal(DEFAULT_LAN_PORT, 17420);
-  assert.equal(LAN_MDNS_SERVICE_TYPE, "_agents-anywhere._tcp.local");
-  assert.equal(DEFAULT_CLOUD_SERVER_URL, "https://v3.agents-anywhere.com/api/control");
+  assert.equal(DEFAULT_LOCAL_MCP_PORT, current.defaultLocalMcpPort);
+  assert.equal(DEFAULT_LAN_PORT, current.defaultLanPort);
+  assert.equal(LAN_MDNS_SERVICE_TYPE, current.lanMdnsServiceType);
+  assert.equal(DEFAULT_CLOUD_SERVER_URL, current.defaultCloudServerUrl);
 });
 
 test("resolveChannel precedence: alpha flag > explicit channel > AA_CHANNEL > default", () => {
-  assert.equal(resolveChannel({ env: {} }), "release");
+  assert.equal(resolveChannel({ env: {} }), DEFAULT_APP_CHANNEL);
+  assert.equal(resolveChannel({ env: { AA_CHANNEL: "release" } }), "release");
   assert.equal(resolveChannel({ env: { AA_CHANNEL: "alpha" } }), "alpha");
   assert.equal(resolveChannel({ alpha: false, env: { AA_CHANNEL: "alpha" } }), "alpha");
   assert.equal(resolveChannel({ channel: "release", env: { AA_CHANNEL: "alpha" } }), "release");
@@ -106,8 +108,13 @@ test("resolveChannel precedence: alpha flag > explicit channel > AA_CHANNEL > de
 
 test("resolveDataDir and normalizeCliServerUrl isolate alpha from release", () => {
   const home = os.homedir();
+  const defaultDotDir = getChannelProfile(DEFAULT_APP_CHANNEL).dotDirName;
   assert.equal(
     resolveDataDir(undefined, {}),
+    path.join(home, defaultDotDir, "connector-v3"),
+  );
+  assert.equal(
+    resolveDataDir(undefined, { AA_CHANNEL: "release" }),
     path.join(home, ".agents-anywhere", "connector-v3"),
   );
   assert.equal(
@@ -163,8 +170,13 @@ test("LAN settings default port respects channel override in normalizeLanSetting
 
 test("managed tools root, catalog folders, WorkBuddy scratchDirs, and isManagedToolsPath cover alpha", () => {
   const fakeHome = "/tmp/fake-home-aa";
+  const defaultDotDir = getChannelProfile(DEFAULT_APP_CHANNEL).dotDirName;
   assert.equal(
     resolveManagedToolsRoot(fakeHome, {}),
+    path.join(fakeHome, defaultDotDir, "tools"),
+  );
+  assert.equal(
+    resolveManagedToolsRoot(fakeHome, { AA_CHANNEL: "release" }),
     path.join(fakeHome, ".agents-anywhere", "tools"),
   );
   assert.equal(

@@ -17,6 +17,7 @@ Agents Anywhere 是一个跨设备的开源 Agent 工作台（当前主线为 **
 | `ios-v3/` | 原生 iOS / iPadOS / iPhone Duo 折叠屏客户端（Liquid Glass 壳层、`AAClientCore`、灵动岛与推送扩展，另有自己的 [ios-v3/AGENTS.md](ios-v3/AGENTS.md)）；见 [ios-v3/README.md](ios-v3/README.md) | Swift 6、SwiftUI / UIKit、Xcode 26+ |
 | `android-v3/` | 原生 Android 手机 / 平板 / 折叠屏客户端（Jetpack Compose + Liquid Glass 壳层、`:core`、实时通知与按需后台保活，另有自己的 [android-v3/AGENTS.md](android-v3/AGENTS.md)）；见 [android-v3/README.md](android-v3/README.md) | Kotlin、Jetpack Compose、Gradle、JDK 17 |
 | `orches-cli/` | 原生 Go 编写的 `orches` CLI（零外部依赖、短句柄与隐式上次会话、幂等发送、本机回环直连快路径，并随 Desktop v3 打包分发） | Go ≥ 1.24（纯标准库） |
+| `alpha/` | 全栈独立 Alpha 实验沙箱（含 `connector-alpha`、`server-alpha`、`web-alpha`、`desktop-alpha`、`ios-alpha`、`android-alpha`、`orches-cli-alpha`、`contracts` 与 `docker/`，面向 `alpha.agents-anywhere.com`，与 Stable 100% 并存隔离；详见 [alpha/AGENTS.md](alpha/AGENTS.md)） | 与对应 Stable 模块一致 |
 | `vendor/aap/` | 打包好的 `@anywhere-labs/aap` 与 `aap-adapter-acp`（只含编译产物；源码在 [`anywhere-labs/anywhere-agent-protocol`](https://github.com/anywhere-labs/anywhere-agent-protocol)），来源与校验见 [vendor/aap/README.md](vendor/aap/README.md) | tarball |
 | `contracts/aa-v3/` | 跨端共享 SSOT 契约与确定性测试向量（SAS、会话合并、协作者 ACL、16 色板、`@` 引用胶囊、LAN 隧道证明） | JSON / 文档 |
 | `docker/` | v3 自托管 Compose（`docker/v3/`）与本地开发测试 Postgres/Redis（`docker/docker-compose.local.yml`） | Docker Compose |
@@ -52,6 +53,7 @@ Agents Anywhere 是一个跨设备的开源 Agent 工作台（当前主线为 **
   - 同步上游 AAP：`scripts/sync-vendor-aap.sh <anywhere-agent-protocol 检出路径>`（自动构建、打包 6 个 tarball、更新 `vendor/aap/README.md` SHA-256、执行 `scripts/verify-vendor-aap.sh` 并重装依赖）；
   - 升级 v3 版本：`node scripts/bump-v3-version.mjs <version>`（并用 `--check` 校验全端一致）；
   - 双语文档按块校对：`node scripts/docs-blocks.mjs check`（校验 `zh-CN` / `en` 块映射与 `docs/blocks.lock.json` 防漂移、断链与版本号一致；逐块审阅用 `review --stale`，校对后执行 `lock`）；
+  - Alpha 双向同步与本地并存开发：`node scripts/alpha-sync.mjs status|diff|promote|pull|check`（维护 Stable 与 `alpha/` 的三方合并并守卫通道身份零泄漏）以及 `node scripts/alpha-dev.mjs connector|desktop|web|server|orches|android|ios`（一键隔离启动 Alpha 各端）；
   - 生成的契约和客户端（`connector-v3/generated/`、`server-v3/generated/`、`web-v3/lib/generated/`、`desktop-v3/src/generated/`、`ios-v3/Packages/AAClientCore/Sources/AAClientCore/Generated/`、`android-v3/core/src/main/kotlin/dev/agentsanywhere/v3/core/generated/`）以及 `contracts/aa-v3/` 中的共享 SSOT 契约一起提交，改了服务签名或共享规则就要同步更新并跑全端测试。
 - `web-v3` 移动端 WebView 隔离红线：只针对移动端嵌入页的样式或降级补丁必须严格限定在 `app/globals.css` 的 `html[data-mobile-embed="true"]` 作用域或 `components/mobile-embed/*` 内，**禁止**写进通用基础原语（`web-v3/components/ui/*`）以免误伤桌面端与 Web 端体验（由 `web-v3/tests/design-discipline.test.ts` 强制守护）。
 - **Android 多版本 System WebView 验证要求**：Android 真机上的 System WebView 独立于系统版本持续升级（常见 M139+ / M144+），而本地模拟器镜像自带的 WebView 往往偏旧（如 M133），不同里程碑在 `WindowInsets.Type.ime()` 视口缩放（M139+）与 `overflow: hidden` 上的 `overscroll-behavior` 滚动链行为（M144+）存在破坏性差异。凡改动 Android WebView 宿主、输入法跟滚、安全区、`AASheet` 嵌入面板或 `web-v3` 移动端嵌入 CSS/滚动逻辑时，**务必尽量覆盖多个 WebView 版本区间（旧版 `≤ M138` 与新版 `≥ M139 / ≥ M144`）**，并在验证汇报中写明实测设备/模拟器的具体 WebView 版本与未覆盖版本；详见 [android-v3/README.md](android-v3/README.md#多版本-android-system-webview-兼容性测试)。
@@ -64,6 +66,7 @@ Agents Anywhere 是一个跨设备的开源 Agent 工作台（当前主线为 **
 - **契约优先**：修改服务方法、HTTP API 或跨端共享规则时，先更新源码服务定义或 `contracts/aa-v3/`，再执行代码生成与契约同步并提交全部生成物。
 - **能力驱动**：各 Agent 支持的功能不同，客户端应当根据 Agent 声明的有效能力显示或隐藏功能，不要按 Agent 名称写死判断。
 - **多端同步**：影响多端的功能（如设置项、审批、通知、本地直连）通常需同步 Web、Desktop、iOS 与 Android；如仅改动部分端，须在 PR 中明确列出未跟进的端。
+- **Alpha 隔离区与非成员 PR 门禁**：非仓库成员的社区 PR 受 [`.github/workflows/alpha-pr-gate.yml`](.github/workflows/alpha-pr-gate.yml) 约束，仅允许修改 `alpha/**`（详见 [alpha/AGENTS.md](alpha/AGENTS.md)）；在 `alpha/` 中验证通过的改动由维护者使用 `node scripts/alpha-sync.mjs promote` 三方合入 Stable，并始终保持通道身份配置仅留在各端单一身份文件中（由 `node scripts/alpha-sync.mjs check` 守护）。
 
 ### v3 向后兼容与演进红线（强约束）
 

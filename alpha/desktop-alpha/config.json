@@ -1,0 +1,21 @@
+{
+  "defaultControlUrl": "https://alpha.agents-anywhere.com/api/control",
+  "updates": {
+    "feedUrl": "https://alpha.agents-anywhere.com/api/download/v3/update",
+    "prereleaseFeedUrl": "https://alpha.agents-anywhere.com/api/download/v3/update/alpha",
+    "github": {
+      "owner": "anywhere-labs",
+      "repo": "Agents-Anywhere"
+    },
+    "downloadUrls": {
+      "darwin": "https://alpha.agents-anywhere.com/api/download/v3/mac/alpha?from=update",
+      "win32": "https://alpha.agents-anywhere.com/api/download/v3/windows/alpha?from=update",
+      "linux": "https://alpha.agents-anywhere.com/api/download/v3/linux/alpha?from=update"
+    },
+    "healthTimeoutMs": 10000
+  },
+  "signing": {
+    "macTeamIds": [],
+    "winPublisherNames": []
+  }
+}
