@@ -1578,6 +1578,8 @@ export const enV3 = {
   "agent.updateNow": "Update",
   "agent.updateToVersion": "Update to {version}",
   "agent.updateBadgeNew": "New {version}",
+  "agent.updateManagedByChatGPT": "Managed by the ChatGPT desktop app. Update it in ChatGPT.",
+  "agent.updateManagedByCodex": "Managed by the Codex app. Update it in Codex.",
   "agent.updating": "Updating…",
   "agent.updateSuccess": "{agent} updated to {version}.",
   "agent.updateSuccessRestarted": "{agent} updated to {version} and restarted.",

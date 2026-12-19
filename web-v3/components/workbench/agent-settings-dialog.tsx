@@ -34,6 +34,7 @@ import { Switch } from "@/components/ui/switch"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { AgentModels } from "@/components/workbench/agent-models"
 import { AgentSignInDialog, type SignInTarget } from "@/components/workbench/agent-sign-in-dialog"
+import { AgentUpdateGuidance } from "@/components/workbench/agent-update-guidance"
 import { EnvEditor, hasEnvChanges, NO_ENV_CHANGES } from "@/components/workbench/env-editor"
 import { FolderPickerDialog } from "@/components/workbench/folder-picker"
 import { ProxyConfigCard, validateProxyUrlClient } from "@/components/workbench/proxy-controls"
@@ -48,6 +49,7 @@ import { isNativeConfigurableAgent } from "@/lib/providers/vendor-models"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { AgentEntry, AgentUpdate, AgyAppDataDir, DeviceRecord, AgentAuthStatus, ProxyMode, UpdateAgentPackageResult } from "@/lib/types/v3"
 import { agentUpdatesStore, useDeviceAgentUpdates } from "@/lib/workbench/agent-updates"
+import { summarizeUpdateFailure } from "@/lib/workbench/agent-update-feedback"
 import { joinArgs, splitArgs } from "@/lib/workbench/args"
 import { deviceInfoCache } from "@/lib/workbench/device-info"
 import { subscriptionUsageCache } from "@/lib/workbench/subscription-usage"
@@ -287,9 +289,10 @@ function AgentSettingsBody({
         onStopped()
       } else {
         setShowUpdateLog(true)
+        const detail = summarizeUpdateFailure(result)
         toast.error(
-          result.error
-            ? t("agent.updateFailedBecause", { error: result.error })
+          detail
+            ? t("agent.updateFailedBecause", { error: detail })
             : t("agent.updateFailed", { code: result.exit_code ?? "?" })
         )
       }
@@ -298,6 +301,7 @@ function AgentSettingsBody({
     }
   }
 
+  const lastUpdateFailure = summarizeUpdateFailure(lastUpdateResult)
   const savedEnvKeys = loadedSettings?.env_keys ?? entry?.env_keys ?? []
   const supportsArgs = loadedSettings ? loadedSettings.supports_args : (entry?.custom === true || agent.id !== "claude")
   const baseArgs = loadedSettings?.base_args ?? []
@@ -746,6 +750,7 @@ function AgentSettingsBody({
                                       ? `v${entry.version}`
                                       : t("agent.versionUnknown")}
                           </p>
+                          <AgentUpdateGuidance info={agentUpdateInfo} className="mt-0.5" />
                         </div>
                         {agentUpdateInfo?.supported !== false && (
                           <div className="flex shrink-0 items-center gap-1.5">
@@ -799,8 +804,8 @@ function AgentSettingsBody({
                       {lastUpdateResult && lastUpdateResult.state === "failed" && (
                         <div className="mt-2.5 space-y-2 border-t border-border pt-2.5">
                           <p className="text-xs text-destructive">
-                            {lastUpdateResult.error
-                              ? t("agent.updateFailedBecause", { error: lastUpdateResult.error })
+                            {lastUpdateFailure
+                              ? t("agent.updateFailedBecause", { error: lastUpdateFailure })
                               : t("agent.updateFailed", { code: lastUpdateResult.exit_code ?? "?" })}
                           </p>
                           {lastUpdateResult.output && (

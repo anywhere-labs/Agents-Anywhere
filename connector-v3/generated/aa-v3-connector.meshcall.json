@@ -10784,6 +10784,13 @@
                         "null"
                       ]
                     },
+                    "update_managed_by": {
+                      "type": "string",
+                      "enum": [
+                        "chatgpt_app",
+                        "codex_app"
+                      ]
+                    },
                     "checked_at": {
                       "type": [
                         "string",

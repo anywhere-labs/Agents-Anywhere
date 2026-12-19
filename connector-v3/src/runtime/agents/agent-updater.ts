@@ -24,6 +24,8 @@ import {
 
 export type AgentUpdateStatus = "unsupported" | "up_to_date" | "update_available" | "error";
 export type AgentUpdateMethodKind = "native" | "script" | "npm" | "brew" | "winget";
+/** Desktop apps that bundle and manage their own Codex CLI on macOS. */
+export type EmbeddedCodexApp = "chatgpt_app" | "codex_app";
 
 export interface AgentUpdateInfo {
   agent_id: string;
@@ -35,6 +37,8 @@ export interface AgentUpdateInfo {
   can_update: boolean;
   update_method: AgentUpdateMethodKind | null;
   update_command: string | null;
+  /** Set when a desktop app owns this installation's updates (e.g. Codex bundled inside ChatGPT.app). */
+  update_managed_by?: EmbeddedCodexApp;
   checked_at: string | null;
   cached: boolean;
   error: string | null;
@@ -190,7 +194,7 @@ export function compareAgentVersions(a: string, b: string): number | null {
 
 // ── Install origin detection & update planning ─────────────────────────────────────────────────────────────────
 
-type DetectedOrigin = "brew_cask" | "brew_formula" | "winget" | "pnpm" | "bun" | "yarn" | "managed_npm" | "npm" | "native";
+type DetectedOrigin = "brew_cask" | "brew_formula" | "winget" | "pnpm" | "bun" | "yarn" | "managed_npm" | "npm" | "native" | "app_bundle";
 
 function safeRealpath(filePath: string): string {
   try {
@@ -206,6 +210,22 @@ function safeReadShimHead(filePath: string): string {
   } catch {
     return "";
   }
+}
+
+function embeddedCodexAppOf(joined: string): EmbeddedCodexApp | null {
+  if (/(?:^|\/)ChatGPT\.app\/Contents\//iu.test(joined)) return "chatgpt_app";
+  if (/(?:^|\/)Codex\.app\/Contents\//iu.test(joined)) return "codex_app";
+  return null;
+}
+
+/** Detects whether a Codex CLI path (or its symlink target) lives inside a desktop app bundle that updates it. */
+export function detectEmbeddedCodexApp(
+  program: string | null | undefined,
+  realpathFn: (p: string) => string = safeRealpath,
+): EmbeddedCodexApp | null {
+  if (!program) return null;
+  const resolved = realpathFn(program);
+  return embeddedCodexAppOf((resolved !== program ? `${program}\n${resolved}` : program).replace(/\\/gu, "/"));
 }
 
 export function detectInstallOrigin(
@@ -226,6 +246,9 @@ export function detectInstallOrigin(
   }
   if (platform === "windows" && /\/(?:Microsoft\/WinGet|WindowsApps)\//iu.test(joined)) {
     return "winget";
+  }
+  if (platform === "macos" && agentId === "codex" && embeddedCodexAppOf(joined) !== null) {
+    return "app_bundle";
   }
   if (
     agentId === "claude" &&
@@ -505,6 +528,10 @@ export function resolveAgentUpdatePlan(options: ResolveAgentUpdatePlanOptions): 
   }
 
   const origin = detectInstallOrigin(agent.id, program, platform, realpathFn, readTextFn);
+
+  // A CLI embedded in a desktop app bundle (e.g. Codex inside ChatGPT.app / Codex.app) is updated by that
+  // app; its own `update` command refuses to run, so there is no safe one-click update plan.
+  if (origin === "app_bundle") return null;
 
   if (origin === "brew_cask" || origin === "brew_formula") {
     const brewMethod = effectiveMethod("brew");
@@ -942,6 +969,30 @@ export async function checkAgentUpdate(options: CheckAgentUpdateOptions): Promis
     };
   }
 
+  const checkedAt = new Date(now()).toISOString();
+  const embeddedApp =
+    platform === "macos" && agentId === "codex" ? detectEmbeddedCodexApp(program, options.realpathFn) : null;
+  if (embeddedApp) {
+    // The CLI is bundled and updated by a desktop app (e.g. Codex inside ChatGPT.app). Its own `update`
+    // command refuses to run and npm's latest version does not describe the app's bundled CLI, so report the
+    // installation as app-managed instead of suggesting a doomed one-click update.
+    return {
+      agent_id: agentId,
+      supported: false,
+      status: "unsupported",
+      current_version: currentVersion,
+      latest_version: null,
+      update_available: false,
+      can_update: false,
+      update_method: null,
+      update_command: null,
+      update_managed_by: embeddedApp,
+      checked_at: checkedAt,
+      cached: false,
+      error: null,
+    };
+  }
+
   const plan = resolveAgentUpdatePlan({
     agent,
     program,
@@ -949,7 +1000,6 @@ export async function checkAgentUpdate(options: CheckAgentUpdateOptions): Promis
     availableMethods,
     ...(options.realpathFn ? { realpathFn: options.realpathFn } : {}),
   });
-  const checkedAt = new Date(now()).toISOString();
 
   try {
     const latestVersion = await fetchLatestVersionForAgent(agentId, {
