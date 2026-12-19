@@ -182,6 +182,7 @@ let tray: Tray | null = null;
 let lastTraySignature = "";
 let quitting = false;
 let supervisorStopped = false;
+let supervisorStopPromise: Promise<void> | null = null;
 let conflictDialogOpen = false;
 let shellEnv: NodeJS.ProcessEnv = { ...process.env };
 const pendingDeepLinks: string[] = [];
@@ -1990,6 +1991,7 @@ if (!app.requestSingleInstanceLock()) {
       serverVersion: buildInfo.serverVersion,
       defaultControlUrl: config.defaultControlUrl,
       platform: process.platform,
+      arch: process.arch,
       isPackaged: app.isPackaged,
       config: config.updates,
       initialAutoDownload: currentSettings.updateAutoDownload,
@@ -2023,13 +2025,25 @@ if (!app.requestSingleInstanceLock()) {
         tray = null;
         if (!supervisorStopped && supervisor) {
           supervisorStopped = true;
-          await supervisor.stopForQuit().catch(() => undefined);
+          const stopPromise = supervisor.stopForQuit().catch(() => undefined);
+          supervisorStopPromise = stopPromise;
+          try {
+            await stopPromise;
+          } finally {
+            if (supervisorStopPromise === stopPromise) {
+              supervisorStopPromise = null;
+            }
+          }
         }
       },
       onQuitAndInstallFailed: async () => {
+        if (quitFlow?.isQuitting) return;
         quitting = false;
-        if (!tray) createTray();
-        if (supervisorStopped && supervisor) {
+        if (!tray || tray.isDestroyed()) createTray();
+        if (supervisorStopPromise) {
+          await supervisorStopPromise.catch(() => undefined);
+        }
+        if (supervisorStopped && supervisor && !quitting && !quitFlow?.isQuitting) {
           supervisorStopped = false;
           void supervisor.start().catch(() => undefined);
         }
