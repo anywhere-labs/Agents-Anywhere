@@ -5,6 +5,7 @@ import { useEffect, useState } from "react"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
+import { getMobileBridge, isNativeMobileBridgeActive } from "@/lib/mobile-embed/bridge"
 
 /** Copy `value` to the clipboard and confirm with a check mark. */
 export function CopyButton({
@@ -35,7 +36,11 @@ export function CopyButton({
 
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(value)
+      if (isNativeMobileBridgeActive()) {
+        getMobileBridge().copy(value)
+      } else {
+        await navigator.clipboard.writeText(value)
+      }
       setCopied(true)
     } catch {
       toast.error(copyFailedLabel)

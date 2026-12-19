@@ -69,6 +69,34 @@ export function formatTable(headers: readonly string[], rows: readonly (readonly
   return `${headerLine}\n${bodyLines.join("\n")}\n`;
 }
 
+function encodeNavSegment(raw: string): string | null {
+  if (/[\u0000-\u001F\u007F]/u.test(raw)) return null;
+  const s = raw.replace(/^ +| +$/gu, "");
+  if (!s || s === "." || s === ".." || [...s].length > 256) return null;
+  if (/[\s/\\]/u.test(s)) return null;
+  // Markdown-safe strict RFC 3986 percent-encoding: leaves only `A-Z a-z 0-9 - .` unescaped (plus
+  // encodes trailing `.` as `%2E`) so `_`, `~`, `!`, `'`, `(`, `)`, `*`, and trailing dots never collide
+  // with CommonMark/GFM emphasis, strikethrough, link delimiters, or sentence punctuation.
+  return encodeURIComponent(s)
+    .replace(/[!'()*_~]/gu, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`)
+    .replace(/\.+$/u, (dots) => "%2E".repeat(dots.length));
+}
+
+/** Canonical clickable `aa://sessions/<dev>/<sid>` URL, or null when IDs are missing/unsafe. */
+export function sessionNavLink(deviceId: string, sessionId: string): string | null {
+  const devEnc = encodeNavSegment(deviceId);
+  const sidEnc = encodeNavSegment(sessionId);
+  if (!devEnc || !sidEnc) return null;
+  return `aa://sessions/${devEnc}/${sidEnc}`;
+}
+
+/** Canonical clickable `aa://devices/<dev>` URL, or null when deviceId is missing/unsafe. */
+export function deviceNavLink(deviceId: string): string | null {
+  const devEnc = encodeNavSegment(deviceId);
+  if (!devEnc) return null;
+  return `aa://devices/${devEnc}`;
+}
+
 export function shortId(id: string): string {
   return id.length <= 12 ? id : id.slice(0, 8);
 }
@@ -226,18 +254,20 @@ export function formatDevices(data: unknown, defaultDevice: string | undefined, 
     const isDefault = defaultDevice && (defaultDevice === id || defaultDevice.toLowerCase() === name.toLowerCase());
     const presence = String(d.presence ?? "unknown");
     const platform = String(d.platform ?? "-");
+    const link = deviceNavLink(id);
     const base = [
       statusBadge(presence, style),
       `${isDefault ? paint.cyan("* ", style) : ""}${paint.bold(truncate(name, 28), style)}`,
       platform,
       paint.dim(id, style),
+      paint.dim(link ?? "-", style),
     ];
     if (showAgentsCol) base.push(truncate(agentsList[idx]!, 36));
     return base;
   });
   const headers = showAgentsCol
-    ? ["STATUS", "NAME", "PLATFORM", "DEVICE ID", "AGENTS"]
-    : ["STATUS", "NAME", "PLATFORM", "DEVICE ID"];
+    ? ["STATUS", "NAME", "PLATFORM", "DEVICE ID", "LINK", "AGENTS"]
+    : ["STATUS", "NAME", "PLATFORM", "DEVICE ID", "LINK"];
   let out = formatTable(headers, rows, style);
   if (rec.has_more && typeof rec.next_offset === "number") {
     out += paint.dim(`More devices available: rerun with --offset ${rec.next_offset}\n`, style);
@@ -297,6 +327,7 @@ export function formatSessions(data: unknown, style: FormatStyle): string {
     const handle = typeof s.handle === "string" ? s.handle : "";
     const shortSid = shortSessionId(sid);
     if (!firstRef) firstRef = handle || shortSid;
+    const link = sessionNavLink(String(s.device_id ?? ""), sid);
     return [
       String(offset + idx + 1),
       handle ? paint.cyan(handle, style) : paint.dim("-", style),
@@ -306,9 +337,10 @@ export function formatSessions(data: unknown, style: FormatStyle): string {
       truncate(String(s.device_name || shortId(String(s.device_id ?? "")) || "-"), 20),
       formatShortTime(s.updated_at),
       paint.dim(shortSid, style),
+      paint.dim(link ?? "-", style),
     ];
   });
-  let out = formatTable(["#", "HANDLE", "STATE", "TITLE", "AGENT", "DEVICE", "UPDATED", "SESSION"], rows, style);
+  let out = formatTable(["#", "HANDLE", "STATE", "TITLE", "AGENT", "DEVICE", "UPDATED", "SESSION", "LINK"], rows, style);
   const hints: string[] = [];
   if (firstRef) {
     hints.push(`'orches sessions read ${firstRef}' (or '1' / title) to inspect recent turns`);
@@ -346,6 +378,8 @@ export function formatSessionTranscript(data: unknown, style: FormatStyle): stri
   if (session.cwd) metaParts.push(`cwd=${session.cwd}`);
   if (typeof rec.elapsed_ms === "number") metaParts.push(`waited=${(rec.elapsed_ms / 1000).toFixed(1)}s`);
   if (metaParts.length > 0) lines.push(paint.dim(metaParts.join("  "), style));
+  const navLink = sessionNavLink(deviceId, sessionId);
+  if (navLink) lines.push(`Link: ${paint.dim(navLink, style)}`);
 
   if (session.read_only && session.read_only_reason !== "turn_running") {
     const reason = session.read_only_reason ? ` (${String(session.read_only_reason)})` : "";

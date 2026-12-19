@@ -355,3 +355,48 @@ private func repoRootURL() -> URL {
     #expect(raceMerger.mergedSessions().first?.title == "正式标题")
     #expect(raceMerger.slices["dev-1"]?.sessions.first?.title == "正式标题")
 }
+
+@Test("SessionMerger.mergedSessions comparator is strictly transitive when mixing ranked and missing sortKey pinned sessions")
+func sessionMergerStrictTransitivityWithMixedSortKeys() {
+    let a = MergedSessionItem(
+        id: "A",
+        title: "Pinned Early Ranked F",
+        agent: "codex",
+        deviceID: "dev-1",
+        cwd: "/work",
+        state: "idle",
+        pinned: true,
+        sortKey: "F",
+        updatedAt: "2026-12-01T00:00:00Z"
+    )
+    let b = MergedSessionItem(
+        id: "B",
+        title: "Pinned Late Ranked V",
+        agent: "codex",
+        deviceID: "dev-1",
+        cwd: "/work",
+        state: "idle",
+        pinned: true,
+        sortKey: "V",
+        updatedAt: "2026-12-18T00:00:00Z"
+    )
+    let c = MergedSessionItem(
+        id: "C",
+        title: "Pinned Legacy No SortKey",
+        agent: "codex",
+        deviceID: "dev-2",
+        cwd: "/work",
+        state: "idle",
+        pinned: true,
+        sortKey: nil,
+        updatedAt: "2026-12-10T00:00:00Z"
+    )
+    let permutations: [[MergedSessionItem]] = [
+        [a, b, c], [a, c, b], [b, a, c], [b, c, a], [c, a, b], [c, b, a],
+    ]
+    for perm in permutations {
+        let merger = SessionMerger(initialCache: ["d": DeviceSessionSlice(projects: [], sessions: perm)])
+        #expect(merger.mergedSessions(sortMode: .recent).map(\.id) == ["A", "B", "C"])
+        #expect(merger.mergedSessions(sortMode: .manual).map(\.id) == ["A", "B", "C"])
+    }
+}

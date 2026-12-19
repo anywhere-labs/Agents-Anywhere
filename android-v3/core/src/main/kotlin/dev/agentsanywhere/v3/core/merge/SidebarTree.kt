@@ -468,10 +468,11 @@ object SidebarTree {
         sortMode: SessionSortMode,
     ): List<MergedSessionSummary> = sessions.sortedWith { a, b ->
         if (a.pinned != b.pinned) return@sortedWith if (a.pinned) -1 else 1
-        if (sortMode == SessionSortMode.MANUAL) {
+        if (a.pinned || sortMode == SessionSortMode.MANUAL) {
             val sa = a.sortKey.orEmpty()
             val sb = b.sortKey.orEmpty()
             if (sa.isNotEmpty() && sb.isNotEmpty() && sa != sb) return@sortedWith sa.compareTo(sb)
+            // Ranked items with a valid sortKey always precede legacy/unranked items lacking one.
             if (sa.isNotEmpty() && sb.isEmpty()) return@sortedWith -1
             if (sa.isEmpty() && sb.isNotEmpty()) return@sortedWith 1
         }
@@ -627,6 +628,7 @@ object SidebarTree {
         }
 
         val visible = mutableListOf<ResolvedSidebarProject>()
+        val emptyManualKeys = HashSet<String>()
         for (draft in byKey.values) {
             if (filterDeviceId != "all" && draft.deviceId != filterDeviceId) continue
             val matchingAll = if (filterAgentId == "all") {
@@ -648,6 +650,9 @@ object SidebarTree {
                 if (s.updatedAt > acc) s.updatedAt else acc
             }
             val effectiveUpdated = latestMatching.ifEmpty { draft.updatedAt.ifEmpty { draft.fallbackUpdatedAt } }
+            if (draft.manuallyCreated && matchingAll.isEmpty()) {
+                emptyManualKeys.add(draft.key)
+            }
 
             visible.add(
                 ResolvedSidebarProject(
@@ -683,7 +688,7 @@ object SidebarTree {
 
         val projectComparator = Comparator<ResolvedSidebarProject> { a, b ->
             if (a.pinned != b.pinned) return@Comparator if (a.pinned) -1 else 1
-            if (effectiveProjectSortMode == SessionSortMode.MANUAL) {
+            if (a.pinned || effectiveProjectSortMode == SessionSortMode.MANUAL) {
                 if (a.sortKey.isNotEmpty() && b.sortKey.isNotEmpty() && a.sortKey != b.sortKey) {
                     return@Comparator a.sortKey.compareTo(b.sortKey)
                 }
@@ -691,9 +696,12 @@ object SidebarTree {
                 if (a.sortKey.isEmpty() && b.sortKey.isNotEmpty()) return@Comparator 1
             }
             if (a.hasRunning != b.hasRunning) return@Comparator if (a.hasRunning) -1 else 1
-            if (a.hasRunning) return@Comparator a.id.compareTo(b.id)
-            val aEmpty = a.manuallyCreated && a.sessions.isEmpty()
-            val bEmpty = b.manuallyCreated && b.sessions.isEmpty()
+            if (a.hasRunning) {
+                if (a.updatedAt != b.updatedAt) return@Comparator b.updatedAt.compareTo(a.updatedAt)
+                return@Comparator a.id.compareTo(b.id)
+            }
+            val aEmpty = a.id in emptyManualKeys
+            val bEmpty = b.id in emptyManualKeys
             if (aEmpty != bEmpty) return@Comparator if (aEmpty) -1 else 1
             if (a.updatedAt != b.updatedAt) return@Comparator b.updatedAt.compareTo(a.updatedAt)
             val nameCmp = a.name.compareTo(b.name, ignoreCase = true)

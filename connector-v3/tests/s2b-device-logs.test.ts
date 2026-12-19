@@ -269,25 +269,25 @@ test("DeviceService info, settings, projects (recent vs manual reorder), FS, Git
     [projC.id, projB.id, projA.id],
   );
 
-  // In `manual` mode initially: A, B, C (insertion order sort_key ASC)
+  // In `manual` mode initially: C, B, A (newly created projects always start at the top)
   const manualList1 = await call<{ sort_mode?: string }, { projects: Array<{ id: string }> }>(
     "list_projects",
     { sort_mode: "manual" },
   );
   assert.deepEqual(
     manualList1.projects.map((p) => p.id),
-    [projA.id, projB.id, projC.id],
+    [projC.id, projB.id, projA.id],
   );
 
-  // Reorder C between A and B -> manual order becomes A, C, B
-  await call("reorder_project", { id: projC.id, prev_id: projA.id, next_id: projB.id });
+  // Reorder C between B and A -> manual order becomes B, C, A
+  await call("reorder_project", { id: projC.id, prev_id: projB.id, next_id: projA.id });
   const manualList2 = await call<{ sort_mode?: string }, { projects: Array<{ id: string }> }>(
     "list_projects",
     { sort_mode: "manual" },
   );
   assert.deepEqual(
     manualList2.projects.map((p) => p.id),
-    [projA.id, projC.id, projB.id],
+    [projB.id, projC.id, projA.id],
   );
 
   // Pin B -> B jumps to top in BOTH modes; archive A -> excluded unless include_archived

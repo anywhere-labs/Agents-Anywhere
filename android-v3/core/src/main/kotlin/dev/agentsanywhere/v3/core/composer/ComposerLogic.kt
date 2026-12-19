@@ -6,6 +6,7 @@ import dev.agentsanywhere.v3.core.aap.AapContentPart
 import dev.agentsanywhere.v3.core.aap.AapQueuedMessage
 import dev.agentsanywhere.v3.core.aap.AapSelection
 import dev.agentsanywhere.v3.core.aap.AapSelectionOption
+import dev.agentsanywhere.v3.core.aap.AapSelectionUpdate
 import dev.agentsanywhere.v3.core.aap.AapSession
 import dev.agentsanywhere.v3.core.asArr
 import dev.agentsanywhere.v3.core.asObj
@@ -125,6 +126,22 @@ object ComposerSessionAccess {
         }
         return true
     }
+
+    /**
+     * 1:1 with iOS `ConversationModel.canEditSelections`:
+     * Checks device connectivity/trust, read-only status, and optional `set_selections` capability.
+     */
+    fun canEditSelections(
+        session: AapSession?,
+        isOffline: Boolean,
+        isDeviceDowngraded: Boolean = false,
+        isUnpairedEncrypted: Boolean = false,
+        isSessionReadOnly: Boolean = false,
+    ): Boolean {
+        if (isOffline || isDeviceDowngraded || isUnpairedEncrypted || isSessionReadOnly) return false
+        val cap = session?.capabilities?.get("set_selections") ?: return true
+        return cap.supported && cap.available
+    }
 }
 
 enum class ComposerModeLevel(val symbolName: String, val isElevatedWarning: Boolean = false) {
@@ -136,16 +153,41 @@ enum class ComposerModeLevel(val symbolName: String, val isElevatedWarning: Bool
 
     companion object {
         private val allRegex = Regex("""bypass|full|yolo|danger|never|turbo""", RegexOption.IGNORE_CASE)
+        private val requestReviewRegex = Regex("""request[-_]?review""", RegexOption.IGNORE_CASE)
         private val planRegex = Regex("""plan""", RegexOption.IGNORE_CASE)
         private val readRegex = Regex("""read|review""", RegexOption.IGNORE_CASE)
         private val autoRegex = Regex("""accept|auto|edit|write|agent""", RegexOption.IGNORE_CASE)
+        private val neutralAutoRegex = Regex("""accept|auto|edit|write|agent|bypass""", RegexOption.IGNORE_CASE)
 
-        fun resolve(value: String): ComposerModeLevel = when {
-            allRegex.containsMatchIn(value) -> ALL
-            planRegex.containsMatchIn(value) -> PLAN
-            readRegex.containsMatchIn(value) -> READ
-            autoRegex.containsMatchIn(value) -> AUTO
-            else -> ASK
+        /** 1:1 port of `modeLevel(value, tone)` in `web-v3/components/conversation/config-pickers.tsx`. */
+        fun resolve(value: String, tone: String? = null): ComposerModeLevel {
+            if (tone == "danger") return ALL
+            if (tone == "warning") return if (allRegex.containsMatchIn(value)) ALL else AUTO
+            if (requestReviewRegex.containsMatchIn(value)) return ASK
+            if (planRegex.containsMatchIn(value)) return PLAN
+            if (readRegex.containsMatchIn(value)) return READ
+            if (tone == "default" || tone == "accent" || tone == "success") {
+                return if (neutralAutoRegex.containsMatchIn(value)) AUTO else ASK
+            }
+            return when {
+                allRegex.containsMatchIn(value) -> ALL
+                autoRegex.containsMatchIn(value) -> AUTO
+                else -> ASK
+            }
+        }
+
+        /** 1:1 port of `isWarningModeChoice` in `web-v3/components/conversation/config-pickers.tsx`. */
+        fun isElevatedWarning(
+            value: String,
+            choiceTone: String? = null,
+            optionTone: String? = null,
+            anyOptionHasTone: Boolean = false,
+        ): Boolean {
+            val tone = choiceTone ?: optionTone
+            if (tone == "danger" || tone == "warning") return true
+            if (tone == "default" || tone == "accent" || tone == "success") return false
+            if (anyOptionHasTone) return false
+            return resolve(value) == ALL
         }
     }
 }
@@ -160,7 +202,13 @@ data class ComposerSelectionPartition(
     val hasModelSheetContent: Boolean get() = model != null || thought != null || rest.isNotEmpty()
 
     val activeModeLevel: ComposerModeLevel?
-        get() = mode?.let { ComposerModeLevel.resolve(currentStringValue(it)) }
+        get() = mode?.let {
+            val opt = currentOption(it)
+            ComposerModeLevel.resolve(currentStringValue(it), opt?.tone ?: it.tone)
+        }
+
+    val isModeWarning: Boolean
+        get() = mode?.let { isModeWarning(it) } ?: false
 
     val navModelPillLabel: String?
         get() {
@@ -168,7 +216,7 @@ data class ComposerSelectionPartition(
             val optLabel = currentOption(m)?.label.orEmpty()
             if (optLabel.isNotEmpty()) return cleanModelName(optLabel)
             val raw = currentStringValue(m)
-            return raw.takeIf { it.isNotEmpty() }?.let(::cleanModelName)
+            return raw.takeIf { it.isNotEmpty() && it != "default" }?.let(::cleanModelName)
         }
 
     fun composerModelParts(
@@ -182,7 +230,7 @@ data class ComposerSelectionPartition(
                 cleanModelName(optLabel)
             } else {
                 val raw = currentStringValue(model)
-                if (raw.isEmpty()) defaultModelLabel else cleanModelName(raw)
+                if (raw.isEmpty() || raw == "default") defaultModelLabel else cleanModelName(raw)
             }
         } else {
             agentLabel
@@ -261,17 +309,43 @@ data class ComposerSelectionPartition(
             if (cleaned.any { it.isWhitespace() }) {
                 return modelRoutingGroupSuffixRegex.replace(cleaned, "").trim()
             }
-            for (pattern in modelWrapperPrefixRegexes) {
-                cleaned = pattern.replace(cleaned, "")
+            repeat(4) {
+                var changed = false
+                for (pattern in modelWrapperPrefixRegexes) {
+                    val next = pattern.replace(cleaned, "")
+                    if (next != cleaned) {
+                        cleaned = next
+                        changed = true
+                    }
+                }
+                if (!changed) return cleaned.trim()
             }
             return cleaned.trim()
         }
 
-        fun displayLabel(sel: AapSelection): String {
+        fun displayLabel(sel: AapSelection, emptyFallback: String? = null): String {
             val optLabel = currentOption(sel)?.label.orEmpty()
             if (optLabel.isNotEmpty()) return optLabel
             val raw = currentStringValue(sel)
-            return raw.ifEmpty { sel.label }
+            if (raw.isNotEmpty()) {
+                if (raw == "default" && isModelSelection(sel)) {
+                    return emptyFallback ?: "默认模型"
+                }
+                return raw
+            }
+            return emptyFallback ?: if (isModelSelection(sel)) "默认模型" else "—"
+        }
+
+        fun isModeWarning(sel: AapSelection): Boolean {
+            val cur = currentStringValue(sel)
+            val opt = currentOption(sel)
+            val anyOptionHasTone = sel.options.orEmpty().any { it.tone != null }
+            return ComposerModeLevel.isElevatedWarning(
+                value = cur,
+                choiceTone = opt?.tone,
+                optionTone = sel.tone,
+                anyOptionHasTone = anyOptionHasTone,
+            )
         }
 
         fun groupedOptions(sel: AapSelection): List<Pair<String?, List<AapSelectionOption>>> {
@@ -290,15 +364,21 @@ data class ComposerSelectionPartition(
 }
 
 object ComposerSelectionDiff {
+    fun withSelectionUpdates(
+        selections: List<AapSelection>,
+        picks: Map<String, AapSelectionUpdate>,
+    ): List<AapSelection> = withPicks(selections, picks.mapValues { it.value.toJsonElement() })
+
     fun withPicks(selections: List<AapSelection>, picks: Map<String, JsonElement>): List<AapSelection> =
         selections.map { sel ->
+            if (sel.disabled == true) return@map sel
             val picked = picks[sel.id] ?: return@map sel
             when (sel.kind) {
                 "multi" -> {
                     val arr = picked.asArr ?: return@map sel
                     val allowed = sel.options.orEmpty().map { it.value }.toSet()
                     val filtered = arr.mapNotNull { it.str }.filter { it in allowed }
-                    sel.copy(values = filtered, value = JsonPrimitive(filtered.joinToString(",")))
+                    sel.copy(values = filtered, value = null)
                 }
                 "toggle" -> {
                     val b = picked.bool ?: when (picked.str) {
@@ -315,6 +395,56 @@ object ComposerSelectionDiff {
             }
         }
 
+    fun applyDraftPick(
+        picks: Map<String, AapSelectionUpdate>,
+        id: String,
+        update: AapSelectionUpdate,
+        selections: List<AapSelection>,
+    ): Map<String, AapSelectionUpdate> {
+        val next = LinkedHashMap(picks)
+        next[id] = update
+        val target = selections.firstOrNull { it.id == id }
+        if (target != null && ComposerSelectionPartition.isModelSelection(target)) {
+            for (sel in selections) {
+                if (sel.id != id && ComposerSelectionPartition.isThoughtSelection(sel)) {
+                    next.remove(sel.id)
+                }
+            }
+        }
+        return next
+    }
+
+    fun pruneDraftPicks(
+        picks: Map<String, AapSelectionUpdate>,
+        against: List<AapSelection>,
+    ): Map<String, AapSelectionUpdate> {
+        if (picks.isEmpty() || against.isEmpty()) return picks
+        val byId = against.associateBy { it.id }
+        val next = LinkedHashMap<String, AapSelectionUpdate>()
+        for ((id, upd) in picks) {
+            val sel = byId[id] ?: continue
+            if (sel.disabled == true) continue
+            when (sel.kind) {
+                "multi" -> {
+                    val vals = (upd as? AapSelectionUpdate.Multi)?.values ?: continue
+                    val allowed = sel.options.orEmpty().map { it.value }.toSet()
+                    val filtered = vals.filter { it in allowed }
+                    next[id] = AapSelectionUpdate.Multi(filtered)
+                }
+                "toggle" -> {
+                    if (upd is AapSelectionUpdate.Toggle) next[id] = upd
+                }
+                else -> {
+                    val s = (upd as? AapSelectionUpdate.Text)?.value ?: continue
+                    if (sel.options.orEmpty().any { it.value == s }) {
+                        next[id] = upd
+                    }
+                }
+            }
+        }
+        return next
+    }
+
     fun changedPicks(
         baseline: List<AapSelection>,
         shown: List<AapSelection>,
@@ -322,6 +452,7 @@ object ComposerSelectionDiff {
     ): Map<String, JsonElement> {
         val out = LinkedHashMap<String, JsonElement>()
         for (sel in shown) {
+            if (sel.disabled == true) continue
             val was = baseline.firstOrNull { it.id == sel.id }
             val explicit = explicitPicks?.containsKey(sel.id) == true
             when (sel.kind) {
@@ -342,10 +473,30 @@ object ComposerSelectionDiff {
                 else -> {
                     val prev = was?.let { ComposerSelectionPartition.currentStringValue(it) }
                     val next = ComposerSelectionPartition.currentStringValue(sel)
-                    if ((explicit || was == null || prev != next) && next.isNotEmpty()) {
+                    val isValidEmpty = next.isEmpty() && sel.options.orEmpty().any { it.value == "" }
+                    if ((explicit || was == null || prev != next) && (next.isNotEmpty() || isValidEmpty)) {
                         out[sel.id] = JsonPrimitive(next)
                     }
                 }
+            }
+        }
+        return out
+    }
+
+    fun changedSelectionUpdates(
+        baseline: List<AapSelection>,
+        shown: List<AapSelection>,
+        explicitPicks: Map<String, AapSelectionUpdate>? = null,
+    ): Map<String, AapSelectionUpdate> {
+        val explicitJson = explicitPicks?.mapValues { it.value.toJsonElement() }
+        val diff = changedPicks(baseline, shown, explicitJson)
+        val out = LinkedHashMap<String, AapSelectionUpdate>()
+        for ((id, el) in diff) {
+            val sel = shown.firstOrNull { it.id == id } ?: continue
+            when (sel.kind) {
+                "multi" -> el.asArr?.mapNotNull { it.str }?.let { out[id] = AapSelectionUpdate.Multi(it) }
+                "toggle" -> el.bool?.let { out[id] = AapSelectionUpdate.Toggle(it) }
+                else -> el.str?.let { out[id] = AapSelectionUpdate.Text(it) }
             }
         }
         return out

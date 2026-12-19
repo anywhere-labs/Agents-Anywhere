@@ -30,9 +30,10 @@ const loadEmbedPanelView = () => import("@/components/mobile-embed/embed-panel-v
 const loadEmbedDeviceView = () => import("@/components/mobile-embed/embed-device-view")
 const loadEmbedDeviceSettingsView = () => import("@/components/mobile-embed/embed-device-settings-view")
 const loadEmbedDriveView = () => import("@/components/mobile-embed/embed-drive-view")
+const loadEmbedOrchesView = () => import("@/components/mobile-embed/embed-orches-view")
 const loadEmbedProvidersView = () => import("@/components/mobile-embed/embed-providers-view")
 
-// Eagerly warm all 6 local `aa-app://` view chunks in the background as soon as the runtime boots,
+// Eagerly warm all 7 local `aa-app://` view chunks in the background as soon as the runtime boots,
 // eliminating lazy chunk waterfalls and blank frames when opening conversations, panel sheets, or settings subpages.
 if (typeof window !== "undefined") {
   void loadEmbedChatView()
@@ -40,6 +41,7 @@ if (typeof window !== "undefined") {
   void loadEmbedDeviceView()
   void loadEmbedDeviceSettingsView()
   void loadEmbedDriveView()
+  void loadEmbedOrchesView()
   void loadEmbedProvidersView()
 }
 
@@ -48,6 +50,7 @@ const EmbedPanelView = dynamic(loadEmbedPanelView, { ssr: false, loading: EmbedV
 const EmbedDeviceView = dynamic(loadEmbedDeviceView, { ssr: false, loading: EmbedViewFallback })
 const EmbedDeviceSettingsView = dynamic(loadEmbedDeviceSettingsView, { ssr: false, loading: EmbedViewFallback })
 const EmbedDriveView = dynamic(loadEmbedDriveView, { ssr: false, loading: EmbedViewFallback })
+const EmbedOrchesView = dynamic(loadEmbedOrchesView, { ssr: false, loading: EmbedViewFallback })
 const EmbedProvidersView = dynamic(loadEmbedProvidersView, { ssr: false, loading: EmbedViewFallback })
 
 const ROUTE_KINDS: readonly BridgeRouteKind[] = [
@@ -56,6 +59,7 @@ const ROUTE_KINDS: readonly BridgeRouteKind[] = [
   "device",
   "device_settings",
   "drive",
+  "orches",
   "providers",
 ]
 
@@ -178,6 +182,8 @@ export default function MobileEmbedPage() {
     content = <EmbedDeviceSettingsView route={route} />
   } else if (route?.kind === "drive") {
     content = <EmbedDriveView route={route} />
+  } else if (route?.kind === "orches") {
+    content = <EmbedOrchesView route={route} />
   } else if (route?.kind === "providers") {
     content = <EmbedProvidersView route={route} />
   } else {

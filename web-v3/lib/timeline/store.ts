@@ -552,13 +552,29 @@ export class TimelineStore {
     this.commit({ ...this.state, loadingOlder: loading })
   }
 
-  async loadOlder(fetchPage: (beforeSeq?: number) => Promise<{ messages: Message[]; has_more: boolean } | undefined>) {
+  async loadOlder(
+    fetchPage: (beforeSeq?: number) => Promise<{ messages: Message[]; has_more: boolean } | undefined>,
+    options?: {
+      /** Optional gate awaited AFTER fetching and BEFORE mutating the timeline (e.g. wait for scroll velocity = 0). */
+      waitBeforeCommit?: () => Promise<void>
+      /** Invoked immediately before committing the fetched older slice so the scroller captures the exact resting anchor. */
+      onBeforeCommit?: () => void
+    }
+  ) {
     const { epoch, loadingOlder, has_more, messages } = this.state
     if (loadingOlder || !has_more) return
     this.setLoadingOlder(true)
     try {
       const page = await fetchPage(messages[0]?.seq)
-      if (page && this.state.epoch === epoch) this.prependOlder(page.messages, page.has_more)
+      if (page && this.state.epoch === epoch) {
+        if (options?.waitBeforeCommit) {
+          await options.waitBeforeCommit()
+        }
+        if (this.state.epoch === epoch) {
+          options?.onBeforeCommit?.()
+          this.prependOlder(page.messages, page.has_more)
+        }
+      }
     } catch (err) {
       if (this.state.epoch === epoch) throw err
     } finally {

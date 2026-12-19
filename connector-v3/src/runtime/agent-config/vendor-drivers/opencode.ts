@@ -175,7 +175,10 @@ export function makeOpenCodeFamilyDriver(
         fileOps: [computeFileOp(configPath, `${JSON.stringify(nextDoc, null, 2)}\n`, changes)],
         backupData,
         fileExisted: { [configPath]: existed },
-        managedProviderKeys: managedKeys,
+        managedProviderKeys: [
+          defaultProviderKey,
+          ...managedKeys.filter((k) => k !== defaultProviderKey),
+        ],
       };
     },
     planRestore(ctx, backup) {

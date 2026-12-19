@@ -24,6 +24,7 @@ import { ConnectorHost } from "../src/host/connector-host.js";
 import type { ProbeBinary } from "../src/runtime/agents/agent-catalog.js";
 import type { AgentHandlerFactory } from "../src/runtime/agents/agent-process.js";
 import { AA_EXT, MultiAgentAapHub, type SessionNotificationEvent } from "../src/runtime/agents/multi-agent-aap-hub.js";
+import { DEFAULT_PROGRESS_PUSH_THROTTLE_MS } from "../src/runtime/agents/session-progress-watcher.js";
 import { CacheDb } from "../src/storage/cache-db.js";
 import { StateDb } from "../src/storage/state-db.js";
 
@@ -559,6 +560,27 @@ test("ConnectorHost forwards live notifications to aa.v3.Control/notify_push (no
   await waitFor(() => receivedPushes.length >= 2, "normal mode activity push");
   assert.equal(receivedPushes.length, 2);
   assert.equal(receivedPushes[1]!.event_type, "activity");
+
+  // Starting a quick follow-up turn with checklist progress resets terminal cooldown so the next completion is not swallowed
+  agentNormal.emitSessions({ type: "session_upsert", session: agentNormal.makeSession("s_norm", "running", "Build release") });
+  await new Promise((r) => setTimeout(r, 40));
+  agentNormal.emitSlots("s_norm", {
+    type: "slot_summary_upsert",
+    slot: {
+      id: "todos",
+      kind: "checklist",
+      role: "todos",
+      title: "Todo",
+      status: "running",
+      summary: "1/2",
+      updated_at: new Date().toISOString(),
+      ext: { "aap/checklist_done": 1, "aap/checklist_total": 2, "aap/checklist_active": "Next turn" },
+    },
+  });
+  await new Promise((r) => setTimeout(r, 40));
+  agentNormal.emitSessions({ type: "session_upsert", session: agentNormal.makeSession("s_norm", "idle", "Build release") });
+  await waitFor(() => receivedPushes.length >= 3, "follow-up turn activity push after progress resets cooldown");
+  assert.equal(receivedPushes[2]!.event_type, "activity");
 
   // --- Scenario B: Encrypted mode strips session_id / title / body before leaving device ---
   receivedPushes.length = 0;
@@ -1215,7 +1237,8 @@ test("ConnectorHost forwards progress & interrupted (normal vs encrypted redline
   await waitFor(() => receivedPushes.length >= 1, "normal activity still delivered after legacy downgrade");
   assert.equal(receivedPushes[0]!.event_type, "activity");
 
-  // 3) Encrypted mode: NEVER sends progress, and sends stripped interrupted (zero session_id/title/body/detail/todo)
+  // 3) Encrypted mode: NEVER sends progress, yet local progress still clears terminal cooldown so rapid back-to-back turns notify,
+  //    and sends stripped interrupted (zero session_id/title/body/detail/todo)
   rejectNewEventTypes = false;
   receivedPushes.length = 0;
   const dirEnc = makeTempDir(t, "aa-host-la-enc-");
@@ -1240,7 +1263,7 @@ test("ConnectorHost forwards progress & interrupted (normal vs encrypted redline
     fetchImpl: makeMockFetch(),
     defaultServerUrl: SERVER,
     enablePresence: false,
-    notifyPushCooldownMs: 0,
+    notifyPushCooldownMs: 60_000,
     buildRemoteMesh: () => new Mesh(cloudRouter),
   });
   const readyEnc = await hostEnc.start();
@@ -1276,6 +1299,34 @@ test("ConnectorHost forwards progress & interrupted (normal vs encrypted redline
   await new Promise((r) => setTimeout(r, 80));
   assert.equal(receivedPushes.length, 0, "encrypted device must never emit progress pushes");
 
+  // Turn 1 completes -> Turn 2 progress (not uploaded in encrypted mode, still resets local cooldown) -> Turn 2 completes!
+  agentEnc.emitSessions({ type: "session_upsert", session: agentEnc.makeSession("s_enc", "idle", "TOP SECRET") });
+  await waitFor(() => receivedPushes.length >= 1, "encrypted turn 1 activity push");
+  assert.equal(receivedPushes[0]!.event_type, "activity");
+
+  agentEnc.emitSessions({ type: "session_upsert", session: agentEnc.makeSession("s_enc", "running", "TOP SECRET") });
+  await new Promise((r) => setTimeout(r, 40));
+  agentEnc.emitSlots("s_enc", {
+    type: "slot_summary_upsert",
+    slot: {
+      id: "todos",
+      kind: "checklist",
+      role: "todos",
+      title: "Todo",
+      status: "running",
+      summary: "2/2",
+      updated_at: new Date().toISOString(),
+      ext: { "aap/checklist_done": 2, "aap/checklist_total": 2, "aap/checklist_active": "SECRET STEP 2" },
+    },
+  });
+  await new Promise((r) => setTimeout(r, 60));
+  agentEnc.emitSessions({ type: "session_upsert", session: agentEnc.makeSession("s_enc", "idle", "TOP SECRET") });
+  await waitFor(() => receivedPushes.length >= 2, "encrypted turn 2 activity push after local progress reset");
+  assert.equal(receivedPushes[1]!.event_type, "activity");
+
+  receivedPushes.length = 0;
+  agentEnc.emitSessions({ type: "session_upsert", session: agentEnc.makeSession("s_enc", "running", "TOP SECRET") });
+  await new Promise((r) => setTimeout(r, 40));
   await hostEnc.hub.interrupt({ session_id: "claude:s_enc" }, {});
   agentEnc.emitSessions({ type: "session_upsert", session: agentEnc.makeSession("s_enc", "idle", "TOP SECRET") });
   await waitFor(() => receivedPushes.length >= 1, "encrypted interrupted push");
@@ -1286,4 +1337,203 @@ test("ConnectorHost forwards progress & interrupted (normal vs encrypted redline
   assert.equal(receivedPushes[0]!.detail, undefined);
   assert.equal(receivedPushes[0]!.todo_done, undefined);
   assert.equal(receivedPushes[0]!.todo_total, undefined);
+});
+
+test("ConnectorHost coalesces queued progress under slow RPCs and drops stale progress before terminal activity", async (t) => {
+  await using cloudRouter = await LocalRouter.start({ port: 0 });
+  const receivedPushes: Array<Record<string, unknown>> = [];
+  const gate: { release?: () => void; started?: () => void } = {};
+  const firstProgressStarted = new Promise<void>((r) => {
+    gate.started = r;
+  });
+
+  @service("aa.v3.Control", { description: "Slow control plane for coalescing test." })
+  class SlowControlService {
+    @mutates({
+      description: "Receive a push notification request.",
+      idempotent: false,
+      input: {
+        device_id: z.string(),
+        event_type: z.enum(["approval", "activity", "error", "progress", "interrupted"]),
+        session_id: z.string().optional(),
+        agent_id: z.string().optional(),
+        title: z.string().optional(),
+        body: z.string().optional(),
+        actor_role: z.enum(["owner", "collaborator"]).optional(),
+        todo_done: z.number().optional(),
+        todo_total: z.number().optional(),
+        detail: z.string().optional(),
+      },
+      output: z.object({ queued: z.number(), content_stripped: z.boolean() }),
+    })
+    async notify_push(
+      device_id: string,
+      event_type: "approval" | "activity" | "error" | "progress" | "interrupted",
+      session_id?: string,
+      agent_id?: string,
+      title?: string,
+      body?: string,
+      actor_role?: "owner" | "collaborator",
+      todo_done?: number,
+      todo_total?: number,
+      detail?: string,
+    ) {
+      if (event_type === "progress" && todo_done === 1) {
+        gate.started?.();
+        await new Promise<void>((r) => {
+          gate.release = r;
+        });
+      }
+      receivedPushes.push({ event_type, session_id, todo_done, todo_total, detail });
+      return { queued: 1, content_stripped: false };
+    }
+  }
+
+  await using controlMesh = new Mesh(cloudRouter);
+  controlMesh.mount(new SlowControlService());
+  await using _controlServing = await controlMesh.startServing({ accessLog: false });
+
+  let polls = 0;
+  const mockFetch = (async (input: string | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const method = (init?.method ?? "GET").toUpperCase();
+    const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
+    const json = (status: number, data?: unknown) =>
+      new Response(data === undefined ? null : JSON.stringify(data), {
+        status,
+        headers: { "content-type": "application/json" },
+      });
+    if (method === "POST" && url.pathname === "/auth/device/start") {
+      return json(200, {
+        device_code: "dc_coal",
+        user_code: "CO-1234",
+        verification_uri: "https://push.local/claim",
+        expires_in: 600,
+        interval: 1,
+        access_level: "full",
+      });
+    }
+    if (method === "POST" && url.pathname === "/auth/device/poll") {
+      polls += 1;
+      return json(200, {
+        access_token: `at_coal_${polls}`,
+        refresh_token: `rt_coal_${polls}`,
+        access_level: "full",
+        expires_in: 3600,
+        user: { id: "u_coal", email: "coal@example.test", display_name: "Coal" },
+      });
+    }
+    if (method === "POST" && url.pathname === "/devices/register") {
+      return json(200, {
+        device: {
+          id: body?.device_id,
+          name: body?.name,
+          platform: body?.platform,
+          mode_hint: body?.mode_hint,
+          connector_version: body?.connector_version,
+        },
+        device_secret: "sec_coal",
+      });
+    }
+    if (method === "POST" && url.pathname === "/devices/router-token") {
+      return json(200, {
+        device_id: body?.device_id,
+        principal: `device:${body?.device_id}`,
+        tokens: [
+          {
+            router_id: "r1",
+            router_url: cloudRouter.url,
+            token: "",
+            token_id: "tok_coal",
+            expires_at: new Date(Date.now() + 3600_000).toISOString(),
+          },
+        ],
+      });
+    }
+    if (method === "PATCH" && url.pathname.startsWith("/devices/")) {
+      return json(200, { device: { id: url.pathname.split("/").pop() } });
+    }
+    return json(404, { detail: "no route" });
+  }) as typeof fetch;
+
+  const dir = makeTempDir(t, "aa-host-coal-");
+  {
+    const seedDb = new StateDb(dir);
+    seedDb.upsertAgentConfig("claude", { enabled: true });
+    seedDb.close();
+  }
+  const agent = createControllableAgent(dir);
+  const host = new ConnectorHost({
+    dataDir: dir,
+    mode: "rpc",
+    deviceName: "Slow Net Mac",
+    ccSwitchDir: path.join(dir, ".cc-switch"),
+    agentHandlerFactory: agent.factory,
+    hubOptions: {
+      probeBinary: claudeProbe,
+      tickIntervalMs: 0,
+      turnEndRefreshDelayMs: 3_600_000,
+      progressPushThrottleMs: 0,
+    },
+    fetchImpl: mockFetch,
+    defaultServerUrl: "https://push.local",
+    enablePresence: false,
+    notifyPushCooldownMs: 0,
+    buildRemoteMesh: () => new Mesh(cloudRouter),
+  });
+  const ready = await host.start();
+  await using _stop = { [Symbol.asyncDispose]: () => host.stop() };
+  await using admin = await Mesh.connect(new Router(ready.router_url), { token: ready.admin_token, retry: false });
+  await admin.unary(LOCAL_ADMIN, "login_start", { server_url: "https://push.local", access_level: "full" });
+  await admin.unary(LOCAL_ADMIN, "login_poll", {});
+  await admin.unary(LOCAL_ADMIN, "online", { mode: "normal" });
+  await waitFor(
+    async () => (await host.hub.getAgents({}, {})).agents.some((a) => a.id === "claude" && a.status === "ready"),
+    "claude ready",
+  );
+  await new Promise((r) => setTimeout(r, 40));
+
+  const emitTodo = (done: number, total: number, active: string) =>
+    agent.emitSlots("s_coal", {
+      type: "slot_summary_upsert",
+      slot: {
+        id: "todos",
+        kind: "checklist",
+        role: "todos",
+        title: "Todo",
+        status: "running",
+        summary: `${done}/${total}`,
+        updated_at: new Date().toISOString(),
+        ext: { "aap/checklist_done": done, "aap/checklist_total": total, "aap/checklist_active": active },
+      },
+    });
+
+  agent.emitSessions({ type: "session_upsert", session: agent.makeSession("s_coal", "running", "Coalesce") });
+  await new Promise((r) => setTimeout(r, 30));
+
+  // Progress #1 starts and blocks in flight; burst #2..#5 arrive while blocked, followed by terminal `activity`.
+  emitTodo(1, 5, "Step 1");
+  await firstProgressStarted;
+  emitTodo(2, 5, "Step 2");
+  emitTodo(3, 5, "Step 3");
+  emitTodo(4, 5, "Step 4");
+  emitTodo(5, 5, "Step 5");
+  await new Promise((r) => setTimeout(r, 30));
+  agent.emitSessions({ type: "session_upsert", session: agent.makeSession("s_coal", "idle", "Coalesce") });
+  await new Promise((r) => setTimeout(r, 30));
+
+  // Release in-flight progress #1: obsolete queued progress #2..#5 must have been dropped so `activity` goes next!
+  gate.release?.();
+  await waitFor(() => receivedPushes.length >= 2, "progress #1 + immediate activity");
+  await new Promise((r) => setTimeout(r, 60));
+  assert.deepEqual(
+    receivedPushes.map((p) => p.event_type),
+    ["progress", "activity"],
+    "obsolete queued progress burst must be dropped ahead of terminal activity",
+  );
+  assert.equal(receivedPushes[0]!.todo_done, 1);
+});
+
+test("DEFAULT_PROGRESS_PUSH_THROTTLE_MS is tuned to 1000ms for low-latency Live Activity updates", () => {
+  assert.equal(DEFAULT_PROGRESS_PUSH_THROTTLE_MS, 1_000);
 });

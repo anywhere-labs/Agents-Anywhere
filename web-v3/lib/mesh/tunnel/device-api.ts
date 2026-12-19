@@ -2,15 +2,20 @@
 
 import type { RpcDuplex } from "meshcall/web"
 
-import { inspectRpcError } from "@/lib/errors/rpc-error"
+import { inspectRpcError, isMethodNotFound } from "@/lib/errors/rpc-error"
 import { AgentsClient } from "@/lib/generated/agents"
 import {
   DeviceClient,
   type DeviceInfo,
   type DeviceWatchEvent,
+  type ExportSessionContextResponse,
+  type ExportToolCategories,
   type FsMkdirResponse,
   type FsWriteResponse,
   type LanRelayedPeerInfo,
+  type OrchesCliInstallResponse,
+  type OrchesSetupStatus,
+  type OrchesSkillInstallResponse,
   type ProjectRecord,
   type SessionLayout,
   type SessionLayoutTab,
@@ -263,6 +268,41 @@ export function installDeviceUpdate(
   return host.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).install_update())
 }
 
+// ── Remote Orches CLI & Agent Skill Setup (owner-only) ──
+
+export type { OrchesCliInstallResponse, OrchesSetupStatus, OrchesSkillInstallResponse }
+
+export function getOrchesSetupStatus(
+  host: TunnelRpcHost,
+  device: TunnelDeviceTarget
+): Promise<OrchesSetupStatus> {
+  return host.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).get_orches_setup_status())
+}
+
+export function installOrchesCli(
+  host: TunnelRpcHost,
+  device: TunnelDeviceTarget
+): Promise<OrchesCliInstallResponse> {
+  return host.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).install_orches_cli())
+}
+
+export function uninstallOrchesCli(
+  host: TunnelRpcHost,
+  device: TunnelDeviceTarget
+): Promise<OrchesCliInstallResponse> {
+  return host.withRefresh(device, (mesh) => new DeviceClient(mesh, device.id).uninstall_orches_cli())
+}
+
+export function installOrchesSkills(
+  host: TunnelRpcHost,
+  device: TunnelDeviceTarget,
+  targets?: string[]
+): Promise<OrchesSkillInstallResponse> {
+  return host.withRefresh(device, (mesh) =>
+    new DeviceClient(mesh, device.id).install_orches_skills(targets)
+  )
+}
+
 // ── Projects & Session Metadata / Side-Panel Tabs ──
 
 export function listProjects(
@@ -356,6 +396,68 @@ export function setSessionLayout(
   return host.withRefresh(device, (mesh) =>
     new DeviceClient(mesh, device.id).set_session_layout(sessionId, layout)
   )
+}
+
+export interface ExportSessionContextParams {
+  session_id: string
+  /** Omit to let the Connector choose the ~50% midpoint default stop; pass `0` for all turns or `>= 1` for recent turns. */
+  max_turns?: number
+  include_metadata?: boolean
+  include_user_attachments?: boolean
+  include_thinking?: boolean
+  include_plans?: boolean
+  include_compactions?: boolean
+  include_tools?: boolean
+  tool_detail?: "compact" | "summary" | "full"
+  max_tool_chars?: number
+  tool_categories?: ExportToolCategories
+}
+
+export type ExportSessionContextCallResult =
+  | { supported: true; data: ExportSessionContextResponse }
+  | { supported: false }
+
+/**
+ * Export filtered conversation context Markdown directly on the device host (`aa.v3.Device/export_session_context`).
+ * Returns `{ supported: false }` when talking to older Connectors that do not implement backend export yet.
+ */
+export async function exportSessionContext(
+  host: TunnelRpcHost,
+  device: TunnelDeviceRef,
+  params: ExportSessionContextParams,
+  signal?: AbortSignal
+): Promise<ExportSessionContextCallResult> {
+  try {
+    const data = await host.withRefresh(device, (mesh) =>
+      new DeviceClient(mesh, device.id).export_session_context(
+        params.session_id,
+        params.max_turns,
+        params.include_metadata,
+        params.include_user_attachments,
+        params.include_thinking,
+        params.include_plans,
+        params.include_compactions,
+        params.include_tools,
+        params.tool_detail,
+        params.max_tool_chars,
+        params.tool_categories,
+        signal ? { signal, timeoutMs: 30_000 } : { timeoutMs: 30_000 }
+      )
+    )
+    return { supported: true, data }
+  } catch (err) {
+    if (signal?.aborted) throw err
+    const info = inspectRpcError(err)
+    if (
+      isMethodNotFound(err) ||
+      info.reason === "collaborator_forbidden" ||
+      info.reason === "lan_scope_forbidden" ||
+      /unknown (?:unary |stream )?method|method.+not found|unimplemented/i.test(info.message)
+    ) {
+      return { supported: false }
+    }
+    throw err
+  }
 }
 
 /** Atomically open (or deduplicate / replace in place) one conversation side-panel tab on the device. */

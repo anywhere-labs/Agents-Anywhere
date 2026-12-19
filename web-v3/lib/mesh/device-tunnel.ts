@@ -880,6 +880,22 @@ export class DeviceTunnelManager {
     return deviceApi.installDeviceUpdate(this.rpcHost, device)
   }
 
+  getOrchesSetupStatus(device: TunnelDeviceTarget) {
+    return deviceApi.getOrchesSetupStatus(this.rpcHost, device)
+  }
+
+  installOrchesCli(device: TunnelDeviceTarget) {
+    return deviceApi.installOrchesCli(this.rpcHost, device)
+  }
+
+  uninstallOrchesCli(device: TunnelDeviceTarget) {
+    return deviceApi.uninstallOrchesCli(this.rpcHost, device)
+  }
+
+  installOrchesSkills(device: TunnelDeviceTarget, targets?: string[]) {
+    return deviceApi.installOrchesSkills(this.rpcHost, device, targets)
+  }
+
   listProjects(device: TunnelDeviceRef, includeArchived = false, sortMode?: "recent" | "manual") {
     return deviceApi.listProjects(this.rpcHost, device, includeArchived, sortMode)
   }
@@ -910,6 +926,14 @@ export class DeviceTunnelManager {
 
   setSessionLayout(device: TunnelDeviceRef, sessionId: string, layout: SessionLayout) {
     return deviceApi.setSessionLayout(this.rpcHost, device, sessionId, layout)
+  }
+
+  exportSessionContext(
+    device: TunnelDeviceRef,
+    params: deviceApi.ExportSessionContextParams,
+    signal?: AbortSignal
+  ) {
+    return deviceApi.exportSessionContext(this.rpcHost, device, params, signal)
   }
 
   openSessionTab(device: TunnelDeviceRef, sessionId: string, tab: SessionLayoutTab, options?: OpenSessionTabOptions) {

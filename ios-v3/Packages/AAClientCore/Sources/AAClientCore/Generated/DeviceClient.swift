@@ -1563,6 +1563,228 @@ public struct DeviceInstallUpdateResponse: Codable, Sendable, Hashable {
     }
 }
 
+public struct DeviceServiceGetOrchesSetupStatusRequest: Codable, Sendable, Hashable {
+    public init() {}
+}
+
+public struct OrchesCliCommandStatus: Codable, Sendable, Hashable {
+    public var command: String
+    public var path: String
+    public var installed: Bool
+    public var managed: Bool
+    public var upToDate: Bool
+    public var conflict: Bool
+    public var externalPath: String?
+
+    public init(command: String, path: String, installed: Bool, managed: Bool, upToDate: Bool, conflict: Bool, externalPath: String? = nil) {
+        self.command = command
+        self.path = path
+        self.installed = installed
+        self.managed = managed
+        self.upToDate = upToDate
+        self.conflict = conflict
+        self.externalPath = externalPath
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case command
+        case path
+        case installed
+        case managed
+        case upToDate = "up_to_date"
+        case conflict
+        case externalPath = "external_path"
+    }
+}
+
+public struct OrchesSkillTargetStatus: Codable, Sendable, Hashable {
+    public var id: String
+    public var label: String
+    public var dir: String
+    public var detected: Bool
+    public var installed: Bool
+    public var upToDate: Bool
+
+    public init(id: String, label: String, dir: String, detected: Bool, installed: Bool, upToDate: Bool) {
+        self.id = id
+        self.label = label
+        self.dir = dir
+        self.detected = detected
+        self.installed = installed
+        self.upToDate = upToDate
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case label
+        case dir
+        case detected
+        case installed
+        case upToDate = "up_to_date"
+    }
+}
+
+public struct OrchesSetupStatus: Codable, Sendable, Hashable {
+    public var platform: String
+    public var hostKind: String
+    public var canInstallCli: Bool
+    public var binDir: String
+    public var inPath: Bool
+    public var cliInstalled: Bool
+    public var cliManaged: Bool
+    public var cliUpToDate: Bool
+    public var needsShellRestart: Bool
+    public var pathExportLine: String
+    public var orchesCommand: OrchesCliCommandStatus
+    public var anywhereCliCommand: OrchesCliCommandStatus
+    public var skillTargets: [OrchesSkillTargetStatus]
+
+    public init(platform: String, hostKind: String, canInstallCli: Bool, binDir: String, inPath: Bool, cliInstalled: Bool, cliManaged: Bool, cliUpToDate: Bool, needsShellRestart: Bool, pathExportLine: String, orchesCommand: OrchesCliCommandStatus, anywhereCliCommand: OrchesCliCommandStatus, skillTargets: [OrchesSkillTargetStatus]) {
+        self.platform = platform
+        self.hostKind = hostKind
+        self.canInstallCli = canInstallCli
+        self.binDir = binDir
+        self.inPath = inPath
+        self.cliInstalled = cliInstalled
+        self.cliManaged = cliManaged
+        self.cliUpToDate = cliUpToDate
+        self.needsShellRestart = needsShellRestart
+        self.pathExportLine = pathExportLine
+        self.orchesCommand = orchesCommand
+        self.anywhereCliCommand = anywhereCliCommand
+        self.skillTargets = skillTargets
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case platform
+        case hostKind = "host_kind"
+        case canInstallCli = "can_install_cli"
+        case binDir = "bin_dir"
+        case inPath = "in_path"
+        case cliInstalled = "cli_installed"
+        case cliManaged = "cli_managed"
+        case cliUpToDate = "cli_up_to_date"
+        case needsShellRestart = "needs_shell_restart"
+        case pathExportLine = "path_export_line"
+        case orchesCommand = "orches_command"
+        case anywhereCliCommand = "anywhere_cli_command"
+        case skillTargets = "skill_targets"
+    }
+}
+
+public struct DeviceServiceInstallOrchesCliRequest: Codable, Sendable, Hashable {
+    public init() {}
+}
+
+public struct OrchesCliInstallResponseOrchesSetupStatus: Codable, Sendable, Hashable {
+    public var platform: String
+    public var hostKind: String
+    public var canInstallCli: Bool
+    public var binDir: String
+    public var inPath: Bool
+    public var cliInstalled: Bool
+    public var cliManaged: Bool
+    public var cliUpToDate: Bool
+    public var needsShellRestart: Bool
+    public var pathExportLine: String
+    public var orchesCommand: OrchesCliCommandStatus
+    public var anywhereCliCommand: OrchesCliCommandStatus
+    public var skillTargets: [OrchesSkillTargetStatus]
+
+    public init(platform: String, hostKind: String, canInstallCli: Bool, binDir: String, inPath: Bool, cliInstalled: Bool, cliManaged: Bool, cliUpToDate: Bool, needsShellRestart: Bool, pathExportLine: String, orchesCommand: OrchesCliCommandStatus, anywhereCliCommand: OrchesCliCommandStatus, skillTargets: [OrchesSkillTargetStatus]) {
+        self.platform = platform
+        self.hostKind = hostKind
+        self.canInstallCli = canInstallCli
+        self.binDir = binDir
+        self.inPath = inPath
+        self.cliInstalled = cliInstalled
+        self.cliManaged = cliManaged
+        self.cliUpToDate = cliUpToDate
+        self.needsShellRestart = needsShellRestart
+        self.pathExportLine = pathExportLine
+        self.orchesCommand = orchesCommand
+        self.anywhereCliCommand = anywhereCliCommand
+        self.skillTargets = skillTargets
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case platform
+        case hostKind = "host_kind"
+        case canInstallCli = "can_install_cli"
+        case binDir = "bin_dir"
+        case inPath = "in_path"
+        case cliInstalled = "cli_installed"
+        case cliManaged = "cli_managed"
+        case cliUpToDate = "cli_up_to_date"
+        case needsShellRestart = "needs_shell_restart"
+        case pathExportLine = "path_export_line"
+        case orchesCommand = "orches_command"
+        case anywhereCliCommand = "anywhere_cli_command"
+        case skillTargets = "skill_targets"
+    }
+}
+
+public struct OrchesCliInstallResponse: Codable, Sendable, Hashable {
+    public var ok: Bool
+    public var error: String?
+    public var updatedShellProfile: String?
+    public var status: OrchesCliInstallResponseOrchesSetupStatus
+
+    public init(ok: Bool, error: String? = nil, updatedShellProfile: String? = nil, status: OrchesCliInstallResponseOrchesSetupStatus) {
+        self.ok = ok
+        self.error = error
+        self.updatedShellProfile = updatedShellProfile
+        self.status = status
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case error
+        case updatedShellProfile = "updated_shell_profile"
+        case status
+    }
+}
+
+public struct DeviceServiceUninstallOrchesCliRequest: Codable, Sendable, Hashable {
+    public init() {}
+}
+
+public struct DeviceServiceInstallOrchesSkillsRequest: Codable, Sendable, Hashable {
+    public var targets: [String]?
+
+    public init(targets: [String]? = nil) {
+        self.targets = targets
+    }
+}
+
+public struct OrchesSkillInstallEntry: Codable, Sendable, Hashable {
+    public var id: String
+    public var label: String
+    public var dir: String
+    public var status: String
+
+    public init(id: String, label: String, dir: String, status: String) {
+        self.id = id
+        self.label = label
+        self.dir = dir
+        self.status = status
+    }
+}
+
+public struct OrchesSkillInstallResponse: Codable, Sendable, Hashable {
+    public var ok: Bool
+    public var error: String?
+    public var entries: [OrchesSkillInstallEntry]
+    public var status: OrchesCliInstallResponseOrchesSetupStatus
+
+    public init(ok: Bool, error: String? = nil, entries: [OrchesSkillInstallEntry], status: OrchesCliInstallResponseOrchesSetupStatus) {
+        self.ok = ok
+        self.error = error
+        self.entries = entries
+        self.status = status
+    }
+}
+
 public struct DeviceServiceLanListPeersRequest: Codable, Sendable, Hashable {
     public var includeDisabled: Bool?
 
@@ -1757,6 +1979,150 @@ public struct DeviceServiceLanRelayTerminalAttachRequest: Codable, Sendable, Has
 public typealias LanRelayTerminalInputFrame = [String: JSONValue]
 
 public typealias LanRelayTerminalOutputFrame = [String: JSONValue]
+
+public struct ExportToolCategories: Codable, Sendable, Hashable {
+    public var readSearch: Bool?
+    public var edit: Bool?
+    public var execute: Bool?
+    public var webOther: Bool?
+    public var subagent: Bool?
+
+    public init(readSearch: Bool? = nil, edit: Bool? = nil, execute: Bool? = nil, webOther: Bool? = nil, subagent: Bool? = nil) {
+        self.readSearch = readSearch
+        self.edit = edit
+        self.execute = execute
+        self.webOther = webOther
+        self.subagent = subagent
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case readSearch = "read_search"
+        case edit
+        case execute
+        case webOther = "web_other"
+        case subagent
+    }
+}
+
+public struct DeviceServiceExportSessionContextRequest: Codable, Sendable, Hashable {
+    public var sessionID: String
+    public var maxTurns: Int?
+    public var includeMetadata: Bool?
+    public var includeUserAttachments: Bool?
+    public var includeThinking: Bool?
+    public var includePlans: Bool?
+    public var includeCompactions: Bool?
+    public var includeTools: Bool?
+    public var toolDetail: String?
+    public var maxToolChars: Int?
+    public var toolCategories: ExportToolCategories?
+
+    public init(sessionID: String, maxTurns: Int? = nil, includeMetadata: Bool? = nil, includeUserAttachments: Bool? = nil, includeThinking: Bool? = nil, includePlans: Bool? = nil, includeCompactions: Bool? = nil, includeTools: Bool? = nil, toolDetail: String? = nil, maxToolChars: Int? = nil, toolCategories: ExportToolCategories? = nil) {
+        self.sessionID = sessionID
+        self.maxTurns = maxTurns
+        self.includeMetadata = includeMetadata
+        self.includeUserAttachments = includeUserAttachments
+        self.includeThinking = includeThinking
+        self.includePlans = includePlans
+        self.includeCompactions = includeCompactions
+        self.includeTools = includeTools
+        self.toolDetail = toolDetail
+        self.maxToolChars = maxToolChars
+        self.toolCategories = toolCategories
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case sessionID = "session_id"
+        case maxTurns = "max_turns"
+        case includeMetadata = "include_metadata"
+        case includeUserAttachments = "include_user_attachments"
+        case includeThinking = "include_thinking"
+        case includePlans = "include_plans"
+        case includeCompactions = "include_compactions"
+        case includeTools = "include_tools"
+        case toolDetail = "tool_detail"
+        case maxToolChars = "max_tool_chars"
+        case toolCategories = "tool_categories"
+    }
+}
+
+public struct ExportToolCounts: Codable, Sendable, Hashable {
+    public var readSearch: Int
+    public var edit: Int
+    public var execute: Int
+    public var webOther: Int
+    public var subagent: Int
+
+    public init(readSearch: Int, edit: Int, execute: Int, webOther: Int, subagent: Int) {
+        self.readSearch = readSearch
+        self.edit = edit
+        self.execute = execute
+        self.webOther = webOther
+        self.subagent = subagent
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case readSearch = "read_search"
+        case edit
+        case execute
+        case webOther = "web_other"
+        case subagent
+    }
+}
+
+public struct ExportSessionContextResponse: Codable, Sendable, Hashable {
+    public var sessionID: String
+    public var fileName: String
+    public var markdown: String
+    public var totalTurns: Int
+    public var includedTurns: Int
+    public var turnStops: [Int]
+    public var defaultStopIndex: Int
+    public var selectedStopIndex: Int
+    public var messageCount: Int
+    public var toolCount: Int
+    public var modifiedFiles: [String]
+    public var charCount: Int
+    public var estimatedTokens: Int
+    public var availableThinkingCount: Int
+    public var availableToolCounts: ExportToolCounts
+
+    public init(sessionID: String, fileName: String, markdown: String, totalTurns: Int, includedTurns: Int, turnStops: [Int], defaultStopIndex: Int, selectedStopIndex: Int, messageCount: Int, toolCount: Int, modifiedFiles: [String], charCount: Int, estimatedTokens: Int, availableThinkingCount: Int, availableToolCounts: ExportToolCounts) {
+        self.sessionID = sessionID
+        self.fileName = fileName
+        self.markdown = markdown
+        self.totalTurns = totalTurns
+        self.includedTurns = includedTurns
+        self.turnStops = turnStops
+        self.defaultStopIndex = defaultStopIndex
+        self.selectedStopIndex = selectedStopIndex
+        self.messageCount = messageCount
+        self.toolCount = toolCount
+        self.modifiedFiles = modifiedFiles
+        self.charCount = charCount
+        self.estimatedTokens = estimatedTokens
+        self.availableThinkingCount = availableThinkingCount
+        self.availableToolCounts = availableToolCounts
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case sessionID = "session_id"
+        case fileName = "file_name"
+        case markdown
+        case totalTurns = "total_turns"
+        case includedTurns = "included_turns"
+        case turnStops = "turn_stops"
+        case defaultStopIndex = "default_stop_index"
+        case selectedStopIndex = "selected_stop_index"
+        case messageCount = "message_count"
+        case toolCount = "tool_count"
+        case modifiedFiles = "modified_files"
+        case charCount = "char_count"
+        case estimatedTokens = "estimated_tokens"
+        case availableThinkingCount = "available_thinking_count"
+        case availableToolCounts = "available_tool_counts"
+    }
+}
 
 public struct DeviceServiceWatchRequest: Codable, Sendable, Hashable {
     public init() {}
@@ -2139,6 +2505,34 @@ public struct DeviceClient: Sendable {
         return try await rpc.unary(Self.serviceName, "install_update", DeviceServiceInstallUpdateRequest(), as: DeviceInstallUpdateResponse.self, options: options)
     }
 
+    /// Inspect `orches` / `anywhere-cli` PATH shim installation and bundled Agent Skill sync status on this device (owner-only).
+    public func getOrchesSetupStatus(options: CallOptions = CallOptions()) async throws -> OrchesSetupStatus {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "get_orches_setup_status", DeviceServiceGetOrchesSetupStatusRequest(), as: OrchesSetupStatus.self, options: options)
+    }
+
+    /// Install or update managed `orches` and `anywhere-cli` PATH shims on this device without overwriting non-managed binaries (owner-only).
+    public func installOrchesCli(options: CallOptions = CallOptions()) async throws -> OrchesCliInstallResponse {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "install_orches_cli", DeviceServiceInstallOrchesCliRequest(), as: OrchesCliInstallResponse.self, options: options)
+    }
+
+    /// Remove managed `orches` and `anywhere-cli` PATH shims previously installed by Agents Anywhere on this device (owner-only).
+    public func uninstallOrchesCli(options: CallOptions = CallOptions()) async throws -> OrchesCliInstallResponse {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "uninstall_orches_cli", DeviceServiceUninstallOrchesCliRequest(), as: OrchesCliInstallResponse.self, options: options)
+    }
+
+    /// Install or update the bundled `agents-anywhere` Agent Skill across detected or explicitly requested agent skill directories on this device (owner-only).
+    public func installOrchesSkills(targets: [String]? = nil, options: CallOptions = CallOptions()) async throws -> OrchesSkillInstallResponse {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "install_orches_skills", DeviceServiceInstallOrchesSkillsRequest(targets: targets), as: OrchesSkillInstallResponse.self, options: options)
+    }
+
     /// List local direct peers added on this machine (local Desktop UI & remote owner with include_disabled=true see all; remote owner default and direct hop=0 LAN clients see only relay-enabled peers; collaborators, MCP, and chained hop>=1 callers are always rejected).
     public func lanListPeers(includeDisabled: Bool? = nil, options: CallOptions = CallOptions()) async throws -> LanListPeersResponse {
         var options = CallOptions(idempotent: true).merged(with: options)
@@ -2172,6 +2566,13 @@ public struct DeviceClient: Sendable {
         var options = options
         options.instance = boundInstance
         return try await rpc.duplex(Self.serviceName, "lan_relay_terminal_attach", DeviceServiceLanRelayTerminalAttachRequest(peerDeviceID: peerDeviceID, terminalID: terminalID, mode: mode, cols: cols, rows: rows, resumeSeq: resumeSeq, label: label), input: LanRelayTerminalInputFrame.self, output: LanRelayTerminalOutputFrame.self, options: options)
+    }
+
+    /// Export filtered conversation context Markdown directly on this device host with smart adaptive turn stops.
+    public func exportSessionContext(sessionID: String, maxTurns: Int? = nil, includeMetadata: Bool? = nil, includeUserAttachments: Bool? = nil, includeThinking: Bool? = nil, includePlans: Bool? = nil, includeCompactions: Bool? = nil, includeTools: Bool? = nil, toolDetail: String? = nil, maxToolChars: Int? = nil, toolCategories: ExportToolCategories? = nil, options: CallOptions = CallOptions()) async throws -> ExportSessionContextResponse {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "export_session_context", DeviceServiceExportSessionContextRequest(sessionID: sessionID, maxTurns: maxTurns, includeMetadata: includeMetadata, includeUserAttachments: includeUserAttachments, includeThinking: includeThinking, includePlans: includePlans, includeCompactions: includeCompactions, includeTools: includeTools, toolDetail: toolDetail, maxToolChars: maxToolChars, toolCategories: toolCategories), as: ExportSessionContextResponse.self, options: options)
     }
 
     /// Stream live device state updates: an initial snapshot of device info, persistent projects, and (for owners) remote update state, followed by coalesced settings_updated, projects_updated, paired_clients_updated, and update_updated events.

@@ -1,5 +1,10 @@
+import { readFileSync } from "node:fs"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
+
+const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 
 import { ThreadEnvContext, type ThreadEnv } from "@/components/conversation/env"
 import { estimateUserBubbleSingleLine, Thread, type ThreadItem } from "@/components/conversation/thread"
@@ -34,6 +39,7 @@ function makeUser(overrides: Partial<UserMessage> & { id: string; text: string }
     author_platform: overrides.author_platform,
     author_user_id: overrides.author_user_id,
     author_name: overrides.author_name,
+    steered: overrides.steered,
     rewindable: overrides.rewindable,
     files_restorable: overrides.files_restorable,
   }
@@ -51,7 +57,7 @@ function makeAssistant(id: string, seq: number, text: string): AssistantMessage 
   }
 }
 
-function makeEnv(myUserId: string, isShared = false): ThreadEnv {
+function makeEnv(myUserId: string, isShared = false, sharedOwnerName?: string): ThreadEnv {
   const t = (key: keyof (typeof messages)["zh-CN"]) => messages["zh-CN"][key]
   return {
     me: "Alex Chen",
@@ -63,6 +69,8 @@ function makeEnv(myUserId: string, isShared = false): ThreadEnv {
         authorName,
         currentPlatform: "web",
         myUserId,
+        isSharedDevice: isShared,
+        sharedOwnerName,
         t,
       }),
     isOtherUser: (author, authorUserId) =>
@@ -117,7 +125,7 @@ describe("User message bubble pill geometry & collaborator left alignment", () =
       })
     ).toBe(false)
 
-    // Collaborator viewing a shared device: legacy host-local message from owner -> left
+    // Collaborator viewing a shared device: legacy host-local message ("local_admin", "Local Admin", or untagged CLI/IDE) -> left
     expect(
       isOtherUserMessage({
         author: "local_admin",
@@ -125,8 +133,140 @@ describe("User message bubble pill geometry & collaborator left alignment", () =
         isSharedDevice: true,
       })
     ).toBe(true)
+    expect(
+      isOtherUserMessage({
+        author: "Local Admin",
+        myUserId: "u_maya",
+        isSharedDevice: true,
+      })
+    ).toBe(true)
+    expect(
+      isOtherUserMessage({
+        author: undefined,
+        authorUserId: undefined,
+        myUserId: "u_maya",
+        isSharedDevice: true,
+      })
+    ).toBe(true)
+    // Collaborator's own message on a shared device (with matching authorUserId or slash-delimited share principal) -> stays right
+    expect(
+      isOtherUserMessage({
+        author: "principal:share:sh1:user:u_maya",
+        authorUserId: "u_maya",
+        myUserId: "u_maya",
+        isSharedDevice: true,
+      })
+    ).toBe(false)
+    expect(
+      isOtherUserMessage({
+        author: "share:sh1/user:u_maya/client:cli_1",
+        myUserId: "u_maya",
+        isSharedDevice: true,
+      })
+    ).toBe(false)
+    expect(
+      isOtherUserMessage({
+        author: "principal:share:sh1/user:u_maya/client:cli_1",
+        myUserId: "u_maya",
+        isSharedDevice: true,
+      })
+    ).toBe(false)
+    // Another collaborator's slash-delimited share principal -> left, and NEVER attributed to sharedOwnerName
+    expect(
+      isOtherUserMessage({
+        author: "share:sh1/user:u_bob/client:cli_2",
+        myUserId: "u_maya",
+        isSharedDevice: true,
+      })
+    ).toBe(true)
+    const t = (key: keyof (typeof messages)["zh-CN"]) => messages["zh-CN"][key]
+    expect(
+      resolveMessageAuthorLabel({
+        author: "share:sh1/user:u_bob/client:cli_2",
+        authorUserId: "u_bob",
+        currentPlatform: "web",
+        myUserId: "u_maya",
+        isSharedDevice: true,
+        sharedOwnerName: "Alex Chen",
+        t,
+      })
+    ).toBe(t("conv.authorCollaborator"))
+    // E2EE collaborator with distinct userId and no display name -> never misattributed to shared owner
+    expect(
+      resolveMessageAuthorLabel({
+        author: "e2e:peer_pub_key_123",
+        authorUserId: "u_bob",
+        currentPlatform: "web",
+        myUserId: "u_maya",
+        isSharedDevice: true,
+        sharedOwnerName: "Alex Chen",
+        t,
+      })
+    ).toBe(t("conv.authorCollaborator"))
+    // Explicit other authorUserId with blank/missing author & authorName -> collaborator fallback, NEVER sharedOwnerName
+    expect(
+      resolveMessageAuthorLabel({
+        author: "",
+        authorUserId: "u_bob",
+        currentPlatform: "web",
+        myUserId: "u_maya",
+        isSharedDevice: true,
+        sharedOwnerName: "Alex Chen",
+        t,
+      })
+    ).toBe(t("conv.authorCollaborator"))
+    expect(
+      resolveMessageAuthorLabel({
+        author: undefined,
+        authorUserId: "u_bob",
+        currentPlatform: "web",
+        myUserId: "u_maya",
+        isSharedDevice: true,
+        sharedOwnerName: "Alex Chen",
+        t,
+      })
+    ).toBe(t("conv.authorCollaborator"))
+    // Shared-device host-local approval without owner_display_name MUST return a non-null label so Answered never prints "你"
+    expect(
+      resolveMessageAuthorLabel({
+        author: "Local Admin",
+        currentPlatform: "desktop",
+        myUserId: "u_maya",
+        isSharedDevice: true,
+        sharedOwnerName: null,
+        t,
+      })
+    ).toBe(t("conv.authorLocal"))
+    // Shared-device owner plain principal without owner_display_name also falls back to host-local (consistent with Local Admin)
+    expect(
+      resolveMessageAuthorLabel({
+        author: "user:u_alex/client:cli_abc",
+        authorUserId: "u_alex",
+        currentPlatform: "web",
+        myUserId: "u_maya",
+        isSharedDevice: true,
+        sharedOwnerName: null,
+        t,
+      })
+    ).toBe(t("conv.authorLocal"))
+    expect(
+      resolveMessageAuthorLabel({
+        author: "principal:user:u_alex",
+        authorUserId: "u_alex",
+        currentPlatform: "web",
+        myUserId: "u_maya",
+        isSharedDevice: true,
+        sharedOwnerName: null,
+        t,
+      })
+    ).toBe(t("conv.authorLocal"))
 
-    // Owner viewing own device: local_admin -> stays right
+    // MobileEmbedProviders must forward is_shared & shared_owner_name from chrome.route to EmbedChatView
+    const providersSrc = readFileSync(path.join(webRoot, "components/mobile-embed/mobile-embed-providers.tsx"), "utf8")
+    expect(providersSrc).toContain("is_shared:")
+    expect(providersSrc).toContain("shared_owner_name:")
+
+    // Owner viewing own device: local_admin / untagged CLI -> stays right
     expect(
       isOtherUserMessage({
         author: "local_admin",
@@ -134,6 +274,108 @@ describe("User message bubble pill geometry & collaborator left alignment", () =
         isSharedDevice: false,
       })
     ).toBe(false)
+    expect(
+      isOtherUserMessage({
+        author: undefined,
+        myUserId: "u_alex",
+        isSharedDevice: false,
+      })
+    ).toBe(false)
+  })
+
+  it("aligns unattributed host-local history on the left when viewing a shared device while keeping optimistic outgoing messages on the right", () => {
+    const state: TimelineState = {
+      session: SESSION,
+      messages: [
+        // Owner's direct local CLI/IDE message (no author / no author_user_id)
+        makeUser({
+          id: "u_owner_cli",
+          seq: 1,
+          text: "帮我看一下这个日志",
+        }),
+        makeAssistant("a1", 2, "好的，我来看看。"),
+        // Owner's message with legacy capitalized "Local Admin" label
+        makeUser({
+          id: "u_owner_desktop",
+          seq: 3,
+          text: "顺便跑一下单测",
+          author: "Local Admin",
+        }),
+        makeAssistant("a2", 4, "测试已通过。"),
+        // Collaborator's own confirmed message
+        makeUser({
+          id: "u_collab_self",
+          seq: 5,
+          text: "收到，我来跟进",
+          author: "principal:share:sh1:user:u_maya",
+          author_platform: "web",
+          author_user_id: "u_maya",
+          author_name: "Maya Lin",
+        }),
+      ],
+      has_more: false,
+      control: { state: "idle", steer: "interrupt", pending: [], queued: [] },
+      // Optimistic outgoing message sent by collaborator before server echo (has no author / author_user_id yet!)
+      // Includes both an optimistic steered message attached to the last turn and a normal optimistic turn.
+      outgoing: [
+        makeUser({
+          id: "u_collab_steer_outgoing",
+          seq: 6,
+          text: "先跳过样式改动",
+          steered: true,
+        }),
+        makeUser({
+          id: "u_collab_outgoing",
+          seq: 7,
+          text: "正在发送中",
+        }),
+      ],
+      requests: {},
+      loadingOlder: false,
+      epoch: 1,
+      recentPrependedBeforeSeq: undefined,
+    }
+
+    const html = renderToStaticMarkup(
+      <ThreadEnvContext.Provider value={makeEnv("u_maya", true, "Alex Chen")}>
+        <Thread state={state} Item={PlainItem} />
+      </ThreadEnvContext.Provider>
+    )
+
+    const sectionFor = (itemId: string): string => {
+      const marker = `data-item-id="${itemId}"`
+      const start = html.indexOf(marker)
+      expect(start, `missing rendered item ${itemId}`).toBeGreaterThanOrEqual(0)
+      const next = html.indexOf('data-item-id="', start + marker.length)
+      return next >= 0 ? html.slice(start, next) : html.slice(start)
+    }
+
+    // Untagged owner CLI turn -> LEFT-aligned with shared device owner name
+    const ownerCli = sectionFor("u_owner_cli")
+    expect(ownerCli).toContain('data-slot="message" data-align="start"')
+    expect(ownerCli).toContain('data-collaborator="true"')
+    expect(ownerCli).toContain(">Alex Chen<")
+
+    // Legacy "Local Admin" owner turn -> LEFT-aligned with shared device owner name (never raw "Local Admin")
+    const ownerDesktop = sectionFor("u_owner_desktop")
+    expect(ownerDesktop).toContain('data-slot="message" data-align="start"')
+    expect(ownerDesktop).toContain('data-collaborator="true"')
+    expect(ownerDesktop).toContain(">Alex Chen<")
+    expect(ownerDesktop).not.toContain("Local Admin")
+
+    // Collaborator's own confirmed turn + optimistic steered message attached to it -> BOTH stay RIGHT-aligned
+    const collabSelf = sectionFor("u_collab_self")
+    expect(collabSelf).toContain('data-slot="message" data-align="end"')
+    expect(collabSelf).not.toContain('data-collaborator="true"')
+    expect(collabSelf).toContain('data-steer="true"')
+    expect(collabSelf).toContain("先跳过样式改动")
+    expect(collabSelf).toContain("opacity-70")
+    expect(collabSelf).not.toContain(">Alex Chen<")
+
+    // Collaborator's optimistic outgoing turn (no author fields yet) -> MUST stay RIGHT-aligned
+    const collabOutgoing = sectionFor("u_collab_outgoing")
+    expect(collabOutgoing).toContain('data-slot="message" data-align="end"')
+    expect(collabOutgoing).not.toContain('data-collaborator="true"')
   })
 
   it("estimates single-line pill vs multi-line shape cleanly on frame 0", () => {

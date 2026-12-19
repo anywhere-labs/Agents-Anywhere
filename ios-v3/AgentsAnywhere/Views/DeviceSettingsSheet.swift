@@ -50,10 +50,18 @@ enum DeviceSettingsSection: String, CaseIterable, Identifiable, Hashable {
     }
 
     static func fromBridgeSection(_ raw: String?) -> DeviceSettingsSection? {
-        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+        guard let clean = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !clean.isEmpty else {
             return nil
         }
-        return DeviceSettingsSection(rawValue: raw)
+        switch clean {
+        case "general": return .general
+        case "lan", "lan_connection", "local-network", "network": return .lan
+        case "encryption", "remote", "security": return .encryption
+        case "permissions", "mcp", "external": return .permissions
+        case "sharing", "share", "collaborators": return .sharing
+        case "hidden", "archived": return .hidden
+        default: return DeviceSettingsSection(rawValue: clean)
+        }
     }
 }
 

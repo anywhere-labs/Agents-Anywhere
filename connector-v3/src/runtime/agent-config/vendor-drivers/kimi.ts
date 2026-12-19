@@ -183,7 +183,10 @@ export const kimiDriver: NativeAgentDriver = {
       fileOps: [computeFileOp(configPath, rendered, changes)],
       backupData,
       fileExisted: { [configPath]: existed },
-      managedProviderKeys: managedKeys,
+      managedProviderKeys: [
+        defaultProviderKey,
+        ...managedKeys.filter((k) => k !== defaultProviderKey),
+      ],
     };
   },
   planRestore(ctx, backup) {

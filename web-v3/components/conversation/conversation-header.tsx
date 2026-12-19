@@ -162,7 +162,7 @@ export const ConversationHeader = memo(function ConversationHeader({
         overlay ? "absolute inset-x-0 top-0 z-20" : "relative z-20 shrink-0"
       )}
     >
-      {overlay && <ProgressiveBlur direction="top" />}
+      {overlay && <ProgressiveBlur direction="top" barHeight={56} variant="regular" />}
       <div
         className={cn(
           "desktop-drag relative flex h-14 items-center gap-2 px-3 sm:px-4",

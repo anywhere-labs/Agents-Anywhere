@@ -551,6 +551,18 @@ export type ToolKind =
 export type ToolStatus = "pending" | "in_progress" | "completed" | "failed"
 export type PermissionOptionKind = "allow_once" | "allow_always" | "reject_once" | "reject_always"
 
+export type ConfigTone = "default" | "accent" | "success" | "warning" | "danger"
+
+export interface ConfigOptionChoice {
+  value: string
+  name: string
+  short_label?: string
+  description?: string
+  group?: string
+  tone?: ConfigTone
+  badges?: string[]
+}
+
 export interface ConfigOption {
   id: string
   name: string
@@ -558,11 +570,12 @@ export interface ConfigOption {
   category?: "mode" | "model" | "thought_level" | "model_config" | (string & {})
   kind?: "single" | "multi" | "toggle"
   placement?: "primary" | "overflow"
+  tone?: ConfigTone
   disabled?: boolean
   disabled_reason?: string
   current: string
   values?: string[]
-  options: { value: string; name: string; description?: string; group?: string }[]
+  options: ConfigOptionChoice[]
 }
 
 /** A way to sign in the device offers. `agent`: the agent does it when asked to; `terminal`: in a terminal. */
@@ -994,6 +1007,8 @@ export interface Session {
   branch?: string
   created_at: Instant
   updated_at: Instant
+  /** Fractional sort key assigned by Connector (`aa/sort_key`), preserved on optimistic prepend. */
+  sort_key?: string
   message_count: number
   config: ConfigOption[]
   capabilities?: SessionCapabilitiesView

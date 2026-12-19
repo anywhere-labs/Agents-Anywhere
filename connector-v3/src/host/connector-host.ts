@@ -399,6 +399,10 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   #presence: PresenceLoop | null = null;
   #routerToken: { token: string; expiresAtMs: number } | null = null;
   #pushCooldowns = new Map<string, number>();
+  #pushSessionQueues = new Map<
+    string,
+    { running: boolean; inFlightType: SessionNotificationEvent["eventType"] | null; pending: SessionNotificationEvent[] }
+  >();
   #pushMethodMissingLogged = false;
   #pushServerRejectsActorRole = false;
   #pushServerRejectsLiveActivityEvents = false;
@@ -563,7 +567,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           agentConfig: this.#agentConfig,
           catalog: AGENT_CATALOG,
           onSessionNotification: (event) => {
-            void this.#handleSessionNotification(event);
+            this.#enqueueSessionNotification(event);
           },
           onProjectsChanged: () => {
             this.#deviceService?.notifyProjectsChanged();
@@ -798,6 +802,8 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       onSessionRename: async (sessionId, title, alsoAgent) => {
         await this.#hub.renameSession({ session_id: sessionId, title, also_agent: alsoAgent }, {});
       },
+      onExportSessionContext: (request, deviceName, ctx) =>
+        this.#hub.exportSessionContext(request, deviceName, ctx),
       onSettingsChanged: (changed) => {
         if (changed?.deviceNameChanged && this.#stateDb.getSettings().deviceName === null) {
           const fallbackName = resolveOnlineDeviceName({
@@ -2311,6 +2317,70 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     this.#presence.start();
   }
 
+  #enqueueSessionNotification(event: SessionNotificationEvent): void {
+    // Serialize notification RPCs per session AND coalesce queued `progress` bursts under slow networks
+    // so a stalled `progress` stream never builds an unbounded backlog ahead of `activity` / `error` / `interrupted`.
+    const key = event.sessionId;
+    let state = this.#pushSessionQueues.get(key);
+    if (!state) {
+      state = { running: false, inFlightType: null, pending: [] };
+      this.#pushSessionQueues.set(key, state);
+    }
+    const pending = state.pending;
+    if (event.eventType === "progress") {
+      this.#pushCooldowns.delete(`${event.sessionId}:activity`);
+      this.#pushCooldowns.delete(`${event.sessionId}:error`);
+      if (pending.length > 0 && pending[pending.length - 1]!.eventType === "progress") {
+        // Coalesce consecutive unsent progress updates to only the latest snapshot.
+        pending[pending.length - 1] = event;
+      } else {
+        pending.push(event);
+      }
+    } else if (event.eventType === "interrupted") {
+      // `interrupted` terminates the Live Activity, so any unsent trailing progress updates are obsolete.
+      while (pending.length > 0 && pending[pending.length - 1]!.eventType === "progress") {
+        pending.pop();
+      }
+      pending.push(event);
+    } else if (event.eventType === "activity" || event.eventType === "error") {
+      // Drop obsolete unsent trailing progress updates UNLESS the immediately preceding event was a terminal
+      // state (`activity`/`error`), in which case keep ONE progress transition so the server observes Turn 2.
+      while (pending.length > 0 && pending[pending.length - 1]!.eventType === "progress") {
+        const beforeType =
+          pending.length >= 2 ? pending[pending.length - 2]!.eventType : state.inFlightType;
+        if (beforeType === "activity" || beforeType === "error") {
+          break;
+        }
+        pending.pop();
+      }
+      pending.push(event);
+    } else {
+      pending.push(event);
+    }
+
+    if (state.running) return;
+    state.running = true;
+    void (async () => {
+      try {
+        while (state.pending.length > 0) {
+          const nextEvent = state.pending.shift()!;
+          state.inFlightType = nextEvent.eventType;
+          try {
+            await this.#handleSessionNotification(nextEvent);
+          } catch {
+            // `#handleSessionNotification` handles its own logging; never break the session drain loop.
+          }
+        }
+      } finally {
+        state.running = false;
+        state.inFlightType = null;
+        if (state.pending.length === 0 && this.#pushSessionQueues.get(key) === state) {
+          this.#pushSessionQueues.delete(key);
+        }
+      }
+    })();
+  }
+
   async #handleSessionNotification(event: SessionNotificationEvent): Promise<void> {
     if (this.#stopping) return;
     const profile = this.#activeProfile();
@@ -2319,6 +2389,12 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     if (!binding || !mesh || !this.remoteConnected) return;
 
     const isLiveActivityEvent = isLiveActivityOnlyEvent(event.eventType);
+    if (event.eventType === "progress") {
+      // Clear local terminal cooldowns BEFORE any encrypted-mode or legacy-server early return, so a fast
+      // follow-up turn's completion or error is never swallowed within the 4s cooldown window.
+      this.#pushCooldowns.delete(`${event.sessionId}:activity`);
+      this.#pushCooldowns.delete(`${event.sessionId}:error`);
+    }
     if (isLiveActivityEvent && this.#pushServerRejectsLiveActivityEvents) return;
     // Encrypted-mode redline: never leak Todo progress timing or metadata off an encrypted device.
     if (binding.mode === "encrypted" && event.eventType === "progress") return;

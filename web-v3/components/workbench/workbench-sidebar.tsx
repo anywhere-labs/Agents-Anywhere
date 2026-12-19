@@ -156,6 +156,7 @@ import {
   formatProjectDisplayName,
   isRemoteEncryptedDevice,
   partitionSidebarSessions,
+  prependCreatedProjectToOrder,
   sessionHref,
   sessionKey,
   tildePath,
@@ -1034,6 +1035,18 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
       const id = await ensureProjectId(project.deviceId, project)
       const wasPinned = Boolean(project.pinned)
       await updateDeviceProject(project.deviceId, id, { pinned: false, archived: true })
+      setPrefs((p) => {
+        const nextOrder = p.projectOrder?.filter((k) => k !== project.key)
+        const nextPinnedOrder = p.pinnedProjectOrder?.filter((k) => k !== project.key)
+        const patch: Partial<typeof p> = {}
+        if (p.projectOrder && nextOrder && nextOrder.length !== p.projectOrder.length) {
+          patch.projectOrder = nextOrder
+        }
+        if (p.pinnedProjectOrder && nextPinnedOrder && nextPinnedOrder.length !== p.pinnedProjectOrder.length) {
+          patch.pinnedProjectOrder = nextPinnedOrder
+        }
+        return patch
+      })
       toast.success(t("projects.hiddenToast"), {
         action: {
           label: t("common.undo"),
@@ -3486,10 +3499,26 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
         onCreate={async ({ deviceId, cwd, name }) => {
           const created = await ensureDeviceProject(deviceId, cwd, name)
           const key = `${deviceId}:${created.cwd}`
-          setPrefs((p) => ({
-            projectsSectionOpen: true,
-            expandedProjects: toggleIn(p.expandedProjects ?? [], key, true),
-          }))
+          const unfilteredRegularKeys = buildSidebarSections({
+            devices,
+            sessions,
+            deviceProjectsMap,
+            deviceSortModes,
+            localPins: pins,
+            filter: DEFAULT_SIDEBAR_FILTER,
+            excludedDeviceIds,
+            tempContext,
+            projectOrder: prefs.projectOrder,
+            pinnedProjectOrder: prefs.pinnedProjectOrder,
+          }).regularProjects.map((g) => g.key)
+          setPrefs((p) => {
+            const nextProjectOrder = prependCreatedProjectToOrder(p.projectOrder, unfilteredRegularKeys, key)
+            return {
+              projectsSectionOpen: true,
+              expandedProjects: toggleIn(p.expandedProjects ?? [], key, true),
+              ...(nextProjectOrder ? { projectOrder: nextProjectOrder } : {}),
+            }
+          })
           toast.success(t("common.saved"))
         }}
         onEdit={async ({ deviceId, projectId, cwd, originalName, name }) => {

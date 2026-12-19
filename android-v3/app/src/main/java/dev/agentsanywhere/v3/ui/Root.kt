@@ -516,6 +516,17 @@ fun Root(
                                     },
                                 )
                             }
+
+                            PrimaryDestination.Orches -> {
+                                EmbeddedWebPage(
+                                    state = state,
+                                    ownerKey = "orches",
+                                    defaultTitle = "Orches",
+                                    showTitle = true,
+                                    isSplitLayout = isSplitLayout,
+                                    onOpenDrawer = toggleSidebar,
+                                )
+                            }
                         }
                     }
 
@@ -543,13 +554,15 @@ fun Root(
                     )
                     ExportContextSheet(
                         visible = state.exportContextOpen && conv != null,
-                        snapshot = state.activeSnapshotRaw,
-                        session = state.activeSession,
-                        deviceName = conv?.deviceId?.let { state.resolveDeviceName(it) },
+                        deviceId = conv?.deviceId,
+                        sessionId = conv?.sessionId,
+                        onExportRequest = { devId, sessId, maxTurns, filters ->
+                            state.exportSessionContext(devId, sessId, maxTurns, filters)
+                        },
                         onHandoffNewSession = { state.handoffContextToNewSession(it) },
                         onCopyMarkdown = {
                             state.copyToClipboard(it.content)
-                            state.showToast("已复制 Markdown 上下文", "success")
+                            state.showToast("已复制上下文（约 ${it.estimatedTokens} tokens）", "success")
                         },
                         onShareFile = { state.shareExportArtifact(it, "text/markdown") },
                         onDismiss = { state.exportContextOpen = false },
