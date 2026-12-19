@@ -21,6 +21,8 @@ function createMockAutoUpdater(options?: {
   available?: AutoUpdaterUpdateInfo | null;
   checkByProvider?: (cfg: AutoUpdaterFeedConfig) => Promise<AutoUpdaterUpdateInfo | null>;
   failDownloadWith?: Error;
+  holdDownload?: boolean;
+  onQuitAndInstall?: (opts?: { silent?: boolean }) => void;
 }) {
   const progressListeners = new Set<(info: AutoUpdaterProgressInfo) => void>();
   const downloadedListeners = new Set<(info: AutoUpdaterUpdateInfo) => void>();
@@ -30,6 +32,8 @@ function createMockAutoUpdater(options?: {
   let lastAvailable: AutoUpdaterUpdateInfo | null = options?.available ?? null;
   let downloadCalls = 0;
   let quitAndInstallCalls = 0;
+  let resolveHeldDownload: (() => void) | null = null;
+  let rejectHeldDownload: ((err: Error) => void) | null = null;
   const quitAndInstallOptions: Array<{ silent?: boolean } | undefined> = [];
 
   const adapter: AutoUpdaterAdapter = {
@@ -44,11 +48,23 @@ function createMockAutoUpdater(options?: {
       }
       return options?.available ?? null;
     },
-    async downloadUpdate() {
+    async downloadUpdate(signal) {
       downloadCalls += 1;
       if (options?.failDownloadWith) {
         for (const l of errorListeners) l(options.failDownloadWith);
         throw options.failDownloadWith;
+      }
+      if (options?.holdDownload) {
+        await new Promise<void>((resolve, reject) => {
+          resolveHeldDownload = resolve;
+          rejectHeldDownload = reject;
+          signal?.addEventListener(
+            "abort",
+            () => reject(new Error("Download cancelled")),
+            { once: true },
+          );
+        });
+        return;
       }
       for (const l of progressListeners) {
         l({ percent: 50, transferred: 5_000_000, total: 10_000_000, bytesPerSecond: 2_500_000 });
@@ -60,6 +76,7 @@ function createMockAutoUpdater(options?: {
     quitAndInstall(opts) {
       quitAndInstallCalls += 1;
       quitAndInstallOptions.push(opts);
+      options?.onQuitAndInstall?.(opts);
     },
     onDownloadProgress(listener) {
       progressListeners.add(listener);
@@ -81,6 +98,25 @@ function createMockAutoUpdater(options?: {
     getDownloadCalls: () => downloadCalls,
     getQuitAndInstallCalls: () => quitAndInstallCalls,
     quitAndInstallOptions,
+    emitProgress(info: AutoUpdaterProgressInfo) {
+      for (const l of progressListeners) l(info);
+    },
+    emitDownloaded(info: AutoUpdaterUpdateInfo) {
+      for (const l of downloadedListeners) l(info);
+    },
+    emitError(err: Error) {
+      for (const l of errorListeners) l(err);
+    },
+    resolveDownload() {
+      resolveHeldDownload?.();
+      resolveHeldDownload = null;
+      rejectHeldDownload = null;
+    },
+    rejectDownload(err: Error) {
+      rejectHeldDownload?.(err);
+      resolveHeldDownload = null;
+      rejectHeldDownload = null;
+    },
   };
 }
 
@@ -1060,4 +1096,798 @@ test("Windows auto-update install() invokes silent NSIS quitAndInstall(true, tru
   // Even default interactive `install()` (without `{ silent: true }`) passes `{ silent: true }` on win32.
   await svc.install();
   assert.deepEqual(mock.quitAndInstallOptions, [{ silent: true }]);
+});
+
+test("P1-11(a): async error emitted after quitAndInstall() returns revokes installing and invokes rollback once", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-updates-p1-11a-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const mock = createMockAutoUpdater({ available: { version: "3.0.2" } });
+  let beforeCount = 0;
+  let rollbackCount = 0;
+
+  const svc = new DesktopUpdateService({
+    directory: dir,
+    currentVersion: "3.0.0",
+    serverVersion: "3.0.0",
+    platform: "darwin",
+    isPackaged: true,
+    initialAutoDownload: true,
+    config: { feedUrl: "https://updates.example.com/v3" },
+    fetcher: async () => fakeResponse("", { status: 404 }),
+    openInstaller: async () => undefined,
+    beforeQuitAndInstall: async () => {
+      beforeCount += 1;
+    },
+    onQuitAndInstallFailed: async () => {
+      rollbackCount += 1;
+      await new Promise((r) => setTimeout(r, 10));
+    },
+    autoUpdater: mock.adapter,
+    onState: () => undefined,
+  });
+  t.after(() => svc.dispose());
+
+  await svc.check({ manual: false });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(svc.getState().status, "ready");
+
+  // `quitAndInstall()` returns normally (no sync throw), leaving state in `installing`.
+  const afterInstallCall = await svc.install();
+  assert.equal(afterInstallCall.status, "installing");
+  assert.equal(beforeCount, 1);
+  assert.equal(rollbackCount, 0);
+
+  // Squirrel / NSIS subsequently emits async `error` events.
+  mock.emitError(new Error("Squirrel helper failed asynchronously"));
+  mock.emitError(new Error("Duplicate async failure during rollback"));
+  await new Promise((r) => setTimeout(r, 30));
+  mock.emitError(new Error("Trailing async failure after rollback"));
+  await new Promise((r) => setTimeout(r, 10));
+
+  const failedState = svc.getState();
+  assert.equal(failedState.status, "error");
+  assert.equal(failedState.error, "installFailed");
+  assert.equal(failedState.errorDetail, "Squirrel helper failed asynchronously");
+  assert.equal(rollbackCount, 1, "onQuitAndInstallFailed must fire exactly once per install attempt");
+
+  // Also verify sync emitError + sync throw inside quitAndInstall() stays idempotent (1 rollback).
+  let syncRollbackCount = 0;
+  const syncMock = createMockAutoUpdater({
+    available: { version: "3.0.3" },
+    onQuitAndInstall: () => {
+      const err = new Error("Sync emit + throw failure");
+      syncMock.emitError(err);
+      throw err;
+    },
+  });
+  const svc2 = new DesktopUpdateService({
+    directory: path.join(dir, "sync"),
+    currentVersion: "3.0.0",
+    serverVersion: "3.0.0",
+    platform: "darwin",
+    isPackaged: true,
+    initialAutoDownload: true,
+    config: { feedUrl: "https://updates.example.com/v3" },
+    fetcher: async () => fakeResponse("", { status: 404 }),
+    openInstaller: async () => undefined,
+    onQuitAndInstallFailed: async () => {
+      syncRollbackCount += 1;
+    },
+    autoUpdater: syncMock.adapter,
+    onState: () => undefined,
+  });
+  t.after(() => svc2.dispose());
+
+  await svc2.check({ manual: false });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(svc2.getState().status, "ready");
+
+  const syncAfter = await svc2.install();
+  assert.equal(syncAfter.status, "error");
+  assert.equal(syncAfter.error, "installFailed");
+  assert.equal(syncRollbackCount, 1, "sync onError + sync throw must not double-invoke rollback");
+});
+
+test("P1-11(b): async signature error emitted after ready revokes ready and fails closed without manual fallback", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-updates-p1-11b-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const mock = createMockAutoUpdater({ available: { version: "3.0.2" } });
+  let installerDownloads = 0;
+  let opened = 0;
+  let beforeQuitCalls = 0;
+  let rollbackCalls = 0;
+
+  const svc = new DesktopUpdateService({
+    directory: dir,
+    currentVersion: "3.0.0",
+    serverVersion: "3.0.0",
+    defaultControlUrl: "https://v3.agents-anywhere.com/api/control",
+    platform: "darwin",
+    isPackaged: true,
+    initialAutoDownload: true,
+    config: {
+      feedUrl: "https://updates.example.com/v3",
+      downloadUrls: { darwin: "https://updates.example.com/v3/mac/latest" },
+    },
+    fetcher: async () => {
+      installerDownloads += 1;
+      return fakeResponse(new Uint8Array([1, 2, 3]), { contentType: "application/octet-stream" });
+    },
+    openInstaller: async () => {
+      opened += 1;
+    },
+    beforeQuitAndInstall: async () => {
+      beforeQuitCalls += 1;
+    },
+    onQuitAndInstallFailed: async () => {
+      rollbackCalls += 1;
+    },
+    autoUpdater: mock.adapter,
+    onState: () => undefined,
+  });
+  t.after(() => svc.dispose());
+
+  await svc.check({ manual: false });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(svc.getState().status, "ready");
+
+  // Async signature verification failure arrives after download entered `ready`.
+  mock.emitError(new Error("Code signature at URL failed to pass validation"));
+  await new Promise((r) => setTimeout(r, 10));
+
+  const state = svc.getState();
+  assert.equal(state.status, "error");
+  assert.equal(state.error, "downloadFailed");
+  assert.match(state.errorDetail ?? "", /signature/i);
+  assert.equal(state.mode, "auto", "signature error must NEVER downgrade to manual installer mode");
+  assert.equal(state.canAutoInstall, true);
+  assert.equal(installerDownloads, 0, "signature error must NEVER download an unverified manual installer");
+  assert.equal(opened, 0);
+  assert.equal(rollbackCalls, 0);
+
+  // Subsequent install() must refuse because `ready` was revoked.
+  const installAttempt = await svc.install();
+  assert.equal(installAttempt.status, "error");
+  assert.equal(beforeQuitCalls, 0);
+  assert.equal(mock.getQuitAndInstallCalls(), 0);
+});
+
+test("P1-12(A): legacy /healthz server.version fallback obeys allowPrerelease=false and stays upToDate", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-updates-p1-12a-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const svc = new DesktopUpdateService({
+    directory: dir,
+    currentVersion: "3.0.0-beta.11",
+    serverVersion: "3.0.0-beta.11",
+    defaultControlUrl: "https://v3.agents-anywhere.com/api/control",
+    platform: "darwin",
+    arch: "arm64",
+    isPackaged: false,
+    initialAllowPrerelease: false,
+    config: {
+      feedUrl: "https://www.agents-anywhere.com/api/download/v3/update",
+      downloadUrls: { darwin: "https://www.agents-anywhere.com/api/download/v3/mac/latest" },
+    },
+    fetcher: async (input) => {
+      const url = String(input);
+      if (url === "https://v3.agents-anywhere.com/api/control/healthz") {
+        // Legacy /healthz payload without `desktop_latest_version`, advertising a newer beta server.
+        return fakeResponse(JSON.stringify({ ok: true, status: "ok", version: "3.0.0-beta.12" }));
+      }
+      return fakeResponse('{"error":"no_release"}', {
+        status: 404,
+        headers: { "x-aa-update-status": "no-release" },
+      });
+    },
+    openInstaller: async () => undefined,
+    onState: () => undefined,
+  });
+  t.after(() => svc.dispose());
+
+  const stableState = await svc.syncSession("https://v3.agents-anywhere.com/api/control");
+  assert.equal(stableState.status, "upToDate", "beta server.version must NOT surface when allowPrerelease=false");
+  assert.equal(stableState.latestVersion, "3.0.0-beta.11");
+
+  // Enabling prereleases allows the exact same beta server.version to surface cleanly.
+  const betaState = await svc.setPreferences({ allowPrerelease: true });
+  assert.equal(betaState.status, "available");
+  assert.equal(betaState.source, "server");
+  assert.equal(betaState.latestVersion, "3.0.0-beta.12");
+});
+
+test("P1-12(B): atomic candidate never mixes Control beta.12 version with older Feed beta.11 DMG URL", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-updates-p1-12b-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const downloadedUrls: string[] = [];
+  const staleFeedYaml = [
+    "version: 3.0.0-beta.11",
+    "files:",
+    "  - url: AgentsAnywhere-3.0.0-beta.11-mac-x64.dmg",
+    "  - url: AgentsAnywhere-3.0.0-beta.11-mac-arm64.dmg",
+    "path: AgentsAnywhere-3.0.0-beta.11-mac-x64.zip",
+  ].join("\n");
+
+  const makeService = (subdir: string, currentVersion: string, includeControlDownloadUrl: boolean) =>
+    new DesktopUpdateService({
+      directory: path.join(dir, subdir),
+      currentVersion,
+      serverVersion: currentVersion,
+      defaultControlUrl: "https://v3.agents-anywhere.com/api/control",
+      platform: "darwin",
+      arch: "arm64",
+      isPackaged: false,
+      initialAutoDownload: false,
+      initialAllowPrerelease: true,
+      config: {
+        feedUrl: "https://www.agents-anywhere.com/api/download/v3/update",
+        downloadUrls: {
+          darwin: "https://www.agents-anywhere.com/api/download/v3/mac/latest?from=update",
+        },
+      },
+      fetcher: async (input) => {
+        const url = String(input);
+        if (url === "https://v3.agents-anywhere.com/api/control/healthz") {
+          return fakeResponse(
+            JSON.stringify({
+              ok: true,
+              status: "ok",
+              version: "3.0.0-beta.12",
+              desktop_latest_version: "3.0.0-beta.12",
+              ...(includeControlDownloadUrl
+                ? {
+                    desktop_download_urls: {
+                      darwin:
+                        "https://www.agents-anywhere.com/api/download/v3/AgentsAnywhere-3.0.0-beta.12-mac-arm64.dmg",
+                    },
+                  }
+                : {}),
+            }),
+          );
+        }
+        if (url.endsWith("beta-mac.yml")) {
+          return fakeResponse(staleFeedYaml, { contentType: "text/yaml" });
+        }
+        downloadedUrls.push(url);
+        return fakeResponse(new Uint8Array([1, 2, 3, 4]), {
+          contentType: "application/octet-stream",
+          url,
+        });
+      },
+      openInstaller: async () => undefined,
+      onState: () => undefined,
+    });
+
+  // Case B1: current=beta.11, stale Feed has beta.11 DMG, Control has beta.12 + beta.12 DMG URL.
+  const svc1 = makeService("b1", "3.0.0-beta.11", true);
+  t.after(() => svc1.dispose());
+  const state1 = await svc1.syncSession("https://v3.agents-anywhere.com/api/control");
+  assert.equal(state1.status, "available");
+  assert.equal(state1.latestVersion, "3.0.0-beta.12");
+  assert.equal(state1.source, "server");
+  await svc1.download({ silent: true });
+  assert.deepEqual(downloadedUrls, [
+    "https://www.agents-anywhere.com/api/download/v3/AgentsAnywhere-3.0.0-beta.12-mac-arm64.dmg",
+  ]);
+
+  // Case B2: current=beta.10 (BOTH Feed beta.11 and Control beta.12 are newer), Control has no
+  // explicit desktop_download_urls -> must use official fallback URL, NEVER Feed's beta.11 DMG URL.
+  downloadedUrls.length = 0;
+  const svc2 = makeService("b2", "3.0.0-beta.10", false);
+  t.after(() => svc2.dispose());
+  const state2 = await svc2.syncSession("https://v3.agents-anywhere.com/api/control");
+  assert.equal(state2.status, "available");
+  assert.equal(state2.latestVersion, "3.0.0-beta.12");
+  assert.equal(state2.source, "server");
+  await svc2.download({ silent: true });
+  assert.deepEqual(downloadedUrls, [
+    "https://www.agents-anywhere.com/api/download/v3/mac/latest?from=update",
+  ]);
+  assert.equal(
+    downloadedUrls.some((u) => u.includes("beta.11")),
+    false,
+    "must NEVER download stale beta.11 DMG while displaying beta.12",
+  );
+});
+
+test("P1-12(C): official /healthz validated serverDownloadUrls are honored while non-official URLs stay rejected", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-updates-p1-12c-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const officialSpecificDmg =
+    "https://www.agents-anywhere.com/api/download/v3/releases/AgentsAnywhere-3.0.1-mac-arm64.dmg";
+  const officialFallbackDmg = "https://www.agents-anywhere.com/api/download/v3/mac/latest?from=update";
+  const evilDmg = "https://evil.example.test/hijack.dmg";
+
+  const fetchedOfficial: string[] = [];
+  const svcOfficial = new DesktopUpdateService({
+    directory: path.join(dir, "official"),
+    currentVersion: "3.0.0",
+    serverVersion: "3.0.0",
+    defaultControlUrl: "https://v3.agents-anywhere.com/api/control",
+    platform: "darwin",
+    arch: "arm64",
+    isPackaged: false,
+    initialAutoDownload: false,
+    config: {
+      feedUrl: "https://www.agents-anywhere.com/api/download/v3/update",
+      downloadUrls: { darwin: officialFallbackDmg },
+    },
+    fetcher: async (input) => {
+      const url = String(input);
+      if (url === "https://v3.agents-anywhere.com/api/control/healthz") {
+        return fakeResponse(
+          JSON.stringify({
+            ok: true,
+            status: "ok",
+            version: "3.0.1",
+            desktop_latest_version: "3.0.1",
+            desktop_download_urls: { darwin: officialSpecificDmg },
+          }),
+        );
+      }
+      if (url.endsWith("latest-mac.yml")) {
+        return fakeResponse("version: 3.0.0\n", { contentType: "text/yaml" });
+      }
+      fetchedOfficial.push(url);
+      return fakeResponse(new Uint8Array([9, 8, 7, 6]), {
+        contentType: "application/octet-stream",
+        url,
+      });
+    },
+    openInstaller: async () => undefined,
+    onState: () => undefined,
+  });
+  t.after(() => svcOfficial.dispose());
+
+  const st1 = await svcOfficial.syncSession("https://v3.agents-anywhere.com/api/control");
+  assert.equal(st1.status, "available");
+  assert.equal(st1.isUnofficialUpdate, false);
+  await svcOfficial.download({ silent: true });
+  assert.deepEqual(
+    fetchedOfficial,
+    [officialSpecificDmg],
+    "validated official serverDownloadUrls must be honored instead of discarded",
+  );
+
+  // Non-official URL on official /healthz must still be rejected and never fetched.
+  const fetchedHijack: string[] = [];
+  const svcHijack = new DesktopUpdateService({
+    directory: path.join(dir, "hijack"),
+    currentVersion: "3.0.0",
+    serverVersion: "3.0.0",
+    defaultControlUrl: "https://v3.agents-anywhere.com/api/control",
+    platform: "darwin",
+    arch: "arm64",
+    isPackaged: false,
+    initialAutoDownload: false,
+    config: {
+      feedUrl: "https://www.agents-anywhere.com/api/download/v3/update",
+      downloadUrls: { darwin: officialFallbackDmg },
+    },
+    fetcher: async (input) => {
+      const url = String(input);
+      if (url === "https://v3.agents-anywhere.com/api/control/healthz") {
+        return fakeResponse(
+          JSON.stringify({
+            ok: true,
+            status: "ok",
+            version: "3.0.1",
+            desktop_latest_version: "3.0.1",
+            desktop_download_urls: { darwin: evilDmg },
+          }),
+        );
+      }
+      if (url.endsWith("latest-mac.yml")) {
+        return fakeResponse("version: 3.0.0\n", { contentType: "text/yaml" });
+      }
+      fetchedHijack.push(url);
+      return fakeResponse(new Uint8Array([9, 8, 7, 6]), {
+        contentType: "application/octet-stream",
+        url,
+      });
+    },
+    openInstaller: async () => undefined,
+    onState: () => undefined,
+  });
+  t.after(() => svcHijack.dispose());
+
+  await svcHijack.syncSession("https://v3.agents-anywhere.com/api/control");
+  await svcHijack.download({ silent: true });
+  assert.deepEqual(fetchedHijack, [officialFallbackDmg]);
+  assert.equal(fetchedHijack.includes(evilDmg), false);
+});
+
+test("P1-13: switching server invalidates in-flight checkPromise, queries server B, and discards stale server A result", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-updates-p1-13-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  let resolveServerA!: (res: Response) => void;
+  let resolveServerB!: (res: Response) => void;
+  const serverAPromise = new Promise<Response>((resolve) => {
+    resolveServerA = resolve;
+  });
+  const serverBPromise = new Promise<Response>((resolve) => {
+    resolveServerB = resolve;
+  });
+
+  const queriedUrls: string[] = [];
+  const downloadedUrls: string[] = [];
+
+  const svc = new DesktopUpdateService({
+    directory: dir,
+    currentVersion: "3.0.0",
+    serverVersion: "3.0.0",
+    defaultControlUrl: "https://v3.agents-anywhere.com/api/control",
+    platform: "darwin",
+    arch: "arm64",
+    isPackaged: false,
+    initialAutoDownload: false,
+    config: {
+      feedUrl: "https://www.agents-anywhere.com/api/download/v3/update",
+    },
+    fetcher: async (input) => {
+      const url = String(input);
+      queriedUrls.push(url);
+      if (url === "https://server-a.corp.test/healthz") {
+        // Deliberately ignore AbortSignal to verify generation/origin guards discard stale results even on late resolve.
+        return await serverAPromise;
+      }
+      if (url === "https://server-b.corp.test/healthz") {
+        return await serverBPromise;
+      }
+      if (url.endsWith("latest-mac.yml")) {
+        return fakeResponse("version: 3.0.0\n", { contentType: "text/yaml" });
+      }
+      downloadedUrls.push(url);
+      return fakeResponse(new Uint8Array([1, 2, 3, 4]), {
+        contentType: "application/octet-stream",
+        url,
+      });
+    },
+    openInstaller: async () => undefined,
+    onState: () => undefined,
+  });
+  t.after(() => svc.dispose());
+
+  // 1. Start check on Server A (still pending).
+  const checkA = svc.syncSession("https://server-a.corp.test");
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(queriedUrls.includes("https://server-a.corp.test/healthz"));
+
+  // 2. Switch to Server B BEFORE Server A resolves.
+  const checkB = svc.syncSession("https://server-b.corp.test");
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(
+    queriedUrls.includes("https://server-b.corp.test/healthz"),
+    "switching server must invalidate in-flight checkPromise and query server B /healthz",
+  );
+
+  // 3. Server A resolves first with hijacked feed/version/URL while Server B is active.
+  resolveServerA(
+    fakeResponse(
+      JSON.stringify({
+        ok: true,
+        status: "ok",
+        version: "3.9.9",
+        desktop_latest_version: "3.9.9",
+        desktop_update_feed_url: "https://cdn-a.corp.test/feed",
+        desktop_download_urls: { darwin: "https://cdn-a.corp.test/server-a-3.9.9.dmg" },
+      }),
+    ),
+  );
+  await checkA;
+  assert.equal(svc.getState().latestVersion, null, "stale server A result must not commit while server B is active");
+  assert.equal(
+    queriedUrls.some((u) => u.startsWith("https://cdn-a.corp.test")),
+    false,
+    "stale server A must not probe server A feed after switching to server B",
+  );
+
+  // 4. Server B resolves cleanly with its own update.
+  resolveServerB(
+    fakeResponse(
+      JSON.stringify({
+        ok: true,
+        status: "ok",
+        version: "3.0.2",
+        desktop_latest_version: "3.0.2",
+        desktop_download_urls: { darwin: "https://cdn-b.corp.test/server-b-3.0.2.dmg" },
+      }),
+    ),
+  );
+  const stateB = await checkB;
+  assert.equal(stateB.status, "available");
+  assert.equal(stateB.latestVersion, "3.0.2");
+  assert.equal(stateB.unofficialServerOrigin, "https://server-b.corp.test");
+  assert.equal(stateB.updateSourceOrigin, "https://cdn-b.corp.test");
+
+  await svc.download({ silent: false });
+  assert.deepEqual(downloadedUrls, ["https://cdn-b.corp.test/server-b-3.0.2.dmg"]);
+
+  // Also verify reverse race order: Server C starts -> switch to Server D -> D finishes FIRST -> C resolves late.
+  let resolveServerC!: (res: Response) => void;
+  const serverCPromise = new Promise<Response>((resolve) => {
+    resolveServerC = resolve;
+  });
+  const svc2 = new DesktopUpdateService({
+    directory: path.join(dir, "reverse-race"),
+    currentVersion: "3.0.0",
+    serverVersion: "3.0.0",
+    defaultControlUrl: "https://v3.agents-anywhere.com/api/control",
+    platform: "darwin",
+    arch: "arm64",
+    isPackaged: false,
+    initialAutoDownload: false,
+    config: { feedUrl: "https://www.agents-anywhere.com/api/download/v3/update" },
+    fetcher: async (input) => {
+      const url = String(input);
+      if (url === "https://server-c.corp.test/healthz") return await serverCPromise;
+      if (url === "https://server-d.corp.test/healthz") {
+        return fakeResponse(
+          JSON.stringify({
+            ok: true,
+            status: "ok",
+            version: "3.0.3",
+            desktop_latest_version: "3.0.3",
+            desktop_download_urls: { darwin: "https://cdn-d.corp.test/d.dmg" },
+          }),
+        );
+      }
+      if (url.endsWith("latest-mac.yml")) {
+        return fakeResponse("version: 3.0.0\n", { contentType: "text/yaml" });
+      }
+      return fakeResponse("not found", { status: 404 });
+    },
+    openInstaller: async () => undefined,
+    onState: () => undefined,
+  });
+  t.after(() => svc2.dispose());
+
+  const checkC = svc2.syncSession("https://server-c.corp.test");
+  await new Promise((r) => setTimeout(r, 10));
+  const stateD = await svc2.syncSession("https://server-d.corp.test");
+  assert.equal(stateD.status, "available");
+  assert.equal(stateD.latestVersion, "3.0.3");
+  assert.equal(stateD.updateSourceOrigin, "https://cdn-d.corp.test");
+
+  // Server C finally resolves AFTER Server D already committed -> must be silently discarded.
+  resolveServerC(
+    fakeResponse(
+      JSON.stringify({
+        ok: true,
+        status: "ok",
+        version: "9.9.9",
+        desktop_latest_version: "9.9.9",
+        desktop_download_urls: { darwin: "https://cdn-c.corp.test/c.dmg" },
+      }),
+    ),
+  );
+  await checkC;
+  assert.equal(svc2.getState().latestVersion, "3.0.3");
+  assert.equal(svc2.getState().updateSourceOrigin, "https://cdn-d.corp.test");
+});
+
+test("P2-10(arch): Apple Silicon (arch=arm64) selects mac-arm64.dmg over earlier mac-x64.dmg in merged beta-mac.yml", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-updates-p2-10-arch-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const mergedYaml = [
+    "version: 3.0.0-beta.12",
+    "files:",
+    "  - url: AgentsAnywhere-3.0.0-beta.12-mac-x64.zip",
+    "    sha512: x64-zip==",
+    "  - url: AgentsAnywhere-3.0.0-beta.12-mac-arm64.zip",
+    "    sha512: arm64-zip==",
+    "  - url: AgentsAnywhere-3.0.0-beta.12-mac-x64.dmg",
+    "    sha512: x64-dmg==",
+    "  - url: AgentsAnywhere-3.0.0-beta.12-mac-arm64.dmg",
+    "    sha512: arm64-dmg==",
+    "path: AgentsAnywhere-3.0.0-beta.12-mac-x64.zip",
+    "releaseDate: '2026-12-19T00:00:00.000Z'",
+  ].join("\n");
+
+  const runForArch = async (arch: "arm64" | "x64"): Promise<string[]> => {
+    const downloads: string[] = [];
+    const svc = new DesktopUpdateService({
+      directory: path.join(dir, arch),
+      currentVersion: "3.0.0-beta.11",
+      serverVersion: "3.0.0-beta.11",
+      platform: "darwin",
+      arch,
+      isPackaged: false,
+      initialAutoDownload: false,
+      initialAllowPrerelease: true,
+      config: {
+        feedUrl: "https://www.agents-anywhere.com/api/download/v3/update",
+      },
+      fetcher: async (input) => {
+        const url = String(input);
+        if (url.endsWith("beta-mac.yml")) {
+          return fakeResponse(mergedYaml, { contentType: "text/yaml" });
+        }
+        downloads.push(url);
+        return fakeResponse(new Uint8Array([1, 2, 3, 4]), {
+          contentType: "application/octet-stream",
+          url,
+        });
+      },
+      openInstaller: async () => undefined,
+      onState: () => undefined,
+    });
+    t.after(() => svc.dispose());
+
+    const checked = await svc.check({ manual: true });
+    assert.equal(checked.status, "available");
+    assert.equal(checked.latestVersion, "3.0.0-beta.12");
+    await svc.download({ silent: true });
+    return downloads;
+  };
+
+  assert.deepEqual(await runForArch("arm64"), [
+    "https://www.agents-anywhere.com/api/download/v3/update/AgentsAnywhere-3.0.0-beta.12-mac-arm64.dmg",
+  ]);
+  assert.deepEqual(await runForArch("x64"), [
+    "https://www.agents-anywhere.com/api/download/v3/update/AgentsAnywhere-3.0.0-beta.12-mac-x64.dmg",
+  ]);
+});
+
+test("P2-10(cancel-guard): late update-downloaded and download-progress events after cancel() are ignored", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-updates-p2-10-cancel-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const mock = createMockAutoUpdater({
+    available: { version: "3.0.0-beta.12", releaseNotes: "Beta 12" },
+    holdDownload: true,
+  });
+
+  const svc = new DesktopUpdateService({
+    directory: dir,
+    currentVersion: "3.0.0-beta.11",
+    serverVersion: "3.0.0-beta.11",
+    platform: "darwin",
+    isPackaged: true,
+    initialAutoDownload: false,
+    initialAllowPrerelease: true,
+    config: { feedUrl: "https://updates.example.com/v3" },
+    fetcher: async () => fakeResponse("", { status: 404 }),
+    openInstaller: async () => undefined,
+    autoUpdater: mock.adapter,
+    onState: () => undefined,
+  });
+  t.after(() => svc.dispose());
+
+  await svc.check({ manual: true });
+  const downloadPromise = svc.download({ silent: false });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(svc.getState().status, "downloading");
+
+  // While downloading 3.0.0-beta.12, a mismatched version event must be ignored.
+  mock.emitDownloaded({ version: "3.0.0-beta.11", releaseNotes: "Stale beta 11" });
+  assert.equal(svc.getState().status, "downloading");
+
+  // User cancels download -> returns to `available`.
+  const cancelled = svc.cancel();
+  assert.equal(cancelled.status, "available");
+  assert.equal(cancelled.progressPercent, null);
+  await downloadPromise;
+
+  // Late progress & update-downloaded events arrive after cancel -> MUST be ignored.
+  mock.emitProgress({ percent: 99, transferred: 99, total: 100, bytesPerSecond: 100 });
+  mock.emitDownloaded({ version: "3.0.0-beta.12", releaseNotes: "Late beta 12" });
+  assert.equal(svc.getState().status, "available", "late update-downloaded after cancel must NOT return to ready");
+  assert.equal(svc.getState().progressPercent, null);
+});
+
+test("P2-10(channel-toggle): disabling allowPrerelease clears ineligible beta ready state while keeping eligible stable ready", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-updates-p2-10-channel-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  // Case 1: Ineligible beta is `ready`, user disables prereleases -> ready is cleared and re-checked on stable.
+  const betaMock = createMockAutoUpdater({
+    checkByProvider: async (cfg) => {
+      if (cfg.allowPrerelease) {
+        return { version: "3.0.0-beta.12", releaseNotes: "Beta 12" };
+      }
+      return null;
+    },
+  });
+  const svcBeta = new DesktopUpdateService({
+    directory: path.join(dir, "beta"),
+    currentVersion: "3.0.0-beta.11",
+    serverVersion: "3.0.0-beta.11",
+    platform: "darwin",
+    isPackaged: true,
+    initialAutoDownload: true,
+    initialAllowPrerelease: true,
+    config: { feedUrl: "https://updates.example.com/v3" },
+    fetcher: async () => fakeResponse("", { status: 404 }),
+    openInstaller: async () => undefined,
+    autoUpdater: betaMock.adapter,
+    onState: () => undefined,
+  });
+  t.after(() => svcBeta.dispose());
+
+  await svcBeta.check({ manual: false });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(svcBeta.getState().status, "ready");
+  assert.equal(svcBeta.getState().latestVersion, "3.0.0-beta.12");
+
+  const afterDisablePrerelease = await svcBeta.setPreferences({ allowPrerelease: false });
+  assert.equal(afterDisablePrerelease.allowPrerelease, false);
+  assert.equal(
+    afterDisablePrerelease.status,
+    "upToDate",
+    "ineligible beta ready state must be cleared when allowPrerelease is turned off",
+  );
+  assert.equal(afterDisablePrerelease.latestVersion, "3.0.0-beta.11");
+  await svcBeta.install();
+  assert.equal(betaMock.getQuitAndInstallCalls(), 0, "cleared ineligible beta must not install");
+
+  // Case 2: Stable update `3.0.0` is `ready` while allowPrerelease=true, user turns allowPrerelease OFF -> stays ready!
+  const stableMock = createMockAutoUpdater({
+    available: { version: "3.0.0", releaseNotes: "Stable 3.0.0" },
+  });
+  const svcStable = new DesktopUpdateService({
+    directory: path.join(dir, "stable"),
+    currentVersion: "2.9.0",
+    serverVersion: "2.9.0",
+    platform: "darwin",
+    isPackaged: true,
+    initialAutoDownload: true,
+    initialAllowPrerelease: true,
+    config: { feedUrl: "https://updates.example.com/v3" },
+    fetcher: async () => fakeResponse("", { status: 404 }),
+    openInstaller: async () => undefined,
+    autoUpdater: stableMock.adapter,
+    onState: () => undefined,
+  });
+  t.after(() => svcStable.dispose());
+
+  await svcStable.check({ manual: false });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(svcStable.getState().status, "ready");
+  assert.equal(svcStable.getState().latestVersion, "3.0.0");
+
+  const keptStable = await svcStable.setPreferences({ allowPrerelease: false });
+  assert.equal(keptStable.allowPrerelease, false);
+  assert.equal(keptStable.status, "ready", "eligible stable ready download must be preserved");
+  assert.equal(keptStable.latestVersion, "3.0.0");
+  await svcStable.install();
+  assert.equal(stableMock.getQuitAndInstallCalls(), 1);
+
+  // Case 3: In-flight beta download aborted when allowPrerelease is turned OFF, and late update-downloaded is ignored.
+  const inflightBetaMock = createMockAutoUpdater({
+    checkByProvider: async (cfg) => (cfg.allowPrerelease ? { version: "3.0.0-beta.12" } : null),
+    holdDownload: true,
+  });
+  const svcInflight = new DesktopUpdateService({
+    directory: path.join(dir, "inflight-beta"),
+    currentVersion: "3.0.0-beta.11",
+    serverVersion: "3.0.0-beta.11",
+    platform: "darwin",
+    isPackaged: true,
+    initialAutoDownload: false,
+    initialAllowPrerelease: true,
+    config: { feedUrl: "https://updates.example.com/v3" },
+    fetcher: async () => fakeResponse("", { status: 404 }),
+    openInstaller: async () => undefined,
+    autoUpdater: inflightBetaMock.adapter,
+    onState: () => undefined,
+  });
+  t.after(() => svcInflight.dispose());
+
+  await svcInflight.check({ manual: true });
+  const betaDl = svcInflight.download({ silent: false });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(svcInflight.getState().status, "downloading");
+
+  const afterOff = await svcInflight.setPreferences({ allowPrerelease: false });
+  await betaDl;
+  assert.equal(afterOff.status, "upToDate");
+  inflightBetaMock.emitDownloaded({ version: "3.0.0-beta.12" });
+  assert.equal(svcInflight.getState().status, "upToDate", "late beta downloaded event after turning off prereleases must be ignored");
 });
