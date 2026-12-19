@@ -11,9 +11,16 @@ import {
   putAssistantTokens,
   putAssistantTokensOverrides,
 } from "@/lib/api/control-http"
+import { resolveAppChannel, resolveDesktopDeepLinkScheme, type AppChannel } from "@/lib/channel"
 import { sha256HexOfBytes } from "@/lib/crypto/sha256"
 import { sha256Base64Url } from "@/lib/crypto/webcrypto"
-import { controlFetchUrl, desktopBridge, ensureDesktopAllowedOrigin, isDesktopApp } from "@/lib/platform/desktop"
+import {
+  controlFetchUrl,
+  desktopBridge,
+  ensureDesktopAllowedOrigin,
+  getDesktopBridge,
+  isDesktopApp,
+} from "@/lib/platform/desktop"
 import {
   ALL_PROVIDER_FORMATS,
   normalizeBaseUrl,
@@ -203,9 +210,24 @@ function randomBase64Url(numBytes = 32): string {
 
 // Uses `sha256Base64Url` from `@/lib/crypto/webcrypto` so PKCE S256 works on insecure HTTP origins too.
 
-export function tokensCallbackUri(): string {
+export function tokensCallbackUri(opts?: {
+  channel?: AppChannel
+  desktopScheme?: string
+}): string {
   if (isDesktopApp()) {
-    return "dev.agentsanywhere.desktop.v3://oauth/tokens/callback"
+    const bridge = getDesktopBridge()
+    const channel =
+      opts?.channel ??
+      resolveAppChannel({
+        envChannel: process.env.NEXT_PUBLIC_AA_CHANNEL,
+        hostname: typeof window !== "undefined" ? window.location.hostname : undefined,
+        desktopChannel: bridge?.channel,
+      })
+    const scheme = resolveDesktopDeepLinkScheme({
+      desktopScheme: opts?.desktopScheme ?? bridge?.deepLinkScheme,
+      channel,
+    })
+    return `${scheme}://oauth/tokens/callback`
   }
   return `${window.location.origin}/oauth/tokens/callback`
 }

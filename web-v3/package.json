@@ -7,6 +7,7 @@
   "packageManager": "yarn@4.6.0",
   "scripts": {
     "dev": "next dev --hostname 127.0.0.1 --port 3001",
+    "dev:alpha": "NEXT_PUBLIC_AA_CHANNEL=alpha NEXT_PUBLIC_AA_CLOUD_URL=https://alpha.agents-anywhere.com/api/control next dev -p 3001",
     "prebuild": "node scripts/generate-changelog.mjs",
     "build": "next build",
     "start": "next start",

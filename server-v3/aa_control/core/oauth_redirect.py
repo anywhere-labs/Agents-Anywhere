@@ -32,6 +32,8 @@ FORBIDDEN_MCP_REDIRECT_SCHEMES: frozenset[str] = frozenset(
 
 ALLOWED_NATIVE_MCP_REDIRECT_SCHEMES: frozenset[str] = frozenset(
     {
+        "agents-anywhere",
+        "agents-anywhere-alpha",
         "cursor",
         "vscode",
         "vscode-insiders",

@@ -640,6 +640,7 @@ class OidcPublicConfig(BaseModel):
 
 class AuthConfigResponse(BaseModel):
     auth_mode: AuthMode = "local"
+    channel: Literal["release", "alpha"] = "release"
     needs_bootstrap: bool
     registration_open: bool
     oauth_enabled: bool

@@ -1,10 +1,18 @@
-// Web-to-Desktop Deep Link Login helpers (`dev.agentsanywhere.desktop.v3://auth/desktop-login`).
+// Web-to-Desktop Deep Link Login helpers (`<desktop-scheme>://auth/desktop-login`).
 //
 // Security invariant: the Deep Link carries ONLY the single-use `aaml_` login token (never access or
 // refresh tokens). The local Desktop app claims it via `POST /auth/mobile-login/request` and waits
 // until the signed-in Web browser tab explicitly clicks "Approve Sign-In".
 
-export const DESKTOP_DEEP_LINK_SCHEME = "dev.agentsanywhere.desktop.v3"
+import {
+  extractHostnameFromUrl,
+  resolveAppChannel,
+  resolveDesktopDeepLinkScheme,
+  type AppChannel,
+} from "@/lib/channel"
+import { getDesktopBridge } from "@/lib/platform/desktop"
+
+export const DESKTOP_DEEP_LINK_SCHEME = resolveDesktopDeepLinkScheme()
 
 export interface DesktopLoginHandoffParams {
   serverUrl: string
@@ -99,6 +107,8 @@ export function buildDesktopLoginDeepLink(input: {
   userId: string
   loginToken: string
   userLabel?: string | null
+  channel?: AppChannel
+  desktopScheme?: string
 }): string {
   const serverUrl = input.serverUrl.trim().replace(/\/+$/u, "")
   const userId = input.userId.trim()
@@ -120,7 +130,24 @@ export function buildDesktopLoginDeepLink(input: {
   if (label) {
     params.set("label", label.slice(0, 128))
   }
-  return `${DESKTOP_DEEP_LINK_SCHEME}://auth/desktop-login?${params.toString()}`
+  const bridge = getDesktopBridge()
+  const browserHost = typeof window !== "undefined" ? window.location.hostname : undefined
+  const serverHost = extractHostnameFromUrl(serverUrl)
+  const resolvedChannel =
+    input.channel ??
+    resolveAppChannel({
+      envChannel: process.env.NEXT_PUBLIC_AA_CHANNEL,
+      hostname:
+        browserHost && browserHost.toLowerCase().startsWith("alpha.")
+          ? browserHost
+          : (serverHost ?? browserHost),
+      desktopChannel: bridge?.channel,
+    })
+  const scheme = resolveDesktopDeepLinkScheme({
+    desktopScheme: input.desktopScheme ?? bridge?.deepLinkScheme,
+    channel: resolvedChannel,
+  })
+  return `${scheme}://auth/desktop-login?${params.toString()}`
 }
 
 export function parseDesktopLoginParams(

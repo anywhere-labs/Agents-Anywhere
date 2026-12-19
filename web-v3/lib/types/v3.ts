@@ -116,6 +116,7 @@ export interface OidcPublicConfig {
 
 export interface AuthConfigResponse {
   auth_mode: AuthMode
+  channel?: "release" | "alpha"
   needs_bootstrap: boolean
   registration_open: boolean
   oauth_enabled: boolean

@@ -39,6 +39,7 @@ import {
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { isLocalMcpAvailable } from "@/lib/assistant/local-mcp"
 import { formatCliLoginCommand } from "@/lib/cli-commands"
+import { APP_CONFIG } from "@/lib/config"
 import { getMobileBridge, isNativeMobileBridgeActive } from "@/lib/mobile-embed/bridge"
 import { ORCHES_SKILL_MD } from "@/lib/orches/skill-bundle"
 import { getDesktopBridge, type DesktopCliStatus } from "@/lib/platform/desktop"
@@ -372,7 +373,7 @@ export function OrchesCliLanding({
     ? activeAccount.serverUrl.replace(/\/api\/control\/?$/, "")
     : typeof window !== "undefined" && window.location.origin.startsWith("http")
       ? window.location.origin
-      : "https://v3.agents-anywhere.com"
+      : APP_CONFIG.cloudServerUrl.replace(/\/api\/control\/?$/, "")
 
   const headlessLoginCommand = formatCliLoginCommand("orches", serverOrigin)
   const manualCliCommands = `${headlessLoginCommand}\norches skill install`
