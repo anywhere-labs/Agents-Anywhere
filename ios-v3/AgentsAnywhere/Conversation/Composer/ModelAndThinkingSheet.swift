@@ -1051,8 +1051,16 @@ private struct WebAlignedEffortSlider: View {
 
     private var lastIndex: Int { max(0, options.count - 1) }
 
+    private var rawCommittedIndex: Int? {
+        options.firstIndex(where: { $0.value == currentValue })
+    }
+
     private var committedIndex: Int {
-        max(0, options.firstIndex(where: { $0.value == currentValue }) ?? 0)
+        max(0, rawCommittedIndex ?? 0)
+    }
+
+    private var hasMatchedValue: Bool {
+        dragIndex != nil || rawCommittedIndex != nil
     }
 
     private var activeIndex: Int {
@@ -1063,7 +1071,7 @@ private struct WebAlignedEffortSlider: View {
         VStack(spacing: 6) {
             GeometryReader { geo in
                 let width = max(edge * 2 + 1, geo.size.width)
-                let ratio: CGFloat = lastIndex == 0 ? 0 : CGFloat(activeIndex) / CGFloat(lastIndex)
+                let ratio: CGFloat = (lastIndex == 0 || !hasMatchedValue) ? 0 : CGFloat(activeIndex) / CGFloat(lastIndex)
                 let fillWidth = edge * 2 + ratio * (width - edge * 2)
                 let thumbCenterX = edge + ratio * (width - edge * 2)
 
@@ -1072,16 +1080,18 @@ private struct WebAlignedEffortSlider: View {
                         .fill(AppTheme.secondaryFill(colorScheme))
                         .frame(height: trackHeight)
 
-                    Capsule()
-                        .fill(AppTheme.primaryText(colorScheme))
-                        .frame(width: fillWidth, height: trackHeight)
+                    if hasMatchedValue {
+                        Capsule()
+                            .fill(AppTheme.primaryText(colorScheme))
+                            .frame(width: fillWidth, height: trackHeight)
+                    }
 
                     ForEach(0..<options.count, id: \.self) { idx in
                         let stopRatio: CGFloat = lastIndex == 0 ? 0 : CGFloat(idx) / CGFloat(lastIndex)
                         let stopX = edge + stopRatio * (width - edge * 2)
                         Circle()
                             .fill(
-                                idx <= activeIndex
+                                (hasMatchedValue && idx <= activeIndex)
                                     ? AppTheme.appBackground(colorScheme).opacity(0.45)
                                     : AppTheme.primaryText(colorScheme).opacity(0.25)
                             )
@@ -1089,11 +1099,13 @@ private struct WebAlignedEffortSlider: View {
                             .position(x: stopX, y: trackHeight / 2)
                     }
 
-                    Capsule()
-                        .fill(colorScheme == .dark ? AppTheme.secondaryFill(colorScheme) : AppTheme.appBackground(colorScheme))
-                        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.35 : 0.14), radius: 2, y: 1)
-                        .frame(width: thumbWidth, height: thumbHeight)
-                        .position(x: thumbCenterX, y: trackHeight / 2)
+                    if hasMatchedValue {
+                        Capsule()
+                            .fill(colorScheme == .dark ? AppTheme.secondaryFill(colorScheme) : AppTheme.appBackground(colorScheme))
+                            .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.35 : 0.14), radius: 2, y: 1)
+                            .frame(width: thumbWidth, height: thumbHeight)
+                            .position(x: thumbCenterX, y: trackHeight / 2)
+                    }
                 }
                 .frame(height: trackHeight)
                 .contentShape(Rectangle())
