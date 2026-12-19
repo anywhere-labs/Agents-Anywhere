@@ -1,7 +1,9 @@
 import "fake-indexeddb/auto"
 
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+import { setControlHttpTransport, type ControlHttpResponse } from "@/lib/api/control-http"
+import { computeConversationHash } from "@/lib/assistant/crypto"
 import {
   clearMatchedPendingConfirm,
   commitOrchesTurnResult,
@@ -9,7 +11,13 @@ import {
   OrchesRunController,
   type GuardedConversationRunState,
 } from "@/lib/assistant/run-lifecycle"
-import { pushConversationToCloud, type AssistantSyncContext } from "@/lib/assistant/sync"
+import {
+  pullConversationFromCloud,
+  pushConversationToCloud,
+  reconcileAssistantConversations,
+  removeConversationEverywhere,
+  type AssistantSyncContext,
+} from "@/lib/assistant/sync"
 import { vault, type LocalAssistantConversation } from "@/lib/storage/idb"
 
 function makeConv(
@@ -309,5 +317,362 @@ describe("Orches run ownership, delete tombstones, and account-switch isolation 
     await pushConversationToCloud(ctx, conv)
     expect(getAccessToken).not.toHaveBeenCalled()
     expect(await vault.getAssistantConversation(acctA, conv.id)).toBeNull()
+  })
+})
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+function jsonResponse(body: unknown, status = 200): ControlHttpResponse {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    statusText: status === 200 ? "OK" : "Error",
+    headers: new Headers({ "content-type": "application/json" }),
+    text: async () => JSON.stringify(body),
+  }
+}
+
+describe("Orches cloud-sync resurrection & stale-overwrite races (Round-2 P1-1)", () => {
+  const acctA = "https://aa.local::acct-sync-a"
+  let restoreTransport: (() => void) | null = null
+
+  beforeEach(async () => {
+    const existing = await vault.listAssistantConversations(acctA)
+    for (const c of existing) {
+      await vault.deleteAssistantConversation(acctA, c.id)
+    }
+  })
+
+  afterEach(() => {
+    restoreTransport?.()
+    restoreTransport = null
+  })
+
+  function makeSyncCtx(controller: OrchesRunController, epoch: number): AssistantSyncContext {
+    return {
+      accountId: acctA,
+      userId: "user-1",
+      serverUrl: "https://aa.local",
+      deviceTabId: "tab-1",
+      getAccessToken: async () => "tok-1",
+      getEncryption: () => ({ enabled: false, dek: null, keyVersion: null, dekEpoch: null }),
+      isConversationWritable: (id) => controller.canCommitConversation(acctA, epoch, id),
+    }
+  }
+
+  it("Path 1 (Pull -> Delete -> stale pull returns): keeps deleted conversation absent from IDB and reconcile output", async () => {
+    const controller = new OrchesRunController()
+    const epoch = controller.setAccountScope(acctA)
+    const ctx = makeSyncCtx(controller, epoch)
+    const convId = "conv-pull-del-1"
+
+    const messages = [{ role: "user", content: [{ type: "text", text: "hello cloud" }], timestamp: 1 }]
+    const hash = await computeConversationHash("Cloud Chat", messages, null)
+    const initial: LocalAssistantConversation = {
+      key: `${acctA}::${convId}`,
+      accountId: acctA,
+      id: convId,
+      title: "Cloud Chat",
+      updatedAt: 1000,
+      hash,
+      syncedHash: hash,
+      encrypted: false,
+      messages,
+      settings: null,
+    }
+    await vault.saveAssistantConversation(initial)
+
+    const getDeferred = deferred<ControlHttpResponse>()
+    let getSignalAborted = false
+    const deletedOnCloud: string[] = []
+
+    restoreTransport = setControlHttpTransport(async (_serverUrl, path, init) => {
+      const method = (init.method ?? "GET").toUpperCase()
+      if (method === "GET" && path === "/assistant/conversations") {
+        return jsonResponse({
+          conversations: [{ id: convId, title: "Cloud Chat v2", updated_at: 2000, hash: "hash-v2", encrypted: false }],
+        })
+      }
+      if (method === "GET" && path === `/assistant/conversations/${convId}`) {
+        init.signal?.addEventListener("abort", () => {
+          getSignalAborted = true
+        })
+        // Deliberately wait on getDeferred (ignoring abort) to simulate a stale response arriving late.
+        return getDeferred.promise
+      }
+      if (method === "DELETE" && path.startsWith(`/assistant/conversations/${convId}`)) {
+        deletedOnCloud.push(convId)
+        return jsonResponse({ ok: true })
+      }
+      throw new Error(`Unexpected ${method} ${path}`)
+    })
+
+    // 1. Start pull via reconcile (and an overlapping direct pull) while GET detail is in flight.
+    const reconcilePromise = reconcileAssistantConversations(ctx, { openConversationId: null })
+    const directPullPromise = pullConversationFromCloud(ctx, convId)
+    await Promise.resolve()
+    await Promise.resolve()
+
+    // 2. User deletes the conversation while the cloud GET is still in flight.
+    controller.markDeleted(acctA, convId)
+    await removeConversationEverywhere(ctx, convId)
+    expect(deletedOnCloud).toEqual([convId])
+    expect(getSignalAborted).toBe(true)
+    expect(await vault.getAssistantConversation(acctA, convId)).toBeNull()
+
+    // 3. Stale cloud GET finally returns with newer cloud payload -> MUST NOT resurrect in IDB or state!
+    getDeferred.resolve(
+      jsonResponse({
+        id: convId,
+        title: "Cloud Chat v2",
+        updated_at: 2000,
+        hash: "hash-v2",
+        encrypted: false,
+        messages: [...messages, { role: "assistant", content: [{ type: "text", text: "stale" }], timestamp: 2 }],
+        settings: null,
+      })
+    )
+
+    const [reconciled, pulled] = await Promise.all([reconcilePromise, directPullPromise])
+    expect(pulled).toBeNull()
+    expect(reconciled.conversations).toHaveLength(0)
+    expect(reconciled.conflict).toBeNull()
+    expect(await vault.getAssistantConversation(acctA, convId)).toBeNull()
+    expect(await vault.listAssistantConversations(acctA)).toHaveLength(0)
+  })
+
+  it("Path 2 (Upload PUT -> Delete -> stale PUT finishes): serializes DELETE after in-flight PUT and cancels queued PUTs so cloud & local stay deleted", async () => {
+    const controller = new OrchesRunController()
+    const epoch = controller.setAccountScope(acctA)
+    const ctx = makeSyncCtx(controller, epoch)
+    const convId = "conv-put-del-1"
+
+    const msgsA = [{ role: "user", content: [{ type: "text", text: "turn A" }], timestamp: 1 }]
+    const hashA = await computeConversationHash("Upload A", msgsA, null)
+    const convA: LocalAssistantConversation = {
+      key: `${acctA}::${convId}`,
+      accountId: acctA,
+      id: convId,
+      title: "Upload A",
+      updatedAt: 1000,
+      hash: hashA,
+      syncedHash: null,
+      encrypted: false,
+      messages: msgsA,
+      settings: null,
+    }
+    await vault.saveAssistantConversation(convA)
+
+    const putDeferred = deferred<ControlHttpResponse>()
+    const putStarted = deferred<void>()
+    let putSignalAborted = false
+    const cloudStore = new Map<string, unknown>()
+    const cloudMethodOrder: string[] = []
+
+    restoreTransport = setControlHttpTransport(async (_serverUrl, path, init) => {
+      const method = (init.method ?? "GET").toUpperCase()
+      if (method === "PUT" && path === `/assistant/conversations/${convId}`) {
+        cloudMethodOrder.push("PUT")
+        init.signal?.addEventListener("abort", () => {
+          putSignalAborted = true
+        })
+        putStarted.resolve()
+        // Wait for deferred even after abort to simulate an in-flight PUT already on the wire!
+        const res = await putDeferred.promise
+        cloudStore.set(convId, JSON.parse(String(init.body)))
+        return res
+      }
+      if (method === "DELETE" && path.startsWith(`/assistant/conversations/${convId}`)) {
+        cloudMethodOrder.push("DELETE")
+        cloudStore.delete(convId)
+        return jsonResponse({ ok: true })
+      }
+      throw new Error(`Unexpected ${method} ${path}`)
+    })
+
+    // 1. Start PUT #1 (in flight) and queue PUT #2 behind it.
+    const push1Promise = pushConversationToCloud(ctx, convA)
+    await putStarted.promise
+    const push2Promise = pushConversationToCloud(ctx, { ...convA, title: "Queued Upload" })
+
+    // 2. User deletes conversation while PUT #1 is still in flight on the wire.
+    controller.markDeleted(acctA, convId)
+    const deletePromise = removeConversationEverywhere(ctx, convId)
+
+    // Delete immediately aborts PUT #1's signal and removes local IDB row,
+    // while holding cloud DELETE behind PUT #1 so DELETE is guaranteed to execute AFTER PUT #1!
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(putSignalAborted).toBe(true)
+    expect(cloudMethodOrder).toEqual(["PUT"])
+
+    // 3. In-flight PUT #1 completes on server -> queued PUT #2 MUST be skipped -> serialized DELETE runs AFTER PUT #1!
+    putDeferred.resolve(jsonResponse({ id: convId, hash: hashA, updated_at: 1000 }))
+    const [push1Res, push2Res] = await Promise.all([push1Promise, push2Promise, deletePromise])
+
+    expect(push1Res).toBeNull()
+    expect(push2Res).toBeNull()
+    // Exactly ONE PUT followed strictly by DELETE (PUT #2 never hit HTTP, DELETE ran AFTER PUT #1).
+    expect(cloudMethodOrder).toEqual(["PUT", "DELETE"])
+    expect(cloudStore.has(convId)).toBe(false)
+    expect(await vault.getAssistantConversation(acctA, convId)).toBeNull()
+  })
+
+  it("Path 3 (Upload A -> local writes B -> upload A completes): leaves newer local content B intact in IDB", async () => {
+    const controller = new OrchesRunController()
+    const epoch = controller.setAccountScope(acctA)
+    const ctx = makeSyncCtx(controller, epoch)
+    const convId = "conv-stale-put-1"
+
+    const msgsA = [{ role: "user", content: [{ type: "text", text: "version A" }], timestamp: 1 }]
+    const hashA = await computeConversationHash("Title A", msgsA, null)
+    const convA: LocalAssistantConversation = {
+      key: `${acctA}::${convId}`,
+      accountId: acctA,
+      id: convId,
+      title: "Title A",
+      updatedAt: 1000,
+      hash: hashA,
+      syncedHash: null,
+      encrypted: false,
+      messages: msgsA,
+      settings: null,
+    }
+    await vault.saveAssistantConversation(convA)
+
+    const putADeferred = deferred<ControlHttpResponse>()
+    const putAStarted = deferred<void>()
+    let putCount = 0
+
+    restoreTransport = setControlHttpTransport(async (_serverUrl, path, init) => {
+      const method = (init.method ?? "GET").toUpperCase()
+      if (method === "PUT" && path === `/assistant/conversations/${convId}`) {
+        putCount += 1
+        if (putCount === 1) {
+          putAStarted.resolve()
+          return putADeferred.promise
+        }
+        const parsed = JSON.parse(String(init.body)) as { hash: string; updated_at: number }
+        return jsonResponse({ id: convId, hash: parsed.hash, updated_at: parsed.updated_at })
+      }
+      throw new Error(`Unexpected ${method} ${path}`)
+    })
+
+    // 1. Start uploading stale content A.
+    const pushAPromise = pushConversationToCloud(ctx, convA)
+    await putAStarted.promise
+
+    // 2. While A is uploading, user writes newer content B locally into IDB.
+    const msgsB = [
+      ...msgsA,
+      { role: "assistant", content: [{ type: "text", text: "reply A" }], timestamp: 2 },
+      { role: "user", content: [{ type: "text", text: "newer content B" }], timestamp: 3 },
+    ]
+    const hashB = await computeConversationHash("Title B", msgsB, null)
+    const convB: LocalAssistantConversation = {
+      ...convA,
+      title: "Title B",
+      updatedAt: 2000,
+      hash: hashB,
+      syncedHash: null,
+      messages: msgsB,
+    }
+    await vault.saveAssistantConversation(convB)
+
+    // 3. Stale upload A finishes -> MUST NOT overwrite B in IDB!
+    putADeferred.resolve(jsonResponse({ id: convId, hash: hashA, updated_at: 1000 }))
+    const pushARes = await pushAPromise
+    expect(pushARes).toBeNull()
+
+    const storedAfterA = await vault.getAssistantConversation(acctA, convId)
+    expect(storedAfterA).not.toBeNull()
+    expect(storedAfterA?.title).toBe("Title B")
+    expect(storedAfterA?.hash).toBe(hashB)
+    expect(storedAfterA?.messages).toEqual(msgsB)
+    expect(storedAfterA?.syncedHash).toBeNull()
+
+    // 4. Subsequent upload of B stamps syncedHash & syncedAt cleanly.
+    const pushBRes = await pushConversationToCloud(ctx, convB)
+    expect(pushBRes?.hash).toBe(hashB)
+    expect(pushBRes?.syncedHash).toBe(hashB)
+    expect(typeof pushBRes?.syncedAt).toBe("number")
+
+    const storedAfterB = await vault.getAssistantConversation(acctA, convId)
+    expect(storedAfterB?.title).toBe("Title B")
+    expect(storedAfterB?.syncedHash).toBe(hashB)
+  })
+
+  it("guards pullConversationFromCloud against overwriting newer unsynced local edits made while pull is in flight", async () => {
+    const controller = new OrchesRunController()
+    const epoch = controller.setAccountScope(acctA)
+    const ctx = makeSyncCtx(controller, epoch)
+    const convId = "conv-pull-unsynced-1"
+
+    const msgsBase = [{ role: "user", content: [{ type: "text", text: "base" }], timestamp: 1 }]
+    const hashBase = await computeConversationHash("Base", msgsBase, null)
+    const baseConv: LocalAssistantConversation = {
+      key: `${acctA}::${convId}`,
+      accountId: acctA,
+      id: convId,
+      title: "Base",
+      updatedAt: 1000,
+      hash: hashBase,
+      syncedHash: hashBase,
+      encrypted: false,
+      messages: msgsBase,
+      settings: null,
+    }
+    await vault.saveAssistantConversation(baseConv)
+
+    const getDeferred = deferred<ControlHttpResponse>()
+    restoreTransport = setControlHttpTransport(async (_serverUrl, path, init) => {
+      if ((init.method ?? "GET").toUpperCase() === "GET" && path === `/assistant/conversations/${convId}`) {
+        return getDeferred.promise
+      }
+      throw new Error(`Unexpected ${init.method} ${path}`)
+    })
+
+    const pullPromise = pullConversationFromCloud(ctx, convId)
+    await Promise.resolve()
+
+    // Local edits conversation while pull is in flight.
+    const msgsLocal = [
+      ...msgsBase,
+      { role: "user", content: [{ type: "text", text: "fresh local edit" }], timestamp: 2 },
+    ]
+    const hashLocal = await computeConversationHash("Local Edit", msgsLocal, null)
+    await vault.saveAssistantConversation({
+      ...baseConv,
+      title: "Local Edit",
+      updatedAt: 2000,
+      hash: hashLocal,
+      syncedHash: hashBase,
+      messages: msgsLocal,
+    })
+
+    // Pull returns cloud version -> MUST NOT clobber newer unsynced local edit!
+    getDeferred.resolve(
+      jsonResponse({
+        id: convId,
+        title: "Cloud Older",
+        updated_at: 1500,
+        hash: "hash-cloud-older",
+        encrypted: false,
+        messages: msgsBase,
+        settings: null,
+      })
+    )
+    expect(await pullPromise).toBeNull()
+    const stored = await vault.getAssistantConversation(acctA, convId)
+    expect(stored?.title).toBe("Local Edit")
+    expect(stored?.hash).toBe(hashLocal)
   })
 })

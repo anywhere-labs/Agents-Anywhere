@@ -1060,6 +1060,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const abort = new AbortController()
     if (!ready || !clientIdentity || (!activeAccount && !desktopMode)) {
+      updateProjectsState((prev) => resetDeviceProjectsAccount(prev, OFFLINE_ACCOUNT_ID))
       queueMicrotask(() => {
         if (abort.signal.aborted) return
         setCloudDevices([])
@@ -1068,7 +1069,6 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         setDevicesLoaded(ready && !activeAccount && !desktopMode)
         setDeviceTrusts({})
         setMergeState(createSessionMergeState())
-        updateProjectsState((prev) => resetDeviceProjectsAccount(prev, OFFLINE_ACCOUNT_ID))
         activatedEncryptedRef.current = new Set()
         setActivatedEncryptedIds(new Set())
         encryptedMeshStatesRef.current = {}
@@ -1106,7 +1106,13 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       updateProjectsState((prev) => {
         const reset = resetDeviceProjectsAccount(prev, effectiveAccountId)
         if (!acct && prevLocalId && prevLocalProjects) {
-          return applyDeviceProjectsWatchEvent(reset, effectiveAccountId, prevLocalId, prevLocalProjects)
+          return applyDeviceProjectsWatchEvent(
+            reset,
+            effectiveAccountId,
+            prevLocalId,
+            prevLocalProjects,
+            reset.accountEpoch
+          )
         }
         return reset
       })
@@ -1765,6 +1771,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       })()
 
       // Live device settings, project mutations, and paired-client stream (`aa.v3.Device/watch`).
+      const watchAccountId = projectsStateRef.current.accountId
+      const watchAccountEpoch = projectsStateRef.current.accountEpoch
       void (async () => {
         const HEALTHY_DEVICE_WATCH_RESET_MS = 10_000
         let attempt = 0
@@ -1778,9 +1786,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
                 attempt = 0
               }
               if ((ev.type === "snapshot" || ev.type === "projects_updated") && ev.projects) {
-                const effectiveAccountId = activeAccountRef.current?.accountId ?? OFFLINE_ACCOUNT_ID
                 updateProjectsState((prev) =>
-                  applyDeviceProjectsWatchEvent(prev, effectiveAccountId, dev.id, ev.projects!)
+                  applyDeviceProjectsWatchEvent(prev, watchAccountId, dev.id, ev.projects!, watchAccountEpoch)
                 )
               }
               if ((ev.type === "snapshot" || ev.type === "settings_updated") && ev.info) {
@@ -2142,10 +2149,12 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       if (!tunnels) throw new Error("Not connected")
       const dev = findOnlineDevice(deviceId)
       const effectiveAccountId = activeAccountRef.current?.accountId ?? OFFLINE_ACCOUNT_ID
+      const startEpoch = projectsStateRef.current.accountEpoch
       const created = await tunnels.ensureProject(dev, cwd, name)
       updateProjectsState((prev) =>
         commitProjectMutation(prev, {
           accountId: effectiveAccountId,
+          accountEpoch: startEpoch,
           deviceId,
           kind: "ensure",
           project: created,

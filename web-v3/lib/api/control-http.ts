@@ -1441,22 +1441,25 @@ export function deleteAdminDrivePolicy(
 
 export function listAssistantConversations(
   serverUrl: string,
-  token: string
+  token: string,
+  options?: { signal?: AbortSignal }
 ): Promise<ListAssistantConversationsResponse> {
   return requestJson<ListAssistantConversationsResponse>(serverUrl, "/assistant/conversations", {
     token,
+    signal: options?.signal,
   })
 }
 
 export function getAssistantConversation(
   serverUrl: string,
   token: string,
-  conversationId: string
+  conversationId: string,
+  options?: { signal?: AbortSignal }
 ): Promise<AssistantConversationDetail> {
   return requestJson<AssistantConversationDetail>(
     serverUrl,
     `/assistant/conversations/${encodeURIComponent(conversationId)}`,
-    { token }
+    { token, signal: options?.signal }
   )
 }
 
@@ -1464,7 +1467,8 @@ export function putAssistantConversation(
   serverUrl: string,
   token: string,
   conversationId: string,
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  options?: { signal?: AbortSignal }
 ): Promise<AssistantConversationMeta> {
   return requestJson<AssistantConversationMeta>(
     serverUrl,
@@ -1473,6 +1477,7 @@ export function putAssistantConversation(
       method: "PUT",
       token,
       body: JSON.stringify(body),
+      signal: options?.signal,
     }
   )
 }
@@ -1481,7 +1486,8 @@ export function deleteAssistantConversation(
   serverUrl: string,
   token: string,
   conversationId: string,
-  device: string
+  device: string,
+  options?: { signal?: AbortSignal }
 ): Promise<{ ok: boolean }> {
   const qs = device ? `?device=${encodeURIComponent(device)}` : ""
   return requestJson<{ ok: boolean }>(
@@ -1490,6 +1496,7 @@ export function deleteAssistantConversation(
     {
       method: "DELETE",
       token,
+      signal: options?.signal,
     }
   )
 }
