@@ -220,6 +220,7 @@
 
 ### Web 与 Desktop 界面
 
+- Claude Code、Codex、Qwen Code、MiniMax Code、Pi、OpenCode、Kimi Code 与 Antigravity 对话支持 `/btw` 顺便提问：在输入框输入 `/btw <问题>`，Agent 会根据当前对话在侧栏的「顺便问」标签页里回答，不写入对话，也不会改动任何文件；Claude Code、Codex、Qwen Code 与 MiniMax Code 在回合进行中也能回答，其他 Agent 需等当前回复结束；可同时问多个问题，移除或离开页面会取消还在回答的问题。（[#916](https://github.com/anywhere-labs/Agents-Anywhere/pull/916)）
 - 打磨设备页（「概览」「终端」「文件与 Git」「预览」）及对话首屏加载体验：统一「终端」为无套娃单卡双栏布局、收窄「终端」与「文件与 Git」默认左侧栏宽度并支持分隔线拖拽调宽及全屏模式（全屏时可继续收起侧边栏并通过顶栏右上角按钮退出全屏）；将「预览」整合为按端口排序的统一开关列表（开关旁直达预览链接，手动添加与端口范围收进弹窗）；消除设备「概览」Agent 列表从缓存到加载完成的行高跳动；对话加载新增骨架屏并先预拉超过一页再一次性贴底显示，Web / Desktop 上滑历史消息改为松手且速度归零后再插入（顶部提示「松手加载更多」），同时修复切换对话导致原对话草稿附件与预览缩略图失效的问题。（[#1227](https://github.com/anywhere-labs/Agents-Anywhere/pull/1227)）
 - 修复 Markdown 预览与对话中中文/Unicode 页内锚点（`#标题`）、无 `href` 的 HTML 锚点标签（`<a id="...">`）与原生 HTML 相对/本地链接被误拦截显示 `[blocked]` 的问题，支持渲染 ```` ```carousel ```` 轮播代码块（含切换与一键展开全部），并在点击远程设备对话或 Markdown 中的 `localhost` / `127.0.0.1` 链接且服务端已开启端口预览时，弹窗询问一键开启私密端口转发并默认在右侧工作区浏览器打开（移动端直接跳转外部浏览器）。（[#1226](https://github.com/anywhere-labs/Agents-Anywhere/pull/1226)）
 - 修复对话输入框未能应用连续圆角（`superellipse`）且圆角半径被压缩导致右下角发送按钮与外框不同心的问题：恢复多行富文本输入框的连续圆角曲率，并按发送按钮尺寸与内边距精确校准外框圆角，使其在支持连续圆角与不支持的浏览器上均呈现同心贴合效果。（[#1224](https://github.com/anywhere-labs/Agents-Anywhere/pull/1224)）

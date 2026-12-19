@@ -1586,6 +1586,7 @@ export const HELP_ARTICLES_ZH: Record<HelpPageId, HelpArticle> = {
               "**插话引导（Steer）**：立刻把补充要求送给正在思考的 Agent，让它中途调整方向而不必强行打断重来（快捷键 `⌘Enter` / `Ctrl+Enter`）。",
               "**审批与提问卡片**：需要执行敏感命令或确认方案时，对话里会弹出审批卡片，电脑和手机都可以直接批准或拒绝。",
               "**斜杠命令**：在输入框敲 `/` 可快速调出当前 Agent 支持的内置斜杠命令。",
+              "**顺便问（`/btw`）**：在 Claude Code、Codex、Qwen Code、MiniMax Code、Pi、OpenCode、Kimi Code 与 Antigravity 对话中输入 `/btw <问题>`，Agent 会根据当前对话在侧栏「顺便问」里回答，不写入对话也不改动任何内容。Claude Code、Codex、Qwen Code 与 MiniMax Code 在回合进行中也能回答，其他 Agent 需等当前回复结束。",
             ],
           },
         ],

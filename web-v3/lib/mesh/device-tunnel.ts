@@ -1145,6 +1145,11 @@ export class DeviceTunnelManager {
     return agentsApi.subscriptionUsage(this.rpcHost, device, id, refresh)
   }
 
+  /** A side question (`/btw`) about a session; see `agentsApi.sideQuestion`. */
+  sideQuestion(device: TunnelDeviceRef, sessionId: string, question: string, signal?: AbortSignal) {
+    return agentsApi.sideQuestion(this.rpcHost, device, sessionId, question, signal)
+  }
+
   listAgentConfigs(device: TunnelDeviceRef, agentIds?: string[]) {
     return agentsApi.listAgentConfigs(this.rpcHost, device, agentIds)
   }
