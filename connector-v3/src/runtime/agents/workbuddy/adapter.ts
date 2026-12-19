@@ -1569,6 +1569,7 @@ export class WorkBuddyAgentAdapter implements AapHandler {
         {
           value: "bypassPermissions",
           label: "标准权限",
+          tone: "default",
           description: "使用 WorkBuddy 标准任务权限，部分操作可直接执行。",
         },
         {

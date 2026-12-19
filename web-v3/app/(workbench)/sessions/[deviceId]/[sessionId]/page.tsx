@@ -12,6 +12,7 @@ import { useRouter } from "next/navigation"
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -26,10 +27,12 @@ import { DropOverlay, useDraftAttachments, useDropZone, useTransferPorts } from 
 import { Composer, type ComposerCommand, type Delivery } from "@/components/conversation/composer"
 import { ContextMeter } from "@/components/conversation/context-meter"
 import { ConversationHeader } from "@/components/conversation/conversation-header"
+import { ConversationSkeleton } from "@/components/conversation/conversation-skeleton"
 import { ExportContextDialog } from "@/components/conversation/export-context-dialog"
 import { ThreadEnvContext, type ThreadEnv } from "@/components/conversation/env"
 import { LockedSessionBar, ProviderLockedSessionBar } from "@/components/conversation/locked-session-bar"
 import { QueueRows } from "@/components/conversation/queue-rows"
+import { RemoteLoopbackDialog, useRemoteLoopbackLink } from "@/components/conversation/remote-loopback-dialog"
 import { SidePanel, type PanelTabSpec, type PanelViewKind } from "@/components/conversation/side-panel"
 import { ConversationFloatingBottomRow } from "@/components/conversation/todo-pill"
 import { Thread, type ThreadItem } from "@/components/conversation/thread"
@@ -84,6 +87,7 @@ import {
 import { ControlApiError } from "@/lib/api/control-http"
 import { SessionExpiredError } from "@/lib/auth/session"
 import { invalidateDeviceImages, loadDeviceImage, sentPreview } from "@/lib/attachments/previews"
+import { withPicks } from "@/lib/workbench/prepared-agent"
 import { driveRefHref } from "@/lib/drive/refs"
 import { inspectRpcError, isMissingCwdRpcError } from "@/lib/errors/rpc-error"
 import { resolveOpenTarget } from "@/lib/file-refs"
@@ -96,6 +100,7 @@ import { sharedFilePreviewCache } from "@/lib/workbench/file-preview-utils"
 import { pushRecentFile } from "@/lib/workbench/recent-files"
 import { stashContextHandoff } from "@/lib/workbench/context-handoff"
 import { didOlderHistoryAdvance, shouldAutoFillOlderHistory } from "@/lib/timeline/auto-fill"
+import { createScrollRestMonitor, type ScrollRestMonitor, type ScrollRestState } from "@/lib/timeline/scroll-settle"
 import { TimelineStore, type TimelineState } from "@/lib/timeline/store"
 import {
   isSharedDevice,
@@ -520,7 +525,7 @@ export default function SessionWorkspacePage() {
   const router = useRouter()
   const { t, locale } = useI18n()
   const { state: sidebarState } = useSidebar()
-  const { requestNormalFallbackConfirm } = useWorkbenchUi()
+  const { navigateAppRoute, requestNormalFallbackConfirm } = useWorkbenchUi()
   const {
     ready: workbenchReady,
     devicesLoaded,
@@ -539,11 +544,12 @@ export default function SessionWorkspacePage() {
     setDeviceSessionHidden,
     isLocalDevice,
     refreshSessions,
+    prependLocalSession,
     patchLocalSessionMeta,
   } = useWorkbench()
 
-  const deviceId = decodeURIComponent(params.deviceId ?? "")
-  const sessionId = decodeURIComponent(params.sessionId ?? "")
+  const deviceId = params.deviceId ?? ""
+  const sessionId = params.sessionId ?? ""
   const { device, tunnelDevice, trust, encrypted, info, tunnelManager } = useDevice(deviceId)
   const activeDeviceIds = useMemo(() => (deviceId ? [deviceId] : []), [deviceId])
   const tempContext = useTemporarySessionContext(activeDeviceIds)
@@ -560,10 +566,12 @@ export default function SessionWorkspacePage() {
   const timelineMeta = useTimelineMeta(store)
 
   const viewportRef = useRef<HTMLDivElement | null>(null)
+  const [viewportEl, setViewportEl] = useState<HTMLDivElement | null>(null)
   const scrollerActionsRef = useRef<MessageScrollerHandle | null>(null)
   const viewportWidthRoRef = useRef<ResizeObserver | null>(null)
   const setViewportRef = useCallback((node: HTMLDivElement | null) => {
     viewportRef.current = node
+    setViewportEl((prev) => (prev === node ? prev : node))
     viewportWidthRoRef.current?.disconnect()
     viewportWidthRoRef.current = null
     if (node && typeof ResizeObserver !== "undefined") {
@@ -590,8 +598,10 @@ export default function SessionWorkspacePage() {
   const [reloadingSessionId, setReloadingSessionId] = useState<string | null>(null)
   const reloading = reloadingSessionId === sessionId
   const activeSessionRef = useRef(sessionId)
+  const configSeqRef = useRef(0)
   useEffect(() => {
     activeSessionRef.current = sessionId
+    configSeqRef.current += 1
   }, [sessionId])
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [exportContextOpen, setExportContextOpen] = useState(false)
@@ -617,13 +627,22 @@ export default function SessionWorkspacePage() {
   // protocol is snapshot-then-replace, so a re-watch is the whole reconnect); pairing problems stop it.
   // A new conversation starts empty; the device going offline or coming back keeps what is shown (a re-watch is
   // snapshot-then-replace anyway).
-  useEffect(() => {
-    threadMemory.reset()
+  // Reset remembered turn/block heights synchronously in `useLayoutEffect` scoped to the new
+  // session so departing turns' unmount snapshots can never pollute the incoming session.
+  // Passive cleanup releases memory ONLY if this session still owns `activeScope` (PathKeyed-safe).
+  useLayoutEffect(() => {
+    threadMemory.reset(`${deviceId}:${sessionId}`)
     return () => {
       store.reset()
-      threadMemory.reset()
     }
   }, [deviceId, sessionId, store])
+
+  useEffect(() => {
+    const scope = `${deviceId}:${sessionId}`
+    return () => {
+      threadMemory.releaseScope(scope)
+    }
+  }, [deviceId, sessionId])
 
   useEffect(() => {
     const abort = new AbortController()
@@ -721,32 +740,51 @@ export default function SessionWorkspacePage() {
     }
   }, [paired, retryNonce, sessionId, store, tunnelDevice, tunnelManager])
 
-  const loadOlder = useCallback(async (): Promise<{ ok: boolean; advanced: boolean }> => {
-    if (!tunnelManager || !tunnelDevice) return { ok: false, advanced: false }
-    const before = store.get()
-    if (before.loadingOlder || !before.has_more) return { ok: true, advanced: false }
-    scrollerActionsRef.current?.beginPrepend()
-    try {
-      await store.loadOlder((beforeSeq) => tunnelManager.listMessages(tunnelDevice, {
-        id: sessionId,
-        before_seq: beforeSeq,
-        limit: 10,
-      }))
-      const after = store.get()
-      return {
-        ok: true,
-        advanced: didOlderHistoryAdvance(
-          { messageCount: before.messages.length, floorSeq: before.floorSeq },
-          { messageCount: after.messages.length, floorSeq: after.floorSeq }
-        ),
+  const scrollRestMonitorRef = useRef<ScrollRestMonitor | null>(null)
+  const [scrollRestState, setScrollRestState] = useState<ScrollRestState>({
+    movingOrHeld: false,
+    holdingTop: false,
+    pointerHeld: false,
+  })
+  const [revealedFillKey, setRevealedFillKey] = useState<string | null>(null)
+
+  const loadOlder = useCallback(
+    async (opts?: { deferUntilRest?: boolean }): Promise<{ ok: boolean; advanced: boolean }> => {
+      if (!tunnelManager || !tunnelDevice) return { ok: false, advanced: false }
+      const before = store.get()
+      if (before.loadingOlder || !before.has_more) return { ok: true, advanced: false }
+      try {
+        await store.loadOlder(
+          (beforeSeq) =>
+            tunnelManager.listMessages(tunnelDevice, {
+              id: sessionId,
+              before_seq: beforeSeq,
+              limit: 10,
+            }),
+          {
+            waitBeforeCommit: opts?.deferUntilRest
+              ? () => scrollRestMonitorRef.current?.waitUntilRest() ?? Promise.resolve()
+              : undefined,
+            onBeforeCommit: () => scrollerActionsRef.current?.beginPrepend(),
+          }
+        )
+        const after = store.get()
+        return {
+          ok: true,
+          advanced: didOlderHistoryAdvance(
+            { messageCount: before.messages.length, floorSeq: before.floorSeq },
+            { messageCount: after.messages.length, floorSeq: after.floorSeq }
+          ),
+        }
+      } catch (err) {
+        toast.error(errorText(err))
+        return { ok: false, advanced: false }
+      } finally {
+        scrollerActionsRef.current?.endPrepend()
       }
-    } catch (err) {
-      toast.error(errorText(err))
-      return { ok: false, advanced: false }
-    } finally {
-      scrollerActionsRef.current?.endPrepend()
-    }
-  }, [sessionId, store, tunnelDevice, tunnelManager])
+    },
+    [sessionId, store, tunnelDevice, tunnelManager]
+  )
 
   const session = timelineMeta.session
   const control = timelineMeta.control
@@ -762,19 +800,8 @@ export default function SessionWorkspacePage() {
   const readOnly = transportReadOnly || lockedByOtherWriter || providerUnavailable
   const pinned = Boolean(summary?.pinned) || prefs.pins.includes(`${deviceId}:${sessionId}`)
 
-  // Older pages load as the reader nears the top (v2: within 96 px).
-  useEffect(() => {
-    const el = viewportRef.current
-    if (!el) return
-    const onScroll = () => {
-      if (el.scrollTop < 96) void loadOlder()
-    }
-    el.addEventListener("scroll", onScroll, { passive: true })
-    return () => el.removeEventListener("scroll", onScroll)
-  }, [loadOlder, connecting, deviceId, sessionId, timelineMeta.hasMessages, timelineMeta.has_more])
-
   // Auto-fill the first viewport whenever earlier history exists (`has_more`) but the initial messages do not yet
-  // fill the scroll viewport enough to scroll, so entering a conversation never lands on a half-empty unscrollable screen.
+  // fill > 1 viewport, holding the conversation skeleton until pre-fill settles so the first reveal is full & scrollable.
   const autoFillStateRef = useRef<{ key: string; attempts: number; stopped: boolean; inFlight: boolean }>({
     key: "",
     attempts: 0,
@@ -785,11 +812,75 @@ export default function SessionWorkspacePage() {
   const autoFillKey = `${deviceId}:${sessionId}:${retryNonce}`
   const historyLoading = control?.load?.state === "loading"
   const hasConnectError = Boolean(connectError)
+  const preFillingFirstScreen =
+    revealedFillKey !== autoFillKey &&
+    timelineMeta.hasMessages &&
+    timelineMeta.has_more &&
+    !connecting &&
+    !historyLoading &&
+    !offline &&
+    !hasConnectError &&
+    Boolean(tunnelManager && tunnelDevice)
+
+  // Older pages fetch early as the reader nears the top (180 px), then wait until scroll velocity reaches 0
+  // (`scrollend` + release + out of top overscroll) before committing into DOM to prevent bounce/momentum jumps.
+  // Lifecycle is bound strictly to `viewportEl` (never recreated on `connecting` / `has_more` / `loadOlder`
+  // changes) so mid-scroll state updates never tear down the monitor or emit false idle events.
+  const loadOlderRef = useRef(loadOlder)
+  loadOlderRef.current = loadOlder
+  const preFillingFirstScreenRef = useRef(preFillingFirstScreen)
+  preFillingFirstScreenRef.current = preFillingFirstScreen
+
+  useEffect(() => {
+    const el = viewportEl
+    if (!el) return
+    let wasMoving = false
+    const syncScrollActive = (next: ScrollRestState) => {
+      el.dataset.scrollActive = next.movingOrHeld ? "true" : "false"
+      el.dataset.scrollHeld = next.pointerHeld ? "true" : "false"
+      if (wasMoving && !next.movingOrHeld) {
+        el.dispatchEvent(new Event("aa:scroll-idle"))
+      }
+      wasMoving = next.movingOrHeld
+    }
+    const monitor = createScrollRestMonitor(el, {
+      onStateChange: (next) => {
+        setScrollRestState(next)
+        syncScrollActive(next)
+      },
+    })
+    syncScrollActive(monitor.getState())
+    scrollRestMonitorRef.current = monitor
+    const onScroll = () => {
+      if (preFillingFirstScreenRef.current) return
+      if (el.scrollTop < 180) void loadOlderRef.current({ deferUntilRest: true })
+    }
+    el.addEventListener("scroll", onScroll, { passive: true })
+    return () => {
+      el.removeEventListener("scroll", onScroll)
+      monitor.dispose()
+      if (scrollRestMonitorRef.current === monitor) scrollRestMonitorRef.current = null
+      delete el.dataset.scrollActive
+      delete el.dataset.scrollHeld
+      setScrollRestState({ movingOrHeld: false, holdingTop: false, pointerHeld: false })
+    }
+  }, [viewportEl])
+
   useEffect(() => {
     if (autoFillStateRef.current.key !== autoFillKey) {
       autoFillStateRef.current = { key: autoFillKey, attempts: 0, stopped: false, inFlight: false }
     }
   }, [autoFillKey])
+
+  // Safety ceiling: never hold the initial-fill skeleton longer than 1.2 s on slow remote links.
+  useEffect(() => {
+    if (!preFillingFirstScreen) return
+    const timer = window.setTimeout(() => {
+      scrollerActionsRef.current?.scrollToEnd(false)
+      setRevealedFillKey(autoFillKey)
+    }, 1200)
+    return () => window.clearTimeout(timer)
+  }, [autoFillKey, preFillingFirstScreen])
 
   useEffect(() => {
     if (
@@ -812,6 +903,13 @@ export default function SessionWorkspacePage() {
     }
     let cancelled = false
     let rafId: number | null = null
+
+    const finishInitialReveal = () => {
+      if (revealedFillKey !== autoFillKey) {
+        scrollerActionsRef.current?.scrollToEnd(false)
+        setRevealedFillKey(autoFillKey)
+      }
+    }
 
     const checkAndFill = () => {
       if (cancelled) return
@@ -836,16 +934,18 @@ export default function SessionWorkspacePage() {
           stopped: cur.stopped,
         })
       ) {
+        finishInitialReveal()
         return
       }
       const callKey = cur.key
       cur.inFlight = true
       cur.attempts += 1
-      void loadOlder().then((result) => {
+      void loadOlder({ deferUntilRest: false }).then((result) => {
         if (autoFillStateRef.current.key !== callKey) return
         autoFillStateRef.current.inFlight = false
         if (!result.ok || !result.advanced) {
           autoFillStateRef.current.stopped = true
+          finishInitialReveal()
           return
         }
         scheduleAutoFillRef.current?.()
@@ -891,6 +991,7 @@ export default function SessionWorkspacePage() {
     historyLoading,
     loadOlder,
     offline,
+    revealedFillKey,
     store,
     timelineMeta.hasMessages,
     timelineMeta.has_more,
@@ -971,6 +1072,7 @@ export default function SessionWorkspacePage() {
   const ports = useTransferPorts(tunnelManager, tunnelDevice)
   const drafts = useDraftAttachments({
     ports,
+    draftKey: `${deviceId}:${sessionId}`,
     sessionId,
     cwd,
     isLocalDevice: isLocalDevice(deviceId),
@@ -1200,9 +1302,26 @@ export default function SessionWorkspacePage() {
   const handleConfig = useCallback(
     (configId: string, value: SelectionValue) => {
       if (!tunnelManager || !tunnelDevice) return
+      const targetSessionId = sessionId
+      const seq = ++configSeqRef.current
+      const prevSession = store.get().session
+      if (prevSession && prevSession.id === targetSessionId && prevSession.config?.length) {
+        const optimisticConfig = withPicks(prevSession.config, { [configId]: value })
+        if (optimisticConfig !== prevSession.config) {
+          store.apply({ type: "session", session: { ...prevSession, config: optimisticConfig } })
+        }
+      }
       void call(async () => {
-        const updated = await tunnelManager.setSessionConfig(tunnelDevice, sessionId, configId, value)
-        store.apply({ type: "session", session: updated })
+        try {
+          const updated = await tunnelManager.setSessionConfig(tunnelDevice, targetSessionId, configId, value)
+          if (activeSessionRef.current !== targetSessionId || configSeqRef.current !== seq) return
+          store.apply({ type: "session", session: updated })
+        } catch (err) {
+          if (activeSessionRef.current === targetSessionId && configSeqRef.current === seq && prevSession) {
+            store.apply({ type: "session", session: prevSession })
+          }
+          throw err
+        }
       })
     },
     [call, sessionId, store, tunnelDevice, tunnelManager]
@@ -1227,12 +1346,25 @@ export default function SessionWorkspacePage() {
       if (!tunnelManager || !tunnelDevice) return
       void call(async () => {
         const forked = await tunnelManager.forkSession(tunnelDevice, sessionId, messageId)
+        const nowIso = new Date().toISOString()
+        prependLocalSession({
+          id: forked.id,
+          title: forked.title,
+          agent: forked.agent,
+          device_id: deviceId,
+          cwd: forked.cwd || cwd || "",
+          state: "idle",
+          unread: false,
+          pinned: false,
+          ...(forked.sort_key ? { sort_key: forked.sort_key } : {}),
+          updated_at: forked.updated_at && forked.updated_at > nowIso ? forked.updated_at : nowIso,
+        })
         toast.success(t("conv.forked"))
         void refreshSessions(deviceId)
         router.push(sessionHref(deviceId, forked.id))
       })
     },
-    [call, deviceId, refreshSessions, router, sessionId, t, tunnelDevice, tunnelManager]
+    [call, cwd, deviceId, prependLocalSession, refreshSessions, router, sessionId, t, tunnelDevice, tunnelManager]
   )
 
   const compact = useCallback(
@@ -1313,9 +1445,23 @@ export default function SessionWorkspacePage() {
         )
         if (activeSessionRef.current !== targetSessionId) return
         if (res.created_session) {
+          const created = res.created_session
+          const nowIso = new Date().toISOString()
+          prependLocalSession({
+            id: created.id,
+            title: created.title,
+            agent: created.agent,
+            device_id: deviceId,
+            cwd: created.cwd || cwd || "",
+            state: "idle",
+            unread: false,
+            pinned: false,
+            ...(created.sort_key ? { sort_key: created.sort_key } : {}),
+            updated_at: created.updated_at && created.updated_at > nowIso ? created.updated_at : nowIso,
+          })
           toast.success(t("conv.continuedWithProvider", { provider: providerName }))
           void refreshSessions(deviceId)
-          router.push(sessionHref(deviceId, res.created_session.id))
+          router.push(sessionHref(deviceId, created.id))
         }
       } catch (err) {
         if (activeSessionRef.current !== targetSessionId) return
@@ -1324,7 +1470,7 @@ export default function SessionWorkspacePage() {
         setContinuingProviderSessionId((prev) => (prev === targetSessionId ? null : prev))
       }
     },
-    [continuingProviderSessionId, deviceId, refreshSessions, router, sessionId, showError, t, transportReadOnly, tunnelDevice, tunnelManager]
+    [continuingProviderSessionId, cwd, deviceId, prependLocalSession, refreshSessions, router, sessionId, showError, t, transportReadOnly, tunnelDevice, tunnelManager]
   )
 
   const pollLockedSession = useCallback(
@@ -2118,12 +2264,32 @@ export default function SessionWorkspacePage() {
     },
     [runTabMutation, sessionId, setLocalPanelFocus, tunnelDevice, tunnelManager]
   )
-  // Keep stable refs for ThreadEnv callbacks so opening files/subagents from the thread always reads fresh tabs
+  const remoteLoopback = useRemoteLoopbackLink({
+    deviceName: device?.name ?? deviceId,
+    isLocalDevice: Boolean(device?.is_local || isLocalDevice(deviceId)),
+    deviceOnline: !offline,
+    serverUrl: activeAccount?.serverUrl,
+    tunnelManager,
+    tunnelDevice,
+    onOpenOriginal: openExternalUrl,
+    onOpenPreview: (_preview, sourceUrl) => openBrowserUrlInPanel(sourceUrl),
+    onNotifyExisting: (name) => toast.success(t("loopbackPrompt.openedExisting", { device: name })),
+  })
+
+  // Keep stable refs for ThreadEnv callbacks so opening files/subagents/links from the thread always reads fresh tabs
   // without forcing the entire thread to re-memoize whenever panel tabs change.
-  const panelOpenRef = useRef({ openPath: openPathInPanel, openSubagent: openSubagentInPanel })
+  const panelOpenRef = useRef({
+    openPath: openPathInPanel,
+    openSubagent: openSubagentInPanel,
+    openUrl: remoteLoopback.openUrl,
+  })
   useEffect(() => {
-    panelOpenRef.current = { openPath: openPathInPanel, openSubagent: openSubagentInPanel }
-  }, [openPathInPanel, openSubagentInPanel])
+    panelOpenRef.current = {
+      openPath: openPathInPanel,
+      openSubagent: openSubagentInPanel,
+      openUrl: remoteLoopback.openUrl,
+    }
+  }, [openPathInPanel, openSubagentInPanel, remoteLoopback.openUrl])
 
   const caps = session?.capabilities
   const canRename = caps?.rename ? caps.rename.available : true
@@ -2143,6 +2309,7 @@ export default function SessionWorkspacePage() {
   const myId = activeAccount?.user.id
   const myPub = clientIdentity?.publicKey
   const sharedDevice = Boolean(device && isSharedDevice(device))
+  const sharedOwnerName = sharedDevice ? (device?.owner_display_name ?? null) : null
   const currentAuthorPlatform = useMemo(() => detectClientAuthorPlatform(), [])
   const threadEnv = useMemo<ThreadEnv>(
     () => ({
@@ -2157,6 +2324,8 @@ export default function SessionWorkspacePage() {
           myUserId: myId,
           myClientId: clientIdentity?.clientId,
           myPublicKey: myPub,
+          isSharedDevice: sharedDevice,
+          sharedOwnerName,
           t,
         }),
       isOtherUser: (author, authorUserId) =>
@@ -2193,12 +2362,16 @@ export default function SessionWorkspacePage() {
       },
       open: (target) => {
         const resolved = resolveOpenTarget(target, cwd)
+        if (resolved.kind === "app_route") {
+          navigateAppRoute(resolved.route)
+          return
+        }
         if (resolved.kind === "drive") {
           router.push(driveRefHref(resolved.ref))
           return
         }
         if (resolved.kind === "url") {
-          openExternalUrl(resolved.url)
+          panelOpenRef.current.openUrl(resolved.url)
           return
         }
         if (resolved.path) {
@@ -2267,7 +2440,7 @@ export default function SessionWorkspacePage() {
           : undefined,
       isLocalDevice: Boolean(device?.is_local || isLocalDevice(deviceId)),
     }),
-    [call, canFork, canRewind, clientIdentity?.clientId, copy, currentAuthorPlatform, cwd, device?.is_local, deviceId, forkAt, imageRefreshEpoch, isLocalDevice, lockedByOtherWriter, myId, myName, myPub, providerUnavailable, router, runRewind, sessionId, sessionMetaAgent, sessionMetaCwd, sessionMetaId, sessionMetaTitle, sharedDevice, store, t, tunnelDevice, tunnelManager]
+    [call, canFork, canRewind, clientIdentity?.clientId, copy, currentAuthorPlatform, cwd, device?.is_local, deviceId, forkAt, imageRefreshEpoch, isLocalDevice, lockedByOtherWriter, myId, myName, myPub, navigateAppRoute, providerUnavailable, router, runRewind, sessionId, sessionMetaAgent, sessionMetaCwd, sessionMetaId, sessionMetaTitle, sharedDevice, sharedOwnerName, store, t, tunnelDevice, tunnelManager]
   )
 
   // Lazy on-demand slash command catalog: `watchSession` subscribes with `include_commands: false` so initial
@@ -2589,7 +2762,11 @@ export default function SessionWorkspacePage() {
     <>
       <div ref={rowRef} className="relative flex min-h-0 flex-1 overflow-hidden">
         <MessageScrollerProvider actionsRef={scrollerActionsRef}>
-        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" {...drop.handlers}>
+        <div
+          data-soft-edge-scroll-scope=""
+          className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+          {...drop.handlers}
+        >
           <DropOverlay show={drop.over} />
 
           {connectError?.code === "e2e_not_paired" || connectError?.code === "tunnel_revoked" ? (
@@ -2649,42 +2826,53 @@ export default function SessionWorkspacePage() {
               ) : (
               <ScrollRootContext.Provider key="thread" value={getScrollRoot}>
                 <ThreadEnvContext.Provider value={threadEnv}>
-                  <MessageScroller key={`${deviceId}:${sessionId}`} className="min-h-0 flex-1">
+                  <MessageScroller key={`${deviceId}:${sessionId}`} className="relative min-h-0 flex-1">
+                    {preFillingFirstScreen && (
+                      <div
+                        aria-hidden="false"
+                        className="absolute inset-0 z-10 overflow-hidden bg-background px-4 pt-[calc(4.5rem+env(safe-area-inset-top,0px))] sm:px-6"
+                      >
+                        <ConversationSkeleton />
+                      </div>
+                    )}
                     <MessageScrollerViewport
                       ref={setViewportRef}
-                      className="scroll-pt-[calc(4.5rem+env(safe-area-inset-top,0px))] px-4 pt-[calc(4.5rem+env(safe-area-inset-top,0px))] sm:px-6"
+                      data-soft-edge-scroller=""
+                      className={cn(
+                        "scroll-pt-[calc(4.5rem+env(safe-area-inset-top,0px))] px-4 pt-[calc(4.5rem+env(safe-area-inset-top,0px))] sm:px-6",
+                        preFillingFirstScreen && "pointer-events-none opacity-0"
+                      )}
                     >
                       <MessageScrollerContent className="mx-auto w-full max-w-3xl pb-[calc(var(--composer-h,0px)+4.5rem)]">
-                        {timelineMeta.loadingOlder ? (
-                          <div className="flex justify-center py-2">
-                            <LoaderCircleIcon className="size-4 animate-spin text-muted-foreground" />
+                        {timelineMeta.has_more && !noMessages && (
+                          <div className="flex min-h-8 items-center justify-center pb-2">
+                            {(scrollRestState.holdingTop || (timelineMeta.loadingOlder && scrollRestState.movingOrHeld)) ? (
+                              <span className="text-xs text-muted-foreground">
+                                {t("sessions.releaseToLoadOlder")}
+                              </span>
+                            ) : timelineMeta.loadingOlder ? (
+                              <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                                <LoaderCircleIcon className="size-3.5 animate-spin" />
+                                {t("sessions.loadingOlder")}
+                              </span>
+                            ) : (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                className="text-muted-foreground hover:text-foreground"
+                                onClick={() => {
+                                  autoFillStateRef.current.stopped = false
+                                  void loadOlder({ deferUntilRest: false })
+                                }}
+                              >
+                                {t("sessions.loadOlder")}
+                              </Button>
+                            )}
                           </div>
-                        ) : timelineMeta.has_more && !noMessages ? (
-                          <div className="flex justify-center pb-2">
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              className="text-muted-foreground hover:text-foreground"
-                              onClick={() => {
-                                autoFillStateRef.current.stopped = false
-                                void loadOlder()
-                              }}
-                            >
-                              {t("sessions.loadOlder")}
-                            </Button>
-                          </div>
-                        ) : null}
-                        {connecting && noMessages ? (
-                          <div className="flex items-center justify-center gap-2 py-20 text-sm text-muted-foreground">
-                            <LoaderCircleIcon className="size-4 animate-spin" />
-                            <span>{t("common.loading")}</span>
-                          </div>
-                        ) : noMessages && loadState === "loading" ? (
-                          <div className="flex items-center justify-center gap-2 py-20 text-sm text-muted-foreground">
-                            <LoaderCircleIcon className="size-4 animate-spin" />
-                            <span>{t("common.loading")}</span>
-                          </div>
+                        )}
+                        {(connecting && noMessages) || (noMessages && loadState === "loading") ? (
+                          <ConversationSkeleton />
                         ) : noMessages ? (
                           <p className="py-24 text-center text-sm text-muted-foreground">
                             {offline
@@ -3045,6 +3233,18 @@ export default function SessionWorkspacePage() {
         }}
         deviceNameHint={device?.name}
         deviceId={device?.id}
+      />
+
+      <RemoteLoopbackDialog
+        target={remoteLoopback.pending}
+        deviceName={device?.name ?? deviceId}
+        serverUrl={activeAccount?.serverUrl}
+        opensInSideBrowser
+        onOpenChange={(open) => {
+          if (!open) remoteLoopback.setPending(null)
+        }}
+        onStartForward={remoteLoopback.startForward}
+        onOpenOriginal={openExternalUrl}
       />
     </>
   )

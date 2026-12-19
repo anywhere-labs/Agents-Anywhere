@@ -66,6 +66,7 @@ import {
   paint,
   renderCompletionScript,
   resolveFormatStyle,
+  sessionNavLink,
   shortId,
   shortSessionId,
   suggestCommand,
@@ -533,7 +534,7 @@ function commandHelpText(command: string): string | null {
         "Subcommands:",
         "  status                             Check where the agents-anywhere Skill is installed",
         "  print [--ref skill|tools]          Print SKILL.md or references/tools.md to stdout",
-        "  install [--target all|agents|claude|codex|cursor|opencode] [--dir PATH] [--dry-run]",
+        "  install [--target all|agents|claude|codex|cursor|opencode|gemini|qwen|workbuddy|codebuddy|pi|omp|kimi|copilot] [--dir PATH] [--dry-run]",
         "",
       ].join("\n");
     case "tools":
@@ -1728,6 +1729,8 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
                 `Created ${agentArg} ${formatSessionTarget(target, style)} (idempotency_key: ${returnedKey}).\n`,
               );
             }
+            const createdLink = sessionNavLink(target.deviceId ?? "", target.sessionId ?? "");
+            if (createdLink) stdout.write(`Link: ${createdLink}\n`);
             if (prompt) {
               stdout.write(`Prompt dispatched. Next: 'orches sessions wait ${cmdRef}' or 'orches sessions read ${cmdRef}'.\n`);
             } else {
@@ -1926,10 +1929,13 @@ export async function runOrchesCli(argv: readonly string[], rawIo: OrchesCliIo =
 
           if (isJson) emitJson({ mode: sent.mode, tool: sent.tool, data: sent.data });
           else {
+            const sentLink = sessionNavLink(target.deviceId ?? "", target.sessionId ?? "");
             stdout.write(
-              deduplicated
-                ? `Message already delivered (deduplicated) to ${formatSessionTarget(target, style)} (client_msg_id: ${returnedKey}).\nNext: 'orches sessions wait ${cmdRef}' or 'orches sessions read ${cmdRef}'.\n`
-                : `Sent message to ${formatSessionTarget(target, style)} (client_msg_id: ${returnedKey}).\nNext: 'orches sessions wait ${cmdRef}' or 'orches sessions read ${cmdRef}'.\n`,
+              (deduplicated
+                ? `Message already delivered (deduplicated) to ${formatSessionTarget(target, style)} (client_msg_id: ${returnedKey}).\n`
+                : `Sent message to ${formatSessionTarget(target, style)} (client_msg_id: ${returnedKey}).\n`) +
+                (sentLink ? `Link: ${sentLink}\n` : "") +
+                `Next: 'orches sessions wait ${cmdRef}' or 'orches sessions read ${cmdRef}'.\n`,
             );
           }
           return EXIT_OK;

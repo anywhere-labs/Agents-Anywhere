@@ -151,6 +151,7 @@ fun Composer(
     canQueue: Boolean,
     canSteer: Boolean,
     canCompact: Boolean,
+    canEditSelections: Boolean = true,
     selections: List<AapSelection>,
     commands: List<AapCommand>,
     usage: AapUsageSummary?,
@@ -838,6 +839,7 @@ fun Composer(
         agentLabel = agentLabel,
         state = state,
         canCompact = canCompact,
+        canEditSelections = canEditSelections && !sending,
         onUpdateSelection = onUpdateSelection,
         onCompactContext = {
             optionsSheetOpen = false
@@ -998,7 +1000,8 @@ private fun ComposerExpandedToolbarRow(
                 when {
                     mode != null && hasModel && parts != null -> {
                         val level = partition.activeModeLevel ?: ComposerModeLevel.ASK
-                        val circleFill = if (level.isElevatedWarning) {
+                        val isWarning = partition.isModeWarning
+                        val circleFill = if (isWarning) {
                             c.orange.copy(alpha = if (dark) 0.18f else 0.11f)
                         } else {
                             if (dark) Color.White.copy(alpha = 0.085f) else Color.White.copy(alpha = 0.88f)
@@ -1021,7 +1024,7 @@ private fun ComposerExpandedToolbarRow(
                                 UIKitSymbol(
                                     level.symbolName,
                                     size = 16.dp,
-                                    tint = if (level.isElevatedWarning) c.orange else c.label.copy(alpha = 0.82f),
+                                    tint = if (isWarning) c.orange else c.label.copy(alpha = 0.82f),
                                 )
                             }
                             Row(
@@ -1073,20 +1076,22 @@ private fun ComposerExpandedToolbarRow(
 
                     mode != null -> {
                         val level = partition.activeModeLevel ?: ComposerModeLevel.ASK
+                        val isWarning = partition.isModeWarning
+                        val modeInteractive = optionsEnabled && mode.disabled != true && !mode.options.isNullOrEmpty()
                         Box(
                             Modifier
                                 .size(34.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (level.isElevatedWarning) c.orange.copy(alpha = if (dark) 0.18f else 0.11f) else softChipFill,
+                                    if (isWarning) c.orange.copy(alpha = if (dark) 0.18f else 0.11f) else softChipFill,
                                 )
-                                .pressable(Press.Scale, enabled = optionsEnabled, label = mode.label, onClick = onOpenOptionsSheet),
+                                .pressable(Press.Scale, enabled = modeInteractive, label = mode.label, onClick = onOpenOptionsSheet),
                             contentAlignment = Alignment.Center,
                         ) {
                             UIKitSymbol(
                                 level.symbolName,
                                 size = 16.dp,
-                                tint = if (level.isElevatedWarning) c.orange else c.label.copy(alpha = 0.82f),
+                                tint = if (isWarning) c.orange else c.label.copy(alpha = 0.82f),
                             )
                         }
                     }
@@ -1158,6 +1163,7 @@ private fun ComposerTrailingCluster(
             ) {
                 partition.mode?.let { mode ->
                     val level = partition.activeModeLevel ?: ComposerModeLevel.ASK
+                    val isWarning = partition.isModeWarning
                     Box(
                         Modifier
                             .size(width = 30.dp, height = 34.dp)
@@ -1167,7 +1173,7 @@ private fun ComposerTrailingCluster(
                         UIKitSymbol(
                             level.symbolName,
                             size = 17.dp,
-                            tint = if (level.isElevatedWarning) c.orange else c.controlSecondaryLabel,
+                            tint = if (isWarning) c.orange else c.controlSecondaryLabel,
                         )
                     }
                 }

@@ -414,7 +414,7 @@ object SessionMerge {
         )
     }
 
-    /** Optimistically patches `archived` / `pinned` / `title` / `unread` metadata for a single conversation in memory. */
+    /** Optimistically patches `archived` / `pinned` / `title` / `unread` / `sortKey` / `updatedAt` metadata for a single conversation in memory. */
     fun patchSessionMeta(
         state: SessionMergeState,
         deviceId: String,
@@ -423,6 +423,8 @@ object SessionMerge {
         pinned: Boolean? = null,
         title: String? = null,
         unread: Boolean? = null,
+        sortKey: String? = null,
+        updatedAt: String? = null,
     ): SessionMergeState {
         val prev = state.byDevice[deviceId] ?: return state
         val idx = prev.sessions.indexOfFirst { it.id == sessionId }
@@ -433,6 +435,8 @@ object SessionMerge {
             pinned = pinned ?: current.pinned,
             title = title ?: current.title,
             unread = unread ?: current.unread,
+            sortKey = sortKey ?: current.sortKey,
+            updatedAt = updatedAt ?: current.updatedAt,
         )
         if (patched == current) return state
         val updated = prev.sessions.toMutableList().apply { this[idx] = patched }
@@ -493,8 +497,14 @@ object SessionMerge {
             val sb = b.session
             if (sa.pinned != sb.pinned) return@sort if (sa.pinned) -1 else 1
             val useManualKey = (sortMode == SessionSortMode.MANUAL) || sa.pinned
-            if (useManualKey && !sa.sortKey.isNullOrEmpty() && !sb.sortKey.isNullOrEmpty() && sa.sortKey != sb.sortKey) {
-                return@sort sa.sortKey.compareTo(sb.sortKey)
+            if (useManualKey) {
+                val lk = sa.sortKey.orEmpty()
+                val rk = sb.sortKey.orEmpty()
+                if (lk.isNotEmpty() && rk.isNotEmpty() && lk != rk) {
+                    return@sort lk.compareTo(rk)
+                }
+                if (lk.isNotEmpty() && rk.isEmpty()) return@sort -1
+                if (lk.isEmpty() && rk.isNotEmpty()) return@sort 1
             }
             val ta = a.epochMillis
             val tb = b.epochMillis

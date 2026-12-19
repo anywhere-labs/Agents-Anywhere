@@ -90,6 +90,11 @@ struct SidebarView: View {
         return false
     }
 
+    private var isOrchesSelected: Bool {
+        if case .orches = model.destination { return true }
+        return false
+    }
+
     private var hasActiveFilter: Bool {
         filterDeviceID != "all" || filterAgentID != "all"
     }
@@ -299,6 +304,14 @@ struct SidebarView: View {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         onSelectDestination(.drive(path: "/"))
                     }
+                }
+
+                SidebarCapsuleOrchesRow(
+                    title: "Orches",
+                    isSelected: isOrchesSelected
+                ) {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    onSelectDestination(.orches)
                 }
 
                 // 2. `工作设备` Section (always visible, even with a single LAN host; no `+` button in LAN mode)
@@ -1558,6 +1571,69 @@ private struct SidebarCapsuleMenuRow: View {
                 Text(title)
                     .font(isSelected ? .body.weight(.medium) : .body)
                     .foregroundStyle(muted ? .secondary : .primary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 40)
+            .background {
+                if isSelected {
+                    Capsule()
+                        .fill(AppTheme.sidebarSelectionFill(colorScheme))
+                }
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Monochrome concentric-arc Orches vector matching `web-v3/components/workbench/orches-icon.tsx`.
+private struct OrchesMarkIcon: View {
+    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 18
+
+    var body: some View {
+        Canvas { ctx, canvasSize in
+            let s = min(canvasSize.width, canvasSize.height) / 24.0
+            let ox = (canvasSize.width - 24.0 * s) * 0.5
+            let oy = (canvasSize.height - 24.0 * s) * 0.5
+            func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: ox + x * s, y: oy + y * s)
+            }
+            func openTopRightArc(radius r: CGFloat) -> Path {
+                let k: CGFloat = 0.5522847498 * r
+                var p = Path()
+                p.move(to: pt(12 + r, 12))
+                p.addCurve(to: pt(12, 12 + r), control1: pt(12 + r, 12 + k), control2: pt(12 + k, 12 + r))
+                p.addCurve(to: pt(12 - r, 12), control1: pt(12 - k, 12 + r), control2: pt(12 - r, 12 + k))
+                p.addCurve(to: pt(12, 12 - r), control1: pt(12 - r, 12 - k), control2: pt(12 - k, 12 - r))
+                return p
+            }
+            let stroke = StrokeStyle(lineWidth: 2.0 * s, lineCap: .round, lineJoin: .round)
+            ctx.stroke(openTopRightArc(radius: 8.5), with: .foreground, style: stroke)
+            ctx.stroke(openTopRightArc(radius: 4.0), with: .foreground, style: stroke)
+            let dotRect = CGRect(x: ox + 17.0 * s, y: oy + 3.0 * s, width: 4.0 * s, height: 4.0 * s)
+            ctx.fill(Path(ellipseIn: dotRect), with: .foreground)
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct SidebarCapsuleOrchesRow: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let title: String
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                OrchesMarkIcon()
+                    .foregroundStyle(.primary)
+                Text(title)
+                    .font(isSelected ? .body.weight(.medium) : .body)
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
                 Spacer(minLength: 0)
             }

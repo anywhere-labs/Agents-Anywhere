@@ -1563,6 +1563,228 @@ public struct DeviceInstallUpdateResponse: Codable, Sendable, Hashable {
     }
 }
 
+public struct DeviceServiceGetOrchesSetupStatusRequest: Codable, Sendable, Hashable {
+    public init() {}
+}
+
+public struct OrchesCliCommandStatus: Codable, Sendable, Hashable {
+    public var command: String
+    public var path: String
+    public var installed: Bool
+    public var managed: Bool
+    public var upToDate: Bool
+    public var conflict: Bool
+    public var externalPath: String?
+
+    public init(command: String, path: String, installed: Bool, managed: Bool, upToDate: Bool, conflict: Bool, externalPath: String? = nil) {
+        self.command = command
+        self.path = path
+        self.installed = installed
+        self.managed = managed
+        self.upToDate = upToDate
+        self.conflict = conflict
+        self.externalPath = externalPath
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case command
+        case path
+        case installed
+        case managed
+        case upToDate = "up_to_date"
+        case conflict
+        case externalPath = "external_path"
+    }
+}
+
+public struct OrchesSkillTargetStatus: Codable, Sendable, Hashable {
+    public var id: String
+    public var label: String
+    public var dir: String
+    public var detected: Bool
+    public var installed: Bool
+    public var upToDate: Bool
+
+    public init(id: String, label: String, dir: String, detected: Bool, installed: Bool, upToDate: Bool) {
+        self.id = id
+        self.label = label
+        self.dir = dir
+        self.detected = detected
+        self.installed = installed
+        self.upToDate = upToDate
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case label
+        case dir
+        case detected
+        case installed
+        case upToDate = "up_to_date"
+    }
+}
+
+public struct OrchesSetupStatus: Codable, Sendable, Hashable {
+    public var platform: String
+    public var hostKind: String
+    public var canInstallCli: Bool
+    public var binDir: String
+    public var inPath: Bool
+    public var cliInstalled: Bool
+    public var cliManaged: Bool
+    public var cliUpToDate: Bool
+    public var needsShellRestart: Bool
+    public var pathExportLine: String
+    public var orchesCommand: OrchesCliCommandStatus
+    public var anywhereCliCommand: OrchesCliCommandStatus
+    public var skillTargets: [OrchesSkillTargetStatus]
+
+    public init(platform: String, hostKind: String, canInstallCli: Bool, binDir: String, inPath: Bool, cliInstalled: Bool, cliManaged: Bool, cliUpToDate: Bool, needsShellRestart: Bool, pathExportLine: String, orchesCommand: OrchesCliCommandStatus, anywhereCliCommand: OrchesCliCommandStatus, skillTargets: [OrchesSkillTargetStatus]) {
+        self.platform = platform
+        self.hostKind = hostKind
+        self.canInstallCli = canInstallCli
+        self.binDir = binDir
+        self.inPath = inPath
+        self.cliInstalled = cliInstalled
+        self.cliManaged = cliManaged
+        self.cliUpToDate = cliUpToDate
+        self.needsShellRestart = needsShellRestart
+        self.pathExportLine = pathExportLine
+        self.orchesCommand = orchesCommand
+        self.anywhereCliCommand = anywhereCliCommand
+        self.skillTargets = skillTargets
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case platform
+        case hostKind = "host_kind"
+        case canInstallCli = "can_install_cli"
+        case binDir = "bin_dir"
+        case inPath = "in_path"
+        case cliInstalled = "cli_installed"
+        case cliManaged = "cli_managed"
+        case cliUpToDate = "cli_up_to_date"
+        case needsShellRestart = "needs_shell_restart"
+        case pathExportLine = "path_export_line"
+        case orchesCommand = "orches_command"
+        case anywhereCliCommand = "anywhere_cli_command"
+        case skillTargets = "skill_targets"
+    }
+}
+
+public struct DeviceServiceInstallOrchesCliRequest: Codable, Sendable, Hashable {
+    public init() {}
+}
+
+public struct OrchesCliInstallResponseOrchesSetupStatus: Codable, Sendable, Hashable {
+    public var platform: String
+    public var hostKind: String
+    public var canInstallCli: Bool
+    public var binDir: String
+    public var inPath: Bool
+    public var cliInstalled: Bool
+    public var cliManaged: Bool
+    public var cliUpToDate: Bool
+    public var needsShellRestart: Bool
+    public var pathExportLine: String
+    public var orchesCommand: OrchesCliCommandStatus
+    public var anywhereCliCommand: OrchesCliCommandStatus
+    public var skillTargets: [OrchesSkillTargetStatus]
+
+    public init(platform: String, hostKind: String, canInstallCli: Bool, binDir: String, inPath: Bool, cliInstalled: Bool, cliManaged: Bool, cliUpToDate: Bool, needsShellRestart: Bool, pathExportLine: String, orchesCommand: OrchesCliCommandStatus, anywhereCliCommand: OrchesCliCommandStatus, skillTargets: [OrchesSkillTargetStatus]) {
+        self.platform = platform
+        self.hostKind = hostKind
+        self.canInstallCli = canInstallCli
+        self.binDir = binDir
+        self.inPath = inPath
+        self.cliInstalled = cliInstalled
+        self.cliManaged = cliManaged
+        self.cliUpToDate = cliUpToDate
+        self.needsShellRestart = needsShellRestart
+        self.pathExportLine = pathExportLine
+        self.orchesCommand = orchesCommand
+        self.anywhereCliCommand = anywhereCliCommand
+        self.skillTargets = skillTargets
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case platform
+        case hostKind = "host_kind"
+        case canInstallCli = "can_install_cli"
+        case binDir = "bin_dir"
+        case inPath = "in_path"
+        case cliInstalled = "cli_installed"
+        case cliManaged = "cli_managed"
+        case cliUpToDate = "cli_up_to_date"
+        case needsShellRestart = "needs_shell_restart"
+        case pathExportLine = "path_export_line"
+        case orchesCommand = "orches_command"
+        case anywhereCliCommand = "anywhere_cli_command"
+        case skillTargets = "skill_targets"
+    }
+}
+
+public struct OrchesCliInstallResponse: Codable, Sendable, Hashable {
+    public var ok: Bool
+    public var error: String?
+    public var updatedShellProfile: String?
+    public var status: OrchesCliInstallResponseOrchesSetupStatus
+
+    public init(ok: Bool, error: String? = nil, updatedShellProfile: String? = nil, status: OrchesCliInstallResponseOrchesSetupStatus) {
+        self.ok = ok
+        self.error = error
+        self.updatedShellProfile = updatedShellProfile
+        self.status = status
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case error
+        case updatedShellProfile = "updated_shell_profile"
+        case status
+    }
+}
+
+public struct DeviceServiceUninstallOrchesCliRequest: Codable, Sendable, Hashable {
+    public init() {}
+}
+
+public struct DeviceServiceInstallOrchesSkillsRequest: Codable, Sendable, Hashable {
+    public var targets: [String]?
+
+    public init(targets: [String]? = nil) {
+        self.targets = targets
+    }
+}
+
+public struct OrchesSkillInstallEntry: Codable, Sendable, Hashable {
+    public var id: String
+    public var label: String
+    public var dir: String
+    public var status: String
+
+    public init(id: String, label: String, dir: String, status: String) {
+        self.id = id
+        self.label = label
+        self.dir = dir
+        self.status = status
+    }
+}
+
+public struct OrchesSkillInstallResponse: Codable, Sendable, Hashable {
+    public var ok: Bool
+    public var error: String?
+    public var entries: [OrchesSkillInstallEntry]
+    public var status: OrchesCliInstallResponseOrchesSetupStatus
+
+    public init(ok: Bool, error: String? = nil, entries: [OrchesSkillInstallEntry], status: OrchesCliInstallResponseOrchesSetupStatus) {
+        self.ok = ok
+        self.error = error
+        self.entries = entries
+        self.status = status
+    }
+}
+
 public struct DeviceServiceLanListPeersRequest: Codable, Sendable, Hashable {
     public var includeDisabled: Bool?
 
@@ -2281,6 +2503,34 @@ public struct DeviceClient: Sendable {
         var options = options
         options.instance = boundInstance
         return try await rpc.unary(Self.serviceName, "install_update", DeviceServiceInstallUpdateRequest(), as: DeviceInstallUpdateResponse.self, options: options)
+    }
+
+    /// Inspect `orches` / `anywhere-cli` PATH shim installation and bundled Agent Skill sync status on this device (owner-only).
+    public func getOrchesSetupStatus(options: CallOptions = CallOptions()) async throws -> OrchesSetupStatus {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "get_orches_setup_status", DeviceServiceGetOrchesSetupStatusRequest(), as: OrchesSetupStatus.self, options: options)
+    }
+
+    /// Install or update managed `orches` and `anywhere-cli` PATH shims on this device without overwriting non-managed binaries (owner-only).
+    public func installOrchesCli(options: CallOptions = CallOptions()) async throws -> OrchesCliInstallResponse {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "install_orches_cli", DeviceServiceInstallOrchesCliRequest(), as: OrchesCliInstallResponse.self, options: options)
+    }
+
+    /// Remove managed `orches` and `anywhere-cli` PATH shims previously installed by Agents Anywhere on this device (owner-only).
+    public func uninstallOrchesCli(options: CallOptions = CallOptions()) async throws -> OrchesCliInstallResponse {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "uninstall_orches_cli", DeviceServiceUninstallOrchesCliRequest(), as: OrchesCliInstallResponse.self, options: options)
+    }
+
+    /// Install or update the bundled `agents-anywhere` Agent Skill across detected or explicitly requested agent skill directories on this device (owner-only).
+    public func installOrchesSkills(targets: [String]? = nil, options: CallOptions = CallOptions()) async throws -> OrchesSkillInstallResponse {
+        var options = CallOptions(idempotent: true).merged(with: options)
+        options.instance = boundInstance
+        return try await rpc.unary(Self.serviceName, "install_orches_skills", DeviceServiceInstallOrchesSkillsRequest(targets: targets), as: OrchesSkillInstallResponse.self, options: options)
     }
 
     /// List local direct peers added on this machine (local Desktop UI & remote owner with include_disabled=true see all; remote owner default and direct hop=0 LAN clients see only relay-enabled peers; collaborators, MCP, and chained hop>=1 callers are always rejected).

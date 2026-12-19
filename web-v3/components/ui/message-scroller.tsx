@@ -109,12 +109,16 @@ function MessageScrollerProvider({
   const prependPendingRef = React.useRef(false)
   const [atEnd, setAtEnd] = React.useState(true)
   const [scrollable, setScrollable] = React.useState(false)
-  // The first item (or virtual block within a long turn) in view and its scroll-invariant content offset
-  // (`scrollTop + (node.top - viewport.top)`). Storing the content offset ensures user scrolls between
-  // anchor capture and a ResizeObserver callback never produce a false snap-back delta.
-  const anchorRef = React.useRef<{ key?: string; blockId?: string; node: HTMLElement; contentTop: number } | null>(
-    null
-  )
+  // The first item (and optional leaf virtual block within a long turn) in view along with their
+  // scroll-invariant content offsets (`scrollTop + (node.top - viewport.top)`). Storing both lets
+  // `settle()` fall back cleanly to the turn wrapper if an inner virtual block dehydrated.
+  const anchorRef = React.useRef<{
+    key?: string
+    turnContentTop: number
+    blockId?: string
+    blockContentTop?: number
+    node: HTMLElement
+  } | null>(null)
 
   const syncStickAttr = React.useCallback((stick: boolean) => {
     const el = viewportRef.current
@@ -209,6 +213,7 @@ function MessageScrollerProvider({
       anchorRef.current = null
       return
     }
+    const turnContentTop = scrollTop + (node.getBoundingClientRect().top - top)
     // Refine within long single-turn streams (e.g. virtualized step chunks / segments) using O(log K) binary search.
     const blocks = node.querySelectorAll<HTMLElement>("[data-virtual-anchor]")
     if (blocks.length > 0) {
@@ -226,17 +231,18 @@ function MessageScrollerProvider({
       if (block && block.dataset.virtualAnchor) {
         anchorRef.current = {
           key: node.dataset.turnId,
+          turnContentTop,
           blockId: block.dataset.virtualAnchor,
+          blockContentTop: scrollTop + (block.getBoundingClientRect().top - top),
           node: block,
-          contentTop: scrollTop + (block.getBoundingClientRect().top - top),
         }
         return
       }
     }
     anchorRef.current = {
       key: node.dataset.turnId,
+      turnContentTop,
       node,
-      contentTop: scrollTop + (node.getBoundingClientRect().top - top),
     }
   }, [])
 
@@ -326,19 +332,22 @@ function MessageScrollerProvider({
       return
     }
     const a = anchorRef.current
-    const node = a
-      ? a.blockId
-        ? el.querySelector<HTMLElement>(`[data-virtual-anchor="${CSS.escape(a.blockId)}"]`)
-        : a.key
-          ? el.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(a.key)}"]`)
-          : a.node.isConnected
-            ? a.node
-            : null
+    const blockNode =
+      a && a.blockId ? el.querySelector<HTMLElement>(`[data-virtual-anchor="${CSS.escape(a.blockId)}"]`) : null
+    const turnNode = a
+      ? a.key
+        ? el.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(a.key)}"]`)
+        : a.node.isConnected
+          ? a.node
+          : null
       : null
+    const useBlock = Boolean(a && blockNode && a.blockContentTop !== undefined)
+    const activeNode = useBlock ? blockNode : turnNode
+    const savedContentTop = useBlock ? a!.blockContentTop! : a?.turnContentTop
     let didPrependAdjust = false
-    if (a && node) {
-      const currentContentTop = el.scrollTop + (node.getBoundingClientRect().top - el.getBoundingClientRect().top)
-      const delta = currentContentTop - a.contentTop
+    if (a && activeNode && savedContentTop !== undefined) {
+      const currentContentTop = el.scrollTop + (activeNode.getBoundingClientRect().top - el.getBoundingClientRect().top)
+      const delta = currentContentTop - savedContentTop
       const baseScrollTop = shrinkClamped ? lastScrollTopRef.current : el.scrollTop
       if (Math.abs(delta) > 0.5) {
         writeScrollTop(el, baseScrollTop + delta)
@@ -353,13 +362,25 @@ function MessageScrollerProvider({
       lastScrollHeightRef.current = el.scrollHeight
     }
     setAtEnd(el.scrollHeight - el.scrollTop - el.clientHeight <= AT_END_UI_THRESHOLD_PX)
-    if (didPrependAdjust && a && node && node.isConnected) {
+    if (didPrependAdjust && a && turnNode && turnNode.isConnected) {
       // Keep the anchor pinned to the pre-prepend seam node (refreshed in-place) so any delayed
       // layout settlement inside newly prepended turns above the seam compensates 1:1.
-      anchorRef.current = {
-        ...a,
-        node,
-        contentTop: el.scrollTop + (node.getBoundingClientRect().top - el.getBoundingClientRect().top),
+      const vpTop = el.getBoundingClientRect().top
+      const refreshedTurnTop = el.scrollTop + (turnNode.getBoundingClientRect().top - vpTop)
+      if (a.blockId && blockNode && blockNode.isConnected) {
+        anchorRef.current = {
+          key: a.key,
+          turnContentTop: refreshedTurnTop,
+          blockId: a.blockId,
+          blockContentTop: el.scrollTop + (blockNode.getBoundingClientRect().top - vpTop),
+          node: blockNode,
+        }
+      } else {
+        anchorRef.current = {
+          key: a.key,
+          turnContentTop: refreshedTurnTop,
+          node: turnNode,
+        }
       }
       prependPendingRef.current = false
     } else {
@@ -466,11 +487,16 @@ function MessageScrollerProvider({
       if (stickToEndRef.current) {
         cancelAnchorCapture()
         anchorRef.current = null
+      } else if (!anchorRef.current) {
+        // Synchronously establish the first anchor the instant bottom-stick releases so a same-frame
+        // layout change or virtual hydration never hits a 1-rAF null-anchor gap.
+        cancelAnchorCapture()
+        captureAnchor()
       } else {
         scheduleAnchorCapture()
       }
     },
-    [cancelAnchorCapture, cancelSmoothTracking, scheduleAnchorCapture, setStickToEnd, settle]
+    [cancelAnchorCapture, cancelSmoothTracking, captureAnchor, scheduleAnchorCapture, setStickToEnd, settle]
   )
 
   const scrollToEnd = React.useCallback(

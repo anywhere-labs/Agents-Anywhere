@@ -60,7 +60,7 @@ public struct BridgeTheme: Codable, Sendable, Hashable {
 }
 
 public struct BridgeRoute: Codable, Sendable, Hashable {
-    public var kind: String // "chat" | "device" | "drive" | "panel" | "providers"
+    public var kind: String // "chat" | "device" | "drive" | "orches" | "panel" | "providers"
     public var deviceID: String?
     public var sessionID: String?
     public var tab: String?
@@ -72,7 +72,10 @@ public struct BridgeRoute: Codable, Sendable, Hashable {
     public var paired: Bool?
     public var me: String?
     public var userID: String?
+    public var isShared: Bool?
+    public var sharedOwnerName: String?
     public var devices: JSONValue?
+    public var pairedDeviceIDs: [String]?
 
     enum CodingKeys: String, CodingKey {
         case kind, tab, path, readonly, encrypted, paired, me, devices
@@ -81,6 +84,9 @@ public struct BridgeRoute: Codable, Sendable, Hashable {
         case slotID = "slot_id"
         case terminalID = "terminal_id"
         case userID = "user_id"
+        case isShared = "is_shared"
+        case sharedOwnerName = "shared_owner_name"
+        case pairedDeviceIDs = "paired_device_ids"
     }
 
     public init(
@@ -96,7 +102,10 @@ public struct BridgeRoute: Codable, Sendable, Hashable {
         paired: Bool? = nil,
         me: String? = nil,
         userID: String? = nil,
-        devices: JSONValue? = nil
+        isShared: Bool? = nil,
+        sharedOwnerName: String? = nil,
+        devices: JSONValue? = nil,
+        pairedDeviceIDs: [String]? = nil
     ) {
         self.kind = kind
         self.deviceID = deviceID
@@ -110,7 +119,10 @@ public struct BridgeRoute: Codable, Sendable, Hashable {
         self.paired = paired
         self.me = me
         self.userID = userID
+        self.isShared = isShared
+        self.sharedOwnerName = sharedOwnerName
         self.devices = devices
+        self.pairedDeviceIDs = pairedDeviceIDs
     }
 }
 
@@ -197,6 +209,7 @@ public enum NativeToWebMessage: Sendable, Hashable {
             obj["font_scale"] = .double(theme.fontScale)
             obj["reduce_motion"] = .bool(theme.reduceMotion)
             obj["high_contrast"] = .bool(theme.highContrast)
+            obj["host_capabilities"] = .array([.string("nav.open_route")])
 
         case .chromeLocale(let locale):
             obj["type"] = .string("chrome.locale")
@@ -221,7 +234,10 @@ public enum NativeToWebMessage: Sendable, Hashable {
             if let v = route.paired { obj["paired"] = .bool(v) }
             if let v = route.me { obj["me"] = .string(v) }
             if let v = route.userID { obj["user_id"] = .string(v) }
+            if let v = route.isShared { obj["is_shared"] = .bool(v) }
+            if let v = route.sharedOwnerName { obj["shared_owner_name"] = .string(v) }
             if let v = route.devices { obj["devices"] = v }
+            if let v = route.pairedDeviceIDs { obj["paired_device_ids"] = .array(v.map { .string($0) }) }
 
         case .chromeActionTrigger(let actionID):
             obj["type"] = .string("chrome.action_trigger")
@@ -328,6 +344,7 @@ public enum WebToNativeMessage: Sendable, Hashable {
     case navOpenNewSession(deviceID: String?, agentID: String?, cwd: String?)
     case navOpenDeviceSettings(deviceID: String, section: String?)
     case navPairDevice(deviceID: String)
+    case navOpenRoute(kind: String, deviceID: String?, tab: String?, section: String?, slug: String?, canonicalURL: String?)
     case uiConfirm(reqID: String, title: String, message: String?, confirmLabel: String, cancelLabel: String?, destructive: Bool, anchor: BridgeAnchorRect? = nil)
     case uiMenu(reqID: String, title: String?, options: [NativeMenuOption], anchor: BridgeAnchorRect? = nil)
     case uiPrompt(reqID: String, title: String, message: String?, placeholder: String?, initialValue: String?, confirmLabel: String?)
@@ -453,6 +470,17 @@ public enum WebToNativeMessage: Sendable, Hashable {
         case "nav.pair_device":
             guard let deviceID = raw["device_id"]?.stringValue else { return nil }
             return .navPairDevice(deviceID: deviceID)
+
+        case "nav.open_route":
+            guard let kind = raw["kind"]?.stringValue, !kind.isEmpty else { return nil }
+            return .navOpenRoute(
+                kind: kind,
+                deviceID: raw["device_id"]?.stringValue,
+                tab: raw["tab"]?.stringValue,
+                section: raw["section"]?.stringValue,
+                slug: raw["slug"]?.stringValue,
+                canonicalURL: raw["canonical_url"]?.stringValue
+            )
 
         case "ui.confirm":
             guard let reqID = raw["req_id"]?.stringValue, let title = raw["title"]?.stringValue else { return nil }

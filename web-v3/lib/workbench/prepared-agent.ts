@@ -84,7 +84,7 @@ export function usePreparedAgent({
   cwd: string | null
   draftSelections?: Record<string, SelectionValue> | null
   enabled: boolean
-}): { state: PrepareState; baselineConfig: ConfigOption[] | null; retry: () => void } {
+}): { state: PrepareState; baselineConfig: ConfigOption[] | null; refreshing: boolean; retry: () => void } {
   // A retry is a new baseKey, so the page shows "starting" again until it answers.
   // Changing only `draftSelections` refreshes in the background without flashing back to "starting",
   // letting dependent options (such as model-specific thinking/effort levels) recompute cleanly.
@@ -149,9 +149,41 @@ export function usePreparedAgent({
 
   const matching = baseKey && result?.baseKey === baseKey ? result : null
   const state: PrepareState = !baseKey ? { status: "idle" } : matching ? matching : { status: "starting" }
+  const refreshing = Boolean(baseKey && matching?.status === "ready" && matching.draftKey !== draftKey)
   const baselineConfig =
     matching?.status === "ready" ? (matching.baselineConfig ?? matching.prepared.config) : null
-  return { state, baselineConfig, retry: () => setAttempt((n) => n + 1) }
+  return { state, baselineConfig, refreshing, retry: () => setAttempt((n) => n + 1) }
+}
+
+const DEPENDENT_EFFORT_IDS = new Set(["effort", "reasoning_effort", "thought_level", "thinking"])
+const DEPENDENT_EFFORT_CATEGORIES = new Set(["effort", "thought_level", "reasoning"])
+
+/**
+ * Updates ephemeral `/new` draft selections; changing `model` clears stale dependent effort/thinking picks
+ * so the background `inspect_context` refresh computes the new model's real default reasoning level cleanly.
+ */
+export function applyDraftPick(
+  prev: Record<string, SelectionValue>,
+  id: string,
+  value: SelectionValue,
+  config: readonly ConfigOption[] = []
+): Record<string, SelectionValue> {
+  const next: Record<string, SelectionValue> = { ...prev, [id]: value }
+  const opt = config.find((o) => o.id === id)
+  const isModel = opt ? opt.category === "model" || opt.id === "model" : id === "model"
+  if (isModel) {
+    for (const key of Object.keys(next)) {
+      if (key === id) continue
+      const candidate = config.find((o) => o.id === key)
+      if (
+        DEPENDENT_EFFORT_IDS.has(key) ||
+        (candidate?.category && DEPENDENT_EFFORT_CATEGORIES.has(candidate.category))
+      ) {
+        delete next[key]
+      }
+    }
+  }
+  return next
 }
 
 function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
@@ -168,6 +200,7 @@ export function withPicks(
   picks: Record<string, SelectionValue>
 ): ConfigOption[] {
   return config.map((o) => {
+    if (o.disabled) return o
     const v = picks[o.id]
     if (v === undefined) return o
     if (o.kind === "multi") {
@@ -205,6 +238,7 @@ export function changedPicks(
 ): Record<string, SelectionValue> {
   const out: Record<string, SelectionValue> = {}
   for (const o of shown) {
+    if (o.disabled) continue
     const was = config.find((x) => x.id === o.id)
     const explicit =
       explicitPicks !== undefined && Object.prototype.hasOwnProperty.call(explicitPicks, o.id)
@@ -215,7 +249,7 @@ export function changedPicks(
     } else if (o.kind === "toggle") {
       if (explicit || !was || was.current !== o.current) out[o.id] = o.current === "true"
     } else if (explicit || !was || was.current !== o.current) {
-      if (o.current) out[o.id] = o.current
+      if (o.current || o.options.some((x) => x.value === o.current)) out[o.id] = o.current
     }
   }
   return out

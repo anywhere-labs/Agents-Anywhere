@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 
+import { resolveAgyTransport } from "../src/runtime/agents/agent-process.js";
 import { CcSwitchError, CcSwitchStore, ccSwitchAppOf } from "../src/runtime/agents/cc-switch.js";
 import { readAgyUsage, usageAgentOf } from "../src/runtime/agents/subscription-usage.js";
 
@@ -274,4 +275,13 @@ test("CcSwitchStore.switch (Antigravity/agy) + proxy takeover guard", (t) => {
   );
   const cfgAfterBlocked = JSON.parse(readFileSync(agyConfigPath, "utf8"));
   assert.equal("gateway" in cfgAfterBlocked, false);
+});
+
+test("resolveAgyTransport defaults to ACP and only switches to native when AA_AGY_TRANSPORT=native", () => {
+  assert.equal(resolveAgyTransport({}), "acp");
+  assert.equal(resolveAgyTransport({ AA_AGY_TRANSPORT: "" }), "acp");
+  assert.equal(resolveAgyTransport({ AA_AGY_TRANSPORT: "acp" }), "acp");
+  assert.equal(resolveAgyTransport({ AA_AGY_TRANSPORT: "unknown" }), "acp");
+  assert.equal(resolveAgyTransport({ AA_AGY_TRANSPORT: "native" }), "native");
+  assert.equal(resolveAgyTransport({ AA_AGY_TRANSPORT: "  NATIVE  " }), "native");
 });

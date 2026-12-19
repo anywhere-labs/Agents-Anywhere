@@ -19,6 +19,7 @@ from aa_control.core.push import (
     ENCRYPTED_PUSH_TITLE,
     GENERIC_ENCRYPTED_ALERTS,
     HIGH_PRIORITY_EVENTS,
+    LIVE_ACTIVITY_SILENT_SOUND,
     PUSH_PAYLOAD_VERSION,
     PUSH_TTL_SECONDS,
 )
@@ -179,7 +180,17 @@ def build_apns_live_activity_payload(
         apns_event = "end"
         dismissal_date = ts + LIVE_ACTIVITY_DISMISS_AFTER_SECONDS
 
+    apns_event_override = la.get("apns_event_override")
+    if apns_event_override == "update":
+        apns_event = "update"
+        dismissal_date = None
+    elif apns_event_override == "end":
+        apns_event = "end"
+        dismissal_date = ts if event_type == "interrupted" else ts + LIVE_ACTIVITY_DISMISS_AFTER_SECONDS
+
     started_at = float(la.get("started_at_epoch") or 0.0)
+    display_title = ENCRYPTED_LIVE_ACTIVITY_TITLE
+    detail_text: str | None = None
 
     if is_encrypted:
         # Ultra-minimal E2EE Live Activity: show only "已加密" with no explanatory banner or todo counts.
@@ -202,7 +213,6 @@ def build_apns_live_activity_payload(
         raw_la_detail = str(la.get("detail") or "").strip()
         raw_body = (envelope.body or "").strip()
 
-        detail_text: str | None
         if event_type == "interrupted":
             todo_done = 0
             todo_total = 0
@@ -243,7 +253,30 @@ def build_apns_live_activity_payload(
         "event": apns_event,
         "content-state": content_state,
     }
-    if dismissal_date is not None:
+    if apns_event == "update":
+        raw_alert = la.get("alert")
+        if isinstance(raw_alert, dict) and raw_alert:
+            raw_sound = str(raw_alert.get("sound") or "").strip()
+            if is_encrypted:
+                # Hard E2EE redline: encrypted devices never expand on progress and never emit plaintext in `aps.alert`.
+                if event_type != "progress":
+                    aps["alert"] = {
+                        "title": ENCRYPTED_PUSH_TITLE,
+                        "body": GENERIC_ENCRYPTED_ALERTS.get(event_type, FALLBACK_ENCRYPTED_ALERT),
+                        "sound": "default" if raw_sound == "default" else LIVE_ACTIVITY_SILENT_SOUND,
+                    }
+            else:
+                raw_alert_title = str(raw_alert.get("title") or "").strip()
+                raw_alert_body = str(raw_alert.get("body") or "").strip()
+                alert_title = _truncate_live_activity_text(raw_alert_title or display_title, 80)
+                fallback_body = detail_text or str(la.get("device_name") or "").strip() or display_title
+                alert_body = _truncate_live_activity_text(raw_alert_body or fallback_body, 120)
+                aps["alert"] = {
+                    "title": alert_title,
+                    "body": alert_body,
+                    "sound": raw_sound or LIVE_ACTIVITY_SILENT_SOUND,
+                }
+    elif dismissal_date is not None:
         aps["dismissal-date"] = dismissal_date
     return {"aps": aps}
 

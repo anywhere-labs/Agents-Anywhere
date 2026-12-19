@@ -32,7 +32,7 @@ By default, `orches` outputs **compact Natural Language** designed for both codi
 - `orches use [<device_name_or_id> | --clear]` — save or clear a default device (also settable via `ORCHES_DEVICE`; device names and ID prefixes resolve automatically).
 - `orches skill status [--json]` — inspect where the `agents-anywhere` skill is installed.
 - `orches skill print [--ref tools]` — print `SKILL.md` or `references/tools.md` to stdout.
-- `orches skill install [--target all|agents|claude|codex|cursor|opencode] [--dir <path>] [--dry-run]` — install this skill for local coding agents.
+- `orches skill install [--target all|agents|claude|codex|cursor|opencode|gemini|qwen|workbuddy|codebuddy|pi|omp|kimi|copilot] [--dir <path>] [--dry-run]` — install this skill for local coding agents.
 - `orches completion <zsh|bash|fish>` — print shell tab-completion script.
 - **Exit codes**: `0` ok, `1` runtime/tool error, `2` usage error, `3` not authenticated / Connector not running, `4` forbidden / read-only lock / encrypted mode, `124` timeout (`sessions wait` / `exec`).
 
@@ -166,7 +166,28 @@ Every `orches` resource command maps 1:1 to an underlying MCP tool (and can alwa
 
 ---
 
-## 3. Appendix: Native MCP Setup (Optional Fallback)
+## 3. Clickable In-App Navigation Links (`aa://`)
+
+Agents Anywhere Web, Desktop, iOS, and Android render canonical `aa://` Markdown links (as well as allowlisted app-relative links) as clickable navigation controls so users can jump straight to a conversation, device tab, new-session composer, Cloud Drive folder, Orches, Settings section, or Help guide.
+
+`orches` CLI automatically emits ready-to-paste `Link: aa://...` lines on `devices`, `sessions`, `sessions create`, `sessions read`, `sessions wait`, and `sessions send`.
+
+| Destination | Canonical `aa://` Format | Notes |
+| --- | --- | --- |
+| Conversation | `[Title](aa://sessions/<device_id>/<session_id>)` | Percent-encode `:` as `%3A` (both encoded and unencoded `:` are accepted) |
+| Device (or specific tab) | `[MacBook](aa://devices/<device_id>)` or `aa://devices/<device_id>?tab=<tab>` | Allowed `tab`: `overview`, `conversations`, `terminals`, `files`, `previews`, `logs` |
+| Device settings | `aa://devices/<device_id>?settings=<section>` | Allowed `settings`: `general`, `lan`, `permissions`, `encryption`, `sharing`, `hidden` |
+| New conversation | `aa://new?device=<device_id>&agent=<agent>&cwd=<encoded_cwd>` | All query params optional; percent-encode spaces/paths |
+| Cloud Drive | `aa://drive` or `aa://drive/<encoded/path>` (or `drive:/...` for file refs) | Uses `drive:/...` directly for `save_to_drive` refs |
+| Orches | `aa://orches` or `aa://orches/<conversation_id>` | Opens Orches page (or specific Orches thread on Web/Desktop) |
+| Settings | `aa://settings` or `aa://settings/<section>` | Allowed sections: `account`, `providers`, `cloudServices`, `orches`, `apps`, `syncPin`, `general`, `notifications`, `advanced`, `developer`, `about` |
+| Help Center | `aa://help` or `aa://help/<slug>` | Lowercase kebab-case slug, 1–2 segments (e.g. `orches`, `local-direct`, `agents/codex`) |
+
+- **Security boundary**: Auth/OAuth/admin/claim/share paths (`/admin`, `/auth/*`, `/oauth/*`, `/claim`, `/share/*`), path traversal (`..`), control chars, and arbitrary POSIX paths (`/Users/...`) are never treated as `aa://` app routes (POSIX file paths continue to open in the file preview panel as usual).
+
+---
+
+## 4. Appendix: Native MCP Setup (Optional Fallback)
 
 If a client prefers native MCP instead of `orches`:
 

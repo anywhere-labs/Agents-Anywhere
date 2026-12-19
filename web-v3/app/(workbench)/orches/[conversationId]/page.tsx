@@ -8,7 +8,7 @@ import { useRouteParams } from "@/lib/platform/route-params"
 export default function OrchesConversationPage() {
   const { orchesAssistantEnabled } = useWorkbenchUi()
   const params = useRouteParams<{ conversationId: string }>("/orches/[conversationId]")
-  const conversationId = decodeURIComponent(params.conversationId ?? "")
+  const conversationId = params.conversationId ?? ""
 
   if (!orchesAssistantEnabled) {
     return (

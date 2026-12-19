@@ -40,9 +40,12 @@ describe("MessageScroller upward scroll & bottom-stick guards", () => {
     expect(scrollerSrc).toContain("if (e.deltaY < 0)")
     expect(scrollerSrc).toContain("scrolledUp && distanceFromBottom > 1")
     expect(scrollerSrc).toContain("scrolledDown && distanceFromBottom <= STICK_REENGAGE_PX")
-    // Scroll-invariant anchor coordinate prevents stale rAF anchors from canceling upward scroll.
-    expect(scrollerSrc).toContain("contentTop: scrollTop + (")
-    expect(scrollerSrc).toContain("const delta = currentContentTop - a.contentTop")
+    // Scroll-invariant anchor coordinates (both turn & leaf block) prevent stale rAF anchors from canceling upward scroll.
+    expect(scrollerSrc).toContain("const turnContentTop = scrollTop + (")
+    expect(scrollerSrc).toContain("blockContentTop: scrollTop + (")
+    expect(scrollerSrc).toContain("const delta = currentContentTop - savedContentTop")
+    // Immediately establish anchor on unlock instead of leaving a 1-rAF null-anchor gap.
+    expect(scrollerSrc).toContain("} else if (!anchorRef.current) {")
     // Window trimmer respects disengaged stickToEnd so it never trims while the reader starts scrolling up.
     expect(virtualSrc).toContain("el.dataset.stickToEnd === 'false'")
   })

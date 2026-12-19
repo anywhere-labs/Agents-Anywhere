@@ -575,6 +575,99 @@ public data class DeviceInstallUpdateResponse(
 )
 
 @Serializable
+public class DeviceServiceGetOrchesSetupStatusRequest()
+
+@Serializable
+public data class OrchesCliCommandStatus(
+    val command: String,
+    val path: String,
+    val installed: Boolean,
+    val managed: Boolean,
+    @SerialName("up_to_date") val upToDate: Boolean,
+    val conflict: Boolean,
+    @SerialName("external_path") val externalPath: String? = null,
+)
+
+@Serializable
+public data class OrchesSkillTargetStatus(
+    val id: String,
+    val label: String,
+    val dir: String,
+    val detected: Boolean,
+    val installed: Boolean,
+    @SerialName("up_to_date") val upToDate: Boolean,
+)
+
+@Serializable
+public data class OrchesSetupStatus(
+    val platform: String,
+    @SerialName("host_kind") val hostKind: String,
+    @SerialName("can_install_cli") val canInstallCli: Boolean,
+    @SerialName("bin_dir") val binDir: String,
+    @SerialName("in_path") val inPath: Boolean,
+    @SerialName("cli_installed") val cliInstalled: Boolean,
+    @SerialName("cli_managed") val cliManaged: Boolean,
+    @SerialName("cli_up_to_date") val cliUpToDate: Boolean,
+    @SerialName("needs_shell_restart") val needsShellRestart: Boolean,
+    @SerialName("path_export_line") val pathExportLine: String,
+    @SerialName("orches_command") val orchesCommand: OrchesCliCommandStatus,
+    @SerialName("anywhere_cli_command") val anywhereCliCommand: OrchesCliCommandStatus,
+    @SerialName("skill_targets") val skillTargets: List<OrchesSkillTargetStatus>,
+)
+
+@Serializable
+public class DeviceServiceInstallOrchesCliRequest()
+
+@Serializable
+public data class OrchesCliInstallResponseOrchesSetupStatus(
+    val platform: String,
+    @SerialName("host_kind") val hostKind: String,
+    @SerialName("can_install_cli") val canInstallCli: Boolean,
+    @SerialName("bin_dir") val binDir: String,
+    @SerialName("in_path") val inPath: Boolean,
+    @SerialName("cli_installed") val cliInstalled: Boolean,
+    @SerialName("cli_managed") val cliManaged: Boolean,
+    @SerialName("cli_up_to_date") val cliUpToDate: Boolean,
+    @SerialName("needs_shell_restart") val needsShellRestart: Boolean,
+    @SerialName("path_export_line") val pathExportLine: String,
+    @SerialName("orches_command") val orchesCommand: OrchesCliCommandStatus,
+    @SerialName("anywhere_cli_command") val anywhereCliCommand: OrchesCliCommandStatus,
+    @SerialName("skill_targets") val skillTargets: List<OrchesSkillTargetStatus>,
+)
+
+@Serializable
+public data class OrchesCliInstallResponse(
+    val ok: Boolean,
+    val error: String? = null,
+    @SerialName("updated_shell_profile") val updatedShellProfile: String? = null,
+    val status: OrchesCliInstallResponseOrchesSetupStatus,
+)
+
+@Serializable
+public class DeviceServiceUninstallOrchesCliRequest()
+
+@Serializable
+public data class DeviceServiceInstallOrchesSkillsRequest(
+    val targets: List<String>? = null,
+)
+
+@Serializable
+public data class OrchesSkillInstallEntry(
+    val id: String,
+    val label: String,
+    val dir: String,
+    val status: String,
+)
+
+@Serializable
+public data class OrchesSkillInstallResponse(
+    val ok: Boolean,
+    val error: String? = null,
+    val entries: List<OrchesSkillInstallEntry>,
+    val status: OrchesCliInstallResponseOrchesSetupStatus,
+)
+
+@Serializable
 public data class DeviceServiceLanListPeersRequest(
     @SerialName("include_disabled") val includeDisabled: Boolean? = null,
 )
@@ -1055,6 +1148,42 @@ public class DeviceClient(private val rpc: MeshCallRpc, private val boundInstanc
     @JvmOverloads
     public fun installUpdateAsync(options: CallOptions = CallOptions.DEFAULT): CompletableFuture<DeviceInstallUpdateResponse> =
         rpc.future { installUpdate(options) }
+
+    /** Inspect `orches` / `anywhere-cli` PATH shim installation and bundled Agent Skill sync status on this device (owner-only). */
+    public suspend fun getOrchesSetupStatus(options: CallOptions = CallOptions.DEFAULT): OrchesSetupStatus =
+        rpc.unary(SERVICE_NAME, "get_orches_setup_status", DeviceServiceGetOrchesSetupStatusRequest(), serializer<DeviceServiceGetOrchesSetupStatusRequest>(), serializer<OrchesSetupStatus>(), options.withInstance(boundInstance).withIdempotent(true))
+
+    /** [getOrchesSetupStatus] for Java. */
+    @JvmOverloads
+    public fun getOrchesSetupStatusAsync(options: CallOptions = CallOptions.DEFAULT): CompletableFuture<OrchesSetupStatus> =
+        rpc.future { getOrchesSetupStatus(options) }
+
+    /** Install or update managed `orches` and `anywhere-cli` PATH shims on this device without overwriting non-managed binaries (owner-only). */
+    public suspend fun installOrchesCli(options: CallOptions = CallOptions.DEFAULT): OrchesCliInstallResponse =
+        rpc.unary(SERVICE_NAME, "install_orches_cli", DeviceServiceInstallOrchesCliRequest(), serializer<DeviceServiceInstallOrchesCliRequest>(), serializer<OrchesCliInstallResponse>(), options.withInstance(boundInstance).withIdempotent(true))
+
+    /** [installOrchesCli] for Java. */
+    @JvmOverloads
+    public fun installOrchesCliAsync(options: CallOptions = CallOptions.DEFAULT): CompletableFuture<OrchesCliInstallResponse> =
+        rpc.future { installOrchesCli(options) }
+
+    /** Remove managed `orches` and `anywhere-cli` PATH shims previously installed by Agents Anywhere on this device (owner-only). */
+    public suspend fun uninstallOrchesCli(options: CallOptions = CallOptions.DEFAULT): OrchesCliInstallResponse =
+        rpc.unary(SERVICE_NAME, "uninstall_orches_cli", DeviceServiceUninstallOrchesCliRequest(), serializer<DeviceServiceUninstallOrchesCliRequest>(), serializer<OrchesCliInstallResponse>(), options.withInstance(boundInstance).withIdempotent(true))
+
+    /** [uninstallOrchesCli] for Java. */
+    @JvmOverloads
+    public fun uninstallOrchesCliAsync(options: CallOptions = CallOptions.DEFAULT): CompletableFuture<OrchesCliInstallResponse> =
+        rpc.future { uninstallOrchesCli(options) }
+
+    /** Install or update the bundled `agents-anywhere` Agent Skill across detected or explicitly requested agent skill directories on this device (owner-only). */
+    public suspend fun installOrchesSkills(targets: List<String>? = null, options: CallOptions = CallOptions.DEFAULT): OrchesSkillInstallResponse =
+        rpc.unary(SERVICE_NAME, "install_orches_skills", DeviceServiceInstallOrchesSkillsRequest(targets = targets), serializer<DeviceServiceInstallOrchesSkillsRequest>(), serializer<OrchesSkillInstallResponse>(), options.withInstance(boundInstance).withIdempotent(true))
+
+    /** [installOrchesSkills] for Java. */
+    @JvmOverloads
+    public fun installOrchesSkillsAsync(targets: List<String>? = null, options: CallOptions = CallOptions.DEFAULT): CompletableFuture<OrchesSkillInstallResponse> =
+        rpc.future { installOrchesSkills(targets, options) }
 
     /** List local direct peers added on this machine (local Desktop UI & remote owner with include_disabled=true see all; remote owner default and direct hop=0 LAN clients see only relay-enabled peers; collaborators, MCP, and chained hop>=1 callers are always rejected). */
     public suspend fun lanListPeers(includeDisabled: Boolean? = null, options: CallOptions = CallOptions.DEFAULT): LanListPeersResponse =

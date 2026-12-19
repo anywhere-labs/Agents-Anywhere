@@ -32,12 +32,17 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { isDeviceEncrypted, resolveDeviceColor } from "@/components/workbench/device-status"
 import { OrchesIcon } from "@/components/workbench/orches-icon"
-import { DESKTOP_DOWNLOAD_URL } from "@/components/workbench/register-device-dialog"
+import {
+  RemoteOrchesDevicesSection,
+  useRemoteOrchesDevices,
+} from "@/components/orches/remote-orches-devices"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { isLocalMcpAvailable } from "@/lib/assistant/local-mcp"
 import { formatCliLoginCommand } from "@/lib/cli-commands"
+import { getMobileBridge, isNativeMobileBridgeActive } from "@/lib/mobile-embed/bridge"
 import { ORCHES_SKILL_MD } from "@/lib/orches/skill-bundle"
 import { getDesktopBridge, type DesktopCliStatus } from "@/lib/platform/desktop"
+import { DESKTOP_DOWNLOAD_URL } from "@/lib/platform/download-url"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { cn } from "@/lib/utils"
 
@@ -151,21 +156,38 @@ interface TutorialStageSpec {
 
 export function OrchesCliLanding({
   assistantDisabledNotice = false,
+  embedMode = false,
+  onTryNewSession,
+  onOpenExternalUrl,
+  onPairDevice,
 }: {
   /** Shown when navigating directly to a legacy `/orches/<conversationId>` URL while assistant is disabled. */
   assistantDisabledNotice?: boolean
+  /** True inside `aa.native/3` iOS/Android embedded WebViews. */
+  embedMode?: boolean
+  /** Mobile embed callback to jump straight to native New Session sheet/screen. */
+  onTryNewSession?: () => void
+  /** Mobile embed callback to open external links in SFSafariViewController / Custom Tabs. */
+  onOpenExternalUrl?: (url: string) => void
+  /** Mobile embed callback to trigger native SAS pairing flow for an unpaired encrypted device. */
+  onPairDevice?: (deviceId: string) => void
 }) {
   const { t } = useI18n()
   const { openSettings, openSignIn } = useWorkbenchUi()
   const { activeAccount, desktopState, devices, deviceTrusts } = useWorkbench()
 
   const desktopBridge = getDesktopBridge()
-  const hasDesktopCli = Boolean(desktopBridge?.cli)
+  const hasDesktopCli = Boolean(!embedMode && desktopBridge?.cli)
   const desktopStatus = desktopState?.status ?? null
   const isSignedIn = Boolean(activeAccount || desktopStatus?.logged_in)
   const localMcpReady = Boolean(
     !isSignedIn && desktopBridge && isLocalMcpAvailable(desktopStatus)
   )
+
+  const remote = useRemoteOrchesDevices({
+    excludeLocalDevice: hasDesktopCli,
+    enabled: embedMode || isSignedIn || devices.length > 0,
+  })
 
   const onlineNormalDevices = useMemo(
     () =>
@@ -228,6 +250,9 @@ export function OrchesCliLanding({
   }, [copiedSkillInline])
 
   const cliInstalled = Boolean(cliStatus?.installed)
+  const cliAnyManaged = Boolean(
+    cliStatus?.commands?.orches?.managed || cliStatus?.commands?.anywhereCli?.managed
+  )
   const cliUpToDate = Boolean(cliStatus?.installed && cliStatus?.upToDate)
   const installedSkillsCount = cliStatus?.skillTargets.filter((s) => s.installed).length ?? 0
   const hasOutdatedSkills = Boolean(
@@ -333,7 +358,11 @@ export function OrchesCliLanding({
 
   const handleCopySkillInline = async () => {
     try {
-      await navigator.clipboard.writeText(ORCHES_SKILL_MD)
+      if (isNativeMobileBridgeActive()) {
+        getMobileBridge().copy(ORCHES_SKILL_MD)
+      } else {
+        await navigator.clipboard.writeText(ORCHES_SKILL_MD)
+      }
       setCopiedSkillInline(true)
     } catch {
       toast.error(t("orches.copyFailed"))
@@ -464,8 +493,20 @@ export function OrchesCliLanding({
     for (const item of cliStatus?.skillTargets ?? []) {
       map.set(item.id, item)
     }
+    if (!hasDesktopCli) {
+      for (const st of Object.values(remote.states)) {
+        for (const item of st.status?.skill_targets ?? []) {
+          const prev = map.get(item.id)
+          const prevSynced = Boolean(prev?.installed && prev?.up_to_date)
+          const curSynced = Boolean(item.installed && item.up_to_date)
+          if (!prev || (!prevSynced && curSynced)) {
+            map.set(item.id, item)
+          }
+        }
+      }
+    }
     return map
-  }, [cliStatus?.skillTargets])
+  }, [cliStatus?.skillTargets, hasDesktopCli, remote.states])
 
   const capabilities = [
     { title: t("orches.cap1Title"), body: t("orches.cap1Body") },
@@ -485,150 +526,239 @@ export function OrchesCliLanding({
     { q: t("orches.faqEncryptedQ"), a: t("orches.faqEncryptedA") },
   ]
 
-  return (
-    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-      <ProgressiveBlur direction="top" className="z-10" />
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable_both-edges] scroll-pt-18">
-        <div className="mx-auto w-full max-w-4xl px-5 pt-[calc(5rem+env(safe-area-inset-top,0px))] pb-[max(4rem,env(safe-area-inset-bottom,0px))] sm:px-8 md:px-10 md:pt-24">
-          {assistantDisabledNotice && (
-            <div
-              role="status"
-              className="mb-10 flex flex-col gap-3 rounded-card bg-card px-5 py-3.5 text-sm sm:flex-row sm:items-center sm:justify-between"
-            >
-              <p className="min-w-0 flex-1 leading-relaxed text-muted-foreground">
-                {t("orches.assistantDisabledBanner")}
-              </p>
+  const showRemoteDevicesSection = !hasDesktopCli || remote.remoteDevices.length > 0
+
+  const renderTryMentionPrimary = () =>
+    embedMode ? (
+      <Button
+        type="button"
+        size="lg"
+        className="h-11 px-6 text-sm"
+        onClick={() => onTryNewSession?.()}
+      >
+        <MessageSquarePlusIcon data-icon="inline-start" />
+        {t("orches.tryMentionBtn")}
+      </Button>
+    ) : (
+      <Button
+        size="lg"
+        className="h-11 px-6 text-sm"
+        render={<Link href="/" />}
+        nativeButton={false}
+      >
+        <MessageSquarePlusIcon data-icon="inline-start" />
+        {t("orches.tryMentionBtn")}
+      </Button>
+    )
+
+  const renderTryMentionLink = (emphasized = false) => {
+    const className = cn(
+      "inline-flex items-center gap-1.5 rounded-md py-1 text-sm font-medium underline-offset-4 transition-colors hover:underline focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none",
+      emphasized ? "text-foreground" : "text-muted-foreground hover:text-foreground"
+    )
+    if (embedMode) {
+      return (
+        <button
+          type="button"
+          onClick={() => onTryNewSession?.()}
+          className={className}
+        >
+          <span>{t("orches.tryMentionBtn")}</span>
+          <ArrowRightIcon className="size-4" />
+        </button>
+      )
+    }
+    return (
+      <Link href="/" className={className}>
+        <span>{t("orches.tryMentionBtn")}</span>
+        <ArrowRightIcon className="size-4" />
+      </Link>
+    )
+  }
+
+  const pageBody = (
+    <div
+      className={
+        embedMode
+          ? "mx-auto w-full max-w-4xl px-4 pt-[calc(var(--aa-inset-top,0px)+0.75rem)] pb-[max(2.5rem,var(--aa-inset-bottom,env(safe-area-inset-bottom)))] sm:px-6"
+          : "mx-auto w-full max-w-4xl px-5 pt-[calc(5rem+env(safe-area-inset-top,0px))] pb-[max(4rem,env(safe-area-inset-bottom,0px))] sm:px-8 md:px-10 md:pt-24"
+      }
+    >
+      {assistantDisabledNotice && !embedMode && (
+        <div
+          role="status"
+          className="mb-10 flex flex-col gap-3 rounded-card bg-card px-5 py-3.5 text-sm sm:flex-row sm:items-center sm:justify-between"
+        >
+          <p className="min-w-0 flex-1 leading-relaxed text-muted-foreground">
+            {t("orches.assistantDisabledBanner")}
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="w-fit shrink-0"
+            onClick={() => openSettings("developer")}
+          >
+            {t("orches.openAssistantSettings")}
+          </Button>
+        </div>
+      )}
+
+      {/* 1. Plain-Language Hero + True Single-Click Install */}
+      <section
+        aria-labelledby="orches-hero-title"
+        className={embedMode ? "pt-1 pb-2 text-left" : "pt-2 pb-4 text-left sm:pt-4"}
+      >
+        {!embedMode && (
+          <p className="mb-5 inline-flex items-center gap-2 text-sm font-medium text-muted-foreground">
+            <OrchesIcon className="size-4 text-foreground" />
+            <span>{t("orches.cliTitle")}</span>
+          </p>
+        )}
+
+        <h1
+          id="orches-hero-title"
+          className={
+            embedMode
+              ? "font-heading text-3xl leading-[1.15] font-semibold tracking-tight text-foreground sm:text-4xl"
+              : TYPE.heroTitle
+          }
+        >
+          <DisplayLine text={t("orches.heroLine1")} />
+          <DisplayLine text={t("orches.heroLine2")} sheen />
+        </h1>
+
+        <p className={cn(embedMode ? "mt-3.5" : "mt-5", "max-w-2xl", TYPE.subtitle)}>
+          {t("orches.cliHeroDesc")
+            .split("\n")
+            .map((sentence) => (
+              <span key={sentence} className="block text-pretty">
+                {sentence}
+              </span>
+            ))}
+        </p>
+
+        {/* Primary single-click CTA */}
+        <div className={cn(embedMode ? "mt-6" : "mt-8", "flex flex-wrap items-center justify-start gap-4 sm:gap-5")}>
+          {hasDesktopCli ? (
+            !fullyReady ? (
+              <>
+                <Button
+                  type="button"
+                  size="lg"
+                  className="h-11 px-6 text-sm"
+                  disabled={settingUp || cliLoading}
+                  onClick={() => void handleOneClickSetup()}
+                >
+                  {settingUp ? (
+                    <LoaderCircleIcon
+                      data-icon="inline-start"
+                      className="animate-spin"
+                    />
+                  ) : (
+                    <DownloadIcon data-icon="inline-start" />
+                  )}
+                  {settingUp
+                    ? t("orches.oneClickSettingUp")
+                    : cliInstalled
+                      ? t("orches.oneClickUpdateBtn")
+                      : t("orches.oneClickSetupBtn")}
+                </Button>
+                {renderTryMentionLink(false)}
+              </>
+            ) : (
+              <>
+                {renderTryMentionPrimary()}
+                <button
+                  type="button"
+                  disabled={installingSkills || cliLoading}
+                  onClick={() => void handleInstallSkills()}
+                  className="inline-flex items-center gap-1.5 rounded-md py-1 text-sm font-medium text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none disabled:opacity-50"
+                >
+                  {installingSkills && (
+                    <LoaderCircleIcon className="size-4 animate-spin" />
+                  )}
+                  <span>{t("orches.resyncSkillBtn")}</span>
+                </button>
+              </>
+            )
+          ) : remote.installableDevices.length > 0 ? (
+            <>
               <Button
                 type="button"
-                variant="outline"
-                size="sm"
-                className="w-fit shrink-0"
-                onClick={() => openSettings("developer")}
+                size="lg"
+                className="h-11 px-6 text-sm"
+                disabled={remote.busyAny}
+                onClick={() => void remote.installAll()}
               >
-                {t("orches.openAssistantSettings")}
-              </Button>
-            </div>
-          )}
-
-          {/* 1. Plain-Language Hero + True Single-Click Install */}
-          <section
-            aria-labelledby="orches-hero-title"
-            className="pt-2 pb-4 text-left sm:pt-4"
-          >
-            <p className="mb-5 inline-flex items-center gap-2 text-sm font-medium text-muted-foreground">
-              <OrchesIcon className="size-4 text-foreground" />
-              <span>{t("orches.cliTitle")}</span>
-            </p>
-
-            <h1 id="orches-hero-title" className={TYPE.heroTitle}>
-              <DisplayLine text={t("orches.heroLine1")} />
-              <DisplayLine text={t("orches.heroLine2")} sheen />
-            </h1>
-
-            <p className={`mt-5 max-w-2xl ${TYPE.subtitle}`}>
-              {t("orches.cliHeroDesc")
-                .split("\n")
-                .map((sentence) => (
-                  <span key={sentence} className="block text-pretty">
-                    {sentence}
-                  </span>
-                ))}
-            </p>
-
-            {/* Primary single-click CTA */}
-            <div className="mt-8 flex flex-wrap items-center justify-start gap-4 sm:gap-5">
-              {hasDesktopCli ? (
-                !fullyReady ? (
-                  <>
-                    <Button
-                      type="button"
-                      size="lg"
-                      className="h-11 px-6 text-sm"
-                      disabled={settingUp || cliLoading}
-                      onClick={() => void handleOneClickSetup()}
-                    >
-                      {settingUp ? (
-                        <LoaderCircleIcon
-                          data-icon="inline-start"
-                          className="animate-spin"
-                        />
-                      ) : (
-                        <DownloadIcon data-icon="inline-start" />
-                      )}
-                      {settingUp
-                        ? t("orches.oneClickSettingUp")
-                        : cliInstalled
-                          ? t("orches.oneClickUpdateBtn")
-                          : t("orches.oneClickSetupBtn")}
-                    </Button>
-                    <Link
-                      href="/"
-                      className="inline-flex items-center gap-1.5 rounded-md py-1 text-sm font-medium text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
-                    >
-                      <span>{t("orches.tryMentionBtn")}</span>
-                      <ArrowRightIcon className="size-4" />
-                    </Link>
-                  </>
+                {remote.installingAll ? (
+                  <LoaderCircleIcon
+                    data-icon="inline-start"
+                    className="animate-spin"
+                  />
                 ) : (
-                  <>
-                    <Button
-                      size="lg"
-                      className="h-11 px-6 text-sm"
-                      render={<Link href="/" />}
-                      nativeButton={false}
-                    >
-                      <MessageSquarePlusIcon data-icon="inline-start" />
-                      {t("orches.tryMentionBtn")}
-                    </Button>
-                    <button
-                      type="button"
-                      disabled={installingSkills || cliLoading}
-                      onClick={() => void handleInstallSkills()}
-                      className="inline-flex items-center gap-1.5 rounded-md py-1 text-sm font-medium text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none disabled:opacity-50"
-                    >
-                      {installingSkills && (
-                        <LoaderCircleIcon className="size-4 animate-spin" />
-                      )}
-                      <span>{t("orches.resyncSkillBtn")}</span>
-                    </button>
-                  </>
-                )
-              ) : (
-                <>
-                  <Button
-                    size="lg"
-                    className="h-11 px-6 text-sm"
-                    render={
-                      <a
-                        href={DESKTOP_DOWNLOAD_URL}
-                        target="_blank"
-                        rel="noreferrer"
-                      />
-                    }
-                    nativeButton={false}
-                  >
-                    <DownloadIcon data-icon="inline-start" />
-                    {t("orches.downloadDesktop")}
-                  </Button>
-                  <Link
-                    href="/"
-                    className="inline-flex items-center gap-1.5 rounded-md py-1 text-sm font-medium text-foreground underline-offset-4 transition-colors hover:underline focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
-                  >
-                    <span>{t("orches.tryMentionBtn")}</span>
-                    <ArrowRightIcon className="size-4" />
-                  </Link>
-                </>
+                  <DownloadIcon data-icon="inline-start" />
+                )}
+                {remote.installingAll
+                  ? t("orches.oneClickSettingUp")
+                  : remote.installableDevices.length === 1
+                    ? t("orches.remoteInstallOneHero", {
+                        device:
+                          remote.installableDevices[0].name ||
+                          remote.installableDevices[0].id,
+                      })
+                    : t("orches.remoteInstallManyHero", {
+                        count: remote.installableDevices.length,
+                      })}
+              </Button>
+              {renderTryMentionLink(false)}
+            </>
+          ) : remote.readyCount > 0 || embedMode ? (
+            <>
+              {renderTryMentionPrimary()}
+              {embedMode && remote.remoteDevices.length === 0 && onOpenExternalUrl && (
+                <button
+                  type="button"
+                  onClick={() => onOpenExternalUrl(DESKTOP_DOWNLOAD_URL)}
+                  className="inline-flex items-center gap-1.5 rounded-md py-1 text-sm font-medium text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+                >
+                  <span>{t("orches.downloadDesktop")}</span>
+                  <ArrowRightIcon className="size-4" />
+                </button>
               )}
-            </div>
+            </>
+          ) : (
+            <>
+              <Button
+                size="lg"
+                className="h-11 px-6 text-sm"
+                render={
+                  <a
+                    href={DESKTOP_DOWNLOAD_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                  />
+                }
+                nativeButton={false}
+              >
+                <DownloadIcon data-icon="inline-start" />
+                {t("orches.downloadDesktop")}
+              </Button>
+              {renderTryMentionLink(true)}
+            </>
+          )}
+        </div>
 
-            {/* Quiet status footnote */}
-            <div className={`mt-5 flex flex-wrap items-center justify-start gap-x-3 gap-y-1.5 ${TYPE.meta}`}>
-              {hasDesktopCli && cliLoading ? (
-                <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-                  <LoaderCircleIcon className="size-3 animate-spin" />
-                  <span>{t("common.loading")}</span>
-                </span>
-              ) : hasDesktopCli && cliInstalled && cliStatus ? (
+        {/* Quiet status footnote */}
+        <div className={`mt-5 flex flex-wrap items-center justify-start gap-x-3 gap-y-1.5 ${TYPE.meta}`}>
+          {hasDesktopCli && cliLoading ? (
+            <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+              <LoaderCircleIcon className="size-3 animate-spin" />
+              <span>{t("common.loading")}</span>
+            </span>
+          ) : hasDesktopCli && (cliInstalled || cliAnyManaged) && cliStatus ? (
+            <>
+              {cliInstalled && (
                 <>
                   <span className="inline-flex items-center gap-1.5">
                     <span
@@ -642,57 +772,74 @@ export function OrchesCliLanding({
                     </span>
                   </span>
                   <span aria-hidden="true">·</span>
-                  <button
-                    type="button"
-                    disabled={uninstallingCli}
-                    onClick={() => setConfirmUninstallCli(true)}
-                    className="rounded-sm text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none disabled:opacity-50"
-                  >
-                    {t("orches.uninstallPathBtn")}
-                  </button>
                 </>
-              ) : !isSignedIn && !localMcpReady ? (
-                <>
-                  <span>{t("orches.signInToOrchestrate")}</span>
-                  <button
-                    type="button"
-                    onClick={() => openSignIn()}
-                    className="rounded-sm font-medium text-foreground underline underline-offset-4 focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
-                  >
-                    {t("orches.statusSignIn")}
-                  </button>
-                </>
-              ) : (
-                <span>macOS · Linux · Windows</span>
               )}
+              <button
+                type="button"
+                disabled={uninstallingCli}
+                onClick={() => setConfirmUninstallCli(true)}
+                className="rounded-sm text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none disabled:opacity-50"
+              >
+                {t("orches.uninstallPathBtn")}
+              </button>
+            </>
+          ) : !embedMode && !isSignedIn && !localMcpReady ? (
+            <>
+              <span>{t("orches.signInToOrchestrate")}</span>
+              <button
+                type="button"
+                onClick={() => openSignIn()}
+                className="rounded-sm font-medium text-foreground underline underline-offset-4 focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+              >
+                {t("orches.statusSignIn")}
+              </button>
+            </>
+          ) : (
+            <span>macOS · Linux · Windows</span>
+          )}
+        </div>
+
+        {/* Conditional PATH export pill when Desktop installed to a dir needing shell restart */}
+        {hasDesktopCli &&
+          cliStatus?.installed &&
+          (cliStatus.needsShellRestart || !cliStatus.inPath) &&
+          cliStatus.pathExportLine && (
+            <div className="mt-4 inline-flex max-w-full flex-wrap items-center gap-2 rounded-2xl bg-card py-1.5 pr-2 pl-4 text-xs">
+              <span className="text-warning">{t("orches.pathConfigLabel")}</span>
+              <code className="max-w-full truncate font-mono text-foreground">
+                {cliStatus.pathExportLine}
+              </code>
+              <CopyButton
+                value={cliStatus.pathExportLine}
+                copyLabel={t("orches.copyCommandAria", {
+                  cmd: cliStatus.pathExportLine,
+                })}
+                copyFailedLabel={t("orches.copyFailed")}
+              />
             </div>
+          )}
 
-            {/* Conditional PATH export pill when Desktop installed to a dir needing shell restart */}
-            {hasDesktopCli &&
-              cliStatus?.installed &&
-              (cliStatus.needsShellRestart || !cliStatus.inPath) &&
-              cliStatus.pathExportLine && (
-                <div className="mt-4 inline-flex max-w-full flex-wrap items-center gap-2 rounded-2xl bg-card py-1.5 pr-2 pl-4 text-xs">
-                  <span className="text-warning">{t("orches.pathConfigLabel")}</span>
-                  <code className="max-w-full truncate font-mono text-foreground">
-                    {cliStatus.pathExportLine}
-                  </code>
-                  <CopyButton
-                    value={cliStatus.pathExportLine}
-                    copyLabel={t("orches.copyCommandAria", {
-                      cmd: cliStatus.pathExportLine,
-                    })}
-                    copyFailedLabel={t("orches.copyFailed")}
-                  />
-                </div>
-              )}
+        {cliError && (
+          <p role="alert" className="mt-3 max-w-lg text-xs text-destructive">
+            {cliError}
+          </p>
+        )}
+      </section>
 
-            {cliError && (
-              <p role="alert" className="mt-3 max-w-lg text-xs text-destructive">
-                {cliError}
-              </p>
-            )}
-          </section>
+      {/* 1.5 Remote Devices One-Click Install */}
+      {showRemoteDevicesSection && (
+        <RemoteOrchesDevicesSection
+          title={
+            hasDesktopCli
+              ? t("orches.remoteSectionTitleOther")
+              : t("orches.remoteSectionTitle")
+          }
+          description={t("orches.remoteSectionDesc")}
+          remote={remote}
+          embedMode={embedMode}
+          onPairDevice={onPairDevice}
+        />
+      )}
 
           {/* 2. Plain-Language Capabilities & Usage Strip */}
           <section
@@ -956,8 +1103,22 @@ export function OrchesCliLanding({
                 </div>
               </details>
             </div>
-          </section>
-        </div>
+      </section>
+    </div>
+  )
+
+  if (embedMode) {
+    return pageBody
+  }
+
+  return (
+    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+      <ProgressiveBlur direction="top" variant="regular" className="z-10 hidden md:block" />
+      <div
+        data-soft-edge-scroller=""
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable_both-edges] scroll-pt-18"
+      >
+        {pageBody}
       </div>
       <ConfirmDialog
         open={confirmUninstallCli}

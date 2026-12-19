@@ -1720,4 +1720,5 @@ export const enV3 = {
   "lan.saved": "Local Direct settings updated",
   "lan.sidebarAddCloud": "Connect Cloud Device",
   "lan.sidebarAddLan": "Add Local Direct Device",
+  "nav.updateAppForLink": "Update the app to open this link directly.",
 } as const

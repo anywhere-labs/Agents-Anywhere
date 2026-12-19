@@ -10,7 +10,7 @@
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react"
-import { ChevronRightIcon, SearchIcon } from "lucide-react"
+import { ChevronRightIcon, Minimize2Icon, SearchIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { AnnouncementGate } from "@/components/announcements/announcement-gate"
@@ -49,10 +49,11 @@ import { ShortcutsDialog } from "@/components/workbench/shortcuts-dialog"
 import { SidebarReopen } from "@/components/workbench/sidebar-reopen"
 import { SignInDialog } from "@/components/workbench/sign-in-dialog"
 import { WorkbenchSidebar } from "@/components/workbench/workbench-sidebar"
-import { WorkbenchUiContext, type WorkbenchUi } from "@/components/workbench/workbench-ui"
+import { WorkbenchUiContext, type TopbarFullscreenExitAction, type WorkbenchUi } from "@/components/workbench/workbench-ui"
 import { useIsMobileWeb } from "@/hooks/use-mobile"
 import { usePanelWidth, type PanelWidthSpec } from "@/hooks/use-panel-width"
 import { useViewportWidth } from "@/hooks/use-viewport-width"
+import { appNavRouteToWebHref, type AppNavRoute } from "@/lib/nav-links"
 import { safeNextPath } from "@/lib/oauth/consent"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 import { useAssistant } from "@/lib/state/assistant-context"
@@ -146,6 +147,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
   const canRenderWorkbench = Boolean(ready && (activeAccount || desktopMode))
   const [localPrefs] = useLocalPrefs(activeAccount?.accountId)
   const [desktopWindowFocused, setDesktopWindowFocused] = useState(true)
+  const [fullscreenExit, setFullscreenExit] = useState<TopbarFullscreenExitAction | null>(null)
   useEffect(() => {
     if (!desktopMode || typeof window === "undefined" || typeof document === "undefined") return
     let blurTimer: number | null = null
@@ -451,6 +453,15 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
         setSettingsSection(section ?? null)
         setSettingsOpen(true)
       },
+      navigateAppRoute: (route: AppNavRoute) => {
+        setOrchesSheetOpen(false)
+        if (route.kind === "settings") {
+          setSettingsSection(route.section ?? "general")
+          setSettingsOpen(true)
+          return
+        }
+        router.push(appNavRouteToWebHref(route))
+      },
       openSignIn: (opts) => {
         setSignInAddAccount(Boolean(opts?.addAccount))
         setSignInNextPath(null)
@@ -463,6 +474,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
         setOnboardingOpen(true)
       },
       requestNormalFallbackConfirm,
+      setFullscreenExit,
       orchesEnabled,
       orchesAssistantEnabled,
       orchesSheetOpen: orchesAssistantEnabled && orchesSheetOpen,
@@ -470,7 +482,7 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
       toggleOrches,
       closeOrchesSheet: () => setOrchesSheetOpen(false),
     }),
-    [headerBlur, orchesAssistantEnabled, orchesEnabled, orchesSheetOpen, requestNormalFallbackConfirm, toggleOrches]
+    [headerBlur, orchesAssistantEnabled, orchesEnabled, orchesSheetOpen, requestNormalFallbackConfirm, router, toggleOrches]
   )
 
   return (
@@ -505,7 +517,10 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
 
         <SidebarInset className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
           <StatusCapsuleScope>
-            <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            <div
+              data-soft-edge-scroll-scope={!hideMobileBar ? "" : undefined}
+              className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+            >
               {children}
               {/* Render top drag strip & floating header controls after children so scrolled content never masks -webkit-app-region: drag in Electron. */}
               {!hideMobileBar && (
@@ -520,6 +535,17 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
                     brand={newConvTopDevice ? <SingleDeviceTopLink device={newConvTopDevice} /> : undefined}
                     actions={
                       <GlassPillGroup aria-label={t("wb.search")}>
+                        {fullscreenExit && (
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={fullscreenExit.label}
+                            title={fullscreenExit.label}
+                            onClick={fullscreenExit.onExit}
+                          >
+                            <Minimize2Icon className="size-4" />
+                          </Button>
+                        )}
                         <Button
                           variant="ghost"
                           size="icon-sm"
@@ -547,6 +573,17 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
                     aria-label={orchesAssistantEnabled ? t("shell.quickAssistant") : t("wb.search")}
                     className="desktop-no-drag desktop-win-floating-end absolute top-[9px] right-4 z-30 hidden md:inline-flex"
                   >
+                    {fullscreenExit && (
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={fullscreenExit.label}
+                        title={fullscreenExit.label}
+                        onClick={fullscreenExit.onExit}
+                      >
+                        <Minimize2Icon className="size-4" />
+                      </Button>
+                    )}
                     <Button
                       variant="ghost"
                       size="icon-sm"

@@ -292,6 +292,7 @@ export const StepGroup = memo(
     a.groupKey === b.groupKey &&
     a.live === b.live &&
     a.turnMs === b.turnMs &&
+    a.eager === b.eager &&
     a.ctx === b.ctx &&
     a.steps.length === b.steps.length &&
     a.steps.every((s, i) => s === b.steps[i])
@@ -302,6 +303,7 @@ function StepGroupImpl({
   groupKey,
   live,
   turnMs,
+  eager = false,
   ctx,
 }: {
   steps: Step[]
@@ -309,6 +311,8 @@ function StepGroupImpl({
   groupKey?: string
   live: boolean
   turnMs?: number
+  /** Mount all step chunks eagerly (up to 48 steps) on initial snapshot / newly prepended turns so exact heights cache at rest. */
+  eager?: boolean
   ctx: StepContext
 }) {
   const env = useThreadEnv()
@@ -317,7 +321,7 @@ function StepGroupImpl({
   // Opened or folded by hand: remembered past the turn being let go off screen (virtual.tsx).
   const [open, setOpenState] = useState<boolean | undefined>(() => threadMemory.opened.get(stableId))
   const setOpen = (v: boolean) => {
-    threadMemory.opened.set(stableId, v)
+    threadMemory.setOpened(stableId, v)
     setOpenState(v)
   }
   const asking = steps.some((s) => s.parts[0].type === 'tool' && ctx.requestsFor(s.parts[0], s.id).pending)
@@ -359,7 +363,7 @@ function StepGroupImpl({
             chunkSize={8}
             threshold={10}
             itemEstimatePx={32}
-            initialAnchor="both"
+            initialAnchor={eager && steps.length <= 48 ? 'all' : 'both'}
             anchorable
             stableChunks
             className="flex flex-col gap-2"

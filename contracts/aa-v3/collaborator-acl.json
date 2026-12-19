@@ -99,7 +99,11 @@
       "reorder_session",
       "start_update",
       "cancel_update",
-      "install_update"
+      "install_update",
+      "get_orches_setup_status",
+      "install_orches_cli",
+      "uninstall_orches_cli",
+      "install_orches_skills"
     ],
     "aa.v3.Agents": [
       "install",

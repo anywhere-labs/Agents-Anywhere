@@ -190,6 +190,26 @@ enum SettingsSubpageRoute: Hashable {
         default: return nil
         }
     }
+
+    /// Map an `aa://settings/<section>` wire section name into the corresponding native Settings subpage.
+    /// Unsupported sections (or cloud-only sections in LAN-only mode) return `nil` and gracefully land on Settings root.
+    static func fromNavSection(_ raw: String?, isSignedIn: Bool) -> SettingsSubpageRoute? {
+        guard let clean = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !clean.isEmpty else {
+            return nil
+        }
+        switch clean {
+        case "account": return isSignedIn ? .account : nil
+        case "providers", "models": return isSignedIn ? .providers : nil
+        case "cloudservices", "cloud-services", "drive", "previews": return isSignedIn ? .drive : nil
+        case "apps", "mcp": return isSignedIn ? .apps : nil
+        case "syncpin", "sync-pin", "pin": return isSignedIn ? .syncPin : nil
+        case "general", "appearance", "local": return .general
+        case "notifications", "alerts", "push": return .notifications
+        case "advanced", "encryption", "vault": return .encryption
+        case "about", "releases", "changelog": return .about
+        default: return nil
+        }
+    }
 }
 
 struct AccountSettingsSheet: View {
@@ -553,6 +573,12 @@ struct AccountSettingsSheet: View {
                         break
                     }
                 }
+                if let pendingSec = model.pendingSettingsSection {
+                    model.pendingSettingsSection = nil
+                    if let target = SettingsSubpageRoute.fromNavSection(pendingSec, isSignedIn: model.isSignedIn) {
+                        path = [target]
+                    }
+                }
                 #if DEBUG
                 if !didApplyDebugSubpage,
                    let raw = ProcessInfo.processInfo.environment["AA_DEBUG_SETTINGS_SUBPAGE"],
@@ -575,6 +601,13 @@ struct AccountSettingsSheet: View {
         }
         .environment(\.closeSettings, { dismiss() })
         .appSheetPresentation(.expanded)
+        .onChange(of: model.pendingSettingsSection) { _, newSection in
+            guard let pendingSec = newSection else { return }
+            model.pendingSettingsSection = nil
+            if let target = SettingsSubpageRoute.fromNavSection(pendingSec, isSignedIn: model.isSignedIn) {
+                path = [target]
+            }
+        }
         .onDisappear {
             webHost.teardown()
         }

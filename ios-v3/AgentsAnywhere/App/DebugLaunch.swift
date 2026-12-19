@@ -86,6 +86,8 @@ enum DebugLaunch {
                 }
             } else if route == "drive" {
                 model.destination = .drive(path: "/")
+            } else if route == "orches" {
+                model.destination = .orches
             } else if route.hasPrefix("device:") {
                 model.destination = .device(deviceID: String(route.dropFirst("device:".count)))
             } else if route.hasPrefix("chat:") {

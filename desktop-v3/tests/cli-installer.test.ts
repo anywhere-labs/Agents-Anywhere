@@ -218,6 +218,48 @@ test("Desktop CLI installer installs executable shims, updates shell profile ide
   assert.equal(conflictRes.ok, false);
   assert.match(conflictRes.error ?? "", /non-managed/i);
   assert.equal(readFileSync(removed.status.commands.orches.path, "utf8"), "#!/bin/sh\necho custom\n");
+
+  // Windows PATH write failure keeps upToDate=false across both install result and subsequent status queries.
+  if (process.platform !== "win32") {
+    const winBin = path.join(tmpRoot, "win-fail-bin");
+    const winOpts = {
+      execPath: "C:\\Program Files\\AA\\Agents Anywhere.exe",
+      cliEntry: CONNECTOR_CLI_ENTRY,
+      platform: "win32" as const,
+      homeDir: tmpRoot,
+      binDirOverride: winBin,
+      env: { PATH: "C:\\Windows\\System32" },
+      skipWindowsRegistry: false,
+    };
+    const winFail = await installDesktopCli(winOpts);
+    assert.equal(winFail.ok, false);
+    assert.equal(winFail.status.installed, true);
+    assert.equal(winFail.status.upToDate, false);
+    const winAfter = await getDesktopCliStatus(winOpts, { includeSkills: false });
+    assert.equal(winAfter.installed, true);
+    assert.equal(winAfter.upToDate, false);
+    const winConfirmed = await getDesktopCliStatus(
+      { ...winOpts, windowsUserPathChecker: async () => true },
+      { includeSkills: false },
+    );
+    assert.equal(winConfirmed.upToDate, true);
+    assert.equal(winConfirmed.needsShellRestart, true);
+
+    // Exact 1 MiB profile is refused BEFORE mutating file, and installDesktopCli reports ok=false.
+    const capHome = path.join(tmpRoot, "cap-1mib");
+    mkdirSync(capHome, { recursive: true });
+    const exact1MiB = `${"#".repeat(1024 * 1024 - 1)}\n`;
+    writeFileSync(path.join(capHome, ".zshrc"), exact1MiB, "utf8");
+    const capRes = await installDesktopCli({
+      ...opts,
+      homeDir: capHome,
+      binDirOverride: path.join(capHome, ".local", "bin"),
+      env: { PATH: "/usr/bin:/bin", SHELL: "/bin/zsh", HOME: capHome },
+    });
+    assert.equal(capRes.ok, false);
+    assert.equal(capRes.status.upToDate, false);
+    assert.equal(readFileSync(path.join(capHome, ".zshrc"), "utf8").length, 1024 * 1024);
+  }
 });
 
 test("macOS native elastic overscroll (scrollBounce) is enabled in main window and side browser", () => {

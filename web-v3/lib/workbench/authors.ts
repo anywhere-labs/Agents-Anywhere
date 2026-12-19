@@ -119,21 +119,41 @@ export function clientAuthorOf(
     if (who === "web") return { name: { key: "conv.authorWeb" }, own: surface === "web" }
     return { name: { text: who }, own: false }
   }
-  if (author === "local_admin") return { name: { key: "conv.authorLocalAdmin" }, own: surface === "desktop" }
+  const normalizedLocal = author.toLowerCase()
+  if (normalizedLocal === "local_admin" || normalizedLocal === "local admin") {
+    return { name: { key: "conv.authorLocalAdmin" }, own: surface === "desktop" }
+  }
+  if (normalizedLocal === "local client") {
+    return { name: { key: "conv.authorLocal" }, own: false }
+  }
   return null
 }
 
 function inferPlatformFromLegacyAuthor(author: string): ClientAuthorPlatform | null {
   if (!author) return null
-  if (author === "local_admin" || author === "local_client:desktop") return "desktop"
+  const lower = author.toLowerCase()
+  if (lower === "local_admin" || lower === "local admin" || author === "local_client:desktop") return "desktop"
   if (author === "local_client:web") return "web"
-  if (author === "local_client" || author === "local_client:cli") return "cli"
+  if (author === "local_client" || author === "local_client:cli" || lower === "local client") return "cli"
   if (author.startsWith("mcp:") || author === "mcp") return "mcp"
   if (/^cli_desktop_/i.test(author)) return "desktop"
   if (/^cli_ios_/i.test(author)) return "ios"
   if (/^cli_android_/i.test(author)) return "android"
   if (/^cli_web_/i.test(author)) return "web"
   return null
+}
+
+const SHARE_PRINCIPAL_USER_RE = /(?:^|[:/])share:[^:/\s]+[:/]user:([^:/\s]+)/
+const USER_PRINCIPAL_RE = /(?:^|[:/])user:([^:/\s]+)/
+
+function isExplicitHostLocalAuthor(author: string): boolean {
+  const lower = author.toLowerCase()
+  return (
+    lower === "local_admin" ||
+    lower === "local admin" ||
+    lower === "local client" ||
+    lower.startsWith("local_client")
+  )
 }
 
 /**
@@ -154,28 +174,55 @@ export function resolveMessageAuthorLabel(input: {
   myUserId?: string | null
   myClientId?: string | null
   myPublicKey?: string | null
+  isSharedDevice?: boolean
+  sharedOwnerName?: string | null
   t: (key: MessageKey) => string
 }): string | null {
   const author = (input.author ?? "").trim()
   const authorUserId = (input.authorUserId ?? "").trim()
   const authorName = (input.authorName ?? "").trim()
   const myUserId = (input.myUserId ?? "").trim()
+  const sharedOwnerName = (input.sharedOwnerName ?? "").trim()
 
-  // Multi-user shared device attribution: messages from another user ALWAYS display their name,
-  // even when sent from the same client platform (e.g. Web -> Web).
-  if (authorUserId && myUserId && authorUserId !== myUserId) {
+  // Multi-user shared device attribution: messages & approvals from another user ALWAYS resolve to a
+  // non-null sender label (even when sent from the same client platform or without `author_name`),
+  // so `Answered` never misclassifies another user's approval as "You".
+  const isOther = isOtherUserMessage({
+    author,
+    authorUserId,
+    myUserId,
+    isSharedDevice: input.isSharedDevice,
+  })
+  if (isOther) {
     if (authorName) return authorName
+    const isExplicitHostLocal = isExplicitHostLocalAuthor(author)
+    const isSharePrincipal = SHARE_PRINCIPAL_USER_RE.test(author)
+    const isExplicitOtherUser = Boolean(authorUserId && myUserId && authorUserId !== myUserId)
+    const isUnattributedHostTurn = !author && !isExplicitOtherUser
+    const isOwnerPlainPrincipal = !isSharePrincipal && USER_PRINCIPAL_RE.test(author)
+    const isSharedOwnerTurn =
+      Boolean(input.isSharedDevice) &&
+      !isSharePrincipal &&
+      (isExplicitHostLocal || isOwnerPlainPrincipal || isUnattributedHostTurn)
+    if (isSharedOwnerTurn && sharedOwnerName) {
+      return sharedOwnerName
+    }
     if (
       author &&
+      !isExplicitHostLocal &&
+      !isSharePrincipal &&
       !author.startsWith("principal:") &&
       !author.startsWith("share:") &&
       !author.startsWith("user:") &&
       !author.startsWith("e2e:") &&
-      !author.startsWith("local:")
+      !author.startsWith("local:") &&
+      !/^cli_[a-z0-9]+_[0-9a-f]+$/i.test(author)
     ) {
       return author
     }
-    return input.t("conv.authorCollaborator")
+    return isExplicitHostLocal || isUnattributedHostTurn || isSharedOwnerTurn
+      ? input.t("conv.authorLocal")
+      : input.t("conv.authorCollaborator")
   }
 
   const explicitPlatform = parseClientAuthorPlatform(input.authorPlatform)
@@ -227,16 +274,19 @@ export function isOtherUserMessage(input: {
   }
   const author = (input.author ?? "").trim()
   if (author && myUserId) {
-    const shareUserMatch = /(?:^|:)share:[^:]+:user:([^:/\s]+)/.exec(author)
+    const shareUserMatch = SHARE_PRINCIPAL_USER_RE.exec(author)
     if (shareUserMatch?.[1]) {
       return shareUserMatch[1] !== myUserId
     }
-    const userMatch = /(?:^|:)user:([^:/\s]+)/.exec(author)
+    const userMatch = USER_PRINCIPAL_RE.exec(author)
     if (userMatch?.[1]) {
       return userMatch[1] !== myUserId
     }
   }
-  if (input.isSharedDevice && (author === "local_admin" || author.startsWith("local_client"))) {
+  if (input.isSharedDevice) {
+    // On a device shared with the viewer, collaborator messages from the viewer carry a matching
+    // `authorUserId` or `share:...:user:<myUserId>` principal. Any unattributed / host-local /
+    // legacy / LAN owner turn belongs to another user (the device owner) and aligns on the left.
     return true
   }
   return false

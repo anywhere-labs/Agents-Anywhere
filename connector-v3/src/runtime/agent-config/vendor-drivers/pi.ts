@@ -186,7 +186,10 @@ export const piDriver: NativeAgentDriver = {
       ],
       backupData,
       fileExisted: { [modelsPath]: modelsExisted, [settingsPath]: settingsExisted },
-      managedProviderKeys: managedKeys,
+      managedProviderKeys: [
+        defaultProviderKey,
+        ...managedKeys.filter((k) => k !== defaultProviderKey),
+      ],
     };
   },
   planRestore(ctx, backup) {

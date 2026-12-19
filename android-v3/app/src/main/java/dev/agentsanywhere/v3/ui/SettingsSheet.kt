@@ -116,7 +116,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private sealed interface SettingsPage {
+internal sealed interface SettingsPage {
     val title: String
 
     data object Root : SettingsPage { override val title = "设置" }
@@ -138,6 +138,40 @@ private sealed interface SettingsPage {
     data object Notifications : SettingsPage { override val title = "通知与后台" }
     data object Encryption : SettingsPage { override val title = "高级" }
     data object About : SettingsPage { override val title = "关于" }
+}
+
+internal fun resolveSettingsNavPage(rawSection: String?, isSignedIn: Boolean): SettingsPage? =
+    when (rawSection?.trim()?.lowercase()) {
+        "account" -> if (isSignedIn) SettingsPage.Account else null
+        "providers", "models" -> if (isSignedIn) SettingsPage.Providers else null
+        "cloudservices", "cloud-services", "drive", "previews" -> if (isSignedIn) SettingsPage.Drive else null
+        "apps", "mcp" -> if (isSignedIn) SettingsPage.Apps else null
+        "syncpin", "sync-pin", "pin" -> if (isSignedIn) SettingsPage.SyncPin else null
+        "general", "appearance", "local" -> SettingsPage.General
+        "notifications", "alerts", "push" -> SettingsPage.Notifications
+        "advanced", "encryption", "vault" -> SettingsPage.Encryption
+        "about", "releases", "changelog" -> SettingsPage.About
+        else -> null
+    }
+
+internal fun resolveSettingsSheetInitialStack(
+    pendingSection: String?,
+    isSignedIn: Boolean,
+    debugInitialAbout: Boolean = false,
+    debugInitialPage: String? = null,
+): List<SettingsPage> {
+    val mapped = resolveSettingsNavPage(pendingSection, isSignedIn = isSignedIn)
+    return when {
+        mapped != null -> listOf(SettingsPage.Root, mapped)
+        debugInitialAbout -> listOf(SettingsPage.Root, SettingsPage.About)
+        debugInitialPage == "general" -> listOf(SettingsPage.Root, SettingsPage.General)
+        debugInitialPage == "subagent_detail" -> listOf(
+            SettingsPage.Root,
+            SettingsPage.General,
+            SettingsPage.SubagentDetail,
+        )
+        else -> listOf(SettingsPage.Root)
+    }
 }
 
 private fun SettingsPage.providersTabAndPath(): Pair<String, String?>? = when (this) {
@@ -170,18 +204,35 @@ fun SettingsSheet(state: AppState, glass: GlassSettings, visible: Boolean) {
         val c = UIKit.colors
         val signedIn = state.authState as? AuthState.SignedIn
         val stack = rememberNavigationStack<SettingsPage>(SettingsPage.Root)
+        // Initialize stack ONLY when the sheet opens (or debug flags change). Do NOT key on `pendingSettingsSection`
+        // here, otherwise clearing `pendingSettingsSection = null` immediately re-triggers this effect and bounces
+        // the stack straight back to `SettingsPage.Root`.
         LaunchedEffect(visible, state.debugSettingsInitialAbout, state.debugSettingsInitialPage) {
             if (visible) {
-                when {
-                    state.debugSettingsInitialAbout -> stack.reset(SettingsPage.Root, SettingsPage.About)
-                    state.debugSettingsInitialPage == "general" -> stack.reset(SettingsPage.Root, SettingsPage.General)
-                    state.debugSettingsInitialPage == "subagent_detail" -> stack.reset(
-                        SettingsPage.Root,
-                        SettingsPage.General,
-                        SettingsPage.SubagentDetail,
-                    )
-                    else -> stack.reset(SettingsPage.Root)
+                val pendingSec = state.pendingSettingsSection
+                if (pendingSec != null) {
+                    state.pendingSettingsSection = null
                 }
+                val initial = resolveSettingsSheetInitialStack(
+                    pendingSection = pendingSec,
+                    isSignedIn = signedIn != null,
+                    debugInitialAbout = state.debugSettingsInitialAbout,
+                    debugInitialPage = state.debugSettingsInitialPage,
+                )
+                stack.reset(initial)
+            }
+        }
+        // Handle subsequent `aa://settings/<section>` deep-link requests while the sheet is already open.
+        // Clearing `pendingSettingsSection = null` safely early-returns on the recomposition without touching `stack`.
+        LaunchedEffect(state.pendingSettingsSection) {
+            val pendingSec = state.pendingSettingsSection ?: return@LaunchedEffect
+            if (!visible) return@LaunchedEffect
+            state.pendingSettingsSection = null
+            val mapped = resolveSettingsNavPage(pendingSec, isSignedIn = signedIn != null)
+            if (mapped != null) {
+                stack.reset(SettingsPage.Root, mapped)
+            } else {
+                stack.reset(SettingsPage.Root)
             }
         }
         val currentPage = stack.current

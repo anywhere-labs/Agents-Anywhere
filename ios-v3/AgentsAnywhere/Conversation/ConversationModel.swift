@@ -392,6 +392,17 @@ final class ConversationModel {
         return true
     }
 
+    var canEditSelections: Bool {
+        guard !isSessionReadOnly, !isStaleOffline else { return false }
+        if let cap = session?.capabilities["set_selections"] {
+            return cap.isAvailable
+        }
+        return true
+    }
+
+    var selectionErrorMessage: String?
+    private var selectionUpdateSeq: UInt64 = 0
+
     var canCompact: Bool {
         guard !isSessionReadOnly, !isCompacting else { return false }
         if let compactCmd = session?.commands.first(where: { $0.id == "compact" || $0.name == "compact" }) {
@@ -1061,8 +1072,16 @@ final class ConversationModel {
                 actionID: "continue_with_provider",
                 input: providerID
             )
-            if let createdID = res.objectValue?["created_session"]?.objectValue?["id"]?.stringValue,
-               !createdID.isEmpty {
+            if let createdRaw = res.objectValue?["created_session"],
+               let data = try? JSONEncoder().encode(createdRaw),
+               let createdSession = try? JSONDecoder().decode(AAPSession.self, from: data),
+               !createdSession.id.isEmpty {
+                appModel.prependSession(createdSession, deviceID: deviceID)
+                appModel.refreshSessionLists()
+                onNotice?("已使用 \(providerName) 创建续聊", "success")
+                onOpenContinuedSession?(createdSession.id)
+            } else if let createdID = res.objectValue?["created_session"]?.objectValue?["id"]?.stringValue,
+                      !createdID.isEmpty {
                 appModel.refreshSessionLists()
                 onNotice?("已使用 \(providerName) 创建续聊", "success")
                 onOpenContinuedSession?(createdID)
@@ -1183,15 +1202,31 @@ final class ConversationModel {
     }
 
     func updateSelection(id: String, value: JSONValue) async {
+        guard canEditSelections else { return }
+        selectionUpdateSeq &+= 1
+        let seq = selectionUpdateSeq
+        selectionErrorMessage = nil
+        let previousSelections = session?.selections
+        if var s = session {
+            s.selections = ComposerSelectionDiff.withPicks(s.selections, picks: [id: value])
+            session = s
+        }
         do {
             let updated = try await withFreshTunnelRetry { sessions in
                 try await sessions.setSelections(sessionID: sessionID, values: [id: value])
             }
+            guard selectionUpdateSeq == seq else { return }
             if var s = session {
                 s.selections = updated
                 session = s
             }
         } catch {
+            guard selectionUpdateSeq == seq else { return }
+            if let previousSelections, var s = session {
+                s.selections = previousSelections
+                session = s
+            }
+            selectionErrorMessage = error.localizedDescription
             errorBanner = error.localizedDescription
         }
     }

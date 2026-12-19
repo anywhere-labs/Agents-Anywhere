@@ -79,9 +79,9 @@ export interface BridgeTheme {
   high_contrast: boolean
 }
 
-export type BridgeRouteKind = "chat" | "device" | "device_settings" | "drive" | "panel" | "providers"
+export type BridgeRouteKind = "chat" | "device" | "device_settings" | "drive" | "orches" | "panel" | "providers"
 
-export type DeviceSettingsSection = "general" | "lan" | "permissions" | "encryption"
+export type DeviceSettingsSection = "general" | "lan" | "permissions" | "encryption" | "sharing" | "hidden"
 
 export interface BridgeRoute {
   kind: BridgeRouteKind
@@ -96,7 +96,13 @@ export interface BridgeRoute {
   paired?: boolean
   me?: string
   user_id?: string
+  /** True when the active device is shared with the current user (collaborator view). */
+  is_shared?: boolean
+  /** Display name of the device owner when `is_shared` is true. */
+  shared_owner_name?: string
   devices?: DeviceRecord[]
+  /** Device IDs already paired for E2EE on this native client (used by multi-device routes like `orches`). */
+  paired_device_ids?: string[]
 }
 
 export interface NativeBarAction {
@@ -129,6 +135,8 @@ export interface BatchMessage {
 export interface ChromeThemeMessage extends BridgeTheme {
   v: 3
   type: "chrome.theme"
+  /** Optional list of bridge features supported by the native host shell (e.g. `"nav.open_route"`). */
+  host_capabilities?: string[]
 }
 
 export interface ChromeLocaleMessage {
@@ -433,6 +441,17 @@ export interface NavPairDeviceMessage {
   device_id: string
 }
 
+export interface NavOpenRouteMessage {
+  v: 3
+  type: "nav.open_route"
+  kind: "device" | "orches" | "settings" | "help"
+  device_id?: string
+  tab?: string
+  section?: string
+  slug?: string
+  canonical_url?: string
+}
+
 export interface BridgeAnchorRect {
   x: number
   y: number
@@ -553,6 +572,7 @@ export type WebToNativeMessage =
   | NavOpenNewSessionMessage
   | NavOpenDeviceSettingsMessage
   | NavPairDeviceMessage
+  | NavOpenRouteMessage
   | UiConfirmMessage
   | UiMenuMessage
   | UiPromptMessage

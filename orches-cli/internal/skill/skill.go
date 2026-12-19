@@ -3,6 +3,7 @@ package skill
 import (
 	_ "embed"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -63,6 +64,62 @@ var Targets = []TargetDef{
 		SkillDir:      func(h string) string { return filepath.Join(h, ".config", "opencode", "skills", SkillName) },
 		AlwaysInstall: false,
 	},
+	{
+		ID:            "gemini",
+		Label:         "Gemini CLI & Antigravity (~/.gemini/skills)",
+		DetectDir:     func(h string) string { return filepath.Join(h, ".gemini") },
+		SkillDir:      func(h string) string { return filepath.Join(h, ".gemini", "skills", SkillName) },
+		AlwaysInstall: false,
+	},
+	{
+		ID:            "qwen",
+		Label:         "Qwen Code (~/.qwen/skills)",
+		DetectDir:     func(h string) string { return filepath.Join(h, ".qwen") },
+		SkillDir:      func(h string) string { return filepath.Join(h, ".qwen", "skills", SkillName) },
+		AlwaysInstall: false,
+	},
+	{
+		ID:            "workbuddy",
+		Label:         "WorkBuddy (~/.workbuddy/skills)",
+		DetectDir:     func(h string) string { return filepath.Join(h, ".workbuddy") },
+		SkillDir:      func(h string) string { return filepath.Join(h, ".workbuddy", "skills", SkillName) },
+		AlwaysInstall: false,
+	},
+	{
+		ID:            "codebuddy",
+		Label:         "CodeBuddy (~/.codebuddy/skills)",
+		DetectDir:     func(h string) string { return filepath.Join(h, ".codebuddy") },
+		SkillDir:      func(h string) string { return filepath.Join(h, ".codebuddy", "skills", SkillName) },
+		AlwaysInstall: false,
+	},
+	{
+		ID:            "pi",
+		Label:         "Pi (~/.pi/agent/skills)",
+		DetectDir:     func(h string) string { return filepath.Join(h, ".pi", "agent") },
+		SkillDir:      func(h string) string { return filepath.Join(h, ".pi", "agent", "skills", SkillName) },
+		AlwaysInstall: false,
+	},
+	{
+		ID:            "omp",
+		Label:         "Oh My Pi (~/.omp/agent/skills)",
+		DetectDir:     func(h string) string { return filepath.Join(h, ".omp") },
+		SkillDir:      func(h string) string { return filepath.Join(h, ".omp", "agent", "skills", SkillName) },
+		AlwaysInstall: false,
+	},
+	{
+		ID:            "kimi",
+		Label:         "Kimi Code (~/.kimi-code/skills)",
+		DetectDir:     func(h string) string { return filepath.Join(h, ".kimi-code") },
+		SkillDir:      func(h string) string { return filepath.Join(h, ".kimi-code", "skills", SkillName) },
+		AlwaysInstall: false,
+	},
+	{
+		ID:            "copilot",
+		Label:         "GitHub Copilot CLI (~/.copilot/skills)",
+		DetectDir:     func(h string) string { return filepath.Join(h, ".copilot") },
+		SkillDir:      func(h string) string { return filepath.Join(h, ".copilot", "skills", SkillName) },
+		AlwaysInstall: false,
+	},
 }
 
 type TargetStatus struct {
@@ -87,12 +144,42 @@ type InstallResult struct {
 	Entries   []InstallEntry `json:"entries"`
 }
 
-func readFileString(p string) (string, bool) {
-	b, err := os.ReadFile(p)
-	if err != nil {
-		return "", false
+type safeSkillFileCheck struct {
+	exists  bool
+	matches bool
+}
+
+// inspectSafeSkillFile checks ancestor safety, regular-file mode, and exact byte length
+// before reading so FIFOs, devices, symlinks, or oversized files never block or OOM.
+func inspectSafeSkillFile(trustedRoot, filePath, expectedContent string) safeSkillFileCheck {
+	if err := assertSafeDirectoryChain(trustedRoot, filepath.Dir(filePath)); err != nil {
+		return safeSkillFileCheck{}
 	}
-	return string(b), true
+	info, err := os.Lstat(filePath)
+	if err != nil {
+		return safeSkillFileCheck{}
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return safeSkillFileCheck{}
+	}
+	expectedLen := int64(len(expectedContent))
+	if info.Size() != expectedLen {
+		return safeSkillFileCheck{exists: true, matches: false}
+	}
+	f, err := os.Open(filePath)
+	if err != nil {
+		return safeSkillFileCheck{}
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() != expectedLen {
+		return safeSkillFileCheck{exists: err == nil && fi.Mode().IsRegular(), matches: false}
+	}
+	buf, err := io.ReadAll(io.LimitReader(f, expectedLen+1))
+	if err != nil || int64(len(buf)) != expectedLen {
+		return safeSkillFileCheck{exists: true, matches: false}
+	}
+	return safeSkillFileCheck{exists: true, matches: string(buf) == expectedContent}
 }
 
 func dirExists(p string) bool {
@@ -106,31 +193,125 @@ func Status(homeDir string) []TargetStatus {
 	for _, t := range Targets {
 		dir := t.SkillDir(home)
 		detected := t.AlwaysInstall || dirExists(t.DetectDir(home))
-		curSkill, hasSkill := readFileString(filepath.Join(dir, "SKILL.md"))
-		curTools, _ := readFileString(filepath.Join(dir, "references", "tools.md"))
+		skillCheck := inspectSafeSkillFile(home, filepath.Join(dir, "SKILL.md"), SkillMarkdown)
+		toolsCheck := inspectSafeSkillFile(home, filepath.Join(dir, "references", "tools.md"), ToolsMarkdown)
 		out = append(out, TargetStatus{
 			ID:        t.ID,
 			Label:     t.Label,
 			Dir:       dir,
 			Detected:  detected,
-			Installed: hasSkill,
-			UpToDate:  hasSkill && curSkill == SkillMarkdown && curTools == ToolsMarkdown,
+			Installed: skillCheck.exists,
+			UpToDate:  skillCheck.matches && toolsCheck.matches,
 		})
 	}
 	return out
 }
 
-func writeSkillDir(id, label, dir string, dryRun bool) (InstallEntry, error) {
+func assertSafeSkillPath(targetPath string, expectDir bool) error {
+	info, err := os.Lstat(targetPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to write through symbolic link: %s", targetPath)
+	}
+	if expectDir && !info.IsDir() {
+		return fmt.Errorf("expected directory at skill target path: %s", targetPath)
+	}
+	if !expectDir && !info.Mode().IsRegular() {
+		return fmt.Errorf("expected regular file at skill target path: %s", targetPath)
+	}
+	return nil
+}
+
+func assertSafeDirectoryChain(trustedRoot, targetDir string) error {
+	rootAbs, err := filepath.Abs(trustedRoot)
+	if err != nil {
+		rootAbs = trustedRoot
+	}
+	targetAbs, err := filepath.Abs(targetDir)
+	if err != nil {
+		targetAbs = targetDir
+	}
+	rel, err := filepath.Rel(rootAbs, targetAbs)
+	if err != nil || rel == "." || rel == "" || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+		if err := assertSafeSkillPath(filepath.Dir(targetAbs), true); err != nil {
+			return err
+		}
+		return assertSafeSkillPath(targetAbs, true)
+	}
+	cursor := rootAbs
+	for _, seg := range strings.Split(rel, string(filepath.Separator)) {
+		if seg == "" || seg == "." {
+			continue
+		}
+		cursor = filepath.Join(cursor, seg)
+		if err := assertSafeSkillPath(cursor, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeSkillFileAtomically(filePath string, content string) error {
+	if err := assertSafeSkillPath(filePath, false); err != nil {
+		return err
+	}
+	dir := filepath.Dir(filePath)
+	base := filepath.Base(filePath)
+	tmpFile, err := os.CreateTemp(dir, "."+base+".aa-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmpFile.WriteString(content); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Chmod(0o644); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, filePath); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+func writeSkillDir(id, label, dir, trustedRoot string, dryRun bool) (InstallEntry, error) {
 	skillFile := filepath.Join(dir, "SKILL.md")
 	refsDir := filepath.Join(dir, "references")
 	toolsFile := filepath.Join(refsDir, "tools.md")
 
-	prevSkill, hasSkill := readFileString(skillFile)
-	prevTools, hasTools := readFileString(toolsFile)
-	if hasSkill && prevSkill == SkillMarkdown && hasTools && prevTools == ToolsMarkdown {
+	if err := assertSafeDirectoryChain(trustedRoot, refsDir); err != nil {
+		return InstallEntry{}, err
+	}
+	if err := assertSafeSkillPath(skillFile, false); err != nil {
+		return InstallEntry{}, err
+	}
+	if err := assertSafeSkillPath(toolsFile, false); err != nil {
+		return InstallEntry{}, err
+	}
+
+	skillCheck := inspectSafeSkillFile(trustedRoot, skillFile, SkillMarkdown)
+	toolsCheck := inspectSafeSkillFile(trustedRoot, toolsFile, ToolsMarkdown)
+	if skillCheck.matches && toolsCheck.matches {
 		return InstallEntry{ID: id, Label: label, Dir: dir, Status: "unchanged"}, nil
 	}
-	existed := hasSkill || hasTools
+	existed := skillCheck.exists || toolsCheck.exists
 	if dryRun {
 		st := "would_install"
 		if existed {
@@ -141,10 +322,13 @@ func writeSkillDir(id, label, dir string, dryRun bool) (InstallEntry, error) {
 	if err := os.MkdirAll(refsDir, 0o755); err != nil {
 		return InstallEntry{}, err
 	}
-	if err := os.WriteFile(skillFile, []byte(SkillMarkdown), 0o644); err != nil {
+	if err := assertSafeDirectoryChain(trustedRoot, refsDir); err != nil {
 		return InstallEntry{}, err
 	}
-	if err := os.WriteFile(toolsFile, []byte(ToolsMarkdown), 0o644); err != nil {
+	if err := writeSkillFileAtomically(skillFile, SkillMarkdown); err != nil {
+		return InstallEntry{}, err
+	}
+	if err := writeSkillFileAtomically(toolsFile, ToolsMarkdown); err != nil {
 		return InstallEntry{}, err
 	}
 	st := "installed"
@@ -159,7 +343,7 @@ func Install(homeDir string, targetArgs []string, customDirs []string, dryRun bo
 	seen := map[string]bool{}
 	entries := make([]InstallEntry, 0)
 
-	addTarget := func(id, label, dir string) error {
+	addTarget := func(id, label, dir, trustedRoot string) error {
 		abs, err := filepath.Abs(dir)
 		if err != nil {
 			abs = dir
@@ -168,7 +352,7 @@ func Install(homeDir string, targetArgs []string, customDirs []string, dryRun bo
 			return nil
 		}
 		seen[abs] = true
-		entry, err := writeSkillDir(id, label, abs, dryRun)
+		entry, err := writeSkillDir(id, label, abs, trustedRoot, dryRun)
 		if err != nil {
 			return err
 		}
@@ -179,7 +363,7 @@ func Install(homeDir string, targetArgs []string, customDirs []string, dryRun bo
 	if len(targetArgs) == 0 && len(customDirs) == 0 {
 		for _, t := range Targets {
 			if t.AlwaysInstall || dirExists(t.DetectDir(home)) {
-				if err := addTarget(t.ID, t.Label, t.SkillDir(home)); err != nil {
+				if err := addTarget(t.ID, t.Label, t.SkillDir(home), home); err != nil {
 					return nil, err
 				}
 			}
@@ -193,7 +377,7 @@ func Install(homeDir string, targetArgs []string, customDirs []string, dryRun bo
 				}
 				if id == "all" {
 					for _, t := range Targets {
-						if err := addTarget(t.ID, t.Label, t.SkillDir(home)); err != nil {
+						if err := addTarget(t.ID, t.Label, t.SkillDir(home), home); err != nil {
 							return nil, err
 						}
 					}
@@ -207,9 +391,14 @@ func Install(homeDir string, targetArgs []string, customDirs []string, dryRun bo
 					}
 				}
 				if found == nil {
-					return nil, fmt.Errorf("unknown skill target %q (expected all, agents, claude, codex, cursor, or opencode)", id)
+					names := make([]string, 0, len(Targets)+1)
+					names = append(names, "all")
+					for _, t := range Targets {
+						names = append(names, t.ID)
+					}
+					return nil, fmt.Errorf("unknown skill target %q (expected %s)", id, strings.Join(names, ", "))
 				}
-				if err := addTarget(found.ID, found.Label, found.SkillDir(home)); err != nil {
+				if err := addTarget(found.ID, found.Label, found.SkillDir(home), home); err != nil {
 					return nil, err
 				}
 			}
@@ -219,7 +408,7 @@ func Install(homeDir string, targetArgs []string, customDirs []string, dryRun bo
 				continue
 			}
 			expanded := config.ExpandHome(d, home)
-			if err := addTarget("custom", expanded, expanded); err != nil {
+			if err := addTarget("custom", expanded, expanded, filepath.Dir(expanded)); err != nil {
 				return nil, err
 			}
 		}

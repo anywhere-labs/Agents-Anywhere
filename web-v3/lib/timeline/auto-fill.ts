@@ -7,8 +7,8 @@
  * genuinely filled and scrollable, with strict bounds against errors or non-advancing pages.
  */
 
-/** Minimum vertical overflow beyond `clientHeight` (exceeds both the 24px scroller threshold and 96px autoload margin). */
-export const MIN_SCROLLABLE_OVERFLOW_PX = 120
+/** Minimum vertical overflow beyond `clientHeight` so the initial viewport is genuinely filled & scrollable (> 1 page). */
+export const MIN_SCROLLABLE_OVERFLOW_PX = 240
 
 /** Safety ceiling on consecutive automatic fill fetches per session open to prevent runaway pagination. */
 export const MAX_AUTO_FILL_PAGES = 10
