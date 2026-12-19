@@ -34,7 +34,9 @@ jobs:
               return;
             }
 
-            const assoc = pr.author_association || "";
+            const { owner, repo } = context.repo;
+            const pull_number = pr.number;
+            let assoc = pr.author_association || "";
             const allowedAssociations = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
             const summaryPath = process.env.GITHUB_STEP_SUMMARY;
 
@@ -44,15 +46,57 @@ jobs:
               }
             };
 
-            if (allowedAssociations.has(assoc)) {
-              const msg = `Maintainer/member PR (${assoc}) — all repository paths permitted.`;
+            const headFullName = (pr.head?.repo?.full_name || "").toLowerCase();
+            const baseFullName = (pr.base?.repo?.full_name || "").toLowerCase();
+            const isSameRepoBranch = Boolean(headFullName && baseFullName && headFullName === baseFullName);
+
+            let isMember = allowedAssociations.has(assoc) || isSameRepoBranch;
+            let memberReason = allowedAssociations.has(assoc)
+              ? `author_association=${assoc}`
+              : isSameRepoBranch
+                ? `same-repo branch (${pr.head.repo.full_name})`
+                : "";
+
+            // GitHub webhook payloads can report private org members as CONTRIBUTOR;
+            // re-check via REST API (pulls.get + collaborator permission) without failing open on fork tokens.
+            if (!isMember) {
+              try {
+                const { data: freshPr } = await github.rest.pulls.get({ owner, repo, pull_number });
+                if (freshPr?.author_association && allowedAssociations.has(freshPr.author_association)) {
+                  assoc = freshPr.author_association;
+                  isMember = true;
+                  memberReason = `pulls.get author_association=${assoc}`;
+                }
+              } catch (err) {
+                core.info(`pulls.get lookup skipped: ${err?.status || err?.message || err}`);
+              }
+            }
+
+            if (!isMember && pr.user?.login) {
+              try {
+                const { data: perm } = await github.rest.repos.getCollaboratorPermissionLevel({
+                  owner,
+                  repo,
+                  username: pr.user.login,
+                });
+                const allowedPerms = new Set(["admin", "write"]);
+                const allowedRoles = new Set(["admin", "maintain", "write"]);
+                if (allowedPerms.has(perm?.permission) || allowedRoles.has(perm?.role_name)) {
+                  isMember = true;
+                  memberReason = `collaborator permission=${perm.permission || perm.role_name}`;
+                }
+              } catch (err) {
+                core.info(`collaborator permission lookup unavailable (${err?.status || "restricted"}); enforcing alpha/** boundary.`);
+              }
+            }
+
+            if (isMember) {
+              const msg = `Maintainer/member PR (${memberReason}) — all repository paths permitted.`;
               core.info(msg);
               writeSummary(`### Alpha PR Gate — Passed\n\n${msg}`);
               return;
             }
 
-            const { owner, repo } = context.repo;
-            const pull_number = pr.number;
             const files = await github.paginate(github.rest.pulls.listFiles, {
               owner,
               repo,
