@@ -60,7 +60,7 @@
                 <data
                     android:host="auth"
                     android:pathPrefix="/callback"
-                    android:scheme="agents-anywhere" />
+                    android:scheme="${AA_URL_SCHEME}" />
             </intent-filter>
             <!-- LAN / VPN direct pairing URI deep link (aa-lan://v1?id=...&pk=...&p=...&h=...) -->
             <intent-filter>
@@ -79,7 +79,7 @@
                 <data
                     android:host="share"
                     android:pathPrefix="/accept"
-                    android:scheme="agents-anywhere" />
+                    android:scheme="${AA_URL_SCHEME}" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

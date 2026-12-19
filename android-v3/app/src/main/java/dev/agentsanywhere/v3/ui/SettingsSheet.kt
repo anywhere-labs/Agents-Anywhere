@@ -49,6 +49,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.agentsanywhere.v3.AppState
 import dev.agentsanywhere.v3.BuildConfig
+import dev.agentsanywhere.v3.core.AppChannelConfig
 import dev.agentsanywhere.v3.bridge.NativeWebViewBridge
 import dev.agentsanywhere.v3.core.auth.AuthState
 import dev.agentsanywhere.v3.core.auth.DriveQuotaResponse
@@ -763,7 +764,11 @@ private fun SettingsRootPage(
         }
 
         UIKitText(
-            "Agents Anywhere · ${BuildConfig.VERSION_NAME}",
+            if (AppChannelConfig.current.isAlpha) {
+                "${AppChannelConfig.current.appName} · ${BuildConfig.VERSION_NAME}\nAlpha 测试版 · 数据与正式版隔离保存"
+            } else {
+                "${AppChannelConfig.current.appName} · ${BuildConfig.VERSION_NAME}"
+            },
             font = UIKitFonts.footnote,
             color = c.secondaryLabel,
             tabularNums = true,
@@ -1935,11 +1940,38 @@ private fun SettingsAboutPage(
         ) {
             AAWordmark(fontSize = 30f)
             UIKitText(
-                "版本 ${BuildConfig.VERSION_NAME} · Android v3",
+                if (AppChannelConfig.current.isAlpha) {
+                    "版本 ${BuildConfig.VERSION_NAME} · Android v3 · Alpha"
+                } else {
+                    "版本 ${BuildConfig.VERSION_NAME} · Android v3"
+                },
                 font = UIKitFonts.footnote,
                 color = c.secondaryLabel,
                 tabularNums = true,
             )
+        }
+
+        if (AppChannelConfig.current.isAlpha) {
+            GroupedSection(header = "Alpha 测试通道") {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    UIKitText(
+                        AppChannelConfig.current.appName,
+                        font = UIKitFonts.subheadline,
+                        weight = 600,
+                        color = c.label,
+                    )
+                    UIKitText(
+                        "你正在使用独立安装的 Alpha 测试版，用于提前体验新功能。数据与正式版隔离保存，稳定性可能不如正式版。",
+                        font = UIKitFonts.footnote,
+                        color = c.secondaryLabel,
+                    )
+                }
+            }
         }
 
         GroupedSection(header = "软件更新") {
@@ -2129,16 +2161,18 @@ private fun SettingsAboutPage(
                 onCheckedChange = { state.updateAutoDownload(it) },
             )
 
-            GroupedDivider(indent = 16.dp)
+            if (!AppChannelConfig.current.isAlpha) {
+                GroupedDivider(indent = 16.dp)
 
-            GroupedToggleRow(
-                title = "接收预览版更新",
-                subtitle = "抢先体验测试版新功能，稳定性可能不如正式版",
-                checked = update.allowPrerelease,
-                enabled = update.status != AppUpdateStatus.VERIFYING &&
-                    update.status != AppUpdateStatus.INSTALLING,
-                onCheckedChange = { state.updateAllowPrerelease(it) },
-            )
+                GroupedToggleRow(
+                    title = "接收预览版更新",
+                    subtitle = "抢先体验测试版新功能，稳定性可能不如正式版",
+                    checked = update.allowPrerelease,
+                    enabled = update.status != AppUpdateStatus.VERIFYING &&
+                        update.status != AppUpdateStatus.INSTALLING,
+                    onCheckedChange = { state.updateAllowPrerelease(it) },
+                )
+            }
         }
 
         GroupedSection(

@@ -27,6 +27,7 @@ class MainActivity : ComponentActivity() {
     private var debugOptions by mutableStateOf(DebugLaunchOptions())
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        App.configureChannelIdentity()
         val splash = installSplashScreen()
         super.onCreate(savedInstanceState)
 

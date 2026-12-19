@@ -24,6 +24,12 @@ import {
 } from "meshcall";
 import type { RunningServer } from "meshcall";
 
+import {
+  getChannelProfile,
+  resolveChannel,
+  type AppChannel,
+  type ChannelIdentity,
+} from "../common/channel.js";
 import { isPlaceholderDeviceName, resolveOnlineDeviceName } from "../common/device-name.js";
 import {
   clearSystemProxyCache,
@@ -38,12 +44,11 @@ import {
   bareOriginControlFallback,
   canonicalizeServerUrl,
   computeProfileId,
-  DEFAULT_CLOUD_SERVER_URL,
   normalizeCliServerUrl,
   resolveDataDir,
 } from "../common/paths.js";
 import { devicePlatform } from "../runtime/device/device-ops.js";
-import { DEFAULT_LOCAL_MCP_PORT, LocalMcpHttpServer } from "../runtime/mcp/local-mcp-server.js";
+import { LocalMcpHttpServer } from "../runtime/mcp/local-mcp-server.js";
 import { TerminalManager } from "../runtime/terminal/terminal-manager.js";
 import { PreviewManager, type FrpcRunner } from "../runtime/preview/preview-manager.js";
 import { AGENT_CATALOG } from "../runtime/agents/agent-catalog.js";
@@ -146,7 +151,6 @@ import {
   LanRouterHost,
   parseEndpointString,
   dedupeEndpoints,
-  DEFAULT_LAN_PORT,
   type LanBindMode,
   type LanDiscoveredDevice,
   type LanEndpointSpec,
@@ -173,6 +177,7 @@ const NOTIFY_PUSH_TIMEOUT_MS = 5_000;
 
 export interface ConnectorHostOptions {
   dataDir: string;
+  channel?: AppChannel;
   mode?: LockHostMode;
   connectorVersion?: string;
   host?: string;
@@ -330,6 +335,8 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 
 export class ConnectorHost implements LocalAdminController, DeviceAdminController {
   readonly options: ConnectorHostOptions;
+  readonly channel: AppChannel;
+  readonly #channelProfile: ChannelIdentity;
   readonly dataDir: string;
   readonly hostMode: LockHostMode;
   readonly connectorVersion: string;
@@ -410,6 +417,8 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
 
   constructor(options: ConnectorHostOptions) {
     this.options = options;
+    this.channel = resolveChannel(options.channel ? { channel: options.channel } : undefined);
+    this.#channelProfile = getChannelProfile(this.channel);
     this.dataDir = options.dataDir;
     this.hostMode = options.mode ?? "cli";
     this.connectorVersion = options.connectorVersion ?? CONNECTOR_VERSION;
@@ -601,6 +610,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           getSelfLanDeviceId: () => this.#stateDb.getOrCreateLanIdentity().deviceId,
           getSelfDeviceName: () => this.#activeDeviceName(),
           getDefaultClientLabel: () => this.#activeDeviceName(),
+          defaultPort: this.#channelProfile.defaultLanPort,
           onPeerChanged: () => {
             this.#deviceService?.notifySettingsChanged();
             this.#emitStatus();
@@ -651,7 +661,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         });
         await this.#syncLocalMcpServer();
         checkNotStopped();
-        if (this.#stateDb.getLanSettings().enabled) {
+        if (this.#stateDb.getLanSettings(this.#channelProfile.defaultLanPort).enabled) {
           await this.#startLanRuntime().catch((err) => {
             this.#lanLastError = err instanceof Error ? err.message : String(err);
             this.#log("warn", "LAN service failed to start on boot", { error: this.#lanLastError });
@@ -844,6 +854,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       },
       lanPeers: this.#lanPeers,
       getLanEndpoints: () => this.#advertisedLanEndpoints(),
+      getOrchesInstallerOptions: () => ({ channel: this.channel }),
       ...(this.#serviceFetch ? { fetchImpl: this.#serviceFetch } : {}),
     });
     this.#deviceService = device;
@@ -956,7 +967,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       const parsed = Number.parseInt(rawEnv, 10);
       if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 65535) return parsed;
     }
-    return DEFAULT_LOCAL_MCP_PORT;
+    return this.#channelProfile.defaultLocalMcpPort;
   }
 
   async #syncLocalMcpServer(): Promise<void> {
@@ -971,11 +982,12 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   #buildLocalMcpConfig(): LocalAdminLocalMcpConfig {
     const allowLocalMcp = this.#effectiveAllowLocalMcp();
     const mode = this.#activeProfile()?.binding?.mode ?? null;
-    const defaultDir = resolveDataDir();
-    const extraDirArgs = path.resolve(this.dataDir) !== path.resolve(defaultDir) ? ["--data-dir", this.dataDir] : [];
+    const releaseDefaultDir = resolveDataDir(undefined, {}, { channel: "release" });
+    const extraDirArgs =
+      path.resolve(this.dataDir) !== path.resolve(releaseDefaultDir) ? ["--data-dir", this.dataDir] : [];
     const argvEntry = process.argv[1] ? path.resolve(process.argv[1]) : "";
     const hasScriptEntry = /\.(?:[cm]?js)$/i.test(argvEntry);
-    const stdioCommand = hasScriptEntry ? process.execPath : "anywhere-cli";
+    const stdioCommand = hasScriptEntry ? process.execPath : this.#channelProfile.cliCommandNames[1];
     const stdioArgs = hasScriptEntry
       ? [argvEntry, "mcp", "serve", ...extraDirArgs]
       : ["mcp", "serve", ...extraDirArgs];
@@ -1257,7 +1269,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           : (this.#activeProfile()?.serverUrl ||
               this.options.defaultServerUrl ||
               process.env.AA_SERVER_URL?.trim() ||
-              DEFAULT_CLOUD_SERVER_URL);
+              this.#channelProfile.defaultCloudServerUrl);
       let serverUrl = normalizeCliServerUrl(rawServer);
       if (serverUrl === "") {
         throw new InvalidArgumentError("server_url is required (no active profile or default server configured)", {
@@ -2468,14 +2480,14 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   // ── LAN service & outbound LAN/VPN peers (independent of cloud profiles) ───────────────────────────────────────
 
   #advertisedLanEndpoints(portOverride?: number): LanEndpointSpec[] {
-    const port = portOverride ?? this.#lanGateway?.port ?? this.#stateDb.getLanSettings().port;
+    const settings = this.#stateDb.getLanSettings(this.#channelProfile.defaultLanPort);
+    const port = portOverride ?? this.#lanGateway?.port ?? settings.port;
     if (!port || port <= 0) return [];
-    const settings = this.#stateDb.getLanSettings();
     return buildAdvertisedEndpoints(settings, port, inspectNetworkInterfaces());
   }
 
   #resolveLanBindHosts(): string[] {
-    const settings = this.#stateDb.getLanSettings();
+    const settings = this.#stateDb.getLanSettings(this.#channelProfile.defaultLanPort);
     if (settings.bindMode !== "selected" || settings.selectedInterfaces.length === 0) {
       return ["0.0.0.0"];
     }
@@ -2494,7 +2506,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
 
   async #startLanRuntime(): Promise<void> {
     if (this.#lanGateway?.isRunning) return;
-    const settings = this.#stateDb.getLanSettings();
+    const settings = this.#stateDb.getLanSettings(this.#channelProfile.defaultLanPort);
     const identity = this.#stateDb.getOrCreateLanIdentity();
 
     const lanRouter = new LanRouterHost({
@@ -2540,6 +2552,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         getPlatform: () => devicePlatform(),
         getConnectorVersion: () => this.connectorVersion,
         getEndpoints: (actualPort) => this.#advertisedLanEndpoints(actualPort),
+        defaultPort: this.#channelProfile.defaultLanPort,
         onClientPaired: () => {
           this.#emitStatus();
         },
@@ -2561,6 +2574,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
 
       if (settings.mdnsEnabled && !this.options.lanOptions?.disableMdns) {
         const mdns = new LanMdnsAdvertiser({
+          serviceType: this.#channelProfile.lanMdnsServiceType,
           getDescriptor: () => {
             const activePort = this.#lanGateway?.port;
             if (!activePort) return null;
@@ -2620,11 +2634,11 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   }
 
   getLanStatus(): LanStatus {
-    const settings = this.#stateDb.getLanSettings();
+    const settings = this.#stateDb.getLanSettings(this.#channelProfile.defaultLanPort);
     const identity = this.#stateDb.getOrCreateLanIdentity();
     const interfaces = inspectNetworkInterfaces();
     const actualPort = this.#lanGateway?.port ?? null;
-    const effectivePort = actualPort ?? (settings.port > 0 ? settings.port : DEFAULT_LAN_PORT);
+    const effectivePort = actualPort ?? (settings.port > 0 ? settings.port : this.#channelProfile.defaultLanPort);
     const endpoints = buildAdvertisedEndpoints(settings, effectivePort, interfaces);
     return {
       enabled: settings.enabled,
@@ -2660,8 +2674,8 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     allowBeingRelayed?: boolean;
   }): Promise<LanStatus> {
     return this.#exclusive(async () => {
-      const prev = this.#stateDb.getLanSettings();
-      const next = this.#stateDb.updateLanSettings(patch);
+      const prev = this.#stateDb.getLanSettings(this.#channelProfile.defaultLanPort);
+      const next = this.#stateDb.updateLanSettings(patch, this.#channelProfile.defaultLanPort);
       const needsRestart =
         prev.port !== next.port ||
         prev.bindMode !== next.bindMode ||
@@ -2677,6 +2691,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         if (next.mdnsEnabled && !this.options.lanOptions?.disableMdns) {
           await this.#lanMdns?.stop().catch(() => undefined);
           const mdns = new LanMdnsAdvertiser({
+            serviceType: this.#channelProfile.lanMdnsServiceType,
             getDescriptor: () => {
               const activePort = this.#lanGateway?.port;
               if (!activePort) return null;
@@ -2775,6 +2790,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       : await discoverLanDevicesViaMdns({
           timeoutMs: input.timeoutMs,
           excludeDeviceIds: selfIds,
+          serviceType: this.#channelProfile.lanMdnsServiceType,
         });
 
     const knownIds = new Set<string>(input.knownDeviceIds ?? []);
@@ -2844,7 +2860,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       const nonCustom = existing.endpoints.filter((e) => e.kind !== "custom");
       const custom: LanEndpointSpec[] = [];
       for (const raw of input.customEndpoints) {
-        const parsed = parseEndpointString(raw, DEFAULT_LAN_PORT, "custom");
+        const parsed = parseEndpointString(raw, this.#channelProfile.defaultLanPort, "custom");
         if (parsed) custom.push({ ...parsed, kind: "custom", label: "Custom" });
       }
       nextEndpoints = dedupeEndpoints([...custom, ...nonCustom]);

@@ -45,7 +45,7 @@ final class LanBonjourBrowser: NSObject {
         isSearching = true
 
         let descriptor = NWBrowser.Descriptor.bonjourWithTXTRecord(
-            type: "_agents-anywhere._tcp",
+            type: AppChannelConfig.current.lanBonjourServiceType,
             domain: nil
         )
         let params = NWParameters()

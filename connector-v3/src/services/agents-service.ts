@@ -85,7 +85,7 @@ import {
   type RunAgentSignOutOptions,
 } from "../runtime/agents/agent-auth.js";
 import {
-  MANAGED_TOOLS_CATALOG_FOLDERS,
+  managedToolsCatalogFolders,
   parseCatalogNpmCommand,
   runManagedNpmInstall,
   type ManagedNpmInstallResult,
@@ -2217,7 +2217,7 @@ export class AgentsService {
           this.stateDb.getAgentConfig(agent_id)?.command ??
           scan.find((e) => e.agent_id === agent_id)?.program ??
           findProgram(catalogAgent.programs, {
-            folders: [...(catalogAgent.folders ?? []), ...MANAGED_TOOLS_CATALOG_FOLDERS],
+            folders: [...(catalogAgent.folders ?? []), ...managedToolsCatalogFolders()],
           }) ??
           catalogAgent.programs[0] ??
           agent_id;

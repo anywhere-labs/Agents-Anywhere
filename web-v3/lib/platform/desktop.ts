@@ -446,6 +446,9 @@ export interface DesktopNotificationPayload {
 export interface DesktopBridge {
   readonly version: string
   readonly platform: "darwin" | "win32" | "linux" | string
+  readonly channel?: "release" | "alpha"
+  readonly appName?: string
+  readonly deepLinkScheme?: string
   readonly secureStore: {
     available(): Promise<boolean>
     get(key: string): Promise<string | null>

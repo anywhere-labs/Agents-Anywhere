@@ -5,8 +5,13 @@
  * Kept Electron-free so all selection and security invariants can be unit-tested directly.
  */
 
+import type { DesktopChannel } from "./channel.js";
 import { htmlToMarkdown } from "./release-notes.js";
-import { compareUpdateVersions, isPrereleaseVersion } from "./update-version.js";
+import {
+  compareUpdateVersions,
+  isPrereleaseVersion,
+  prereleaseChannelOf,
+} from "./update-version.js";
 
 export type UpdateCandidateChannel = "stable" | "prerelease";
 
@@ -54,10 +59,20 @@ export function candidateChannelOf(version: string): UpdateCandidateChannel {
   return isPrereleaseVersion(version) ? "prerelease" : "stable";
 }
 
-export function isVersionEligibleForChannel(version: string, allowPrerelease: boolean): boolean {
+export function isVersionEligibleForChannel(
+  version: string,
+  allowPrerelease: boolean,
+  currentChannel: DesktopChannel = "release",
+): boolean {
   const trimmed = version.trim();
   if (!trimmed) return false;
   if (compareUpdateVersions(trimmed, "0.0.0") === null) return false;
+  const prereleaseChannel = prereleaseChannelOf(trimmed);
+  if (currentChannel === "alpha") {
+    return prereleaseChannel === "alpha";
+  }
+  // Release channel (Stable / Beta) must never cross over into isolated Alpha builds.
+  if (prereleaseChannel === "alpha") return false;
   return allowPrerelease || !isPrereleaseVersion(trimmed);
 }
 
@@ -71,9 +86,13 @@ export function isUpdateCandidateEligible(
     currentVersion: string;
     bundledServerVersion: string;
     allowPrerelease: boolean;
+    currentChannel?: DesktopChannel;
   },
 ): boolean {
-  if (!isVersionEligibleForChannel(candidate.version, options.allowPrerelease)) {
+  const effectiveChannel: DesktopChannel =
+    options.currentChannel ??
+    (prereleaseChannelOf(options.currentVersion) === "alpha" ? "alpha" : "release");
+  if (!isVersionEligibleForChannel(candidate.version, options.allowPrerelease, effectiveChannel)) {
     return false;
   }
   if (compareUpdateVersions(candidate.version, options.currentVersion) !== 1) {

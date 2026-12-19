@@ -30,6 +30,8 @@ const FORBIDDEN_OAUTH_REDIRECT_SCHEMES = new Set([
 ])
 
 const ALLOWED_NATIVE_OAUTH_REDIRECT_SCHEMES = new Set([
+  "agents-anywhere",
+  "agents-anywhere-alpha",
   "cursor",
   "vscode",
   "vscode-insiders",

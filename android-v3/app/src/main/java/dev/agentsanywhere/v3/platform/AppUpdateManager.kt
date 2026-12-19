@@ -36,7 +36,7 @@ object AppUpdateManager {
     private const val TAG = "AAv3Update"
     private const val UPDATES_SUBDIR = "updates"
     private const val STALE_APK_AGE_MS = 7L * 24L * 60L * 60L * 1000L
-    private val APK_VERSION_REGEX = Regex("""^AgentsAnywhere-(.+)-android\.apk$""", RegexOption.IGNORE_CASE)
+    private val APK_VERSION_REGEX = Regex("""^AgentsAnywhere(?:Alpha)?-(.+)-android\.apk$""", RegexOption.IGNORE_CASE)
 
     fun detectInstallChannel(context: Context): InstallSourceClassification {
         return try {

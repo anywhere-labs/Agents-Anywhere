@@ -3,6 +3,7 @@ import { installSqliteWarningFilter } from "./common/warnings.js";
 installSqliteWarningFilter();
 
 export * from "./common/caller.js";
+export * from "./common/channel.js";
 export * from "./common/crockford.js";
 export * from "./common/fractional-index.js";
 export * from "./common/network-proxy.js";

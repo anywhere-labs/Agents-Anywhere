@@ -34,8 +34,8 @@ import {
 } from "./crypto.js";
 import { lanHttpJsonRequest, probeLanEndpoints } from "./prober.js";
 import {
-  DEFAULT_LAN_PORT,
   LAN_HOP_METADATA_KEY,
+  resolveDefaultLanPort,
   type LanClientIdentity,
   type LanEndpointSpec,
   type LanHelloPayload,
@@ -85,6 +85,7 @@ export interface LanPeerPoolOptions {
   getSelfLanDeviceId: () => string;
   getSelfDeviceName: () => string;
   getDefaultClientLabel: () => string;
+  defaultPort?: number;
   onPeerChanged?: (peerDeviceId: string) => void;
   onLog?: (level: "info" | "warn", msg: string, fields?: Record<string, unknown>) => void;
 }
@@ -241,8 +242,9 @@ export class LanPeerPool {
     error: string | null;
   }> {
     const parsed: LanEndpointSpec[] = [];
+    const defaultPort = this.options.defaultPort ?? resolveDefaultLanPort();
     for (const raw of input.endpoints) {
-      const ep = parseEndpointString(raw, DEFAULT_LAN_PORT, "custom");
+      const ep = parseEndpointString(raw, defaultPort, "custom");
       if (ep) parsed.push(ep);
     }
     if (parsed.length === 0) {
@@ -284,8 +286,9 @@ export class LanPeerPool {
     }
 
     if (input.endpoints && input.endpoints.length > 0) {
+      const defaultPort = this.options.defaultPort ?? resolveDefaultLanPort();
       for (const raw of input.endpoints) {
-        const parsed = parseEndpointString(raw, DEFAULT_LAN_PORT, "custom");
+        const parsed = parseEndpointString(raw, defaultPort, "custom");
         if (parsed) endpoints.push(parsed);
       }
     }

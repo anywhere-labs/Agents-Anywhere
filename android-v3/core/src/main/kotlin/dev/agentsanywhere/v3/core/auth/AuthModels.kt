@@ -281,7 +281,7 @@ object ShareInviteLinkParser {
         val host = uri.host?.lowercase().orEmpty()
         val path = uri.path.orEmpty()
         val isHttpShare = (scheme == "https" || scheme == "http") && path.contains("/share/accept")
-        val isAppShare = scheme == "agents-anywhere" && (
+        val isAppShare = dev.agentsanywhere.v3.core.AppChannelConfig.current.acceptsUrlScheme(scheme) && (
             (host == "share" && path.startsWith("/accept")) || path.contains("/share/accept")
             )
         if (!isHttpShare && !isAppShare) return null

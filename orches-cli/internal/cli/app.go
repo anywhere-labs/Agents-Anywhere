@@ -47,6 +47,7 @@ type IO struct {
 // App holds per-invocation state.
 type App struct {
 	io       IO
+	channel  string
 	dataDir  string
 	homeDir  string
 	isJSON   bool
@@ -84,17 +85,25 @@ func Run(ctx context.Context, argv []string, ioCfg IO) int {
 	}
 	a.isJSON = p.has("json")
 	a.isRaw = p.has("raw")
+	a.channel = config.ResolveChannel(p.has("alpha"), func(key string) (string, bool) {
+		v := ioCfg.EnvLookup(key)
+		if strings.TrimSpace(v) == "" {
+			return "", false
+		}
+		return v, true
+	})
 
+	cmdName := config.CommandName(a.channel)
 	if p.has("version") && len(p.positionals) == 0 {
 		if a.isJSON {
 			return a.emitJSON("", "", map[string]any{"version": version.Version, "runtime": "go"})
 		}
-		a.writeOut(fmt.Sprintf("orches %s\n", version.Version))
+		a.writeOut(fmt.Sprintf("%s %s\n", cmdName, version.Version))
 		return mcp.ExitOK
 	}
 
 	if len(p.positionals) == 0 || (p.has("help") && len(p.positionals) == 0) {
-		a.writeOut(mainHelpText())
+		a.writeOut(mainHelpText(a.channel))
 		return mcp.ExitOK
 	}
 
@@ -102,11 +111,11 @@ func Run(ctx context.Context, argv []string, ioCfg IO) int {
 	rest := p.positionals[1:]
 
 	if p.has("help") {
-		if txt := commandHelpText(cmd); txt != "" {
+		if txt := commandHelpText(cmd, a.channel); txt != "" {
 			a.writeOut(txt)
 			return mcp.ExitOK
 		}
-		a.writeOut(mainHelpText())
+		a.writeOut(mainHelpText(a.channel))
 		return mcp.ExitOK
 	}
 
@@ -114,12 +123,12 @@ func Run(ctx context.Context, argv []string, ioCfg IO) int {
 		if a.isJSON {
 			return a.emitJSON("", "", map[string]any{"version": version.Version, "runtime": "go"})
 		}
-		a.writeOut(fmt.Sprintf("orches %s\n", version.Version))
+		a.writeOut(fmt.Sprintf("%s %s\n", cmdName, version.Version))
 		return mcp.ExitOK
 	}
 
 	dataDirFlag, _ := p.lastVal("data-dir")
-	a.dataDir = config.ResolveDataDir(dataDirFlag, ioCfg.EnvLookup, homeDir)
+	a.dataDir = config.ResolveDataDirForChannel(dataDirFlag, a.channel, ioCfg.EnvLookup, homeDir)
 
 	if p.has("local") && p.has("cloud") {
 		return a.fail(newUsageError("Cannot pass both --local and --cloud.", ""))
@@ -188,9 +197,9 @@ func Run(ctx context.Context, argv []string, ioCfg IO) int {
 		return a.cmdCall(ctx, p, rest)
 	default:
 		sug := format.SuggestCommand(cmd, topLevelCommands)
-		hint := "Run 'orches --help' to see available commands."
+		hint := fmt.Sprintf("Run '%s --help' to see available commands.", cmdName)
 		if sug != "" {
-			hint = fmt.Sprintf("Did you mean 'orches %s'?", sug)
+			hint = fmt.Sprintf("Did you mean '%s %s'?", cmdName, sug)
 		}
 		return a.fail(newUsageError("Unknown command: "+cmd, hint))
 	}
@@ -328,11 +337,14 @@ func (a *App) cmdLogin(ctx context.Context, p *parsedArgs) int {
 	disc := config.ReadLocalAdminDiscovery(a.dataDir)
 	admin := mcp.NewLocalAdminHTTP(disc, a.io.HTTPClient)
 	if admin == nil {
+		cmdName := config.CommandName(a.channel)
+		cliName := config.ConnectorCommandName(a.channel)
+		appName := config.AppDisplayName(a.channel)
 		return a.fail(&mcp.ClientError{
 			Code:     "connector_not_running",
-			Message:  "Local Connector is not running, so 'orches login' cannot start device sign-in.",
+			Message:  fmt.Sprintf("Local Connector is not running, so '%s login' cannot start device sign-in.", cmdName),
 			ExitCode: mcp.ExitAuth,
-			Hint:     "Start Agents Anywhere Desktop or run 'anywhere-cli login --access-level full'.",
+			Hint:     fmt.Sprintf("Start %s Desktop or run '%s login --access-level full'.", appName, cliName),
 		})
 	}
 	serverURL, _ := p.lastVal("server")
@@ -387,8 +399,9 @@ func (a *App) cmdLogin(ctx context.Context, p *parsedArgs) int {
 					who = poll.User.Name
 				}
 			}
-			fmt.Fprintf(a.io.Stdout, "Signed in as %s (%s access).\nNext: `orches status` or `orches devices`.\n",
-				a.style.Green(who), poll.AccessLevel)
+			cmdName := config.CommandName(a.channel)
+			fmt.Fprintf(a.io.Stdout, "Signed in as %s (%s access).\nNext: `%s status` or `%s devices`.\n",
+				a.style.Green(who), poll.AccessLevel, cmdName, cmdName)
 			return mcp.ExitOK
 		}
 		if poll.State == "expired" || poll.State == "denied" || poll.State == "cancelled" || poll.State == "failed" {
@@ -436,11 +449,13 @@ func (a *App) cmdLogout(ctx context.Context, p *parsedArgs) int {
 	disc := config.ReadLocalAdminDiscovery(a.dataDir)
 	admin := mcp.NewLocalAdminHTTP(disc, a.io.HTTPClient)
 	if admin == nil {
+		cmdName := config.CommandName(a.channel)
+		appName := config.AppDisplayName(a.channel)
 		return a.fail(&mcp.ClientError{
 			Code:     "connector_not_running",
 			Message:  "Cleared MCP cache, but Local Connector is not running to complete full sign-out.",
 			ExitCode: mcp.ExitAuth,
-			Hint:     "Run 'orches logout --cache-only' or sign out via Agents Anywhere Desktop.",
+			Hint:     fmt.Sprintf("Run '%s logout --cache-only' or sign out via %s Desktop.", cmdName, appName),
 		})
 	}
 	res, err := admin.Logout(ctx, p.has("unbind"))
@@ -630,13 +645,16 @@ func nilOrString(s string) any {
 	return s
 }
 
-func mainHelpText() string {
-	return fmt.Sprintf(`orches v%s — Native Go Agents Anywhere Orchestration CLI
+func mainHelpText(channel string) string {
+	cmdName := config.CommandName(channel)
+	appName := config.AppDisplayName(channel)
+	dotDir := config.DotDirName(channel)
+	return fmt.Sprintf(`%s v%s — Native Go %s Orchestration CLI
 
-Usage: orches [global flags] <command> [args...]
+Usage: %s [global flags] <command> [args...]
 
 Output:
-  By default, orches emits compact Natural Language summaries with exact inline
+  By default, %s emits compact Natural Language summaries with exact inline
   IDs/paths and actionable Next: commands (optimized for both agents and humans).
   Pass --json (-j) for strict machine-readable JSON.
 
@@ -645,11 +663,12 @@ Global flags:
   -r, --raw                Raw text output (files read / term read)
   --cloud                  Force Cloud /mcp (cross-device; requires full login)
   --local                  Force Local Connector MCP (127.0.0.1 loopback)
-  --data-dir <dir>         Override Connector data directory (~/.agents-anywhere/connector-v3)
+  --data-dir <dir>         Override Connector data directory (~/%s/connector-v3)
+  --alpha                  Use the isolated Alpha channel (~/.agents-anywhere-alpha/connector-v3)
   --scopes <s1,s2,...>     Override Cloud MCP scopes
   --endpoint <url>         Direct MCP endpoint override (pair with --token)
   -v, --version            Print version
-  -h, --help               Show help (also per subcommand: 'orches sessions --help')
+  -h, --help               Show help (also per subcommand: '%s sessions --help')
 
 Setup & Account:
   status [--no-probe]           Show active mode, account, local fast-path & tool count
@@ -670,10 +689,12 @@ Orchestration Commands:
   term <ls|open|read|write|close>                    Manage persistent PTY terminals
   tools [tool_name]             List MCP tools or inspect a tool's parameters
   call <tool> [json|k=v]        Invoke any MCP tool directly
-`, version.Version)
+`, cmdName, version.Version, appName, cmdName, cmdName, dotDir, cmdName)
 }
 
-func commandHelpText(cmd string) string {
+func commandHelpText(cmd string, channel string) string {
+	cmdName := config.CommandName(channel)
+	dotDir := config.DotDirName(channel)
 	switch cmd {
 	case "sessions":
 		return `Usage: orches sessions <subcommand> [args...]
@@ -742,8 +763,10 @@ Subcommands:
 		return `Usage: orches tools [tool_name] [--schema] [--json]
 `
 	case "use":
-		return `Usage: orches use [<device_name_or_id> | --clear]
-`
+		return fmt.Sprintf(`Usage: %s use [<device_name_or_id> | --clear]
+
+Show, set, or clear the default device saved in ~/%s/connector-v3/orches-config.json.
+`, cmdName, dotDir)
 	default:
 		return ""
 	}

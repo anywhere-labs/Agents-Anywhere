@@ -196,6 +196,7 @@ export function fetchAuthConfig(serverUrl: string): Promise<AuthConfigResponse> 
 
 export interface ServerHealthResponse {
   status?: string
+  channel?: "release" | "alpha"
   previews_enabled?: boolean
 }
 

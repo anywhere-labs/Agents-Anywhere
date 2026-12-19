@@ -28,7 +28,11 @@ import {
 import { DEFAULT_PROXY_CONFIG, type ProxyConfig } from "../../common/network-proxy.js";
 import { resolveScratchDir } from "../../common/paths.js";
 import { probeDshBridgeInstallation, resolveEffectiveDshBridgeHome } from "./dsh-bridge.js";
-import { isManagedToolsPath, MANAGED_RUNTIME_BIN_CATALOG_FOLDER, MANAGED_TOOLS_CATALOG_FOLDERS } from "./managed-npm.js";
+import {
+  isManagedToolsPath,
+  managedRuntimeBinCatalogFolder,
+  managedToolsCatalogFolders,
+} from "./managed-npm.js";
 import { probeWorkBuddyInstallation } from "./workbuddy/index.js";
 
 export type AgentPlatform = "macos" | "linux" | "windows";
@@ -183,7 +187,12 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
     programs: ["workbuddy"],
     native: "workbuddy",
     supportsArgs: false,
-    scratchDirs: ["~/WorkBuddy", "~/.workbuddy", "~/.agents-anywhere/workbuddy-placeholder"],
+    scratchDirs: [
+      "~/WorkBuddy",
+      "~/.workbuddy",
+      "~/.agents-anywhere/workbuddy-placeholder",
+      "~/.agents-anywhere-alpha/workbuddy-placeholder",
+    ],
     install: [],
   },
   {
@@ -977,7 +986,7 @@ export async function scanAgents(options: ScanAgentsOptions): Promise<AgentScanE
       // Built-in managed npm runtime handles fresh `npm` installs into `~/.agents-anywhere/tools/` even without
       // system Node/npm. External system `npm` availability for in-place upgrades is probed separately below.
       if (tool === "npm") return true;
-      const extraFolders = tool === "npx" ? [MANAGED_RUNTIME_BIN_CATALOG_FOLDER] : [];
+      const extraFolders = tool === "npx" ? [managedRuntimeBinCatalogFolder(e)] : [];
       return (await findExecutableAsync([tool], { folders: extraFolders, env: e, dirCache })) !== undefined;
     });
   // Built-in catalog entries take precedence if a legacy `custom_agents` row shares an ID that was later promoted to built-in.
@@ -1048,7 +1057,7 @@ export async function scanAgents(options: ScanAgentsOptions): Promise<AgentScanE
 
   const entries = await Promise.all([
     ...options.catalog.map(async (agent) => {
-      const agentFolders = [...(agent.folders ?? []), ...MANAGED_TOOLS_CATALOG_FOLDERS];
+      const agentFolders = [...(agent.folders ?? []), ...managedToolsCatalogFolders(env)];
       const agentConfig = options.agentConfigs?.get(agent.id);
       const overrideCmd = options.commandOverrides?.get(agent.id)?.trim() || agentConfig?.command?.trim() || undefined;
       const programsToProbe = overrideCmd
@@ -1182,7 +1191,7 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
         const platform = options.platform ?? platformOf();
         const searchEnv = options.env ?? process.env;
         const resolvedNpx = findExecutable(["npx"], {
-          folders: [MANAGED_RUNTIME_BIN_CATALOG_FOLDER],
+          folders: [managedRuntimeBinCatalogFolder(searchEnv)],
           env: searchEnv,
           platform: nodePlatformOf(platform),
         });

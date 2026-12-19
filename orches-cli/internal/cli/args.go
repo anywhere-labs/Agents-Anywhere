@@ -87,6 +87,7 @@ var valueFlags = map[string]bool{
 }
 
 var booleanFlags = map[string]bool{
+	"alpha":                true,
 	"json":                 true,
 	"raw":                  true,
 	"local":                true,

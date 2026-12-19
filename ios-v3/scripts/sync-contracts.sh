@@ -10,8 +10,13 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 repo_root="$(cd "$here/.." && pwd)"
 out_dir="$here/Packages/AAClientCore/Sources/AAClientCore/Generated"
 
-control_contract="$repo_root/server-v3/generated/aa-v3-control.meshcall.json"
-connector_contract="$repo_root/connector-v3/generated/aa-v3-connector.meshcall.json"
+if [[ "$(basename "$here")" == "ios-alpha" || ( -d "$repo_root/server-alpha/generated" && -d "$repo_root/connector-alpha/generated" ) ]]; then
+  control_contract="$repo_root/server-alpha/generated/aa-v3-control.meshcall.json"
+  connector_contract="$repo_root/connector-alpha/generated/aa-v3-connector.meshcall.json"
+else
+  control_contract="$repo_root/server-v3/generated/aa-v3-control.meshcall.json"
+  connector_contract="$repo_root/connector-v3/generated/aa-v3-connector.meshcall.json"
+fi
 
 meshcall_bin="${MESHCALL_BIN:-}"
 if [[ -z "$meshcall_bin" ]]; then

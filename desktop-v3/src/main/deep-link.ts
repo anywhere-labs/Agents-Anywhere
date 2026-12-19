@@ -10,7 +10,9 @@
  *   dev.agentsanywhere.desktop.v3://oauth/tokens/callback?code=...    Tokens Anywhere PKCE callback
  */
 
-export const DEEP_LINK_SCHEME = "dev.agentsanywhere.desktop.v3";
+import { getDesktopChannelProfile } from "./channel.js";
+
+export const DEEP_LINK_SCHEME = getDesktopChannelProfile().deepLinkScheme;
 
 const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/u;
 
@@ -63,9 +65,9 @@ function normalizeStrictNavSearch(rawSearch: string): string | null {
 }
 
 /** Returns the app-relative route (`path + search + hash`) for a deep link, or `null` if disallowed. */
-export function deepLinkRoute(raw: string): string | null {
+export function deepLinkRoute(raw: string, scheme: string = DEEP_LINK_SCHEME): string | null {
   if (!raw || CONTROL_CHAR_RE.test(raw)) return null;
-  const prefix = `${DEEP_LINK_SCHEME}://`;
+  const prefix = `${scheme.toLowerCase()}://`;
   if (!raw.toLowerCase().startsWith(prefix)) return null;
 
   // Inspect raw path/query/hash BEFORE `new URL()` so dot-segments and encoded traversal (`%2e%2e`)
@@ -112,7 +114,11 @@ export function deepLinkRoute(raw: string): string | null {
   return `${route}${normalizedSearch}${rawHash}`;
 }
 
-export function deepLinkFromArgv(argv: readonly string[]): string | null {
-  const arg = argv.find((a) => a.startsWith(`${DEEP_LINK_SCHEME}://`));
-  return arg ? deepLinkRoute(arg) : null;
+export function deepLinkFromArgv(
+  argv: readonly string[],
+  scheme: string = DEEP_LINK_SCHEME,
+): string | null {
+  const prefix = `${scheme.toLowerCase()}://`;
+  const arg = argv.find((a) => a.toLowerCase().startsWith(prefix));
+  return arg ? deepLinkRoute(arg, scheme) : null;
 }

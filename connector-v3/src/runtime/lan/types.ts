@@ -1,11 +1,26 @@
 import { z } from "meshcall";
 
-export const DEFAULT_LAN_PORT = 17420;
+import {
+  DEFAULT_APP_CHANNEL,
+  getChannelProfile,
+  resolveChannel,
+  type ResolveChannelOptions,
+} from "../../common/channel.js";
+
+export const DEFAULT_LAN_PORT = getChannelProfile(DEFAULT_APP_CHANNEL).defaultLanPort;
 export const LAN_PORT_FALLBACK_RANGE = 20;
 export const LAN_PAIRING_PROFILE_ID = "__lan__";
 export const LAN_HOP_METADATA_KEY = "aa-lan-hop";
 export const LAN_PROTOCOL_VERSION = 1;
-export const LAN_MDNS_SERVICE_TYPE = "_agents-anywhere._tcp.local";
+export const LAN_MDNS_SERVICE_TYPE = getChannelProfile(DEFAULT_APP_CHANNEL).lanMdnsServiceType;
+
+export function resolveDefaultLanPort(opts?: ResolveChannelOptions): number {
+  return getChannelProfile(resolveChannel(opts)).defaultLanPort;
+}
+
+export function resolveLanMdnsServiceType(opts?: ResolveChannelOptions): string {
+  return getChannelProfile(resolveChannel(opts)).lanMdnsServiceType;
+}
 export const LAN_TUNNEL_PROOF_DOMAIN = "aa-lan-tunnel-v1\0";
 export const LAN_TUNNEL_TTL_SECONDS = 4 * 3600;
 export const DEFAULT_LAN_QR_TTL_SECONDS = 5 * 60;
@@ -225,12 +240,15 @@ export interface LanPairingUriPayload {
   pairToken?: string;
 }
 
-export function normalizeLanSettings(raw: Partial<LanSettings> | null | undefined): LanSettings {
-  if (!raw || typeof raw !== "object") return { ...DEFAULT_LAN_SETTINGS };
+export function normalizeLanSettings(
+  raw: Partial<LanSettings> | null | undefined,
+  defaultPort: number = resolveDefaultLanPort(),
+): LanSettings {
+  if (!raw || typeof raw !== "object") return { ...DEFAULT_LAN_SETTINGS, port: defaultPort };
   const port =
     typeof raw.port === "number" && Number.isInteger(raw.port) && raw.port >= 0 && raw.port <= 65535
       ? raw.port
-      : DEFAULT_LAN_PORT;
+      : defaultPort;
   const bindMode: LanBindMode = raw.bindMode === "selected" ? "selected" : "all";
   const selectedInterfaces = Array.isArray(raw.selectedInterfaces)
     ? [...new Set(raw.selectedInterfaces.filter((v): v is string => typeof v === "string" && v.trim().length > 0).map((v) => v.trim()))]

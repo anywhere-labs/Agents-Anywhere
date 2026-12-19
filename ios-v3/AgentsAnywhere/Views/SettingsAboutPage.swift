@@ -22,11 +22,34 @@ struct SettingsAboutPage: View {
 
     var body: some View {
         WebAlignedList {
+            if AppChannelConfig.current.isAlpha {
+                Section {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(AppChannelConfig.current.displayName)
+                            .font(.subheadline.weight(.semibold))
+                        Text("你正在使用独立安装的 Alpha 测试版，用于提前体验新功能。数据与正式版隔离保存，稳定性可能不如正式版。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.vertical, 2)
+                } header: {
+                    Text("Alpha 测试通道")
+                }
+            }
+
             Section {
                 LabeledContent("当前版本") {
                     Text("v\(updateState.currentVersion)")
                         .font(.subheadline.monospacedDigit())
                         .foregroundStyle(.secondary)
+                }
+                if AppChannelConfig.current.isAlpha {
+                    LabeledContent("发布通道") {
+                        Text("Alpha")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 LabeledContent("构建号") {
                     Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1")
@@ -66,17 +89,19 @@ struct SettingsAboutPage: View {
                 .disabled(updateState.status == .checking)
                 .accessibilityIdentifier("settings.about.checkUpdates")
 
-                Toggle(isOn: allowPrereleaseBinding) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("接收测试版更新")
-                            .font(.body)
-                        Text("包含 Alpha、Beta 与 RC 测试版本提醒")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                if !AppChannelConfig.current.isAlpha {
+                    Toggle(isOn: allowPrereleaseBinding) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("接收测试版更新")
+                                .font(.body)
+                            Text("包含 Alpha、Beta 与 RC 测试版本提醒")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
+                    .appToggleTint()
+                    .accessibilityIdentifier("settings.about.prereleaseToggle")
                 }
-                .appToggleTint()
-                .accessibilityIdentifier("settings.about.prereleaseToggle")
             } header: {
                 Text("版本与更新")
             }

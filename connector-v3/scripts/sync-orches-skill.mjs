@@ -14,7 +14,23 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const repoRoot = path.resolve(here, "..", "..");
+const connectorDir = path.resolve(here, "..");
+const parentDir = path.dirname(connectorDir);
+const isAlphaLayout =
+  path.basename(connectorDir).endsWith("-alpha") || path.basename(parentDir) === "alpha";
+const repoRoot = existsSync(path.join(parentDir, "skills", "agents-anywhere", "SKILL.md"))
+  ? parentDir
+  : existsSync(path.join(path.dirname(parentDir), "skills", "agents-anywhere", "SKILL.md"))
+    ? path.dirname(parentDir)
+    : path.resolve(here, "..", "..");
+const orchesCliDir =
+  isAlphaLayout && existsSync(path.join(parentDir, "orches-cli-alpha"))
+    ? path.join(parentDir, "orches-cli-alpha")
+    : path.join(repoRoot, "orches-cli");
+const webDir =
+  isAlphaLayout && existsSync(path.join(parentDir, "web-alpha"))
+    ? path.join(parentDir, "web-alpha")
+    : path.join(repoRoot, "web-v3");
 const skillDir = path.join(repoRoot, "skills", "agents-anywhere");
 const skillMdPath = path.join(skillDir, "SKILL.md");
 const toolsMdPath = path.join(skillDir, "references", "tools.md");
@@ -88,19 +104,19 @@ function renderTsModule(includeTools) {
 
 const targets = [
   {
-    file: path.join(repoRoot, "connector-v3", "src", "cli", "orches-skill-bundle.ts"),
+    file: path.join(connectorDir, "src", "cli", "orches-skill-bundle.ts"),
     content: renderTsModule(true),
   },
   {
-    file: path.join(repoRoot, "web-v3", "lib", "orches", "skill-bundle.ts"),
+    file: path.join(webDir, "lib", "orches", "skill-bundle.ts"),
     content: renderTsModule(false),
   },
   {
-    file: path.join(repoRoot, "orches-cli", "internal", "skill", "assets", "SKILL.md"),
+    file: path.join(orchesCliDir, "internal", "skill", "assets", "SKILL.md"),
     content: skillMd,
   },
   {
-    file: path.join(repoRoot, "orches-cli", "internal", "skill", "assets", "references", "tools.md"),
+    file: path.join(orchesCliDir, "internal", "skill", "assets", "references", "tools.md"),
     content: toolsMd,
   },
 ];

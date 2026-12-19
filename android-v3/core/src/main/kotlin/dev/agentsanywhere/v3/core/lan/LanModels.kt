@@ -14,6 +14,8 @@ object LanConstants {
     const val DEFAULT_PORT: Int = 17420
     const val TUNNEL_PROOF_DOMAIN: String = "aa-lan-tunnel-v1\u0000"
     const val MDNS_SERVICE_TYPE: String = "_agents-anywhere._tcp."
+    val mdnsServiceType: String
+        get() = dev.agentsanywhere.v3.core.AppChannelConfig.current.normalizedLanServiceType
     const val DEFAULT_PROBE_TIMEOUT_MS: Long = 2_500L
     const val HAPPY_EYEBALLS_STAGGER_MS: Long = 250L
     const val MAX_PARALLEL_PROBES: Int = 8

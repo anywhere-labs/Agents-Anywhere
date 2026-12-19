@@ -2,8 +2,14 @@
 // AA v3 is strictly an OAuth/OIDC client — it does NOT provide IdP/OAuth provider services.
 
 import { ControlApiError, fetchAuthConfig, fetchMe, normalizeServerUrl } from "@/lib/api/control-http"
+import { resolveAppChannel, resolveDesktopDeepLinkScheme, type AppChannel } from "@/lib/channel"
 import { sha256Base64Url } from "@/lib/crypto/webcrypto"
-import { controlFetchUrl, ensureDesktopAllowedOrigin, isDesktopApp } from "@/lib/platform/desktop"
+import {
+  controlFetchUrl,
+  ensureDesktopAllowedOrigin,
+  getDesktopBridge,
+  isDesktopApp,
+} from "@/lib/platform/desktop"
 import type { StoredAccountSession } from "@/lib/storage/idb"
 import type { OidcPublicConfig } from "@/lib/types/v3"
 import { SessionExpiredError } from "@/lib/auth/session"
@@ -72,9 +78,24 @@ async function pkceChallenge(verifier: string): Promise<string> {
   return sha256Base64Url(verifier)
 }
 
-export function oidcCallbackUri(): string {
+export function oidcCallbackUri(opts?: {
+  channel?: AppChannel
+  desktopScheme?: string
+}): string {
   if (isDesktopApp()) {
-    return "dev.agentsanywhere.desktop.v3://auth/oidc/callback"
+    const bridge = getDesktopBridge()
+    const channel =
+      opts?.channel ??
+      resolveAppChannel({
+        envChannel: process.env.NEXT_PUBLIC_AA_CHANNEL,
+        hostname: typeof window !== "undefined" ? window.location.hostname : undefined,
+        desktopChannel: bridge?.channel,
+      })
+    const scheme = resolveDesktopDeepLinkScheme({
+      desktopScheme: opts?.desktopScheme ?? bridge?.deepLinkScheme,
+      channel,
+    })
+    return `${scheme}://auth/oidc/callback`
   }
   return `${window.location.origin}/auth/oidc/callback`
 }

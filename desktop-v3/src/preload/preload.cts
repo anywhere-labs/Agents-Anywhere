@@ -191,9 +191,32 @@ function subscribe<T>(channel: string, listener: (payload: T) => void): () => vo
   };
 }
 
+function readPreloadArg(prefix: string): string | undefined {
+  for (const arg of process.argv) {
+    if (arg.startsWith(prefix)) {
+      return arg.slice(prefix.length);
+    }
+  }
+  return undefined;
+}
+
+const rawChannel = readPreloadArg("--aa-channel=");
+const desktopChannel: "release" | "alpha" = rawChannel === "alpha" ? "alpha" : "release";
+const desktopAppName =
+  readPreloadArg("--aa-app-name=") ||
+  (desktopChannel === "alpha" ? "Agents Anywhere Alpha" : "Agents Anywhere");
+const desktopDeepLinkScheme =
+  readPreloadArg("--aa-deep-link-scheme=") ||
+  (desktopChannel === "alpha"
+    ? "dev.agentsanywhere.desktop.v3.alpha"
+    : "dev.agentsanywhere.desktop.v3");
+
 const bridge: DesktopBridge = {
   version: process.versions.electron ? `electron-${process.versions.electron}` : "unknown",
   platform: process.platform,
+  channel: desktopChannel,
+  appName: desktopAppName,
+  deepLinkScheme: desktopDeepLinkScheme,
   secureStore: Object.freeze({
     available: () => invoke<boolean>(IPC.secureAvailable),
     get: (key: string) => invoke<string | null>(IPC.secureGet, key),

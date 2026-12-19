@@ -201,6 +201,7 @@ class AuthService:
             assert self._oidc is not None
             return AuthConfigResponse(
                 auth_mode="oidc",
+                channel=self._settings.channel,
                 needs_bootstrap=False,
                 registration_open=False,
                 oauth_enabled=True,
@@ -215,6 +216,7 @@ class AuthService:
         provider = self._settings.oauth_provider
         return AuthConfigResponse(
             auth_mode="local",
+            channel=self._settings.channel,
             needs_bootstrap=needs_bootstrap,
             registration_open=await self._is_registration_open(),
             oauth_enabled=provider is not None,

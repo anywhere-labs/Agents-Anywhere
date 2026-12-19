@@ -1,0 +1,170 @@
+name: Alpha PR Gate
+
+# Fork-safe path isolation gate for community / external pull requests:
+# - Maintainers & organization members (OWNER / MEMBER / COLLABORATOR) may modify any path.
+# - External / community contributors may only modify files under `alpha/**`.
+# - Maintainers review and promote verified Alpha changes into Stable via `node scripts/alpha-sync.mjs promote`.
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: alpha-pr-gate-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  path-gate:
+    name: Enforce alpha/** boundary for non-member PRs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check author association & changed paths
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require("node:fs");
+            const pr = context.payload.pull_request;
+            if (!pr) {
+              core.setFailed("Missing pull_request payload.");
+              return;
+            }
+
+            const { owner, repo } = context.repo;
+            const pull_number = pr.number;
+            let assoc = pr.author_association || "";
+            const allowedAssociations = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+            const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+
+            const writeSummary = (md) => {
+              if (summaryPath) {
+                fs.appendFileSync(summaryPath, `${md}\n`, "utf8");
+              }
+            };
+
+            const headFullName = (pr.head?.repo?.full_name || "").toLowerCase();
+            const baseFullName = (pr.base?.repo?.full_name || "").toLowerCase();
+            const isSameRepoBranch = Boolean(headFullName && baseFullName && headFullName === baseFullName);
+
+            let isMember = allowedAssociations.has(assoc) || isSameRepoBranch;
+            let memberReason = allowedAssociations.has(assoc)
+              ? `author_association=${assoc}`
+              : isSameRepoBranch
+                ? `same-repo branch (${pr.head.repo.full_name})`
+                : "";
+
+            // GitHub webhook payloads can report private org members as CONTRIBUTOR;
+            // re-check via REST API (pulls.get + collaborator permission) without failing open on fork tokens.
+            if (!isMember) {
+              try {
+                const { data: freshPr } = await github.rest.pulls.get({ owner, repo, pull_number });
+                if (freshPr?.author_association && allowedAssociations.has(freshPr.author_association)) {
+                  assoc = freshPr.author_association;
+                  isMember = true;
+                  memberReason = `pulls.get author_association=${assoc}`;
+                }
+              } catch (err) {
+                core.info(`pulls.get lookup skipped: ${err?.status || err?.message || err}`);
+              }
+            }
+
+            if (!isMember && pr.user?.login) {
+              try {
+                const { data: perm } = await github.rest.repos.getCollaboratorPermissionLevel({
+                  owner,
+                  repo,
+                  username: pr.user.login,
+                });
+                const allowedPerms = new Set(["admin", "write"]);
+                const allowedRoles = new Set(["admin", "maintain", "write"]);
+                if (allowedPerms.has(perm?.permission) || allowedRoles.has(perm?.role_name)) {
+                  isMember = true;
+                  memberReason = `collaborator permission=${perm.permission || perm.role_name}`;
+                }
+              } catch (err) {
+                core.info(`collaborator permission lookup unavailable (${err?.status || "restricted"}); enforcing alpha/** boundary.`);
+              }
+            }
+
+            if (isMember) {
+              const msg = `Maintainer/member PR (${memberReason}) — all repository paths permitted.`;
+              core.info(msg);
+              writeSummary(`### Alpha PR Gate — Passed\n\n${msg}`);
+              return;
+            }
+
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              owner,
+              repo,
+              pull_number,
+              per_page: 100,
+            });
+
+            const violations = files.filter(
+              (f) =>
+                !f.filename.startsWith("alpha/") ||
+                (typeof f.previous_filename === "string" && !f.previous_filename.startsWith("alpha/")),
+            );
+
+            if (violations.length === 0) {
+              const msg = `External PR (author_association=${assoc || "NONE"}) modifies only alpha/** (${files.length} file(s)) — permitted.`;
+              core.info(msg);
+              writeSummary(`### Alpha PR Gate — Passed\n\n${msg}`);
+              return;
+            }
+
+            const offendingList = violations
+              .map((f) => {
+                if (f.previous_filename && !f.previous_filename.startsWith("alpha/")) {
+                  return `  - ${f.previous_filename} -> ${f.filename} (${f.status})`;
+                }
+                return `  - ${f.filename} (${f.status})`;
+              })
+              .join("\n");
+
+            const message = [
+              `Alpha PR Gate blocked this PR (author_association=${assoc || "NONE"}):`,
+              `Non-member pull requests may only modify files under \`alpha/**\`.`,
+              `非仓库成员的 PR 仅允许修改 \`alpha/**\` 目录下的文件，以确保 Stable 主线稳定性。`,
+              "",
+              `Offending file(s) outside \`alpha/**\` (${violations.length}) / 超出范围的文件:`,
+              offendingList,
+              "",
+              "How to proceed / 如何处理:",
+              "  1. Move your changes into the corresponding `alpha/*-alpha/` directory (see `alpha/AGENTS.md` for workflow & local dev commands).",
+              "     请将改动迁移至对应的 `alpha/*-alpha/` 目录（开发规范与本地启动见 `alpha/AGENTS.md`）。",
+              "  2. Revert modifications outside `alpha/**` from this PR.",
+              "     撤销本次 PR 中位于 `alpha/**` 之外的文件改动。",
+              "  3. Once verified in Alpha, maintainers will promote the changes to Stable via `node scripts/alpha-sync.mjs promote`.",
+              "     在 Alpha 验证通过后，维护者会通过 `node scripts/alpha-sync.mjs promote` 将改动安全合入 Stable。",
+            ].join("\n");
+
+            core.error(message);
+            writeSummary(
+              [
+                "### Alpha PR Gate — Blocked (Paths Outside `alpha/**`)",
+                "",
+                `Author association: \`${assoc || "NONE"}\``,
+                "",
+                "Non-member pull requests may only modify files under `alpha/**`.",
+                "非仓库成员的 PR 仅允许修改 `alpha/**` 目录下的文件。",
+                "",
+                "#### Offending files / 超出范围的文件",
+                ...violations.map((f) =>
+                  f.previous_filename && !f.previous_filename.startsWith("alpha/")
+                    ? `- \`${f.previous_filename}\` → \`${f.filename}\` (${f.status})`
+                    : `- \`${f.filename}\` (${f.status})`,
+                ),
+                "",
+                "Please read [`alpha/AGENTS.md`](alpha/AGENTS.md) for the Alpha contribution guide. " +
+                  "Maintainers promote verified Alpha changes into Stable using `node scripts/alpha-sync.mjs promote`.",
+              ].join("\n"),
+            );
+            core.setFailed(
+              `Non-member PR (${assoc || "NONE"}) modified ${violations.length} file(s) outside alpha/**. ` +
+                `See alpha/AGENTS.md — changes must target alpha/** and are promoted to Stable via node scripts/alpha-sync.mjs promote.`,
+            );

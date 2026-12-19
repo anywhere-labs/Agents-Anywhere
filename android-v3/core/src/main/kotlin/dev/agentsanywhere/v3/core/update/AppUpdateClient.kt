@@ -64,6 +64,7 @@ class AppUpdateClient(
     private val downloadBaseUrl: String = GitHubReleaseFeed.DEFAULT_DOWNLOAD_BASE_URL,
     private val releasesWebUrl: String = GitHubReleaseFeed.DEFAULT_RELEASES_WEB_URL,
     private val allowInsecureLocalhost: Boolean = false,
+    private val alphaOnly: Boolean = dev.agentsanywhere.v3.core.AppChannelConfig.current.isAlpha,
 ) {
     suspend fun checkForUpdate(
         currentVersion: String,
@@ -76,6 +77,7 @@ class AppUpdateClient(
             entries = entries,
             currentVersion = currentVersion,
             allowPrerelease = allowPrerelease,
+            alphaOnly = alphaOnly,
         )
         if (candidates.isEmpty()) return@withContext UpdateCheckResult.UpToDate
 
@@ -84,7 +86,7 @@ class AppUpdateClient(
             return@withContext UpdateCheckResult.UpdateAvailable(
                 ResolvedUpdateCandidate(
                     entry = best,
-                    apkAssetName = GitHubReleaseFeed.apkAssetName(best.version),
+                    apkAssetName = GitHubReleaseFeed.apkAssetName(best.version, alphaChannel = alphaOnly),
                     apkUrl = null,
                     expectedSha256 = null,
                 ),
@@ -95,7 +97,7 @@ class AppUpdateClient(
         // so we never advertise a release whose Android build is missing or still uploading.
         var lastChecksumError: Throwable? = null
         for (entry in candidates.take(MAX_RELEASE_CANDIDATES_TO_PROBE)) {
-            val assetName = GitHubReleaseFeed.apkAssetName(entry.version)
+            val assetName = GitHubReleaseFeed.apkAssetName(entry.version, alphaChannel = alphaOnly)
             val sumsUrl = GitHubReleaseFeed.sha256SumsUrl(entry.tag, downloadBaseUrl = downloadBaseUrl)
             val sumsText = try {
                 fetchTextOrNullOn404(sumsUrl)
@@ -113,7 +115,12 @@ class AppUpdateClient(
                     ResolvedUpdateCandidate(
                         entry = entry,
                         apkAssetName = assetName,
-                        apkUrl = GitHubReleaseFeed.apkDownloadUrl(entry.tag, entry.version, downloadBaseUrl = downloadBaseUrl),
+                        apkUrl = GitHubReleaseFeed.apkDownloadUrl(
+                            entry.tag,
+                            entry.version,
+                            downloadBaseUrl = downloadBaseUrl,
+                            alphaChannel = alphaOnly,
+                        ),
                         expectedSha256 = expectedHash,
                     ),
                 )
@@ -126,7 +133,7 @@ class AppUpdateClient(
         UpdateCheckResult.PackageUnavailable(
             ResolvedUpdateCandidate(
                 entry = best,
-                apkAssetName = GitHubReleaseFeed.apkAssetName(best.version),
+                apkAssetName = GitHubReleaseFeed.apkAssetName(best.version, alphaChannel = alphaOnly),
                 apkUrl = null,
                 expectedSha256 = null,
             ),

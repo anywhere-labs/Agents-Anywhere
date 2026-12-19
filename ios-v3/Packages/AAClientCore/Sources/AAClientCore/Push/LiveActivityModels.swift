@@ -868,9 +868,16 @@ public enum LiveActivityDeepLinkTarget: Equatable, Hashable, Sendable {
 }
 
 public enum LiveActivityDeepLink {
-    public static let scheme = "agents-anywhere"
+    public static var scheme: String {
+        AppChannelConfig.current.urlScheme
+    }
 
-    public static func url(deviceID: String, sessionID: String?, encrypted: Bool) -> URL? {
+    public static func url(
+        deviceID: String,
+        sessionID: String?,
+        encrypted: Bool,
+        scheme: String = LiveActivityDeepLink.scheme
+    ) -> URL? {
         guard !deviceID.isEmpty else { return nil }
         var components = URLComponents()
         components.scheme = scheme
@@ -889,8 +896,11 @@ public enum LiveActivityDeepLink {
         return components.url
     }
 
-    public static func parse(_ url: URL) -> LiveActivityDeepLinkTarget? {
-        guard url.scheme?.lowercased() == scheme,
+    public static func parse(
+        _ url: URL,
+        channelConfig: AppChannelConfig = .current
+    ) -> LiveActivityDeepLinkTarget? {
+        guard channelConfig.acceptsURLScheme(url.scheme),
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               let host = components.host?.lowercased()
         else { return nil }

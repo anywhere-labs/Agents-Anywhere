@@ -12,7 +12,13 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ANDROID_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 REPO_ROOT="$(cd "${ANDROID_DIR}/.." && pwd)"
-WEB_V3_DIR="${AA_WEB_V3_DIR:-${REPO_ROOT}/web-v3}"
+if [[ -n "${AA_WEB_V3_DIR:-}" ]]; then
+  WEB_V3_DIR="${AA_WEB_V3_DIR}"
+elif [[ "$(basename "${ANDROID_DIR}")" == "android-alpha" || -d "${REPO_ROOT}/web-alpha" ]]; then
+  WEB_V3_DIR="${REPO_ROOT}/web-alpha"
+else
+  WEB_V3_DIR="${REPO_ROOT}/web-v3"
+fi
 OUT_DIR="${WEB_V3_DIR}/out-mobile"
 DEST_DIR="${ANDROID_DIR}/app/src/main/assets/web-embed"
 

@@ -2453,6 +2453,15 @@
             "title": "Auth Mode",
             "type": "string"
           },
+          "channel": {
+            "default": "release",
+            "enum": [
+              "release",
+              "alpha"
+            ],
+            "title": "Channel",
+            "type": "string"
+          },
           "needs_bootstrap": {
             "title": "Needs Bootstrap",
             "type": "boolean"

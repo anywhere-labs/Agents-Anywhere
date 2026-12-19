@@ -33,7 +33,6 @@ import {
 import { DEFAULT_PROXY_CONFIG, normalizeProxyConfig, type ProxyConfig } from "../common/network-proxy.js";
 import { generateX25519KeypairSync } from "../runtime/lan/crypto.js";
 import {
-  DEFAULT_LAN_SETTINGS,
   normalizeLanSettings,
   type LanClientIdentity,
   type LanEndpointSpec,
@@ -2181,14 +2180,14 @@ export class StateDb {
     return created;
   }
 
-  getLanSettings(): LanSettings {
+  getLanSettings(defaultPort?: number): LanSettings {
     const saved = this.getKv<Partial<LanSettings>>("lan_settings");
-    return normalizeLanSettings(saved ?? DEFAULT_LAN_SETTINGS);
+    return normalizeLanSettings(saved, defaultPort);
   }
 
-  updateLanSettings(patch: Partial<LanSettings>): LanSettings {
-    const current = this.getLanSettings();
-    const next = normalizeLanSettings({ ...current, ...patch });
+  updateLanSettings(patch: Partial<LanSettings>, defaultPort?: number): LanSettings {
+    const current = this.getLanSettings(defaultPort);
+    const next = normalizeLanSettings({ ...current, ...patch }, defaultPort);
     this.setKv("lan_settings", next);
     return next;
   }

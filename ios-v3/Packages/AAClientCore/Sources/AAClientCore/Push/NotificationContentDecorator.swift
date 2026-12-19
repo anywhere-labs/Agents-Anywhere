@@ -25,7 +25,9 @@ public enum NotificationDecorationStyle: String, Sendable, Hashable {
 }
 
 public enum NotificationContentDecorator {
-    public static let appGroupIdentifier = "group.com.agentsanywhere.app"
+    public static var appGroupIdentifier: String {
+        AppChannelConfig.current.appGroupIdentifier
+    }
     public static let communicationActivityType = "INSendMessageIntent"
 
     #if canImport(UserNotifications)
@@ -105,11 +107,12 @@ public enum NotificationContentDecorator {
             return nil
         }
 
+        let channelConfig = AppChannelConfig.current
         let titleText = content.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let displayName = titleText.isEmpty ? "Agents Anywhere" : titleText
+        let displayName = titleText.isEmpty ? channelConfig.displayName : titleText
         let handleValue = [spec.deviceID, spec.agent].compactMap { $0 }.joined(separator: ":")
         let handle = INPersonHandle(
-            value: handleValue.isEmpty ? "agents-anywhere" : handleValue,
+            value: handleValue.isEmpty ? channelConfig.urlScheme : handleValue,
             type: .unknown
         )
         let avatarImage = INImage(imageData: avatarPNG)
@@ -125,7 +128,7 @@ public enum NotificationContentDecorator {
         )
 
         let conversationID = content.threadIdentifier.isEmpty
-            ? (spec.deviceID ?? "agents-anywhere")
+            ? (spec.deviceID ?? channelConfig.urlScheme)
             : content.threadIdentifier
 
         let intent = INSendMessageIntent(
@@ -134,7 +137,7 @@ public enum NotificationContentDecorator {
             content: content.body,
             speakableGroupName: nil,
             conversationIdentifier: conversationID,
-            serviceName: "Agents Anywhere",
+            serviceName: channelConfig.displayName,
             sender: sender,
             attachments: nil
         )

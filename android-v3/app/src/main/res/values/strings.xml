@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Agents Anywhere</string>
+    <!-- app_name is supplied via resValue in app/build.gradle.kts (from channel.properties). -->
 </resources>

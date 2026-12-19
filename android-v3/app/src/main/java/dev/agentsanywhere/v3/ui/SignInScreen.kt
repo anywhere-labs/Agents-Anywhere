@@ -56,6 +56,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.agentsanywhere.v3.AppState
+import dev.agentsanywhere.v3.core.AppChannelConfig
 import dev.agentsanywhere.v3.core.auth.AuthConfigResponse
 import dev.agentsanywhere.v3.core.auth.DeviceAuthStartResponse
 import dev.agentsanywhere.v3.core.auth.DeviceFlowPollOutcome
@@ -113,7 +114,8 @@ private sealed interface ManualStep {
     data object Success : ManualStep
 }
 
-private const val ANYWHERE_CLOUD_URL = "https://v3.agents-anywhere.com/api/control"
+private val anywhereCloudUrl: String
+    get() = AppChannelConfig.current.defaultServerUrl
 
 /**
  * 1:1 Android counterpart to iOS `SignInView.swift`:
@@ -134,7 +136,7 @@ fun SignInScreen(
                 "qr" -> ActiveSignInSheet.Qr()
                 "qr_confirm" -> ActiveSignInSheet.Qr(
                     debugConfirm = MobileLoginPayload(
-                        serverUrl = ANYWHERE_CLOUD_URL,
+                        serverUrl = anywhereCloudUrl,
                         userId = "usr_demo",
                         userLabel = "t4wefan@gmail.com",
                         loginToken = "demo_tok",
@@ -396,7 +398,7 @@ private fun ManualLoginSheet(
                                 prominent = true,
                                 enabled = !busy,
                                 modifier = Modifier.fillMaxWidth(),
-                                onClick = { scope.launch { probeAndRoute(ANYWHERE_CLOUD_URL) } },
+                                onClick = { scope.launch { probeAndRoute(anywhereCloudUrl) } },
                             )
                             GlassButton(
                                 title = "连接自托管服务器",
@@ -757,7 +759,7 @@ private fun InAppAuthBrowserSheet(
                             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                                 val target = request?.url ?: return false
                                 val scheme = target.scheme?.lowercase()
-                                if (scheme == "agents-anywhere" && target.host == "auth" && target.path?.startsWith("/callback") == true) {
+                                if (AppChannelConfig.current.acceptsUrlScheme(scheme) && target.host == "auth" && target.path?.startsWith("/callback") == true) {
                                     onOAuthCallback(target)
                                     return true
                                 }

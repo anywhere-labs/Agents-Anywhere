@@ -11,11 +11,13 @@
 import { spawn } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
 
+import { getChannelProfile, type AppChannel } from "../common/channel.js";
 import {
   bareOriginControlFallback,
   DEFAULT_CLOUD_SERVER_URL,
   displayServerUrl,
   normalizeCliServerUrl,
+  resolveDefaultCloudServerUrl,
 } from "../common/paths.js";
 import type { LocalAdminAuthStatus, LocalAdminPairing } from "../services/local-admin-service.js";
 import { formatTable, paint, resolveFormatStyle, type FormatStyle } from "./orches-format.js";
@@ -35,6 +37,7 @@ export {
   DEFAULT_CLOUD_SERVER_URL,
   displayServerUrl,
   normalizeCliServerUrl,
+  resolveDefaultCloudServerUrl,
 };
 
 /** Returns true only when launching a desktop browser makes sense (never over SSH or headless Linux). */
@@ -252,9 +255,12 @@ export function formatLoginSuccess(input: {
   online: boolean;
   mode: string | null;
   fromOrches?: boolean;
+  channel?: AppChannel;
   style: AnsiStyle;
 }): string {
   const s = input.style;
+  const profile = getChannelProfile(input.channel);
+  const [orchesCmd, cliCmd] = profile.cliCommandNames;
   const identity =
     input.auth?.user?.email ||
     input.auth?.user?.name ||
@@ -266,12 +272,12 @@ export function formatLoginSuccess(input: {
     `  ${s.dim("Server:")} ${displayServerUrl(input.auth?.server_url ?? input.serverUrl)}`,
   ];
   if (input.fromOrches) {
-    lines.push(`  ${s.dim("Next:")}   Run ${s.bold("orches devices")} to inspect your authorized devices.`);
+    lines.push(`  ${s.dim("Next:")}   Run ${s.bold(`${orchesCmd} devices`)} to inspect your authorized devices.`);
   } else if (input.online) {
     lines.push(`  ${s.dim("Device:")} Online (${input.mode ?? "normal"} mode)`);
   } else {
     lines.push(
-      `  ${s.dim("Next:")}   Run ${s.bold("anywhere-cli online")} to allow remote access to this device.`,
+      `  ${s.dim("Next:")}   Run ${s.bold(`${cliCmd} online`)} to allow remote access to this device.`,
     );
   }
   return `${lines.join("\n")}\n`;

@@ -9,10 +9,32 @@ import { existsSync } from "node:fs";
 import os from "node:os";
 import * as path from "node:path";
 
-export function resolveConnectorDataDir(env: NodeJS.ProcessEnv = process.env): string {
+import {
+  getDesktopChannelProfile,
+  resolveDesktopChannel,
+  type DesktopChannel,
+} from "./channel.js";
+
+function resolveSiblingPackageDir(appRoot: string, stableName: string, alphaName: string): string {
+  const parent = path.resolve(appRoot, "..");
+  const isAlphaLayout =
+    path.basename(appRoot).endsWith("-alpha") || path.basename(parent) === "alpha";
+  if (isAlphaLayout) {
+    const alphaDir = path.join(parent, alphaName);
+    if (existsSync(alphaDir)) return alphaDir;
+  }
+  return path.join(parent, stableName);
+}
+
+export function resolveConnectorDataDir(
+  env: NodeJS.ProcessEnv = process.env,
+  channel?: DesktopChannel,
+): string {
   const explicit = env.AA_CONNECTOR_DATA_DIR?.trim() || env.AA_DESKTOP_CONNECTOR_DATA_DIR?.trim();
   if (explicit) return path.resolve(explicit);
-  return path.join(os.homedir(), ".agents-anywhere", "connector-v3");
+  const resolvedChannel = channel ?? resolveDesktopChannel([], env);
+  const dotDirName = getDesktopChannelProfile(resolvedChannel).dotDirName;
+  return path.join(os.homedir(), dotDirName, "connector-v3");
 }
 
 export function resolveWebRoot(appRoot: string, env: NodeJS.ProcessEnv = process.env): string {
@@ -36,8 +58,9 @@ export function resolveConnectorEntry(options: {
   }
   const bundled = path.join(options.appRoot, "build", "connector", "desktop-entry.mjs");
   if (existsSync(bundled)) return bundled;
-  // Dev fallback: run sibling connector-v3 compiled CLI directly.
-  return path.resolve(options.appRoot, "..", "connector-v3", "dist", "src", "cli.js");
+  // Dev fallback: run sibling connector-v3 (or connector-alpha) compiled CLI directly.
+  const connectorDir = resolveSiblingPackageDir(options.appRoot, "connector-v3", "connector-alpha");
+  return path.join(connectorDir, "dist", "src", "cli.js");
 }
 
 /**
@@ -62,7 +85,8 @@ export function resolveConnectorCliEntry(options: {
   }
   const bundled = path.join(options.appRoot, "build", "connector", "cli-entry.mjs");
   if (existsSync(bundled)) return bundled;
-  return path.resolve(options.appRoot, "..", "connector-v3", "dist", "src", "cli.js");
+  const connectorDir = resolveSiblingPackageDir(options.appRoot, "connector-v3", "connector-alpha");
+  return path.join(connectorDir, "dist", "src", "cli.js");
 }
 
 /**
@@ -123,7 +147,7 @@ export function resolveBundledOrchesBinPath(options: {
     : [
         path.join(options.appRoot, "build", "connector", "bin", archBin),
         path.join(options.appRoot, "build", "connector", "bin", plainBin),
-        path.resolve(options.appRoot, "..", "orches-cli", "bin", plainBin),
+        path.join(resolveSiblingPackageDir(options.appRoot, "orches-cli", "orches-cli-alpha"), "bin", plainBin),
       ];
   for (const candidate of candidates) {
     if (existsSync(candidate)) return candidate;

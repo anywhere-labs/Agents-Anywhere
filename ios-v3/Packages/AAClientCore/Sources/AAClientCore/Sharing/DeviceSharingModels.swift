@@ -340,11 +340,14 @@ public struct ShareInviteDeepLink: Sendable, Hashable, Identifiable {
     }
 
     /// Parses both Universal Links (`https://<host>/share/accept?token=...` or `#token=...`) and
-    /// custom URL schemes (`agents-anywhere://share/accept?token=...` or `#token=...`).
-    public static func parse(_ url: URL) -> ShareInviteDeepLink? {
+    /// custom URL schemes (`agents-anywhere://share/accept?token=...`, `agents-anywhere-alpha://...`, or `#token=...`).
+    public static func parse(
+        _ url: URL,
+        channelConfig: AppChannelConfig = .current
+    ) -> ShareInviteDeepLink? {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
         let scheme = components.scheme?.lowercased() ?? ""
-        let isCustom = scheme == "agents-anywhere"
+        let isCustom = channelConfig.acceptsURLScheme(scheme)
         let isWeb = scheme == "https" || scheme == "http"
         guard isCustom || isWeb else { return nil }
 
@@ -396,10 +399,13 @@ public struct ShareInviteDeepLink: Sendable, Hashable, Identifiable {
     }
 
     /// Accepts either a full invite URL or a raw share token pasted by the user.
-    public static func parseRawInput(_ raw: String) -> ShareInviteDeepLink? {
+    public static func parseRawInput(
+        _ raw: String,
+        channelConfig: AppChannelConfig = .current
+    ) -> ShareInviteDeepLink? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        if let url = URL(string: trimmed), let parsed = parse(url) {
+        if let url = URL(string: trimmed), let parsed = parse(url, channelConfig: channelConfig) {
             return parsed
         }
         if !trimmed.contains("://") && !trimmed.contains("/") && !trimmed.contains(where: \.isWhitespace) && trimmed.count >= 8 {

@@ -18,6 +18,7 @@ import dev.agentsanywhere.v3.bridge.NativeWebViewBridge
 import dev.agentsanywhere.v3.bridge.WebViewPool
 import dev.agentsanywhere.v3.core.AAJson
 import dev.agentsanywhere.v3.core.AAJsonExplicitNulls
+import dev.agentsanywhere.v3.core.AppChannelConfig
 import dev.agentsanywhere.v3.core.aap.AapAgentDescriptor
 import dev.agentsanywhere.v3.core.aap.AapAgentRef
 import dev.agentsanywhere.v3.core.aap.AapCapabilityState
@@ -567,17 +568,21 @@ class AppState(
     // In-app version check & direct-APK auto-updater state
     private val appStartedAtMs: Long = System.currentTimeMillis()
     private val installChannelClassification: InstallSourceClassification = AppUpdateManager.detectInstallChannel(app)
-    private val appUpdateClient: AppUpdateClient = AppUpdateClient()
+    private val appUpdateClient: AppUpdateClient = AppUpdateClient(alphaOnly = AppChannelConfig.current.isAlpha)
     private val initialAppUpdateState: AppUpdateState = AppUpdateState(
         currentVersion = BuildConfig.VERSION_NAME,
         channel = installChannelClassification.channel,
         installerPackage = installChannelClassification.installerPackage,
         storeDisplayName = installChannelClassification.storeDisplayName,
         storeWebUrlTemplate = installChannelClassification.storeWebUrlTemplate,
-        allowPrerelease = prefs.getBoolean(
-            PREF_UPDATE_ALLOW_PRERELEASE,
-            AppUpdateVersion.defaultAllowPrerelease(BuildConfig.VERSION_NAME),
-        ),
+        allowPrerelease = if (AppChannelConfig.current.isAlpha) {
+            true
+        } else {
+            prefs.getBoolean(
+                PREF_UPDATE_ALLOW_PRERELEASE,
+                AppUpdateVersion.defaultAllowPrerelease(BuildConfig.VERSION_NAME),
+            )
+        },
         autoDownload = prefs.getBoolean(PREF_UPDATE_AUTO_DOWNLOAD, true),
         ignoredVersion = prefs.getString(PREF_UPDATE_IGNORED_VERSION, null)?.trim()?.takeIf { it.isNotEmpty() },
         lastCheckedAtMs = prefs.getLong(PREF_UPDATE_LAST_CHECKED_MS, 0L).takeIf { it > 0L },
@@ -1420,7 +1425,7 @@ class AppState(
     }
 
     suspend fun prepareOidcAuthorizeUrl(serverUrl: String): String {
-        val started = auth.startOidc(serverUrl, AuthSession.DEFAULT_OIDC_REDIRECT_URI)
+        val started = auth.startOidc(serverUrl, AppChannelConfig.current.oidcRedirectUri)
         pendingOidcServerUrl = serverUrl
         pendingOidcState = started.state
         return started.authorizeUrl
@@ -1441,7 +1446,7 @@ class AppState(
             openShareInvite(parsed.token, parsed.serverOrigin)
             return
         }
-        if (uri.scheme == "agents-anywhere" && uri.host == "auth" && uri.path?.startsWith("/callback") == true) {
+        if (AppChannelConfig.current.acceptsUrlScheme(uri.scheme) && uri.host == "auth" && uri.path?.startsWith("/callback") == true) {
             val code = uri.getQueryParameter("code") ?: return
             val state = uri.getQueryParameter("state") ?: return
             val serverUrl = pendingOidcServerUrl ?: return
@@ -1451,7 +1456,7 @@ class AppState(
             }
             scope.launch {
                 try {
-                    auth.completeOidc(serverUrl, code, state, AuthSession.DEFAULT_OIDC_REDIRECT_URI)
+                    auth.completeOidc(serverUrl, code, state, AppChannelConfig.current.oidcRedirectUri)
                     pendingOidcServerUrl = null
                     pendingOidcState = null
                 } catch (err: Throwable) {
@@ -5743,7 +5748,7 @@ class AppState(
 
     fun copyToClipboard(text: String) {
         val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        cm?.setPrimaryClip(ClipData.newPlainText("Agents Anywhere", text))
+        cm?.setPrimaryClip(ClipData.newPlainText(AppChannelConfig.current.appName, text))
     }
 
     private fun openBinaryFileExternally(deviceId: String, path: String) {
@@ -6495,7 +6500,7 @@ class AppState(
         newConversationOpen = false
 
         val demoUser = UserView(id = "usr_demo", email = "t4wefan@gmail.com", displayName = "t4wefan")
-        authState = AuthState.SignedIn("https://v3.agents-anywhere.com/api/control", "cid_demo", demoUser)
+        authState = AuthState.SignedIn(AppChannelConfig.current.defaultServerUrl, "cid_demo", demoUser)
         devicesLoaded = true
         val baseDemoDevices = listOf(
             ListDevicesResponseDeviceRecord(

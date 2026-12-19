@@ -9,15 +9,16 @@
 import { InvalidArgumentError, MeshCallError } from "meshcall";
 
 import { assertX25519PublicKey, EXIT_LOCK_UNRESPONSIVE } from "../common/caller.js";
+import type { AppChannel } from "../common/channel.js";
 import { resolveOnlineDeviceName } from "../common/device-name.js";
 import {
   bareOriginControlFallback,
   computeProfileId,
-  DEFAULT_CLOUD_SERVER_URL,
   isPathWithinDir,
   isTempCwd,
   isWorktreeCwd,
   normalizeCliServerUrl,
+  resolveDefaultCloudServerUrl,
   resolveScratchDir,
   resolveScratchWorkspacesDir,
 } from "../common/paths.js";
@@ -68,6 +69,7 @@ import {
 
 export interface OfflineContext {
   dataDir: string;
+  channel?: AppChannel;
   env?: NodeJS.ProcessEnv;
   fetchImpl?: typeof fetch;
   defaultServerUrl?: string;
@@ -279,7 +281,10 @@ export async function offlineLoginStart(
         : (activeProfileOf(db)?.serverUrl ||
             ctx.defaultServerUrl ||
             env.AA_SERVER_URL?.trim() ||
-            DEFAULT_CLOUD_SERVER_URL);
+            resolveDefaultCloudServerUrl({
+              ...(ctx.channel !== undefined ? { channel: ctx.channel } : {}),
+              env,
+            }));
     let serverUrl = normalizeCliServerUrl(rawServer);
     if (serverUrl === "") {
       throw new InvalidArgumentError("server_url is required (pass --server or set AA_SERVER_URL)", {

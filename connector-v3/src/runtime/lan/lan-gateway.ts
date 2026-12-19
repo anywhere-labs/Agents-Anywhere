@@ -33,6 +33,7 @@ import {
   LAN_PROTOCOL_VERSION,
   LAN_TUNNEL_TTL_SECONDS,
   MAX_LAN_QR_TTL_SECONDS,
+  resolveDefaultLanPort,
   type LanEndpointSpec,
   type LanHelloPayload,
   type LanIdentity,
@@ -60,6 +61,7 @@ export interface LanGatewayOptions {
   getPlatform: () => string;
   getConnectorVersion: () => string;
   getEndpoints: (actualPort: number) => LanEndpointSpec[];
+  defaultPort?: number;
   onClientPaired?: (client: LanPairedClientRecord, method: "qr_token" | "sas") => void;
   onLog?: (level: "info" | "warn", msg: string, fields?: Record<string, unknown>) => void;
 }
@@ -348,7 +350,7 @@ export class LanGateway {
 
   private buildHelloPayload(): LanHelloPayload {
     const identity = this.options.getIdentity();
-    const port = this.actualPort ?? 17420;
+    const port = this.actualPort ?? this.options.defaultPort ?? resolveDefaultLanPort();
     return {
       protocol_version: LAN_PROTOCOL_VERSION,
       device_id: identity.deviceId,
@@ -577,7 +579,7 @@ export class LanGateway {
       ttlSeconds: LAN_TUNNEL_TTL_SECONDS,
     });
 
-    const port = this.actualPort ?? 17420;
+    const port = this.actualPort ?? this.options.defaultPort ?? resolveDefaultLanPort();
     sendJson(res, 200, {
       tunnel_id: opened.tunnel_id,
       credential: opened.credential,
