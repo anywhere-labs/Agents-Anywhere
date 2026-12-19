@@ -19,6 +19,7 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 修复服务端云盘并发上传预留可能突破账号容量配额的问题（现按账号在单事务内原子校验并预留额度，预签发失败自动回滚）、修复 `orches` CLI 传入非法参数（如 `--wait --timeout 0`）时仍先发送消息或新建对话再报错的问题，以及修复鸿蒙客户端移除最后一台设备后仍残留旧会话或空白设备卡片的问题。
 - 同步最新内置 AAP 协议与全部内置 Agent 适配器：修复 Codex 对话已停止后再次发送仍报 `Cannot steer: no active turn to steer`、模型列表分页截断、历史会话恢复误提权以及新建默认模型与思考强度不准的问题；修复 Claude Code 0 轮回退误先改写磁盘文件再报错及忽略本机/项目默认配置的问题；修复 Pi 0 轮回退或空闲重建后丢失所选模型与思考强度及统计残留问题；修复 ACP 适配器打开历史会话污染新建默认值、重复/禁用项触发报错及旧式模式/模型变更通知被丢弃的问题（Antigravity 默认保持 ACP 连接、Codex 默认保持托管后台不启用实验性桌面交接）。（[#1249](https://github.com/anywhere-labs/Agents-Anywhere/pull/1249)）
 - 修复全端（Web、Desktop、iOS、Android 与 Connector）新建对话与回退（Rewind）后的参数状态错乱问题：移除设备端与客户端本地缓存的旧版选择器配置（改由各 Agent 适配器直接提供真实最新目录与默认值、仅在设备端统一记忆非权限类偏好并支持多协议模型网关前缀），不再因本地粘滞记忆把历史权限模式或旧模型错误带入新建对话；修复 Web 回退历史较早轮次或当前分页窗口首轮时误将整段对话清空到 0 轮、移动端回退 0 轮后旧消息残留、快速切换会话或连续调整选项导致参数跨会话串写或界面弹跳，以及权限提示色/图标失真、思考强度滑条误显与只读会话选项未禁用的问题。（[#1246](https://github.com/anywhere-labs/Agents-Anywhere/pull/1246)）
 - 支持 AI 在对话回复与文档预览中引用可点击的应用内导航链接（规范 `aa://` 协议及白名单应用内路由），覆盖会话（`aa://sessions/<device>/<session>`）、设备与指定标签页（`aa://devices/<device>?tab=...`）、新建对话预填、云盘、Orches、设置分区与帮助中心；点击后在 Web、Desktop、iOS 与 Android 全端直达目标页面（自动收起浮层或侧栏面板、在 Web/Desktop 原地打开设置弹窗，且严格拦截越权路径与路径穿越、不影响本地文件与 `drive:/` 链接）。（[#1239](https://github.com/anywhere-labs/Agents-Anywhere/pull/1239)）
