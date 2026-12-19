@@ -8,7 +8,7 @@
   - `LocalMesh`（本机嵌入式 `meshcall-router`，仅监听 `127.0.0.1`，无匿名用户）：`aa.v3.LocalAdmin`（46 方法）+ 7 个业务服务（`aap.v1.Agents`、`aap.v1.Sessions`、`aa.v3.Agents`、`aa.v3.Terminals`、`aa.v3.Device`、`aa.v3.Logs`、`aa.v3.Previews`），本机免配对。
   - `RemoteMesh`（云端边缘 Router，仅显式上线后连接）：`aa.v3.DeviceAdmin`（10 方法）+ 7 个业务服务，由 `DeviceGate` 强制执行 `encrypted`（仅已配对 `Noise_IK` 密封隧道 + 实时吊销）/ `normal`（客户端隧道 + 可选 `allow_mcp`）与协作者方法级 ACL（`contracts/aa-v3/collaborator-acl.json`）。
   - `LanMesh`（独立局域网/虚拟内网单端口网关 `LanGateway`，默认 `:17420`，强制 `Noise_IK` E2EE）：零账号权限（严禁访问 `LocalAdmin` / `DeviceAdmin` / `Previews` / 云盘），支持 mDNS、QR/SAS 配对与严格单跳中转（见 [本地直连协议规范](../docs/v3/lan-mode-spec.md)）。
-- **第一方 AAP v0.1 多 Agent 中枢与原生直连模型网关**：统一驱动 19 款内置 Agent（含 Claude Code、Codex、Antigravity、DeepSeek Harness、WorkBuddy、Pi、Oh My Pi 等）及任意自定义 ACP v1/v2 或 AAP Agent（复合会话 ID `<agent_id>:<native_session_id>`、`ext["aa/*"]` 置顶/排序/归属叠加、10 分钟无侵入会话列表刷新、全局闲置休眠与自动唤醒、订阅用量查询）；内置原生直连模型配置读写引擎（`src/runtime/agent-config/`），零代理端口直写 13 款支持自定义网关的 Agent 真实配置文件并保留首次接管前无损备份。
+- **第一方 AAP v0.1 多 Agent 中枢与原生直连模型网关**：统一驱动 20 款内置 Agent（含 Claude Code、Codex、ZCode、Antigravity、DeepSeek Harness、WorkBuddy、Pi、Oh My Pi 等）及任意自定义 ACP v1/v2 或 AAP Agent（复合会话 ID `<agent_id>:<native_session_id>`、`ext["aa/*"]` 置顶/排序/归属叠加、10 分钟无侵入会话列表刷新、全局闲置休眠与自动唤醒、订阅用量查询）；内置原生直连模型配置读写引擎（`src/runtime/agent-config/`），零代理端口直写 13 款支持自定义网关的 Agent 真实配置文件并保留首次接管前无损备份。
 - Codex 异步提问可以选择选项、填写自己的答案或跳过，等待回答期间仍可继续发消息。回答会发给正在运行的任务，任务已结束时会开始新一轮。重新打开会话后仍可回答未处理的问题，已回答或跳过的表单不会重复出现。
 - 新建对话时，Connector 不给任何 Agent 预设标题，反重力、DSH 等可自行命名。Codex 默认在首轮成功后额外调用一次当前模型生成标题。关闭、生成失败或本机 Codex 不支持时保留预览。手动命名的对话和已有对话不受影响。详见[会话标题设置](../docs/v3/session-titles.md)。
 - **SQLite 双库物理分离（`0600` + WAL）**：`state.db` 仅保存不可重建真相与 Sidecar（严禁写入消息正文）；`cache/cache.db` 保存可随时清空重建的扫描/能力/会话列表缓存。
@@ -83,7 +83,7 @@ anywhere-cli local-token [--scopes s1,s2] [--tunnel]
 | --- | --- |
 | `src/host/` | `connector-host.ts`（总装配与生命周期）、`local-router-host.ts`（嵌入式本机 Router）、`cloud-client.ts`（控制面 HTTP + RFC 8628 Device Flow） |
 | `src/services/` | MeshCall 服务定义与 Zod 契约（`LocalAdmin`、`DeviceAdmin`、`Agents`、`Device`、`Terminals`、`Logs`、`Previews`） |
-| `src/runtime/agents/` | `multi-agent-aap-hub.ts`（19 款内置 Agent 发现/安装/更新/复合会话 ID）、`stream-coalescer.ts`（50ms 节流）、`timeline-budget.ts`、`compact-diff.ts`、原生 AAP / ACP 适配与 `workbuddy/`（7 文件 WorkBuddy IPC/JSONL 适配器） |
+| `src/runtime/agents/` | `multi-agent-aap-hub.ts`（20 款内置 Agent 发现/安装/更新/复合会话 ID）、`stream-coalescer.ts`（50ms 节流）、`timeline-budget.ts`、`compact-diff.ts`、原生 AAP / ACP 适配与 `workbuddy/`（7 文件 WorkBuddy IPC/JSONL 适配器） |
 | `src/runtime/agent-config/` | 原生模型网关直写引擎（`engine.ts`、`backup-store.ts`、`vendor-models.ts`）与 `vendor-drivers/`（15 文件，13 款可写 + 7 款只读 Agent 配置文件驱动） |
 | `src/runtime/lan/` | `LanMesh` 单端口网关、mDNS 发现、Happy Eyeballs、ECDH+HMAC 隧道证明与严格单跳中转 |
 | `src/runtime/mcp/` | 本机回环 MCP HTTP（`127.0.0.1:18940`）与 `anywhere-cli mcp serve` stdio 桥接 |

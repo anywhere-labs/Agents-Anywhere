@@ -75,6 +75,7 @@ import { cn } from "@/lib/utils"
 const AGENT_DISPLAY_NAMES: Record<string, string> = {
   claude: "Claude Code",
   codex: "Codex",
+  zcode: "ZCode",
   gemini: "Gemini CLI",
   antigravity: "Antigravity",
   pi: "Pi",

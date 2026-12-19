@@ -11,7 +11,7 @@
 
 | 你是谁 / 要做什么 | 必读顺序 |
 | --- | --- |
-| **首次接手的工程师 / AI 编码代理** | 1. [AGENTS.md](../../AGENTS.md)（仓库红线与向后兼容约束）<br>2. [全栈架构参考](architecture.md)（3-Mesh、认证/E2EE、19 款 Agent、模型网关、跨端矩阵）<br>3. [微观设计决策与工程不变量](design-decisions.md)（双 SQLite、直写模型配置、E2EE 零明文、大会话流稳态、Desktop 安全与 WebView M139/M144）<br>4. [协议与契约速查](protocols-and-contracts.md)（145+18 RPC、95 HTTP、6 份 SSOT 向量、迁移链）<br>5. [开发与工程踩坑指南](development.md)（源码地图、构建测试命令、跨端同步链与已知陷阱） |
+| **首次接手的工程师 / AI 编码代理** | 1. [AGENTS.md](../../AGENTS.md)（仓库红线与向后兼容约束）<br>2. [全栈架构参考](architecture.md)（3-Mesh、认证/E2EE、20 款 Agent、模型网关、跨端矩阵）<br>3. [微观设计决策与工程不变量](design-decisions.md)（双 SQLite、直写模型配置、E2EE 零明文、大会话流稳态、Desktop 安全与 WebView M139/M144）<br>4. [协议与契约速查](protocols-and-contracts.md)（145+18 RPC、95 HTTP、6 份 SSOT 向量、迁移链）<br>5. [开发与工程踩坑指南](development.md)（源码地图、构建测试命令、跨端同步链与已知陷阱） |
 | **需要查环境变量、端口、本地路径** | [环境变量、端口与本机产物总表](env-and-ports.md) |
 | **接入 Orches / MCP 自动化编排** | [Orches 与 MCP 编排参考](orches-and-mcp.md) · [Orches CLI](../../orches-cli/README.md) |
 | **开发或调试局域网直连 / 移动端桥接 / 桌面发现** | [本地直连协议规范](../v3/lan-mode-spec.md) · [移动端桥接 `aa.native/3`](../v3/mobile-bridge-v3.md) · [桌面安装发现契约](../v3/desktop-install.md) · [会话标题规则](../v3/session-titles.md) |

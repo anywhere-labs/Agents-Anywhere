@@ -558,12 +558,13 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
       "GitHub Copilot",
       "Amp",
       "Auggie",
+      "ZCode",
     ],
     sections: [
       {
         id: "builtin-catalog",
         title: "内置目录里的其他 Agent",
-        keywords: ["OpenCode", "Cursor", "Pi", "Oh My Pi", "omp", "Qwen", "Kimi", "MiniMax", "Kilo Code", "Goose", "Qoder", "CodeBuddy", "Copilot", "Amp", "Auggie"],
+        keywords: ["OpenCode", "Cursor", "Pi", "Oh My Pi", "omp", "ZCode", "Qwen", "Kimi", "MiniMax", "Kilo Code", "Goose", "Qoder", "CodeBuddy", "Copilot", "Amp", "Auggie"],
         blocks: [
           {
             type: "prose",
@@ -572,6 +573,12 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
           {
             type: "agentList",
             items: [
+              {
+                id: "zcode",
+                name: "ZCode",
+                summary:
+                  "通过托管的 `zcode-acp-server` ACP 桥接运行本机 ZCode，复用已有账号、模型、会话、技能与 MCP 配置。",
+              },
               {
                 id: "opencode",
                 name: "OpenCode",
@@ -674,7 +681,7 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
               ],
               [
                 "内置代表",
-                "Antigravity（原生增强 ACP）、Oh My Pi、OpenCode、Cursor CLI、Qwen Code、Kimi Code、MiniMax Code、Kilo Code、Goose、Qoder、CodeBuddy、GitHub Copilot、Amp、Auggie 等",
+                "Antigravity（原生增强 ACP）、ZCode、Oh My Pi、OpenCode、Cursor CLI、Qwen Code、Kimi Code、MiniMax Code、Kilo Code、Goose、Qoder、CodeBuddy、GitHub Copilot、Amp、Auggie 等",
                 "Claude Code、Codex、DeepSeek Harness、WorkBuddy、Pi",
               ],
               [

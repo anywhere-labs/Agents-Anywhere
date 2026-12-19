@@ -45,7 +45,7 @@ docker compose -f docker/docker-compose.local.yml exec postgres \
 
 | 子项目 | 关键路径与职责 |
 | --- | --- |
-| **`connector-v3/src/`** | `host/connector-host.ts`（总装配）、`host/local-router-host.ts`（`LocalMesh`）、`host/cloud-client.ts`（控制面 HTTP/Device Flow）、`services/*.ts`（Zod RPC 契约）、`runtime/agents/multi-agent-aap-hub.ts`（19 Agent 中枢）、`runtime/agent-config/`（13 Agent 原生模型网关）、`runtime/lan/`（`LanMesh` 单端口与 1-hop 中转）、`runtime/mcp/`（本机 MCP）、`security/{device-gate,sas-pairing}.ts`、`storage/`（`state.db` / `cache.db`） |
+| **`connector-v3/src/`** | `host/connector-host.ts`（总装配）、`host/local-router-host.ts`（`LocalMesh`）、`host/cloud-client.ts`（控制面 HTTP/Device Flow）、`services/*.ts`（Zod RPC 契约）、`runtime/agents/multi-agent-aap-hub.ts`（20 Agent 中枢）、`runtime/agent-config/`（13 Agent 原生模型网关）、`runtime/lan/`（`LanMesh` 单端口与 1-hop 中转）、`runtime/mcp/`（本机 MCP）、`security/{device-gate,sas-pairing}.ts`、`storage/`（`state.db` / `cache.db`） |
 | **`server-v3/aa_control/`** | 严格分层（`tests/test_architecture.py` 强检：`api/` & `rpc/` → `services/` → `core/` & `infra/`）：`api/`（95 路径）、`rpc/`（`aa.v3.Control` 18 方法）、`services/`（鉴权/隧道/ACL/云盘/Orches/预览/推送）、`core/config.py`（181 配置项）、`infra/`（PG/Redis/S3/APNs/JPush/MeshCall） |
 | **`web-v3/`** | `lib/mesh/{control-client,device-tunnel,pairing,session-merge}.ts`、`lib/aap/timeline-adapter.ts`、`lib/state/workbench-context.tsx`、`lib/platform/desktop.ts`、`app/embed/` + `lib/mobile-embed/`（`aa.native/3`）、`lib/help/`（19 篇帮助中心 + `apple-ux-writing` 单测）、`lib/locales/`（双语 UI 词典） |
 | **`desktop-v3/src/`** | `main/connector-supervisor.ts`（托管/附着/冲突）、`main/app-protocol.ts`（`app://aa/` 静态协议 + 控制面反代）、`main/secure-store.ts`（OS Keychain）、`main/deep-link.ts`、`main/machine-state.ts`（`desktop-v3.json`）、`preload/preload.cts` |

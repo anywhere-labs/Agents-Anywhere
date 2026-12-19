@@ -558,12 +558,13 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
       "github copilot",
       "amp",
       "auggie",
+      "zcode",
     ],
     sections: [
       {
         id: "builtin-catalog",
         title: "Other Built-In Catalog Agents",
-        keywords: ["opencode", "cursor", "pi", "omp", "oh my pi", "qwen", "kimi", "minimax", "kilo code", "goose", "qoder", "codebuddy", "copilot", "amp", "auggie"],
+        keywords: ["opencode", "cursor", "pi", "omp", "oh my pi", "zcode", "qwen", "kimi", "minimax", "kilo code", "goose", "qoder", "codebuddy", "copilot", "amp", "auggie"],
         blocks: [
           {
             type: "prose",
@@ -572,6 +573,12 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
           {
             type: "agentList",
             items: [
+              {
+                id: "zcode",
+                name: "ZCode",
+                summary:
+                  "Runs the local ZCode runtime through the managed `zcode-acp-server` ACP bridge, reusing your existing ZCode account, models, sessions, skills, and MCP setup.",
+              },
               {
                 id: "opencode",
                 name: "OpenCode",
@@ -674,7 +681,7 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
               ],
               [
                 "Built-in examples",
-                "Antigravity (native-enhanced ACP), Oh My Pi, OpenCode, Cursor CLI, Qwen Code, Kimi Code, MiniMax Code, Kilo Code, Goose, Qoder, CodeBuddy, GitHub Copilot, Amp, Auggie",
+                "Antigravity (native-enhanced ACP), ZCode, Oh My Pi, OpenCode, Cursor CLI, Qwen Code, Kimi Code, MiniMax Code, Kilo Code, Goose, Qoder, CodeBuddy, GitHub Copilot, Amp, Auggie",
                 "Claude Code, Codex, DeepSeek Harness, WorkBuddy, Pi",
               ],
               [

@@ -78,9 +78,9 @@ v3 刻意区分四套正交安全机制，修改任一环节时严禁混淆其�
 
 核心源码：`connector-v3/src/runtime/agents/multi-agent-aap-hub.ts`、`src/storage/`、`vendor/aap/`。
 
-- **19 款内置 Agent + 任意自定义 ACP / AAP**：
+- **20 款内置 Agent + 任意自定义 ACP / AAP**：
   - **原生 AAP 深度驱动（5 款）**：Claude Code、Codex、DeepSeek Harness（DSH）、WorkBuddy、Pi（经 `vendor/aap/` 的 `@anywhere-labs/aap` 与 4 个原生适配器包）。
-  - **内置 ACP 目录（14 款）**：Antigravity（原生增强 ACP）、Oh My Pi（`omp`）、OpenCode、Cursor CLI、GitHub Copilot、Qoder、CodeBuddy、Qwen Code、Kimi Code、MiniMax Code、Kilo Code、Goose、Amp、Auggie（经 `@anywhere-labs/aap-adapter-acp`）。
+  - **内置 ACP 目录（15 款）**：Antigravity（原生增强 ACP）、ZCode、Oh My Pi（`omp`）、OpenCode、Cursor CLI、GitHub Copilot、Qoder、CodeBuddy、Qwen Code、Kimi Code、MiniMax Code、Kilo Code、Goose、Amp、Auggie（经 `@anywhere-labs/aap-adapter-acp`）。
   - 所有客户端必须**能力驱动**（读取 Agent 声明的有效能力字段），严禁按 `agent_id` 写死 UI 显隐。
 - **复合会话 ID 与 Sidecar 叠加**：
   - 全链路会话 ID 统一编码为 `<agent_id>:<native_session_id>`；置顶、手动 Fractional Indexing 排序、已读水位、归档、项目归属等 workench 元数据以 `ext["aa/*"]` 叠加在原生会话之上。
@@ -139,7 +139,7 @@ v3 刻意区分四套正交安全机制，修改任一环节时严禁混淆其�
 | 信任分级（锁标） | 灰锁 `web_browser` | 绿锁 `verified_app` | 绿锁 `verified_app` | 绿锁 `verified_app` | 设备宿主 | 本机回环 / OAuth |
 | 离线本机模式 | — | ✅（`LocalMesh`） | ✅（单主机 LAN） | ✅（单主机 LAN） | ✅ | ✅（本机 MCP） |
 | 本地直连宿主 & 多对端 1-Hop 中转 | 仅消费云端中转子设备 | ✅（宿主 + 多对端） | 单主机免登录 + 继承中转 | 单主机免登录 + 继承中转 | ✅（宿主 + 对端 CLI） | — |
-| 19 款 Agent 会话 / 审批 / 文件 / Git / 终端 | ✅ | ✅ | ✅ | ✅ | 宿主提供 | 22 个 MCP 工具 |
+| 20 款 Agent 会话 / 审批 / 文件 / Git / 终端 | ✅ | ✅ | ✅ | ✅ | 宿主提供 | 22 个 MCP 工具 |
 | 原生模型网关（13 款直写） | 管理与下发 | 管理与下发 | 管理与下发（嵌入页） | 管理与下发（嵌入页） | `config` / `profile` | — |
 | 设备共享（邀请 / 协作 / 即时撤销） | ✅ | ✅ | ✅ | ✅ | 宿主 ACL 执行 | — |
 | 离线推送 / 实时活动 | Web Push (VAPID) + `event_id` 去重 + 提问提醒 | 原生系统通知 + `eventId` 去重 + 侧边浏览器前台识别 | APNs + JPush + 多会话灵动岛 + Push-to-Start | JPush + 多任务实时通知 | — | — |

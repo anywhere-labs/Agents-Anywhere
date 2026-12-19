@@ -23,7 +23,7 @@ AA_CONTROL_SERVER_URL=http://127.0.0.1:8787 corepack yarn dev
 - **第一方 AAP v0.1 + 7 个 Connector 业务服务（`lib/aap/`、`lib/mesh/device-tunnel.ts`、`lib/mesh/tunnel/`、`lib/generated/`）**：
   - `aap.v1.Agents` + `aap.v1.Sessions`：经浏览器安全适配层 `connectAapWeb` 连接，支持多 Agent 复合会话 ID（`<agent_id>:<native_session_id>`）、首帧完整快照 + 整项幂等更新、向上翻页、审批/表单交互、排队/插话/分叉/撤回与上下文压缩。
   - Web 和桌面端新建对话时不传标题。首句只在本地预览，Agent 命名后列表和对话页同步更新。在工作设备的「Codex › 通用 › 自动生成对话标题」中可关闭自动命名。该选项默认开启，首轮完成后会额外调用一次当前模型，所有连接这台工作设备的客户端共用此设置。
-  - `aa.v3.Agents`：设备级 19 款内置 Agent 自动发现、安装/更新、启用/禁用/重启、本地覆盖设置、自定义 Agent（`acp` / `aap`）、原生直连模型网关配置与订阅额度读取。
+  - `aa.v3.Agents`：设备级 20 款内置 Agent 自动发现、安装/更新、启用/禁用/重启、本地覆盖设置、自定义 Agent（`acp` / `aap`）、原生直连模型网关配置与订阅额度读取。
   - `aa.v3.Device`：设备信息与设置、持久化项目实体、会话置顶/排序/未读、对称 FS 浏览/读写、Git status/diff、附件直传与云盘密文中转。
   - `aa.v3.Terminals`：屏幕快照首帧 + `seq` 断线续传、单控制者多旁观者与触屏扩展键栏。
   - `aa.v3.Logs`：设备页「日志」页签（`components/workbench/device-logs-panel.tsx`），支持日志级别与来源筛选、历史翻页与实时跟踪。

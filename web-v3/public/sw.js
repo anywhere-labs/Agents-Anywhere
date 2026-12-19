@@ -108,6 +108,10 @@ const SW_AGENT_MARKS = {
     ],
     evenOdd: true,
   },
+  zcode: {
+    vb: [0, 0, 24, 24],
+    paths: ["M3 5H10V8H3Z", "M10 5H14L8 19H4Z", "M14 19H21V22H14Z"],
+  },
 }
 
 function resolveSwAgentMark(agentId) {
@@ -117,6 +121,7 @@ function resolveSwAgentMark(agentId) {
   if (Object.prototype.hasOwnProperty.call(SW_AGENT_MARKS, id)) return SW_AGENT_MARKS[id]
   if (id.startsWith("claude")) return SW_AGENT_MARKS.claude
   if (id.startsWith("codex")) return SW_AGENT_MARKS.codex
+  if (id.startsWith("zcode") || id === "z-code") return SW_AGENT_MARKS.zcode
   if (id.startsWith("antigravity") || id === "agy") return SW_AGENT_MARKS.antigravity
   if (id.startsWith("dsh") || id === "deepseek" || id === "deepseekharness") return SW_AGENT_MARKS.dsh
   if (id.startsWith("minimax") || id === "mcode") return SW_AGENT_MARKS.minimax
