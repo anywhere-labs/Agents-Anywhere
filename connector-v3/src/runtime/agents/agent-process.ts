@@ -30,9 +30,9 @@ import type { LogStore } from "../../storage/log-store.js";
 import type { AgentLaunchSpec } from "./agent-catalog.js";
 import {
   DshAgentAdapter,
-  defaultDshBridgeHome,
   isUnknownAapMethodError,
   resolveDshStartupTimeoutMs,
+  resolveEffectiveDshBridgeHome,
   waitForAbort,
 } from "./dsh-bridge.js";
 import { WorkBuddyAgentAdapter } from "./workbuddy/index.js";
@@ -62,6 +62,8 @@ export interface AgentHandlerFactoryInput {
   defaultCwd: string;
   /** Previously cached selections/commands so generic ACP adapters avoid re-probing on restart. */
   initialCatalog?: InitialAgentCatalog;
+  /** Optional override for DSH auto-start (set false during transient reload auto-reconnect). */
+  dshAutoStart?: boolean;
   /** Lines of the child's stderr (the factory never logs env values). */
   onStderr: (line: string) => void;
   /** Aborted if the caller stops or times out startup while still connecting/launching. */
@@ -235,7 +237,7 @@ export function createDefaultAgentHandlerFactory(
   } = {},
 ): AgentHandlerFactory {
   const resolveSystemProxy = deps.detectSystemProxy ?? (() => detectSystemProxy({ forceRefresh: true }));
-  const factory: AgentHandlerFactory = async ({ spec, title, defaultCwd, initialCatalog, onStderr, signal }) => {
+  const factory: AgentHandlerFactory = async ({ spec, title, defaultCwd, initialCatalog, dshAutoStart, onStderr, signal }) => {
     if (signal?.aborted) {
       throw new AapError("cancelled", `agent ${spec.agentId} startup was cancelled`);
     }
@@ -373,6 +375,7 @@ export function createDefaultAgentHandlerFactory(
         args: spec.args,
         defaultCwd,
         env: resolvedEnv,
+        ...(dshAutoStart !== undefined ? { autoStart: dshAutoStart } : {}),
         ...(signal ? { signal } : {}),
         onStderr,
         onExit: exit.fire,
@@ -394,6 +397,7 @@ export function createDefaultAgentHandlerFactory(
         {
           agentId: spec.agentId,
           agentTitle: title,
+          command: spec.command,
           defaultCwd,
           env: resolvedEnv,
           onStderr,
@@ -524,7 +528,13 @@ export function createDefaultAgentHandlerFactory(
     };
   };
   factory.resolveStartupTimeoutMs = (spec, defaultMs) =>
-    spec.native === "dsh" ? resolveDshStartupTimeoutMs(defaultDshBridgeHome(childEnv(spec)), defaultMs, spec.args) : defaultMs;
+    spec.native === "dsh"
+      ? resolveDshStartupTimeoutMs(
+          resolveEffectiveDshBridgeHome({ args: spec.args, env: childEnv(spec) }),
+          defaultMs,
+          spec.args,
+        )
+      : defaultMs;
   return factory;
 }
 
@@ -606,7 +616,10 @@ export class AgentProcess {
   }
 
   /** Start (no-op while starting or running). Resolves once running; rejects with why it could not. */
-  start(spec: AgentLaunchSpec, options?: { initialCatalog?: InitialAgentCatalog }): Promise<void> {
+  start(
+    spec: AgentLaunchSpec,
+    options?: { initialCatalog?: InitialAgentCatalog; dshAutoStart?: boolean },
+  ): Promise<void> {
     if (this.status === "running") return Promise.resolve();
     if (this.starting) return this.starting;
     const generation = ++this.generation;
@@ -637,6 +650,7 @@ export class AgentProcess {
           title: this.title,
           defaultCwd: this.defaultCwd,
           ...(options?.initialCatalog ? { initialCatalog: options.initialCatalog } : {}),
+          ...(options?.dshAutoStart !== undefined ? { dshAutoStart: options.dshAutoStart } : {}),
           onStderr: (line) => this.log("info", line, { stream: "stderr" }),
           signal: startAbort.signal,
         });

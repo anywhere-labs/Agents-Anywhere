@@ -19,6 +19,7 @@
 - 运行中排队消息需要 Server 执行 `v2_56` 数据库迁移（只新增两张表，不改写已有数据）；排队在 Web、Desktop、Android 和 iOS 上可用，旧版客户端的行为不变。（[#658](https://github.com/anywhere-labs/Agents-Anywhere/pull/658)、[#659](https://github.com/anywhere-labs/Agents-Anywhere/pull/659)）
 
 ### 会话创建与消息交付
+- 修复设备端内置 Agent 来源识别、更新结果复核、Antigravity 安全替换与受管 npm 并发安装问题：统一识别应用内置、受管安装、真实 Homebrew Cask/Cellar、pnpm/bun/yarn 与外部 npm 来源（Homebrew Node 下的 npm 安装不再误走 `brew upgrade`，缺少原包管理器时不再静默改用系统 npm 装出第二份）；更新后按真实版本与可执行状态严格区分更新成功、已是最新、未生效、待确认与失败，并复核 Agent 重启真实状态；Antigravity 原位更新前校验二进制头并在替换验证通过前保留备份、异常时自动恢复原文件与运行态；同步修复 `anywhere-cli orches` 参数校验前置、更新检查并发 fingerprint 串用、安装超时强杀定时器失效、多 Agent 并发受管 npm 目录竞争、首装包完整性校验、Windows `%` 路径转义、端口预览关闭竞态以及 WorkBuddy 自定义路径透传与冷启动去重。（[#1254](https://github.com/anywhere-labs/Agents-Anywhere/pull/1254)）
 - 修复服务端云盘并发上传预留可能突破账号容量配额的问题（现按账号在单事务内原子校验并预留额度，预签发失败自动回滚）、修复 `orches` CLI 传入非法参数（如 `--wait --timeout 0`）时仍先发送消息或新建对话再报错的问题，以及修复鸿蒙客户端移除最后一台设备后仍残留旧会话或空白设备卡片的问题。（[#1252](https://github.com/anywhere-labs/Agents-Anywhere/pull/1252)）
 - 同步最新内置 AAP 协议与全部内置 Agent 适配器：修复 Codex 对话已停止后再次发送仍报 `Cannot steer: no active turn to steer`、模型列表分页截断、历史会话恢复误提权以及新建默认模型与思考强度不准的问题；修复 Claude Code 0 轮回退误先改写磁盘文件再报错及忽略本机/项目默认配置的问题；修复 Pi 0 轮回退或空闲重建后丢失所选模型与思考强度及统计残留问题；修复 ACP 适配器打开历史会话污染新建默认值、重复/禁用项触发报错及旧式模式/模型变更通知被丢弃的问题（Antigravity 默认保持 ACP 连接、Codex 默认保持托管后台不启用实验性桌面交接）。（[#1249](https://github.com/anywhere-labs/Agents-Anywhere/pull/1249)）
 - 修复全端（Web、Desktop、iOS、Android 与 Connector）新建对话与回退（Rewind）后的参数状态错乱问题：移除设备端与客户端本地缓存的旧版选择器配置（改由各 Agent 适配器直接提供真实最新目录与默认值、仅在设备端统一记忆非权限类偏好并支持多协议模型网关前缀），不再因本地粘滞记忆把历史权限模式或旧模型错误带入新建对话；修复 Web 回退历史较早轮次或当前分页窗口首轮时误将整段对话清空到 0 轮、移动端回退 0 轮后旧消息残留、快速切换会话或连续调整选项导致参数跨会话串写或界面弹跳，以及权限提示色/图标失真、思考强度滑条误显与只读会话选项未禁用的问题。（[#1246](https://github.com/anywhere-labs/Agents-Anywhere/pull/1246)）
@@ -167,6 +168,7 @@
 
 ### DSH 同步
 
+- 修复 DSH 插件短暂重载期间误报未安装及断连后停在错误态的问题：正在运行的 DSH 不会被瞬时扫描缺失覆写为未安装、显式启动遇未安装缓存时自动复检一次，并在 DSH 意外断连后采用递增退避自动重连已有实例（不重复弹出窗口，继续尊重手动禁用、`--no-start` 与 `--instance`）；同步统一安装扫描与连接对 `--home` 及 `DSH_AGENT_BRIDGE_HOME` 的目录解析。（[#1254](https://github.com/anywhere-labs/Agents-Anywhere/pull/1254)）
 - Agents Anywhere 现会核验本机 DSH 插件的安装证明是否真实有效（不再被卸载或损坏后的残留文件误判为已安装），并在「安装 DSH」弹窗中直接提供 DSH 桌面版与命令行的插件安装步骤、一键复制与切回窗口自动识别。
 - Agents Anywhere v3 现已原生接入 DSH：启用 DSH 桥接插件后可自动发现并连接本机 DSH 实例（未运行时按配置自动启动），并在对话中实时展示上下文压缩进度、结果与斜杠命令发送状态。（[#910](https://github.com/anywhere-labs/Agents-Anywhere/pull/910)）
 - DSH 0.2.3 默认使用多文件补丁工具修改文件时，Agents Anywhere 时间线现在能直接展示增删改文件列表和代码差异卡片。（[#903](https://github.com/anywhere-labs/Agents-Anywhere/pull/903)）
@@ -206,6 +208,7 @@
 
 ### 本机连接
 
+- 修复局域网本地直连移除或重配对设备时，尚未完成的旧连接在返回后把已移除设备重新写回连接池与本地记录的问题。（[#1254](https://github.com/anywhere-labs/Agents-Anywhere/pull/1254)）
 - 用 `chsh` 更换登录 Shell 后，新建终端会直接使用新的 Shell（例如 zsh 与 oh-my-zsh），与 SSH 登录一致，不再沿用 Connector 启动时的旧 Shell，也无需重启 Connector。（[#1193](https://github.com/anywhere-labs/Agents-Anywhere/pull/1193)）
 - 新增「本地直连」与局域网单跳中转能力：在电脑的「设备设置 › 本地直连」（或命令行 `anywhere-cli lan enable`）可按需开启「允许局域网连接」（默认关闭，连接全程端到端加密且首次需扫码或核对 8 位安全码配对），支持自动发现同 Wi-Fi 设备及多网卡 / Tailscale、ZeroTier 等虚拟内网地址自动择优探测；桌面端侧边栏 `+` 菜单支持「添加本地直连设备」（免登录云端账号亦可用），并可在中转主机的「本地直连」页面为每台本地直连设备单独开关「允许远程访问本地直连的设备」（默认开启，支持经由你的云端账号中转或局域网直连控制，严格限制 1 跳且不对协作者开放，同时内置防绕路去重）；侧边栏与详情页清晰区分连接方式（局域网直连以彩色 Wi-Fi 图标标识，云端账号中转以独立彩色中转图标标识），经过中转的设备页与设备设置均提供一键跳转至中转主机的「本地直连」设置；移动端未登录启动页新增「在局域网内使用」单入口模式，扫码连接一台主电脑即可直接控制它和经由它中转的本地直连设备。（[#1136](https://github.com/anywhere-labs/Agents-Anywhere/pull/1136)、[#1137](https://github.com/anywhere-labs/Agents-Anywhere/pull/1137)、[#1138](https://github.com/anywhere-labs/Agents-Anywhere/pull/1138)）
 - 端到端加密设备现已放开本机回环外部工具控制（Local MCP）：云端 MCP 与控制面扇出仍严格隔离，不再对服务端暴露任何加密设备数据；需要在本机使用 `orches` CLI 或本地 MCP 工具的用户，可在该电脑的「设备设置 › 外部控制」或通过 `aa-connector mcp on` 单独开启仅限本机访问的开关。

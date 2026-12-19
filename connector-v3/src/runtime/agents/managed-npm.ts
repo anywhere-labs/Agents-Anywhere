@@ -8,14 +8,15 @@
  * `node` or `npm` is absent.
  */
 
-import { spawn } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawn, type ChildProcess } from "node:child_process";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
 
 import { compactEnv } from "../../common/network-proxy.js";
-import { resolveWindowsSpawnCommand } from "@anywhere-labs/aap/adapters";
+import { killChildProcessTree, resolveWindowsSpawnCommand } from "@anywhere-labs/aap/adapters";
 
 export const NPM_MIRROR_REGISTRY = "https://registry.npmmirror.com";
 export const NPM_OFFICIAL_REGISTRY = "https://registry.npmjs.org";
@@ -340,6 +341,11 @@ function isElectronRuntime(): boolean {
   return typeof (process.versions as Record<string, string | undefined>).electron === "string";
 }
 
+/** Escapes literal `%` characters in paths interpolated into Windows `.cmd` batch wrappers. */
+export function escapeWindowsCmdValue(value: string): string {
+  return value.replace(/%/gu, "%%");
+}
+
 function ensureManagedNodeShim(toolsRoot: string, platform: NodeJS.Platform): string {
   const runtimeBinDir = path.join(toolsRoot, ".runtime-bin");
   mkdirSync(runtimeBinDir, { recursive: true });
@@ -351,7 +357,7 @@ function ensureManagedNodeShim(toolsRoot: string, platform: NodeJS.Platform): st
     const lines = [
       "@ECHO OFF",
       ...(electron ? ['SET "ELECTRON_RUN_AS_NODE=1"'] : []),
-      `"${execPath}" %*`,
+      `"${escapeWindowsCmdValue(execPath)}" %*`,
       "",
     ];
     writeFileSync(shimPath, lines.join("\r\n"), "utf8");
@@ -393,8 +399,8 @@ export function ensureManagedNpmRuntimeShims(
         "@ECHO OFF",
         "SETLOCAL",
         ...(electron ? ['SET "ELECTRON_RUN_AS_NODE=1"'] : []),
-        `SET "PATH=${runtimeBinDir};%PATH%"`,
-        `"${execPath}" "${cliJs}" %*`,
+        `SET "PATH=${escapeWindowsCmdValue(runtimeBinDir)};%PATH%"`,
+        `"${escapeWindowsCmdValue(execPath)}" "${escapeWindowsCmdValue(cliJs)}" %*`,
         "EXIT /B %ERRORLEVEL%",
         "",
       ];
@@ -457,6 +463,51 @@ function prependPath(env: NodeJS.ProcessEnv, dir: string, platform: NodeJS.Platf
   };
 }
 
+const SUPPORTED_SRI_ALGOS = new Set(["sha512", "sha384", "sha256", "sha1"]);
+
+/**
+ * Verifies a downloaded npm tarball against registry `dist.integrity` (SRI, e.g. `sha512-...` / `sha1-...`)
+ * or legacy `dist.shasum` (40-char SHA-1 hex) when provided by metadata.
+ */
+export function verifyNpmTarballIntegrity(
+  buffer: Buffer,
+  dist?: { integrity?: unknown; shasum?: unknown },
+): { ok: true } | { ok: false; reason: string } {
+  const integrity = typeof dist?.integrity === "string" ? dist.integrity.trim() : "";
+  if (integrity) {
+    const tokens = integrity.split(/\s+/u).filter(Boolean);
+    let parsedAnySupported = false;
+    for (const token of tokens) {
+      const dash = token.indexOf("-");
+      if (dash <= 0) continue;
+      const algo = token.slice(0, dash).toLowerCase();
+      const expectedB64 = token.slice(dash + 1);
+      if (!SUPPORTED_SRI_ALGOS.has(algo) || !expectedB64) continue;
+      parsedAnySupported = true;
+      const expected = Buffer.from(expectedB64, "base64");
+      const actual = createHash(algo).update(buffer).digest();
+      if (expected.length === actual.length && timingSafeEqual(expected, actual)) {
+        return { ok: true };
+      }
+    }
+    return {
+      ok: false,
+      reason: parsedAnySupported
+        ? `tarball integrity mismatch (expected ${integrity})`
+        : `unsupported tarball integrity format (${integrity})`,
+    };
+  }
+  const shasum = typeof dist?.shasum === "string" ? dist.shasum.trim().toLowerCase() : "";
+  if (shasum) {
+    const actual = createHash("sha1").update(buffer).digest("hex");
+    if (actual.length === shasum.length && timingSafeEqual(Buffer.from(actual), Buffer.from(shasum))) {
+      return { ok: true };
+    }
+    return { ok: false, reason: `tarball shasum mismatch (expected ${shasum}, got ${actual})` };
+  }
+  return { ok: true };
+}
+
 /**
  * Ensures `<toolsRoot>/.npm-runtime/bin/npm-cli.js` exists by fetching the pure-JS `npm` tarball
  * from `registry` when system `npm` is not installed.
@@ -484,7 +535,7 @@ async function ensureBootstrappedNpmCli(options: {
     if (!metaRes.ok) {
       throw new Error(`Failed to fetch npm metadata from ${base} (HTTP ${metaRes.status})`);
     }
-    const meta = (await metaRes.json()) as { dist?: { tarball?: unknown } };
+    const meta = (await metaRes.json()) as { dist?: { tarball?: unknown; integrity?: unknown; shasum?: unknown } };
     const tarballUrl = typeof meta?.dist?.tarball === "string" ? meta.dist.tarball : null;
     if (!tarballUrl) {
       throw new Error(`Missing npm tarball URL in metadata from ${base}`);
@@ -494,21 +545,27 @@ async function ensureBootstrappedNpmCli(options: {
       throw new Error(`Failed to download npm runtime tarball (HTTP ${tgzRes.status})`);
     }
     const tgzBuf = Buffer.from(await tgzRes.arrayBuffer());
-    const staging = `${runtimeDir}.tmp-${Date.now()}`;
+    const suffix = `${Date.now()}-${randomBytes(4).toString("hex")}`;
+    const staging = `${runtimeDir}.tmp-${suffix}`;
+    const tempTarball = `${staging}.tgz`;
     rmSync(staging, { recursive: true, force: true });
+    rmSync(tempTarball, { force: true });
     try {
-      extractTarGz(tgzBuf, staging);
-      rmSync(runtimeDir, { recursive: true, force: true });
       mkdirSync(path.dirname(runtimeDir), { recursive: true });
-      // Rename atomically when on same FS.
+      writeFileSync(tempTarball, tgzBuf);
+      const integrityCheck = verifyNpmTarballIntegrity(tgzBuf, meta.dist);
+      if (!integrityCheck.ok) {
+        throw new Error(`npm runtime tarball integrity check failed from ${base}: ${integrityCheck.reason}`);
+      }
+      extractTarGz(tgzBuf, staging);
       const stagedCli = path.join(staging, "bin", "npm-cli.js");
       if (!existsSync(stagedCli)) {
         throw new Error("Extracted npm runtime is missing bin/npm-cli.js");
       }
-      // Copy/move via fs.renameSync
-      const { renameSync } = await import("node:fs");
+      rmSync(runtimeDir, { recursive: true, force: true });
       renameSync(staging, runtimeDir);
     } finally {
+      rmSync(tempTarball, { force: true });
       rmSync(staging, { recursive: true, force: true });
     }
     return cliJs;
@@ -547,8 +604,8 @@ export function syncManagedToolWrappers(
         const body = [
           "@ECHO OFF",
           "SETLOCAL",
-          `WHERE node.exe >NUL 2>NUL || SET "PATH=%PATH%;${runtimeBinDir}"`,
-          `CALL "${target}" %*`,
+          `WHERE node.exe >NUL 2>NUL || SET "PATH=%PATH%;${escapeWindowsCmdValue(runtimeBinDir)}"`,
+          `CALL "${escapeWindowsCmdValue(target)}" %*`,
           "EXIT /B %ERRORLEVEL%",
           "",
         ].join("\r\n");
@@ -556,7 +613,7 @@ export function syncManagedToolWrappers(
       } else if (lower.endsWith(".exe") && !cmdBases.has(lower.slice(0, -4))) {
         const target = path.join(dotBin, name);
         const wrapper = path.join(binDir, `${name.slice(0, -4)}.cmd`);
-        const body = ["@ECHO OFF", `"${target}" %*`, ""].join("\r\n");
+        const body = ["@ECHO OFF", `"${escapeWindowsCmdValue(target)}" %*`, ""].join("\r\n");
         writeFileSync(wrapper, body, "utf8");
       }
     }
@@ -602,6 +659,28 @@ function ensureToolsPackageJson(toolsRoot: string): void {
   }
 }
 
+function killManagedNpmTree(child: ChildProcess, force: boolean, platform: NodeJS.Platform): void {
+  const pid = child.pid;
+  if (pid === undefined) return;
+  const childAlive = child.exitCode === null && child.signalCode === null;
+  if (platform === "win32") {
+    killChildProcessTree(child, { signal: force ? "SIGKILL" : "SIGTERM" });
+    return;
+  }
+  const sig: NodeJS.Signals = force ? "SIGKILL" : "SIGTERM";
+  try {
+    process.kill(-pid, sig);
+  } catch {
+    if (childAlive) {
+      try {
+        child.kill(sig);
+      } catch {
+        // already exited
+      }
+    }
+  }
+}
+
 function spawnNpmProcess(
   command: string,
   args: readonly string[],
@@ -629,6 +708,7 @@ function spawnNpmProcess(
         cwd: options.cwd,
         env: compactEnv(options.env),
         stdio: ["ignore", "pipe", "pipe"],
+        detached: options.platform !== "win32",
         windowsHide: true,
         ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       });
@@ -648,6 +728,13 @@ function spawnNpmProcess(
     child.stderr?.on("data", append);
 
     let settled = false;
+    let killEscalation: NodeJS.Timeout | undefined;
+    const clearEscalation = () => {
+      if (killEscalation) {
+        clearTimeout(killEscalation);
+        killEscalation = undefined;
+      }
+    };
     const finish = (result: ManagedNpmInstallResult) => {
       if (settled) return;
       settled = true;
@@ -656,29 +743,34 @@ function spawnNpmProcess(
       resolve(result);
     };
 
-    const killChild = () => {
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        // ignore
+    const terminateTree = (errorMessage: string) => {
+      killManagedNpmTree(child, false, options.platform);
+      if (!killEscalation) {
+        killEscalation = setTimeout(() => {
+          killEscalation = undefined;
+          // Escalate to the entire detached process group even if the direct npm child already exited
+          // leaving grandchildren alive holding stdio open.
+          killManagedNpmTree(child, true, options.platform);
+        }, 2_000);
+        killEscalation.unref?.();
       }
+      finish({ exitCode: null, output, error: errorMessage });
     };
-    const onAbort = () => {
-      killChild();
-      finish({ exitCode: null, output, error: "install cancelled" });
-    };
+    const onAbort = () => terminateTree("install cancelled");
     options.signal?.addEventListener("abort", onAbort, { once: true });
     const timer = setTimeout(() => {
-      killChild();
-      finish({
-        exitCode: null,
-        output,
-        error: `the install did not finish in ${Math.round(options.timeoutMs / 60_000)} minutes`,
-      });
+      terminateTree(`the install did not finish in ${Math.round(options.timeoutMs / 60_000)} minutes`);
     }, options.timeoutMs);
+    timer.unref?.();
 
-    child.on("error", (err) => finish({ exitCode: null, output, error: err.message }));
-    child.on("close", (code) => finish({ exitCode: code, output }));
+    child.on("error", (err) => {
+      clearEscalation();
+      finish({ exitCode: null, output, error: err.message });
+    });
+    child.on("close", (code) => {
+      clearEscalation();
+      finish({ exitCode: code, output });
+    });
   });
 }
 
@@ -705,6 +797,49 @@ function registryHostLabel(registry: string): string {
   }
 }
 
+/** Per-`toolsRoot` FIFO mutex serializing concurrent managed-npm installs/updates. */
+const toolsRootQueues = new Map<string, Promise<void>>();
+
+async function withToolsRootLock<T>(
+  toolsRoot: string,
+  signal: AbortSignal | undefined,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const key = path.resolve(toolsRoot);
+  const prev = toolsRootQueues.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = prev.then(() => gate);
+  toolsRootQueues.set(key, tail);
+
+  try {
+    if (signal) {
+      await new Promise<void>((resolve, reject) => {
+        if (signal.aborted) {
+          reject(new Error("install cancelled"));
+          return;
+        }
+        const onAbort = () => reject(new Error("install cancelled"));
+        signal.addEventListener("abort", onAbort, { once: true });
+        void prev.then(() => {
+          signal.removeEventListener("abort", onAbort);
+          resolve();
+        });
+      });
+    } else {
+      await prev;
+    }
+    return await fn();
+  } finally {
+    release();
+    if (toolsRootQueues.get(key) === tail) {
+      toolsRootQueues.delete(key);
+    }
+  }
+}
+
 /**
  * Installs or updates an npm package into `~/.agents-anywhere/tools/` using the fastest reachable
  * registry, automatically falling back to the secondary registry on failure and bootstrapping
@@ -717,6 +852,27 @@ export async function runManagedNpmInstall(options: RunManagedNpmInstallOptions)
       ? options.env?.USERPROFILE?.trim() || options.env?.HOME?.trim()
       : options.env?.HOME?.trim() || options.env?.USERPROFILE?.trim();
   const toolsRoot = resolveManagedToolsRoot(options.homeDir ?? envHome ?? os.homedir());
+  if (options.signal?.aborted) {
+    return { exitCode: null, output: "", error: "install cancelled" };
+  }
+
+  try {
+    return await withToolsRootLock(toolsRoot, options.signal, () =>
+      runManagedNpmInstallUnlocked(options, toolsRoot, platform),
+    );
+  } catch (err) {
+    if (options.signal?.aborted) {
+      return { exitCode: null, output: "", error: "install cancelled" };
+    }
+    return { exitCode: null, output: "", error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+async function runManagedNpmInstallUnlocked(
+  options: RunManagedNpmInstallOptions,
+  toolsRoot: string,
+  platform: NodeJS.Platform,
+): Promise<ManagedNpmInstallResult> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const emit = (event: ManagedNpmProgressEvent) => {
     try {

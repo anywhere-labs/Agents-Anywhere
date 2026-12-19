@@ -126,9 +126,11 @@ interface SessionState {
 export interface WorkBuddyAdapterOptions {
   agentId?: string;
   agentTitle?: string;
+  command?: string;
   defaultCwd?: string;
   env?: NodeJS.ProcessEnv;
   targetDeviceId?: string;
+  appPaths?: readonly string[];
   transport?: WorkBuddyTransport;
   onStderr?: (line: string) => void;
   onExit?: (reason: string) => void;
@@ -227,6 +229,8 @@ export class WorkBuddyAgentAdapter implements AapHandler {
       options.transport ??
       (await WorkBuddyChannel.connect(
         {
+          ...(options.command ? { command: options.command } : {}),
+          ...(options.appPaths ? { appPaths: options.appPaths } : {}),
           ...(options.env ? { env: options.env } : {}),
           ...(options.targetDeviceId ? { targetDeviceId: options.targetDeviceId } : {}),
           ...(options.onStderr ? { onStderr: options.onStderr } : {}),

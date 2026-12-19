@@ -118,6 +118,7 @@ import {
   type ProbeTool,
 } from "./agent-catalog.js";
 import { AgentProcess, createDefaultAgentHandlerFactory, type AgentHandlerFactory, type AgentProcessStatus } from "./agent-process.js";
+import { DSH_RECONNECT_BACKOFF_MS, probeDshBridgeInstallation } from "./dsh-bridge.js";
 import type { AgentConfigEngine } from "../agent-config/index.js";
 import type { CcSwitchStore } from "./cc-switch.js";
 import {
@@ -295,6 +296,8 @@ export interface MultiAgentAapHubOptions {
   idempotencyTtlMs?: number;
   /** Minimum interval (ms) between throttled checklist progress notifications per session (default `2500`). */
   progressPushThrottleMs?: number;
+  /** Bounded backoff schedule (ms) for transient DSH plugin-reload reconnect (default `[250, 500, 1000, 2000, 4000]`). */
+  dshReconnectBackoffMs?: readonly number[];
 }
 
 interface AgentRuntime {
@@ -312,6 +315,8 @@ interface AgentRuntime {
   lastRefreshAt: number;
   refreshing: Promise<void> | null;
   turnEndTimer: NodeJS.Timeout | null;
+  reconnectTimer: NodeJS.Timeout | null;
+  reconnectGeneration: number;
 }
 
 interface SessionsBusEvent {
@@ -385,6 +390,7 @@ export class MultiAgentAapHub implements AapHandler {
   private readonly watchMaxBufferedFrames: number;
   private readonly watchMaxBufferedBytes: number;
   private readonly streamThrottleMs: number;
+  private readonly dshReconnectBackoffMs: readonly number[];
 
   private readonly runtimes = new Map<string, AgentRuntime>();
   private readonly agentsBus = new Bus<AgentsWatchEvent>();
@@ -449,6 +455,7 @@ export class MultiAgentAapHub implements AapHandler {
     this.watchMaxBufferedFrames = Math.max(1, options.watchMaxBufferedFrames ?? DEFAULT_WATCH_MAX_BUFFERED_FRAMES);
     this.watchMaxBufferedBytes = Math.max(1, options.watchMaxBufferedBytes ?? DEFAULT_WATCH_MAX_BUFFERED_BYTES);
     this.streamThrottleMs = Math.max(0, options.streamThrottleMs ?? DEFAULT_HUB_STREAM_THROTTLE_MS);
+    this.dshReconnectBackoffMs = options.dshReconnectBackoffMs ?? DSH_RECONNECT_BACKOFF_MS;
     this.createIdempotency = new TtlIdempotencyCache<CreateSessionResponse>({
       ...(options.idempotencyTtlMs !== undefined ? { ttlMs: options.idempotencyTtlMs } : {}),
       maxEntries: 512,
@@ -524,6 +531,7 @@ export class MultiAgentAapHub implements AapHandler {
     this.timer = null;
     await Promise.all(
       [...this.runtimes.values()].map(async (rt) => {
+        this.cancelDshReconnect(rt);
         if (rt.turnEndTimer) clearTimeout(rt.turnEndTimer);
         rt.turnEndTimer = null;
         rt.watchAbort?.abort();
@@ -598,6 +606,8 @@ export class MultiAgentAapHub implements AapHandler {
       lastRefreshAt: 0,
       refreshing: null,
       turnEndTimer: null,
+      reconnectTimer: null,
+      reconnectGeneration: 0,
     };
     const created = rt;
     process.onChange((p, prev) => this.onProcessChange(created, p, prev));
@@ -751,9 +761,25 @@ export class MultiAgentAapHub implements AapHandler {
       return this.scanInFlight;
     }
     const commandOverrides = new Map<string, string>();
+    const agentConfigs = new Map<string, Pick<AgentConfigRecord, "command" | "args" | "env">>();
     for (const agent of this.catalog) {
-      const cmd = this.stateDb.getAgentConfig(agent.id)?.command?.trim();
-      if (cmd) commandOverrides.set(agent.id, cmd);
+      const cfg = this.stateDb.getAgentConfig(agent.id);
+      if (cfg) {
+        agentConfigs.set(agent.id, { command: cfg.command, args: cfg.args, env: cfg.env });
+        const cmd = cfg.command?.trim();
+        if (cmd) commandOverrides.set(agent.id, cmd);
+      }
+    }
+    const runningAgents = new Map<string, { program?: string | null; version?: string | null }>();
+    const prevById = new Map((this.lastScan ?? []).map((e) => [e.agent_id, e]));
+    for (const [id, rt] of this.runtimes) {
+      if (rt.process.status === "running") {
+        const prev = prevById.get(id);
+        runningAgents.set(id, {
+          program: prev?.program ?? null,
+          version: prev?.version ?? null,
+        });
+      }
     }
     const run = scanAgents({
       catalog: this.catalog,
@@ -761,6 +787,8 @@ export class MultiAgentAapHub implements AapHandler {
       cacheDb: this.cacheDb,
       forceRefresh,
       ...(commandOverrides.size > 0 ? { commandOverrides } : {}),
+      ...(agentConfigs.size > 0 ? { agentConfigs } : {}),
+      ...(runningAgents.size > 0 ? { runningAgents } : {}),
       ...(this.env ? { env: this.env } : {}),
       ...(this.probeBinary ? { probeBinary: this.probeBinary } : {}),
       ...(this.probeTool ? { probeTool: this.probeTool } : {}),
@@ -779,10 +807,101 @@ export class MultiAgentAapHub implements AapHandler {
     return run;
   }
 
+  private isNativeDshAgent(agentId: string): boolean {
+    return !this.customAgent(agentId) && findCatalogAgent(this.catalog, agentId)?.native === "dsh";
+  }
+
+  private cancelDshReconnect(rt: AgentRuntime): void {
+    rt.reconnectGeneration += 1;
+    if (rt.reconnectTimer) {
+      clearTimeout(rt.reconnectTimer);
+      rt.reconnectTimer = null;
+    }
+  }
+
+  private scheduleDshAutoReconnect(rt: AgentRuntime): void {
+    this.cancelDshReconnect(rt);
+    if (this.dshReconnectBackoffMs.length === 0) return;
+    const gen = rt.reconnectGeneration;
+    const scheduleAttempt = (attemptIdx: number) => {
+      if (attemptIdx >= this.dshReconnectBackoffMs.length) return;
+      const delayMs = this.dshReconnectBackoffMs[attemptIdx]!;
+      rt.reconnectTimer = setTimeout(() => {
+        rt.reconnectTimer = null;
+        if (
+          this.disposed ||
+          this.sleeping ||
+          rt.reconnectGeneration !== gen ||
+          this.runtimes.get(rt.id) !== rt ||
+          !this.isEnabled(rt.id) ||
+          rt.process.status === "running" ||
+          rt.startPromise !== null
+        ) {
+          return;
+        }
+        void this.startAgent(rt, { dshAutoStart: false }).then(
+          () => {
+            this.log("info", "DSH auto-reconnected after transient disconnect", {
+              agent_id: rt.id,
+              attempt: attemptIdx + 1,
+            });
+          },
+          () => {
+            if (
+              !this.disposed &&
+              !this.sleeping &&
+              rt.reconnectGeneration === gen &&
+              this.runtimes.get(rt.id) === rt &&
+              this.isEnabled(rt.id) &&
+              rt.process.status !== "running"
+            ) {
+              scheduleAttempt(attemptIdx + 1);
+            }
+          },
+        );
+      }, delayMs);
+      rt.reconnectTimer.unref?.();
+    };
+    scheduleAttempt(0);
+  }
+
   async resolveSpec(agentId: string): Promise<AgentLaunchResolution> {
-    const scan = await this.scan(false).catch(() => this.lastScan ?? []);
+    let scan = await this.scan(false).catch(() => this.lastScan ?? []);
     const config: AgentConfigRecord | null = this.stateDb.getAgentConfig(agentId);
-    const scanEntry = scan.find((e) => e.agent_id === agentId);
+    let scanEntry = scan.find((e) => e.agent_id === agentId);
+
+    // When cached scan says DSH is not installed (e.g. scanned during a transient plugin reload window),
+    // perform a single fresh DSH discovery probe with the agent's effective args/env before failing.
+    if (this.isNativeDshAgent(agentId) && scanEntry?.installed === false && !config?.command) {
+      if (this.probeBinary) {
+        scan = await this.scan(true).catch(() => scan);
+        scanEntry = scan.find((e) => e.agent_id === agentId);
+      } else {
+        const fresh = await probeDshBridgeInstallation({
+          ...(this.env ? { env: this.env } : {}),
+          ...(config?.args ? { args: config.args } : {}),
+          ...(config?.env ? { agentEnv: config.env } : {}),
+        }).catch(() => ({ path: undefined, version: null, reason: "missing_proof" as const }));
+        if (fresh.path !== undefined) {
+          const updated: AgentScanEntry = {
+            ...scanEntry,
+            installed: true,
+            program: fresh.path,
+            version: fresh.version ?? scanEntry.version,
+          };
+          scanEntry = updated;
+          if (this.lastScan) {
+            this.lastScan = this.lastScan.map((e) => (e.agent_id === agentId ? updated : e));
+          }
+          try {
+            this.cacheDb.setAgentsScan([{ agentId, data: updated }]);
+          } catch {
+            // Best-effort cache refresh.
+          }
+        }
+      }
+    }
+
     const providerEnv =
       this.agentConfig?.activeLaunchEnv(agentId) ?? this.ccSwitch?.activeLaunchEnv(agentId);
     return resolveAgentLaunchSpec({
@@ -796,7 +915,7 @@ export class MultiAgentAapHub implements AapHandler {
     });
   }
 
-  private startAgent(rt: AgentRuntime): Promise<void> {
+  private startAgent(rt: AgentRuntime, options?: { dshAutoStart?: boolean }): Promise<void> {
     if (rt.process.status === "running") return Promise.resolve();
     if (rt.startPromise) return rt.startPromise;
     const promise = (async () => {
@@ -815,7 +934,10 @@ export class MultiAgentAapHub implements AapHandler {
       rt.process.title = this.agentName(rt.id);
       // Do NOT cache or seed AAP `selections` in the upper-layer Connector host:
       // each AAP adapter owns its own live probing/caching so stale session values never poison startup.
-      await rt.process.start(resolved.spec);
+      await rt.process.start(
+        resolved.spec,
+        options?.dshAutoStart !== undefined ? { dshAutoStart: options.dshAutoStart } : undefined,
+      );
       const liveAgyDir = this.effectiveAgyAppDataDir(rt.id);
       if (liveAgyDir) {
         rt.process.setCreateAppDataDir(liveAgyDir);
@@ -968,6 +1090,9 @@ export class MultiAgentAapHub implements AapHandler {
     if (this.now() - this.lastActivityAt < seconds * 1000) return false;
     this.sleeping = true;
     this.log("info", "idle: stopping agent processes", { idle_seconds: seconds });
+    for (const rt of this.runtimes.values()) {
+      this.cancelDshReconnect(rt);
+    }
     for (const rt of running) {
       void rt.process.stop().catch(noop);
     }
@@ -988,9 +1113,19 @@ export class MultiAgentAapHub implements AapHandler {
 
   private onProcessChange(rt: AgentRuntime, p: AgentProcess, previous: AgentProcessStatus): void {
     if (p.status === "running" && previous !== "running") {
+      this.cancelDshReconnect(rt);
       this.onProcessReady(rt);
     } else if (p.status !== "running" && previous === "running") {
       this.onProcessDown(rt);
+      if (
+        p.status === "error" &&
+        this.isNativeDshAgent(rt.id) &&
+        this.isEnabled(rt.id) &&
+        !this.disposed &&
+        !this.sleeping
+      ) {
+        this.scheduleDshAutoReconnect(rt);
+      }
     }
     if (p.status === "error" || p.status === "disabled") {
       if (rt.childSessions.size > 0) rt.childSessions.clear();
@@ -1432,6 +1567,7 @@ export class MultiAgentAapHub implements AapHandler {
     const rt = this.runtimes.get(agentId);
     const known = this.stateDb.listSessionsMeta({ agentId });
     if (rt) {
+      this.cancelDshReconnect(rt);
       rt.watchAbort?.abort();
       if (rt.turnEndTimer) clearTimeout(rt.turnEndTimer);
       rt.turnEndTimer = null;
@@ -1464,6 +1600,7 @@ export class MultiAgentAapHub implements AapHandler {
     if (!this.isKnownAgent(agentId)) throw new AapError("not_found", `Unknown agent: ${agentId}`);
     if (!this.isEnabled(agentId)) throw new AapError("invalid_argument", `Agent ${agentId} is not enabled`);
     const rt = this.runtimeFor(agentId);
+    this.cancelDshReconnect(rt);
     this.lastActivityAt = this.now();
     this.sleeping = false;
     await rt.process.stop();

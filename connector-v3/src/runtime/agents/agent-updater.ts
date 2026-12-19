@@ -8,13 +8,28 @@
 
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  copyFileSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  openSync,
+  readSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import path from "node:path";
+
+import { inspectWindowsPeExecutable } from "@anywhere-labs/aap/adapters";
 
 import { inheritedEnv } from "../../common/child-env.js";
 import { findExecutable, resolveSpawnCommand } from "../../common/executable.js";
 import type { AgentInstallMethod, AgentPlatform, CatalogAgent } from "./agent-catalog.js";
-import { installMethods } from "./agent-catalog.js";
+import { installMethods, verifyInstalledAgentBinary } from "./agent-catalog.js";
 import {
   isManagedToolsPath,
   NPM_MIRROR_REGISTRY,
@@ -23,6 +38,7 @@ import {
 } from "./managed-npm.js";
 
 export type AgentUpdateStatus = "unsupported" | "up_to_date" | "update_available" | "error";
+export type AgentUpdateOutcome = "updated" | "up_to_date" | "unchanged" | "unverified" | "failed";
 export type AgentUpdateMethodKind = "native" | "script" | "npm" | "brew" | "winget";
 /** Desktop apps that bundle and manage their own Codex CLI on macOS. */
 export type EmbeddedCodexApp = "chatgpt_app" | "codex_app";
@@ -194,7 +210,24 @@ export function compareAgentVersions(a: string, b: string): number | null {
 
 // ── Install origin detection & update planning ─────────────────────────────────────────────────────────────────
 
-type DetectedOrigin = "brew_cask" | "brew_formula" | "winget" | "pnpm" | "bun" | "yarn" | "managed_npm" | "npm" | "native" | "app_bundle";
+export type DetectedOrigin =
+  | "brew_cask"
+  | "brew_formula"
+  | "winget"
+  | "pnpm"
+  | "bun"
+  | "yarn"
+  | "managed_npm"
+  | "npm"
+  | "native"
+  | "app_bundle";
+
+export interface ResolvedInstallOrigin {
+  origin: DetectedOrigin;
+  embeddedCodexApp: EmbeddedCodexApp | null;
+  program: string | null;
+  resolvedProgram: string | null;
+}
 
 function safeRealpath(filePath: string): string {
   try {
@@ -204,92 +237,194 @@ function safeRealpath(filePath: string): string {
   }
 }
 
-function safeReadShimHead(filePath: string): string {
+/** Reads at most `maxBytes` from the head of a file without loading large binaries into memory. */
+export function safeReadFileHeadBytes(filePath: string, maxBytes = 2048): Buffer {
+  let fd: number | undefined;
   try {
-    return readFileSync(filePath, "utf8").slice(0, 2048);
+    fd = openSync(filePath, "r");
+    const buf = Buffer.allocUnsafe(maxBytes);
+    const bytesRead = readSync(fd, buf, 0, maxBytes, 0);
+    return buf.subarray(0, bytesRead);
   } catch {
-    return "";
+    return Buffer.alloc(0);
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore close error
+      }
+    }
   }
 }
 
-function embeddedCodexAppOf(joined: string): EmbeddedCodexApp | null {
-  if (/(?:^|\/)ChatGPT\.app\/Contents\//iu.test(joined)) return "chatgpt_app";
-  if (/(?:^|\/)Codex\.app\/Contents\//iu.test(joined)) return "codex_app";
+function safeReadShimHead(filePath: string): string {
+  const head = safeReadFileHeadBytes(filePath, 2048);
+  return head.length > 0 ? head.toString("utf8") : "";
+}
+
+const MACHO_MAGICS = new Set([
+  0xfeedface, // MH_MAGIC
+  0xcefaedfe, // MH_CIGAM
+  0xfeedfacf, // MH_MAGIC_64
+  0xcffaedfe, // MH_CIGAM_64
+  0xcafebabe, // FAT_MAGIC
+  0xbebafeca, // FAT_CIGAM
+  0xcafebabf, // FAT_MAGIC_64
+  0xbfbafeca, // FAT_CIGAM_64
+]);
+
+/** Validates native executable magic bytes and rejects shell/shebang wrapper scripts (`#!`). */
+export function inspectNativeBinaryHeader(
+  head: Buffer,
+  platform: AgentPlatform,
+): { ok: true } | { ok: false; reason: string } {
+  if (head.length < 2) {
+    return { ok: false, reason: "file is empty or truncated" };
+  }
+  if (head[0] === 0x23 && head[1] === 0x21) {
+    return { ok: false, reason: "file is a custom script/wrapper starting with '#!'" };
+  }
+  if (platform === "windows") {
+    if (head[0] === 0x4d && head[1] === 0x5a) {
+      return { ok: true };
+    }
+    return { ok: false, reason: "file is not a valid Windows PE executable" };
+  }
+  if (head.length < 4) {
+    return { ok: false, reason: "file header is too short to be a native binary" };
+  }
+  if (platform === "linux") {
+    if (head[0] === 0x7f && head[1] === 0x45 && head[2] === 0x4c && head[3] === 0x46) {
+      return { ok: true };
+    }
+    return { ok: false, reason: "file is not a valid Linux ELF executable" };
+  }
+  const magic = head.readUInt32BE(0);
+  if (MACHO_MAGICS.has(magic)) {
+    return { ok: true };
+  }
+  return { ok: false, reason: "file is not a valid macOS Mach-O executable" };
+}
+
+export function inspectNativeBinaryFile(
+  filePath: string,
+  platform: AgentPlatform,
+): { ok: true } | { ok: false; reason: string } {
+  if (/\.(?:cmd|bat|ps1|sh|bash|zsh)$/iu.test(filePath)) {
+    return { ok: false, reason: `refusing script wrapper extension (${path.extname(filePath)})` };
+  }
+  const head = safeReadFileHeadBytes(filePath, 64);
+  const headerCheck = inspectNativeBinaryHeader(head, platform);
+  if (!headerCheck.ok) return headerCheck;
+  if (platform === "windows") {
+    const pe = inspectWindowsPeExecutable(filePath);
+    if (!pe.valid) {
+      return { ok: false, reason: pe.reason };
+    }
+  }
+  return { ok: true };
+}
+
+function embeddedCodexAppOf(normalizedPath: string): EmbeddedCodexApp | null {
+  if (/(?:^|\/)ChatGPT\.app\/Contents\//iu.test(normalizedPath)) return "chatgpt_app";
+  if (/(?:^|\/)Codex\.app\/Contents\//iu.test(normalizedPath)) return "codex_app";
   return null;
 }
 
-/** Detects whether a Codex CLI path (or its symlink target) lives inside a desktop app bundle that updates it. */
-export function detectEmbeddedCodexApp(
-  program: string | null | undefined,
-  realpathFn: (p: string) => string = safeRealpath,
-): EmbeddedCodexApp | null {
-  if (!program) return null;
-  const resolved = realpathFn(program);
-  return embeddedCodexAppOf((resolved !== program ? `${program}\n${resolved}` : program).replace(/\\/gu, "/"));
-}
-
-export function detectInstallOrigin(
+/**
+ * Single source of truth for agent install origin resolution shared by `checkAgentUpdate()`,
+ * `resolveAgentUpdatePlan()`, and `AgentsService`.
+ *
+ * Separates original `program` path from its `realpath` target and ranks strong ownership evidence
+ * strictly ahead of broad prefix fallbacks (e.g. `/opt/homebrew/`):
+ * 1) macOS Codex desktop app bundle (`ChatGPT.app`, `Codex.app`)
+ * 2) AA managed tools root (`~/.agents-anywhere/tools/...`)
+ * 3) True Homebrew `Caskroom` (`brew_cask`) and `Cellar` (`brew_formula`, even with internal `node_modules`)
+ * 4) Strong native installer roots (`~/.local/share/claude`, `~/.pi/agent/...`, `~/.omp/...`, `~/.qoder/...`, WinGet)
+ * 5) Explicit Node package managers (`pnpm`, `bun`, `yarn`, `node_modules` / npm / nvm / fnm / volta / mise / asdf)
+ * 6) Weak native bin paths (`~/.local/bin/claude`, `~/.local/bin/omp`)
+ * 7) Broad `/opt/homebrew/` or `/home/linuxbrew/` prefix ONLY as weak fallback
+ */
+export function resolveInstallOrigin(
   agentId: string,
   program: string | null | undefined,
   platform: AgentPlatform,
   realpathFn: (p: string) => string = safeRealpath,
   readTextFn: (p: string) => string = safeReadShimHead,
-): DetectedOrigin {
-  if (!program) return "native";
+): ResolvedInstallOrigin {
+  if (!program) {
+    return { origin: "native", embeddedCodexApp: null, program: null, resolvedProgram: null };
+  }
   const resolved = realpathFn(program);
-  const candidates = resolved !== program ? [program, resolved] : [program];
-  const joined = candidates.join("\n").replace(/\\/gu, "/");
+  const origNorm = program.replace(/\\/gu, "/");
+  const realNorm = resolved.replace(/\\/gu, "/");
+  const matchesEither = (re: RegExp): boolean => re.test(realNorm) || (realNorm !== origNorm && re.test(origNorm));
 
-  if (/\/Caskroom\//iu.test(joined)) return "brew_cask";
-  if (/\/Cellar\//iu.test(joined) || /\/(?:opt\/homebrew|home\/linuxbrew)\//iu.test(joined)) {
-    return "brew_formula";
+  const make = (origin: DetectedOrigin, embeddedCodexApp: EmbeddedCodexApp | null = null): ResolvedInstallOrigin => ({
+    origin,
+    embeddedCodexApp,
+    program,
+    resolvedProgram: resolved,
+  });
+
+  // 1) App bundle (macOS Codex inside ChatGPT.app / Codex.app) — checked BEFORE Homebrew so
+  //    `/opt/homebrew/bin/codex -> /Applications/Codex.app/Contents/...` resolves as `app_bundle`.
+  if (platform === "macos" && agentId === "codex") {
+    const app = embeddedCodexAppOf(realNorm) ?? (realNorm !== origNorm ? embeddedCodexAppOf(origNorm) : null);
+    if (app) return make("app_bundle", app);
   }
-  if (platform === "windows" && /\/(?:Microsoft\/WinGet|WindowsApps)\//iu.test(joined)) {
-    return "winget";
+
+  // 2) AA managed tools root — checked BEFORE Homebrew so `/opt/homebrew/bin/codex -> ~/.agents-anywhere/tools/...`
+  //    resolves as `managed_npm`.
+  if (isManagedToolsPath(realNorm) || (realNorm !== origNorm && isManagedToolsPath(origNorm))) {
+    return make("managed_npm");
   }
-  if (platform === "macos" && agentId === "codex" && embeddedCodexAppOf(joined) !== null) {
-    return "app_bundle";
+
+  // 3) True Homebrew Caskroom & Cellar — checked BEFORE `node_modules` so real Cellar formulas that
+  //    internally vendor `node_modules` under `/Cellar/<formula>/...` remain `brew_formula`.
+  if (matchesEither(/\/Caskroom\//iu)) return make("brew_cask");
+  if (matchesEither(/\/Cellar\//iu)) return make("brew_formula");
+
+  // 4) Strong native installer roots on the real target (and Windows WinGet / WindowsApps).
+  if (platform === "windows" && matchesEither(/\/(?:Microsoft\/WinGet|WindowsApps)\//iu)) {
+    return make("winget");
   }
-  if (
-    agentId === "claude" &&
-    (/\/\.local\/share\/claude\//iu.test(joined) || /\/\.local\/bin\/claude(?:\.exe)?$/iu.test(joined))
-  ) {
-    return "native";
+  if (agentId === "claude" && /\/\.local\/share\/claude\//iu.test(realNorm)) {
+    return make("native");
   }
-  if (agentId === "pi" && /\/\.pi\/agent\/(?:bin|install)\//iu.test(joined)) {
-    return "native";
+  if (agentId === "pi" && /\/\.pi\/agent\/(?:bin|install)\//iu.test(realNorm)) {
+    return make("native");
   }
   if (
     agentId === "omp" &&
-    (/\/\.omp\//iu.test(joined) ||
-      /\/\.local\/bin\/omp$/iu.test(joined) ||
-      /\/appdata\/local\/omp\/omp\.exe$/iu.test(joined))
+    (/\/\.omp\//iu.test(realNorm) || /\/appdata\/local\/omp\/omp\.exe$/iu.test(realNorm))
   ) {
-    return "native";
+    return make("native");
   }
-  if (agentId === "qoder" && /\/\.qoder\/(?:bin|entry)\//iu.test(joined)) {
-    return "native";
-  }
-
-  if (isManagedToolsPath(joined)) {
-    return "managed_npm";
+  if (agentId === "qoder" && /\/\.qoder\/(?:bin|entry)\//iu.test(realNorm)) {
+    return make("native");
   }
 
+  // 5) Explicit Node package managers (`pnpm`, `bun`, `yarn`, `node_modules` / npm / version managers) —
+  //    checked BEFORE broad `/opt/homebrew/` & `/home/linuxbrew/` fallback so Homebrew Node global npm
+  //    installs (`/opt/homebrew/bin/claude -> /opt/homebrew/lib/node_modules/...` and Linuxbrew equivalents)
+  //    resolve as `npm`.
   const isWinShim = platform === "windows" && /\.(?:cmd|ps1|bat)$/iu.test(program);
   const shimText = isWinShim ? readTextFn(program) : "";
 
-  if (/(?:^|\/)(?:pnpm|pnpm-global)\//iu.test(joined) || (shimText && /[\\/]\.pnpm[\\/]|pnpm/iu.test(shimText))) {
-    return "pnpm";
+  if (matchesEither(/(?:^|\/)(?:\.?pnpm|pnpm-global)\//iu) || (shimText && /[\\/]\.pnpm[\\/]|pnpm/iu.test(shimText))) {
+    return make("pnpm");
   }
-  if (/(?:^|\/)\.?bun\//iu.test(joined)) {
-    return "bun";
+  if (matchesEither(/(?:^|\/)\.?bun\//iu)) {
+    return make("bun");
   }
-  if (/(?:^|\/)yarn\/(?:bin|global)\//iu.test(joined) || /\/AppData\/Local\/Yarn\//iu.test(joined)) {
-    return "yarn";
+  if (matchesEither(/(?:^|\/)yarn\/(?:bin|global)\//iu) || matchesEither(/\/AppData\/Local\/Yarn\//iu)) {
+    return make("yarn");
   }
   if (
-    /(?:^|\/)node_modules\//iu.test(joined) ||
-    /(?:^|\/)(?:npm|nvm|nvm4w|fnm|volta|asdf|mise|nodenv|corepack|nodejs|node_global|node-global)\//iu.test(joined) ||
+    matchesEither(/(?:^|\/)node_modules\//iu) ||
+    matchesEither(/(?:^|\/)(?:npm|nvm|nvm4w|fnm|volta|asdf|mise|nodenv|corepack|nodejs|node_global|node-global)\//iu) ||
     (isWinShim && /node_modules|node\.exe|\bnpm\b/iu.test(shimText)) ||
     // Native standalone Claude/Pi/Codex/Qoder/CodeBuddy/OMP on Windows (outside `~/.pi/agent/`) is an `.exe`;
     // a `.cmd`/`.ps1`/`.bat` shim elsewhere is Node/npm-managed.
@@ -301,9 +436,41 @@ export function detectInstallOrigin(
         agentId === "codebuddy" ||
         agentId === "omp"))
   ) {
-    return "npm";
+    return make("npm");
   }
-  return "native";
+
+  // 6) Standard native bin locations on the real target.
+  if (agentId === "claude" && /\/\.local\/bin\/claude(?:\.exe)?$/iu.test(realNorm)) {
+    return make("native");
+  }
+  if (agentId === "omp" && /\/\.local\/bin\/omp$/iu.test(realNorm)) {
+    return make("native");
+  }
+
+  // 7) Broad Homebrew prefix ONLY as a weak fallback when none of the strong ownership signals above matched.
+  if (matchesEither(/\/(?:opt\/homebrew|home\/linuxbrew)\//iu)) {
+    return make("brew_formula");
+  }
+
+  return make("native");
+}
+
+/** Detects whether a Codex CLI path (or its symlink target) lives inside a desktop app bundle that updates it. */
+export function detectEmbeddedCodexApp(
+  program: string | null | undefined,
+  realpathFn: (p: string) => string = safeRealpath,
+): EmbeddedCodexApp | null {
+  return resolveInstallOrigin("codex", program, "macos", realpathFn).embeddedCodexApp;
+}
+
+export function detectInstallOrigin(
+  agentId: string,
+  program: string | null | undefined,
+  platform: AgentPlatform,
+  realpathFn: (p: string) => string = safeRealpath,
+  readTextFn: (p: string) => string = safeReadShimHead,
+): DetectedOrigin {
+  return resolveInstallOrigin(agentId, program, platform, realpathFn, readTextFn).origin;
 }
 
 export function shellQuote(value: string, platform: AgentPlatform): string {
@@ -402,19 +569,122 @@ function extractNpmPackageWithLatest(installCommand: string): string | null {
   return tagIdx === -1 ? `${unquoted}@latest` : unquoted;
 }
 
+/**
+ * Strips `~/.agents-anywhere/tools/...` entries from `PATH` so external package-manager detection
+ * never confuses AA's internal managed npm runtime for a user-installed system `npm`.
+ */
+export function stripManagedToolsFromPath(
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
+  const isWin = platform === "win32";
+  const sep = isWin ? ";" : ":";
+  const pathKey = isWin ? (Object.keys(env).find((k) => k.toUpperCase() === "PATH") ?? "PATH") : "PATH";
+  const raw = env[pathKey];
+  if (!raw) return env;
+  const filtered = raw
+    .split(sep)
+    .filter((entry) => entry && !isManagedToolsPath(`${entry}/`));
+  return { ...env, [pathKey]: filtered.join(sep) };
+}
+
+/**
+ * Returns candidate sibling bin directories for an external agent binary (`program` and its `realpath`
+ * target, plus `<prefix>/bin` when located under `<prefix>/lib/node_modules/...`), excluding AA managed
+ * tools directories. Used both to locate the matching external package manager and to enrich `PATH`
+ * when running external upgrades.
+ */
+export function externalManagerBinDirs(
+  program: string | null | undefined,
+  resolvedProgram: string | null | undefined,
+  platform: AgentPlatform,
+): string[] {
+  const isWin = platform === "windows";
+  const dirs: string[] = [];
+  const seen = new Set<string>();
+  const add = (dir: string | null | undefined) => {
+    if (!dir) return;
+    const trimmed = dir.trim();
+    if (!trimmed) return;
+    if (isManagedToolsPath(`${trimmed}/`)) return;
+    const key = isWin ? trimmed.toLowerCase() : trimmed;
+    if (seen.has(key)) return;
+    seen.add(key);
+    dirs.push(trimmed);
+  };
+  for (const raw of [program, resolvedProgram]) {
+    if (!raw) continue;
+    const isAbs = isWin ? /^(?:[A-Za-z]:[\\/]|\\\\)/u.test(raw) : raw.startsWith("/");
+    if (!isAbs) continue;
+    if (isWin) {
+      add(path.win32.dirname(raw));
+      const nm = /^(.*)[\\/]node_modules[\\/]/iu.exec(raw);
+      if (nm?.[1]) {
+        add(nm[1]);
+        if (/[\\/]lib$/iu.test(nm[1])) {
+          add(path.win32.dirname(nm[1]));
+        }
+      }
+    } else {
+      add(path.posix.dirname(raw));
+      const libNm = /^(.*)\/lib\/node_modules\//u.exec(raw);
+      if (libNm?.[1]) {
+        add(path.posix.join(libNm[1], "bin"));
+      }
+    }
+  }
+  return dirs;
+}
+
+export function findExternalNodeManager(
+  manager: "npm" | "pnpm" | "bun" | "yarn",
+  options: {
+    program: string | null | undefined;
+    resolvedProgram: string | null | undefined;
+    platform: AgentPlatform;
+    env?: NodeJS.ProcessEnv;
+    siblingOnly?: boolean;
+  },
+): string | undefined {
+  const nodePlat: NodeJS.Platform =
+    options.platform === "windows" ? "win32" : options.platform === "macos" ? "darwin" : "linux";
+  const baseEnv = stripManagedToolsFromPath(options.env ?? process.env, nodePlat);
+  const siblingDirs = externalManagerBinDirs(options.program, options.resolvedProgram, options.platform);
+  if (siblingDirs.length > 0) {
+    const siblingFound = findExecutable([manager], {
+      folders: siblingDirs,
+      env: baseEnv,
+      pathEnv: "",
+      platform: nodePlat,
+    });
+    if (siblingFound) return siblingFound;
+  }
+  if (options.siblingOnly) return undefined;
+  return findExecutable([manager], {
+    env: baseEnv,
+    platform: nodePlat,
+  });
+}
+
 export function buildExternalNodeManagerUpgradeCommand(
   manager: "npm" | "pnpm" | "bun" | "yarn",
   pkgWithTag: string,
   platform: AgentPlatform,
+  extraFlags: readonly string[] = [],
 ): string {
+  const forwardedFlags = extraFlags.filter((flag) => {
+    if (flag === "--ignore-scripts") return true;
+    return manager === "npm";
+  });
+  const flagPrefix = forwardedFlags.length > 0 ? `${forwardedFlags.join(" ")} ` : "";
   const raw =
     manager === "pnpm"
-      ? `pnpm add -g ${pkgWithTag}`
+      ? `pnpm add -g ${flagPrefix}${pkgWithTag}`
       : manager === "bun"
-        ? `bun install -g ${pkgWithTag}`
+        ? `bun install -g ${flagPrefix}${pkgWithTag}`
         : manager === "yarn"
-          ? `yarn global add ${pkgWithTag}`
-          : `npm install -g ${pkgWithTag}`;
+          ? `yarn global add ${flagPrefix}${pkgWithTag}`
+          : `npm install -g ${flagPrefix}${pkgWithTag}`;
   return prepareInstallCommandForPlatform(raw, "npm", platform);
 }
 
@@ -478,17 +748,35 @@ export interface ResolveAgentUpdatePlanOptions {
   platform: AgentPlatform;
   /** Availability of catalog install methods (e.g. from `AgentScanEntry.install_methods`). */
   availableMethods: ReadonlyArray<{ id: AgentInstallMethod["id"]; command: string; available: boolean }>;
+  env?: NodeJS.ProcessEnv;
+  /** True/false when scan explicitly probed external system `npm` (distinct from AA's built-in managed npm). */
+  externalNpmAvailable?: boolean;
   realpathFn?: (p: string) => string;
   readTextFn?: (p: string) => string;
   hasExecutableFn?: (name: string) => boolean;
+  inspectBinaryFn?: (filePath: string, platform: AgentPlatform) => { ok: true } | { ok: false; reason: string };
 }
 
 export function resolveAgentUpdatePlan(options: ResolveAgentUpdatePlanOptions): AgentUpdatePlan | null {
   const { agent, program, platform, availableMethods, realpathFn, readTextFn } = options;
-  const hasExecutableFn =
-    options.hasExecutableFn ??
-    ((name: string) => Boolean(findExecutable([name], { platform: platform === "windows" ? "win32" : process.platform })));
   if (!supportsAgentUpdateCheck(agent.id)) return null;
+
+  const originInfo = resolveInstallOrigin(agent.id, program, platform, realpathFn, readTextFn);
+  const resolvedProgram = originInfo.resolvedProgram;
+
+  const hasManager = (manager: "npm" | "pnpm" | "bun" | "yarn"): boolean => {
+    if (options.hasExecutableFn) {
+      return options.hasExecutableFn(manager);
+    }
+    return Boolean(
+      findExternalNodeManager(manager, {
+        program,
+        resolvedProgram,
+        platform,
+        ...(options.env ? { env: options.env } : {}),
+      }),
+    );
+  };
 
   const findMethod = (id: AgentInstallMethod["id"]) =>
     availableMethods.find((m) => m.id === id && m.available) ?? null;
@@ -507,7 +795,15 @@ export function resolveAgentUpdatePlan(options: ResolveAgentUpdatePlanOptions): 
   if (agent.id === "antigravity") {
     const scriptMethod = effectiveMethod("script");
     if (!program || !scriptMethod) return null;
-    const targetPath = (realpathFn ?? safeRealpath)(program);
+    const targetPath = resolvedProgram ?? program;
+    const inspectFn = options.inspectBinaryFn ?? inspectNativeBinaryFile;
+    if (options.inspectBinaryFn || existsSync(targetPath)) {
+      const check = inspectFn(targetPath, platform);
+      if (!check.ok) {
+        // Never plan an in-place overwrite of a user custom wrapper script or non-binary file.
+        return null;
+      }
+    }
     const binaryName = platform === "windows" ? "agy.exe" : "agy";
     const displayCmd =
       platform === "windows"
@@ -527,7 +823,7 @@ export function resolveAgentUpdatePlan(options: ResolveAgentUpdatePlanOptions): 
     };
   }
 
-  const origin = detectInstallOrigin(agent.id, program, platform, realpathFn, readTextFn);
+  const origin = originInfo.origin;
 
   // A CLI embedded in a desktop app bundle (e.g. Codex inside ChatGPT.app / Codex.app) is updated by that
   // app; its own `update` command refuses to run, so there is no safe one-click update plan.
@@ -541,6 +837,7 @@ export function resolveAgentUpdatePlan(options: ResolveAgentUpdatePlanOptions): 
         command: toBrewUpgradeCommand(brewMethod.command, origin === "brew_cask"),
       };
     }
+    return null;
   }
 
   if (origin === "winget") {
@@ -551,24 +848,27 @@ export function resolveAgentUpdatePlan(options: ResolveAgentUpdatePlanOptions): 
         command: toWingetUpgradeCommand(wingetMethod.command),
       };
     }
+    return null;
   }
 
   if (origin === "pnpm" || origin === "bun" || origin === "yarn") {
     const npmCatalog = catalogForPlatform.find((m) => m.id === "npm");
-    const pkgWithTag = npmCatalog ? extractNpmPackageWithLatest(npmCatalog.command) : null;
-    if (pkgWithTag && hasExecutableFn(origin)) {
+    const parsedNpm = npmCatalog ? parseCatalogNpmCommand(npmCatalog.command, { appendLatest: true }) : null;
+    const pkgWithTag = parsedNpm?.packageSpec ?? (npmCatalog ? extractNpmPackageWithLatest(npmCatalog.command) : null);
+    if (pkgWithTag && hasManager(origin)) {
       return {
         method: "npm",
-        command: buildExternalNodeManagerUpgradeCommand(origin, pkgWithTag, platform),
+        command: buildExternalNodeManagerUpgradeCommand(
+          origin,
+          pkgWithTag,
+          platform,
+          parsedNpm?.extraFlags ?? [],
+        ),
       };
     }
-    const npmMethod = effectiveMethod("npm");
-    if (npmMethod) {
-      return {
-        method: "npm",
-        command: toNpmUpgradeCommand(npmMethod.command, platform),
-      };
-    }
+    // Never silently fall back from pnpm/bun/yarn to `npm install -g` (or native/script),
+    // which would either fail or create a duplicate install in a different prefix.
+    return null;
   }
 
   if (origin === "managed_npm") {
@@ -581,18 +881,31 @@ export function resolveAgentUpdatePlan(options: ResolveAgentUpdatePlanOptions): 
         ...(parsed ? { managedNpm: parsed } : {}),
       };
     }
+    return null;
   }
 
   if (origin === "npm") {
-    const npmMethod =
-      effectiveMethod("npm") ??
-      (platform === "windows" ? (catalogForPlatform.find((m) => m.id === "npm") ?? null) : null);
-    if (npmMethod) {
-      return {
-        method: "npm",
-        command: toNpmUpgradeCommand(npmMethod.command, platform),
-      };
+    const npmCatalog = catalogForPlatform.find((m) => m.id === "npm") ?? availableMethods.find((m) => m.id === "npm") ?? null;
+    if (!npmCatalog) return null;
+    const siblingNpmAvailable = Boolean(
+      findExternalNodeManager("npm", {
+        program,
+        resolvedProgram,
+        platform,
+        ...(options.env ? { env: options.env } : {}),
+        siblingOnly: true,
+      }),
+    );
+    if (options.externalNpmAvailable === false && !siblingNpmAvailable) {
+      return null;
     }
+    if (platform !== "windows" && options.externalNpmAvailable !== true && !hasManager("npm")) {
+      return null;
+    }
+    return {
+      method: "npm",
+      command: toNpmUpgradeCommand(npmCatalog.command, platform),
+    };
   }
 
   // Native self-updaters for non-package-manager installs.
@@ -940,9 +1253,13 @@ export interface CheckAgentUpdateOptions {
   platform: AgentPlatform;
   arch?: string;
   env?: NodeJS.ProcessEnv;
+  externalNpmAvailable?: boolean;
   fetchImpl?: typeof fetch;
   execCheckCommand?: AgentUpdateCheckExec;
   realpathFn?: (p: string) => string;
+  readTextFn?: (p: string) => string;
+  hasExecutableFn?: (name: string) => boolean;
+  inspectBinaryFn?: (filePath: string, platform: AgentPlatform) => { ok: true } | { ok: false; reason: string };
   signal?: AbortSignal;
   now?: () => number;
 }
@@ -970,12 +1287,11 @@ export async function checkAgentUpdate(options: CheckAgentUpdateOptions): Promis
   }
 
   const checkedAt = new Date(now()).toISOString();
-  const embeddedApp =
-    platform === "macos" && agentId === "codex" ? detectEmbeddedCodexApp(program, options.realpathFn) : null;
-  if (embeddedApp) {
-    // The CLI is bundled and updated by a desktop app (e.g. Codex inside ChatGPT.app). Its own `update`
-    // command refuses to run and npm's latest version does not describe the app's bundled CLI, so report the
-    // installation as app-managed instead of suggesting a doomed one-click update.
+  const originInfo = resolveInstallOrigin(agentId, program, platform, options.realpathFn, options.readTextFn);
+  if (originInfo.origin === "app_bundle" && originInfo.embeddedCodexApp) {
+    // The CLI is bundled and updated by a desktop app (e.g. Codex inside ChatGPT.app / Codex.app). Its own
+    // `update` command refuses to run and npm's latest version does not describe the app's bundled CLI, so
+    // report the installation as app-managed instead of suggesting a doomed one-click update.
     return {
       agent_id: agentId,
       supported: false,
@@ -986,7 +1302,7 @@ export async function checkAgentUpdate(options: CheckAgentUpdateOptions): Promis
       can_update: false,
       update_method: null,
       update_command: null,
-      update_managed_by: embeddedApp,
+      update_managed_by: originInfo.embeddedCodexApp,
       checked_at: checkedAt,
       cached: false,
       error: null,
@@ -998,7 +1314,12 @@ export async function checkAgentUpdate(options: CheckAgentUpdateOptions): Promis
     program,
     platform,
     availableMethods,
+    ...(options.env ? { env: options.env } : {}),
+    ...(options.externalNpmAvailable !== undefined ? { externalNpmAvailable: options.externalNpmAvailable } : {}),
     ...(options.realpathFn ? { realpathFn: options.realpathFn } : {}),
+    ...(options.readTextFn ? { readTextFn: options.readTextFn } : {}),
+    ...(options.hasExecutableFn ? { hasExecutableFn: options.hasExecutableFn } : {}),
+    ...(options.inspectBinaryFn ? { inspectBinaryFn: options.inspectBinaryFn } : {}),
   });
 
   try {
@@ -1073,6 +1394,94 @@ export async function checkAgentUpdate(options: CheckAgentUpdateOptions): Promis
   }
 }
 
+// ── Post-update outcome classification ─────────────────────────────────────────────────────────────────────────
+
+export interface ClassifyPostUpdateOutcomeInput {
+  agentId: string;
+  agentName: string;
+  commandSucceeded: boolean;
+  commandError: string | null;
+  installed: boolean;
+  binaryCorrupted: boolean;
+  corruptedError: string | null;
+  previousVersion: string | null;
+  postVersion: string | null;
+  knownLatestVersion: string | null;
+}
+
+export interface ClassifiedPostUpdateOutcome {
+  state: "succeeded" | "failed";
+  outcome: AgentUpdateOutcome;
+  error: string | null;
+}
+
+/**
+ * Single source of truth for interpreting post-update verification results honestly:
+ * - `failed`: updater exited non-zero, executable disappeared, or binary failed health checks
+ * - `unchanged`: updater exited 0, binary exists, but version stayed strictly below known latest
+ * - `unverified`: updater exited 0 and binary exists, but version could not be read
+ * - `updated`: version advanced (or became readable at/above latest)
+ * - `up_to_date`: version is already at or above known latest (or unchanged with no newer version known)
+ */
+export function classifyPostUpdateOutcome(input: ClassifyPostUpdateOutcomeInput): ClassifiedPostUpdateOutcome {
+  if (!input.commandSucceeded) {
+    return { state: "failed", outcome: "failed", error: input.commandError };
+  }
+  if (input.binaryCorrupted) {
+    return { state: "failed", outcome: "failed", error: input.corruptedError };
+  }
+  if (!input.installed) {
+    return {
+      state: "failed",
+      outcome: "failed",
+      error: `${input.agentName} executable was not found after the update completed.`,
+    };
+  }
+
+  const prevVer = extractAgentSemver(input.previousVersion);
+  const postVer = extractAgentSemver(input.postVersion);
+  const latestVer = extractAgentSemver(input.knownLatestVersion);
+
+  if (postVer === null) {
+    return { state: "succeeded", outcome: "unverified", error: null };
+  }
+
+  const isCursorSameDateAdvance = (a: string, b: string): boolean => {
+    if (input.agentId !== "cursor" || a === b) return false;
+    const pa = parseSemver(a);
+    const pb = parseSemver(b);
+    return Boolean(pa && pb && pa.major === pb.major && pa.minor === pb.minor && pa.patch === pb.patch);
+  };
+
+  if (prevVer !== null) {
+    const prevToPost = compareAgentVersions(prevVer, postVer);
+    if (prevToPost === -1 || (isCursorSameDateAdvance(prevVer, postVer) && (latestVer === null || postVer === latestVer))) {
+      return { state: "succeeded", outcome: "updated", error: null };
+    }
+    if (latestVer !== null) {
+      const postToLatest = compareAgentVersions(postVer, latestVer);
+      const stillBehind =
+        postToLatest === -1 || (isCursorSameDateAdvance(postVer, latestVer) && postVer !== latestVer);
+      if (stillBehind) {
+        return {
+          state: "failed",
+          outcome: "unchanged",
+          error: `${input.agentName} remained at ${postVer} after the update command finished (latest known: ${latestVer}).`,
+        };
+      }
+    }
+    return { state: "succeeded", outcome: "up_to_date", error: null };
+  }
+
+  if (latestVer !== null) {
+    const postToLatest = compareAgentVersions(postVer, latestVer);
+    if (postToLatest === -1) {
+      return { state: "succeeded", outcome: "unverified", error: null };
+    }
+  }
+  return { state: "succeeded", outcome: "updated", error: null };
+}
+
 // ── Update execution ───────────────────────────────────────────────────────────────────────────────────────────
 
 export async function runAgentUpdatePlan(
@@ -1083,6 +1492,9 @@ export async function runAgentUpdatePlan(
     signal?: AbortSignal;
     env?: NodeJS.ProcessEnv;
     platform: AgentPlatform;
+    inspectBinaryFn?: (filePath: string, platform: AgentPlatform) => { ok: true } | { ok: false; reason: string };
+    verifyStagedBinary?: (binaryPath: string) => Promise<{ ok: true } | { ok: false; reason: string }>;
+    renameFn?: typeof renameSync;
   },
 ): Promise<AgentUpdateRunnerResult> {
   if (!plan.stagedBinary) {
@@ -1094,9 +1506,58 @@ export async function runAgentUpdatePlan(
   }
 
   const { targetPath, binaryName, buildCommand } = plan.stagedBinary;
+  const inspectFn = options.inspectBinaryFn ?? inspectNativeBinaryFile;
+  const doRename = options.renameFn ?? renameSync;
+  const nodePlat: NodeJS.Platform =
+    options.platform === "windows" ? "win32" : options.platform === "macos" ? "darwin" : "linux";
+  const verifyFn =
+    options.verifyStagedBinary ??
+    ((binPath: string) =>
+      verifyInstalledAgentBinary(binPath, {
+        ...(options.env ? { env: options.env } : {}),
+        platform: nodePlat,
+      }));
+
+  // Defense-in-depth: refuse to overwrite a custom wrapper script or non-binary target on disk.
+  if (existsSync(targetPath)) {
+    const existingCheck = inspectFn(targetPath, options.platform);
+    if (!existingCheck.ok) {
+      return {
+        exitCode: 1,
+        output: "",
+        error: `Refusing to overwrite non-binary target at ${targetPath} (${existingCheck.reason})`,
+      };
+    }
+  }
+
   const parentDir = path.dirname(targetPath);
   const stagingDir = path.join(parentDir, `.aa-update-${randomBytes(6).toString("hex")}`);
   mkdirSync(stagingDir, { recursive: true, mode: 0o700 });
+
+  const backupPath = `${targetPath}.bak-${randomBytes(4).toString("hex")}`;
+  let hasBackup = false;
+
+  const restoreBackup = () => {
+    if (!hasBackup || !existsSync(backupPath)) return;
+    try {
+      if (options.platform === "windows" && existsSync(targetPath)) {
+        rmSync(targetPath, { force: true });
+      }
+      doRename(backupPath, targetPath);
+      hasBackup = false;
+    } catch {
+      // Best-effort atomic rollback; if custom renameFn failed, fall back to native renameSync.
+      try {
+        if (options.platform === "windows" && existsSync(targetPath)) {
+          rmSync(targetPath, { force: true });
+        }
+        renameSync(backupPath, targetPath);
+        hasBackup = false;
+      } catch {
+        // rollback failed
+      }
+    }
+  };
 
   try {
     const cmd = buildCommand(stagingDir);
@@ -1118,41 +1579,72 @@ export async function runAgentUpdatePlan(
       };
     }
 
+    const stagedHeader = inspectFn(stagedBinaryPath, options.platform);
+    if (!stagedHeader.ok) {
+      return {
+        exitCode: 1,
+        output: runRes.output,
+        error: `Staged binary ${binaryName} failed validation (${stagedHeader.reason})`,
+      };
+    }
+
     if (options.platform !== "windows") {
       try {
         chmodSync(stagedBinaryPath, 0o755);
       } catch {
         // ignore chmod error if filesystem does not support POSIX modes
       }
-      renameSync(stagedBinaryPath, targetPath);
-      return runRes;
     }
 
-    // Windows rename cannot directly replace an existing target in all cases: backup -> rename -> remove backup.
-    const backupPath = `${targetPath}.bak-${randomBytes(4).toString("hex")}`;
-    let movedOld = false;
+    const preSwapCheck = await verifyFn(stagedBinaryPath);
+    if (!preSwapCheck.ok) {
+      return {
+        exitCode: 1,
+        output: runRes.output,
+        error: `Staged binary ${binaryName} failed smoke check (${preSwapCheck.reason})`,
+      };
+    }
+
+    // Keep a backup of the old binary on BOTH POSIX and Windows until post-swap verification succeeds.
     try {
       if (existsSync(targetPath)) {
-        renameSync(targetPath, backupPath);
-        movedOld = true;
+        if (options.platform !== "windows") {
+          try {
+            linkSync(targetPath, backupPath);
+          } catch {
+            copyFileSync(targetPath, backupPath);
+          }
+          hasBackup = true;
+        } else {
+          doRename(targetPath, backupPath);
+          hasBackup = true;
+        }
       }
-      renameSync(stagedBinaryPath, targetPath);
-      if (movedOld) {
+      doRename(stagedBinaryPath, targetPath);
+
+      if (!existsSync(targetPath) || statSync(targetPath).size === 0) {
+        throw new Error(`Replaced binary ${binaryName} is missing or empty after swap`);
+      }
+      const postSwapHeader = inspectFn(targetPath, options.platform);
+      if (!postSwapHeader.ok) {
+        throw new Error(`Post-swap binary validation failed (${postSwapHeader.reason})`);
+      }
+      const postSwapCheck = await verifyFn(targetPath);
+      if (!postSwapCheck.ok) {
+        throw new Error(`Post-swap smoke check failed (${postSwapCheck.reason})`);
+      }
+
+      if (hasBackup) {
         try {
           rmSync(backupPath, { force: true });
         } catch {
           // best-effort backup cleanup
         }
+        hasBackup = false;
       }
       return runRes;
     } catch (swapErr) {
-      if (movedOld && !existsSync(targetPath) && existsSync(backupPath)) {
-        try {
-          renameSync(backupPath, targetPath);
-        } catch {
-          // rollback failed
-        }
-      }
+      restoreBackup();
       return {
         exitCode: 1,
         output: runRes.output,
@@ -1160,6 +1652,13 @@ export async function runAgentUpdatePlan(
       };
     }
   } finally {
+    if (hasBackup && existsSync(backupPath) && existsSync(targetPath)) {
+      try {
+        rmSync(backupPath, { force: true });
+      } catch {
+        // best-effort backup cleanup
+      }
+    }
     try {
       rmSync(stagingDir, { recursive: true, force: true });
     } catch {

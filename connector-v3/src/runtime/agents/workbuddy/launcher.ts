@@ -43,6 +43,8 @@ export interface ConnectWbipcWithAutoStartOptions {
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   homeDir?: string;
+  /** Optional explicit app bundle or executable path configured by the user (`spec.command`). */
+  command?: string;
   appPaths?: readonly string[];
   /** Auto-launch installed WorkBuddy Desktop when wbipc is not running (default: true, unless WORKBUDDY_NO_AUTO_START=1). */
   autoStart?: boolean;
@@ -60,8 +62,17 @@ export interface ConnectWbipcWithAutoStartResult {
   autoLaunched: boolean;
 }
 
-/** Module-level singleflight map so concurrent connects never spawn WorkBuddy Desktop twice. */
-const inflightLaunches = new Map<string, Promise<void>>();
+interface InflightWorkBuddyLaunch {
+  promise: Promise<void>;
+  claimInitialClient: () => WbipcClientLike | null;
+  addWaiter: () => () => void;
+}
+
+/**
+ * Module-level singleflight map held until WorkBuddy's `wbipc` is actually ready (or fails/times out)
+ * so concurrent connects arriving after `open -g -j -a` exits never launch WorkBuddy Desktop twice.
+ */
+const inflightLaunches = new Map<string, InflightWorkBuddyLaunch>();
 
 export function isWorkBuddyAutoStartDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
   const raw = env.WORKBUDDY_NO_AUTO_START?.trim().toLowerCase();
@@ -410,22 +421,154 @@ export const defaultLaunchWorkBuddyApp: WorkBuddyAppLauncher = async (appPath, o
   });
 };
 
-async function launchOnceDeduplicated(
+function awaitWithWbipcAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    return Promise.reject(new WbipcError("E_REVOKED", "wbipc connection cancelled"));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new WbipcError("E_REVOKED", "wbipc connection cancelled"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+async function launchAndWaitReadyDeduplicated(
   key: string,
   appPath: string,
   launchApp: WorkBuddyAppLauncher,
-  options: { platform: NodeJS.Platform; env: NodeJS.ProcessEnv; signal?: AbortSignal },
-): Promise<void> {
-  let pending = inflightLaunches.get(key);
-  if (!pending) {
-    pending = launchApp(appPath, options).finally(() => {
-      if (inflightLaunches.get(key) === pending) {
+  connectFn: (signal?: AbortSignal) => Promise<WbipcClientLike>,
+  options: {
+    platform: NodeJS.Platform;
+    env: NodeJS.ProcessEnv;
+    launchTimeoutMs: number;
+    pollIntervalMs: number;
+    now: () => number;
+    signal?: AbortSignal;
+    onStderr?: (line: string) => void;
+  },
+): Promise<WbipcClientLike> {
+  let entry = inflightLaunches.get(key);
+  if (!entry) {
+    let activeWaiters = 0;
+    let finished = false;
+    let initialClient: WbipcClientLike | null = null;
+    const pollAbort = new AbortController();
+
+    const sharedPromise = (async () => {
+      // Do not bind the shared launch/poll lifecycle to any single caller's AbortSignal;
+      // individual callers cancel only their own wait, and polling aborts only if ALL waiters leave.
+      await launchApp(appPath, {
+        platform: options.platform,
+        env: options.env,
+      });
+
+      const deadlineAt = options.now() + options.launchTimeoutMs;
+      while (true) {
+        if (pollAbort.signal.aborted || activeWaiters <= 0) {
+          throw new WbipcError("E_REVOKED", "wbipc connection cancelled");
+        }
+        try {
+          const client = await connectFn(pollAbort.signal);
+          if (pollAbort.signal.aborted || activeWaiters <= 0) {
+            client.close();
+            throw new WbipcError("E_REVOKED", "wbipc connection cancelled");
+          }
+          initialClient = client;
+          options.onStderr?.("[workbuddy] WorkBuddy Desktop local IPC is ready.");
+          return;
+        } catch (pollErr) {
+          if (pollAbort.signal.aborted || activeWaiters <= 0) {
+            throw new WbipcError("E_REVOKED", "wbipc connection cancelled");
+          }
+          // WorkBuddy writes `wbipc/endpoint.json` non-atomically during startup, so polling can briefly observe
+          // `E_TICKET_INVALID` (truncated JSON or pre-rotation ticket) alongside `E_NOT_WORKBUDDY`.
+          if (
+            !(pollErr instanceof WbipcError) ||
+            (pollErr.code !== "E_NOT_WORKBUDDY" && pollErr.code !== "E_TICKET_INVALID")
+          ) {
+            throw pollErr;
+          }
+        }
+        const current = options.now();
+        if (current >= deadlineAt) {
+          const secs = Math.max(1, Math.round(options.launchTimeoutMs / 1000));
+          throw new WbipcError(
+            "E_NOT_WORKBUDDY",
+            `Launched WorkBuddy Desktop, but its local IPC did not become ready within ${secs}s. Open WorkBuddy Desktop, make sure you are signed in, and try again.`,
+          );
+        }
+        await sleepUntilDeadline(
+          Math.min(current + options.pollIntervalMs, deadlineAt),
+          options.now,
+          pollAbort.signal,
+        );
+      }
+    })().finally(() => {
+      finished = true;
+      if (inflightLaunches.get(key) === created) {
         inflightLaunches.delete(key);
       }
+      if (activeWaiters <= 0 && initialClient) {
+        initialClient.close();
+        initialClient = null;
+      }
     });
-    inflightLaunches.set(key, pending);
+    // Prevent unhandled rejections if all callers abort before the shared launch settles.
+    sharedPromise.catch(() => undefined);
+
+    const created: InflightWorkBuddyLaunch = {
+      promise: sharedPromise,
+      claimInitialClient: () => {
+        const claimed = initialClient;
+        initialClient = null;
+        return claimed;
+      },
+      addWaiter: () => {
+        activeWaiters += 1;
+        let released = false;
+        return () => {
+          if (released) return;
+          released = true;
+          activeWaiters -= 1;
+          if (activeWaiters <= 0) {
+            if (!finished) {
+              pollAbort.abort();
+            } else if (initialClient) {
+              initialClient.close();
+              initialClient = null;
+            }
+          }
+        };
+      },
+    };
+    inflightLaunches.set(key, created);
+    entry = created;
   }
-  await pending;
+
+  const releaseWaiter = entry.addWaiter();
+  try {
+    await awaitWithWbipcAbort(entry.promise, options.signal);
+    if (options.signal?.aborted) {
+      throw new WbipcError("E_REVOKED", "wbipc connection cancelled");
+    }
+    const claimed = entry.claimInitialClient();
+    if (claimed) return claimed;
+    return await connectFn(options.signal);
+  } finally {
+    releaseWaiter();
+  }
 }
 
 /**
@@ -471,6 +614,7 @@ export async function connectWbipcWithAutoStart(
       env,
       platform,
       homeDir,
+      ...(options.command ? { command: options.command } : {}),
       ...(options.appPaths ? { appPaths: options.appPaths } : {}),
     });
     if (!appPath) {
@@ -486,43 +630,24 @@ export async function connectWbipcWithAutoStart(
       );
     }
 
-    // 2. Launch installed WorkBuddy Desktop once (deduplicated) and poll until wbipc accepts connections.
+    // 2. Launch installed WorkBuddy Desktop once (deduplicated until IPC is ready) and await readiness.
     options.onStderr?.(`[workbuddy] WorkBuddy Desktop is not running; launching ${appPath}...`);
     const launchFn = options.launchApp ?? defaultLaunchWorkBuddyApp;
-    await launchOnceDeduplicated(`${configDir}|${appPath}`, appPath, launchFn, {
-      platform,
-      env,
-      ...(options.signal ? { signal: options.signal } : {}),
-    });
-
-    const deadlineAt = now() + launchTimeoutMs;
-    while (true) {
-      if (options.signal?.aborted) {
-        throw new WbipcError("E_REVOKED", "wbipc connection cancelled");
-      }
-      try {
-        const client = await connectFn(options.signal);
-        options.onStderr?.("[workbuddy] WorkBuddy Desktop local IPC is ready.");
-        return { client, autoLaunched: true };
-      } catch (pollErr) {
-        // WorkBuddy writes `wbipc/endpoint.json` non-atomically during startup, so polling can briefly observe
-        // `E_TICKET_INVALID` (truncated JSON or pre-rotation ticket) alongside `E_NOT_WORKBUDDY`.
-        if (
-          !(pollErr instanceof WbipcError) ||
-          (pollErr.code !== "E_NOT_WORKBUDDY" && pollErr.code !== "E_TICKET_INVALID")
-        ) {
-          throw pollErr;
-        }
-      }
-      const current = now();
-      if (current >= deadlineAt) {
-        const secs = Math.max(1, Math.round(launchTimeoutMs / 1000));
-        throw new WbipcError(
-          "E_NOT_WORKBUDDY",
-          `Launched WorkBuddy Desktop, but its local IPC did not become ready within ${secs}s. Open WorkBuddy Desktop, make sure you are signed in, and try again.`,
-        );
-      }
-      await sleepUntilDeadline(Math.min(current + pollIntervalMs, deadlineAt), now, options.signal);
-    }
+    const client = await launchAndWaitReadyDeduplicated(
+      `${configDir}|${appPath}`,
+      appPath,
+      launchFn,
+      connectFn,
+      {
+        platform,
+        env,
+        launchTimeoutMs,
+        pollIntervalMs,
+        now,
+        ...(options.signal ? { signal: options.signal } : {}),
+        ...(options.onStderr ? { onStderr: options.onStderr } : {}),
+      },
+    );
+    return { client, autoLaunched: true };
   }
 }

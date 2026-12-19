@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -12,6 +13,8 @@ import { AGENT_CATALOG, findCatalogAgent, scanAgents } from "../src/runtime/agen
 import { readAgentAuthStatus } from "../src/runtime/agents/agent-auth.js";
 import { detectInstallOrigin, resolveAgentUpdatePlan } from "../src/runtime/agents/agent-updater.js";
 import {
+  ensureManagedNpmRuntimeShims,
+  escapeWindowsCmdValue,
   extractTarGz,
   isManagedToolsPath,
   NPM_MIRROR_REGISTRY,
@@ -22,6 +25,7 @@ import {
   sanitizeManagedNpmEnv,
   selectFastestNpmRegistry,
   syncManagedToolWrappers,
+  verifyNpmTarballIntegrity,
 } from "../src/runtime/agents/managed-npm.js";
 import { CcSwitchStore } from "../src/runtime/agents/cc-switch.js";
 import { MultiAgentAapHub } from "../src/runtime/agents/multi-agent-aap-hub.js";
@@ -852,4 +856,142 @@ test("AgentsService.update_settings validate_command validates custom paths, ref
     fakeCtx(),
   );
   assert.equal(legacySaved.settings.command, "/opt/synthetic/claude");
+});
+
+test("managed-npm verifies dist.integrity with mirror fallback, serializes concurrent installs per toolsRoot, and escapes % in Windows .cmd wrappers (P2-8)", async (t) => {
+  // 1. Windows .cmd `%` escaping in runtime shims & tool wrappers without corrupting %PATH%/%*/%ERRORLEVEL%
+  assert.equal(escapeWindowsCmdValue("C:\\Users\\100%dev\\tools"), "C:\\Users\\100%%dev\\tools");
+  const pctHome = makeTempDir(t, "aa-pct-100%dev-");
+  const pctToolsRoot = path.join(pctHome, ".agents-anywhere", "tools");
+  const pctRuntimeBin = path.join(pctToolsRoot, ".runtime-bin");
+  const pctDotBin = path.join(pctToolsRoot, "node_modules", ".bin");
+  const pctNpmBin = path.join(pctToolsRoot, ".npm-runtime", "bin");
+  mkdirSync(pctRuntimeBin, { recursive: true });
+  mkdirSync(pctDotBin, { recursive: true });
+  mkdirSync(pctNpmBin, { recursive: true });
+  writeFileSync(path.join(pctNpmBin, "npm-cli.js"), "console.log('ok');\n", "utf8");
+  writeFileSync(path.join(pctDotBin, "codex.cmd"), "@ECHO OFF\r\necho codex\r\n", "utf8");
+  ensureManagedNpmRuntimeShims(pctToolsRoot, pctRuntimeBin, "win32");
+  syncManagedToolWrappers(pctToolsRoot, pctRuntimeBin, "win32");
+
+  const npmCmdText = readFileSync(path.join(pctRuntimeBin, "npm.cmd"), "utf8");
+  assert.ok(npmCmdText.includes("100%%dev"), `expected escaped %% in npm.cmd:\n${npmCmdText}`);
+  assert.ok(npmCmdText.includes(";%PATH%"), "must preserve batch %PATH% variable");
+  assert.ok(npmCmdText.includes("%*"), "must preserve batch %* forwarding");
+  assert.ok(npmCmdText.includes("%ERRORLEVEL%"), "must preserve batch %ERRORLEVEL%");
+
+  const codexCmdText = readFileSync(path.join(pctToolsRoot, "bin", "codex.cmd"), "utf8");
+  assert.ok(codexCmdText.includes("100%%dev"), `expected escaped %% in codex.cmd:\n${codexCmdText}`);
+  assert.ok(codexCmdText.includes("SET \"PATH=%PATH%;"), "must preserve batch %PATH% variable");
+
+  // 2. dist.integrity SRI verification rejects tampered primary mirror, deletes temp tarball, and falls back to healthy secondary mirror
+  const goodCliScript = [
+    "const fs = require('node:fs');",
+    "const path = require('node:path');",
+    "const pkg = process.argv[process.argv.length - 1] || 'unknown';",
+    "const logFile = process.env.AA_TEST_SERIAL_LOG;",
+    "if (logFile) {",
+    "  fs.appendFileSync(logFile, 'start:' + pkg + '\\n');",
+    "  const end = Date.now() + 80;",
+    "  while (Date.now() < end) {}",
+    "  fs.appendFileSync(logFile, 'end:' + pkg + '\\n');",
+    "}",
+    "const dotBin = path.join(process.cwd(), 'node_modules', '.bin');",
+    "fs.mkdirSync(dotBin, { recursive: true });",
+    "const binFile = path.join(dotBin, 'codex');",
+    "fs.writeFileSync(binFile, '#!/bin/sh\\necho 0.181.0\\n', 'utf8');",
+    "fs.chmodSync(binFile, 0o755);",
+    "console.log('installed ' + pkg);",
+  ].join("\n");
+
+  const goodTgz = buildTarGz([
+    { name: "package/bin/npm-cli.js", content: goodCliScript, mode: 0o755 },
+    { name: "package/bin/npx-cli.js", content: "console.log('npx');\n", mode: 0o755 },
+    { name: "package/package.json", content: '{"name":"npm","version":"11.2.0"}' },
+  ]);
+  const badTgz = Buffer.from("corrupted-tarball-bytes", "utf8");
+  const goodSha512 = `sha512-${createHash("sha512").update(goodTgz).digest("base64")}`;
+  const goodSha1 = createHash("sha1").update(goodTgz).digest("hex");
+
+  assert.equal(verifyNpmTarballIntegrity(goodTgz, { integrity: goodSha512 }).ok, true);
+  assert.equal(verifyNpmTarballIntegrity(badTgz, { integrity: goodSha512 }).ok, false);
+  assert.equal(verifyNpmTarballIntegrity(goodTgz, { shasum: goodSha1 }).ok, true);
+  assert.equal(verifyNpmTarballIntegrity(badTgz, { shasum: goodSha1 }).ok, false);
+
+  const sriHome = makeTempDir(t, "aa-sri-home-");
+  const badMirror = "https://bad-mirror.example.test";
+  const goodMirror = "https://good-mirror.example.test";
+  const fetchSri = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url === `${badMirror}/-/ping`) return new Response("{}", { status: 200 });
+    if (url === `${goodMirror}/-/ping`) {
+      await new Promise((r) => setTimeout(r, 40));
+      return new Response("{}", { status: 200 });
+    }
+    if (url === `${badMirror}/npm/latest`) {
+      return new Response(
+        JSON.stringify({ dist: { tarball: `${badMirror}/npm.tgz`, integrity: goodSha512 } }),
+        { status: 200 },
+      );
+    }
+    if (url === `${badMirror}/npm.tgz`) {
+      return new Response(new Uint8Array(badTgz), { status: 200 });
+    }
+    if (url === `${goodMirror}/npm/latest`) {
+      return new Response(
+        JSON.stringify({ dist: { tarball: `${goodMirror}/npm.tgz`, integrity: goodSha512 } }),
+        { status: 200 },
+      );
+    }
+    if (url === `${goodMirror}/npm.tgz`) {
+      return new Response(new Uint8Array(goodTgz), { status: 200 });
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+
+  const sriRes = await runManagedNpmInstall({
+    packageSpec: "@openai/codex",
+    homeDir: sriHome,
+    registries: [badMirror, goodMirror],
+    fetchImpl: fetchSri,
+    timeoutMs: 15_000,
+  });
+  assert.equal(sriRes.exitCode, 0, sriRes.error ?? sriRes.output);
+  assert.equal(sriRes.registry, goodMirror, "corrupted primary tarball must fail SRI and fall back to good mirror");
+  const toolsDirEntries = readdirSync(path.join(sriHome, ".agents-anywhere", "tools"));
+  assert.equal(
+    toolsDirEntries.some((n) => n.endsWith(".tgz") || n.includes(".tmp-")),
+    false,
+    "corrupted temp tarball & staging dir must be deleted",
+  );
+
+  // 3. Concurrent runManagedNpmInstall calls into the SAME toolsRoot are strictly serialized (no interleaving)
+  const serialLog = path.join(sriHome, "serial.log");
+  const [r1, r2] = await Promise.all([
+    runManagedNpmInstall({
+      packageSpec: "@openai/codex",
+      homeDir: sriHome,
+      registries: [goodMirror],
+      fetchImpl: fetchSri,
+      timeoutMs: 15_000,
+      env: { ...process.env, AA_TEST_SERIAL_LOG: serialLog },
+    }),
+    runManagedNpmInstall({
+      packageSpec: "@anthropic-ai/claude-code",
+      homeDir: sriHome,
+      registries: [goodMirror],
+      fetchImpl: fetchSri,
+      timeoutMs: 15_000,
+      env: { ...process.env, AA_TEST_SERIAL_LOG: serialLog },
+    }),
+  ]);
+  assert.equal(r1.exitCode, 0);
+  assert.equal(r2.exitCode, 0);
+  const events = readFileSync(serialLog, "utf8").trim().split("\n");
+  assert.equal(events.length, 4);
+  // Strict serialization: first install must both start and end before second install starts!
+  assert.equal(events[0], "start:@openai/codex");
+  assert.equal(events[1], "end:@openai/codex");
+  assert.equal(events[2], "start:@anthropic-ai/claude-code");
+  assert.equal(events[3], "end:@anthropic-ai/claude-code");
 });

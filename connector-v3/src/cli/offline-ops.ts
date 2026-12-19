@@ -58,7 +58,13 @@ import {
   readLockFile,
 } from "../storage/lock.js";
 import { LogStore, type LogLevel, type LogListResult } from "../storage/log-store.js";
-import { StateDb, type AgyAppDataDir, type PairedClientRecord, type ProfileRecord } from "../storage/state-db.js";
+import {
+  StateDb,
+  type AgentConfigRecord,
+  type AgyAppDataDir,
+  type PairedClientRecord,
+  type ProfileRecord,
+} from "../storage/state-db.js";
 
 export interface OfflineContext {
   dataDir: string;
@@ -709,11 +715,17 @@ export async function offlineListAgents(ctx: OfflineContext, forceRefresh = fals
   try {
     const catalogIds = new Set(AGENT_CATALOG.map((a) => a.id));
     const customAgents = db.listCustomAgents().filter((a) => !catalogIds.has(a.agentId));
+    const agentConfigs = new Map<string, Pick<AgentConfigRecord, "command" | "args" | "env">>();
+    for (const agent of AGENT_CATALOG) {
+      const cfg = db.getAgentConfig(agent.id);
+      if (cfg) agentConfigs.set(agent.id, { command: cfg.command, args: cfg.args, env: cfg.env });
+    }
     const scan = await scanAgents({
       catalog: AGENT_CATALOG,
       customAgents,
       cacheDb,
       forceRefresh,
+      ...(agentConfigs.size > 0 ? { agentConfigs } : {}),
       env: ctx.env ?? process.env,
       ...(ctx.probeBinary ? { probeBinary: ctx.probeBinary } : {}),
     });

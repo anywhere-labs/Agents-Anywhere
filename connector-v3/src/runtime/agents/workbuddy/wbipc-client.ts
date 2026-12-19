@@ -94,6 +94,8 @@ export interface ProbeWorkBuddyOptions {
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   homeDir?: string;
+  /** Optional explicit app bundle or executable path configured by the user (`spec.command`). */
+  command?: string;
   appPaths?: readonly string[];
 }
 
@@ -182,14 +184,41 @@ export function defaultWorkBuddyAppCandidates(
   return ["/opt/WorkBuddy/workbuddy", "/usr/bin/workbuddy"];
 }
 
+function isExplicitWorkBuddyAppCommand(command: string | undefined): command is string {
+  if (!command) return false;
+  const trimmed = command.trim();
+  if (!trimmed) return false;
+  const lower = trimmed.toLowerCase();
+  if (lower === "workbuddy" || lower === "workbuddy.exe") return false;
+  if (lower.endsWith("endpoint.json")) return false;
+  return true;
+}
+
+export function resolveWorkBuddyAppCandidates(options: ProbeWorkBuddyOptions = {}): string[] {
+  const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
+  const homeDir = options.homeDir ?? os.homedir();
+  const base = options.appPaths ? [...options.appPaths] : defaultWorkBuddyAppCandidates(platform, env, homeDir);
+  if (!isExplicitWorkBuddyAppCommand(options.command)) {
+    return base;
+  }
+  const expanded = options.command.trim().replace(/^~(?=$|[\\/])/u, () => homeDir);
+  const seen = new Set<string>([platform === "win32" ? expanded.toLowerCase() : expanded]);
+  const out = [expanded];
+  for (const candidate of base) {
+    const key = platform === "win32" ? candidate.toLowerCase() : candidate;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(candidate);
+  }
+  return out;
+}
+
 /**
  * Finds the installed WorkBuddy Desktop bundle or executable on disk without launching anything.
  */
 export function findInstalledWorkBuddyAppPath(options: ProbeWorkBuddyOptions = {}): string | null {
-  const env = options.env ?? process.env;
-  const platform = options.platform ?? process.platform;
-  const homeDir = options.homeDir ?? os.homedir();
-  const candidates = options.appPaths ?? defaultWorkBuddyAppCandidates(platform, env, homeDir);
+  const candidates = resolveWorkBuddyAppCandidates(options);
   return candidates.find((p) => existsSync(p)) ?? null;
 }
 
@@ -205,30 +234,74 @@ async function readMacAppVersion(appPath: string): Promise<string | null> {
   }
 }
 
-export async function readWbipcDiscovery(configDir: string): Promise<WbipcDiscoveryRecord | null> {
+const DEFAULT_DISCOVERY_RETRY_DELAYS_MS: readonly number[] = [25, 50, 100];
+
+async function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    throw new WbipcError("E_REVOKED", "wbipc connection cancelled");
+  }
+  if (ms <= 0) return;
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new WbipcError("E_REVOKED", "wbipc connection cancelled"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+export interface ReadWbipcDiscoveryOptions {
+  /** Max retries on transient half-written/unparseable discovery JSON (default: 3). */
+  retries?: number;
+  retryDelaysMs?: readonly number[];
+  signal?: AbortSignal;
+}
+
+export async function readWbipcDiscovery(
+  configDir: string,
+  options: ReadWbipcDiscoveryOptions = {},
+): Promise<WbipcDiscoveryRecord | null> {
   const filePath = workBuddyDiscoveryPath(configDir);
-  let raw: string;
-  try {
-    raw = await readFile(filePath, "utf8");
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException)?.code;
-    if (code === "ENOENT" || code === "ENOTDIR") return null;
-    throw new WbipcError("E_NOT_WORKBUDDY", `Cannot read ${filePath}: ${err instanceof Error ? err.message : String(err)}`);
+  const delays = options.retryDelaysMs ?? DEFAULT_DISCOVERY_RETRY_DELAYS_MS;
+  const maxRetries = options.retries !== undefined ? Math.max(0, options.retries) : delays.length;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    if (options.signal?.aborted) {
+      throw new WbipcError("E_REVOKED", "wbipc connection cancelled");
+    }
+    let raw: string;
+    try {
+      raw = await readFile(filePath, "utf8");
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === "ENOENT" || code === "ENOTDIR") return null;
+      throw new WbipcError("E_NOT_WORKBUDDY", `Cannot read ${filePath}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      if (attempt < maxRetries) {
+        const delayMs = delays[Math.min(attempt, delays.length - 1)] ?? 50;
+        await sleepAbortable(delayMs, options.signal);
+        continue;
+      }
+      throw new WbipcError(
+        "E_TICKET_INVALID",
+        `Malformed WorkBuddy wbipc discovery file: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    const obj = asRecord(parsed);
+    const endpoint = typeof obj.endpoint === "string" ? obj.endpoint.trim() : "";
+    const ticket = typeof obj.ticket === "string" ? obj.ticket.trim() : "";
+    if (!endpoint || !ticket) return null;
+    return { endpoint, ticket };
   }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (err) {
-    throw new WbipcError(
-      "E_TICKET_INVALID",
-      `Malformed WorkBuddy wbipc discovery file: ${err instanceof Error ? err.message : String(err)}`,
-    );
-  }
-  const obj = asRecord(parsed);
-  const endpoint = typeof obj.endpoint === "string" ? obj.endpoint.trim() : "";
-  const ticket = typeof obj.ticket === "string" ? obj.ticket.trim() : "";
-  if (!endpoint || !ticket) return null;
-  return { endpoint, ticket };
+  return null;
 }
 
 export async function readWorkBuddyLocalDeviceId(configDir: string): Promise<string | null> {
@@ -255,9 +328,10 @@ export async function probeWorkBuddyInstallation(
     env,
     platform,
     homeDir,
+    ...(options.command ? { command: options.command } : {}),
     ...(options.appPaths ? { appPaths: options.appPaths } : {}),
   });
-  const discovery = await readWbipcDiscovery(configDir).catch(() => null);
+  const discovery = await readWbipcDiscovery(configDir, { retries: 0 }).catch(() => null);
   const deviceId = await readWorkBuddyLocalDeviceId(configDir);
 
   let running = false;
@@ -347,7 +421,9 @@ export class WbipcClient implements WbipcClientLike {
     let ticket = options.ticket?.trim() ?? "";
 
     if (!endpoint || !ticket) {
-      const found = await readWbipcDiscovery(configDir);
+      const found = await readWbipcDiscovery(configDir, {
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
       if (!found) {
         throw new WbipcError(
           "E_NOT_WORKBUDDY",

@@ -62,12 +62,13 @@ import {
   buildCodexDaemonStopCommand,
   buildExternalNodeManagerUpgradeCommand,
   checkAgentUpdate,
+  classifyPostUpdateOutcome,
   detectCodexExternalManagerFromOutput,
-  detectEmbeddedCodexApp,
-  detectInstallOrigin,
+  externalManagerBinDirs,
   isWindowsFileLockOutput,
   prepareInstallCommandForPlatform,
   resolveAgentUpdatePlan,
+  resolveInstallOrigin,
   runAgentUpdatePlan,
   wrapWindowsPowerShellCommand,
   type AgentUpdateInfo,
@@ -318,11 +319,23 @@ export const CheckAgentUpdatesResponseSchema = z
   })
   .meta({ id: "CheckAgentUpdatesResponse" });
 
+export const UpdateAgentOutcomeSchema = z.enum([
+  "updated",
+  "up_to_date",
+  "unchanged",
+  "unverified",
+  "failed",
+]);
+
 export const UpdateAgentResponseSchema = z
   .object({
     agent_id: z.string(),
     method: z.string(),
     state: z.enum(["succeeded", "failed"]),
+    /** Structured post-update verification outcome (optional for v3 backward compatibility). */
+    outcome: UpdateAgentOutcomeSchema.optional(),
+    /** Whether the agent executable is still present and installed after the update ran. */
+    installed: z.boolean().optional(),
     exit_code: z.number().int().nullable(),
     error: z.string().nullable(),
     /** The end of what the updater printed. */
@@ -330,6 +343,8 @@ export const UpdateAgentResponseSchema = z
     previous_version: z.string().nullable(),
     version: z.string().nullable(),
     restarted: z.boolean(),
+    /** Non-null when restarting a previously running agent after the update failed. */
+    restart_error: z.string().nullable().optional(),
   })
   .meta({ id: "UpdateAgentResponse" });
 
@@ -691,7 +706,7 @@ const USAGE_TTL_MS = 10 * 60_000;
 const USAGE_NON_OK_TTL_MS = 60_000;
 const MAX_AGENTS_WATCH_QUEUE = 512;
 
-function killInstallTree(pid: number | undefined, force: boolean): void {
+function killInstallTree(pid: number | undefined, force: boolean, childAlive = true): void {
   if (pid === undefined) return;
   if (process.platform === "win32") {
     const killer = execFile(
@@ -699,7 +714,7 @@ function killInstallTree(pid: number | undefined, force: boolean): void {
       ["/pid", String(pid), "/T", ...(force ? ["/F"] : [])],
       { windowsHide: true, timeout: 1500 },
       (err) => {
-        if (!err) return;
+        if (!err || !childAlive) return;
         try {
           process.kill(pid, force ? "SIGKILL" : "SIGTERM");
         } catch {
@@ -714,10 +729,12 @@ function killInstallTree(pid: number | undefined, force: boolean): void {
   try {
     process.kill(-pid, sig);
   } catch {
-    try {
-      process.kill(pid, sig);
-    } catch {
-      // ESRCH
+    if (childAlive) {
+      try {
+        process.kill(pid, sig);
+      } catch {
+        // ESRCH
+      }
     }
   }
 }
@@ -758,18 +775,30 @@ export const defaultInstallRunner: InstallRunner = (command, { timeoutMs, signal
     child.stderr?.on("data", append);
     let settled = false;
     let killEscalation: NodeJS.Timeout | undefined;
+    const clearEscalation = () => {
+      if (killEscalation) {
+        clearTimeout(killEscalation);
+        killEscalation = undefined;
+      }
+    };
     const finish = (result: InstallRunResult) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (killEscalation) clearTimeout(killEscalation);
       signal?.removeEventListener("abort", onAbort);
       resolve(result);
     };
     const terminate = (errorMessage: string) => {
-      killInstallTree(child.pid, false);
-      killEscalation = setTimeout(() => killInstallTree(child.pid, true), 2_000);
-      killEscalation.unref?.();
+      killInstallTree(child.pid, false, child.exitCode === null && child.signalCode === null);
+      if (!killEscalation) {
+        killEscalation = setTimeout(() => {
+          killEscalation = undefined;
+          // Always escalate to the detached process group even if the outer `sh` exited on SIGTERM
+          // (e.g. Linux `dash` leaving a SIGTERM-ignoring grandchild alive in `-child.pid`).
+          killInstallTree(child.pid, true, child.exitCode === null && child.signalCode === null);
+        }, 2_000);
+        killEscalation.unref?.();
+      }
       finish({ exitCode: null, output, error: errorMessage });
     };
     const onAbort = () => terminate("install cancelled");
@@ -778,8 +807,14 @@ export const defaultInstallRunner: InstallRunner = (command, { timeoutMs, signal
       terminate(`the install did not finish in ${Math.round(timeoutMs / 60_000)} minutes`);
     }, timeoutMs);
     timer.unref?.();
-    child.on("error", (err) => finish({ exitCode: null, output, error: err.message }));
-    child.on("close", (code) => finish({ exitCode: code, output }));
+    child.on("error", (err) => {
+      clearEscalation();
+      finish({ exitCode: null, output, error: err.message });
+    });
+    child.on("close", (code) => {
+      clearEscalation();
+      finish({ exitCode: code, output });
+    });
   });
 
 export interface AgentsServiceOptions {
@@ -931,6 +966,7 @@ export class AgentsService {
   private readonly inflightUsage = new Map<UsageAgent, { generation: number; promise: Promise<SubscriptionUsage> }>();
   private readonly usageGeneration = new Map<string, number>();
   private readonly inflightUpdates = new Map<string, { generation: number; promise: Promise<AgentUpdateInfo> }>();
+  private readonly latestUpdateFingerprint = new Map<string, string>();
   private readonly updateGeneration = new Map<string, number>();
 
   constructor(options: AgentsServiceOptions) {
@@ -1377,7 +1413,7 @@ export class AgentsService {
           ...(normalizedProxy !== undefined ? { proxy: normalizedProxy } : {}),
         });
       }
-      if (normalizedCommand !== undefined) {
+      if (normalizedCommand !== undefined || (agent_id === "dsh" && (args !== undefined || touchesEnv))) {
         clearBadExecutableCache();
         this.cacheDb.invalidateAgentsScan();
         this.invalidateAgentUpdate(agent_id);
@@ -1551,7 +1587,11 @@ export class AgentsService {
 
   private invalidateAgentUpdate(agentId: string): void {
     this.updateGeneration.set(agentId, (this.updateGeneration.get(agentId) ?? 0) + 1);
-    this.inflightUpdates.delete(agentId);
+    this.latestUpdateFingerprint.delete(agentId);
+    const prefix = `${agentId}\0`;
+    for (const key of [...this.inflightUpdates.keys()]) {
+      if (key.startsWith(prefix)) this.inflightUpdates.delete(key);
+    }
     this.cacheDb.invalidateAgentUpdates(agentId);
   }
 
@@ -1561,7 +1601,9 @@ export class AgentsService {
     fingerprint: string,
   ): Promise<AgentUpdateInfo> {
     const gen = this.updateGeneration.get(agentId) ?? 0;
-    const existing = this.inflightUpdates.get(agentId);
+    const inflightKey = `${agentId}\0${fingerprint}`;
+    this.latestUpdateFingerprint.set(agentId, fingerprint);
+    const existing = this.inflightUpdates.get(inflightKey);
     if (existing && existing.generation === gen) {
       return existing.promise;
     }
@@ -1580,6 +1622,9 @@ export class AgentsService {
           installedVersion,
           program,
           availableMethods: scanEntry?.install_methods ?? [],
+          ...(scanEntry?.external_npm_available !== undefined
+            ? { externalNpmAvailable: scanEntry.external_npm_available }
+            : {}),
           platform: this.platform,
           ...(Object.keys(proxyEnv).length > 0 ? { env: proxyEnv } : {}),
           now: this.now,
@@ -1602,7 +1647,11 @@ export class AgentsService {
         }),
       )
       .then((info) => {
-        if (info.status !== "error" && (this.updateGeneration.get(agentId) ?? 0) === gen) {
+        if (
+          info.status !== "error" &&
+          (this.updateGeneration.get(agentId) ?? 0) === gen &&
+          this.latestUpdateFingerprint.get(agentId) === fingerprint
+        ) {
           try {
             this.cacheDb.setAgentUpdate(agentId, info, fingerprint, info.checked_at ?? new Date(this.now()).toISOString());
           } catch {
@@ -1612,10 +1661,10 @@ export class AgentsService {
         return info;
       })
       .finally(() => {
-        const cur = this.inflightUpdates.get(agentId);
-        if (cur?.promise === promise) this.inflightUpdates.delete(agentId);
+        const cur = this.inflightUpdates.get(inflightKey);
+        if (cur?.promise === promise) this.inflightUpdates.delete(inflightKey);
       });
-    this.inflightUpdates.set(agentId, { generation: gen, promise });
+    this.inflightUpdates.set(inflightKey, { generation: gen, promise });
     return promise;
   }
 
@@ -1838,7 +1887,7 @@ export class AgentsService {
         const program = this.stateDb.getAgentConfig(id)?.command ?? entry?.program ?? null;
         // Include the install origin so cached results survive neither an install-path change nor an
         // origin-classification change (e.g. a CLI later recognized as bundled in a desktop app).
-        const origin = detectInstallOrigin(id, program, this.platform);
+        const origin = resolveInstallOrigin(id, program, this.platform).origin;
         const fp = `${entry?.version ?? ""}|${program ?? ""}|${this.platform}|${origin}`;
         if (!force) {
           const cached = this.cacheDb.getAgentUpdate<AgentUpdateInfo>(id);
@@ -1884,15 +1933,16 @@ export class AgentsService {
       });
     }
     const program = this.stateDb.getAgentConfig(agent_id)?.command ?? entry.program;
+    const originInfo = resolveInstallOrigin(agent_id, program, this.platform);
     const plan = resolveAgentUpdatePlan({
       agent: catalogAgent,
       program,
       platform: this.platform,
       availableMethods: entry.install_methods,
+      ...(entry.external_npm_available !== undefined ? { externalNpmAvailable: entry.external_npm_available } : {}),
     });
     if (!plan) {
-      const managedApp =
-        this.platform === "macos" && agent_id === "codex" ? detectEmbeddedCodexApp(program) : null;
+      const managedApp = originInfo.origin === "app_bundle" ? originInfo.embeddedCodexApp : null;
       const managedAppLabel = managedApp === "chatgpt_app" ? "ChatGPT" : managedApp === "codex_app" ? "Codex" : null;
       throw new MeshCallError(
         "failed_precondition",
@@ -1918,12 +1968,19 @@ export class AgentsService {
 
     this.installing.add(agent_id);
     const previousVersion = entry.version;
+    const cachedUpdate = this.cacheDb.getAgentUpdate<AgentUpdateInfo>(agent_id);
+    const knownLatestVersion =
+      cachedUpdate?.data && cachedUpdate.data.supported && cachedUpdate.data.status !== "error"
+        ? cachedUpdate.data.latest_version
+        : null;
     const runtimeBefore = this.hub.runtimeInfo(agent_id);
     const wasRunning =
       runtimeBefore.enabled && (runtimeBefore.status === "running" || runtimeBefore.status === "starting");
     const mustStopBeforeSwap = Boolean(plan.stagedBinary) || this.platform === "windows";
     const shouldDropBeforeSwap = mustStopBeforeSwap && (wasRunning || (this.platform === "windows" && runtimeBefore.status !== "disabled"));
     let stoppedBeforeUpdate = false;
+    let restartAttempted = false;
+    let binaryCorrupted = false;
 
     const sleepBrief = async (ms: number): Promise<void> => {
       if (ms <= 0 || ctx.signal.aborted) return;
@@ -1956,10 +2013,10 @@ export class AgentsService {
         stoppedBeforeUpdate = true;
       }
       const baseEnv = await this.buildServiceProxyEnv();
-      const env =
-        this.platform === "windows" && program && /^(?:[A-Za-z]:[\\/]|\\\\)/u.test(program)
-          ? appendPathDirsEnv(baseEnv, [path.win32.dirname(program)], "win32")
-          : baseEnv;
+      const nodePlat: NodeJS.Platform =
+        this.platform === "windows" ? "win32" : this.platform === "macos" ? "darwin" : "linux";
+      const managerDirs = externalManagerBinDirs(program, originInfo.resolvedProgram, this.platform);
+      const env = managerDirs.length > 0 ? appendPathDirsEnv(baseEnv, managerDirs, nodePlat) : baseEnv;
       if (this.platform === "windows") {
         await stopCodexDaemonIfWindows(env);
         if (stoppedBeforeUpdate || agent_id === "codex") {
@@ -1976,7 +2033,7 @@ export class AgentsService {
             fetchImpl: createProxyFetch(() => this.stateDb.getSettings().serviceProxy),
             timeoutMs: INSTALL_TIMEOUT_MS,
             signal: ctx.signal,
-            platform: this.platform === "windows" ? "win32" : this.platform === "macos" ? "darwin" : "linux",
+            platform: nodePlat,
           });
         }
         return runAgentUpdatePlan(plan, {
@@ -2019,36 +2076,55 @@ export class AgentsService {
           });
         }
       }
-      let succeeded = result.exitCode === 0 && result.error === undefined;
-      let errorMsg = result.error ?? null;
+      const commandSucceeded = result.exitCode === 0 && result.error === undefined;
       clearBadExecutableCache();
       this.cacheDb.invalidateAgentsScan();
       this.cacheDb.invalidateAgentCaps(agent_id);
       this.invalidateAgentUpdate(agent_id);
       const postScan = await this.hub.scan(true);
       const postEntry = postScan.find((e) => e.agent_id === agent_id);
+      const postInstalled = postEntry?.installed === true;
       const postVersion = postEntry?.version ?? null;
       const postProgram = this.stateDb.getAgentConfig(agent_id)?.command ?? postEntry?.program ?? program;
 
-      let binaryCorrupted = false;
-      if (succeeded && postProgram) {
-        const nodePlat: NodeJS.Platform =
-          this.platform === "windows" ? "win32" : this.platform === "macos" ? "darwin" : "linux";
+      let corruptedError: string | null = null;
+      if (commandSucceeded && postInstalled && postProgram) {
         const check = await verifyInstalledAgentBinary(postProgram, { env, platform: nodePlat });
         if (!check.ok) {
-          succeeded = false;
           binaryCorrupted = true;
-          errorMsg = `Updated executable appears corrupted or incomplete (${check.reason}). Clear your package manager cache and reinstall.`;
+          corruptedError = `Updated executable appears corrupted or incomplete (${check.reason}). Clear your package manager cache and reinstall.`;
         }
       }
 
+      const classified = classifyPostUpdateOutcome({
+        agentId: agent_id,
+        agentName: catalogAgent.name,
+        commandSucceeded,
+        commandError: result.error ?? null,
+        installed: postInstalled,
+        binaryCorrupted,
+        corruptedError,
+        previousVersion,
+        postVersion,
+        knownLatestVersion,
+      });
+
       let restarted = false;
-      if (wasRunning && !binaryCorrupted && (succeeded || stoppedBeforeUpdate)) {
+      let restartError: string | null = null;
+      if (wasRunning && !binaryCorrupted && postInstalled && (classified.state === "succeeded" || stoppedBeforeUpdate)) {
+        restartAttempted = true;
         try {
-          await this.hub.restartAgent(agent_id);
-          restarted = true;
-        } catch {
+          const restartedEntry = await this.hub.restartAgent(agent_id);
+          if (restartedEntry && (restartedEntry.status === "error" || restartedEntry.status === "disabled")) {
+            restarted = false;
+            restartError =
+              restartedEntry.last_error ?? `Failed to restart ${catalogAgent.name} (status: ${restartedEntry.status})`;
+          } else {
+            restarted = true;
+          }
+        } catch (err) {
           restarted = false;
+          restartError = err instanceof Error ? err.message : String(err);
         }
       }
       this.hub.notifyAgentChanged(agent_id);
@@ -2056,16 +2132,26 @@ export class AgentsService {
       return {
         agent_id,
         method: effectiveMethod,
-        state: succeeded ? ("succeeded" as const) : ("failed" as const),
+        state: classified.state,
+        outcome: classified.outcome,
+        installed: postInstalled,
         exit_code: result.exitCode,
-        error: errorMsg,
+        error: classified.error,
         output: result.output.slice(-KEPT_OUTPUT),
         previous_version: previousVersion,
         version: postVersion,
         restarted,
+        restart_error: restartError,
       };
     } finally {
-      this.installing.delete(agent_id);
+      try {
+        if (wasRunning && stoppedBeforeUpdate && !restartAttempted && !binaryCorrupted) {
+          await this.hub.restartAgent(agent_id).catch(() => undefined);
+          this.hub.notifyAgentChanged(agent_id);
+        }
+      } finally {
+        this.installing.delete(agent_id);
+      }
     }
   }
 
