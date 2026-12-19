@@ -373,6 +373,11 @@ class AapMutationRetryTest {
                     put("action_id", "approve")
                 },
             ),
+            Triple(
+                AapSessionsClient.SERVICE_NAME,
+                "interrupt",
+                buildJsonObject { put("session_id", "s1") },
+            ),
             Triple("aa.v3.Device", "fs_write", buildJsonObject { put("file_path", "/tmp/a.txt"); put("content", "x") }),
             Triple("aa.v3.Device", "fs_mkdir", buildJsonObject { put("dir_path", "/tmp/newdir") }),
             Triple("aa.v3.Device", "save_attachment", buildJsonObject { put("filename", "a.png") }),
@@ -513,5 +518,54 @@ class AapMutationRetryTest {
         assertEquals(2, preCalls.size)
         assertEquals(1, preCalls[0].tunnelIndex)
         assertEquals(2, preCalls[1].tunnelIndex)
+    }
+
+    @Test
+    fun interruptAapSessionIsPreDispatchOnlyAndDoesNotReplayPostDispatch() = runTest {
+        // 0. Policy check: session-ID-only `aap.v1.Sessions/interrupt` must be preDispatchOnly.
+        val payload = buildJsonObject { put("session_id", "sess-1") }
+        assertFalse(
+            DeviceBusinessServices.isPostDispatchRetrySafe(AapSessionsClient.SERVICE_NAME, "interrupt", payload),
+            "Session-ID-only interrupt must NOT be marked post-dispatch retry safe",
+        )
+        assertTrue(
+            DeviceTunnelPool.isPreDispatchOnlyUnary(AapSessionsClient.SERVICE_NAME, "interrupt", payload),
+            "Session-ID-only interrupt must require preDispatchOnly = true",
+        )
+
+        // 1. Post-dispatch UnavailableException -> executes strictly ONCE (never kills a newly started next turn),
+        //    with CallOptions.idempotent == false, and evicts the dead tunnel.
+        val postCalls = mutableListOf<RecordedCall>()
+        val postPool = newTestPool(postCalls) {
+            if (postCalls.size == 1) {
+                throw UnavailableException("Connection was lost", retryable = true)
+            }
+            buildJsonObject { put("ok", true) }
+        }
+        assertFailsWith<UnavailableException> {
+            postPool.interruptAapSession(deviceId = "dev-1", sessionId = "sess-1")
+        }
+        assertEquals(1, postCalls.size, "interruptAapSession MUST NOT retry after post-dispatch unavailable")
+        assertEquals("interrupt", postCalls[0].method)
+        assertFalse(postCalls[0].options.idempotent, "interrupt RPC must NOT set CallOptions.idempotent = true")
+        // Verify the dead tunnel was evicted so a subsequent call opens a fresh tunnel (#2).
+        postPool.interruptAapSession(deviceId = "dev-1", sessionId = "sess-1")
+        assertEquals(2, postCalls.size)
+        assertEquals(2, postCalls[1].tunnelIndex, "Post-dispatch failure must still evict the dead pooled tunnel")
+
+        // 2. Confirmed pre-dispatch error (`Client is closed`) -> rotates tunnel & retries once.
+        val preCalls = mutableListOf<RecordedCall>()
+        val prePool = newTestPool(preCalls) {
+            if (preCalls.size == 1) {
+                throw UnavailableException("Client is closed")
+            }
+            buildJsonObject { put("ok", true) }
+        }
+        prePool.interruptAapSession(deviceId = "dev-1", sessionId = "sess-1")
+        assertEquals(2, preCalls.size, "Confirmed pre-dispatch error should rotate tunnel and retry once")
+        assertEquals(1, preCalls[0].tunnelIndex)
+        assertEquals(2, preCalls[1].tunnelIndex)
+        assertFalse(preCalls[0].options.idempotent)
+        assertFalse(preCalls[1].options.idempotent)
     }
 }

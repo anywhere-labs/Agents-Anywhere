@@ -378,7 +378,7 @@ public struct AAPSessionsClient: Sendable {
             "interrupt",
             Request(session_id: sessionID, slot_id: slotID),
             as: Response.self,
-            options: CallOptions(idempotent: true).merged(with: options)
+            options: options
         )
     }
 

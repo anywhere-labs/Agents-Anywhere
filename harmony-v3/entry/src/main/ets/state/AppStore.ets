@@ -168,11 +168,13 @@ export class AppStore {
 
   private watchRunning: boolean = false;
   private watchStream: ServerStream<WatchDevicesEvent> | null = null;
+  private activeWatchLoopToken: number = 0;
   private accountEpoch: number = 0;
   private devicesMutationSeq: number = 0;
   private devicesRefreshSeq: number = 0;
   private latestAppliedDevicesRefreshSeq: number = 0;
   private sessionsRefreshSeq: number = 0;
+  private activeSessionsRefreshSeq: number = 0;
   private rev: number = 0;
   private previewMode: boolean = false;
   private previewThemeOverride: string = "";
@@ -517,7 +519,8 @@ export class AppStore {
     this.devicesMutationSeq += 1;
     this.devicesRefreshSeq += 1;
     this.latestAppliedDevicesRefreshSeq = this.devicesRefreshSeq;
-    this.sessionsRefreshSeq += 1;
+    this.invalidateInFlightSessionsRefresh();
+    this.stopWorkspaceSync();
     this.isSignedIn = this.auth.isSignedIn;
     this.user = this.auth.user;
     this.serverUrl = this.auth.serverUrl;
@@ -533,7 +536,7 @@ export class AppStore {
     this.devicesMutationSeq += 1;
     this.devicesRefreshSeq += 1;
     this.latestAppliedDevicesRefreshSeq = this.devicesRefreshSeq;
-    this.sessionsRefreshSeq += 1;
+    this.invalidateInFlightSessionsRefresh();
     this.stopWorkspaceSync();
     if (this.tunnels !== null) {
       this.tunnels.closeAll();
@@ -570,11 +573,20 @@ export class AppStore {
   }
 
   public stopWorkspaceSync(): void {
+    this.activeWatchLoopToken += 1;
     this.watchRunning = false;
     if (this.watchStream !== null) {
       this.watchStream.cancel();
       this.watchStream = null;
     }
+  }
+
+  private invalidateInFlightSessionsRefresh(): boolean {
+    const hadInFlight: boolean = this.activeSessionsRefreshSeq !== 0;
+    this.sessionsRefreshSeq += 1;
+    this.activeSessionsRefreshSeq = 0;
+    this.sessionsLoading = false;
+    return hadInFlight;
   }
 
   private activeDeviceIdSet(): Set<string> {
@@ -653,40 +665,73 @@ export class AppStore {
     if (this.watchRunning) {
       return;
     }
-    this.watchRunning = true;
+    const loopToken: number = ++this.activeWatchLoopToken;
     const loopEpoch: number = this.accountEpoch;
+    this.watchRunning = true;
     let backoffMs: number = 1500;
-    while (this.watchRunning && this.isSignedIn && this.control !== null && loopEpoch === this.accountEpoch) {
-      try {
-        const stream: ServerStream<WatchDevicesEvent> = await this.control.watchDevices();
-        if (!this.watchRunning || !this.isSignedIn || loopEpoch !== this.accountEpoch) {
-          stream.cancel();
+    try {
+      while (
+        this.watchRunning &&
+        this.isSignedIn &&
+        this.control !== null &&
+        loopToken === this.activeWatchLoopToken &&
+        loopEpoch === this.accountEpoch
+      ) {
+        let localStream: ServerStream<WatchDevicesEvent> | null = null;
+        try {
+          const stream: ServerStream<WatchDevicesEvent> = await this.control.watchDevices();
+          localStream = stream;
+          if (
+            !this.watchRunning ||
+            !this.isSignedIn ||
+            loopToken !== this.activeWatchLoopToken ||
+            loopEpoch !== this.accountEpoch
+          ) {
+            stream.cancel();
+            break;
+          }
+          this.watchStream = stream;
+          backoffMs = 1500;
+          while (
+            this.watchRunning &&
+            loopToken === this.activeWatchLoopToken &&
+            loopEpoch === this.accountEpoch
+          ) {
+            const ev: WatchDevicesEvent | null = await stream.next();
+            if (ev === null) {
+              break;
+            }
+            if (!this.isSignedIn || loopToken !== this.activeWatchLoopToken || loopEpoch !== this.accountEpoch) {
+              break;
+            }
+            this.applyWatchEvent(ev, loopEpoch);
+          }
+        } catch (err) {
+          if (loopToken === this.activeWatchLoopToken && loopEpoch === this.accountEpoch) {
+            hilog.warn(LOG_DOMAIN, LOG_TAG, "watchDevices stream ended: %{public}s", String(err));
+          }
+        } finally {
+          if (loopToken === this.activeWatchLoopToken && this.watchStream === localStream) {
+            this.watchStream = null;
+          }
+        }
+        if (
+          !this.watchRunning ||
+          !this.isSignedIn ||
+          loopToken !== this.activeWatchLoopToken ||
+          loopEpoch !== this.accountEpoch
+        ) {
           break;
         }
-        this.watchStream = stream;
-        backoffMs = 1500;
-        while (this.watchRunning && loopEpoch === this.accountEpoch) {
-          const ev: WatchDevicesEvent | null = await stream.next();
-          if (ev === null) {
-            break;
-          }
-          if (!this.isSignedIn || loopEpoch !== this.accountEpoch) {
-            break;
-          }
-          this.applyWatchEvent(ev, loopEpoch);
-        }
-      } catch (err) {
-        hilog.warn(LOG_DOMAIN, LOG_TAG, "watchDevices stream ended: %{public}s", String(err));
-      } finally {
+        await this.sleep(backoffMs);
+        backoffMs = Math.min(backoffMs * 2, 15000);
+      }
+    } finally {
+      if (loopToken === this.activeWatchLoopToken) {
         this.watchStream = null;
+        this.watchRunning = false;
       }
-      if (!this.watchRunning || !this.isSignedIn || loopEpoch !== this.accountEpoch) {
-        break;
-      }
-      await this.sleep(backoffMs);
-      backoffMs = Math.min(backoffMs * 2, 15000);
     }
-    this.watchRunning = false;
   }
 
   private applyWatchEvent(ev: WatchDevicesEvent, expectedEpoch: number = this.accountEpoch): void {
@@ -726,7 +771,7 @@ export class AppStore {
     }
     if (ev.typeValue === "delete" && ev.deviceId !== undefined) {
       this.devicesMutationSeq += 1;
-      this.sessionsRefreshSeq += 1;
+      const hadInFlightSessionsRefresh: boolean = this.invalidateInFlightSessionsRefresh();
       const removedId: string = ev.deviceId;
       const next: Array<ListDevicesResponseDeviceRecord> = [];
       for (let i = 0; i < this.devices.length; i++) {
@@ -740,6 +785,9 @@ export class AppStore {
       }
       this.pruneRemovedDeviceState();
       this.bump();
+      if (hadInFlightSessionsRefresh) {
+        this.refreshSessions();
+      }
     }
   }
 
@@ -758,10 +806,12 @@ export class AppStore {
       }
     }
     if (onlineNormalIds.length === 0) {
+      this.activeSessionsRefreshSeq = 0;
       this.sessionsLoading = false;
       this.bump();
       return;
     }
+    this.activeSessionsRefreshSeq = reqSeq;
     this.sessionsLoading = true;
     this.bump();
     try {
@@ -822,7 +872,8 @@ export class AppStore {
     } catch (err) {
       hilog.warn(LOG_DOMAIN, LOG_TAG, "listSessionsOnce failed: %{public}s", String(err));
     } finally {
-      if (reqEpoch === this.accountEpoch && reqSeq === this.sessionsRefreshSeq) {
+      if (reqEpoch === this.accountEpoch && this.activeSessionsRefreshSeq === reqSeq) {
+        this.activeSessionsRefreshSeq = 0;
         this.sessionsLoading = false;
         this.bump();
       }
@@ -887,7 +938,7 @@ export class AppStore {
       return;
     }
     this.devicesMutationSeq += 1;
-    this.sessionsRefreshSeq += 1;
+    this.invalidateInFlightSessionsRefresh();
     const nextDevices: Array<ListDevicesResponseDeviceRecord> = [];
     for (let i = 0; i < this.devices.length; i++) {
       if (this.devices[i].id !== deviceId) {

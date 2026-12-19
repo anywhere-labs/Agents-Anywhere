@@ -83,7 +83,6 @@ public enum DeviceBusinessServices {
             "get_slot",
             "rename",
             "delete",
-            "interrupt",
             "cancel_queued",
             "set_selections",
         ],
@@ -145,7 +144,7 @@ public enum DeviceBusinessServices {
     /// Single source of truth for whether a generic unary device RPC is safe to auto-retry after
     /// transport dispatch on `.unavailable`. Defaults to `false` (pre-dispatch retry only) so
     /// non-idempotent mutations (`fork`, `run_action`, `run_command`, `promote_queued`, `interact`,
-    /// `create`, `Terminals/exec`, `Device/fs_mkdir`, etc.) are never blindly executed twice.
+    /// `interrupt`, `create`, `Terminals/exec`, `Device/fs_mkdir`, etc.) are never blindly executed twice.
     public static func isPostDispatchRetrySafe(
         service: String,
         method: String,
@@ -1148,6 +1147,24 @@ public actor DeviceTunnelPool {
                 interactionID: interactionID,
                 actionID: actionID,
                 input: input,
+                options: options
+            )
+        }
+    }
+
+    /// Interrupts the active turn of a session (strictly pre-dispatch retry only: session-ID-only
+    /// `interrupt` must never be re-dispatched after `.unavailable` because a subsequent or queued
+    /// turn may have already started if the first interrupt succeeded before disconnect).
+    public nonisolated func interruptSession(
+        deviceID: String,
+        sessionID: String,
+        slotID: String? = nil,
+        options: CallOptions = CallOptions()
+    ) async throws {
+        try await withAAPSessions(for: deviceID, preDispatchOnly: true) { sessions in
+            try await sessions.interrupt(
+                sessionID: sessionID,
+                slotID: slotID,
                 options: options
             )
         }

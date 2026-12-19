@@ -350,8 +350,37 @@ struct DeviceTunnelPoolRetryTests {
             #expect(rec.recordedCalls[0].method == "interact")
         }
 
-        // 6. Pre-dispatch error (`Client is closed`) STILL recovers cleanly on a fresh tunnel.
+        // 6. interruptSession (session-ID-only interrupt must NEVER retry after dispatch, or it can kill a queued next turn)
         do {
+            let rec = ScriptedTunnelRecorder(outcomes: [
+                .failure(MeshCallError(.unavailable, "connection reset after interrupt")),
+            ])
+            let pool = makeMockPool(recorder: rec)
+            await #expect(throws: MeshCallError.self) {
+                try await pool.interruptSession(
+                    deviceID: "dev-1",
+                    sessionID: "codex:s1"
+                )
+            }
+            #expect(rec.recordedCalls.count == 1)
+            #expect(rec.recordedCalls[0].method == "interrupt")
+            #expect(rec.recordedCalls[0].options.idempotent == false)
+            #expect(await pool.tunnelInfo("dev-1") == nil)
+        }
+
+        // 7. Pre-dispatch error (`Client is closed`) STILL recovers cleanly on a fresh tunnel for interruptSession & forkSession.
+        do {
+            let interruptRec = ScriptedTunnelRecorder(outcomes: [
+                .failure(MeshCallError(.unavailable, "Client is closed")),
+                .success(.object(["ok": .bool(true)])),
+            ])
+            let interruptPool = makeMockPool(recorder: interruptRec)
+            try await interruptPool.interruptSession(deviceID: "dev-1", sessionID: "codex:s1")
+            #expect(interruptRec.recordedCalls.count == 2)
+            #expect(interruptRec.openedTunnelCount == 2)
+            #expect(interruptRec.recordedCalls[0].options.idempotent == false)
+            #expect(interruptRec.recordedCalls[1].options.idempotent == false)
+
             let rec = ScriptedTunnelRecorder(outcomes: [
                 .failure(MeshCallError(.unavailable, "Client is closed")),
                 .success(.object(["session": sampleSessionJSON(id: "codex:forked")])),
@@ -366,9 +395,10 @@ struct DeviceTunnelPoolRetryTests {
 
     @Test("invokeWhitelistedUnary enforces DeviceBusinessServices.isPostDispatchRetrySafe policy")
     func whitelistedUnaryRespectsPostDispatchRetrySafety() async throws {
-        // Non-idempotent bridge RPCs (`fork`, `send` without `client_msg_id`, `Terminals/exec`) do NOT retry on `.unavailable`.
+        // Non-idempotent bridge RPCs (`fork`, `interrupt`, `send` without `client_msg_id`, `Terminals/exec`) do NOT retry on `.unavailable`.
         for (service, method, payload) in [
             ("aap.v1.Sessions", "fork", JSONValue.object(["session_id": .string("s1")])),
+            ("aap.v1.Sessions", "interrupt", JSONValue.object(["session_id": .string("s1")])),
             ("aap.v1.Sessions", "send", JSONValue.object(["session_id": .string("s1"), "parts": .array([])])),
             ("aa.v3.Terminals", "exec", JSONValue.object(["command": .string("rm -rf /tmp/foo")])),
             ("aa.v3.Device", "fs_mkdir", JSONValue.object(["dir_path": .string("/tmp/new")])),

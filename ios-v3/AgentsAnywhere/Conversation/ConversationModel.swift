@@ -1129,9 +1129,7 @@ final class ConversationModel {
     func interrupt() async {
         appModel.markSessionInterrupted(deviceID: deviceID, sessionID: sessionID)
         do {
-            try await withFreshTunnelRetry { sessions in
-                try await sessions.interrupt(sessionID: sessionID)
-            }
+            try await appModel.tunnels.interruptSession(deviceID: deviceID, sessionID: sessionID)
         } catch {
             errorBanner = error.localizedDescription
         }

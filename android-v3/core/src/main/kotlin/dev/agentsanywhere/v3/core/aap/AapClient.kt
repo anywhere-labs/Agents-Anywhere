@@ -296,7 +296,7 @@ class AapSessionsClient(
             put("session_id", sessionId)
             slotId?.let { put("slot_id", it) }
         }
-        rpc.unary(SERVICE_NAME, "interrupt", req, opts(options, idempotent = true))
+        rpc.unary(SERVICE_NAME, "interrupt", req, opts(options))
     }
 
     suspend fun setSelections(
