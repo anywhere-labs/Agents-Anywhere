@@ -155,7 +155,7 @@
 
 ### Codex 与 Claude
 
-- 修复 Codex 分叉对话有时收到原对话子代理的审批和提问，以及已跳过的问题在分叉中再次弹出的情况。
+- 修复 Codex 分叉对话有时收到原对话子代理的审批和提问，以及已跳过的问题在分叉中再次弹出的情况。（[#1259](https://github.com/anywhere-labs/Agents-Anywhere/pull/1259)）
 
 - 修复 macOS 上 Codex 来自 ChatGPT 桌面端或 Codex 应用自带 CLI 时「一键更新」必定失败的问题：这类由桌面端管理的安装不再提供一键更新并改为提示在对应应用中更新，更新失败时也会直接显示命令输出的首行原因，而不再只显示退出码。（[#1240](https://github.com/anywhere-labs/Agents-Anywhere/pull/1240)）
 - 修复 Codex 对话列表只显示当前激活供应商下的对话、缺少其他供应商历史对话的问题：现列出 Codex 全部供应商的未归档历史对话；当某条历史对话绑定的供应商当前未在 Codex 中配置时，与 Codex 桌面版一致保持只读浏览并锁定输入框，同时在 Web、Desktop、iOS 与 Android 提供交互选择 Codex 当前已启用的供应商基于原历史创建续聊。（[#1205](https://github.com/anywhere-labs/Agents-Anywhere/pull/1205)）
