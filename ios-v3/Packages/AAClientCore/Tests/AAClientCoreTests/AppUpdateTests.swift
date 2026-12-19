@@ -430,6 +430,195 @@ struct AppUpdateTests {
         #expect(directPlan.fallbackURL == nil)
     }
 
+    @Test("Disabling allowPrerelease while a background check is in flight is NOT undone when the background check fails (P2-12)")
+    func disableAllowPrereleaseDuringFailingBackgroundCheck() async {
+        // Case A: Beta build running 3.0.0-beta.11 with beta.12 shown; no newer stable release exists.
+        do {
+            let prefs = InMemoryUpdatePreferencesStore(allowPrerelease: true)
+            let gate = AsyncFetchGate()
+            let callIndex = AtomicCounter()
+            let initialFeed = atomXML(tags: ["v3.0.0-beta.12", "v2.2.0"])
+
+            let checker = AppUpdateChecker(
+                currentVersion: "3.0.0-beta.11",
+                preferences: prefs,
+                fetchAtom: { _ in
+                    let n = callIndex.increment()
+                    if n == 1 {
+                        return initialFeed
+                    }
+                    return try await gate.wait()
+                }
+            )
+
+            let first = await checker.check(manual: false)
+            #expect(first.status == .available)
+            #expect(first.latestRelease?.version == "3.0.0-beta.12")
+            #expect(first.hasUnignoredUpdate == true)
+
+            // Start a background check and pause until it is genuinely in flight inside `fetchAtom`.
+            let bgTask = Task { await checker.check(manual: false) }
+            await gate.waitUntilEntered()
+
+            // While background check is in flight, user turns OFF `allowPrerelease`.
+            let afterToggle = await checker.setAllowPrerelease(false)
+            #expect(afterToggle.allowPrerelease == false)
+            #expect(afterToggle.status == .upToDate)
+            #expect(afterToggle.latestRelease == nil)
+            #expect(afterToggle.hasUnignoredUpdate == false)
+
+            // Now fail/timeout the background network request.
+            await gate.fail(URLError(.timedOut))
+            let finalState = await bgTask.value
+
+            #expect(finalState.allowPrerelease == false)
+            #expect(finalState.status == .upToDate)
+            #expect(finalState.latestRelease == nil)
+            #expect(finalState.hasUnignoredUpdate == false)
+            #expect(await checker.currentState() == finalState)
+        }
+
+        // Case B: Stable build running 2.2.0 with cached [v3.0.0-beta.12, v2.3.0]; disabling prerelease
+        // mid-flight must keep the eligible stable v2.3.0 and NEVER restore v3.0.0-beta.12 on failure.
+        do {
+            let prefs = InMemoryUpdatePreferencesStore(allowPrerelease: true)
+            let gate = AsyncFetchGate()
+            let callIndex = AtomicCounter()
+            let feed = atomXML(tags: ["v3.0.0-beta.12", "v2.3.0"])
+
+            let checker = AppUpdateChecker(
+                currentVersion: "2.2.0",
+                preferences: prefs,
+                fetchAtom: { _ in
+                    if callIndex.increment() == 1 { return feed }
+                    return try await gate.wait()
+                }
+            )
+
+            let first = await checker.check(manual: false)
+            #expect(first.latestRelease?.version == "3.0.0-beta.12")
+
+            let bgTask = Task { await checker.check(manual: false) }
+            await gate.waitUntilEntered()
+
+            let afterToggle = await checker.setAllowPrerelease(false)
+            #expect(afterToggle.status == .available)
+            #expect(afterToggle.latestRelease?.version == "2.3.0")
+
+            await gate.fail(URLError(.notConnectedToInternet))
+            let finalState = await bgTask.value
+
+            #expect(finalState.allowPrerelease == false)
+            #expect(finalState.status == .available)
+            #expect(finalState.latestRelease?.version == "2.3.0")
+            #expect(finalState.hasUnignoredUpdate == true)
+        }
+    }
+
+    @Test("Ignoring beta.12 while a background check is in flight is NOT undone when the background check fails (P2-12)")
+    func ignoreVersionDuringFailingBackgroundCheck() async {
+        let prefs = InMemoryUpdatePreferencesStore(allowPrerelease: true)
+        let gate = AsyncFetchGate()
+        let callIndex = AtomicCounter()
+        let feed = atomXML(tags: ["v3.0.0-beta.12"])
+
+        let checker = AppUpdateChecker(
+            currentVersion: "3.0.0-beta.11",
+            preferences: prefs,
+            fetchAtom: { _ in
+                if callIndex.increment() == 1 { return feed }
+                return try await gate.wait()
+            }
+        )
+
+        let first = await checker.check(manual: false)
+        #expect(first.status == .available)
+        #expect(first.latestRelease?.version == "3.0.0-beta.12")
+        #expect(first.isIgnored == false)
+        #expect(first.hasUnignoredUpdate == true)
+
+        // Start background check and wait until in-flight inside `fetchAtom`.
+        let bgTask = Task { await checker.check(manual: false) }
+        await gate.waitUntilEntered()
+
+        // While background check is in flight, user ignores `beta.12`.
+        let afterIgnore = await checker.ignoreVersion("3.0.0-beta.12")
+        #expect(afterIgnore.isIgnored == true)
+        #expect(afterIgnore.ignoredVersions.contains("3.0.0-beta.12"))
+        #expect(afterIgnore.hasUnignoredUpdate == false)
+
+        // Background request fails/times out.
+        await gate.fail(URLError(.timedOut))
+        let finalState = await bgTask.value
+
+        #expect(finalState.status == .available)
+        #expect(finalState.latestRelease?.version == "3.0.0-beta.12")
+        #expect(finalState.ignoredVersions.contains("3.0.0-beta.12"))
+        #expect(finalState.isIgnored == true)
+        #expect(finalState.hasUnignoredUpdate == false)
+        #expect(await checker.currentState() == finalState)
+    }
+
+    @Test("Manual check failure and in-flight completion respect live allowPrerelease and mid-flight ignoreVersion (P2-12)")
+    func manualCheckFailureAndInFlightPreferenceChanges() async {
+        // 1. Manual check fails after user disables allowPrerelease mid-flight -> `.error` must NOT leak beta.12.
+        do {
+            let prefs = InMemoryUpdatePreferencesStore(allowPrerelease: true)
+            let gate = AsyncFetchGate()
+            let callIndex = AtomicCounter()
+            let feed = atomXML(tags: ["v3.0.0-beta.12"])
+            let checker = AppUpdateChecker(
+                currentVersion: "3.0.0-beta.11",
+                preferences: prefs,
+                fetchAtom: { _ in
+                    if callIndex.increment() == 1 { return feed }
+                    return try await gate.wait()
+                }
+            )
+            _ = await checker.check(manual: false)
+
+            let manualTask = Task { await checker.check(manual: true) }
+            await gate.waitUntilEntered()
+            _ = await checker.setAllowPrerelease(false)
+            await gate.fail(URLError(.cannotConnectToHost))
+
+            let failed = await manualTask.value
+            #expect(failed.status == .error)
+            #expect(failed.allowPrerelease == false)
+            #expect(failed.latestRelease == nil)
+            #expect(failed.isIgnored == false)
+            #expect(failed.hasUnignoredUpdate == false)
+        }
+
+        // 2. Manual check SUCCEEDS after user explicitly ignored beta.12 mid-flight -> keeps beta.12 ignored.
+        do {
+            let prefs = InMemoryUpdatePreferencesStore(allowPrerelease: true)
+            let gate = AsyncFetchGate()
+            let callIndex = AtomicCounter()
+            let feed = atomXML(tags: ["v3.0.0-beta.12"])
+            let checker = AppUpdateChecker(
+                currentVersion: "3.0.0-beta.11",
+                preferences: prefs,
+                fetchAtom: { _ in
+                    if callIndex.increment() == 1 { return feed }
+                    return try await gate.wait()
+                }
+            )
+            _ = await checker.check(manual: false)
+
+            let manualTask = Task { await checker.check(manual: true) }
+            await gate.waitUntilEntered()
+            _ = await checker.ignoreVersion("3.0.0-beta.12")
+            await gate.succeed(feed)
+
+            let finished = await manualTask.value
+            #expect(finished.status == .available)
+            #expect(finished.latestRelease?.version == "3.0.0-beta.12")
+            #expect(finished.isIgnored == true)
+            #expect(finished.hasUnignoredUpdate == false)
+        }
+    }
+
     private func atomXML(tags: [String]) -> Data {
         let entries = tags.map { tag in
             """
@@ -478,5 +667,52 @@ private final class MutableFlag: @unchecked Sendable {
     var value: Bool {
         get { lock.withLock { flag } }
         set { lock.withLock { flag = newValue } }
+    }
+}
+
+private actor AsyncFetchGate {
+    private var entered = false
+    private var enteredWaiters: [CheckedContinuation<Void, Never>] = []
+    private var fetchContinuation: CheckedContinuation<Data, Error>?
+    private var pendingOutcome: Result<Data, Error>?
+
+    func wait() async throws -> Data {
+        entered = true
+        for waiter in enteredWaiters {
+            waiter.resume()
+        }
+        enteredWaiters.removeAll()
+        if let outcome = pendingOutcome {
+            pendingOutcome = nil
+            return try outcome.get()
+        }
+        return try await withCheckedThrowingContinuation { cont in
+            fetchContinuation = cont
+        }
+    }
+
+    func waitUntilEntered() async {
+        if entered { return }
+        await withCheckedContinuation { cont in
+            enteredWaiters.append(cont)
+        }
+    }
+
+    func succeed(_ data: Data) {
+        if let cont = fetchContinuation {
+            fetchContinuation = nil
+            cont.resume(returning: data)
+        } else {
+            pendingOutcome = .success(data)
+        }
+    }
+
+    func fail(_ error: Error) {
+        if let cont = fetchContinuation {
+            fetchContinuation = nil
+            cont.resume(throwing: error)
+        } else {
+            pendingOutcome = .failure(error)
+        }
     }
 }
