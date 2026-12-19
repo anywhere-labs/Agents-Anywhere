@@ -292,35 +292,41 @@ struct TelemetryReporterTests {
         let decoded = try JSONDecoder().decode(TelemetryBatchPayload.self, from: body)
         #expect(decoded.events.count == 6)
 
-        let active = try #require(decoded.events.first(where: { $0.name == "client.active" }))
+        let activeMatch = decoded.events.first { $0.name == "client.active" }
+        let active = try #require(activeMatch)
         #expect(active.count == 1)
         #expect(active.dims.isEmpty)
 
-        let terminal = try #require(decoded.events.first(where: {
+        let terminalMatch = decoded.events.first {
             $0.name == "feature.used" && $0.dims["feature"] == "terminal"
-        }))
+        }
+        let terminal = try #require(terminalMatch)
         #expect(terminal.count == 2)
 
-        let orches = try #require(decoded.events.first(where: {
+        let orchesMatch = decoded.events.first {
             $0.name == "feature.used" && $0.dims["feature"] == "orches_cloud"
-        }))
+        }
+        let orches = try #require(orchesMatch)
         #expect(orches.count == 1)
 
-        let lanOk = try #require(decoded.events.first(where: {
+        let lanOkMatch = decoded.events.first {
             $0.name == "connection.result" && $0.dims["connection"] == "lan"
-        }))
+        }
+        let lanOk = try #require(lanOkMatch)
         #expect(lanOk.dims["outcome"] == "ok")
         #expect(lanOk.dims["latency_bucket"] == "<300ms")
         #expect(lanOk.dims["error_code"] == nil)
 
-        let cloudErr = try #require(decoded.events.first(where: {
+        let cloudErrMatch = decoded.events.first {
             $0.name == "connection.result" && $0.dims["connection"] == "cloud"
-        }))
+        }
+        let cloudErr = try #require(cloudErrMatch)
         #expect(cloudErr.dims["outcome"] == "error")
         #expect(cloudErr.dims["latency_bucket"] == ">3s")
         #expect(cloudErr.dims["error_code"] == "unknown")
 
-        let webviewErr = try #require(decoded.events.first(where: { $0.name == "client.error" }))
+        let webviewErrMatch = decoded.events.first { $0.name == "client.error" }
+        let webviewErr = try #require(webviewErrMatch)
         #expect(webviewErr.dims["module"] == "webview")
         #expect(webviewErr.dims["error_code"] == "webview_crash")
     }
@@ -424,11 +430,13 @@ struct TelemetryReporterTests {
 
         await reporter.flushNow()
         let req = try #require(transport.requests.first)
-        let decoded = try JSONDecoder().decode(TelemetryBatchPayload.self, from: try #require(req.httpBody))
+        let reqBody = try #require(req.httpBody)
+        let decoded = try JSONDecoder().decode(TelemetryBatchPayload.self, from: reqBody)
         #expect(decoded.events.count == TelemetryContract.maxEventsPerBatch)
-        let terminal = try #require(decoded.events.first(where: {
+        let terminalMatch = decoded.events.first {
             $0.name == "feature.used" && $0.dims["feature"] == "terminal"
-        }))
+        }
+        let terminal = try #require(terminalMatch)
         #expect(terminal.count == TelemetryContract.maxCountPerEvent)
     }
 
