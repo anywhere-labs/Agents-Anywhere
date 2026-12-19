@@ -2248,3 +2248,611 @@ test("Round-2 P2-2: same-version cancel + immediate redownload ignores late even
     assert.equal(failedB.error, "downloadFailed");
   }
 });
+
+/**
+ * Raw `AutoUpdaterAdapter` mock faithfully reproducing `electron-updater@6.8.11`
+ * `AppUpdater.js:234-275` (`checkForUpdatesPromise` reuse + `updateInfoAndProvider` binding).
+ * Any concurrent `configure()` / `checkForUpdates()` call while a prior check is still pending
+ * would immediately reuse the prior feed's Promise and record a serialization violation.
+ */
+function createElectronUpdater6811AdapterMock() {
+  const progressListeners = new Set<(info: AutoUpdaterProgressInfo) => void>();
+  const downloadedListeners = new Set<(info: AutoUpdaterUpdateInfo) => void>();
+  const errorListeners = new Set<(err: Error) => void>();
+
+  let currentConfig: AutoUpdaterFeedConfig | null = null;
+  let inFlightCheckPromise: Promise<AutoUpdaterUpdateInfo | null> | null = null;
+  let updateInfoAndProvider: { feedUrl: string; info: AutoUpdaterUpdateInfo } | null = null;
+
+  const configureCalls: Array<{ cfg: AutoUpdaterFeedConfig; whileCheckInFlight: boolean }> = [];
+  const checkRuns: Array<{
+    cfg: AutoUpdaterFeedConfig;
+    feedUrl: string;
+    resolve: (info: AutoUpdaterUpdateInfo | null) => void;
+    reject: (err: Error) => void;
+  }> = [];
+  const downloadedFrom: Array<{ feedUrl: string; version: string }> = [];
+  let reusedCheckPromiseCount = 0;
+
+  const feedUrlOf = (cfg: AutoUpdaterFeedConfig): string =>
+    cfg.provider === "github"
+      ? `https://github.com/${cfg.owner}/${cfg.repo}/releases`
+      : cfg.feedUrl;
+
+  const adapter: AutoUpdaterAdapter = {
+    configure(cfg) {
+      configureCalls.push({ cfg, whileCheckInFlight: inFlightCheckPromise !== null });
+      currentConfig = cfg;
+    },
+    checkForUpdates() {
+      // Exact `electron-updater@6.8.11` `AppUpdater.js:257-261` behavior:
+      // returns the SAME in-flight Promise if called before the prior check settles.
+      if (inFlightCheckPromise !== null) {
+        reusedCheckPromiseCount += 1;
+        return inFlightCheckPromise;
+      }
+      const cfgAtStart = currentConfig!;
+      const feedUrl = feedUrlOf(cfgAtStart);
+      const promise = new Promise<AutoUpdaterUpdateInfo | null>((resolve, reject) => {
+        checkRuns.push({ cfg: cfgAtStart, feedUrl, resolve, reject });
+      })
+        .then((info) => {
+          inFlightCheckPromise = null;
+          if (info?.version) {
+            updateInfoAndProvider = { feedUrl, info };
+          }
+          return info;
+        })
+        .catch((err) => {
+          inFlightCheckPromise = null;
+          throw err;
+        });
+      inFlightCheckPromise = promise;
+      return promise;
+    },
+    async downloadUpdate() {
+      if (!updateInfoAndProvider) {
+        throw new Error("Please check update first");
+      }
+      downloadedFrom.push({
+        feedUrl: updateInfoAndProvider.feedUrl,
+        version: updateInfoAndProvider.info.version,
+      });
+      for (const l of downloadedListeners) {
+        l(updateInfoAndProvider.info);
+      }
+    },
+    quitAndInstall() {},
+    onDownloadProgress(listener) {
+      progressListeners.add(listener);
+      return () => progressListeners.delete(listener);
+    },
+    onUpdateDownloaded(listener) {
+      downloadedListeners.add(listener);
+      return () => downloadedListeners.delete(listener);
+    },
+    onError(listener) {
+      errorListeners.add(listener);
+      return () => errorListeners.delete(listener);
+    },
+  };
+
+  return {
+    adapter,
+    configureCalls,
+    checkRuns,
+    downloadedFrom,
+    getReusedCheckPromiseCount: () => reusedCheckPromiseCount,
+    emitError(err: Error) {
+      for (const l of errorListeners) l(err);
+    },
+  };
+}
+
+test("Round-3 P1-4: server switches serialize underlying checkForUpdates() and prevent cross-feed misclassification/auto-download", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-updates-r3-p1-4-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  // Case 1A: Self-hosted Server A (`https://cdn-a.test/update`, v3.0.5) -> Official (`https://feed.test`, v3.0.1)
+  // while A's underlying `checkForUpdates()` is still pending and `autoDownload: true`.
+  {
+    const mock = createElectronUpdater6811AdapterMock();
+    const svc = new DesktopUpdateService({
+      directory: path.join(dir, "selfhost-to-official"),
+      currentVersion: "3.0.0",
+      serverVersion: "3.0.0",
+      defaultControlUrl: "https://v3.agents-anywhere.com/api/control",
+      platform: "darwin",
+      isPackaged: true,
+      initialAutoDownload: true,
+      config: { feedUrl: "https://feed.test/update" },
+      fetcher: async (input) => {
+        const url = String(input);
+        if (url === "https://selfhost-a.corp.test/healthz") {
+          return fakeResponse(
+            JSON.stringify({
+              ok: true,
+              status: "ok",
+              version: "3.0.0",
+              desktop_update_feed_url: "https://cdn-a.test/update",
+            }),
+          );
+        }
+        if (url === "https://v3.agents-anywhere.com/api/control/healthz") {
+          return fakeResponse(JSON.stringify({ ok: true, status: "ok", version: "3.0.0" }));
+        }
+        return fakeResponse("not found", { status: 404 });
+      },
+      openInstaller: async () => undefined,
+      autoUpdater: mock.adapter,
+      onState: () => undefined,
+    });
+    t.after(() => svc.dispose());
+
+    // 1. Start check on self-hosted Server A; underlying checkForUpdates() is pending on cdn-a.test.
+    const checkA = svc.syncSession("https://selfhost-a.corp.test");
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(mock.checkRuns.length, 1);
+    assert.equal(mock.checkRuns[0]!.feedUrl, "https://cdn-a.test/update");
+
+    // 2. Switch back to Official BEFORE cdn-a.test's underlying check settles!
+    const checkOfficial = svc.syncSession("https://v3.agents-anywhere.com/api/control");
+    await new Promise((r) => setTimeout(r, 15));
+
+    // Must NOT have called configure(official) or checkForUpdates() while A is still in flight.
+    assert.equal(mock.configureCalls.length, 1, "must wait for A to settle before calling configure(official)");
+    assert.equal(mock.configureCalls.some((c) => c.whileCheckInFlight), false);
+    assert.equal(mock.checkRuns.length, 1);
+    assert.equal(mock.getReusedCheckPromiseCount(), 0, "must NEVER reuse electron-updater checkForUpdatesPromise");
+    assert.equal(mock.downloadedFrom.length, 0);
+
+    // 3. cdn-a.test settles with a HIGHER unofficial version 3.0.5 -> MUST be discarded, NOT misattributed to official!
+    mock.checkRuns[0]!.resolve({ version: "3.0.5", releaseNotes: "Unofficial A build" });
+    await checkA;
+    await new Promise((r) => setTimeout(r, 15));
+
+    assert.equal(mock.downloadedFrom.length, 0, "unofficial 3.0.5 from cdn-a.test must NEVER auto-download as official");
+    assert.equal(mock.checkRuns.length, 2, "official check must start cleanly once A settles");
+    assert.equal(mock.checkRuns[1]!.feedUrl, "https://feed.test/update");
+    assert.equal(mock.checkRuns[1]!.cfg.autoInstallOnAppQuit, true);
+    assert.equal(mock.getReusedCheckPromiseCount(), 0);
+
+    // 4. Official feed resolves with 3.0.1 -> committed strictly as official and auto-downloaded from https://feed.test/update.
+    mock.checkRuns[1]!.resolve({ version: "3.0.1", releaseNotes: "Official 3.0.1" });
+    await checkOfficial;
+    await new Promise((r) => setTimeout(r, 20));
+
+    const finalState = svc.getState();
+    assert.equal(finalState.status, "ready");
+    assert.equal(finalState.latestVersion, "3.0.1");
+    assert.equal(finalState.isUnofficialUpdate, false);
+    assert.equal(finalState.updateSourceOrigin, "https://feed.test");
+    assert.equal(finalState.unofficialServerOrigin, null);
+    assert.deepEqual(mock.downloadedFrom, [
+      { feedUrl: "https://feed.test/update", version: "3.0.1" },
+    ]);
+  }
+
+  // Case 1A-upToDate: Self-hosted Server A (v3.0.5) -> Official (no update / v3.0.0) -> upToDate with ZERO downloads.
+  {
+    const mock = createElectronUpdater6811AdapterMock();
+    const svc = new DesktopUpdateService({
+      directory: path.join(dir, "selfhost-to-official-uptodate"),
+      currentVersion: "3.0.0",
+      serverVersion: "3.0.0",
+      defaultControlUrl: "https://v3.agents-anywhere.com/api/control",
+      platform: "darwin",
+      isPackaged: true,
+      initialAutoDownload: true,
+      config: { feedUrl: "https://feed.test/update" },
+      fetcher: async (input) => {
+        const url = String(input);
+        if (url === "https://selfhost-a.corp.test/healthz") {
+          return fakeResponse(
+            JSON.stringify({
+              ok: true,
+              status: "ok",
+              version: "3.0.0",
+              desktop_update_feed_url: "https://cdn-a.test/update",
+            }),
+          );
+        }
+        if (url === "https://v3.agents-anywhere.com/api/control/healthz") {
+          return fakeResponse(JSON.stringify({ ok: true, status: "ok", version: "3.0.0" }));
+        }
+        return fakeResponse("not found", { status: 404 });
+      },
+      openInstaller: async () => undefined,
+      autoUpdater: mock.adapter,
+      onState: () => undefined,
+    });
+    t.after(() => svc.dispose());
+
+    const checkA = svc.syncSession("https://selfhost-a.corp.test");
+    await new Promise((r) => setTimeout(r, 10));
+    const checkOfficial = svc.syncSession("https://v3.agents-anywhere.com/api/control");
+    await new Promise((r) => setTimeout(r, 10));
+
+    mock.checkRuns[0]!.resolve({ version: "3.0.5", releaseNotes: "Unofficial A" });
+    await checkA;
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(mock.checkRuns.length, 2);
+    assert.equal(mock.checkRuns[1]!.feedUrl, "https://feed.test/update");
+
+    mock.checkRuns[1]!.resolve({ version: "3.0.0" });
+    const finalState = await checkOfficial;
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(finalState.status, "upToDate");
+    assert.equal(finalState.isUnofficialUpdate, false);
+    assert.equal(mock.downloadedFrom.length, 0, "must never download unofficial build when official is up to date");
+  }
+
+  // Case 1B: Official (`https://feed.test`, v3.0.1) -> Self-hosted Server B (`https://cdn-b.test/update`, v3.0.6)
+  // while official check is still pending. Self-hosted B stays properly classified as unofficial and manual download works.
+  {
+    const mock = createElectronUpdater6811AdapterMock();
+    const svc = new DesktopUpdateService({
+      directory: path.join(dir, "official-to-selfhost"),
+      currentVersion: "3.0.0",
+      serverVersion: "3.0.0",
+      defaultControlUrl: "https://v3.agents-anywhere.com/api/control",
+      platform: "darwin",
+      isPackaged: true,
+      initialAutoDownload: true,
+      config: { feedUrl: "https://feed.test/update" },
+      fetcher: async (input) => {
+        const url = String(input);
+        if (url === "https://v3.agents-anywhere.com/api/control/healthz") {
+          return fakeResponse(JSON.stringify({ ok: true, status: "ok", version: "3.0.0" }));
+        }
+        if (url === "https://selfhost-b.corp.test/healthz") {
+          return fakeResponse(
+            JSON.stringify({
+              ok: true,
+              status: "ok",
+              version: "3.0.0",
+              desktop_update_feed_url: "https://cdn-b.test/update",
+            }),
+          );
+        }
+        return fakeResponse("not found", { status: 404 });
+      },
+      openInstaller: async () => undefined,
+      autoUpdater: mock.adapter,
+      onState: () => undefined,
+    });
+    t.after(() => svc.dispose());
+
+    const checkOfficial = svc.syncSession("https://v3.agents-anywhere.com/api/control");
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(mock.checkRuns.length, 1);
+    assert.equal(mock.checkRuns[0]!.feedUrl, "https://feed.test/update");
+
+    // Switch to Self-hosted Server B while Official check is still pending.
+    const checkB = svc.syncSession("https://selfhost-b.corp.test");
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(mock.configureCalls.length, 1, "must wait for official check to settle before configure(cdn-b)");
+    assert.equal(mock.configureCalls.some((c) => c.whileCheckInFlight), false);
+    assert.equal(mock.getReusedCheckPromiseCount(), 0);
+
+    // Official resolves with 3.0.1 -> discarded because user switched to Server B.
+    mock.checkRuns[0]!.resolve({ version: "3.0.1", releaseNotes: "Official 3.0.1" });
+    await checkOfficial;
+    await new Promise((r) => setTimeout(r, 15));
+
+    assert.equal(mock.checkRuns.length, 2);
+    assert.equal(mock.checkRuns[1]!.feedUrl, "https://cdn-b.test/update");
+    assert.equal(mock.checkRuns[1]!.cfg.autoInstallOnAppQuit, false);
+    assert.equal(mock.getReusedCheckPromiseCount(), 0);
+
+    mock.checkRuns[1]!.resolve({ version: "3.0.6", releaseNotes: "Self-hosted B build" });
+    const stateB = await checkB;
+    await new Promise((r) => setTimeout(r, 20));
+
+    assert.equal(stateB.status, "available");
+    assert.equal(stateB.latestVersion, "3.0.6");
+    assert.equal(stateB.isUnofficialUpdate, true);
+    assert.equal(stateB.unofficialServerOrigin, "https://selfhost-b.corp.test");
+    assert.equal(stateB.updateSourceOrigin, "https://cdn-b.test");
+    assert.equal(mock.downloadedFrom.length, 0, "untrusted self-hosted B must not auto-download");
+
+    // Normal self-hosted manual download still works cleanly against cdn-b.test.
+    const manualDownloaded = await svc.download({ silent: false });
+    assert.equal(manualDownloaded.status, "ready");
+    assert.deepEqual(mock.downloadedFrom, [
+      { feedUrl: "https://cdn-b.test/update", version: "3.0.6" },
+    ]);
+  }
+
+  // Case 1C: Rapid triple switch `self-hosted A -> self-hosted B -> Official` while A is pending
+  // skips intermediate B completely and runs only Official after A settles.
+  {
+    const mock = createElectronUpdater6811AdapterMock();
+    const svc = new DesktopUpdateService({
+      directory: path.join(dir, "triple-switch"),
+      currentVersion: "3.0.0",
+      serverVersion: "3.0.0",
+      defaultControlUrl: "https://v3.agents-anywhere.com/api/control",
+      platform: "darwin",
+      isPackaged: true,
+      initialAutoDownload: false,
+      config: { feedUrl: "https://feed.test/update" },
+      fetcher: async (input) => {
+        const url = String(input);
+        if (url === "https://selfhost-a.corp.test/healthz") {
+          return fakeResponse(
+            JSON.stringify({
+              ok: true,
+              status: "ok",
+              version: "3.0.0",
+              desktop_update_feed_url: "https://cdn-a.test/update",
+            }),
+          );
+        }
+        if (url === "https://selfhost-b.corp.test/healthz") {
+          return fakeResponse(
+            JSON.stringify({
+              ok: true,
+              status: "ok",
+              version: "3.0.0",
+              desktop_update_feed_url: "https://cdn-b.test/update",
+            }),
+          );
+        }
+        if (url === "https://v3.agents-anywhere.com/api/control/healthz") {
+          return fakeResponse(JSON.stringify({ ok: true, status: "ok", version: "3.0.0" }));
+        }
+        return fakeResponse("not found", { status: 404 });
+      },
+      openInstaller: async () => undefined,
+      autoUpdater: mock.adapter,
+      onState: () => undefined,
+    });
+    t.after(() => svc.dispose());
+
+    const checkA = svc.syncSession("https://selfhost-a.corp.test");
+    await new Promise((r) => setTimeout(r, 10));
+    const checkB = svc.syncSession("https://selfhost-b.corp.test");
+    await new Promise((r) => setTimeout(r, 10));
+    const checkOfficial = svc.syncSession("https://v3.agents-anywhere.com/api/control");
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Intermediate B aborted cleanly while waiting on A without touching autoUpdater.
+    await checkB;
+    assert.equal(mock.checkRuns.length, 1);
+
+    mock.checkRuns[0]!.resolve({ version: "3.0.5" });
+    await checkA;
+    await new Promise((r) => setTimeout(r, 15));
+
+    assert.equal(mock.checkRuns.length, 2, "intermediate B must be skipped; only Official runs after A settles");
+    assert.equal(mock.checkRuns[1]!.feedUrl, "https://feed.test/update");
+    assert.equal(mock.getReusedCheckPromiseCount(), 0);
+    assert.equal(mock.configureCalls.some((c) => c.whileCheckInFlight), false);
+
+    mock.checkRuns[1]!.resolve({ version: "3.0.2" });
+    const finalState = await checkOfficial;
+    assert.equal(finalState.status, "available");
+    assert.equal(finalState.latestVersion, "3.0.2");
+    assert.equal(finalState.isUnofficialUpdate, false);
+    assert.equal(finalState.updateSourceOrigin, "https://feed.test");
+  }
+});
+
+test("Round-3 P2-6: cancelled download A late global error does not abort download B, while real rejections, signature failures, and async install errors still fail closed", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aa-updates-r3-p2-6-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const createControllableUpdater = () => {
+    const progressListeners = new Set<(info: AutoUpdaterProgressInfo) => void>();
+    const downloadedListeners = new Set<(info: AutoUpdaterUpdateInfo) => void>();
+    const errorListeners = new Set<(err: Error) => void>();
+    const runs: Array<{
+      signal: AbortSignal | undefined;
+      resolve: () => void;
+      reject: (err: Error) => void;
+    }> = [];
+
+    const adapter: AutoUpdaterAdapter = {
+      configure() {},
+      async checkForUpdates() {
+        return { version: "3.0.0-beta.12", releaseNotes: "Beta 12" };
+      },
+      downloadUpdate(signal) {
+        return new Promise<void>((resolve, reject) => {
+          runs.push({ signal, resolve, reject });
+        });
+      },
+      quitAndInstall() {},
+      onDownloadProgress(listener) {
+        progressListeners.add(listener);
+        return () => progressListeners.delete(listener);
+      },
+      onUpdateDownloaded(listener) {
+        downloadedListeners.add(listener);
+        return () => downloadedListeners.delete(listener);
+      },
+      onError(listener) {
+        errorListeners.add(listener);
+        return () => errorListeners.delete(listener);
+      },
+    };
+
+    return {
+      adapter,
+      runs,
+      emitProgress(info: AutoUpdaterProgressInfo) {
+        for (const l of progressListeners) l(info);
+      },
+      emitDownloaded(info: AutoUpdaterUpdateInfo) {
+        for (const l of downloadedListeners) l(info);
+      },
+      emitError(err: Error) {
+        for (const l of errorListeners) l(err);
+      },
+    };
+  };
+
+  // Case 2A + 2D: Download A cancelled -> A's Promise settles -> Download B starts ->
+  // late global `error` from A arrives -> B stays healthy and finishes cleanly to `ready` ->
+  // then real async `error` during `installing` still triggers rollback once and moves to `installFailed`.
+  {
+    const mock = createControllableUpdater();
+    let rollbackCount = 0;
+    const svc = new DesktopUpdateService({
+      directory: path.join(dir, "late-error-then-install-error"),
+      currentVersion: "3.0.0-beta.11",
+      serverVersion: "3.0.0-beta.11",
+      platform: "darwin",
+      isPackaged: true,
+      initialAutoDownload: false,
+      initialAllowPrerelease: true,
+      config: { feedUrl: "https://updates.example.com/v3" },
+      fetcher: async () => fakeResponse("", { status: 404 }),
+      openInstaller: async () => undefined,
+      onQuitAndInstallFailed: async () => {
+        rollbackCount += 1;
+      },
+      autoUpdater: mock.adapter,
+      onState: () => undefined,
+    });
+    t.after(() => svc.dispose());
+
+    await svc.check({ manual: true });
+
+    // Start Download A, cancel it, and settle A's Promise BEFORE starting B.
+    const dlA = svc.download({ silent: false });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(mock.runs.length, 1);
+
+    svc.cancel();
+    assert.equal(mock.runs[0]!.signal?.aborted, true);
+    mock.runs[0]!.reject(new Error("Download A cancelled"));
+    await dlA;
+    assert.equal(svc.getState().status, "available");
+
+    // Start Download B; B now actively owns `downloadUpdate()`.
+    const dlB = svc.download({ silent: false });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(mock.runs.length, 2);
+    assert.equal(svc.getState().status, "downloading");
+    assert.equal(mock.runs[1]!.signal?.aborted, false);
+
+    // Late untagged global `error` event from cancelled Download A arrives while B is healthy!
+    mock.emitError(new Error("Late socket hang up from cancelled download A"));
+    await new Promise((r) => setTimeout(r, 10));
+
+    assert.equal(svc.getState().status, "downloading", "late global error from A must NOT fail Download B");
+    assert.equal(svc.getState().error, null);
+    assert.equal(mock.runs[1]!.signal?.aborted, false, "late global error from A must NOT abort Download B");
+
+    // Download B completes cleanly -> reaches `ready`!
+    mock.emitProgress({ percent: 80, transferred: 80, total: 100, bytesPerSecond: 5000 });
+    mock.emitDownloaded({ version: "3.0.0-beta.12", releaseNotes: "Healthy B" });
+    mock.runs[1]!.resolve();
+    const readyB = await dlB;
+    assert.equal(readyB.status, "ready");
+    assert.equal(readyB.error, null);
+    assert.equal(readyB.progressPercent, 100);
+    assert.equal(readyB.releaseNotes, "Healthy B");
+
+    // Real async `error` during `installing` MUST STILL trigger rollback and transition to `installFailed`.
+    const installing = await svc.install();
+    assert.equal(installing.status, "installing");
+    mock.emitError(new Error("Squirrel helper failed asynchronously"));
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(svc.getState().status, "error");
+    assert.equal(svc.getState().error, "installFailed");
+    assert.equal(svc.getState().errorDetail, "Squirrel helper failed asynchronously");
+    assert.equal(rollbackCount, 1);
+  }
+
+  // Case 2B: Real Download B rejection STILL fails cleanly to `error` after ignoring A's late global error.
+  {
+    const mock = createControllableUpdater();
+    const svc = new DesktopUpdateService({
+      directory: path.join(dir, "real-b-rejection"),
+      currentVersion: "3.0.0-beta.11",
+      serverVersion: "3.0.0-beta.11",
+      platform: "darwin",
+      isPackaged: true,
+      initialAutoDownload: false,
+      initialAllowPrerelease: true,
+      config: { feedUrl: "https://updates.example.com/v3" },
+      fetcher: async () => fakeResponse("", { status: 404 }),
+      openInstaller: async () => undefined,
+      autoUpdater: mock.adapter,
+      onState: () => undefined,
+    });
+    t.after(() => svc.dispose());
+
+    await svc.check({ manual: true });
+    const dlA = svc.download({ silent: false });
+    await new Promise((r) => setTimeout(r, 10));
+    svc.cancel();
+    mock.runs[0]!.reject(new Error("Download A cancelled"));
+    await dlA;
+
+    const dlB = svc.download({ silent: false });
+    await new Promise((r) => setTimeout(r, 10));
+    mock.emitError(new Error("Stale late error from A"));
+    assert.equal(svc.getState().status, "downloading");
+
+    // Now B genuinely fails (emits error + rejects its own downloadUpdate() Promise, matching electron-updater).
+    const realErrB = new Error("net::ERR_CONNECTION_RESET during B");
+    mock.emitError(realErrB);
+    mock.runs[1]!.reject(realErrB);
+    const failedB = await dlB;
+    assert.equal(failedB.status, "error");
+    assert.equal(failedB.error, "downloadFailed");
+    assert.equal(failedB.errorDetail, "net::ERR_CONNECTION_RESET during B");
+  }
+
+  // Case 2C: Signature verification failure via `onError` during Download B STILL fails closed immediately
+  // without ever downgrading to manual installer or reaching `ready`.
+  {
+    const mock = createControllableUpdater();
+    let installerFetches = 0;
+    const svc = new DesktopUpdateService({
+      directory: path.join(dir, "signature-fail-closed"),
+      currentVersion: "3.0.0-beta.11",
+      serverVersion: "3.0.0-beta.11",
+      defaultControlUrl: "https://v3.agents-anywhere.com/api/control",
+      platform: "darwin",
+      isPackaged: true,
+      initialAutoDownload: false,
+      initialAllowPrerelease: true,
+      config: {
+        feedUrl: "https://updates.example.com/v3",
+        downloadUrls: { darwin: "https://updates.example.com/v3/mac/latest" },
+      },
+      fetcher: async () => {
+        installerFetches += 1;
+        return fakeResponse(new Uint8Array([1, 2, 3]), { contentType: "application/octet-stream" });
+      },
+      openInstaller: async () => undefined,
+      autoUpdater: mock.adapter,
+      onState: () => undefined,
+    });
+    t.after(() => svc.dispose());
+
+    await svc.check({ manual: true });
+    const dlB = svc.download({ silent: false });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(svc.getState().status, "downloading");
+
+    mock.emitError(new Error("Code signature at URL failed to pass validation"));
+    assert.equal(svc.getState().status, "error");
+    assert.equal(svc.getState().error, "downloadFailed");
+    assert.equal(svc.getState().mode, "auto");
+    assert.equal(mock.runs[0]!.signal?.aborted, true);
+    assert.equal(installerFetches, 0);
+
+    // Even if the underlying promise later resolves instead of rejecting, state must remain fail-closed `error`.
+    mock.runs[0]!.resolve();
+    const afterResolve = await dlB;
+    assert.equal(afterResolve.status, "error");
+    assert.equal(afterResolve.error, "downloadFailed");
+    assert.equal(installerFetches, 0);
+  }
+});
