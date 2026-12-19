@@ -573,6 +573,12 @@ class ControlRpcService:
         todo_done: int | None = None,
         todo_total: int | None = None,
         detail: str | None = None,
+        event_id: str | None = None,
+        interaction_id: str | None = None,
+        interaction_role: str | None = None,
+        blocking: bool | None = None,
+        agent_name: str | None = None,
+        session_title: str | None = None,
     ) -> PushNotificationAck:
         """Enqueue a push notification for the device owner (strips content for encrypted devices)."""
         device = _require_device(ctx)
@@ -582,12 +588,18 @@ class ControlRpcService:
                 event_type=event_type,
                 session_id=session_id,
                 agent_id=agent_id,
+                agent_name=agent_name,
+                session_title=session_title,
                 title=title,
                 body=body,
                 actor_role=actor_role,
                 todo_done=todo_done,
                 todo_total=todo_total,
                 detail=detail,
+                event_id=event_id,
+                interaction_id=interaction_id,
+                interaction_role=interaction_role,
+                blocking=blocking,
             )
             return await self._on_app_loop(
                 self._push.notify_from_device(

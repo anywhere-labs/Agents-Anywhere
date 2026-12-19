@@ -68,6 +68,7 @@ from aa_control.infra.db.repos.rows import (
     RefreshTokenRow,
     SharedDeviceRow,
     UserModelProviderRow,
+    UserPushPreferencesRow,
     UserRow,
 )
 from aa_control.infra.db.repos.rows import (
@@ -122,5 +123,6 @@ __all__ = [
     "RefreshTokenRow",
     "SharedDeviceRow",
     "UserModelProviderRow",
+    "UserPushPreferencesRow",
     "UserRow",
 ]

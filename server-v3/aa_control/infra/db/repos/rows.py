@@ -47,6 +47,16 @@ class UserRow:
 
 
 @dataclass(frozen=True)
+class UserPushPreferencesRow:
+    notify_shared_activity: bool = False
+    notify_on_approval: bool = True
+    notify_on_question: bool = True
+    notify_on_complete: bool = True
+    notify_on_error: bool = True
+    notify_sound: bool = True
+
+
+@dataclass(frozen=True)
 class DeviceRow:
     id: str
     user_id: str

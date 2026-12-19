@@ -1,0 +1,629 @@
+{
+  "schema_version": 1,
+  "contract": "aa-v3/notifications-and-live-activity",
+  "description": "Single source of truth for canonical notification event types, stable event_id formatting and deduplication, foreground/background channel routing, multi-session Dynamic Island / Live Activity priority & alert focus rules, and E2EE/collaborator redaction invariants shared across server-v3, connector-v3, web-v3, ios-v3, and android-v3.",
+  "event_types": {
+    "ordered": [
+      "started",
+      "progress",
+      "approval",
+      "question",
+      "activity",
+      "error",
+      "interrupted"
+    ],
+    "live_activity_only": [
+      "started",
+      "progress",
+      "interrupted"
+    ],
+    "push_to_start_triggers": [
+      "started",
+      "progress",
+      "approval",
+      "question"
+    ],
+    "specs": {
+      "started": {
+        "live_activity_only": true,
+        "can_banner": false,
+        "can_sound": false,
+        "triggers_push_to_start": true,
+        "suppresses_on_interrupted": false,
+        "preference_key": null,
+        "default_enabled": true,
+        "default_sound": false,
+        "apns_interruption_level": null,
+        "apns_live_activity_priority": "5",
+        "jpush_android_channel": null,
+        "jpush_android_priority": null,
+        "live_activity_phase": "running"
+      },
+      "progress": {
+        "live_activity_only": true,
+        "can_banner": false,
+        "can_sound": false,
+        "optional_silent_island_expand": true,
+        "silent_expand_cooldown_seconds": 5,
+        "triggers_push_to_start": true,
+        "suppresses_on_interrupted": false,
+        "preference_key": null,
+        "default_enabled": true,
+        "default_sound": false,
+        "apns_interruption_level": null,
+        "apns_live_activity_priority": "5",
+        "jpush_android_channel": null,
+        "jpush_android_priority": null,
+        "live_activity_phase": "running"
+      },
+      "approval": {
+        "live_activity_only": false,
+        "can_banner": true,
+        "can_sound": true,
+        "blocking": true,
+        "triggers_push_to_start": true,
+        "suppresses_on_interrupted": false,
+        "preference_key": "notify_on_approval",
+        "default_enabled": true,
+        "default_sound": true,
+        "apns_interruption_level": "time-sensitive",
+        "apns_live_activity_priority": "10",
+        "jpush_android_channel": "aa_alerts",
+        "jpush_android_priority": 1,
+        "live_activity_phase": "waiting_approval"
+      },
+      "question": {
+        "live_activity_only": false,
+        "can_banner": true,
+        "can_sound": false,
+        "blocking": false,
+        "triggers_push_to_start": true,
+        "suppresses_on_interrupted": false,
+        "preference_key": "notify_on_question",
+        "default_enabled": true,
+        "default_sound": false,
+        "apns_interruption_level": "passive",
+        "apns_live_activity_priority": "10",
+        "jpush_android_channel": "aa_activity",
+        "jpush_android_priority": 0,
+        "live_activity_phase": "waiting_question"
+      },
+      "activity": {
+        "live_activity_only": false,
+        "can_banner": true,
+        "can_sound": true,
+        "triggers_push_to_start": false,
+        "suppresses_on_interrupted": true,
+        "preference_key": "notify_on_complete",
+        "default_enabled": true,
+        "default_sound": true,
+        "apns_interruption_level": "active",
+        "apns_live_activity_priority": "10",
+        "jpush_android_channel": "aa_activity",
+        "jpush_android_priority": 0,
+        "live_activity_phase": "completed"
+      },
+      "error": {
+        "live_activity_only": false,
+        "can_banner": true,
+        "can_sound": true,
+        "triggers_push_to_start": false,
+        "suppresses_on_interrupted": true,
+        "preference_key": "notify_on_error",
+        "default_enabled": true,
+        "default_sound": true,
+        "apns_interruption_level": "time-sensitive",
+        "apns_live_activity_priority": "10",
+        "jpush_android_channel": "aa_alerts",
+        "jpush_android_priority": 1,
+        "live_activity_phase": "error"
+      },
+      "interrupted": {
+        "live_activity_only": true,
+        "can_banner": false,
+        "can_sound": false,
+        "triggers_push_to_start": false,
+        "suppresses_terminal_alerts": true,
+        "preference_key": null,
+        "default_enabled": true,
+        "default_sound": false,
+        "apns_interruption_level": null,
+        "apns_live_activity_priority": "10",
+        "jpush_android_channel": null,
+        "jpush_android_priority": null,
+        "live_activity_phase": "completed"
+      }
+    }
+  },
+  "event_id_rules": {
+    "interaction_template": "int:<device_id>:<session_id>:<interaction_id>",
+    "turn_template": "turn:<device_id>:<session_id>:<turn_key>:<event_type>",
+    "encrypted_template": "enc:<sha256_24>",
+    "encrypted_hash_input": "<device_salt>:<raw_event_id>",
+    "server_ev_dedup_ttl_seconds": 900,
+    "legacy_server_dedup_window_seconds": 5,
+    "legacy_connector_cooldown_ms": 4000,
+    "connector_ev_dedup_ttl_ms": 300000,
+    "connector_ev_dedup_max_entries": 500,
+    "vectors": [
+      {
+        "id": "interaction_approval_1",
+        "kind": "interaction",
+        "device_id": "dev_1",
+        "session_id": "claude:s1",
+        "interaction_id": "int_101",
+        "device_salt": "salt-device-01",
+        "expected_normal_event_id": "int:dev_1:claude:s1:int_101",
+        "expected_encrypted_event_id": "enc:314b105b938cda699829c95d"
+      },
+      {
+        "id": "interaction_approval_2_distinct",
+        "kind": "interaction",
+        "device_id": "dev_1",
+        "session_id": "claude:s1",
+        "interaction_id": "int_102",
+        "device_salt": "salt-device-01",
+        "expected_normal_event_id": "int:dev_1:claude:s1:int_102",
+        "expected_encrypted_event_id": "enc:d45c80d6fe461db2547e9e9f"
+      },
+      {
+        "id": "turn_activity",
+        "kind": "turn",
+        "device_id": "dev_1",
+        "session_id": "claude:s1",
+        "turn_key": "3",
+        "event_type": "activity",
+        "device_salt": "salt-device-01",
+        "expected_normal_event_id": "turn:dev_1:claude:s1:3:activity",
+        "expected_encrypted_event_id": "enc:dd8a02f729ef7a918dc41539"
+      },
+      {
+        "id": "interaction_non_blocking_question",
+        "kind": "interaction",
+        "device_id": "dev_2",
+        "session_id": "codex:s9",
+        "interaction_id": "q_nonblock_1",
+        "device_salt": "salt-device-02",
+        "expected_normal_event_id": "int:dev_2:codex:s9:q_nonblock_1",
+        "expected_encrypted_event_id": "enc:703b3776880f1f838f74e273"
+      }
+    ]
+  },
+  "deduplication_vectors": [
+    {
+      "id": "two_independent_approvals_2s_apart",
+      "description": "Two independent approvals 2 seconds apart carry distinct event_ids and MUST both be delivered.",
+      "window_seconds": 5,
+      "events": [
+        {
+          "t_seconds": 0,
+          "device_id": "dev_1",
+          "session_id": "claude:s1",
+          "event_type": "approval",
+          "event_id": "int:dev_1:claude:s1:int_101",
+          "title": "Run npm test?",
+          "body": "Claude Code · Mac"
+        },
+        {
+          "t_seconds": 2,
+          "device_id": "dev_1",
+          "session_id": "claude:s1",
+          "event_type": "approval",
+          "event_id": "int:dev_1:claude:s1:int_102",
+          "title": "Run npm test?",
+          "body": "Claude Code · Mac"
+        }
+      ],
+      "expected_delivered_count": 2,
+      "expected_delivered_indices": [0, 1]
+    },
+    {
+      "id": "same_approval_retransmitted_5x",
+      "description": "Same approval retransmitted 5 times with identical event_id MUST be delivered exactly once.",
+      "window_seconds": 5,
+      "events": [
+        { "t_seconds": 0, "device_id": "dev_1", "session_id": "claude:s1", "event_type": "approval", "event_id": "int:dev_1:claude:s1:int_101", "title": "Approve tool", "body": "Claude · Mac" },
+        { "t_seconds": 1, "device_id": "dev_1", "session_id": "claude:s1", "event_type": "approval", "event_id": "int:dev_1:claude:s1:int_101", "title": "Approve tool", "body": "Claude · Mac" },
+        { "t_seconds": 3, "device_id": "dev_1", "session_id": "claude:s1", "event_type": "approval", "event_id": "int:dev_1:claude:s1:int_101", "title": "Approve tool", "body": "Claude · Mac" },
+        { "t_seconds": 10, "device_id": "dev_1", "session_id": "claude:s1", "event_type": "approval", "event_id": "int:dev_1:claude:s1:int_101", "title": "Approve tool", "body": "Claude · Mac" },
+        { "t_seconds": 60, "device_id": "dev_1", "session_id": "claude:s1", "event_type": "approval", "event_id": "int:dev_1:claude:s1:int_101", "title": "Approve tool", "body": "Claude · Mac" }
+      ],
+      "expected_delivered_count": 1,
+      "expected_delivered_indices": [0]
+    },
+    {
+      "id": "legacy_without_event_id_uses_time_window",
+      "description": "Legacy events omitting event_id fall back to the 5s server / 4s connector time-window dedup.",
+      "window_seconds": 5,
+      "events": [
+        { "t_seconds": 0, "device_id": "dev_1", "session_id": "claude:s1", "event_type": "approval", "event_id": null, "title": "Approve tool", "body": "Claude · Mac" },
+        { "t_seconds": 2, "device_id": "dev_1", "session_id": "claude:s1", "event_type": "approval", "event_id": null, "title": "Approve tool", "body": "Claude · Mac" }
+      ],
+      "expected_delivered_count": 1,
+      "expected_delivered_indices": [0]
+    },
+    {
+      "id": "reconnect_replay_and_fork_inherited_interaction_suppressed",
+      "description": "Snapshot hydration on reconnect, history replay, or forked session inheriting parent interaction MUST emit 0 alerts.",
+      "sources": ["snapshot_hydrate", "history_replay", "fork_inherited"],
+      "expected_delivered_count": 0
+    },
+    {
+      "id": "manual_interrupt_suppresses_completion_and_error",
+      "description": "Manual stop (interrupted) followed by idle or error transitions MUST emit 0 activity/error alerts while still allowing silent Live Activity dismissal.",
+      "sequence": ["running", "interrupted", "idle", "error"],
+      "expected_alert_events": [],
+      "expected_live_activity_events": ["interrupted"]
+    }
+  ],
+  "channel_policy_vectors": [
+    {
+      "id": "viewing_target_session_in_foreground",
+      "input": {
+        "event_type": "approval",
+        "app_in_foreground": true,
+        "viewing_target_session": true,
+        "only_when_background": false,
+        "notifications_enabled": true,
+        "category_enabled": true,
+        "sound_enabled": true,
+        "has_active_live_activity": true,
+        "live_activity_expand_enabled": true
+      },
+      "expected": {
+        "show_banner": false,
+        "play_sound": false,
+        "expand_live_activity": false,
+        "allow_silent_status_update": true
+      }
+    },
+    {
+      "id": "viewing_different_session_only_when_background_true",
+      "input": {
+        "event_type": "approval",
+        "app_in_foreground": true,
+        "viewing_target_session": false,
+        "only_when_background": true,
+        "notifications_enabled": true,
+        "category_enabled": true,
+        "sound_enabled": true,
+        "has_active_live_activity": false,
+        "live_activity_expand_enabled": false
+      },
+      "expected": {
+        "show_banner": false,
+        "play_sound": false,
+        "expand_live_activity": false,
+        "allow_silent_status_update": true
+      }
+    },
+    {
+      "id": "viewing_different_session_only_when_background_false",
+      "input": {
+        "event_type": "approval",
+        "app_in_foreground": true,
+        "viewing_target_session": false,
+        "only_when_background": false,
+        "notifications_enabled": true,
+        "category_enabled": true,
+        "sound_enabled": true,
+        "has_active_live_activity": false,
+        "live_activity_expand_enabled": false
+      },
+      "expected": {
+        "show_banner": true,
+        "play_sound": true,
+        "expand_live_activity": false,
+        "allow_silent_status_update": true
+      }
+    },
+    {
+      "id": "multi_client_iphone_la_plus_ipad_android_web",
+      "description": "iPhone with active expanding Live Activity suppresses duplicate normal push on that client_id, while iPad, Android, and Web still receive normal push.",
+      "input": {
+        "event_type": "approval",
+        "clients": [
+          { "client_id": "iphone-1", "platform": "ios", "has_active_expanding_la": true, "notifications_enabled": true, "category_enabled": true },
+          { "client_id": "ipad-1", "platform": "ios", "has_active_expanding_la": false, "notifications_enabled": true, "category_enabled": true },
+          { "client_id": "android-1", "platform": "android", "has_active_expanding_la": false, "notifications_enabled": true, "category_enabled": true },
+          { "client_id": "web-1", "platform": "web", "has_active_expanding_la": false, "notifications_enabled": true, "category_enabled": true }
+        ]
+      },
+      "expected": {
+        "live_activity_alert_clients": ["iphone-1"],
+        "normal_push_clients": ["ipad-1", "android-1", "web-1"],
+        "fallback_attached_for_clients": ["iphone-1"]
+      }
+    },
+    {
+      "id": "explicit_la_failure_falls_back_when_enabled",
+      "input": {
+        "event_type": "approval",
+        "la_delivery_failed": true,
+        "notifications_enabled": true,
+        "category_enabled": true
+      },
+      "expected": {
+        "fallback_normal_push": true
+      }
+    },
+    {
+      "id": "explicit_la_failure_no_fallback_when_category_disabled",
+      "input": {
+        "event_type": "activity",
+        "la_delivery_failed": true,
+        "notifications_enabled": true,
+        "category_enabled": false
+      },
+      "expected": {
+        "fallback_normal_push": false
+      }
+    },
+    {
+      "id": "category_disabled_updates_la_silently_without_bypass",
+      "input": {
+        "event_type": "activity",
+        "app_in_foreground": false,
+        "viewing_target_session": false,
+        "only_when_background": false,
+        "notifications_enabled": true,
+        "category_enabled": false,
+        "sound_enabled": true,
+        "has_active_live_activity": true,
+        "live_activity_expand_enabled": true
+      },
+      "expected": {
+        "show_banner": false,
+        "play_sound": false,
+        "expand_live_activity": false,
+        "allow_silent_status_update": true,
+        "fallback_normal_push": false
+      }
+    },
+    {
+      "id": "non_blocking_question_silent_by_default",
+      "input": {
+        "event_type": "question",
+        "app_in_foreground": false,
+        "viewing_target_session": false,
+        "only_when_background": false,
+        "notifications_enabled": true,
+        "category_enabled": true,
+        "sound_enabled": true,
+        "question_sound_enabled": false,
+        "has_active_live_activity": false,
+        "live_activity_expand_enabled": false
+      },
+      "expected": {
+        "show_banner": true,
+        "play_sound": false,
+        "expand_live_activity": false,
+        "allow_silent_status_update": true
+      }
+    }
+  ],
+  "live_activity": {
+    "max_visible_rows": 3,
+    "max_tracked_sessions": 12,
+    "silent_sound": "aa-silent.caf",
+    "delayed_end_seconds": 5,
+    "stale_after_seconds": 14400,
+    "dismissal_suppression_seconds": 600,
+    "pts_inflight_lock_seconds": 15,
+    "pts_rate_limit_429_seconds": 60,
+    "priority_tiers": [
+      "pinned",
+      "waiting_approval",
+      "waiting_question",
+      "last_opened",
+      "running"
+    ],
+    "multi_session_vectors": [
+      {
+        "id": "priority_5_tiers_and_overflow_count",
+        "description": "5 active sessions resolve into top 3 visible rows following pinned > waiting_approval > waiting_question > last_opened > running with overflow_count = 2.",
+        "pinned_device_id": "dev_1",
+        "pinned_session_id": "s_pinned",
+        "sessions": [
+          { "device_id": "dev_1", "session_id": "s_run_old", "device_name": "Mac", "title": "Old Run", "phase": "running", "todo_done": 0, "todo_total": 0, "started_at_epoch": 1000, "updated_at_epoch": 1010, "encrypted": false },
+          { "device_id": "dev_1", "session_id": "s_opened", "device_name": "Mac", "title": "Opened", "phase": "running", "todo_done": 1, "todo_total": 3, "started_at_epoch": 1000, "updated_at_epoch": 1020, "last_opened_at_epoch": 1050, "encrypted": false },
+          { "device_id": "dev_2", "session_id": "s_question", "device_name": "Linux", "title": "Question", "phase": "waiting_question", "todo_done": 0, "todo_total": 0, "started_at_epoch": 1000, "updated_at_epoch": 1030, "encrypted": false },
+          { "device_id": "dev_2", "session_id": "s_approval", "device_name": "Linux", "title": "Approval", "phase": "waiting_approval", "todo_done": 0, "todo_total": 0, "started_at_epoch": 1000, "updated_at_epoch": 1025, "encrypted": false },
+          { "device_id": "dev_1", "session_id": "s_pinned", "device_name": "Mac", "title": "Pinned A", "phase": "running", "todo_done": 2, "todo_total": 5, "started_at_epoch": 1000, "updated_at_epoch": 1005, "encrypted": false }
+        ],
+        "expected_visible_keys": [
+          "dev_1:s_pinned",
+          "dev_2:s_approval",
+          "dev_2:s_question"
+        ],
+        "expected_total_active_count": 5,
+        "expected_overflow_count": 2,
+        "expected_alert_focus_key": "dev_2:s_approval"
+      },
+      {
+        "id": "pinned_a_plus_b_approval_and_resolve",
+        "description": "Pinned A stays in slot 0 with progress intact while B is promoted to slot 1 with alert_focus=B; after B resolves, alert_focus clears and A remains pinned with progress intact.",
+        "pinned_device_id": "dev_1",
+        "pinned_session_id": "s_a",
+        "initial_sessions": [
+          { "device_id": "dev_1", "session_id": "s_a", "device_name": "Mac Studio", "title": "Build Pipeline", "phase": "running", "todo_done": 3, "todo_total": 6, "started_at_epoch": 2000, "updated_at_epoch": 2010, "encrypted": false }
+        ],
+        "steps": [
+          {
+            "event": {
+              "device_id": "dev_2",
+              "device_name": "Linux Box",
+              "session_id": "s_b",
+              "event_type": "approval",
+              "title": "Deploy Migration",
+              "detail": "Allow alembic upgrade?",
+              "encrypted": false,
+              "now_epoch": 2020
+            },
+            "expected_apns_event": "update",
+            "expected_visible_keys": ["dev_1:s_a", "dev_2:s_b"],
+            "expected_slot0_todo_done": 3,
+            "expected_slot0_todo_total": 6,
+            "expected_alert_focus": {
+              "device_id": "dev_2",
+              "session_id": "s_b",
+              "event_type": "approval",
+              "encrypted": false
+            }
+          },
+          {
+            "event": {
+              "device_id": "dev_2",
+              "device_name": "Linux Box",
+              "session_id": "s_b",
+              "event_type": "progress",
+              "title": "Deploy Migration",
+              "detail": "Running migration",
+              "todo_done": 1,
+              "todo_total": 2,
+              "encrypted": false,
+              "now_epoch": 2030
+            },
+            "expected_apns_event": "update",
+            "expected_visible_keys": ["dev_1:s_a", "dev_2:s_b"],
+            "expected_slot0_todo_done": 3,
+            "expected_slot0_todo_total": 6,
+            "expected_alert_focus": null
+          }
+        ]
+      },
+      {
+        "id": "single_session_finish_and_interrupt_keep_island_alive_until_last",
+        "description": "Session B completing or interrupting while A runs removes B and emits event='update'; only when A (last session) finishes does the island emit event='end'.",
+        "pinned_device_id": null,
+        "pinned_session_id": null,
+        "initial_sessions": [
+          { "device_id": "dev_1", "session_id": "s_a", "device_name": "Mac", "title": "Session A", "phase": "running", "todo_done": 1, "todo_total": 4, "started_at_epoch": 3000, "updated_at_epoch": 3005, "encrypted": false },
+          { "device_id": "dev_2", "session_id": "s_b", "device_name": "Linux", "title": "Session B", "phase": "running", "todo_done": 2, "todo_total": 2, "started_at_epoch": 3001, "updated_at_epoch": 3010, "encrypted": false },
+          { "device_id": "dev_2", "session_id": "s_c", "device_name": "Linux", "title": "Session C", "phase": "running", "todo_done": 0, "todo_total": 0, "started_at_epoch": 3002, "updated_at_epoch": 3008, "encrypted": false }
+        ],
+        "steps": [
+          {
+            "event": { "device_id": "dev_2", "device_name": "Linux", "session_id": "s_b", "event_type": "activity", "title": "Session B", "encrypted": false, "now_epoch": 3020 },
+            "expected_apns_event": "update",
+            "expected_remaining_count": 2,
+            "expected_visible_keys": ["dev_2:s_c", "dev_1:s_a"]
+          },
+          {
+            "event": { "device_id": "dev_2", "device_name": "Linux", "session_id": "s_c", "event_type": "interrupted", "title": "Session C", "encrypted": false, "now_epoch": 3025 },
+            "expected_apns_event": "update",
+            "expected_remaining_count": 1,
+            "expected_visible_keys": ["dev_1:s_a"]
+          },
+          {
+            "event": { "device_id": "dev_1", "device_name": "Mac", "session_id": "s_a", "event_type": "activity", "title": "Session A", "encrypted": false, "now_epoch": 3040 },
+            "expected_apns_event": "end",
+            "expected_remaining_count": 0,
+            "expected_visible_keys": []
+          }
+        ]
+      }
+    ]
+  },
+  "e2ee_redaction": {
+    "stripped_fields": [
+      "session_id",
+      "title",
+      "detail",
+      "agent_id",
+      "agent_name",
+      "interaction_id",
+      "interaction_role",
+      "blocking",
+      "todo_done",
+      "todo_total"
+    ],
+    "push_title": "Agents Anywhere",
+    "live_activity_title": "已加密",
+    "generic_alerts": {
+      "started": "加密设备有新动态，请打开客户端查看。",
+      "progress": "加密设备有新动态，请打开客户端查看。",
+      "approval": "您有一条待处理的审批请求，请打开客户端查看。",
+      "question": "您有一条待查看的 Agent 提问，请打开客户端查看。",
+      "activity": "加密设备有新动态，请打开客户端查看。",
+      "error": "加密设备有状态提醒，请打开客户端查看。",
+      "interrupted": "加密设备有新动态，请打开客户端查看。"
+    },
+    "vectors": [
+      {
+        "id": "cloud_e2ee_approval_redaction",
+        "input": {
+          "device_id": "dev_enc",
+          "event_type": "approval",
+          "session_id": "claude:secret_session",
+          "title": "TOP SECRET PROMPT",
+          "detail": "rm -rf /secret",
+          "agent_id": "claude",
+          "agent_name": "Claude Code",
+          "interaction_id": "int_secret_9",
+          "interaction_role": "permission",
+          "blocking": true,
+          "todo_done": 2,
+          "todo_total": 5,
+          "device_salt": "salt-device-01",
+          "raw_event_id": "int:dev_1:claude:s1:int_101"
+        },
+        "expected": {
+          "push_title": "Agents Anywhere",
+          "push_body": "您有一条待处理的审批请求，请打开客户端查看。",
+          "live_activity_title": "已加密",
+          "event_id": "enc:314b105b938cda699829c95d",
+          "deep_link_scope": "device",
+          "forbidden_substrings": [
+            "secret_session",
+            "TOP SECRET",
+            "rm -rf",
+            "Claude",
+            "int_secret_9",
+            "permission"
+          ]
+        }
+      },
+      {
+        "id": "cloud_e2ee_question_redaction",
+        "input": {
+          "device_id": "dev_enc",
+          "event_type": "question",
+          "session_id": "codex:secret_q",
+          "title": "Which API key?",
+          "detail": "Provide prod token",
+          "agent_id": "codex",
+          "agent_name": "Codex",
+          "interaction_id": "q_secret_1",
+          "interaction_role": "question",
+          "blocking": false,
+          "device_salt": "salt-device-02",
+          "raw_event_id": "int:dev_2:codex:s9:q_nonblock_1"
+        },
+        "expected": {
+          "push_title": "Agents Anywhere",
+          "push_body": "您有一条待查看的 Agent 提问，请打开客户端查看。",
+          "live_activity_title": "已加密",
+          "event_id": "enc:703b3776880f1f838f74e273",
+          "deep_link_scope": "device",
+          "forbidden_substrings": [
+            "secret_q",
+            "Which API key",
+            "prod token",
+            "Codex",
+            "q_secret_1"
+          ]
+        }
+      },
+      {
+        "id": "collaborator_isolation",
+        "cases": [
+          { "actor_role": "collaborator", "notify_shared_activity": false, "expected_allowed": false },
+          { "actor_role": "collaborator", "notify_shared_activity": true, "expected_allowed": true },
+          { "actor_role": "owner", "notify_shared_activity": false, "expected_allowed": true },
+          { "actor_role": null, "notify_shared_activity": false, "expected_allowed": true }
+        ]
+      }
+    ]
+  }
+}

@@ -4759,6 +4759,145 @@
         "title": "ListUserProvidersResponse",
         "type": "object"
       },
+      "LiveActivityTrackedSessionModel": {
+        "properties": {
+          "agent_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          },
+          "agent_name": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Name"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "device_color": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Color"
+          },
+          "device_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Device Id",
+            "type": "string"
+          },
+          "device_name": {
+            "default": "",
+            "maxLength": 128,
+            "title": "Device Name",
+            "type": "string"
+          },
+          "encrypted": {
+            "default": false,
+            "title": "Encrypted",
+            "type": "boolean"
+          },
+          "last_opened_at_epoch": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Opened At Epoch"
+          },
+          "phase": {
+            "default": "running",
+            "maxLength": 32,
+            "title": "Phase",
+            "type": "string"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "started_at_epoch": {
+            "default": 0.0,
+            "title": "Started At Epoch",
+            "type": "number"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "todo_done": {
+            "default": 0,
+            "maximum": 10000.0,
+            "minimum": 0.0,
+            "title": "Todo Done",
+            "type": "integer"
+          },
+          "todo_total": {
+            "default": 0,
+            "maximum": 10000.0,
+            "minimum": 0.0,
+            "title": "Todo Total",
+            "type": "integer"
+          },
+          "updated_at_epoch": {
+            "default": 0.0,
+            "title": "Updated At Epoch",
+            "type": "number"
+          }
+        },
+        "required": [
+          "device_id"
+        ],
+        "title": "LiveActivityTrackedSessionModel",
+        "type": "object"
+      },
       "LoginRequest": {
         "properties": {
           "client_id": {
@@ -5836,6 +5975,11 @@
             "title": "Apns Live Activity Enabled",
             "type": "boolean"
           },
+          "apns_live_activity_push_to_start_enabled": {
+            "default": false,
+            "title": "Apns Live Activity Push To Start Enabled",
+            "type": "boolean"
+          },
           "ios_route": {
             "enum": [
               "apns",
@@ -5871,9 +6015,34 @@
       },
       "PushPreferencesResponse": {
         "properties": {
+          "notify_on_approval": {
+            "default": true,
+            "title": "Notify On Approval",
+            "type": "boolean"
+          },
+          "notify_on_complete": {
+            "default": true,
+            "title": "Notify On Complete",
+            "type": "boolean"
+          },
+          "notify_on_error": {
+            "default": true,
+            "title": "Notify On Error",
+            "type": "boolean"
+          },
+          "notify_on_question": {
+            "default": true,
+            "title": "Notify On Question",
+            "type": "boolean"
+          },
           "notify_shared_activity": {
             "default": false,
             "title": "Notify Shared Activity",
+            "type": "boolean"
+          },
+          "notify_sound": {
+            "default": true,
+            "title": "Notify Sound",
             "type": "boolean"
           }
         },
@@ -6143,8 +6312,118 @@
         "title": "PutAssistantTokensRequest",
         "type": "object"
       },
+      "PutLiveActivityStartTokenRequest": {
+        "properties": {
+          "alert_sound_enabled": {
+            "default": true,
+            "title": "Alert Sound Enabled",
+            "type": "boolean"
+          },
+          "apns_environment": {
+            "default": "production",
+            "enum": [
+              "production",
+              "sandbox"
+            ],
+            "title": "Apns Environment",
+            "type": "string"
+          },
+          "client_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Client Id",
+            "type": "string"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "expand_on_alerts": {
+            "default": false,
+            "title": "Expand On Alerts",
+            "type": "boolean"
+          },
+          "expand_on_approval": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expand On Approval"
+          },
+          "expand_on_complete": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expand On Complete"
+          },
+          "expand_on_error": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expand On Error"
+          },
+          "expand_on_progress": {
+            "default": false,
+            "title": "Expand On Progress",
+            "type": "boolean"
+          },
+          "expand_on_question": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expand On Question"
+          },
+          "notifications_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notifications Enabled"
+          },
+          "push_to_start_token": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Push To Start Token",
+            "type": "string"
+          },
+          "question_sound_enabled": {
+            "default": false,
+            "title": "Question Sound Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "client_id",
+          "push_to_start_token"
+        ],
+        "title": "PutLiveActivityStartTokenRequest",
+        "type": "object"
+      },
       "PutLiveActivityTokenRequest": {
-        "additionalProperties": false,
         "properties": {
           "activity_id": {
             "maxLength": 128,
@@ -6268,11 +6547,62 @@
             "title": "Expand On Progress",
             "type": "boolean"
           },
+          "expand_on_question": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expand On Question"
+          },
+          "notifications_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notifications Enabled"
+          },
+          "pinned_device_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pinned Device Id"
+          },
+          "pinned_session_id": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pinned Session Id"
+          },
           "push_token": {
             "maxLength": 512,
             "minLength": 1,
             "title": "Push Token",
             "type": "string"
+          },
+          "question_sound_enabled": {
+            "default": false,
+            "title": "Question Sound Enabled",
+            "type": "boolean"
           },
           "session_id": {
             "anyOf": [
@@ -6285,6 +6615,21 @@
               }
             ],
             "title": "Session Id"
+          },
+          "sessions": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/LiveActivityTrackedSessionModel"
+                },
+                "maxItems": 12,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sessions"
           },
           "started_at_epoch": {
             "default": 0.0,
@@ -6316,6 +6661,19 @@
             "minimum": 0.0,
             "title": "Todo Total",
             "type": "integer"
+          },
+          "total_active_count": {
+            "anyOf": [
+              {
+                "maximum": 1000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Active Count"
           }
         },
         "required": [
@@ -6347,8 +6705,22 @@
         "type": "object"
       },
       "PutMobilePushTokenRequest": {
-        "additionalProperties": false,
         "properties": {
+          "apns_environment": {
+            "anyOf": [
+              {
+                "enum": [
+                  "production",
+                  "sandbox"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Apns Environment"
+          },
           "client_id": {
             "maxLength": 128,
             "minLength": 1,
@@ -6366,6 +6738,72 @@
               }
             ],
             "title": "Label"
+          },
+          "notifications_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notifications Enabled"
+          },
+          "notify_on_approval": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notify On Approval"
+          },
+          "notify_on_complete": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notify On Complete"
+          },
+          "notify_on_error": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notify On Error"
+          },
+          "notify_on_question": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notify On Question"
+          },
+          "notify_sound": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notify Sound"
           },
           "platform": {
             "enum": [
@@ -6420,10 +6858,71 @@
       },
       "PutPushPreferencesRequest": {
         "properties": {
+          "notify_on_approval": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notify On Approval"
+          },
+          "notify_on_complete": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notify On Complete"
+          },
+          "notify_on_error": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notify On Error"
+          },
+          "notify_on_question": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notify On Question"
+          },
           "notify_shared_activity": {
-            "default": false,
-            "title": "Notify Shared Activity",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notify Shared Activity"
+          },
+          "notify_sound": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notify Sound"
           }
         },
         "title": "PutPushPreferencesRequest",
@@ -15425,7 +15924,7 @@
     },
     "/push/live-activity": {
       "delete": {
-        "description": "Remove an ephemeral iOS Live Activity APNs update token when the activity ends.",
+        "description": "Remove an ephemeral iOS Live Activity APNs update token when the activity ends or is manually dismissed.",
         "operationId": "delete_live_activity_token_push_live_activity_delete",
         "parameters": [
           {
@@ -15437,6 +15936,50 @@
               "minLength": 1,
               "title": "Activity Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "dismissed",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Dismissed",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "device_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Device Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "session_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 256,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Session Id"
             }
           },
           {
@@ -15542,9 +16085,128 @@
         ]
       }
     },
+    "/push/live-activity-start-token": {
+      "delete": {
+        "description": "Remove an iOS 17.2+ Live Activity Push-to-Start token (e.g. on sign-out or opt-out).",
+        "operationId": "delete_live_activity_start_token_push_live_activity_start_token_delete",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteLiveActivityTokenResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Live Activity Start Token",
+        "tags": [
+          "push"
+        ]
+      },
+      "put": {
+        "description": "Register or update an iOS 17.2+ Live Activity APNs Push-to-Start token for background island startup.",
+        "operationId": "put_live_activity_start_token_push_live_activity_start_token_put",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutLiveActivityStartTokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PutLiveActivityTokenResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Live Activity Start Token",
+        "tags": [
+          "push"
+        ]
+      }
+    },
     "/push/preferences": {
       "get": {
-        "description": "Return synced notification preferences for this user (e.g., whether collaborator/shared activity notifies).",
+        "description": "Return synced notification preferences for this user (shared activity, categories, sound).",
         "operationId": "get_push_preferences_push_preferences_get",
         "parameters": [
           {
@@ -15592,7 +16254,7 @@
         ]
       },
       "put": {
-        "description": "Update synced notification preferences for this user.",
+        "description": "Update synced notification preferences for this user (supports partial updates and syncs active Live Activities).",
         "operationId": "put_push_preferences_push_preferences_put",
         "parameters": [
           {
@@ -15771,7 +16433,7 @@
     },
     "/push/token": {
       "delete": {
-        "description": "Remove a native Android / iOS push token for this client (e.g. on sign-out or opt-out).",
+        "description": "Remove a native Android / iOS push token for this client (also cleans up Push-to-Start token).",
         "operationId": "delete_mobile_push_token_push_token_delete",
         "parameters": [
           {

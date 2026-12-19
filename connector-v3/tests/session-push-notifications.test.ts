@@ -347,43 +347,45 @@ test("MultiAgentAapHub emits live approval/activity/error notifications, skips s
     pending_approvals: 1,
   });
 
-  // 1) Live session transitions: running -> waiting_interaction -> idle
+  // 1) Live session transitions: running (started) -> waiting_interaction (approval) -> idle (activity)
   agent.emitSessions({ type: "session_upsert", session: agent.makeSession("s1", "running", "Deploy fix") });
   agent.emitSessions({ type: "session_upsert", session: agent.makeSession("s1", "waiting_interaction", "Deploy fix") });
-  await waitFor(() => events.length >= 1, "approval notification");
-  assert.equal(events.length, 1);
-  assert.equal(events[0]!.eventType, "approval");
-  assert.equal(events[0]!.sessionId, "claude:s1");
-  assert.equal(events[0]!.title, "Deploy fix");
-  assert.equal(events[0]!.agentName, "Claude Code");
+  await waitFor(() => events.some((e) => e.eventType === "approval"), "approval notification");
+  assert.deepEqual(events.map((e) => e.eventType), ["started", "approval"]);
+  assert.equal(events[1]!.sessionId, "claude:s1");
+  assert.equal(events[1]!.title, "Deploy fix");
+  assert.equal(events[1]!.agentName, "Claude Code");
 
   // Duplicate waiting_interaction upsert does not re-emit
   agent.emitSessions({ type: "session_upsert", session: agent.makeSession("s1", "waiting_interaction", "Deploy fix") });
   await new Promise((r) => setTimeout(r, 30));
-  assert.equal(events.length, 1);
+  assert.equal(events.length, 2);
 
   // Transition to idle emits activity (turn completed)
   agent.emitSessions({ type: "session_upsert", session: agent.makeSession("s1", "idle", "Deploy fix") });
-  await waitFor(() => events.length >= 2, "activity notification");
-  assert.equal(events.length, 2);
-  assert.equal(events[1]!.eventType, "activity");
+  await waitFor(() => events.length >= 3, "activity notification");
+  assert.equal(events.length, 3);
+  assert.equal(events[2]!.eventType, "activity");
 
   // 2) Transition to error emits error
   agent.emitSessions({ type: "session_upsert", session: agent.makeSession("s1", "error", "Deploy fix") });
-  await waitFor(() => events.length >= 3, "error notification");
-  assert.equal(events.length, 3);
-  assert.equal(events[2]!.eventType, "error");
+  await waitFor(() => events.length >= 4, "error notification");
+  assert.equal(events.length, 4);
+  assert.equal(events[3]!.eventType, "error");
 
-  // 3) User-interrupted turn emits silent "interrupted" (for Live Activity dismissal only, never "activity" alert) and exposes aa/last_interrupted_at
+  // 3) User-interrupted turn emits started then silent "interrupted" (for Live Activity dismissal only, never "activity" alert) and exposes aa/last_interrupted_at
   stateDb.updateSessionMeta("claude:s1", { unread: false });
   agent.emitSessions({ type: "session_upsert", session: agent.makeSession("s1", "running", "Deploy fix") });
   await waitFor(() => hub.getPresenceSummary().active_sessions === 2, "s1 running");
   await hub.interrupt({ session_id: "claude:s1" }, {});
   nowMs += 1_000;
   agent.emitSessions({ type: "session_upsert", session: agent.makeSession("s1", "idle", "Deploy fix") });
-  await waitFor(() => events.length >= 4, "interrupted Live Activity dismissal notification");
-  assert.equal(events.length, 4, "user-interrupted running -> idle must emit only interrupted (never activity)");
-  assert.equal(events[3]!.eventType, "interrupted");
+  await waitFor(() => events.some((e) => e.eventType === "interrupted"), "interrupted Live Activity dismissal notification");
+  assert.deepEqual(
+    events.slice(4).map((e) => e.eventType),
+    ["started", "interrupted"],
+    "user-interrupted running -> idle must emit only started + interrupted (never activity)",
+  );
   const interruptedSummary = (await hub.getSessions({}, {})).sessions.find((s) => s.id === "claude:s1");
   assert.equal(typeof interruptedSummary?.ext?.[AA_EXT.lastInterruptedAt], "string");
   assert.equal(interruptedSummary?.ext?.[AA_EXT.unread], false, "manual interrupt must not mark session unread");
@@ -396,9 +398,8 @@ test("MultiAgentAapHub emits live approval/activity/error notifications, skips s
   agent.emitSessions({ type: "session_upsert", session: agent.makeSession("s1", "running", "Deploy fix") });
   await waitFor(() => hub.getPresenceSummary().active_sessions === 2, "s1 running again");
   agent.emitSessions({ type: "session_upsert", session: agent.makeSession("s1", "idle", "Deploy fix") });
-  await waitFor(() => events.length >= 5, "post-send activity notification");
-  assert.equal(events.length, 5);
-  assert.equal(events[4]!.eventType, "activity");
+  await waitFor(() => events.filter((e) => e.eventType === "activity").length >= 2, "post-send activity notification");
+  assert.deepEqual(events.slice(6).map((e) => e.eventType), ["started", "activity"]);
   const resumedSummary = (await hub.getSessions({}, {})).sessions.find((s) => s.id === "claude:s1");
   assert.equal(resumedSummary?.ext?.[AA_EXT.lastInterruptedAt], undefined);
 });
@@ -695,9 +696,10 @@ test("MultiAgentAapHub tracks aa/last_actor_role and emits actorRole (including 
 
   agent.emitSessions({ type: "session_upsert", session: agent.makeSession("s_collab", "running", "Collab Task") });
   agent.emitSessions({ type: "session_upsert", session: agent.makeSession("s_collab", "idle", "Collab Task") });
-  await waitFor(() => events.length >= 1, "collaborator activity event");
-  assert.equal(events[0]!.actorRole, "collaborator");
-  assert.equal(events[0]!.actorUserId, "u_guest");
+  await waitFor(() => events.some((e) => e.eventType === "activity"), "collaborator activity event");
+  const collabActivity = events.find((e) => e.eventType === "activity")!;
+  assert.equal(collabActivity.actorRole, "collaborator");
+  assert.equal(collabActivity.actorUserId, "u_guest");
 
   // Cold restart with a brand new hub reading the same stateDb recovers collaborator attribution from sidecar
   const hub2 = new MultiAgentAapHub({
@@ -720,9 +722,10 @@ test("MultiAgentAapHub tracks aa/last_actor_role and emits actorRole (including 
   );
   agent.emitSessions({ type: "session_upsert", session: agent.makeSession("s_collab", "running", "Collab Task") });
   agent.emitSessions({ type: "session_upsert", session: agent.makeSession("s_collab", "idle", "Collab Task") });
-  await waitFor(() => events.length >= 2, "owner activity event");
-  assert.equal(events[1]!.actorRole, "owner");
-  assert.equal(events[1]!.actorUserId, "u_owner");
+  await waitFor(() => events.filter((e) => e.eventType === "activity").length >= 2, "owner activity event");
+  const ownerActivity = events.filter((e) => e.eventType === "activity")[1]!;
+  assert.equal(ownerActivity.actorRole, "owner");
+  assert.equal(ownerActivity.actorUserId, "u_owner");
 });
 
 test("ConnectorHost forwards actor_role (normal + encrypted) and retries without actor_role on legacy server", async (t) => {
@@ -960,38 +963,38 @@ test("MultiAgentAapHub watches checklist slots with throttling/dedup and cancels
     },
   });
 
-  // 1) Leading update fires immediately
+  // 1) Leading update fires immediately (following initial `started`)
   agent.emitSlots("s_todo", { type: "slot_summary_upsert", slot: makeChecklist(1, 4, "分析日志") });
-  await waitFor(() => events.length >= 1, "leading progress event");
-  assert.equal(events[0]!.eventType, "progress");
-  assert.equal(events[0]!.todoDone, 1);
-  assert.equal(events[0]!.todoTotal, 4);
-  assert.equal(events[0]!.detail, "分析日志");
+  await waitFor(() => events.some((e) => e.eventType === "progress"), "leading progress event");
+  assert.deepEqual(events.map((e) => e.eventType), ["started", "progress"]);
+  assert.equal(events[1]!.todoDone, 1);
+  assert.equal(events[1]!.todoTotal, 4);
+  assert.equal(events[1]!.detail, "分析日志");
 
   // 2) Duplicate update with identical done/total/detail is ignored
   agent.emitSlots("s_todo", { type: "slot_summary_upsert", slot: makeChecklist(1, 4, "分析日志") });
   await new Promise((r) => setTimeout(r, 40));
-  assert.equal(events.length, 1);
+  assert.equal(events.length, 2);
 
   // 3) Burst updates within throttle window coalesce into one trailing emission with the latest state
   agent.emitSlots("s_todo", { type: "slot_summary_upsert", slot: makeChecklist(2, 4, "修改服务端") });
   agent.emitSlots("s_todo", { type: "slot_summary_upsert", slot: makeChecklist(3, 4, "补齐单测") });
-  assert.equal(events.length, 1, "burst updates must wait for throttle window");
-  await waitFor(() => events.length >= 2, "coalesced trailing progress event");
-  assert.equal(events.length, 2);
-  assert.equal(events[1]!.eventType, "progress");
-  assert.equal(events[1]!.todoDone, 3);
-  assert.equal(events[1]!.todoTotal, 4);
-  assert.equal(events[1]!.detail, "补齐单测");
+  assert.equal(events.length, 2, "burst updates must wait for throttle window");
+  await waitFor(() => events.filter((e) => e.eventType === "progress").length >= 2, "coalesced trailing progress event");
+  assert.equal(events.length, 3);
+  assert.equal(events[2]!.eventType, "progress");
+  assert.equal(events[2]!.todoDone, 3);
+  assert.equal(events[2]!.todoTotal, 4);
+  assert.equal(events[2]!.detail, "补齐单测");
 
   // 4) Interrupt cancels any pending throttled progress and emits interrupted on idle
   agent.emitSlots("s_todo", { type: "slot_summary_upsert", slot: makeChecklist(4, 4, "收尾") });
   await hub.interrupt({ session_id: "claude:s_todo" }, {});
   agent.emitSessions({ type: "session_upsert", session: agent.makeSession("s_todo", "idle", "Ship Live Activity") });
-  await waitFor(() => events.length >= 3, "interrupted event");
+  await waitFor(() => events.some((e) => e.eventType === "interrupted"), "interrupted event");
   await new Promise((r) => setTimeout(r, 160));
-  assert.equal(events.length, 3, "pending throttled progress must not leak after interrupt");
-  assert.equal(events[2]!.eventType, "interrupted");
+  assert.equal(events.length, 4, "pending throttled progress must not leak after interrupt");
+  assert.equal(events[3]!.eventType, "interrupted");
 });
 
 test("ConnectorHost forwards progress & interrupted (normal vs encrypted redline) and degrades on legacy server", async (t) => {

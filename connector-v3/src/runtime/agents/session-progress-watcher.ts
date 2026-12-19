@@ -17,13 +17,15 @@ function truncateDetail(raw: string, limit: number): string {
 }
 
 /**
- * Picks the primary checklist slot for a session identically to iOS `AAPChecklistLogic.selectPrimarySlot`:
- * prefers `id === "todos"`, otherwise the most recently updated `kind === "checklist"` slot.
+ * Picks the primary active checklist slot for a session:
+ * ignores stale/terminal slots (`ready` / `completed` / `failed` / `cancelled`, e.g. Turn 1's finished
+ * checklist lingering when Turn 2 starts), preferring `id === "todos"` or the most recently updated active slot.
  */
 export function selectPrimaryChecklistSlot(slots: Iterable<SlotSummary>): SlotSummary | null {
   let latest: SlotSummary | null = null;
   for (const slot of slots) {
     if (slot.kind !== "checklist") continue;
+    if (slot.status !== "running" && slot.status !== "waiting_interaction") continue;
     if (slot.id === "todos") return slot;
     if (latest === null || slot.updated_at > latest.updated_at) {
       latest = slot;
@@ -89,6 +91,7 @@ interface TrackedSession {
   agentId: string;
   abort: AbortController;
   slots: Map<string, SlotSummary>;
+  suppressInitialSnapshot: boolean;
   lastEmittedKey: string | null;
   lastEmittedAt: number | null;
   pending: ChecklistProgressSnapshot | null;
@@ -125,13 +128,20 @@ export class SessionProgressWatcher {
     this.log = options.log;
   }
 
-  track(compositeSessionId: string, agentId: string, childSessionId: string, handler: AapHandler): void {
+  track(
+    compositeSessionId: string,
+    agentId: string,
+    childSessionId: string,
+    handler: AapHandler,
+    opts?: { suppressInitialSnapshot?: boolean },
+  ): void {
     if (this.tracked.has(compositeSessionId)) return;
     const ac = new AbortController();
     const entry: TrackedSession = {
       agentId,
       abort: ac,
       slots: new Map(),
+      suppressInitialSnapshot: Boolean(opts?.suppressInitialSnapshot),
       lastEmittedKey: null,
       lastEmittedAt: null,
       pending: null,
@@ -210,6 +220,11 @@ export class SessionProgressWatcher {
     if (!progress) return;
 
     const sig = progressSignature(progress);
+    if (ev.type === "slots_snapshot" && entry.suppressInitialSnapshot) {
+      entry.lastEmittedKey = sig;
+      entry.pending = null;
+      return;
+    }
     if (sig === entry.lastEmittedKey) {
       entry.pending = null;
       return;

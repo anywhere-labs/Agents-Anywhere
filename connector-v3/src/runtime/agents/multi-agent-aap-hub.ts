@@ -132,6 +132,11 @@ import {
   SessionProgressWatcher,
   type ChecklistProgressSnapshot,
 } from "./session-progress-watcher.js";
+import {
+  SessionInteractionWatcher,
+  type InteractionNotification,
+  type PendingInteractionSummary,
+} from "./session-interaction-watcher.js";
 
 // ── Small utilities ──────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -208,6 +213,7 @@ export const AA_EXT = {
   lastActorRole: "aa/last_actor_role",
   lastActorUserId: "aa/last_actor_user_id",
   lastInterruptedAt: "aa/last_interrupted_at",
+  pendingInteractions: "aa/pending_interactions",
   resolvedBy: "aa/resolved_by",
   sleeping: "aa/sleeping",
   processStatus: "aa/process_status",
@@ -241,7 +247,14 @@ export interface AgentRuntimeInfo {
   session_count: number;
 }
 
-export type SessionPushEventType = "approval" | "activity" | "error" | "progress" | "interrupted";
+export type SessionPushEventType =
+  | "started"
+  | "progress"
+  | "approval"
+  | "question"
+  | "activity"
+  | "error"
+  | "interrupted";
 
 export interface SessionNotificationEvent {
   eventType: SessionPushEventType;
@@ -250,12 +263,20 @@ export interface SessionNotificationEvent {
   agentName: string;
   title: string;
   activeWatchers: number;
+  turnKey?: string;
+  eventId?: string;
+  interactionId?: string;
+  interactionRole?: string;
+  blocking?: boolean;
+  interactionTitle?: string;
   actorRole?: CallerRole;
   actorUserId?: string;
   todoDone?: number;
   todoTotal?: number;
   detail?: string;
 }
+
+export type { PendingInteractionSummary };
 
 export interface MultiAgentAapHubOptions {
   stateDb: StateDb;
@@ -417,6 +438,8 @@ export class MultiAgentAapHub implements AapHandler {
   private readonly createIdempotency: TtlIdempotencyCache<CreateSessionResponse>;
   private readonly sendIdempotency: TtlIdempotencyCache<SendResult>;
   private readonly progressWatcher: SessionProgressWatcher;
+  private readonly interactionWatcher: SessionInteractionWatcher;
+  private readonly turnSeqBySession = new Map<string, number>();
 
   private sleeping = false;
   private lastActivityAt: number;
@@ -475,6 +498,13 @@ export class MultiAgentAapHub implements AapHandler {
       onProgress: (composite, progress) => this.handleChecklistProgress(composite, progress),
       log: (level, message, fields) => this.log(level, message, fields),
     });
+    this.interactionWatcher = new SessionInteractionWatcher({
+      isResolved: (composite, interactionId) => this.overlayOf(composite).resolvedInteractions.has(interactionId),
+      onInteraction: (composite, notif) => this.handleLiveInteraction(composite, notif),
+      onPendingChanged: (composite) => this.handlePendingInteractionsChanged(composite),
+      onFallbackApproval: (composite) => this.handleFallbackApproval(composite),
+      log: (level, message, fields) => this.log(level, message, fields),
+    });
     this.lastActivityAt = this.now();
   }
 
@@ -530,6 +560,7 @@ export class MultiAgentAapHub implements AapHandler {
   async dispose(): Promise<void> {
     this.disposed = true;
     this.progressWatcher.dispose();
+    this.interactionWatcher.dispose();
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     await Promise.all(
@@ -1187,6 +1218,7 @@ export class MultiAgentAapHub implements AapHandler {
 
   private onProcessDown(rt: AgentRuntime): void {
     this.progressWatcher.untrackAgent(rt.id);
+    this.interactionWatcher.untrackAgent(rt.id);
     rt.watchAbort?.abort();
     rt.watchAbort = null;
     rt.childSessions.clear();
@@ -1266,27 +1298,117 @@ export class MultiAgentAapHub implements AapHandler {
       if (this.stateDb.isSessionDismissed(this.composite(rt.id, ev.session.id))) return;
       this.applyChildSession(rt, ev.session, { fromSnapshot: false });
     } else if (ev.type === "session_deleted") {
-      this.progressWatcher.untrack(this.composite(rt.id, ev.session_id));
+      const composite = this.composite(rt.id, ev.session_id);
+      this.progressWatcher.untrack(composite);
+      this.interactionWatcher.removeSession(composite);
+      this.turnSeqBySession.delete(composite);
       rt.childSessions.delete(ev.session_id);
       this.removeSessionLocal(rt.id, ev.session_id);
     }
   }
 
-  private handleChecklistProgress(composite: string, progress: ChecklistProgressSnapshot): void {
-    if (!this.onSessionNotification || this.recentlyInterrupted.has(composite)) return;
+  private turnSeqOf(composite: string): number {
+    let seq = this.turnSeqBySession.get(composite);
+    if (seq === undefined) {
+      seq = 1;
+      this.turnSeqBySession.set(composite, seq);
+    }
+    return seq;
+  }
+
+  private bumpTurnSeq(composite: string): number {
+    const next = (this.turnSeqBySession.get(composite) ?? 0) + 1;
+    this.turnSeqBySession.set(composite, next);
+    if (this.turnSeqBySession.size > 1000) {
+      const oldest = this.turnSeqBySession.keys().next().value;
+      if (oldest !== undefined) this.turnSeqBySession.delete(oldest);
+    }
+    return next;
+  }
+
+  private seedForkedInteractionHistory(agentId: string, childId: string, forkedFromChildId?: string): void {
+    const parentChildId = forkedFromChildId ?? this.stateDb.getNativeForkParent(agentId, childId);
+    if (!parentChildId) return;
+    const childComposite = this.composite(agentId, childId);
+    const parentComposite = this.composite(agentId, parentChildId);
+    const parentIds = new Set<string>(this.interactionWatcher.getKnownInteractionIds(parentComposite));
+    const parentIndexed = this.interactionIndex.get(parentComposite);
+    if (parentIndexed) {
+      for (const id of parentIndexed.keys()) parentIds.add(id);
+    }
+    for (const id of this.overlayOf(parentComposite).resolvedInteractions) {
+      parentIds.add(id);
+    }
+    if (parentIds.size > 0) {
+      this.interactionWatcher.seedKnownInteractions(childComposite, parentIds);
+    }
+  }
+
+  private lookupLiveChildSession(composite: string): { rt: AgentRuntime; s: Session } | null {
     const idx = composite.indexOf(":");
-    if (idx <= 0 || idx === composite.length - 1) return;
+    if (idx <= 0 || idx === composite.length - 1) return null;
     const rt = this.runtimes.get(composite.slice(0, idx));
     const s = rt?.childSessions.get(composite.slice(idx + 1));
-    if (!rt || !s || (s.status !== "running" && s.status !== "waiting_interaction")) return;
-    this.emitSessionNotification(rt, s, "progress", progress);
+    if (!rt || !s) return null;
+    return { rt, s };
+  }
+
+  private handleChecklistProgress(composite: string, progress: ChecklistProgressSnapshot): void {
+    if (!this.onSessionNotification || this.recentlyInterrupted.has(composite)) return;
+    const found = this.lookupLiveChildSession(composite);
+    if (!found) return;
+    const { rt, s } = found;
+    if (s.status !== "running" && s.status !== "waiting_interaction") return;
+    this.emitSessionNotification(rt, s, "progress", { progress });
+  }
+
+  private handleLiveInteraction(composite: string, notif: InteractionNotification): void {
+    if (!this.onSessionNotification || this.recentlyInterrupted.has(composite)) return;
+    const found = this.lookupLiveChildSession(composite);
+    if (!found) return;
+    const { rt, s } = found;
+    this.emitSessionNotification(rt, s, notif.eventType, {
+      eventId: `int:${composite}:${notif.interaction.id}`,
+      interactionId: notif.interaction.id,
+      interactionRole: notif.interaction.role,
+      blocking: notif.interaction.blocking !== false,
+      interactionTitle: notif.interaction.title,
+    });
+  }
+
+  private handleFallbackApproval(composite: string): void {
+    if (!this.onSessionNotification || this.recentlyInterrupted.has(composite)) return;
+    const found = this.lookupLiveChildSession(composite);
+    if (!found) return;
+    const { rt, s } = found;
+    if (s.status !== "waiting_interaction") return;
+    const turnSeq = this.turnSeqOf(composite);
+    this.emitSessionNotification(rt, s, "approval", {
+      turnKey: String(turnSeq),
+      eventId: `turn:${composite}:${turnSeq}:approval`,
+      blocking: true,
+    });
+  }
+
+  private handlePendingInteractionsChanged(composite: string): void {
+    const found = this.lookupLiveChildSession(composite);
+    if (!found) return;
+    this.broadcastSession(found.rt.id, found.s);
   }
 
   private emitSessionNotification(
     rt: AgentRuntime,
     s: Session,
     eventType: SessionPushEventType,
-    extra?: ChecklistProgressSnapshot,
+    extra?: {
+      progress?: ChecklistProgressSnapshot;
+      turnKey?: string;
+      eventId?: string;
+      interactionId?: string;
+      interactionRole?: string;
+      blocking?: boolean;
+      interactionTitle?: string;
+    },
   ): void {
     if (!this.onSessionNotification) return;
     const composite = this.composite(rt.id, s.id);
@@ -1294,6 +1416,11 @@ export class MultiAgentAapHub implements AapHandler {
     const title = s.title?.trim() || agentName;
     const activeWatchers = this.sessionWatchers.get(composite) ?? 0;
     const actor = this.resolveSessionActor(composite);
+    const turnKey = extra?.turnKey ?? String(this.turnSeqOf(composite));
+    const eventId =
+      extra?.eventId ??
+      (eventType === "progress" ? undefined : `turn:${composite}:${turnKey}:${eventType}`);
+    const progress = extra?.progress;
     try {
       this.onSessionNotification({
         eventType,
@@ -1302,12 +1429,18 @@ export class MultiAgentAapHub implements AapHandler {
         agentName,
         title,
         activeWatchers,
+        turnKey,
+        ...(eventId ? { eventId } : {}),
+        ...(extra?.interactionId ? { interactionId: extra.interactionId } : {}),
+        ...(extra?.interactionRole ? { interactionRole: extra.interactionRole } : {}),
+        ...(extra?.blocking !== undefined ? { blocking: extra.blocking } : {}),
+        ...(extra?.interactionTitle ? { interactionTitle: extra.interactionTitle } : {}),
         ...(actor ? { actorRole: actor.role, ...(actor.userId ? { actorUserId: actor.userId } : {}) } : {}),
-        ...(extra
+        ...(progress
           ? {
-              todoDone: extra.todoDone,
-              todoTotal: extra.todoTotal,
-              ...(extra.detail ? { detail: extra.detail } : {}),
+              todoDone: progress.todoDone,
+              todoTotal: progress.todoTotal,
+              ...(progress.detail ? { detail: progress.detail } : {}),
             }
           : {}),
       });
@@ -1320,18 +1453,35 @@ export class MultiAgentAapHub implements AapHandler {
     const before = rt.childSessions.get(s.id);
     rt.childSessions.set(s.id, s);
     const composite = this.composite(rt.id, s.id);
+    this.seedForkedInteractionHistory(rt.id, s.id, s.forked_from?.session_id);
     const wasActive = before?.status === "running" || before?.status === "waiting_interaction";
     const isActive = s.status === "running" || s.status === "waiting_interaction";
     if (isActive) {
       if (this.onSessionNotification && rt.process.handler) {
-        this.progressWatcher.track(composite, rt.id, s.id, rt.process.handler);
+        if ((this.sessionWatchers.get(composite) ?? 0) === 0) {
+          this.interactionWatcher.track(composite, rt.id, s.id, rt.process.handler);
+        }
+        this.progressWatcher.track(composite, rt.id, s.id, rt.process.handler, {
+          suppressInitialSnapshot: Boolean(opts?.fromSnapshot),
+        });
       }
     } else {
       this.progressWatcher.untrack(composite);
+      this.interactionWatcher.clearSession(composite);
     }
     if (!wasActive && isActive) {
-      // A brand-new turn started (via AA or native CLI) — clear any previous manual-interrupt marker.
+      // A brand-new turn started (via AA or native CLI) — bump turn sequence and clear any previous manual-interrupt guard.
+      const turnSeq = this.bumpTurnSeq(composite);
       this.lastInterruptedAtBySession.delete(composite);
+      this.recentlyInterrupted.delete(composite);
+      if (!opts?.fromSnapshot) {
+        this.emitSessionNotification(rt, s, "started", {
+          turnKey: String(turnSeq),
+          eventId: `turn:${composite}:${turnSeq}:started`,
+        });
+      }
+    } else if (s.status === "running" && before?.status === "waiting_interaction") {
+      this.interactionWatcher.onResumedRunning(composite);
     }
     const interruptedAt = this.recentlyInterrupted.get(composite);
     const wasRecentlyInterrupted = interruptedAt !== undefined && this.now() - interruptedAt < 15_000;
@@ -1346,18 +1496,28 @@ export class MultiAgentAapHub implements AapHandler {
       this.scheduleTurnEndRefresh(rt);
     }
     if (!opts?.fromSnapshot) {
+      const turnSeq = this.turnSeqOf(composite);
       if (s.status === "waiting_interaction" && before?.status !== "waiting_interaction") {
-        this.emitSessionNotification(rt, s, "approval");
+        this.interactionWatcher.onWaitingInteractionStatus(composite);
       } else if (wasActive && !isActive && wasRecentlyInterrupted) {
         // Cross-device manual interrupt: silently dismiss iOS Live Activity without sending alert banners.
-        this.emitSessionNotification(rt, s, "interrupted");
+        this.emitSessionNotification(rt, s, "interrupted", {
+          turnKey: String(turnSeq),
+          eventId: `turn:${composite}:${turnSeq}:interrupted`,
+        });
       } else if (s.status === "error" && before?.status !== "error") {
         if (!wasRecentlyInterrupted) {
-          this.emitSessionNotification(rt, s, "error");
+          this.emitSessionNotification(rt, s, "error", {
+            turnKey: String(turnSeq),
+            eventId: `turn:${composite}:${turnSeq}:error`,
+          });
         }
       } else if (wasActive && s.status === "idle") {
         if (!wasRecentlyInterrupted) {
-          this.emitSessionNotification(rt, s, "activity");
+          this.emitSessionNotification(rt, s, "activity", {
+            turnKey: String(turnSeq),
+            eventId: `turn:${composite}:${turnSeq}:activity`,
+          });
         }
       }
     }
@@ -1757,6 +1917,7 @@ export class MultiAgentAapHub implements AapHandler {
     const updatedAt = meta?.updated_at && meta.updated_at > s.updated_at ? meta.updated_at : s.updated_at;
     const actor = this.resolveSessionActor(composite);
     const lastInterruptedAt = this.lastInterruptedAtBySession.get(composite);
+    const pendingInteractions = this.interactionWatcher.getPending(composite);
     return {
       ...rest,
       id: composite,
@@ -1787,6 +1948,7 @@ export class MultiAgentAapHub implements AapHandler {
             }
           : {}),
         ...(lastInterruptedAt ? { [AA_EXT.lastInterruptedAt]: lastInterruptedAt } : {}),
+        ...(pendingInteractions.length > 0 ? { [AA_EXT.pendingInteractions]: pendingInteractions } : {}),
       },
     };
   }
@@ -2196,6 +2358,7 @@ export class MultiAgentAapHub implements AapHandler {
   ): WatchEvent | null {
     switch (ev.type) {
       case "snapshot":
+        this.interactionWatcher.observeWatchEvent(composite, ev);
         return { type: "snapshot", snapshot: this.mapSnapshot(agentId, composite, ev.snapshot, options) };
       case "session_upsert":
         return {
@@ -2213,6 +2376,7 @@ export class MultiAgentAapHub implements AapHandler {
         return { ...ev, item: this.mapItem(composite, ev.item) };
       case "interactions_upsert":
         this.indexInteractions(composite, ev.interactions);
+        this.interactionWatcher.observeWatchEvent(composite, ev);
         return ev;
       case "slot_summary_upsert":
         if (options?.slotKinds && !options.slotKinds.includes(ev.slot.kind)) return null;
@@ -2795,6 +2959,7 @@ export class MultiAgentAapHub implements AapHandler {
         resolvedForkProject && !pendingProject.preExistingProjectCwds.has(resolvedForkProject),
       );
       this.sessionFreshnessFloor.set(composite, createdNow);
+      this.seedForkedInteractionHistory(rt.id, forkedSession.id, childId);
       rt.aligned.add(forkedSession.id);
       rt.childSessions.set(forkedSession.id, forkedSession);
       this.persistChildSession(rt.id, forkedSession, false, { insertAt: "start", promoteAutoProject });
@@ -3025,6 +3190,8 @@ export class MultiAgentAapHub implements AapHandler {
     if (!passive) {
       this.activeWatchers++;
       this.sessionWatchers.set(composite, (this.sessionWatchers.get(composite) ?? 0) + 1);
+      // Pause hub-internal background interaction stream while an active user watchSession feeds observeWatchEvent.
+      this.interactionWatcher.setExternalWatchActive(composite, true);
       // the user is looking at it: not unread
       const meta = this.stateDb.getSessionMeta(composite);
       if (meta?.unread) {
@@ -3149,8 +3316,22 @@ export class MultiAgentAapHub implements AapHandler {
       if (!passive) {
         this.activeWatchers--;
         const n = (this.sessionWatchers.get(composite) ?? 1) - 1;
-        if (n <= 0) this.sessionWatchers.delete(composite);
-        else this.sessionWatchers.set(composite, n);
+        if (n <= 0) {
+          this.sessionWatchers.delete(composite);
+          this.interactionWatcher.setExternalWatchActive(composite, false);
+          const liveChild = rt.childSessions.get(childId);
+          if (
+            this.onSessionNotification &&
+            !this.disposed &&
+            rt.process.handler &&
+            liveChild &&
+            (liveChild.status === "running" || liveChild.status === "waiting_interaction")
+          ) {
+            this.interactionWatcher.track(composite, rt.id, childId, rt.process.handler);
+          }
+        } else {
+          this.sessionWatchers.set(composite, n);
+        }
         this.lastActivityAt = this.now();
       }
     }
@@ -3306,6 +3487,7 @@ export class MultiAgentAapHub implements AapHandler {
           kind: "interaction",
           extra: { interaction_id: params.interaction_id, action_id: params.action_id, ...(itemId ? { item_id: itemId } : {}) },
         });
+        this.interactionWatcher.markResolved(params.session_id, params.interaction_id);
         const cached = rt.childSessions.get(childId);
         if (cached) this.broadcastSession(rt.id, cached);
       }

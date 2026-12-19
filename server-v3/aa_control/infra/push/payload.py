@@ -13,15 +13,19 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote
 
+from aa_control.core.live_activity_merge import normalize_phase, to_apns_session_item
 from aa_control.core.push import (
     DEFAULT_NORMAL_TITLES,
     ENCRYPTED_LIVE_ACTIVITY_TITLE,
     ENCRYPTED_PUSH_TITLE,
     GENERIC_ENCRYPTED_ALERTS,
     HIGH_PRIORITY_EVENTS,
+    LIVE_ACTIVITY_ONLY_EVENTS,
     LIVE_ACTIVITY_SILENT_SOUND,
+    LIVE_ACTIVITY_STALE_AFTER_SECONDS,
     PUSH_PAYLOAD_VERSION,
     PUSH_TTL_SECONDS,
+    sanitize_encrypted_event_id,
 )
 from aa_control.infra.push.base import PushDeliveryEnvelope
 
@@ -46,20 +50,44 @@ class PushNotice:
     thread_id: str
     agent_id: str | None = None
     device_color: str | None = None
+    event_id: str | None = None
+    interaction_id: str | None = None
+    interaction_role: str | None = None
+    blocking: bool | None = None
+    silent: bool = False
+    todo_done: int | None = None
+    todo_total: int | None = None
+    detail: str | None = None
 
 
 def _short_hash(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
 
 
+def _interruption_level(event_type: str) -> str:
+    if event_type in HIGH_PRIORITY_EVENTS:
+        return "time-sensitive"
+    if event_type == "question":
+        return "passive"
+    return "active"
+
+
 def build_notice(envelope: PushDeliveryEnvelope) -> PushNotice:
     event_type = envelope.event_type
     high_priority = event_type in HIGH_PRIORITY_EVENTS
     ttl_seconds = PUSH_TTL_SECONDS.get(event_type, DEFAULT_TTL_SECONDS)
+    # Non-blocking questions are silent by default unless explicitly opted into sound (`silent=False`).
+    silent = (event_type == "question") if envelope.silent is None else bool(envelope.silent)
 
     device_color = (envelope.device_color or "").strip() or None
     if envelope.encrypted_device:
         body = GENERIC_ENCRYPTED_ALERTS.get(event_type, FALLBACK_ENCRYPTED_ALERT)
+        safe_event_id = sanitize_encrypted_event_id(envelope.device_id, envelope.event_id)
+        collapse_key = (
+            f"aa-ev-{_short_hash(safe_event_id)}"
+            if safe_event_id
+            else f"aa-{event_type}-{_short_hash(envelope.device_id)}"
+        )
         return PushNotice(
             title=ENCRYPTED_PUSH_TITLE,
             body=body,
@@ -69,11 +97,18 @@ def build_notice(envelope: PushDeliveryEnvelope) -> PushNotice:
             encrypted_device=True,
             high_priority=high_priority,
             ttl_seconds=ttl_seconds,
-            # Generic notices are interchangeable: keep only the latest per device + event type.
-            collapse_key=f"aa-{event_type}-{_short_hash(envelope.device_id)}",
+            collapse_key=collapse_key,
             thread_id=f"device:{envelope.device_id}",
             agent_id=None,
             device_color=device_color,
+            event_id=safe_event_id,
+            interaction_id=None,
+            interaction_role=None,
+            blocking=None,
+            silent=silent,
+            todo_done=None,
+            todo_total=None,
+            detail=None,
         )
 
     default_title = DEFAULT_NORMAL_TITLES.get(event_type, FALLBACK_TITLE)
@@ -81,9 +116,19 @@ def build_notice(envelope: PushDeliveryEnvelope) -> PushNotice:
     body = (envelope.body or "").strip() or None
     session_id = envelope.session_id or None
     agent_id = (envelope.agent_id or "").strip() or None
+    event_id = (envelope.event_id or "").strip() or None
+    interaction_id = (envelope.interaction_id or "").strip() or None
+    interaction_role = (envelope.interaction_role or "").strip() or None
+    blocking = envelope.blocking
+    todo_done = envelope.todo_done
+    todo_total = envelope.todo_total
+    detail = (envelope.detail or "").strip() or None
+
     collapse_key: str | None = None
-    if event_type == "activity":
-        # Progress updates for the same session replace each other; approvals and errors stack.
+    if event_id is not None:
+        collapse_key = f"aa-ev-{_short_hash(event_id)}"
+    elif event_type == "activity":
+        # Progress/completion updates for the same session replace each other; approvals and errors stack.
         collapse_key = f"aa-activity-{_short_hash(session_id or envelope.device_id)}"
     thread_id = f"session:{session_id}" if session_id else f"device:{envelope.device_id}"
     return PushNotice(
@@ -99,6 +144,14 @@ def build_notice(envelope: PushDeliveryEnvelope) -> PushNotice:
         thread_id=thread_id,
         agent_id=agent_id,
         device_color=device_color,
+        event_id=event_id,
+        interaction_id=interaction_id,
+        interaction_role=interaction_role,
+        blocking=blocking,
+        silent=silent,
+        todo_done=todo_done,
+        todo_total=todo_total,
+        detail=detail,
     )
 
 
@@ -115,6 +168,21 @@ def _custom_data(notice: PushNotice) -> dict[str, Any]:
         data["agent_id"] = notice.agent_id
     if notice.device_color is not None:
         data["device_color"] = notice.device_color
+    if notice.event_id is not None:
+        data["event_id"] = notice.event_id
+    if not notice.encrypted_device:
+        if notice.interaction_id is not None:
+            data["interaction_id"] = notice.interaction_id
+        if notice.interaction_role is not None:
+            data["interaction_role"] = notice.interaction_role
+        if notice.blocking is not None:
+            data["blocking"] = notice.blocking
+        if notice.todo_done is not None:
+            data["todo_done"] = notice.todo_done
+        if notice.todo_total is not None:
+            data["todo_total"] = notice.todo_total
+        if notice.detail is not None:
+            data["detail"] = notice.detail
     return data
 
 
@@ -124,8 +192,9 @@ def build_apns_payload(notice: PushNotice) -> dict[str, Any]:
         alert["body"] = notice.body
     aps: dict[str, Any] = {
         "alert": alert,
-        "sound": "default",
+        "sound": LIVE_ACTIVITY_SILENT_SOUND if notice.silent else "default",
         "thread-id": notice.thread_id,
+        "interruption-level": _interruption_level(notice.event_type),
     }
     if notice.agent_id is not None or notice.device_color is not None:
         # Allows iOS UNNotificationServiceExtension to attach the sidebar-matching Agent + device color icon.
@@ -143,6 +212,84 @@ def _truncate_live_activity_text(raw: str, limit: int) -> str:
     return cleaned[: max(1, limit - 1)] + "…"
 
 
+def _sanitize_live_activity_attributes(
+    raw_attrs: dict[str, Any],
+    *,
+    fallback_device_id: str,
+    fallback_device_name: str,
+    fallback_started_at: float,
+    is_encrypted: bool,
+) -> dict[str, Any]:
+    eff_enc = is_encrypted or bool(raw_attrs.get("encrypted"))
+    device_id = str(raw_attrs.get("device_id") or fallback_device_id)
+    device_name = _truncate_live_activity_text(
+        str(raw_attrs.get("device_name") or fallback_device_name or "工作设备"),
+        40,
+    )
+    device_color = raw_attrs.get("device_color")
+    started_at = float(raw_attrs.get("started_at_epoch") or fallback_started_at or 0.0)
+    if eff_enc:
+        return {
+            "device_id": device_id,
+            "device_name": device_name,
+            "device_color": device_color,
+            "session_id": None,
+            "agent_id": None,
+            "agent_name": None,
+            "encrypted": True,
+            "started_at_epoch": started_at,
+        }
+    return {
+        "device_id": device_id,
+        "device_name": device_name,
+        "device_color": device_color,
+        "session_id": raw_attrs.get("session_id"),
+        "agent_id": raw_attrs.get("agent_id"),
+        "agent_name": raw_attrs.get("agent_name"),
+        "encrypted": False,
+        "started_at_epoch": started_at,
+    }
+
+
+def _sanitize_live_activity_alert_focus(
+    raw_focus: dict[str, Any],
+    *,
+    fallback_device_id: str,
+    is_encrypted: bool,
+) -> dict[str, Any]:
+    eff_enc = is_encrypted or bool(raw_focus.get("encrypted"))
+    event_type = str(raw_focus.get("event_type") or "approval")
+    if eff_enc:
+        return {
+            "device_id": str(raw_focus.get("device_id") or fallback_device_id),
+            "session_id": None,
+            "event_type": event_type,
+            "title": ENCRYPTED_LIVE_ACTIVITY_TITLE,
+            "detail": None,
+            "encrypted": True,
+        }
+    raw_title = str(raw_focus.get("title") or "").strip()
+    raw_detail = str(raw_focus.get("detail") or "").strip()
+    return {
+        "device_id": str(raw_focus.get("device_id") or fallback_device_id),
+        "session_id": raw_focus.get("session_id"),
+        "event_type": event_type,
+        "title": _truncate_live_activity_text(raw_title or DEFAULT_NORMAL_TITLES.get(event_type, FALLBACK_TITLE), 80),
+        "detail": _truncate_live_activity_text(raw_detail, 100) if raw_detail else None,
+        "encrypted": False,
+    }
+
+
+def _default_relevance_score(event_type: str, phase: str) -> float:
+    if event_type == "approval" or phase == "waiting_approval":
+        return 100.0
+    if event_type == "question" or phase == "waiting_question":
+        return 75.0
+    if event_type == "error" or phase == "error":
+        return 90.0
+    return 50.0
+
+
 def build_apns_live_activity_payload(
     envelope: PushDeliveryEnvelope,
     *,
@@ -150,6 +297,7 @@ def build_apns_live_activity_payload(
 ) -> dict[str, Any]:
     """Build an APNs `apns-push-type: liveactivity` payload matching iOS `SessionActivityState` 1:1.
 
+    Supports `"start"` (iOS 17.2+ Push-to-Start), `"update"` (single- or multi-session), and `"end"`.
     Hard privacy invariant: when `envelope.encrypted_device` is True, never reads session title,
     body, agent info, or todo progress — emits generic content-free constants only.
     """
@@ -158,12 +306,16 @@ def build_apns_live_activity_payload(
     event_type = envelope.event_type
     is_encrypted = envelope.encrypted_device or bool(la.get("encrypted"))
 
-    if event_type == "progress":
+    if event_type in ("started", "progress"):
         phase = "running"
         apns_event = "update"
         dismissal_date: int | None = None
     elif event_type == "approval":
         phase = "waiting_approval"
+        apns_event = "update"
+        dismissal_date = None
+    elif event_type == "question":
+        phase = "waiting_question"
         apns_event = "update"
         dismissal_date = None
     elif event_type == "interrupted":
@@ -180,8 +332,15 @@ def build_apns_live_activity_payload(
         apns_event = "end"
         dismissal_date = ts + LIVE_ACTIVITY_DISMISS_AFTER_SECONDS
 
+    phase_override = la.get("phase_override")
+    if isinstance(phase_override, str) and phase_override.strip():
+        phase = normalize_phase(phase_override)
+
     apns_event_override = la.get("apns_event_override")
-    if apns_event_override == "update":
+    if apns_event_override == "start":
+        apns_event = "start"
+        dismissal_date = None
+    elif apns_event_override == "update":
         apns_event = "update"
         dismissal_date = None
     elif apns_event_override == "end":
@@ -213,23 +372,25 @@ def build_apns_live_activity_payload(
         raw_la_detail = str(la.get("detail") or "").strip()
         raw_body = (envelope.body or "").strip()
 
-        if event_type == "interrupted":
+        if event_type == "interrupted" and apns_event == "end":
             todo_done = 0
             todo_total = 0
             detail_text = None
-        elif event_type == "progress":
+        elif event_type in ("started", "progress") or (apns_event == "update" and phase == "running"):
             if todo_total > 0 and todo_done > todo_total:
                 todo_done = todo_total
-            raw_progress_detail = raw_la_detail or raw_body
+            raw_progress_detail = raw_la_detail or (raw_body if event_type == "progress" else "")
             detail_text = _truncate_live_activity_text(raw_progress_detail, 100) if raw_progress_detail else None
         else:
             if phase == "completed" and todo_total > 0:
                 todo_done = todo_total
-            raw_detail = raw_body or raw_la_detail
+            raw_detail = raw_la_detail or raw_body
             if raw_detail:
                 detail_text = _truncate_live_activity_text(raw_detail, 100)
             elif phase == "waiting_approval":
                 detail_text = "Agent 等待你的确认 · 轻点前往审批"
+            elif phase == "waiting_question":
+                detail_text = "Agent 有个问题 · 轻点查看并回复"
             elif phase == "error":
                 detail_text = "执行出错 · 轻点查看详情"
             elif todo_total > 0:
@@ -248,18 +409,73 @@ def build_apns_live_activity_payload(
             "encrypted": False,
         }
 
+    # Optional multi-session rows + overflow count (strictly per-row E2EE sanitized).
+    raw_sessions = la.get("sessions")
+    if isinstance(raw_sessions, list):
+        is_multi_row = len(raw_sessions) > 1
+        sanitized_rows = []
+        for row in raw_sessions[:3]:
+            if not isinstance(row, dict):
+                continue
+            if is_encrypted or bool(row.get("encrypted")):
+                row = {**row, "encrypted": True}
+            sanitized_rows.append(to_apns_session_item(row, compact=is_multi_row))
+        content_state["sessions"] = sanitized_rows
+        total_active = la.get("total_active_count")
+        content_state["total_active_count"] = (
+            max(len(sanitized_rows), int(total_active))
+            if isinstance(total_active, int)
+            else len(sanitized_rows)
+        )
+
+    raw_focus = la.get("alert_focus")
+    if isinstance(raw_focus, dict) and raw_focus:
+        content_state["alert_focus"] = _sanitize_live_activity_alert_focus(
+            raw_focus,
+            fallback_device_id=envelope.device_id,
+            is_encrypted=is_encrypted,
+        )
+
     aps: dict[str, Any] = {
         "timestamp": ts,
         "event": apns_event,
         "content-state": content_state,
     }
-    if apns_event == "update":
+    if apns_event == "start":
+        aps["attributes-type"] = "SessionActivityAttributes"
+        raw_attrs = la.get("attributes") if isinstance(la.get("attributes"), dict) else {}
+        aps["attributes"] = _sanitize_live_activity_attributes(
+            raw_attrs,
+            fallback_device_id=envelope.device_id,
+            fallback_device_name=str(la.get("device_name") or ""),
+            fallback_started_at=started_at or float(ts),
+            is_encrypted=is_encrypted,
+        )
+        aps["stale-date"] = ts + LIVE_ACTIVITY_STALE_AFTER_SECONDS
+        raw_rel = la.get("relevance_score")
+        aps["relevance-score"] = (
+            float(raw_rel)
+            if isinstance(raw_rel, (int, float))
+            else _default_relevance_score(event_type, phase)
+        )
+    elif apns_event == "update":
+        if isinstance(raw_sessions, list) or la.get("stale_date_enabled"):
+            aps["stale-date"] = ts + LIVE_ACTIVITY_STALE_AFTER_SECONDS
+            raw_rel = la.get("relevance_score")
+            aps["relevance-score"] = (
+                float(raw_rel)
+                if isinstance(raw_rel, (int, float))
+                else _default_relevance_score(event_type, phase)
+            )
+
+    if apns_event in ("start", "update"):
         raw_alert = la.get("alert")
         if isinstance(raw_alert, dict) and raw_alert:
             raw_sound = str(raw_alert.get("sound") or "").strip()
             if is_encrypted:
-                # Hard E2EE redline: encrypted devices never expand on progress and never emit plaintext in `aps.alert`.
-                if event_type != "progress":
+                # Hard E2EE redline: encrypted devices never expand on started/progress/interrupted
+                # and never emit plaintext in `aps.alert`.
+                if event_type not in LIVE_ACTIVITY_ONLY_EVENTS:
                     aps["alert"] = {
                         "title": ENCRYPTED_PUSH_TITLE,
                         "body": GENERIC_ENCRYPTED_ALERTS.get(event_type, FALLBACK_ENCRYPTED_ALERT),
@@ -306,7 +522,9 @@ def build_jpush_payload(
     if platform not in ("android", "ios"):
         raise ValueError(f"JPush supports 'android' and 'ios' platforms, got {platform!r}")
 
-    extras = {f"aa_{key}": value for key, value in _custom_data(notice).items()}
+    extras: dict[str, Any] = {f"aa_{key}": value for key, value in _custom_data(notice).items()}
+    if notice.silent:
+        extras["aa_silent"] = "1"
     ttl = max(0, min(JPUSH_MAX_TTL_SECONDS, notice.ttl_seconds))
     options: dict[str, Any] = {
         "time_to_live": ttl,
@@ -314,11 +532,12 @@ def build_jpush_payload(
     }
 
     if platform == "android":
+        use_high = notice.high_priority and notice.event_type != "question"
         android_notification: dict[str, Any] = {
             "alert": notice.body or notice.title,
             "title": notice.title,
-            "channel_id": android_channel_high if notice.high_priority else android_channel_default,
-            "priority": 1 if notice.high_priority else 0,
+            "channel_id": android_channel_high if use_high else android_channel_default,
+            "priority": 1 if use_high else 0,
             "extras": extras,
         }
         if classification is not None:
@@ -332,10 +551,10 @@ def build_jpush_payload(
             ios_alert["body"] = notice.body
         ios_notification: dict[str, Any] = {
             "alert": ios_alert,
-            "sound": "default",
+            "sound": LIVE_ACTIVITY_SILENT_SOUND if notice.silent else "default",
             "badge": "+1",
             "thread-id": notice.thread_id,
-            "interruption-level": "time-sensitive" if notice.high_priority else "active",
+            "interruption-level": _interruption_level(notice.event_type),
             "extras": extras,
         }
         if notice.agent_id is not None or notice.device_color is not None:
@@ -361,15 +580,24 @@ def _web_push_url(notice: PushNotice) -> str:
 
 def build_web_push_payload(notice: PushNotice) -> dict[str, Any]:
     """Build the JSON payload delivered to the Web/PWA Service Worker."""
+    tag = (
+        f"aa-ev-{notice.event_id}"
+        if notice.event_id is not None
+        else (notice.collapse_key or f"aa-{notice.event_type}-{_short_hash(notice.thread_id)}")
+    )
     payload: dict[str, Any] = {
         "v": PUSH_PAYLOAD_VERSION,
         "title": notice.title,
         "event_type": notice.event_type,
         "device_id": notice.device_id,
         "encrypted": notice.encrypted_device,
-        "tag": notice.collapse_key or f"aa-{notice.event_type}-{_short_hash(notice.thread_id)}",
+        "tag": tag,
         "url": _web_push_url(notice),
     }
+    if notice.event_id is not None:
+        payload["event_id"] = notice.event_id
+    if notice.silent:
+        payload["silent"] = True
     if notice.body is not None:
         payload["body"] = notice.body
     if notice.session_id is not None:

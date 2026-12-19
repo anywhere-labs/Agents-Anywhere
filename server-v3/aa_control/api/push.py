@@ -11,6 +11,7 @@ from aa_control.core.models import (
     DeleteWebPushSubscriptionResponse,
     PushConfigResponse,
     PushPreferencesResponse,
+    PutLiveActivityStartTokenRequest,
     PutLiveActivityTokenRequest,
     PutLiveActivityTokenResponse,
     PutMobilePushTokenRequest,
@@ -37,6 +38,7 @@ async def get_push_config(
         web_push_enabled=bool(push.vapid_public_key),
         vapid_public_key=push.vapid_public_key,
         apns_live_activity_enabled=push.apns_live_activity_enabled,
+        apns_live_activity_push_to_start_enabled=push.apns_live_activity_enabled,
     )
 
 
@@ -45,9 +47,8 @@ async def get_push_preferences(
     user: Annotated[UserView, Depends(current_user)],
     push: Annotated[PushService, Depends(get_push_service)],
 ) -> PushPreferencesResponse:
-    """Return synced notification preferences for this user (e.g., whether collaborator/shared activity notifies)."""
-    enabled = await push.get_preferences(user_id=user.id)
-    return PushPreferencesResponse(notify_shared_activity=enabled)
+    """Return synced notification preferences for this user (shared activity, categories, sound)."""
+    return await push.get_preferences(user_id=user.id)
 
 
 @router.put("/preferences", response_model=PushPreferencesResponse)
@@ -56,12 +57,8 @@ async def put_push_preferences(
     user: Annotated[UserView, Depends(current_user)],
     push: Annotated[PushService, Depends(get_push_service)],
 ) -> PushPreferencesResponse:
-    """Update synced notification preferences for this user."""
-    enabled = await push.set_preferences(
-        user_id=user.id,
-        notify_shared_activity=bool(body.notify_shared_activity),
-    )
-    return PushPreferencesResponse(notify_shared_activity=enabled)
+    """Update synced notification preferences for this user (supports partial updates and syncs active Live Activities)."""
+    return await push.set_preferences(user_id=user.id, req=body)
 
 
 @router.get("/vapid-public-key", response_model=WebPushVapidKeyResponse)
@@ -112,7 +109,7 @@ async def delete_mobile_push_token(
     push: Annotated[PushService, Depends(get_push_service)],
     client_id: str = Query(..., min_length=1, max_length=128),
 ) -> DeleteMobilePushTokenResponse:
-    """Remove a native Android / iOS push token for this client (e.g. on sign-out or opt-out)."""
+    """Remove a native Android / iOS push token for this client (also cleans up Push-to-Start token)."""
     removed = await push.unregister_mobile_push_token(user_id=user.id, client_id=client_id)
     return DeleteMobilePushTokenResponse(removed=removed)
 
@@ -133,7 +130,38 @@ async def delete_live_activity_token(
     user: Annotated[UserView, Depends(current_user)],
     push: Annotated[PushService, Depends(get_push_service)],
     activity_id: str = Query(..., min_length=1, max_length=128),
+    dismissed: bool = Query(default=False),
+    device_id: str | None = Query(default=None, max_length=128),
+    session_id: str | None = Query(default=None, max_length=256),
 ) -> DeleteLiveActivityTokenResponse:
-    """Remove an ephemeral iOS Live Activity APNs update token when the activity ends."""
-    removed = await push.unregister_live_activity_token(user_id=user.id, activity_id=activity_id)
+    """Remove an ephemeral iOS Live Activity APNs update token when the activity ends or is manually dismissed."""
+    removed = await push.unregister_live_activity_token(
+        user_id=user.id,
+        activity_id=activity_id,
+        dismissed=dismissed,
+        device_id=device_id,
+        session_id=session_id,
+    )
+    return DeleteLiveActivityTokenResponse(removed=removed)
+
+
+@router.put("/live-activity-start-token", response_model=PutLiveActivityTokenResponse)
+async def put_live_activity_start_token(
+    body: PutLiveActivityStartTokenRequest,
+    user: Annotated[UserView, Depends(current_user)],
+    push: Annotated[PushService, Depends(get_push_service)],
+) -> PutLiveActivityTokenResponse:
+    """Register or update an iOS 17.2+ Live Activity APNs Push-to-Start token for background island startup."""
+    ttl_seconds = await push.register_live_activity_start_token(user_id=user.id, req=body)
+    return PutLiveActivityTokenResponse(ttl_seconds=ttl_seconds)
+
+
+@router.delete("/live-activity-start-token", response_model=DeleteLiveActivityTokenResponse)
+async def delete_live_activity_start_token(
+    user: Annotated[UserView, Depends(current_user)],
+    push: Annotated[PushService, Depends(get_push_service)],
+    client_id: str = Query(..., min_length=1, max_length=128),
+) -> DeleteLiveActivityTokenResponse:
+    """Remove an iOS 17.2+ Live Activity Push-to-Start token (e.g. on sign-out or opt-out)."""
+    removed = await push.unregister_live_activity_start_token(user_id=user.id, client_id=client_id)
     return DeleteLiveActivityTokenResponse(removed=removed)
