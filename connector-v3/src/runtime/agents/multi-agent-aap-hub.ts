@@ -304,6 +304,8 @@ interface AgentRuntime {
   id: string;
   process: AgentProcess;
   startPromise: Promise<void> | null;
+  startGeneration: number;
+  startDshAutoStart: boolean | null;
   lastDescriptor: AgentDescriptor | null;
   /** The child's own sessions, by child session id. */
   childSessions: Map<string, Session>;
@@ -533,6 +535,7 @@ export class MultiAgentAapHub implements AapHandler {
     await Promise.all(
       [...this.runtimes.values()].map(async (rt) => {
         this.cancelDshReconnect(rt);
+        this.invalidateInFlightStart(rt);
         if (rt.turnEndTimer) clearTimeout(rt.turnEndTimer);
         rt.turnEndTimer = null;
         rt.watchAbort?.abort();
@@ -599,6 +602,8 @@ export class MultiAgentAapHub implements AapHandler {
       id: agentId,
       process,
       startPromise: null,
+      startGeneration: 0,
+      startDshAutoStart: null,
       lastDescriptor: null,
       childSessions: new Map(),
       aligned: new Set(),
@@ -820,6 +825,12 @@ export class MultiAgentAapHub implements AapHandler {
     }
   }
 
+  private invalidateInFlightStart(rt: AgentRuntime): void {
+    rt.startGeneration += 1;
+    rt.startPromise = null;
+    rt.startDshAutoStart = null;
+  }
+
   private scheduleDshAutoReconnect(rt: AgentRuntime): void {
     this.cancelDshReconnect(rt);
     if (this.dshReconnectBackoffMs.length === 0) return;
@@ -842,10 +853,12 @@ export class MultiAgentAapHub implements AapHandler {
         }
         void this.startAgent(rt, { dshAutoStart: false }).then(
           () => {
-            this.log("info", "DSH auto-reconnected after transient disconnect", {
-              agent_id: rt.id,
-              attempt: attemptIdx + 1,
-            });
+            if (!this.disposed && rt.reconnectGeneration === gen && this.runtimes.get(rt.id) === rt) {
+              this.log("info", "DSH auto-reconnected after transient disconnect", {
+                agent_id: rt.id,
+                attempt: attemptIdx + 1,
+              });
+            }
           },
           () => {
             if (
@@ -854,7 +867,8 @@ export class MultiAgentAapHub implements AapHandler {
               rt.reconnectGeneration === gen &&
               this.runtimes.get(rt.id) === rt &&
               this.isEnabled(rt.id) &&
-              rt.process.status !== "running"
+              rt.process.status !== "running" &&
+              rt.startPromise === null
             ) {
               scheduleAttempt(attemptIdx + 1);
             }
@@ -918,11 +932,32 @@ export class MultiAgentAapHub implements AapHandler {
 
   private startAgent(rt: AgentRuntime, options?: { dshAutoStart?: boolean }): Promise<void> {
     if (rt.process.status === "running") return Promise.resolve();
-    if (rt.startPromise) return rt.startPromise;
+    const wantsDshAutoStart = options?.dshAutoStart !== false;
+    const supersedingBackgroundReconnect =
+      rt.startPromise !== null && rt.startDshAutoStart === false && wantsDshAutoStart;
+    if (rt.startPromise && !supersedingBackgroundReconnect) return rt.startPromise;
+    if (wantsDshAutoStart) {
+      this.cancelDshReconnect(rt);
+    }
+    const gen = ++rt.startGeneration;
+    rt.startDshAutoStart = wantsDshAutoStart;
+    const isCurrentStart = (): boolean =>
+      !this.disposed &&
+      this.runtimes.get(rt.id) === rt &&
+      rt.startGeneration === gen &&
+      this.isEnabled(rt.id);
+
     const promise = (async () => {
+      if (supersedingBackgroundReconnect) {
+        // Abort any in-flight `dshAutoStart: false` process startup before launching freshly with `dshAutoStart: true`.
+        await rt.process.stop().catch(noop);
+        if (!isCurrentStart()) {
+          throw new AapError("cancelled", `Agent ${rt.id} was disabled, superseded, or disposed while starting`);
+        }
+      }
       const resolved = await this.resolveSpec(rt.id);
-      if (this.disposed || !this.isEnabled(rt.id)) {
-        throw new AapError("cancelled", `Agent ${rt.id} was disabled or disposed while starting`);
+      if (!isCurrentStart()) {
+        throw new AapError("cancelled", `Agent ${rt.id} was disabled, superseded, or disposed while starting`);
       }
       if (!resolved.ok) {
         rt.process.fail(resolved.error);
@@ -937,14 +972,28 @@ export class MultiAgentAapHub implements AapHandler {
       // each AAP adapter owns its own live probing/caching so stale session values never poison startup.
       await rt.process.start(
         resolved.spec,
-        options?.dshAutoStart !== undefined ? { dshAutoStart: options.dshAutoStart } : undefined,
+        options?.dshAutoStart !== undefined
+          ? { dshAutoStart: options.dshAutoStart }
+          : resolved.spec.native === "dsh"
+            ? { dshAutoStart: true }
+            : undefined,
       );
+      if (this.disposed || this.runtimes.get(rt.id) !== rt || !this.isEnabled(rt.id)) {
+        await rt.process.stop().catch(noop);
+        throw new AapError("cancelled", `Agent ${rt.id} was disabled or disposed while starting`);
+      }
+      if (rt.startGeneration !== gen) {
+        throw new AapError("cancelled", `Agent ${rt.id} start was superseded while starting`);
+      }
       const liveAgyDir = this.effectiveAgyAppDataDir(rt.id);
       if (liveAgyDir) {
         rt.process.setCreateAppDataDir(liveAgyDir);
       }
     })().finally(() => {
-      if (rt.startPromise === promise) rt.startPromise = null;
+      if (rt.startPromise === promise) {
+        rt.startPromise = null;
+        rt.startDshAutoStart = null;
+      }
     });
     rt.startPromise = promise;
     return promise;
@@ -1093,6 +1142,7 @@ export class MultiAgentAapHub implements AapHandler {
     this.log("info", "idle: stopping agent processes", { idle_seconds: seconds });
     for (const rt of this.runtimes.values()) {
       this.cancelDshReconnect(rt);
+      this.invalidateInFlightStart(rt);
     }
     for (const rt of running) {
       void rt.process.stop().catch(noop);
@@ -1113,6 +1163,7 @@ export class MultiAgentAapHub implements AapHandler {
   // ── Process events ─────────────────────────────────────────────────────────────────────────────────────────────
 
   private onProcessChange(rt: AgentRuntime, p: AgentProcess, previous: AgentProcessStatus): void {
+    if (this.runtimes.get(rt.id) !== rt) return;
     if (p.status === "running" && previous !== "running") {
       this.cancelDshReconnect(rt);
       this.onProcessReady(rt);
@@ -1155,6 +1206,7 @@ export class MultiAgentAapHub implements AapHandler {
       if (!handler) return;
       try {
         const { agents } = await handler.getAgents({}, {});
+        if (this.disposed || this.runtimes.get(rt.id) !== rt) return;
         const own = agents.find((a) => a.id === rt.id) ?? agents[0];
         if (own) {
           rt.lastDescriptor = { ...own, id: rt.id };
@@ -1164,6 +1216,7 @@ export class MultiAgentAapHub implements AapHandler {
       } catch (err) {
         this.log("warn", "could not read agent descriptor", { agent_id: rt.id, error: errMessage(err) });
       }
+      if (this.disposed || this.runtimes.get(rt.id) !== rt) return;
       await this.refreshRuntime(rt, { force: true }).catch((err) =>
         this.log("warn", "initial session refresh failed", { agent_id: rt.id, error: errMessage(err) }),
       );
@@ -1569,11 +1622,10 @@ export class MultiAgentAapHub implements AapHandler {
     const known = this.stateDb.listSessionsMeta({ agentId });
     if (rt) {
       this.cancelDshReconnect(rt);
-      rt.watchAbort?.abort();
-      if (rt.turnEndTimer) clearTimeout(rt.turnEndTimer);
-      rt.turnEndTimer = null;
-      await rt.process.stop().catch(noop);
+      this.invalidateInFlightStart(rt);
       this.runtimes.delete(agentId);
+      this.onProcessDown(rt);
+      await rt.process.stop().catch(noop);
     }
     this.cacheDb.deleteAgentCachedSessions(agentId);
     for (const meta of known) {
@@ -1602,9 +1654,13 @@ export class MultiAgentAapHub implements AapHandler {
     if (!this.isEnabled(agentId)) throw new AapError("invalid_argument", `Agent ${agentId} is not enabled`);
     const rt = this.runtimeFor(agentId);
     this.cancelDshReconnect(rt);
+    this.invalidateInFlightStart(rt);
     this.lastActivityAt = this.now();
     this.sleeping = false;
     await rt.process.stop();
+    if (this.disposed || this.runtimes.get(agentId) !== rt || !this.isEnabled(agentId)) {
+      return this.runtimeInfo(agentId);
+    }
     this.cacheDb.invalidateAgentCaps(agentId);
     this.lastCapsJson.delete(agentId);
     await this.startAgent(rt).catch(noop);

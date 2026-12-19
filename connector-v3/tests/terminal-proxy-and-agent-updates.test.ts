@@ -18,6 +18,7 @@ import {
 } from "../src/runtime/agents/agent-catalog.js";
 import {
   appendPathDirsEnv,
+  buildAgentUpdateSourceFingerprint,
   buildCodexDaemonStopCommand,
   buildExternalNodeManagerUpgradeCommand,
   checkAgentUpdate,
@@ -30,6 +31,7 @@ import {
   isWindowsFileLockOutput,
   parseGitHubAtomLatestSemver,
   prepareInstallCommandForPlatform,
+  prependPathDirsEnv,
   resolveAgentUpdatePlan,
   resolveInstallOrigin,
   runAgentUpdatePlan,
@@ -227,6 +229,7 @@ test("agent-updater semver parsing, GitHub atom filtering, origin detection, and
       { id: "npm", command: "npm install -g @openai/codex", available: true },
     ],
     realpathFn: () => "/Users/me/.nvm/versions/node/v22/lib/node_modules/@openai/codex/bin/codex.js",
+    hasExecutableFn: (name) => name === "npm",
   });
   assert.equal(codexNpmPlan?.method, "npm");
   assert.equal(codexNpmPlan?.command, "npm install -g @openai/codex@latest");
@@ -279,6 +282,7 @@ test("agent-updater semver parsing, GitHub atom filtering, origin detection, and
       { id: "npm", command: "npm install -g --ignore-scripts @earendil-works/pi-coding-agent", available: true },
     ],
     realpathFn: () => "/Users/me/.nvm/versions/node/v22/lib/node_modules/@earendil-works/pi-coding-agent/dist/cli.js",
+    hasExecutableFn: (name) => name === "npm",
   });
   assert.equal(piNpmPlan?.method, "npm");
   assert.equal(piNpmPlan?.command, "npm install -g --ignore-scripts @earendil-works/pi-coding-agent@latest");
@@ -562,7 +566,7 @@ test("AgentsService uses serviceProxy for install/update, caches check_updates f
     assert.equal(upd.restarted, true);
     assert.equal(restartedCount, 1);
     assert.equal(notifiedCount - notifiedBeforeUpdate, 1);
-    assert.equal(runnerCalls[1]!.cmd, "npm install -g @openai/codex@latest");
+    assert.match(runnerCalls[1]!.cmd, /^(?:'[^']*\/npm'|npm) install -g @openai\/codex@latest$/);
     assert.equal(runnerCalls[1]!.env?.HTTP_PROXY, "http://127.0.0.1:9090");
 
     // 6. Next check reflects up_to_date because update invalidated the cache
@@ -701,6 +705,7 @@ test("Windows agent install/update safely quotes scoped npm packages, uses .cmd 
     catalog: AGENT_CATALOG,
     ccSwitch: { currentId: () => null } as unknown as CcSwitchStore,
     platform: "windows",
+    env: { PATH: "" },
     windowsUpdateSettleMs: 0,
     windowsUpdateRetryDelayMs: 0,
     installRunner: async (cmd) => {
@@ -764,6 +769,7 @@ test("Windows agent install/update safely quotes scoped npm packages, uses .cmd 
       catalog: AGENT_CATALOG,
       ccSwitch: { currentId: () => null } as unknown as CcSwitchStore,
       platform: "windows",
+      env: { PATH: "" },
       windowsUpdateSettleMs: 0,
       windowsUpdateRetryDelayMs: 0,
       installRunner: async (cmd) => {
@@ -855,6 +861,7 @@ test("Windows agent install/update safely quotes scoped npm packages, uses .cmd 
       catalog: AGENT_CATALOG,
       ccSwitch: { currentId: () => null } as unknown as CcSwitchStore,
       platform: "windows",
+      env: { PATH: "" },
       windowsUpdateSettleMs: 0,
       windowsUpdateRetryDelayMs: 0,
       installRunner: async () => ({ exitCode: 0, output: "added 1 package" }),
@@ -930,6 +937,7 @@ test("Windows agent install/update safely quotes scoped npm packages, uses .cmd 
       catalog: AGENT_CATALOG,
       ccSwitch: { currentId: () => null } as unknown as CcSwitchStore,
       platform: "windows",
+      env: { PATH: "" },
       windowsUpdateSettleMs: 0,
       windowsUpdateRetryDelayMs: 0,
       installRunner: async (cmd, opts) => {
@@ -1328,7 +1336,12 @@ test("Unified install origin matrix (P1-7) & no silent fallback from pnpm/bun/ya
       realpathFn: () => `${tmpPnpmDir}/global/5/.pnpm/@earendil-works+pi-coding-agent/node_modules/@earendil-works/pi-coding-agent/dist/cli.js`,
     });
     assert.equal(siblingPlan?.method, "npm");
-    assert.equal(siblingPlan?.command, "pnpm add -g --ignore-scripts @earendil-works/pi-coding-agent@latest");
+    assert.equal(siblingPlan?.managerPath, fakePnpmBin);
+    assert.equal(siblingPlan?.managerBinDir, tmpPnpmDir);
+    assert.equal(
+      siblingPlan?.command,
+      `'${fakePnpmBin}' add -g --ignore-scripts @earendil-works/pi-coding-agent@latest`,
+    );
   } finally {
     fs.rmSync(tmpPnpmDir, { recursive: true, force: true });
   }
@@ -1458,8 +1471,12 @@ test("AgentsService.update reports honest post-update outcomes and real restartA
     installRunner: async () => ({ exitCode: 0, output: "done" }),
   });
 
-  const seedKnownLatest = (latest: string) => {
+  const seedKnownLatest = (latest: string, fingerprint?: string) => {
     const now = new Date().toISOString();
+    const program = "/usr/local/lib/node_modules/@openai/codex/bin/codex.js";
+    const fp =
+      fingerprint ??
+      buildAgentUpdateSourceFingerprint(preVersion, program, "macos", "npm");
     cacheDb.setAgentUpdate(
       "codex",
       {
@@ -1476,7 +1493,7 @@ test("AgentsService.update reports honest post-update outcomes and real restartA
         cached: false,
         error: null,
       },
-      "fp",
+      fp,
       now,
     );
   };
@@ -1887,5 +1904,389 @@ test("AgentsService inflightUpdates isolates fingerprints, defaultInstallRunner 
     }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Round-2 P1-2: external package manager preserves exact binary path and prepends its bin dir ahead of earlier nvm PATH", async () => {
+  const tmpDir = fs.realpathSync(makeTempDir("aa-r2-p1-2-"));
+  try {
+    // 1. prependPathDirsEnv moves target dirs to the front and deduplicates (POSIX & Windows)
+    const posixPrepended = prependPathDirsEnv(
+      { PATH: "/Users/me/.nvm/versions/node/v22/bin:/opt/homebrew/bin:/usr/bin" },
+      ["/opt/homebrew/bin", "/custom/bin"],
+      "darwin",
+    );
+    assert.equal(
+      posixPrepended.PATH,
+      "/opt/homebrew/bin:/custom/bin:/Users/me/.nvm/versions/node/v22/bin:/usr/bin",
+    );
+
+    const winPrepended = prependPathDirsEnv(
+      { Path: "C:\\nvm4w\\nodejs;C:\\Program Files\\nodejs;C:\\Windows\\System32" },
+      ["c:\\program files\\nodejs", "D:\\custom\\bin"],
+      "win32",
+    );
+    assert.equal(
+      winPrepended.Path,
+      "c:\\program files\\nodejs;D:\\custom\\bin;C:\\nvm4w\\nodejs;C:\\Windows\\System32",
+    );
+
+    // 2. Windows PowerShell quoting for resolved `.cmd` / `.exe` paths with spaces and apostrophes
+    assert.equal(
+      buildExternalNodeManagerUpgradeCommand(
+        "npm",
+        "@anthropic-ai/claude-code@latest",
+        "windows",
+        [],
+        "C:\\Program Files\\nodejs\\npm.cmd",
+      ),
+      "& 'C:\\Program Files\\nodejs\\npm.cmd' install -g '@anthropic-ai/claude-code@latest'",
+    );
+    assert.equal(
+      buildExternalNodeManagerUpgradeCommand(
+        "npm",
+        "@anthropic-ai/claude-code@latest",
+        "windows",
+        [],
+        "C:\\Users\\O'Neil\\nodejs\\npm.cmd",
+      ),
+      "& 'C:\\Users\\O''Neil\\nodejs\\npm.cmd' install -g '@anthropic-ai/claude-code@latest'",
+    );
+    assert.equal(
+      buildExternalNodeManagerUpgradeCommand(
+        "bun",
+        "@openai/codex@latest",
+        "windows",
+        [],
+        "C:\\Users\\dev\\.bun\\bin\\bun.exe",
+      ),
+      "& 'C:\\Users\\dev\\.bun\\bin\\bun.exe' install -g '@openai/codex@latest'",
+    );
+
+    // Windows resolveAgentUpdatePlan preserves exact sibling `.cmd` binary & managerBinDir over earlier PATH npm.cmd
+    const winNvmDir = path.join(tmpDir, "win-nvm");
+    const winCustomDir = path.join(tmpDir, "win-custom");
+    fs.mkdirSync(winNvmDir, { recursive: true });
+    fs.mkdirSync(winCustomDir, { recursive: true });
+    const winNvmNpm = path.join(winNvmDir, "npm.cmd");
+    const winCustomNpm = path.join(winCustomDir, "npm.cmd");
+    const winCustomClaude = path.join(winCustomDir, "claude.cmd");
+    fs.writeFileSync(winNvmNpm, "@echo off\r\necho nvm\r\n", "utf8");
+    fs.writeFileSync(winCustomNpm, "@echo off\r\necho custom\r\n", "utf8");
+    fs.writeFileSync(winCustomClaude, "@echo off\r\nnode node_modules\\@anthropic-ai\\claude-code\\cli.js\r\n", "utf8");
+    const claude = findCatalogAgent(AGENT_CATALOG, "claude")!;
+    const winSiblingPlan = resolveAgentUpdatePlan({
+      agent: claude,
+      program: winCustomClaude,
+      platform: "windows",
+      availableMethods: [{ id: "npm", command: "npm install -g @anthropic-ai/claude-code", available: true }],
+      env: { PATH: `${winNvmDir};${winCustomDir}`, PATHEXT: ".COM;.EXE;.BAT;.CMD" },
+      realpathFn: (p) => p,
+      readTextFn: () => "node_modules",
+    });
+    assert.equal(winSiblingPlan?.method, "npm");
+    assert.equal(winSiblingPlan?.managerPath, winCustomNpm);
+    assert.equal(winSiblingPlan?.managerBinDir, winCustomDir);
+    assert.equal(
+      winSiblingPlan?.command,
+      `& '${winCustomNpm.replace(/'/gu, "''")}' install -g '@anthropic-ai/claude-code@latest'`,
+    );
+
+    // 3. Reproduce Homebrew Node Claude + nvm earlier in PATH on POSIX:
+    //    `/opt/homebrew/bin/npm` MUST be selected, quoted, and executed with `/opt/homebrew/bin`
+    //    prepended ahead of nvm in PATH so Homebrew's node/npm runs instead of nvm's!
+    if (process.platform !== "win32") {
+      const nvmBinDir = path.join(tmpDir, ".nvm", "versions", "node", "v22.14.0", "bin");
+      const brewRoot = path.join(tmpDir, "opt", "homebrew");
+      const brewBinDir = path.join(brewRoot, "bin");
+      const brewClaudeJs = path.join(brewRoot, "lib", "node_modules", "@anthropic-ai", "claude-code", "cli.js");
+      fs.mkdirSync(nvmBinDir, { recursive: true });
+      fs.mkdirSync(brewBinDir, { recursive: true });
+      fs.mkdirSync(path.dirname(brewClaudeJs), { recursive: true });
+
+      const markerLog = path.join(tmpDir, "invoked.log");
+      const nvmNpm = path.join(nvmBinDir, "npm");
+      const nvmNode = path.join(nvmBinDir, "node");
+      const brewNpm = path.join(brewBinDir, "npm");
+      const brewNode = path.join(brewBinDir, "node");
+      const brewClaude = path.join(brewBinDir, "claude");
+
+      fs.writeFileSync(nvmNode, "#!/bin/sh\necho nvm-node\n", "utf8");
+      fs.writeFileSync(brewNode, "#!/bin/sh\necho brew-node\n", "utf8");
+      fs.writeFileSync(
+        nvmNpm,
+        `#!/bin/sh\necho "WRONG_NVM_NPM node=$(command -v node)" >> '${markerLog}'\nexit 1\n`,
+        "utf8",
+      );
+      fs.writeFileSync(
+        brewNpm,
+        `#!/bin/sh\necho "BREW_NPM node=$(command -v node) args=$*" >> '${markerLog}'\nexit 0\n`,
+        "utf8",
+      );
+      fs.writeFileSync(brewClaudeJs, "#!/usr/bin/env node\nconsole.log('2.1.350 (Claude Code)');\n", "utf8");
+      for (const f of [nvmNode, brewNode, nvmNpm, brewNpm, brewClaudeJs]) {
+        fs.chmodSync(f, 0o755);
+      }
+      fs.symlinkSync(brewClaudeJs, brewClaude);
+
+      const envWithNvmFirst: NodeJS.ProcessEnv = {
+        PATH: `${nvmBinDir}:${brewBinDir}:/usr/bin:/bin`,
+      };
+
+      const plan = resolveAgentUpdatePlan({
+        agent: claude,
+        program: brewClaude,
+        platform: "macos",
+        availableMethods: [{ id: "npm", command: "npm install -g @anthropic-ai/claude-code", available: true }],
+        env: envWithNvmFirst,
+      });
+      assert.equal(plan?.method, "npm");
+      assert.equal(plan?.managerPath, brewNpm);
+      assert.equal(plan?.managerBinDir, brewBinDir);
+      assert.equal(plan?.command, `'${brewNpm}' install -g @anthropic-ai/claude-code@latest`);
+
+      // End-to-end through AgentsService.update() executing real shell command via defaultInstallRunner
+      const stateDir = path.join(tmpDir, "state");
+      fs.mkdirSync(stateDir, { recursive: true });
+      const stateDb = new StateDb(stateDir);
+      const cacheDb = new CacheDb(stateDir);
+      let currentVer = "2.1.340 (Claude Code)";
+      let capturedCmd = "";
+      let capturedPath = "";
+      try {
+        const makeClaudeEntry = (ver: string): AgentScanEntry => ({
+          agent_id: "claude",
+          name: "Claude Code",
+          kind: "builtin",
+          protocol: "aap",
+          installed: true,
+          program: brewClaude,
+          missing: null,
+          version: ver,
+          website: "https://docs.anthropic.com/en/docs/claude-code",
+          login: null,
+          install_methods: [{ id: "npm", command: "npm install -g @anthropic-ai/claude-code", needs: "npm", available: true }],
+          external_npm_available: true,
+        });
+        const fakeHub = {
+          noteActivity() {},
+          isKnownAgent: (id: string) => id === "claude",
+          lastScanEntries: () => [makeClaudeEntry(currentVer)],
+          scan: async () => [makeClaudeEntry(currentVer)],
+          runtimeInfo: () => ({
+            agent_id: "claude",
+            name: "Claude Code",
+            kind: "builtin" as const,
+            protocol: "aap" as const,
+            enabled: false,
+            status: "disabled" as const,
+            sleeping: false,
+            restart_required: false,
+            last_error: null,
+            protocol_version: 1,
+            started_at: null,
+            session_count: 0,
+          }),
+          dropRuntime: async () => {},
+          restartAgent: async () => fakeHub.runtimeInfo("claude"),
+          notifyAgentChanged: () => {},
+        } as unknown as MultiAgentAapHub;
+
+        const svc = new AgentsService({
+          hub: fakeHub,
+          stateDb,
+          cacheDb,
+          catalog: AGENT_CATALOG,
+          platform: "macos",
+          env: envWithNvmFirst,
+          installRunner: async (cmd, opts) => {
+            capturedCmd = cmd;
+            capturedPath = opts.env?.PATH ?? "";
+            const runRes = await defaultInstallRunner(cmd, opts);
+            if (runRes.exitCode === 0) currentVer = "2.1.350 (Claude Code)";
+            return runRes;
+          },
+        });
+
+        const upd = await svc.update("claude", fakeCtx());
+        assert.equal(upd.state, "succeeded");
+        assert.equal(upd.outcome, "updated");
+        assert.equal(capturedCmd, `'${brewNpm}' install -g @anthropic-ai/claude-code@latest`);
+        const pathEntries = capturedPath.split(":");
+        assert.equal(pathEntries[0], brewBinDir, `expected brewBinDir first in PATH, got: ${capturedPath}`);
+        assert.ok(
+          pathEntries.indexOf(brewBinDir) < pathEntries.indexOf(nvmBinDir),
+          "brewBinDir must precede nvmBinDir in PATH",
+        );
+        const invoked = fs.readFileSync(markerLog, "utf8").trim();
+        assert.match(invoked, /^BREW_NPM /, `expected Homebrew npm to execute, got: ${invoked}`);
+        assert.ok(invoked.includes(`node=${brewNode}`), `expected Homebrew node to resolve on PATH, got: ${invoked}`);
+        assert.ok(!invoked.includes("WRONG_NVM_NPM"), "nvm npm must NEVER execute");
+      } finally {
+        cacheDb.close();
+        stateDb.close();
+      }
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Round-2 P1-4: classifyPostUpdateOutcome handles unchanged-unknown-latest, downgrade, partial upgrade, and stale-fingerprint cache", async () => {
+  const base = {
+    agentId: "codex",
+    agentName: "Codex",
+    commandSucceeded: true,
+    commandError: null,
+    installed: true,
+    binaryCorrupted: false,
+    corruptedError: null,
+  };
+
+  // 1. 1.0.0 -> 1.0.0 with unknown latest -> unverified (NOT up_to_date!)
+  const unchangedUnknown = classifyPostUpdateOutcome({
+    ...base,
+    previousVersion: "1.0.0",
+    postVersion: "1.0.0",
+    knownLatestVersion: null,
+  });
+  assert.equal(unchangedUnknown.state, "succeeded");
+  assert.equal(unchangedUnknown.outcome, "unverified");
+  assert.equal(unchangedUnknown.error, null);
+
+  // 2. 2.0.0 -> 1.0.0 with unknown latest (or any confirmed SemVer downgrade) -> failed!
+  for (const knownLatest of [null, "1.0.0", "3.0.0"] as const) {
+    const downgraded = classifyPostUpdateOutcome({
+      ...base,
+      previousVersion: "2.0.0",
+      postVersion: "1.0.0",
+      knownLatestVersion: knownLatest,
+    });
+    assert.equal(downgraded.state, "failed");
+    assert.equal(downgraded.outcome, "failed");
+    assert.match(downgraded.error ?? "", /downgraded from 2\.0\.0 to 1\.0\.0/i);
+  }
+
+  // 3. 1.0.0 -> 2.0.0 with knownLatest=3.0.0 -> updated (Connector reports succeeded/updated)
+  const partialUpgrade = classifyPostUpdateOutcome({
+    ...base,
+    previousVersion: "1.0.0",
+    postVersion: "2.0.0",
+    knownLatestVersion: "3.0.0",
+  });
+  assert.equal(partialUpgrade.state, "succeeded");
+  assert.equal(partialUpgrade.outcome, "updated");
+  assert.equal(partialUpgrade.error, null);
+
+  // 4. Stale-fingerprint cached knownLatestVersion is IGNORED during AgentsService.update()
+  const dir = makeTempDir("aa-r2-p1-4-");
+  const stateDb = new StateDb(dir);
+  const cacheDb = new CacheDb(dir);
+  try {
+    const prog = "/usr/local/lib/node_modules/@openai/codex/bin/codex.js";
+    const entry: AgentScanEntry = {
+      agent_id: "codex",
+      name: "Codex",
+      kind: "builtin",
+      protocol: "aap",
+      installed: true,
+      program: prog,
+      missing: null,
+      version: "1.0.0",
+      website: "https://learn.chatgpt.com/docs/codex/cli",
+      login: ["login"],
+      install_methods: [{ id: "npm", command: "npm install -g @openai/codex", needs: "npm", available: true }],
+      external_npm_available: true,
+    };
+    const fakeHub = {
+      noteActivity() {},
+      isKnownAgent: (id: string) => id === "codex",
+      lastScanEntries: () => [entry],
+      scan: async () => [entry],
+      runtimeInfo: () => ({
+        agent_id: "codex",
+        name: "Codex",
+        kind: "builtin" as const,
+        protocol: "aap" as const,
+        enabled: false,
+        status: "disabled" as const,
+        sleeping: false,
+        restart_required: false,
+        last_error: null,
+        protocol_version: 1,
+        started_at: null,
+        session_count: 0,
+      }),
+      dropRuntime: async () => {},
+      restartAgent: async () => fakeHub.runtimeInfo("codex"),
+      notifyAgentChanged: () => {},
+    } as unknown as MultiAgentAapHub;
+
+    const svc = new AgentsService({
+      hub: fakeHub,
+      stateDb,
+      cacheDb,
+      catalog: AGENT_CATALOG,
+      platform: "macos",
+      installRunner: async () => ({ exitCode: 0, output: "done" }),
+    });
+
+    // Seed cache with a STALE fingerprint (different install path / old version) claiming latest=3.0.0
+    const nowIso = new Date().toISOString();
+    cacheDb.setAgentUpdate(
+      "codex",
+      {
+        agent_id: "codex",
+        supported: true,
+        status: "update_available",
+        current_version: "0.9.0",
+        latest_version: "3.0.0",
+        update_available: true,
+        can_update: true,
+        update_method: "npm",
+        update_command: "npm install -g @openai/codex@latest",
+        checked_at: nowIso,
+        cached: false,
+        error: null,
+      },
+      buildAgentUpdateSourceFingerprint("0.9.0", "/old/path/codex", "macos", "npm"),
+      nowIso,
+    );
+
+    const staleRes = await svc.update("codex", fakeCtx());
+    assert.equal(staleRes.state, "succeeded");
+    assert.equal(
+      staleRes.outcome,
+      "unverified",
+      "stale-fingerprint cached knownLatestVersion must be ignored (returning unverified, not unchanged)",
+    );
+
+    // Now seed with the MATCHING fingerprint -> knownLatestVersion=3.0.0 IS honored -> failed / unchanged!
+    cacheDb.setAgentUpdate(
+      "codex",
+      {
+        agent_id: "codex",
+        supported: true,
+        status: "update_available",
+        current_version: "1.0.0",
+        latest_version: "3.0.0",
+        update_available: true,
+        can_update: true,
+        update_method: "npm",
+        update_command: "npm install -g @openai/codex@latest",
+        checked_at: nowIso,
+        cached: false,
+        error: null,
+      },
+      buildAgentUpdateSourceFingerprint("1.0.0", prog, "macos", "npm"),
+      nowIso,
+    );
+    const matchingRes = await svc.update("codex", fakeCtx());
+    assert.equal(matchingRes.state, "failed");
+    assert.equal(matchingRes.outcome, "unchanged");
+  } finally {
+    cacheDb.close();
+    stateDb.close();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
