@@ -65,10 +65,10 @@ import {
 } from "@/lib/assistant/run-lifecycle"
 import {
   newConversationId,
-  pullConversationFromCloud,
   pushConversationToCloud,
   reconcileAssistantConversations,
   removeConversationEverywhere,
+  resolveConversationConflict,
   type AssistantSyncConflict,
   type AssistantSyncContext,
 } from "@/lib/assistant/sync"
@@ -666,12 +666,15 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
             return
           }
           setSyncError(null)
+          if (!synced) return
           setConversations((prev) =>
             prev.map((c) => (c.id === synced.id && c.hash === synced.hash ? synced : c))
           )
         })
         .catch((err) => {
-          if (!runControllerRef.current.isCurrentAccountEpoch(conv.accountId, accountEpoch)) return
+          if (!runControllerRef.current.canCommitConversation(conv.accountId, accountEpoch, conv.id)) {
+            return
+          }
           setSyncError(err instanceof Error ? err.message : String(err))
         })
     },
@@ -1017,7 +1020,9 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         )
       )
       setSyncError(null)
-      if (res.conflict) setConflict(res.conflict)
+      if (res.conflict && !runControllerRef.current.isDeleted(ctx.accountId, res.conflict.id)) {
+        setConflict(res.conflict)
+      }
     } catch (err) {
       if (!runControllerRef.current.isCurrentAccountEpoch(ctx.accountId, accountEpoch)) return
       setSyncError(err instanceof Error ? err.message : String(err))
@@ -1588,6 +1593,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
         return next
       })
       setActiveConversationId((prev) => (prev === id ? null : prev))
+      setConflict((prev) => (prev?.id === id ? null : prev))
 
       const ctx = makeSyncCtx()
       if (ctx) {
@@ -2344,31 +2350,42 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   const resolveConflictKeepLocal = useCallback(async () => {
     const ctx = makeSyncCtx()
     if (!ctx || !conflict) return
-    const local = await vault.getAssistantConversation(ctx.accountId, conflict.id)
-    if (local) {
-      const copyId = newConversationId()
-      const copy: LocalAssistantConversation = {
-        ...local,
-        key: `${ctx.accountId}::${copyId}`,
-        id: copyId,
-        title: `${local.title} ${t("assistant.localCopySuffix")}`,
-        syncedHash: null,
-        updatedAt: Date.now(),
-      }
-      await vault.saveAssistantConversation(copy)
-      await pushConversationToCloud(ctx, copy).catch(() => undefined)
-    }
-    await pullConversationFromCloud(ctx, conflict.id)
-    setConflict(null)
-    setConversations(await vault.listAssistantConversations(ctx.accountId))
+    const { accountEpoch } = runControllerRef.current.getAccountScope()
+    const targetId = conflict.id
+    const list = await resolveConversationConflict(ctx, {
+      conversationId: targetId,
+      mode: "keep_local",
+      localCopySuffix: t("assistant.localCopySuffix"),
+    })
+    if (!runControllerRef.current.isCurrentAccountEpoch(ctx.accountId, accountEpoch)) return
+    setConflict((prev) => (prev?.id === targetId ? null : prev))
+    setConversations(
+      list.filter(
+        (c) =>
+          !runControllerRef.current.isDeleted(ctx.accountId, c.id) &&
+          (c.messages.length > 0 || Boolean(c.syncedHash))
+      )
+    )
   }, [conflict, makeSyncCtx, t])
 
   const resolveConflictUseCloud = useCallback(async () => {
     const ctx = makeSyncCtx()
     if (!ctx || !conflict) return
-    await pullConversationFromCloud(ctx, conflict.id)
-    setConflict(null)
-    setConversations(await vault.listAssistantConversations(ctx.accountId))
+    const { accountEpoch } = runControllerRef.current.getAccountScope()
+    const targetId = conflict.id
+    const list = await resolveConversationConflict(ctx, {
+      conversationId: targetId,
+      mode: "use_cloud",
+    })
+    if (!runControllerRef.current.isCurrentAccountEpoch(ctx.accountId, accountEpoch)) return
+    setConflict((prev) => (prev?.id === targetId ? null : prev))
+    setConversations(
+      list.filter(
+        (c) =>
+          !runControllerRef.current.isDeleted(ctx.accountId, c.id) &&
+          (c.messages.length > 0 || Boolean(c.syncedHash))
+      )
+    )
   }, [conflict, makeSyncCtx])
 
   // ── KEK/DEK Encryption Actions ──

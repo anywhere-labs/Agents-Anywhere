@@ -10,6 +10,61 @@ import type {
 
 type TranslateFn = (key: MessageKey, params?: Record<string, string | number>) => string
 
+const SEMVER_EXACT_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/u
+
+interface ParsedSemver {
+  major: number
+  minor: number
+  patch: number
+  prerelease: string[]
+}
+
+function parseSemver(version: string): ParsedSemver | null {
+  const match = SEMVER_EXACT_RE.exec(version.trim())
+  if (!match) return null
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    prerelease: match[4] ? match[4].split(".").filter(Boolean) : [],
+  }
+}
+
+/**
+ * Standard SemVer 2.0.0 comparison (`-1` if `a < b`, `0` if equal, `1` if `a > b`),
+ * returning `null` if either string cannot be parsed as SemVer.
+ */
+export function compareSemver(a: string, b: string): -1 | 0 | 1 | null {
+  const pa = parseSemver(a)
+  const pb = parseSemver(b)
+  if (!pa || !pb) return null
+  if (pa.major !== pb.major) return pa.major < pb.major ? -1 : 1
+  if (pa.minor !== pb.minor) return pa.minor < pb.minor ? -1 : 1
+  if (pa.patch !== pb.patch) return pa.patch < pb.patch ? -1 : 1
+  if (pa.prerelease.length === 0 && pb.prerelease.length === 0) return 0
+  if (pa.prerelease.length === 0) return 1
+  if (pb.prerelease.length === 0) return -1
+  const len = Math.max(pa.prerelease.length, pb.prerelease.length)
+  for (let i = 0; i < len; i += 1) {
+    const ia = pa.prerelease[i]
+    const ib = pb.prerelease[i]
+    if (ia === undefined) return -1
+    if (ib === undefined) return 1
+    const na = /^\d+$/u.test(ia) ? Number(ia) : null
+    const nb = /^\d+$/u.test(ib) ? Number(ib) : null
+    if (na !== null && nb !== null) {
+      if (na !== nb) return na < nb ? -1 : 1
+    } else if (na !== null) {
+      return -1
+    } else if (nb !== null) {
+      return 1
+    } else if (ia !== ib) {
+      return ia < ib ? -1 : 1
+    }
+  }
+  return 0
+}
+
 /** Localized guidance key for an installation whose updates are owned by a desktop app. */
 export function updateManagedByMessageKey(managedBy: string | null | undefined): MessageKey | null {
   switch (managedBy) {
@@ -56,7 +111,9 @@ export interface ResolvedAgentUpdateOutcome {
  */
 export function resolveAgentUpdateOutcome(result: UpdateAgentPackageResult): ResolvedAgentUpdateOutcome {
   const version = result.version?.trim() || null
+  const prevVersion = result.previous_version?.trim() || null
   const restartError = result.restart_error?.trim() || null
+  const isDowngrade = Boolean(version && prevVersion && compareSemver(version, prevVersion) === -1)
 
   if (result.installed === false) {
     return { outcome: "failed", version: null, restartError }
@@ -66,7 +123,7 @@ export function resolveAgentUpdateOutcome(result: UpdateAgentPackageResult): Res
     if (result.outcome === "failed" || result.outcome === "unchanged") {
       return { outcome: result.outcome, version, restartError }
     }
-    if (result.state === "failed") {
+    if (result.state === "failed" || isDowngrade) {
       return { outcome: "failed", version, restartError }
     }
     if (result.outcome === "updated") {
@@ -78,11 +135,11 @@ export function resolveAgentUpdateOutcome(result: UpdateAgentPackageResult): Res
     if (result.outcome === "up_to_date") {
       return { outcome: "up_to_date", version, restartError }
     }
-    return { outcome: "unverified", version: null, restartError }
+    return { outcome: "unverified", version, restartError }
   }
 
   // Legacy Connector fallback (`outcome` omitted):
-  if (result.state === "failed") {
+  if (result.state === "failed" || isDowngrade) {
     return { outcome: "failed", version, restartError }
   }
   if (version) {
@@ -93,7 +150,9 @@ export function resolveAgentUpdateOutcome(result: UpdateAgentPackageResult): Res
 
 /**
  * Applies an `UpdateAgentPackageResult` to the cached `AgentUpdateInfo` honestly:
- * - `updated` / `up_to_date`: updates `current_version` using the real observed version only.
+ * - `updated` / `up_to_date`: updates `current_version` using the real observed version only,
+ *   and preserves `status: "update_available"` / `update_available: true` whenever the post-update
+ *   version is still strictly older than `prevInfo.latest_version`.
  * - `unverified`: NEVER fabricates `latest_version` or flips status to `up_to_date`.
  * - `unchanged` / `failed`: keeps honest non-up-to-date status and surfaces failure detail.
  */
@@ -108,13 +167,21 @@ export function applyAgentUpdateResult(
     const realVersion =
       resolved.version ??
       (resolved.outcome === "up_to_date" ? (prevInfo?.current_version ?? null) : null)
+    const knownLatest = prevInfo?.latest_version?.trim() || null
+    const cmpToLatest = realVersion && knownLatest ? compareSemver(realVersion, knownLatest) : null
+    const stillBehind = cmpToLatest === -1
+    const nextLatest = stillBehind
+      ? knownLatest
+      : cmpToLatest === 0
+        ? knownLatest
+        : (realVersion ?? knownLatest)
     return {
       agent_id: result.agent_id,
       supported: prevInfo?.supported ?? true,
-      status: "up_to_date",
+      status: stillBehind ? "update_available" : "up_to_date",
       current_version: realVersion,
-      latest_version: realVersion ?? prevInfo?.latest_version ?? null,
-      update_available: false,
+      latest_version: nextLatest,
+      update_available: stillBehind,
       can_update: prevInfo?.can_update ?? true,
       update_method: prevInfo?.update_method ?? null,
       update_command: prevInfo?.update_command ?? null,
@@ -127,9 +194,12 @@ export function applyAgentUpdateResult(
 
   if (resolved.outcome === "unverified") {
     if (!prevInfo) return undefined
+    const observedVersion = resolved.version ?? prevInfo.current_version ?? result.previous_version ?? null
     return {
       ...prevInfo,
-      current_version: prevInfo.current_version ?? result.previous_version ?? null,
+      status: prevInfo.status === "up_to_date" ? "error" : prevInfo.status,
+      current_version: observedVersion,
+      update_available: prevInfo.status === "up_to_date" ? false : prevInfo.update_available,
       checked_at: nowIso,
       cached: false,
       error: null,
@@ -166,7 +236,7 @@ export function applyAgentUpdateResult(
     }
   }
 
-  // `failed` (including `installed === false`):
+  // `failed` (including `installed === false` and version downgrades):
   if (!prevInfo) return undefined
   if (result.installed === false) {
     return {
@@ -179,8 +249,26 @@ export function applyAgentUpdateResult(
       error: failureDetail,
     }
   }
+  const observedVersion = resolved.version ?? prevInfo.current_version ?? result.previous_version ?? null
+  const knownLatest = prevInfo.latest_version?.trim() || null
+  const stillBehind = Boolean(
+    observedVersion && knownLatest && compareSemver(observedVersion, knownLatest) === -1
+  )
+  const nextStatus = stillBehind
+    ? "update_available"
+    : prevInfo.status === "up_to_date"
+      ? "error"
+      : prevInfo.status
+  const nextUpdateAvailable = stillBehind
+    ? true
+    : prevInfo.status === "up_to_date"
+      ? false
+      : prevInfo.update_available
   return {
     ...prevInfo,
+    status: nextStatus,
+    current_version: observedVersion,
+    update_available: nextUpdateAvailable,
     checked_at: nowIso,
     cached: false,
     error: failureDetail,

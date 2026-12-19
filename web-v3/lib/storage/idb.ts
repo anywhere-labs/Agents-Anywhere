@@ -78,6 +78,7 @@ export interface LocalAssistantConversation {
   updatedAt: number
   hash: string
   syncedHash: string | null
+  syncedAt?: number
   encrypted: boolean
   messages: Record<string, unknown>[]
   settings: Record<string, unknown> | null
@@ -914,13 +915,61 @@ export const vault = {
 
   async saveAssistantConversation(
     conv: LocalAssistantConversation,
-    options?: { shouldWrite?: () => boolean }
+    options?: { shouldWrite?: (existing: LocalAssistantConversation | null) => boolean }
   ): Promise<boolean> {
     const key = `${conv.accountId}::${conv.id}`
     return serializeAssistantConvOp(key, async () => {
-      if (options?.shouldWrite && !options.shouldWrite()) return false
-      await backend.put("assistant_conversations", key, conv)
-      return true
+      const res = await backend.updateIf<LocalAssistantConversation>(
+        "assistant_conversations",
+        key,
+        (existing) => {
+          if (options?.shouldWrite && !options.shouldWrite(existing)) {
+            return { write: false }
+          }
+          return { write: true, value: conv }
+        }
+      )
+      return res.written
+    })
+  },
+
+  /**
+   * Conditionally marks a stored conversation as synced ONLY if the row still exists in IDB,
+   * passes `shouldWrite`, AND its current local content `hash` still equals `expectedHash`.
+   * Never overwrites newer local content written while an older upload was in flight.
+   */
+  async markAssistantConversationSynced(
+    accountId: string,
+    id: string,
+    expectedHash: string,
+    syncedAt: number = Date.now(),
+    options?: {
+      encrypted?: boolean
+      shouldWrite?: () => boolean
+    }
+  ): Promise<LocalAssistantConversation | null> {
+    const key = `${accountId}::${id}`
+    return serializeAssistantConvOp(key, async () => {
+      const res = await backend.updateIf<LocalAssistantConversation>(
+        "assistant_conversations",
+        key,
+        (existing) => {
+          if (options?.shouldWrite && !options.shouldWrite()) {
+            return { write: false }
+          }
+          if (!existing || existing.hash !== expectedHash) {
+            return { write: false }
+          }
+          const updated: LocalAssistantConversation = {
+            ...existing,
+            syncedHash: expectedHash,
+            syncedAt,
+            ...(options?.encrypted !== undefined ? { encrypted: options.encrypted } : {}),
+          }
+          return { write: true, value: updated }
+        }
+      )
+      return res.written ? res.value : null
     })
   },
 

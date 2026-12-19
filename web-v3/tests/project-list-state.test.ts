@@ -192,4 +192,137 @@ describe("DeviceProjectsState stale snapshot guard & scoped failure rollback (P2
     state = rollbackProjectMutation(state, op1.token)
     expect(state.byDevice[dev]?.find((p) => p.id === "p1")?.name).toBe("Winner Name")
   })
+
+  it("accepts newer concurrent refresh B (seq 2) after earlier refresh A (seq 1) resolves first, while still rejecting stale A arriving after B (Round-2 P2-4)", () => {
+    const dev = "dev-1"
+    const projA = makeProject("a", "Project A")
+    const projB = makeProject("b", "Project B")
+    const projC = makeProject("c", "Project C")
+
+    let state = createDeviceProjectsState("acct-1")
+
+    // 1. Same device sends refresh A (seq 1), then refresh B (seq 2).
+    const refreshA = beginDeviceProjectsSnapshot(state, dev)
+    state = refreshA.state
+    const refreshB = beginDeviceProjectsSnapshot(state, dev)
+    state = refreshB.state
+
+    // 2. Refresh A returns FIRST -> applies [A] WITHOUT bumping mutationVersion.
+    state = applyDeviceProjectsSnapshot(state, refreshA.token, [projA])
+    expect(state.byDevice[dev]?.map((p) => p.id)).toEqual(["a"])
+
+    // 3. Newer refresh B returns SECOND -> MUST STILL apply [A, B]!
+    state = applyDeviceProjectsSnapshot(state, refreshB.token, [projA, projB])
+    expect(state.byDevice[dev]?.map((p) => p.id)).toEqual(["a", "b"])
+
+    // 4. Reverse arrival order: refresh C (older) and refresh D (newer); D returns FIRST, then stale C -> C MUST be rejected!
+    const refreshC = beginDeviceProjectsSnapshot(state, dev)
+    state = refreshC.state
+    const refreshD = beginDeviceProjectsSnapshot(state, dev)
+    state = refreshD.state
+
+    state = applyDeviceProjectsSnapshot(state, refreshD.token, [projA, projB, projC])
+    expect(state.byDevice[dev]?.map((p) => p.id)).toEqual(["a", "b", "c"])
+
+    state = applyDeviceProjectsSnapshot(state, refreshC.token, [projA])
+    expect(state.byDevice[dev]?.map((p) => p.id)).toEqual(["a", "b", "c"])
+  })
+
+  it("rolls back failed optimistic rename field-by-field so concurrent watch pin on the same project is preserved (Round-2 P2-4)", () => {
+    const dev = "dev-1"
+    const proj1 = makeProject("p1", "Alpha", { pinned: false, archived: false })
+
+    // Sub-case A: watch event pins p1 while preserving the optimistic name.
+    let state = createDeviceProjectsState("acct-1")
+    state = applyDeviceProjectsWatchEvent(state, "acct-1", dev, [proj1])
+
+    const renameA = beginProjectMutation(state, dev, {
+      kind: "update",
+      projectId: "p1",
+      patch: { name: "Alpha Renamed" },
+    })
+    state = renameA.state
+    expect(state.byDevice[dev]?.[0]).toMatchObject({ name: "Alpha Renamed", pinned: false })
+
+    state = applyDeviceProjectsWatchEvent(state, "acct-1", dev, [
+      { ...proj1, name: "Alpha Renamed", pinned: true },
+    ])
+    expect(state.byDevice[dev]?.[0]).toMatchObject({ name: "Alpha Renamed", pinned: true })
+
+    // Rename fails -> rollback MUST revert ONLY `name` and preserve `pinned: true`!
+    state = rollbackProjectMutation(state, renameA.token)
+    expect(state.byDevice[dev]?.[0]).toMatchObject({ name: "Alpha", pinned: true, archived: false })
+
+    // Sub-case B: watch event pins p1 with a remote rename ("Server Name") -> failed local rename rollback MUST preserve BOTH!
+    const renameB = beginProjectMutation(state, dev, {
+      kind: "update",
+      projectId: "p1",
+      patch: { name: "Local Attempt" },
+    })
+    state = renameB.state
+    state = applyDeviceProjectsWatchEvent(state, "acct-1", dev, [
+      { ...proj1, name: "Server Name", pinned: true },
+    ])
+    state = rollbackProjectMutation(state, renameB.token)
+    expect(state.byDevice[dev]?.[0]).toMatchObject({ name: "Server Name", pinned: true })
+
+    // Sub-case C: concurrent local rename + local pin on same project -> pin commits, rename fails -> rollback keeps `pinned: false` (committed) and reverts `name`!
+    const renameC = beginProjectMutation(state, dev, {
+      kind: "update",
+      projectId: "p1",
+      patch: { name: "Will Fail" },
+    })
+    const pinC = beginProjectMutation(renameC.state, dev, {
+      kind: "update",
+      projectId: "p1",
+      patch: { pinned: false },
+    })
+    state = commitProjectMutation(pinC.state, {
+      token: pinC.token,
+      project: { ...proj1, name: "Will Fail", pinned: false },
+    })
+    state = rollbackProjectMutation(state, renameC.token)
+    expect(state.byDevice[dev]?.[0]).toMatchObject({ name: "Server Name", pinned: false })
+  })
+
+  it("rejects late snapshots, watch events, and mutations from earlier account A epoch after switching A -> B -> A (Round-2 P2-4)", () => {
+    const dev = "dev-1"
+    const projOldA = makeProject("old-a", "Old A Project")
+    const projNewA = makeProject("new-a", "Fresh A Project")
+
+    // 1. Account A (epoch 1) starts a snapshot fetch.
+    let state = createDeviceProjectsState("acct-a")
+    const epoch1 = state.accountEpoch
+    const staleSnapFromFirstA = beginDeviceProjectsSnapshot(state, dev)
+    state = staleSnapFromFirstA.state
+
+    // 2. Switch A -> B (epoch 2) -> back to A (epoch 3).
+    state = resetDeviceProjectsAccount(state, "acct-b")
+    expect(state.accountEpoch).toBe(epoch1 + 1)
+    state = resetDeviceProjectsAccount(state, "acct-a")
+    expect(state.accountEpoch).toBe(epoch1 + 2)
+    expect(state.accountId).toBe("acct-a")
+
+    // 3. Fresh A snapshot lands cleanly under epoch 3.
+    const freshSnap = beginDeviceProjectsSnapshot(state, dev)
+    state = applyDeviceProjectsSnapshot(freshSnap.state, freshSnap.token, [projNewA])
+    expect(state.byDevice[dev]?.map((p) => p.id)).toEqual(["new-a"])
+
+    // 4. Late snapshot from first A login matches `accountId === "acct-a"` but has stale `accountEpoch` -> MUST be rejected!
+    state = applyDeviceProjectsSnapshot(state, staleSnapFromFirstA.token, [projOldA])
+    expect(state.byDevice[dev]?.map((p) => p.id)).toEqual(["new-a"])
+
+    // 5. Late watch event and late `ensure` mutation from epoch 1 MUST ALSO be rejected!
+    state = applyDeviceProjectsWatchEvent(state, "acct-a", dev, [projOldA], epoch1)
+    expect(state.byDevice[dev]?.map((p) => p.id)).toEqual(["new-a"])
+
+    state = commitProjectMutation(state, {
+      accountId: "acct-a",
+      accountEpoch: epoch1,
+      deviceId: dev,
+      kind: "ensure",
+      project: projOldA,
+    })
+    expect(state.byDevice[dev]?.map((p) => p.id)).toEqual(["new-a"])
+  })
 })

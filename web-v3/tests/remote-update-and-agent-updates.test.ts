@@ -18,6 +18,7 @@ import {
 } from "@/lib/workbench/agent-updates"
 import {
   applyAgentUpdateResult,
+  compareSemver,
   describeAgentUpdateFeedback,
   inspectAgentRestartResult,
   resolveAgentUpdateOutcome,
@@ -237,6 +238,310 @@ describe("agentUpdatesStore and deviceInfoCache remoteUpdate + terminal_proxy", 
     expect(appliedMissing?.status).toBe("error")
     expect(appliedMissing?.current_version).toBeNull()
     expect(describeAgentUpdateFeedback(missingAfter, "Codex", tZh).level).toBe("error")
+  })
+
+  it("preserves update_available when post-update version is still behind latest_version and handles unverified/downgrade honestly (Round-2 P1-4)", async () => {
+    expect(compareSemver("1.0.0", "2.0.0")).toBe(-1)
+    expect(compareSemver("2.0.0", "3.0.0")).toBe(-1)
+    expect(compareSemver("3.0.0", "3.0.0")).toBe(0)
+    expect(compareSemver("3.0.1", "3.0.0")).toBe(1)
+    expect(compareSemver("2.0.0-beta.1", "2.0.0")).toBe(-1)
+    expect(compareSemver("v2.0.0", "3.0.0")).toBe(-1)
+    expect(compareSemver("not-semver", "3.0.0")).toBeNull()
+
+    const tZh = (k: Parameters<typeof translate>[1], p?: Record<string, string | number>) =>
+      translate("zh-CN", k, p)
+
+    const prevBehind = makeUpdateInfo("claude", {
+      current_version: "1.0.0",
+      latest_version: "3.0.0",
+      status: "update_available",
+      update_available: true,
+    })
+
+    // 1. Partial step update: 1.0.0 -> 2.0.0 while latest_version is 3.0.0 MUST preserve update_available: true!
+    const partialUpdate: UpdateAgentPackageResult = {
+      agent_id: "claude",
+      method: "npm",
+      state: "succeeded",
+      outcome: "updated",
+      installed: true,
+      exit_code: 0,
+      error: null,
+      output: "updated to 2.0.0",
+      previous_version: "1.0.0",
+      version: "2.0.0",
+      restarted: true,
+    }
+    const appliedPartial = applyAgentUpdateResult(prevBehind, partialUpdate)
+    expect(appliedPartial?.current_version).toBe("2.0.0")
+    expect(appliedPartial?.latest_version).toBe("3.0.0")
+    expect(appliedPartial?.status).toBe("update_available")
+    expect(appliedPartial?.update_available).toBe(true)
+
+    // Legacy connector omitting `outcome` also preserves update_available when 2.0.0 < 3.0.0.
+    const legacyPartial: UpdateAgentPackageResult = {
+      ...partialUpdate,
+      outcome: undefined,
+      installed: undefined,
+    }
+    const appliedLegacyPartial = applyAgentUpdateResult(prevBehind, legacyPartial)
+    expect(appliedLegacyPartial?.current_version).toBe("2.0.0")
+    expect(appliedLegacyPartial?.latest_version).toBe("3.0.0")
+    expect(appliedLegacyPartial?.status).toBe("update_available")
+    expect(appliedLegacyPartial?.update_available).toBe(true)
+
+    // Reaching or exceeding latest_version (3.0.0) marks up_to_date cleanly.
+    const reachedLatest = applyAgentUpdateResult(prevBehind, {
+      ...partialUpdate,
+      version: "3.0.0",
+    })
+    expect(reachedLatest?.status).toBe("up_to_date")
+    expect(reachedLatest?.update_available).toBe(false)
+    expect(reachedLatest?.current_version).toBe("3.0.0")
+
+    // 2. Unverified outcome (e.g. unchanged version with unknown latest) NEVER marks up_to_date,
+    // even if previous cached status was up_to_date.
+    const prevUpToDate = makeUpdateInfo("claude", {
+      current_version: "2.0.0",
+      latest_version: null,
+      status: "up_to_date",
+      update_available: false,
+    })
+    const unverifiedSame: UpdateAgentPackageResult = {
+      agent_id: "claude",
+      method: "npm",
+      state: "succeeded",
+      outcome: "unverified",
+      installed: true,
+      exit_code: 0,
+      error: null,
+      output: "",
+      previous_version: "2.0.0",
+      version: "2.0.0",
+      restarted: false,
+    }
+    const appliedUnverified = applyAgentUpdateResult(prevUpToDate, unverifiedSame)
+    expect(appliedUnverified?.status).not.toBe("up_to_date")
+    expect(appliedUnverified?.current_version).toBe("2.0.0")
+    expect(describeAgentUpdateFeedback(unverifiedSame, "Claude", tZh).level).toBe("warning")
+
+    // 3. Failed downgrade (2.0.0 -> 1.5.0) NEVER marks up_to_date and reports error feedback.
+    const prevAt2 = makeUpdateInfo("claude", {
+      current_version: "2.0.0",
+      latest_version: "2.0.0",
+      status: "up_to_date",
+      update_available: false,
+    })
+    const downgradeFailed: UpdateAgentPackageResult = {
+      agent_id: "claude",
+      method: "brew",
+      state: "failed",
+      outcome: "failed",
+      installed: true,
+      exit_code: 0,
+      error: "Claude downgraded from 2.0.0 to 1.5.0",
+      output: "",
+      previous_version: "2.0.0",
+      version: "1.5.0",
+      restarted: false,
+    }
+    const appliedDowngrade = applyAgentUpdateResult(prevAt2, downgradeFailed)
+    expect(appliedDowngrade?.status).toBe("update_available")
+    expect(appliedDowngrade?.update_available).toBe(true)
+    expect(appliedDowngrade?.current_version).toBe("1.5.0")
+    expect(appliedDowngrade?.error).toContain("downgraded")
+    const downgradeFb = describeAgentUpdateFeedback(downgradeFailed, "Claude", tZh)
+    expect(downgradeFb.level).toBe("error")
+    expect(downgradeFb.outcome).toBe("failed")
+    expect(downgradeFb.showLogByDefault).toBe(true)
+
+    // Even a legacy connector reporting state="succeeded" with a downgraded version is classified as failed!
+    const legacyDowngrade: UpdateAgentPackageResult = {
+      ...downgradeFailed,
+      state: "succeeded",
+      outcome: undefined,
+      installed: undefined,
+    }
+    expect(resolveAgentUpdateOutcome(legacyDowngrade).outcome).toBe("failed")
+    expect(applyAgentUpdateResult(prevAt2, legacyDowngrade)?.status).not.toBe("up_to_date")
+
+    // Verify store.runUpdate preserves update_available end-to-end for 1.0.0 -> 2.0.0 (latest 3.0.0).
+    const fakeTunnel = {
+      checkAgentUpdates: vi.fn().mockResolvedValue([prevBehind]),
+      updateAgentPackage: vi.fn().mockResolvedValue({ result: partialUpdate, entry: null }),
+    } as unknown as DeviceTunnelManager
+    await agentUpdatesStore.checkDevice(fakeTunnel, FAKE_DEVICE)
+    await agentUpdatesStore.runUpdate(fakeTunnel, FAKE_DEVICE, "claude")
+    const snap = agentUpdatesStore.getSnapshot(FAKE_DEVICE.id)
+    expect(snap.updates.claude?.current_version).toBe("2.0.0")
+    expect(snap.updates.claude?.latest_version).toBe("3.0.0")
+    expect(snap.updates.claude?.status).toBe("update_available")
+    expect(snap.updates.claude?.update_available).toBe(true)
+  })
+
+  it("rejects stale single-agent check completing after a newer empty full device check (Round-2 P2-6)", async () => {
+    const staleSingleDeferred = deferred<AgentUpdateInfo[]>()
+    const staleSingleErrDeferred = deferred<AgentUpdateInfo[]>()
+    const fullEmptyDeferred = deferred<AgentUpdateInfo[]>()
+
+    const fakeTunnel = {
+      checkAgentUpdates: vi.fn((_dev, opts?: { agentId?: string }) => {
+        if (opts?.agentId === "claude") return staleSingleDeferred.promise
+        if (opts?.agentId === "codex") return staleSingleErrDeferred.promise
+        return fullEmptyDeferred.promise
+      }),
+    } as unknown as DeviceTunnelManager
+
+    // 1. Start single-agent checks FIRST (seq 1 & seq 2).
+    const singleClaudePromise = agentUpdatesStore.checkOne(fakeTunnel, FAKE_DEVICE, "claude", { force: true })
+    const singleCodexPromise = agentUpdatesStore.checkOne(fakeTunnel, FAKE_DEVICE, "codex", { force: true })
+
+    // 2. Start full device check AFTER single checks (seq 3) and resolve it with empty updates: [].
+    const fullPromise = agentUpdatesStore.checkDevice(fakeTunnel, FAKE_DEVICE, { force: true })
+    fullEmptyDeferred.resolve([])
+    await fullPromise
+    expect(agentUpdatesStore.getSnapshot(FAKE_DEVICE.id).updates).toEqual({})
+
+    // 3. Stale single-agent check for claude (seq 1) resolves and codex (seq 2) rejects ->
+    // BOTH MUST be rejected because committedBulkSeq (3) > reqSeq!
+    staleSingleDeferred.resolve([
+      makeUpdateInfo("claude", { current_version: "1.0.0", latest_version: "2.0.0" }),
+    ])
+    staleSingleErrDeferred.reject(new Error("stale timeout"))
+    await Promise.all([singleClaudePromise, singleCodexPromise])
+
+    const snap = agentUpdatesStore.getSnapshot(FAKE_DEVICE.id)
+    expect(snap.updates).toEqual({})
+    expect(snap.checkingAgentIds.claude).toBeUndefined()
+    expect(snap.checkingAgentIds.codex).toBeUndefined()
+  })
+
+  it("captures runUpdate seq at start so clearDevice during update prevents stale post-update commit (Round-2 P2-6)", async () => {
+    const updateDeferred = deferred<{ result: UpdateAgentPackageResult; entry: null }>()
+    const codexOld = makeUpdateInfo("codex", {
+      current_version: "1.0.0",
+      latest_version: "2.0.0",
+    })
+    const codexFresh = makeUpdateInfo("codex", {
+      current_version: "3.0.0",
+      latest_version: "3.0.0",
+      status: "up_to_date",
+      update_available: false,
+    })
+
+    const fakeTunnel = {
+      checkAgentUpdates: vi
+        .fn()
+        .mockResolvedValueOnce([codexOld])
+        .mockResolvedValueOnce([codexFresh]),
+      updateAgentPackage: vi.fn().mockReturnValue(updateDeferred.promise),
+    } as unknown as DeviceTunnelManager
+
+    await agentUpdatesStore.checkDevice(fakeTunnel, FAKE_DEVICE)
+    expect(agentUpdatesStore.getSnapshot(FAKE_DEVICE.id).updates.codex?.current_version).toBe("1.0.0")
+
+    // 1. Start runUpdate (captures startSeq before awaiting RPC).
+    const updatePromise = agentUpdatesStore.runUpdate(fakeTunnel, FAKE_DEVICE, "codex")
+    expect(agentUpdatesStore.getSnapshot(FAKE_DEVICE.id).updatingAgentIds.codex).toBe(true)
+
+    // 2. Device is cleared (e.g. disconnected / switched account) while update is still in flight,
+    // and a new fresh check later populates codexFresh (3.0.0) before the stale update resolves.
+    agentUpdatesStore.clearDevice(FAKE_DEVICE.id)
+    expect(agentUpdatesStore.getSnapshot(FAKE_DEVICE.id).updates).toEqual({})
+
+    // 3. Stale runUpdate finally resolves -> MUST NOT re-insert codex into the cleared device snapshot!
+    updateDeferred.resolve({
+      result: {
+        agent_id: "codex",
+        method: "npm",
+        state: "succeeded",
+        outcome: "updated",
+        installed: true,
+        exit_code: 0,
+        error: null,
+        output: "updated",
+        previous_version: "1.0.0",
+        version: "2.0.0",
+        restarted: true,
+      },
+      entry: null,
+    })
+    await updatePromise
+
+    const snapAfterClear = agentUpdatesStore.getSnapshot(FAKE_DEVICE.id)
+    expect(snapAfterClear.updates).toEqual({})
+    expect(snapAfterClear.updatingAgentIds).toEqual({})
+
+    // 3b. Same guard when a fresh check ran AFTER clearDevice while stale runUpdate was still pending:
+    const staleUpdate2 = deferred<{ result: UpdateAgentPackageResult; entry: null }>()
+    const freshTunnel = {
+      checkAgentUpdates: vi.fn().mockResolvedValue([codexFresh]),
+      updateAgentPackage: vi.fn().mockReturnValue(staleUpdate2.promise),
+    } as unknown as DeviceTunnelManager
+    const staleRun2 = agentUpdatesStore.runUpdate(freshTunnel, FAKE_DEVICE, "codex")
+    agentUpdatesStore.clearDevice(FAKE_DEVICE.id)
+    await agentUpdatesStore.checkDevice(freshTunnel, FAKE_DEVICE)
+    expect(agentUpdatesStore.getSnapshot(FAKE_DEVICE.id).updates.codex?.current_version).toBe("3.0.0")
+    staleUpdate2.resolve({
+      result: {
+        agent_id: "codex",
+        method: "npm",
+        state: "succeeded",
+        outcome: "updated",
+        installed: true,
+        exit_code: 0,
+        error: null,
+        output: "updated",
+        previous_version: "1.0.0",
+        version: "2.0.0",
+        restarted: true,
+      },
+      entry: null,
+    })
+    await staleRun2
+    // Fresh 3.0.0 snapshot MUST NOT be clobbered by the pre-clear runUpdate's 2.0.0 result!
+    expect(agentUpdatesStore.getSnapshot(FAKE_DEVICE.id).updates.codex?.current_version).toBe("3.0.0")
+
+    // 4. Positive case: when device is NOT cleared, a completed runUpdate still commits its newer
+    // post-update state cleanly even if a background check ran while runUpdate was in flight.
+    const bgCheckDeferred = deferred<AgentUpdateInfo[]>()
+    const liveUpdateDeferred = deferred<{ result: UpdateAgentPackageResult; entry: null }>()
+    const liveTunnel = {
+      checkAgentUpdates: vi
+        .fn()
+        .mockResolvedValueOnce([codexOld])
+        .mockReturnValueOnce(bgCheckDeferred.promise),
+      updateAgentPackage: vi.fn().mockReturnValue(liveUpdateDeferred.promise),
+    } as unknown as DeviceTunnelManager
+
+    await agentUpdatesStore.checkDevice(liveTunnel, FAKE_DEVICE)
+    const liveUpdatePromise = agentUpdatesStore.runUpdate(liveTunnel, FAKE_DEVICE, "codex")
+    // Background check starts during runUpdate and finishes with pre-update info before runUpdate finishes.
+    const bgCheckPromise = agentUpdatesStore.checkDevice(liveTunnel, FAKE_DEVICE, { force: true })
+    bgCheckDeferred.resolve([codexOld])
+    await bgCheckPromise
+
+    liveUpdateDeferred.resolve({
+      result: {
+        agent_id: "codex",
+        method: "npm",
+        state: "succeeded",
+        outcome: "updated",
+        installed: true,
+        exit_code: 0,
+        error: null,
+        output: "updated",
+        previous_version: "1.0.0",
+        version: "2.0.0",
+        restarted: true,
+      },
+      entry: null,
+    })
+    await liveUpdatePromise
+    const snapLive = agentUpdatesStore.getSnapshot(FAKE_DEVICE.id)
+    expect(snapLive.updates.codex?.current_version).toBe("2.0.0")
+    expect(snapLive.updates.codex?.status).toBe("up_to_date")
   })
 
   it("guards per-(device, agent) seq so a slower older bulk check never overwrites a newer single-agent check (P2-9)", async () => {

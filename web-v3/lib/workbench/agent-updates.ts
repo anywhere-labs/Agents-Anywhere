@@ -63,6 +63,8 @@ class AgentUpdatesStore {
   private readonly latestBulkReqSeq = new Map<string, number>()
   /** Latest started single-agent check sequence per `${deviceId}:${agentId}` (guards clearing `checkingAgentIds`). */
   private readonly latestOneReqSeq = new Map<string, number>()
+  /** Latest started update sequence per `${deviceId}:${agentId}` (guards clearing `updatingAgentIds` & overlapping updates). */
+  private readonly latestUpdateReqSeq = new Map<string, number>()
   /** Sequence at which `clearDevice` was last called for a deviceId. */
   private readonly deviceClearSeq = new Map<string, number>()
 
@@ -218,11 +220,18 @@ class AgentUpdatesStore {
         const found = list.find((item) => item.agent_id === agentId) ?? list[0] ?? null
         const isLatestOne = this.latestOneReqSeq.get(key) === reqSeq
         const clearSeq = this.deviceClearSeq.get(device.id) ?? 0
-        const committed = this.committedAgentSeq.get(key) ?? 0
-        const canCommit = reqSeq >= clearSeq && reqSeq >= committed
+        if (reqSeq < clearSeq) {
+          return found
+        }
+        const committedAgent = this.committedAgentSeq.get(key) ?? 0
+        const committedBulk = this.committedBulkSeq.get(device.id) ?? 0
+        const canCommit = reqSeq >= Math.max(committedAgent, committedBulk, clearSeq)
 
         if (canCommit && found) {
           this.committedAgentSeq.set(key, reqSeq)
+        }
+        if (!isLatestOne && !(canCommit && found)) {
+          return found
         }
 
         this.patch(device.id, (prev) => {
@@ -239,8 +248,15 @@ class AgentUpdatesStore {
       .catch((err) => {
         const isLatestOne = this.latestOneReqSeq.get(key) === reqSeq
         const clearSeq = this.deviceClearSeq.get(device.id) ?? 0
-        const committed = this.committedAgentSeq.get(key) ?? 0
-        const canCommit = reqSeq >= clearSeq && reqSeq >= committed
+        if (reqSeq < clearSeq) {
+          return null
+        }
+        const committedAgent = this.committedAgentSeq.get(key) ?? 0
+        const committedBulk = this.committedBulkSeq.get(device.id) ?? 0
+        const canCommit = reqSeq >= Math.max(committedAgent, committedBulk, clearSeq)
+        if (!isLatestOne && !canCommit) {
+          return null
+        }
         const message = err instanceof Error ? err.message : String(err)
 
         this.patch(device.id, (prev) => {
@@ -292,17 +308,24 @@ class AgentUpdatesStore {
     agentId: string
   ): Promise<{ result: UpdateAgentPackageResult; entry: AgentEntry | null }> {
     const aKey = this.agentKey(device.id, agentId)
+    const startSeq = ++this.seqCounter
+    this.latestUpdateReqSeq.set(aKey, startSeq)
     this.patch(device.id, (prev) => ({
       ...prev,
       updatingAgentIds: { ...prev.updatingAgentIds, [agentId]: true },
     }))
     try {
       const outcome = await tunnelManager.updateAgentPackage(device, agentId)
-      const commitSeq = ++this.seqCounter
       const clearSeq = this.deviceClearSeq.get(device.id) ?? 0
-      if (commitSeq >= clearSeq) {
-        this.committedAgentSeq.set(aKey, commitSeq)
+      if (startSeq < clearSeq) {
+        return outcome
       }
+      const isLatestUpdate = this.latestUpdateReqSeq.get(aKey) === startSeq
+      if (!isLatestUpdate) {
+        return outcome
+      }
+      const commitSeq = ++this.seqCounter
+      this.committedAgentSeq.set(aKey, commitSeq)
       this.patch(device.id, (prev) => {
         const nextUpdating = { ...prev.updatingAgentIds }
         delete nextUpdating[agentId]
@@ -319,11 +342,16 @@ class AgentUpdatesStore {
       })
       return outcome
     } catch (err) {
-      this.patch(device.id, (prev) => {
-        const nextUpdating = { ...prev.updatingAgentIds }
-        delete nextUpdating[agentId]
-        return { ...prev, updatingAgentIds: nextUpdating }
-      })
+      const clearSeq = this.deviceClearSeq.get(device.id) ?? 0
+      const isLatestUpdate = this.latestUpdateReqSeq.get(aKey) === startSeq
+      if (startSeq >= clearSeq && isLatestUpdate) {
+        this.patch(device.id, (prev) => {
+          if (!(agentId in prev.updatingAgentIds)) return prev
+          const nextUpdating = { ...prev.updatingAgentIds }
+          delete nextUpdating[agentId]
+          return { ...prev, updatingAgentIds: nextUpdating }
+        })
+      }
       throw err
     }
   }
@@ -340,6 +368,9 @@ class AgentUpdatesStore {
     }
     for (const k of this.latestOneReqSeq.keys()) {
       if (k.startsWith(prefix)) this.latestOneReqSeq.delete(k)
+    }
+    for (const k of this.latestUpdateReqSeq.keys()) {
+      if (k.startsWith(prefix)) this.latestUpdateReqSeq.delete(k)
     }
     for (const k of this.inflightOne.keys()) {
       if (k.startsWith(prefix)) this.inflightOne.delete(k)
