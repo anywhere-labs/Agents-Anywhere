@@ -11,11 +11,140 @@ import ActivityKit
 public enum LiveActivityPhase: String, Codable, Hashable, Sendable {
     case running
     case waitingApproval = "waiting_approval"
+    case waitingQuestion = "waiting_question"
     case completed
     case error
 
     public var isTerminal: Bool {
         self == .completed || self == .error
+    }
+
+    public var isWaiting: Bool {
+        self == .waitingApproval || self == .waitingQuestion
+    }
+}
+
+/// Transient spotlight metadata attached to `SessionActivityState.alert_focus` when a manually pinned
+/// session (slot 0) stays anchored while another session (e.g. slot 1) requires approval or has a question.
+/// Matches `server-v3/aa_control/infra/push/payload.py` (`_sanitize_live_activity_alert_focus`) 1:1.
+public struct LiveActivityAlertFocus: Codable, Hashable, Sendable {
+    public var deviceID: String
+    public var sessionID: String?
+    public var eventType: String
+    public var title: String
+    public var detail: String?
+    public var eventID: String?
+    public var encrypted: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case deviceID = "device_id"
+        case sessionID = "session_id"
+        case eventType = "event_type"
+        case phase
+        case title
+        case detail
+        case eventID = "event_id"
+        case encrypted
+    }
+
+    public init(
+        deviceID: String,
+        sessionID: String? = nil,
+        eventType: String = "approval",
+        title: String,
+        detail: String? = nil,
+        eventID: String? = nil,
+        encrypted: Bool = false
+    ) {
+        self.deviceID = deviceID
+        self.encrypted = encrypted
+        self.eventType = eventType
+        self.eventID = eventID
+        if encrypted {
+            self.sessionID = nil
+            self.title = E2EENotificationRedaction.liveActivityTitle
+            self.detail = nil
+        } else {
+            self.sessionID = sessionID
+            self.title = title
+            self.detail = detail
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let deviceID = (try? c.decodeIfPresent(String.self, forKey: .deviceID)) ?? ""
+        let encrypted = (try? c.decodeIfPresent(Bool.self, forKey: .encrypted)) ?? false
+        let rawEventType = try? c.decodeIfPresent(String.self, forKey: .eventType)
+        let rawPhase = try? c.decodeIfPresent(String.self, forKey: .phase)
+        let resolvedEventType: String = {
+            if let ev = rawEventType?.trimmingCharacters(in: .whitespacesAndNewlines), !ev.isEmpty {
+                return ev
+            }
+            if rawPhase == LiveActivityPhase.waitingQuestion.rawValue {
+                return "question"
+            }
+            return "approval"
+        }()
+        let eventID = try? c.decodeIfPresent(String.self, forKey: .eventID)
+        if encrypted {
+            self.init(
+                deviceID: deviceID,
+                sessionID: nil,
+                eventType: resolvedEventType,
+                title: E2EENotificationRedaction.liveActivityTitle,
+                detail: nil,
+                eventID: eventID,
+                encrypted: true
+            )
+        } else {
+            self.init(
+                deviceID: deviceID,
+                sessionID: try? c.decodeIfPresent(String.self, forKey: .sessionID),
+                eventType: resolvedEventType,
+                title: (try? c.decodeIfPresent(String.self, forKey: .title)) ?? "",
+                detail: try? c.decodeIfPresent(String.self, forKey: .detail),
+                eventID: eventID,
+                encrypted: false
+            )
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(deviceID, forKey: .deviceID)
+        try c.encode(encrypted ? nil : sessionID, forKey: .sessionID)
+        try c.encode(eventType, forKey: .eventType)
+        try c.encode(encrypted ? E2EENotificationRedaction.liveActivityTitle : title, forKey: .title)
+        try c.encode(encrypted ? nil : detail, forKey: .detail)
+        try c.encodeIfPresent(eventID, forKey: .eventID)
+        try c.encode(encrypted, forKey: .encrypted)
+    }
+
+    public var phase: LiveActivityPhase {
+        switch eventType.lowercased() {
+        case "question", "waiting_question":
+            return .waitingQuestion
+        case "error":
+            return .error
+        case "activity", "completed":
+            return .completed
+        default:
+            return .waitingApproval
+        }
+    }
+
+    public var deepLinkURL: URL? {
+        LiveActivityDeepLink.url(deviceID: deviceID, sessionID: sessionID, encrypted: encrypted)
+    }
+
+    public var url: URL? { deepLinkURL }
+
+    public var sessionKey: String {
+        if !encrypted, let sessionID, !sessionID.isEmpty {
+            return "\(deviceID):\(sessionID)"
+        }
+        return "\(deviceID):encrypted"
     }
 }
 
@@ -189,6 +318,8 @@ public struct SessionActivityState: Codable, Hashable, Sendable {
     public var sessions: [LiveActivitySessionItem]
     /// Total active/waiting sessions across the sidebar (may exceed 3). `0` when omitted by legacy payloads.
     public var totalActiveCount: Int
+    /// Transient spotlight target when a manually pinned session stays in slot 0 while another session needs approval/question.
+    public var alertFocus: LiveActivityAlertFocus?
 
     enum CodingKeys: String, CodingKey {
         case phase
@@ -201,6 +332,7 @@ public struct SessionActivityState: Codable, Hashable, Sendable {
         case encrypted
         case sessions
         case totalActiveCount = "total_active_count"
+        case alertFocus = "alert_focus"
     }
 
     public init(
@@ -213,7 +345,8 @@ public struct SessionActivityState: Codable, Hashable, Sendable {
         updatedAtEpoch: Double = 0,
         encrypted: Bool = false,
         sessions: [LiveActivitySessionItem] = [],
-        totalActiveCount: Int = 0
+        totalActiveCount: Int = 0,
+        alertFocus: LiveActivityAlertFocus? = nil
     ) {
         self.phase = phase
         self.title = title
@@ -225,6 +358,7 @@ public struct SessionActivityState: Codable, Hashable, Sendable {
         self.encrypted = encrypted
         self.sessions = Array(sessions.prefix(LiveActivityArbitrator.maxVisibleSessions))
         self.totalActiveCount = max(0, totalActiveCount)
+        self.alertFocus = alertFocus
     }
 
     public init(from decoder: Decoder) throws {
@@ -241,6 +375,7 @@ public struct SessionActivityState: Codable, Hashable, Sendable {
         let decodedSessions = (try? c.decodeIfPresent([LiveActivitySessionItem].self, forKey: .sessions)) ?? []
         self.sessions = Array(decodedSessions.prefix(LiveActivityArbitrator.maxVisibleSessions))
         self.totalActiveCount = max(0, (try? c.decodeIfPresent(Int.self, forKey: .totalActiveCount)) ?? 0)
+        self.alertFocus = try? c.decodeIfPresent(LiveActivityAlertFocus.self, forKey: .alertFocus)
     }
 
     /// Only show active todo progress while running with unfinished steps (`done < total`).
@@ -294,14 +429,50 @@ public struct SessionActivityState: Codable, Hashable, Sendable {
         return max(0, effectiveTotal - visible.count)
     }
 
-    /// Outer Dynamic Island `keylineTint` phase: lights amber whenever ANY visible row awaits approval,
-    /// otherwise reflects the primary session's phase.
+    /// Outer Dynamic Island `keylineTint` phase: spotlights `alertFocus` / any approval row first,
+    /// then any non-blocking question row, otherwise reflects the primary session's phase.
     public func effectiveKeylinePhase(fallback: SessionActivityStaticContext) -> LiveActivityPhase {
         let visible = resolvedSessions(fallback: fallback)
-        if visible.contains(where: { $0.phase == .waitingApproval }) || phase == .waitingApproval {
+        if alertFocus?.phase == .waitingApproval
+            || visible.contains(where: { $0.phase == .waitingApproval })
+            || phase == .waitingApproval
+        {
             return .waitingApproval
         }
+        if alertFocus?.phase == .waitingQuestion
+            || visible.contains(where: { $0.phase == .waitingQuestion })
+            || phase == .waitingQuestion
+        {
+            return .waitingQuestion
+        }
         return visible.first?.phase ?? phase
+    }
+
+    /// Compact / Minimal Dynamic Island spotlight phase: prefers `alertFocus` (e.g. pinned A + B needs approval/question),
+    /// otherwise reflects the primary session in slot 0.
+    public func effectiveCompactPhase(fallback: SessionActivityStaticContext) -> LiveActivityPhase {
+        if let alertFocus {
+            return alertFocus.phase
+        }
+        return primarySession(fallback: fallback).phase
+    }
+
+    /// Deep-link URL when tapping the Live Activity container (Dynamic Island / Lock Screen):
+    /// jumps directly to `alertFocus` (e.g. B waiting for approval while A is pinned) when active,
+    /// otherwise opens the primary session in slot 0.
+    public func effectiveTapURL(fallback: SessionActivityStaticContext) -> URL? {
+        if let focusURL = alertFocus?.deepLinkURL {
+            return focusURL
+        }
+        return primarySession(fallback: fallback).deepLinkURL
+    }
+
+    /// Convenience `.widgetURL` resolver using `alertFocus` or `sessions.first`.
+    public var effectiveTapURL: URL? {
+        if let focusURL = alertFocus?.deepLinkURL {
+            return focusURL
+        }
+        return sessions.first?.deepLinkURL
     }
 
     /// Compares all user-visible fields while deliberately ignoring `updatedAtEpoch`.
@@ -317,6 +488,7 @@ public struct SessionActivityState: Codable, Hashable, Sendable {
             && encrypted == other.encrypted
             && sessions == other.sessions
             && totalActiveCount == other.totalActiveCount
+            && alertFocus == other.alertFocus
     }
 }
 
@@ -541,6 +713,8 @@ public enum LiveActivityPrivacy {
             switch phase {
             case .waitingApproval:
                 return "Agent 等待你的确认 · 轻点前往审批"
+            case .waitingQuestion:
+                return "Agent 有个问题 · 轻点查看并回复"
             case .completed:
                 return todoTotal > 0 ? "全部 \(todoTotal) 项步骤已完成 · 轻点查看回复" : "回复已完成 · 轻点查看结果"
             case .error:
@@ -609,7 +783,8 @@ public enum LiveActivityPrivacy {
     public static func buildMultiSession(
         items: [LiveActivitySessionItem],
         totalActiveCount: Int,
-        updatedAtEpoch: Double
+        updatedAtEpoch: Double,
+        alertFocus: LiveActivityAlertFocus? = nil
     ) -> (context: SessionActivityStaticContext, state: SessionActivityState)? {
         let capped = Array(items.prefix(LiveActivityArbitrator.maxVisibleSessions))
         guard !capped.isEmpty else { return nil }
@@ -629,6 +804,34 @@ public enum LiveActivityPrivacy {
             return compact
         }
         let primary = normalizedItems[0]
+
+        let sanitizedFocus: LiveActivityAlertFocus? = alertFocus.map { focus in
+            if focus.encrypted {
+                return LiveActivityAlertFocus(
+                    deviceID: focus.deviceID,
+                    sessionID: nil,
+                    eventType: focus.eventType,
+                    title: E2EENotificationRedaction.liveActivityTitle,
+                    detail: nil,
+                    eventID: focus.eventID,
+                    encrypted: true
+                )
+            }
+            let cleanTitle = truncate(focus.title.isEmpty ? "等待确认" : focus.title, limit: maxTitleLength)
+            let cleanDetail = focus.detail.flatMap { raw -> String? in
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? nil : truncate(trimmed, limit: maxDetailLength)
+            }
+            return LiveActivityAlertFocus(
+                deviceID: focus.deviceID,
+                sessionID: focus.sessionID,
+                eventType: focus.eventType,
+                title: cleanTitle,
+                detail: cleanDetail,
+                eventID: focus.eventID,
+                encrypted: false
+            )
+        }
 
         let context = SessionActivityStaticContext(
             deviceID: primary.deviceID,
@@ -650,7 +853,8 @@ public enum LiveActivityPrivacy {
             updatedAtEpoch: updatedAtEpoch,
             encrypted: primary.encrypted,
             sessions: normalizedItems,
-            totalActiveCount: max(totalActiveCount, normalizedItems.count)
+            totalActiveCount: max(totalActiveCount, normalizedItems.count),
+            alertFocus: sanitizedFocus
         )
         return (context, state)
     }
@@ -710,7 +914,7 @@ public enum LiveActivityDeepLink {
     }
 }
 
-// MARK: - Priority Arbitration (Primary: Manual Pin > Recently Opened Active > Waiting Approval > Recent Active)
+// MARK: - Priority Arbitration (5-Tier SSOT: Pinned > Waiting Approval > Waiting Question > Recently Opened > Running)
 
 public struct LiveActivityCandidate: Hashable, Sendable {
     public let deviceID: String
@@ -741,17 +945,40 @@ public struct LiveActivityCandidate: Hashable, Sendable {
     }
 
     public var key: String { "\(deviceID):\(sessionID)" }
+
+    /// Canonical key matching `live_activity_session_key` in `server-v3/aa_control/core/live_activity_merge.py`.
+    public var canonicalKey: String {
+        if encrypted || sessionID.isEmpty {
+            return "\(deviceID):encrypted"
+        }
+        return "\(deviceID):\(sessionID)"
+    }
 }
 
 public struct LiveActivitySelectionResult: Equatable, Sendable {
-    /// Up to `maxCount` ordered candidates (`ordered.first` is the Compact primary session).
+    /// Up to `maxCount` (default 3) ordered visible candidates (`ordered.first` is slot 0 / primary).
     public let ordered: [LiveActivityCandidate]
+    /// Up to `LiveActivityArbitrator.maxTrackedSessions` (12) ordered candidates for server registration.
+    public let trackedOrdered: [LiveActivityCandidate]
     /// Total deduplicated active/waiting candidates before slicing to `maxCount`.
     public let totalActiveCount: Int
+    /// Additional active sessions beyond the visible rows (`max(0, totalActiveCount - ordered.count)`).
+    public let overflowCount: Int
+    /// Highest-priority waiting (`waiting_approval` > `waiting_question`) non-primary candidate when
+    /// slot 0 is occupied by a manually pinned session (`pinnedKey != nil`).
+    public let alertFocusCandidate: LiveActivityCandidate?
 
-    public init(ordered: [LiveActivityCandidate], totalActiveCount: Int) {
+    public init(
+        ordered: [LiveActivityCandidate],
+        trackedOrdered: [LiveActivityCandidate]? = nil,
+        totalActiveCount: Int,
+        alertFocusCandidate: LiveActivityCandidate? = nil
+    ) {
         self.ordered = ordered
+        self.trackedOrdered = trackedOrdered ?? ordered
         self.totalActiveCount = totalActiveCount
+        self.overflowCount = max(0, totalActiveCount - ordered.count)
+        self.alertFocusCandidate = alertFocusCandidate
     }
 
     public var primary: LiveActivityCandidate? { ordered.first }
@@ -759,56 +986,69 @@ public struct LiveActivitySelectionResult: Equatable, Sendable {
 
 public enum LiveActivityArbitrator {
     public static let maxVisibleSessions = 3
+    public static let maxTrackedSessions = 12
 
-    /// Selects up to `maxCount` ordered candidates for multi-session Dynamic Island & Lock Screen:
+    /// Selects ordered candidates strictly following the canonical 5-tier SSOT priority order in
+    /// `contracts/aa-v3/notifications-and-live-activity.json` and `server-v3/aa_control/core/live_activity_merge.py`:
     ///
-    /// **Primary (index 0 — Compact island & Expanded row 1)**:
-    /// 1. Manually pinned session (`pinnedKey`), if present in `candidates`
-    /// 2. Most recently opened session that is still active/waiting (`lastOpenedAtEpoch != nil` or `isForegroundObserved`)
-    /// 3. Fallback when no recently opened session is active: `waitingApproval` first, then most recently updated running session
+    /// 1. Manually pinned session (`pinnedKey`)
+    /// 2. Waiting approval / blocking question (`waiting_approval`)
+    /// 3. Pending non-blocking question (`waiting_question`)
+    /// 4. Most recently opened active conversation (`lastOpenedAtEpoch != nil || isForegroundObserved`)
+    /// 5. Other running tasks (sorted deterministically by `updatedAtEpoch` desc, `canonicalKey` asc)
     ///
-    /// **Remaining rows (index 1 ..< `maxCount`)**:
-    /// - Other active/waiting sessions ordered by `waitingApproval` first, then most recently updated (`updatedAtEpoch` desc).
+    /// **Pinned A + B approval/question**:
+    /// - Pinned A remains in slot 0 with its progress intact, B is promoted to slot 1, and
+    ///   `alertFocusCandidate` points to B until B is handled.
     ///
     /// **Encrypted privacy deduplication**:
     /// - Multiple active sessions on the same `encrypted == true` device collapse into one representative
-    ///   (keeping highest priority: pinned > waitingApproval > most recently opened > most recently updated)
-    ///   so encrypted devices never leak session count or duplicate identical `"已加密"` rows.
+    ///   so encrypted devices never leak session count or duplicate `"已加密"` rows.
     public static func selectOrdered(
         from candidates: [LiveActivityCandidate],
         pinnedKey: String?,
         maxCount: Int = maxVisibleSessions
     ) -> LiveActivitySelectionResult {
         guard maxCount > 0 else {
-            return LiveActivitySelectionResult(ordered: [], totalActiveCount: 0)
+            return LiveActivitySelectionResult(ordered: [], trackedOrdered: [], totalActiveCount: 0)
         }
 
-        let pinnedCandidate = pinnedKey.flatMap { pk in candidates.first(where: { $0.key == pk }) }
+        let pinnedCandidate = pinnedKey.flatMap { pk in
+            candidates.first(where: { matchesPinnedKey($0, pinnedKey: pk) })
+        }
         var eligible = candidates.filter { !$0.phase.isTerminal }
         if let pinnedCandidate, !eligible.contains(where: { $0.key == pinnedCandidate.key }) {
             eligible.append(pinnedCandidate)
         }
         guard !eligible.isEmpty else {
-            return LiveActivitySelectionResult(ordered: [], totalActiveCount: 0)
+            return LiveActivitySelectionResult(ordered: [], trackedOrdered: [], totalActiveCount: 0)
         }
 
-        let deduped = deduplicateEncryptedByDevice(eligible, pinnedKey: pinnedKey)
+        let deduped = deduplicateCandidates(eligible, pinnedKey: pinnedKey)
         guard !deduped.isEmpty else {
-            return LiveActivitySelectionResult(ordered: [], totalActiveCount: 0)
+            return LiveActivitySelectionResult(ordered: [], trackedOrdered: [], totalActiveCount: 0)
         }
 
-        let primary = pickPrimary(from: deduped, pinnedKey: pinnedKey)
-        let rest = deduped
-            .filter { $0.key != primary.key && !$0.phase.isTerminal }
-            .sorted { lhs, rhs in
-                secondarySortBefore(lhs, rhs)
-            }
+        let sortedAll = deduped.sorted { lhs, rhs in
+            sortsBefore(lhs, rhs, pinnedKey: pinnedKey)
+        }
+        let tracked = Array(sortedAll.prefix(maxTrackedSessions))
+        let visible = Array(tracked.prefix(maxCount))
+        let totalActive = deduped.count
 
-        let ordered = [primary] + Array(rest.prefix(max(0, maxCount - 1)))
-        let activeCount = deduped.filter { !$0.phase.isTerminal }.count
+        var alertFocus: LiveActivityCandidate? = nil
+        if let pinnedKey,
+           let primary = visible.first,
+           matchesPinnedKey(primary, pinnedKey: pinnedKey)
+        {
+            alertFocus = tracked.dropFirst().first(where: { $0.phase.isWaiting })
+        }
+
         return LiveActivitySelectionResult(
-            ordered: ordered,
-            totalActiveCount: max(activeCount, ordered.count)
+            ordered: visible,
+            trackedOrdered: tracked,
+            totalActiveCount: max(totalActive, visible.count),
+            alertFocusCandidate: alertFocus
         )
     }
 
@@ -820,80 +1060,27 @@ public enum LiveActivityArbitrator {
         selectOrdered(from: candidates, pinnedKey: pinnedKey, maxCount: 1).primary
     }
 
-    private static func pickPrimary(
-        from candidates: [LiveActivityCandidate],
-        pinnedKey: String?
-    ) -> LiveActivityCandidate {
-        if let pinnedKey, let pinned = candidates.first(where: { $0.key == pinnedKey }) {
-            return pinned
-        }
-
-        // Tier 2: Most recently opened active/waiting conversation.
-        let openedActive = candidates.filter {
-            !$0.phase.isTerminal && ($0.lastOpenedAtEpoch != nil || $0.isForegroundObserved)
-        }
-        if let bestOpened = openedActive.max(by: { lhs, rhs in
-            let lOpened = effectiveOpenedEpoch(lhs)
-            let rOpened = effectiveOpenedEpoch(rhs)
-            if lOpened != rOpened { return lOpened < rOpened }
-            if lhs.isForegroundObserved != rhs.isForegroundObserved {
-                return !lhs.isForegroundObserved && rhs.isForegroundObserved
-            }
-            let lPhase = phaseScore(lhs.phase)
-            let rPhase = phaseScore(rhs.phase)
-            if lPhase != rPhase { return lPhase < rPhase }
-            if lhs.updatedAtEpoch != rhs.updatedAtEpoch { return lhs.updatedAtEpoch < rhs.updatedAtEpoch }
-            return lhs.key > rhs.key
-        }) {
-            return bestOpened
-        }
-
-        // Tier 3: Fallback when no recently opened conversation is active — waitingApproval first, then most recent.
-        return candidates.sorted { secondarySortBefore($0, $1) }[0]
+    private static func matchesPinnedKey(_ candidate: LiveActivityCandidate, pinnedKey: String) -> Bool {
+        if candidate.key == pinnedKey { return true }
+        if candidate.canonicalKey == pinnedKey { return true }
+        return false
     }
 
-    private static func deduplicateEncryptedByDevice(
-        _ candidates: [LiveActivityCandidate],
-        pinnedKey: String?
-    ) -> [LiveActivityCandidate] {
-        var result: [LiveActivityCandidate] = []
-        var encryptedByDevice: [String: LiveActivityCandidate] = [:]
-
-        for candidate in candidates {
-            if !candidate.encrypted {
-                result.append(candidate)
-                continue
-            }
-            if let existing = encryptedByDevice[candidate.deviceID] {
-                if encryptedRepresentativeBeats(candidate, existing, pinnedKey: pinnedKey) {
-                    encryptedByDevice[candidate.deviceID] = candidate
-                }
-            } else {
-                encryptedByDevice[candidate.deviceID] = candidate
-            }
+    private static func priorityTier(_ candidate: LiveActivityCandidate, pinnedKey: String?) -> Int {
+        if let pinnedKey, matchesPinnedKey(candidate, pinnedKey: pinnedKey) {
+            return 0
         }
-        result.append(contentsOf: encryptedByDevice.values)
-        return result
-    }
-
-    private static func encryptedRepresentativeBeats(
-        _ lhs: LiveActivityCandidate,
-        _ rhs: LiveActivityCandidate,
-        pinnedKey: String?
-    ) -> Bool {
-        let lPinned = (pinnedKey == lhs.key)
-        let rPinned = (pinnedKey == rhs.key)
-        if lPinned != rPinned { return lPinned }
-
-        let lPhase = phaseScore(lhs.phase)
-        let rPhase = phaseScore(rhs.phase)
-        if lPhase != rPhase { return lPhase > rPhase }
-
-        let lOpened = effectiveOpenedEpoch(lhs)
-        let rOpened = effectiveOpenedEpoch(rhs)
-        if lOpened != rOpened { return lOpened > rOpened }
-
-        return lhs.updatedAtEpoch > rhs.updatedAtEpoch
+        switch candidate.phase {
+        case .waitingApproval:
+            return 1
+        case .waitingQuestion:
+            return 2
+        case .running, .completed, .error:
+            if candidate.lastOpenedAtEpoch != nil || candidate.isForegroundObserved {
+                return 3
+            }
+            return 4
+        }
     }
 
     private static func effectiveOpenedEpoch(_ candidate: LiveActivityCandidate) -> Double {
@@ -903,23 +1090,265 @@ public enum LiveActivityArbitrator {
         return candidate.isForegroundObserved ? candidate.updatedAtEpoch : -Double.greatestFiniteMagnitude
     }
 
-    private static func phaseScore(_ phase: LiveActivityPhase) -> Int {
-        switch phase {
-        case .waitingApproval: return 300
-        case .running: return 200
-        case .completed, .error: return 100
+    private static func sortsBefore(
+        _ lhs: LiveActivityCandidate,
+        _ rhs: LiveActivityCandidate,
+        pinnedKey: String?
+    ) -> Bool {
+        let lTier = priorityTier(lhs, pinnedKey: pinnedKey)
+        let rTier = priorityTier(rhs, pinnedKey: pinnedKey)
+        if lTier != rTier { return lTier < rTier }
+
+        if lTier == 3 {
+            let lOpened = effectiveOpenedEpoch(lhs)
+            let rOpened = effectiveOpenedEpoch(rhs)
+            if lOpened != rOpened { return lOpened > rOpened }
+            if lhs.isForegroundObserved != rhs.isForegroundObserved {
+                return lhs.isForegroundObserved && !rhs.isForegroundObserved
+            }
+        }
+
+        if lhs.updatedAtEpoch != rhs.updatedAtEpoch {
+            return lhs.updatedAtEpoch > rhs.updatedAtEpoch
+        }
+        return lhs.canonicalKey < rhs.canonicalKey
+    }
+
+    private static func deduplicateCandidates(
+        _ candidates: [LiveActivityCandidate],
+        pinnedKey: String?
+    ) -> [LiveActivityCandidate] {
+        var bestByKey: [String: LiveActivityCandidate] = [:]
+        for candidate in candidates {
+            guard !candidate.deviceID.isEmpty else { continue }
+            let dedupKey = candidate.canonicalKey
+            if let existing = bestByKey[dedupKey] {
+                if sortsBefore(candidate, existing, pinnedKey: pinnedKey) {
+                    bestByKey[dedupKey] = candidate
+                }
+            } else {
+                bestByKey[dedupKey] = candidate
+            }
+        }
+        return Array(bestByKey.values)
+    }
+}
+
+/// Pure multi-session Live Activity state merger aligned 1:1 with `server-v3/aa_control/core/live_activity_merge.py`
+/// (`merge_live_activity_sessions`) for deterministic testing and local multi-session reconciliation.
+public struct LiveActivityMergeStepResult: Equatable, Sendable {
+    public let trackedSessions: [LiveActivitySessionItem]
+    public let visibleSessions: [LiveActivitySessionItem]
+    public let totalActiveCount: Int
+    public let overflowCount: Int
+    public let alertFocus: LiveActivityAlertFocus?
+    /// `"update"` while active sessions remain; `"end"` ONLY when the last active session exits (`remaining == 0`).
+    public let apnsEvent: String
+    public let isTerminalEmpty: Bool
+
+    public init(
+        trackedSessions: [LiveActivitySessionItem],
+        visibleSessions: [LiveActivitySessionItem],
+        totalActiveCount: Int,
+        overflowCount: Int,
+        alertFocus: LiveActivityAlertFocus?,
+        apnsEvent: String,
+        isTerminalEmpty: Bool
+    ) {
+        self.trackedSessions = trackedSessions
+        self.visibleSessions = visibleSessions
+        self.totalActiveCount = totalActiveCount
+        self.overflowCount = overflowCount
+        self.alertFocus = alertFocus
+        self.apnsEvent = apnsEvent
+        self.isTerminalEmpty = isTerminalEmpty
+    }
+}
+
+public enum LiveActivityMultiSessionMerger {
+    public struct TrackedEntry: Hashable, Sendable {
+        public var item: LiveActivitySessionItem
+        public var updatedAtEpoch: Double
+        public var lastOpenedAtEpoch: Double?
+
+        public init(item: LiveActivitySessionItem, updatedAtEpoch: Double, lastOpenedAtEpoch: Double? = nil) {
+            self.item = item
+            self.updatedAtEpoch = updatedAtEpoch
+            self.lastOpenedAtEpoch = lastOpenedAtEpoch
         }
     }
 
-    private static func secondarySortBefore(_ lhs: LiveActivityCandidate, _ rhs: LiveActivityCandidate) -> Bool {
-        let lPhase = phaseScore(lhs.phase)
-        let rPhase = phaseScore(rhs.phase)
-        if lPhase != rPhase { return lPhase > rPhase }
-        if lhs.updatedAtEpoch != rhs.updatedAtEpoch { return lhs.updatedAtEpoch > rhs.updatedAtEpoch }
-        let lOpened = effectiveOpenedEpoch(lhs)
-        let rOpened = effectiveOpenedEpoch(rhs)
-        if lOpened != rOpened { return lOpened > rOpened }
-        return lhs.key < rhs.key
+    public static func applyEvent(
+        existing: [TrackedEntry],
+        pinnedDeviceID: String?,
+        pinnedSessionID: String?,
+        deviceID: String,
+        deviceName: String,
+        deviceColor: String? = nil,
+        sessionID: String?,
+        eventType: String,
+        title: String? = nil,
+        detail: String? = nil,
+        agentID: String? = nil,
+        agentName: String? = nil,
+        todoDone: Int? = nil,
+        todoTotal: Int? = nil,
+        encrypted: Bool = false,
+        nowEpoch: Double
+    ) -> (entries: [TrackedEntry], result: LiveActivityMergeStepResult) {
+        var byKey: [String: TrackedEntry] = [:]
+        for entry in existing {
+            byKey[entry.item.id] = entry
+        }
+
+        let targetKey: String = {
+            if !encrypted, let sid = sessionID, !sid.isEmpty {
+                return "\(deviceID):\(sid)"
+            }
+            return "\(deviceID):encrypted"
+        }()
+
+        var effPinnedKey: String? = nil
+        if let pDev = pinnedDeviceID, !pDev.isEmpty {
+            if let pSess = pinnedSessionID, !pSess.isEmpty {
+                effPinnedKey = "\(pDev):\(pSess)"
+            } else {
+                effPinnedKey = "\(pDev):encrypted"
+            }
+        }
+
+        let lower = eventType.lowercased()
+        if lower == "activity" || lower == "error" || lower == "interrupted" {
+            byKey.removeValue(forKey: targetKey)
+            if effPinnedKey == targetKey {
+                effPinnedKey = nil
+            }
+            let remaining = Array(byKey.values)
+            let result = buildOrderedStepResult(entries: remaining, pinnedKey: effPinnedKey, isEmptyTerminal: remaining.isEmpty)
+            return (remaining, result)
+        }
+
+        let prev = byKey[targetKey]
+        let nextPhase: LiveActivityPhase = {
+            switch lower {
+            case "approval": return .waitingApproval
+            case "question": return .waitingQuestion
+            default: return .running
+            }
+        }()
+        let startedAt = (prev?.item.startedAtEpoch ?? 0) > 0 ? prev!.item.startedAtEpoch : nowEpoch
+
+        let mergedDone: Int
+        let mergedTotal: Int
+        if encrypted {
+            mergedDone = 0
+            mergedTotal = 0
+        } else if lower == "started" {
+            mergedDone = 0
+            mergedTotal = 0
+        } else if let todoTotal {
+            mergedTotal = max(0, todoTotal)
+            let rawDone = todoDone ?? prev?.item.todoDone ?? 0
+            mergedDone = mergedTotal > 0 ? max(0, min(rawDone, mergedTotal)) : 0
+        } else if let todoDone {
+            mergedDone = max(0, todoDone)
+            mergedTotal = max(prev?.item.todoTotal ?? 0, mergedDone)
+        } else {
+            mergedDone = prev?.item.todoDone ?? 0
+            mergedTotal = prev?.item.todoTotal ?? 0
+        }
+
+        let mergedTitle = encrypted
+            ? E2EENotificationRedaction.liveActivityTitle
+            : ((title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? title! : nil)
+                ?? prev?.item.title
+                ?? "正在处理对话")
+        let mergedDetail: String? = encrypted
+            ? nil
+            : ((detail?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? detail! : nil)
+                ?? (lower == "started" ? nil : prev?.item.detail))
+
+        let nextItem = LiveActivitySessionItem(
+            deviceID: deviceID,
+            deviceName: deviceName.isEmpty ? (prev?.item.deviceName ?? "工作设备") : deviceName,
+            deviceColor: deviceColor ?? prev?.item.deviceColor,
+            sessionID: encrypted ? nil : sessionID,
+            agentID: encrypted ? nil : (agentID ?? prev?.item.agentID),
+            agentName: encrypted ? nil : (agentName ?? prev?.item.agentName),
+            title: mergedTitle,
+            detail: mergedDetail,
+            phase: nextPhase,
+            todoDone: mergedDone,
+            todoTotal: mergedTotal,
+            startedAtEpoch: startedAt,
+            encrypted: encrypted
+        )
+        byKey[targetKey] = TrackedEntry(
+            item: nextItem,
+            updatedAtEpoch: nowEpoch,
+            lastOpenedAtEpoch: prev?.lastOpenedAtEpoch
+        )
+        let allEntries = Array(byKey.values)
+        let result = buildOrderedStepResult(entries: allEntries, pinnedKey: effPinnedKey, isEmptyTerminal: false)
+        return (allEntries, result)
+    }
+
+    private static func buildOrderedStepResult(
+        entries: [TrackedEntry],
+        pinnedKey: String?,
+        isEmptyTerminal: Bool
+    ) -> LiveActivityMergeStepResult {
+        if entries.isEmpty {
+            return LiveActivityMergeStepResult(
+                trackedSessions: [],
+                visibleSessions: [],
+                totalActiveCount: 0,
+                overflowCount: 0,
+                alertFocus: nil,
+                apnsEvent: isEmptyTerminal ? "end" : "update",
+                isTerminalEmpty: true
+            )
+        }
+        let candidates = entries.map { entry in
+            LiveActivityCandidate(
+                deviceID: entry.item.deviceID,
+                sessionID: entry.item.sessionID ?? "",
+                phase: entry.item.phase,
+                updatedAtEpoch: entry.updatedAtEpoch,
+                isForegroundObserved: false,
+                lastOpenedAtEpoch: entry.lastOpenedAtEpoch,
+                encrypted: entry.item.encrypted
+            )
+        }
+        let byCanonical = Dictionary(entries.map { ($0.item.id, $0.item) }, uniquingKeysWith: { first, _ in first })
+        let selection = LiveActivityArbitrator.selectOrdered(
+            from: candidates,
+            pinnedKey: pinnedKey,
+            maxCount: LiveActivityArbitrator.maxVisibleSessions
+        )
+        let trackedItems = selection.trackedOrdered.compactMap { byCanonical[$0.canonicalKey] }
+        let visibleItems = selection.ordered.compactMap { byCanonical[$0.canonicalKey] }
+        let alertFocus: LiveActivityAlertFocus? = selection.alertFocusCandidate.flatMap { cand in
+            guard let item = byCanonical[cand.canonicalKey] else { return nil }
+            let evType = item.phase == .waitingQuestion ? "question" : "approval"
+            return LiveActivityAlertFocus(
+                deviceID: item.deviceID,
+                sessionID: item.sessionID,
+                eventType: evType,
+                title: item.title,
+                detail: item.detail,
+                encrypted: item.encrypted
+            )
+        }
+        return LiveActivityMergeStepResult(
+            trackedSessions: trackedItems,
+            visibleSessions: visibleItems,
+            totalActiveCount: selection.totalActiveCount,
+            overflowCount: selection.overflowCount,
+            alertFocus: alertFocus,
+            apnsEvent: "update",
+            isTerminalEmpty: false
+        )
     }
 }
 
@@ -1025,6 +1454,7 @@ public enum LiveActivityAlertSoundName {
 
 public enum LiveActivityAlertReason: String, Equatable, Hashable, Sendable {
     case waitingApproval = "waiting_approval"
+    case waitingQuestion = "waiting_question"
     case completed
     case error
     case progress
@@ -1040,6 +1470,7 @@ public struct LiveActivityAlertDecision: Equatable, Hashable, Sendable {
     public let targetDeviceID: String
     public let targetSessionID: String?
     public let targetEncrypted: Bool
+    public let eventID: String?
 
     public var soundFilename: String? {
         playsDefaultSound ? nil : LiveActivityAlertSoundName.silent
@@ -1052,7 +1483,8 @@ public struct LiveActivityAlertDecision: Equatable, Hashable, Sendable {
         playsDefaultSound: Bool,
         targetDeviceID: String,
         targetSessionID: String?,
-        targetEncrypted: Bool
+        targetEncrypted: Bool,
+        eventID: String? = nil
     ) {
         self.reason = reason
         self.title = title
@@ -1061,31 +1493,127 @@ public struct LiveActivityAlertDecision: Equatable, Hashable, Sendable {
         self.targetDeviceID = targetDeviceID
         self.targetSessionID = targetEncrypted ? nil : targetSessionID
         self.targetEncrypted = targetEncrypted
+        self.eventID = eventID
     }
 }
 
 public struct LiveActivityAlertPreferences: Equatable, Hashable, Sendable {
+    public var notificationsEnabled: Bool
     public var expandOnProgress: Bool
     public var notifyOnApproval: Bool
+    public var notifyOnQuestion: Bool
     public var notifyOnComplete: Bool
     public var notifyOnError: Bool
     public var soundEnabled: Bool
+    public var questionSoundEnabled: Bool
     public var progressCooldownSeconds: TimeInterval
 
     public init(
+        notificationsEnabled: Bool = true,
         expandOnProgress: Bool = false,
         notifyOnApproval: Bool = true,
+        notifyOnQuestion: Bool = true,
         notifyOnComplete: Bool = true,
         notifyOnError: Bool = true,
         soundEnabled: Bool = true,
+        questionSoundEnabled: Bool = false,
         progressCooldownSeconds: TimeInterval = 5.0
     ) {
+        self.notificationsEnabled = notificationsEnabled
         self.expandOnProgress = expandOnProgress
         self.notifyOnApproval = notifyOnApproval
+        self.notifyOnQuestion = notifyOnQuestion
         self.notifyOnComplete = notifyOnComplete
         self.notifyOnError = notifyOnError
         self.soundEnabled = soundEnabled
+        self.questionSoundEnabled = questionSoundEnabled
         self.progressCooldownSeconds = max(0, progressCooldownSeconds)
+    }
+
+    public var expandOnAlertsAny: Bool {
+        notificationsEnabled && (notifyOnApproval || notifyOnQuestion || notifyOnComplete || notifyOnError)
+    }
+
+    public var expandOnApprovalEffective: Bool {
+        notificationsEnabled && notifyOnApproval
+    }
+
+    public var expandOnQuestionEffective: Bool {
+        notificationsEnabled && notifyOnQuestion
+    }
+
+    public var expandOnCompleteEffective: Bool {
+        notificationsEnabled && notifyOnComplete
+    }
+
+    public var expandOnErrorEffective: Bool {
+        notificationsEnabled && notifyOnError
+    }
+}
+
+/// Represents a session that just exited the active multi-session island (e.g. finished or errored)
+/// while other active sessions remain on the island.
+public struct LiveActivityExitedSession: Equatable, Hashable, Sendable {
+    public let deviceID: String
+    public let sessionID: String?
+    public let deviceName: String
+    public let title: String
+    public let phase: LiveActivityPhase // `.completed` or `.error`
+    public let encrypted: Bool
+    public let manuallyInterrupted: Bool
+    public let eventID: String?
+
+    public init(
+        deviceID: String,
+        sessionID: String?,
+        deviceName: String,
+        title: String,
+        phase: LiveActivityPhase,
+        encrypted: Bool,
+        manuallyInterrupted: Bool = false,
+        eventID: String? = nil
+    ) {
+        self.deviceID = deviceID
+        self.sessionID = encrypted ? nil : sessionID
+        self.deviceName = deviceName
+        self.title = encrypted ? E2EENotificationRedaction.liveActivityTitle : title
+        self.phase = phase
+        self.encrypted = encrypted
+        self.manuallyInterrupted = manuallyInterrupted
+        self.eventID = eventID
+    }
+}
+
+/// Explicit brand-new interaction alert (e.g. consecutive blocking approval #2 with a distinct `interaction.id`
+/// while the session was already in `.waitingApproval`, or a non-blocking question arriving while running).
+public struct LiveActivityExplicitInteractionAlert: Equatable, Hashable, Sendable {
+    public let deviceID: String
+    public let sessionID: String?
+    public let deviceName: String
+    public let title: String
+    public let detail: String?
+    public let kind: SessionNotificationKind // `.approval` or `.question`
+    public let encrypted: Bool
+    public let eventID: String?
+
+    public init(
+        deviceID: String,
+        sessionID: String?,
+        deviceName: String,
+        title: String,
+        detail: String? = nil,
+        kind: SessionNotificationKind,
+        encrypted: Bool,
+        eventID: String? = nil
+    ) {
+        self.deviceID = deviceID
+        self.sessionID = encrypted ? nil : sessionID
+        self.deviceName = deviceName
+        self.title = encrypted ? E2EENotificationRedaction.liveActivityTitle : title
+        self.detail = encrypted ? nil : detail
+        self.kind = kind
+        self.encrypted = encrypted
+        self.eventID = eventID
     }
 }
 
@@ -1093,74 +1621,200 @@ public enum LiveActivityAlertPlanner {
     /// Decides whether a Live Activity state transition should attach an `AlertConfiguration`
     /// so iOS automatically expands the Dynamic Island (and replaces duplicate local banners):
     ///
-    /// 1. `completed` / `error` transitions always expand (respecting `notifyOnComplete` / `notifyOnError`).
-    /// 2. Any visible row newly entering `waiting_approval` always expands (respecting `notifyOnApproval`).
-    /// 3. Running Todo counter advances (`todoDone` / `todoTotal` change, ignoring pure detail text tweaks)
+    /// 1. Explicit new interaction alerts (`approval` / `question`) with distinct `event_id` fire immediately
+    ///    (handling consecutive back-to-back approvals without collapsing on state edge).
+    /// 2. Top-level OR secondary-row OR exited-session `completed` / `error` transitions expand ONLY when
+    ///    `notificationsEnabled && notifyOnComplete / notifyOnError` and NOT manually interrupted.
+    /// 3. Any visible row (or `alertFocus`) newly entering `waiting_approval` or `waiting_question` expands
+    ///    when enabled (`waiting_question` is silent by default via `questionSoundEnabled == false`).
+    /// 4. Running Todo counter advances (`todoDone` / `todoTotal` change, ignoring pure detail text tweaks)
     ///    expand silently (`aa-silent.caf`) ONLY when `expandOnProgress` is enabled and cooldown elapsed.
-    /// 4. Strict E2EE redline: encrypted devices never include session title, agent name, or todo counts.
+    /// 5. Strict E2EE redline: encrypted devices never include session title, agent name, or todo counts.
     public static func evaluate(
         previousState: SessionActivityState?,
         nextState: SessionActivityState,
         fallbackContext: SessionActivityStaticContext,
         preferences: LiveActivityAlertPreferences,
         nowEpoch: Double,
-        lastProgressAlertEpoch: Double?
+        lastProgressAlertEpoch: Double?,
+        exitedSessions: [LiveActivityExitedSession] = [],
+        explicitInteractionAlerts: [LiveActivityExplicitInteractionAlert] = []
     ) -> LiveActivityAlertDecision? {
         let nextRows = nextState.resolvedSessions(fallback: fallbackContext)
         guard let primary = nextRows.first else { return nil }
         let prevRows = previousState?.resolvedSessions(fallback: fallbackContext) ?? []
         let prevByID = Dictionary(prevRows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
-        // 1. Terminal completion / error transitions
-        if nextState.phase == .completed, previousState?.phase != .completed {
-            guard preferences.notifyOnComplete else { return nil }
-            let encrypted = primary.encrypted || nextState.encrypted
-            return LiveActivityAlertDecision(
-                reason: .completed,
-                title: encrypted ? "Agents Anywhere" : "回复已完成",
-                body: encrypted
-                    ? "加密设备有新动态，请打开应用查看。"
-                    : formatAlertBody(title: primary.title, deviceName: primary.deviceName),
-                playsDefaultSound: preferences.soundEnabled,
-                targetDeviceID: primary.deviceID,
-                targetSessionID: primary.sessionID,
-                targetEncrypted: encrypted
-            )
-        }
+        if preferences.notificationsEnabled {
+            // 0. Explicit brand-new interaction alerts (consecutive blocking approvals / non-blocking questions)
+            for explicit in explicitInteractionAlerts {
+                if explicit.kind == .approval, preferences.notifyOnApproval {
+                    return LiveActivityAlertDecision(
+                        reason: .waitingApproval,
+                        title: explicit.encrypted ? E2EENotificationRedaction.pushTitle : "等待审批",
+                        body: explicit.encrypted
+                            ? E2EENotificationRedaction.genericAlert(for: "approval")
+                            : formatAlertBody(title: explicit.detail ?? explicit.title, deviceName: explicit.deviceName),
+                        playsDefaultSound: preferences.soundEnabled,
+                        targetDeviceID: explicit.deviceID,
+                        targetSessionID: explicit.sessionID,
+                        targetEncrypted: explicit.encrypted,
+                        eventID: explicit.eventID
+                    )
+                }
+                if explicit.kind == .question, preferences.notifyOnQuestion {
+                    return LiveActivityAlertDecision(
+                        reason: .waitingQuestion,
+                        title: explicit.encrypted ? E2EENotificationRedaction.pushTitle : "Agent 提问",
+                        body: explicit.encrypted
+                            ? E2EENotificationRedaction.genericAlert(for: "question")
+                            : formatAlertBody(title: explicit.detail ?? explicit.title, deviceName: explicit.deviceName),
+                        playsDefaultSound: preferences.soundEnabled && preferences.questionSoundEnabled,
+                        targetDeviceID: explicit.deviceID,
+                        targetSessionID: explicit.sessionID,
+                        targetEncrypted: explicit.encrypted,
+                        eventID: explicit.eventID
+                    )
+                }
+            }
 
-        if nextState.phase == .error, previousState?.phase != .error {
-            guard preferences.notifyOnError else { return nil }
-            let encrypted = primary.encrypted || nextState.encrypted
-            return LiveActivityAlertDecision(
-                reason: .error,
-                title: encrypted ? "Agents Anywhere" : "运行出错",
-                body: encrypted
-                    ? "加密设备有新动态，请打开应用查看。"
-                    : formatAlertBody(title: primary.title, deviceName: primary.deviceName),
-                playsDefaultSound: preferences.soundEnabled,
-                targetDeviceID: primary.deviceID,
-                targetSessionID: primary.sessionID,
-                targetEncrypted: encrypted
-            )
-        }
+            // 1. Terminal completion / error transitions (top-level)
+            if nextState.phase == .completed, previousState?.phase != .completed {
+                guard preferences.notifyOnComplete else { return nil }
+                let encrypted = primary.encrypted || nextState.encrypted
+                return LiveActivityAlertDecision(
+                    reason: .completed,
+                    title: encrypted ? E2EENotificationRedaction.pushTitle : "回复已完成",
+                    body: encrypted
+                        ? E2EENotificationRedaction.genericAlert(for: "activity")
+                        : formatAlertBody(title: primary.title, deviceName: primary.deviceName),
+                    playsDefaultSound: preferences.soundEnabled,
+                    targetDeviceID: primary.deviceID,
+                    targetSessionID: primary.sessionID,
+                    targetEncrypted: encrypted
+                )
+            }
 
-        // 2. Any visible row newly entering `.waitingApproval`
-        if preferences.notifyOnApproval,
-           let newlyWaiting = nextRows.first(where: { row in
-               row.phase == .waitingApproval && prevByID[row.id]?.phase != .waitingApproval
-           })
-        {
-            return LiveActivityAlertDecision(
-                reason: .waitingApproval,
-                title: newlyWaiting.encrypted ? "Agents Anywhere" : "等待审批",
-                body: newlyWaiting.encrypted
-                    ? "加密设备有新动态，请打开应用查看。"
-                    : formatAlertBody(title: newlyWaiting.title, deviceName: newlyWaiting.deviceName),
-                playsDefaultSound: preferences.soundEnabled,
-                targetDeviceID: newlyWaiting.deviceID,
-                targetSessionID: newlyWaiting.sessionID,
-                targetEncrypted: newlyWaiting.encrypted
-            )
+            if nextState.phase == .error, previousState?.phase != .error {
+                guard preferences.notifyOnError else { return nil }
+                let encrypted = primary.encrypted || nextState.encrypted
+                return LiveActivityAlertDecision(
+                    reason: .error,
+                    title: encrypted ? E2EENotificationRedaction.pushTitle : "运行出错",
+                    body: encrypted
+                        ? E2EENotificationRedaction.genericAlert(for: "error")
+                        : formatAlertBody(title: primary.title, deviceName: primary.deviceName),
+                    playsDefaultSound: preferences.soundEnabled,
+                    targetDeviceID: primary.deviceID,
+                    targetSessionID: primary.sessionID,
+                    targetEncrypted: encrypted
+                )
+            }
+
+            // 2. Any visible row (or alertFocus) newly entering `.waitingApproval`
+            if preferences.notifyOnApproval,
+               let newlyWaiting = nextRows.first(where: { row in
+                   row.phase == .waitingApproval && prevByID[row.id]?.phase != .waitingApproval
+               })
+            {
+                return LiveActivityAlertDecision(
+                    reason: .waitingApproval,
+                    title: newlyWaiting.encrypted ? E2EENotificationRedaction.pushTitle : "等待审批",
+                    body: newlyWaiting.encrypted
+                        ? E2EENotificationRedaction.genericAlert(for: "approval")
+                        : formatAlertBody(title: newlyWaiting.title, deviceName: newlyWaiting.deviceName),
+                    playsDefaultSound: preferences.soundEnabled,
+                    targetDeviceID: newlyWaiting.deviceID,
+                    targetSessionID: newlyWaiting.sessionID,
+                    targetEncrypted: newlyWaiting.encrypted,
+                    eventID: nextState.alertFocus?.sessionKey == newlyWaiting.id ? nextState.alertFocus?.eventID : nil
+                )
+            }
+
+            // 2b. Any visible row newly entering `.waitingQuestion` (silent by default!)
+            if preferences.notifyOnQuestion,
+               let newlyQuestion = nextRows.first(where: { row in
+                   row.phase == .waitingQuestion && prevByID[row.id]?.phase != .waitingQuestion
+               })
+            {
+                return LiveActivityAlertDecision(
+                    reason: .waitingQuestion,
+                    title: newlyQuestion.encrypted ? E2EENotificationRedaction.pushTitle : "Agent 提问",
+                    body: newlyQuestion.encrypted
+                        ? E2EENotificationRedaction.genericAlert(for: "question")
+                        : formatAlertBody(title: newlyQuestion.title, deviceName: newlyQuestion.deviceName),
+                    playsDefaultSound: preferences.soundEnabled && preferences.questionSoundEnabled,
+                    targetDeviceID: newlyQuestion.deviceID,
+                    targetSessionID: newlyQuestion.sessionID,
+                    targetEncrypted: newlyQuestion.encrypted,
+                    eventID: nextState.alertFocus?.sessionKey == newlyQuestion.id ? nextState.alertFocus?.eventID : nil
+                )
+            }
+
+            // 2c. Secondary row transitioning to `.completed` or `.error` in-place
+            if let secondaryError = nextRows.dropFirst().first(where: { row in
+                row.phase == .error && prevByID[row.id]?.phase != .error
+            }), preferences.notifyOnError {
+                return LiveActivityAlertDecision(
+                    reason: .error,
+                    title: secondaryError.encrypted ? E2EENotificationRedaction.pushTitle : "运行出错",
+                    body: secondaryError.encrypted
+                        ? E2EENotificationRedaction.genericAlert(for: "error")
+                        : formatAlertBody(title: secondaryError.title, deviceName: secondaryError.deviceName),
+                    playsDefaultSound: preferences.soundEnabled,
+                    targetDeviceID: secondaryError.deviceID,
+                    targetSessionID: secondaryError.sessionID,
+                    targetEncrypted: secondaryError.encrypted
+                )
+            }
+
+            if let secondaryDone = nextRows.dropFirst().first(where: { row in
+                row.phase == .completed && prevByID[row.id]?.phase != .completed
+            }), preferences.notifyOnComplete {
+                return LiveActivityAlertDecision(
+                    reason: .completed,
+                    title: secondaryDone.encrypted ? E2EENotificationRedaction.pushTitle : "回复已完成",
+                    body: secondaryDone.encrypted
+                        ? E2EENotificationRedaction.genericAlert(for: "activity")
+                        : formatAlertBody(title: secondaryDone.title, deviceName: secondaryDone.deviceName),
+                    playsDefaultSound: preferences.soundEnabled,
+                    targetDeviceID: secondaryDone.deviceID,
+                    targetSessionID: secondaryDone.sessionID,
+                    targetEncrypted: secondaryDone.encrypted
+                )
+            }
+
+            // 2d. Session that exited a multi-session island (finished or errored while other sessions remain active)
+            for exited in exitedSessions where !exited.manuallyInterrupted {
+                if exited.phase == .error, preferences.notifyOnError {
+                    return LiveActivityAlertDecision(
+                        reason: .error,
+                        title: exited.encrypted ? E2EENotificationRedaction.pushTitle : "运行出错",
+                        body: exited.encrypted
+                            ? E2EENotificationRedaction.genericAlert(for: "error")
+                            : formatAlertBody(title: exited.title, deviceName: exited.deviceName),
+                        playsDefaultSound: preferences.soundEnabled,
+                        targetDeviceID: exited.deviceID,
+                        targetSessionID: exited.sessionID,
+                        targetEncrypted: exited.encrypted,
+                        eventID: exited.eventID
+                    )
+                }
+                if exited.phase == .completed, preferences.notifyOnComplete {
+                    return LiveActivityAlertDecision(
+                        reason: .completed,
+                        title: exited.encrypted ? E2EENotificationRedaction.pushTitle : "回复已完成",
+                        body: exited.encrypted
+                            ? E2EENotificationRedaction.genericAlert(for: "activity")
+                            : formatAlertBody(title: exited.title, deviceName: exited.deviceName),
+                        playsDefaultSound: preferences.soundEnabled,
+                        targetDeviceID: exited.deviceID,
+                        targetSessionID: exited.sessionID,
+                        targetEncrypted: exited.encrypted,
+                        eventID: exited.eventID
+                    )
+                }
+            }
         }
 
         // 3. Optional silent expansion on Todo counter progress (never rings, ignores detail-only tweaks)
@@ -1206,7 +1860,90 @@ public enum LiveActivityAlertPlanner {
     }
 }
 
-// MARK: - Server APNs Live Activity Registration Models (`PUT/DELETE /push/live-activity`)
+// MARK: - Server APNs Live Activity Registration Models (`PUT/DELETE /push/live-activity`, `/push/live-activity-start-token`)
+
+/// One tracked session uploaded in `PutLiveActivityTokenRequest.sessions[]` (up to 12).
+/// Matches `LiveActivityTrackedSessionModel` in `server-v3/aa_control/core/models.py` 1:1 and strictly
+/// scrubs plaintext fields whenever `encrypted == true` before any bytes leave the device.
+public struct LiveActivityTrackedSessionPayload: Encodable, Hashable, Sendable {
+    public let deviceID: String
+    public let sessionID: String?
+    public let deviceName: String
+    public let deviceColor: String?
+    public let title: String?
+    public let detail: String?
+    public let agentID: String?
+    public let agentName: String?
+    public let phase: String
+    public let todoDone: Int
+    public let todoTotal: Int
+    public let startedAtEpoch: Double
+    public let updatedAtEpoch: Double
+    public let encrypted: Bool
+    public let lastOpenedAtEpoch: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case deviceID = "device_id"
+        case sessionID = "session_id"
+        case deviceName = "device_name"
+        case deviceColor = "device_color"
+        case title
+        case detail
+        case agentID = "agent_id"
+        case agentName = "agent_name"
+        case phase
+        case todoDone = "todo_done"
+        case todoTotal = "todo_total"
+        case startedAtEpoch = "started_at_epoch"
+        case updatedAtEpoch = "updated_at_epoch"
+        case encrypted
+        case lastOpenedAtEpoch = "last_opened_at_epoch"
+    }
+
+    public init(
+        deviceID: String,
+        sessionID: String?,
+        deviceName: String,
+        deviceColor: String? = nil,
+        title: String? = nil,
+        detail: String? = nil,
+        agentID: String? = nil,
+        agentName: String? = nil,
+        phase: LiveActivityPhase = .running,
+        todoDone: Int = 0,
+        todoTotal: Int = 0,
+        startedAtEpoch: Double = 0,
+        updatedAtEpoch: Double = 0,
+        encrypted: Bool = false,
+        lastOpenedAtEpoch: Double? = nil
+    ) {
+        self.deviceID = deviceID
+        self.deviceName = LiveActivityPrivacy.truncate(deviceName, limit: 128)
+        self.deviceColor = deviceColor
+        self.phase = phase.rawValue
+        self.startedAtEpoch = startedAtEpoch
+        self.updatedAtEpoch = updatedAtEpoch
+        self.encrypted = encrypted
+        self.lastOpenedAtEpoch = lastOpenedAtEpoch
+        if encrypted {
+            self.sessionID = nil
+            self.title = nil
+            self.detail = nil
+            self.agentID = nil
+            self.agentName = nil
+            self.todoDone = 0
+            self.todoTotal = 0
+        } else {
+            self.sessionID = sessionID
+            self.title = title.map { LiveActivityPrivacy.truncate($0, limit: 160) }
+            self.detail = detail.map { LiveActivityPrivacy.truncate($0, limit: 160) }
+            self.agentID = agentID
+            self.agentName = agentName.map { LiveActivityPrivacy.truncate($0, limit: 64) }
+            self.todoDone = max(0, todoDone)
+            self.todoTotal = max(0, todoTotal)
+        }
+    }
+}
 
 public struct PutLiveActivityTokenRequest: Encodable, Hashable, Sendable {
     public let clientID: String
@@ -1224,12 +1961,19 @@ public struct PutLiveActivityTokenRequest: Encodable, Hashable, Sendable {
     public let todoDone: Int
     public let todoTotal: Int
     public let apnsEnvironment: String
-    /// Optional v3.x server hint: when `true`, APNs `progress` pushes include a silent `aps.alert` (`aa-silent.caf`).
     public let expandOnProgress: Bool?
-    /// Optional v3.x server hint: when `true`, APNs `approval`/`activity`/`error` expand the island and skip duplicate banners on this `client_id`.
     public let expandOnAlerts: Bool?
-    /// Optional v3.x server hint: respects the user's notification sound toggle when building APNs Live Activity alerts.
+    public let expandOnApproval: Bool?
+    public let expandOnQuestion: Bool?
+    public let expandOnComplete: Bool?
+    public let expandOnError: Bool?
     public let alertSoundEnabled: Bool?
+    public let questionSoundEnabled: Bool?
+    public let notificationsEnabled: Bool?
+    public let pinnedDeviceID: String?
+    public let pinnedSessionID: String?
+    public let sessions: [LiveActivityTrackedSessionPayload]?
+    public let totalActiveCount: Int?
 
     enum CodingKeys: String, CodingKey {
         case clientID = "client_id"
@@ -1249,7 +1993,17 @@ public struct PutLiveActivityTokenRequest: Encodable, Hashable, Sendable {
         case apnsEnvironment = "apns_environment"
         case expandOnProgress = "expand_on_progress"
         case expandOnAlerts = "expand_on_alerts"
+        case expandOnApproval = "expand_on_approval"
+        case expandOnQuestion = "expand_on_question"
+        case expandOnComplete = "expand_on_complete"
+        case expandOnError = "expand_on_error"
         case alertSoundEnabled = "alert_sound_enabled"
+        case questionSoundEnabled = "question_sound_enabled"
+        case notificationsEnabled = "notifications_enabled"
+        case pinnedDeviceID = "pinned_device_id"
+        case pinnedSessionID = "pinned_session_id"
+        case sessions
+        case totalActiveCount = "total_active_count"
     }
 
     public init(
@@ -1261,7 +2015,18 @@ public struct PutLiveActivityTokenRequest: Encodable, Hashable, Sendable {
         apnsEnvironment: String,
         expandOnProgress: Bool? = nil,
         expandOnAlerts: Bool? = nil,
-        alertSoundEnabled: Bool? = nil
+        expandOnApproval: Bool? = nil,
+        expandOnQuestion: Bool? = nil,
+        expandOnComplete: Bool? = nil,
+        expandOnError: Bool? = nil,
+        alertSoundEnabled: Bool? = nil,
+        questionSoundEnabled: Bool? = nil,
+        notificationsEnabled: Bool? = nil,
+        pinnedDeviceID: String? = nil,
+        pinnedSessionID: String? = nil,
+        pinnedDeviceEncrypted: Bool = false,
+        sessions: [LiveActivityTrackedSessionPayload]? = nil,
+        totalActiveCount: Int? = nil
     ) {
         self.clientID = clientID
         self.activityID = activityID
@@ -1281,11 +2046,33 @@ public struct PutLiveActivityTokenRequest: Encodable, Hashable, Sendable {
         self.apnsEnvironment = apnsEnvironment
         self.expandOnProgress = expandOnProgress
         self.expandOnAlerts = expandOnAlerts
+        self.expandOnApproval = expandOnApproval
+        self.expandOnQuestion = expandOnQuestion
+        self.expandOnComplete = expandOnComplete
+        self.expandOnError = expandOnError
         self.alertSoundEnabled = alertSoundEnabled
+        self.questionSoundEnabled = questionSoundEnabled
+        self.notificationsEnabled = notificationsEnabled
+        self.pinnedDeviceID = pinnedDeviceID
+        self.pinnedSessionID = (context.encrypted || pinnedDeviceEncrypted) ? nil : pinnedSessionID
+        self.sessions = sessions.map { Array($0.prefix(LiveActivityArbitrator.maxTrackedSessions)) }
+        self.totalActiveCount = totalActiveCount
     }
 
     public var hasExtendedFields: Bool {
-        expandOnProgress != nil || expandOnAlerts != nil || alertSoundEnabled != nil
+        expandOnProgress != nil
+            || expandOnAlerts != nil
+            || expandOnApproval != nil
+            || expandOnQuestion != nil
+            || expandOnComplete != nil
+            || expandOnError != nil
+            || alertSoundEnabled != nil
+            || questionSoundEnabled != nil
+            || notificationsEnabled != nil
+            || pinnedDeviceID != nil
+            || pinnedSessionID != nil
+            || sessions != nil
+            || totalActiveCount != nil
     }
 
     /// Returns a legacy-compatible copy omitting extended fields for older `server-v3` (`extra="forbid"`).
@@ -1305,10 +2092,7 @@ public struct PutLiveActivityTokenRequest: Encodable, Hashable, Sendable {
             startedAtEpoch: startedAtEpoch,
             todoDone: todoDone,
             todoTotal: todoTotal,
-            apnsEnvironment: apnsEnvironment,
-            expandOnProgress: nil,
-            expandOnAlerts: nil,
-            alertSoundEnabled: nil
+            apnsEnvironment: apnsEnvironment
         )
     }
 
@@ -1327,10 +2111,7 @@ public struct PutLiveActivityTokenRequest: Encodable, Hashable, Sendable {
         startedAtEpoch: Double,
         todoDone: Int,
         todoTotal: Int,
-        apnsEnvironment: String,
-        expandOnProgress: Bool?,
-        expandOnAlerts: Bool?,
-        alertSoundEnabled: Bool?
+        apnsEnvironment: String
     ) {
         self.clientID = clientID
         self.activityID = activityID
@@ -1347,9 +2128,83 @@ public struct PutLiveActivityTokenRequest: Encodable, Hashable, Sendable {
         self.todoDone = todoDone
         self.todoTotal = todoTotal
         self.apnsEnvironment = apnsEnvironment
+        self.expandOnProgress = nil
+        self.expandOnAlerts = nil
+        self.expandOnApproval = nil
+        self.expandOnQuestion = nil
+        self.expandOnComplete = nil
+        self.expandOnError = nil
+        self.alertSoundEnabled = nil
+        self.questionSoundEnabled = nil
+        self.notificationsEnabled = nil
+        self.pinnedDeviceID = nil
+        self.pinnedSessionID = nil
+        self.sessions = nil
+        self.totalActiveCount = nil
+    }
+}
+
+/// Request payload for `PUT /push/live-activity-start-token` (iOS 17.2+ ActivityKit Push-to-Start).
+/// Matches `PutLiveActivityStartTokenRequest` in `server-v3/aa_control/core/models.py` 1:1.
+public struct PutLiveActivityStartTokenRequest: Encodable, Hashable, Sendable {
+    public let clientID: String
+    public let pushToStartToken: String
+    public let apnsEnvironment: String
+    public let enabled: Bool
+    public let expandOnProgress: Bool
+    public let expandOnAlerts: Bool
+    public let expandOnApproval: Bool?
+    public let expandOnQuestion: Bool?
+    public let expandOnComplete: Bool?
+    public let expandOnError: Bool?
+    public let alertSoundEnabled: Bool
+    public let questionSoundEnabled: Bool
+    public let notificationsEnabled: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case clientID = "client_id"
+        case pushToStartToken = "push_to_start_token"
+        case apnsEnvironment = "apns_environment"
+        case enabled
+        case expandOnProgress = "expand_on_progress"
+        case expandOnAlerts = "expand_on_alerts"
+        case expandOnApproval = "expand_on_approval"
+        case expandOnQuestion = "expand_on_question"
+        case expandOnComplete = "expand_on_complete"
+        case expandOnError = "expand_on_error"
+        case alertSoundEnabled = "alert_sound_enabled"
+        case questionSoundEnabled = "question_sound_enabled"
+        case notificationsEnabled = "notifications_enabled"
+    }
+
+    public init(
+        clientID: String,
+        pushToStartToken: String,
+        apnsEnvironment: String,
+        enabled: Bool = true,
+        expandOnProgress: Bool = false,
+        expandOnAlerts: Bool = false,
+        expandOnApproval: Bool? = nil,
+        expandOnQuestion: Bool? = nil,
+        expandOnComplete: Bool? = nil,
+        expandOnError: Bool? = nil,
+        alertSoundEnabled: Bool = true,
+        questionSoundEnabled: Bool = false,
+        notificationsEnabled: Bool? = nil
+    ) {
+        self.clientID = clientID
+        self.pushToStartToken = pushToStartToken
+        self.apnsEnvironment = apnsEnvironment
+        self.enabled = enabled
         self.expandOnProgress = expandOnProgress
         self.expandOnAlerts = expandOnAlerts
+        self.expandOnApproval = expandOnApproval
+        self.expandOnQuestion = expandOnQuestion
+        self.expandOnComplete = expandOnComplete
+        self.expandOnError = expandOnError
         self.alertSoundEnabled = alertSoundEnabled
+        self.questionSoundEnabled = questionSoundEnabled
+        self.notificationsEnabled = notificationsEnabled
     }
 }
 
@@ -1365,4 +2220,10 @@ public struct PutLiveActivityTokenResponse: Decodable, Hashable, Sendable {
 
 public struct DeleteLiveActivityTokenResponse: Decodable, Hashable, Sendable {
     public let ok: Bool
+    public let removed: Bool?
+
+    public init(ok: Bool, removed: Bool? = nil) {
+        self.ok = ok
+        self.removed = removed
+    }
 }

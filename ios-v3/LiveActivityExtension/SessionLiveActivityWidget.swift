@@ -18,6 +18,7 @@ struct SessionLiveActivityWidget: Widget {
             let visibleSessions = context.state.resolvedSessions(fallback: fallback)
             let primary = visibleSessions[0]
             let overflowCount = context.state.overflowSessionCount(fallback: fallback)
+            let alertFocus = context.state.alertFocus
 
             Group {
                 if visibleSessions.count <= 1 {
@@ -26,11 +27,12 @@ struct SessionLiveActivityWidget: Widget {
                     LockScreenMultiSessionView(
                         sessions: visibleSessions,
                         overflowCount: overflowCount,
+                        alertFocus: alertFocus,
                         dotCutoutColor: Self.lockScreenCardColor
                     )
                 }
             }
-            .widgetURL(primary.deepLinkURL)
+            .widgetURL(context.state.effectiveTapURL(fallback: fallback))
             .activityBackgroundTint(Self.lockScreenCardColor.opacity(0.92))
             .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
@@ -38,6 +40,7 @@ struct SessionLiveActivityWidget: Widget {
             let visibleSessions = context.state.resolvedSessions(fallback: fallback)
             let primary = visibleSessions[0]
             let overflowCount = context.state.overflowSessionCount(fallback: fallback)
+            let alertFocus = context.state.alertFocus
             let keylinePhase = context.state.effectiveKeylinePhase(fallback: fallback)
 
             return DynamicIsland {
@@ -50,7 +53,8 @@ struct SessionLiveActivityWidget: Widget {
                     } else {
                         ExpandedMultiSessionList(
                             sessions: visibleSessions,
-                            overflowCount: overflowCount
+                            overflowCount: overflowCount,
+                            alertFocus: alertFocus
                         )
                         .padding(.horizontal, 14)
                         .padding(.top, 2)
@@ -68,11 +72,11 @@ struct SessionLiveActivityWidget: Widget {
                     dotCutoutColor: .black
                 )
             } compactTrailing: {
-                CompactTrailingView(item: primary)
+                CompactTrailingView(item: primary, alertFocus: alertFocus)
             } minimal: {
-                MinimalIslandView(item: primary)
+                MinimalIslandView(item: primary, alertFocus: alertFocus)
             }
-            .widgetURL(primary.deepLinkURL)
+            .widgetURL(context.state.effectiveTapURL(fallback: fallback))
             .keylineTint(keylineTint(for: keylinePhase))
         }
     }
@@ -81,6 +85,8 @@ struct SessionLiveActivityWidget: Widget {
         switch phase {
         case .waitingApproval:
             return Color(red: 0.98, green: 0.75, blue: 0.15)
+        case .waitingQuestion:
+            return Color(red: 0.38, green: 0.72, blue: 0.99)
         case .completed:
             return Color(red: 0.29, green: 0.87, blue: 0.50)
         case .error:
@@ -155,6 +161,24 @@ private struct LockScreenActivityView: View {
                         Color(red: 0.96, green: 0.62, blue: 0.04).opacity(0.16),
                         in: RoundedRectangle(cornerRadius: 12, style: .continuous)
                     )
+                } else if item.phase == .waitingQuestion {
+                    HStack(spacing: 6) {
+                        Text(item.detail ?? "Agent 有个问题 · 轻点查看并回复")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Color(red: 0.56, green: 0.82, blue: 1.0))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Color(red: 0.56, green: 0.82, blue: 1.0))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(
+                        Color(red: 0.22, green: 0.58, blue: 0.98).opacity(0.16),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    )
                 } else if item.hasTodoProgress {
                     VStack(alignment: .leading, spacing: 6) {
                         ProgressBarTrack(
@@ -188,6 +212,7 @@ private struct LockScreenActivityView: View {
 private struct LockScreenMultiSessionView: View {
     let sessions: [LiveActivitySessionItem]
     let overflowCount: Int
+    let alertFocus: LiveActivityAlertFocus?
     let dotCutoutColor: Color
 
     private var rowVerticalPadding: CGFloat {
@@ -200,6 +225,9 @@ private struct LockScreenMultiSessionView: View {
     var body: some View {
         VStack(spacing: 0) {
             ForEach(Array(sessions.enumerated()), id: \.element.id) { index, item in
+                let isFocusedAlert = (alertFocus?.sessionKey == item.id)
+                let showPinnedBadge = (index == 0 && alertFocus != nil)
+
                 MultiSessionRow(
                     item: item,
                     dotCutoutColor: dotCutoutColor,
@@ -207,7 +235,10 @@ private struct LockScreenMultiSessionView: View {
                     subtitleFont: .caption,
                     subtitleOpacity: 0.62,
                     rowVerticalPadding: rowVerticalPadding,
-                    compactPill: false
+                    compactPill: false,
+                    isPinnedSlot: showPinnedBadge,
+                    isAlertFocused: isFocusedAlert,
+                    alertFocusDetail: isFocusedAlert ? alertFocus?.detail : nil
                 )
 
                 if index < sessions.count - 1 {
@@ -290,6 +321,24 @@ private struct ExpandedBottomContent: View {
                             Color(red: 0.96, green: 0.62, blue: 0.04).opacity(0.18),
                             in: RoundedRectangle(cornerRadius: 14, style: .continuous)
                         )
+                    } else if item.phase == .waitingQuestion {
+                        HStack(spacing: 6) {
+                            Text(item.detail ?? "Agent 有个问题 · 轻点查看并回复")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color(red: 0.56, green: 0.82, blue: 1.0))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 4)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(Color(red: 0.56, green: 0.82, blue: 1.0))
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(
+                            Color(red: 0.22, green: 0.58, blue: 0.98).opacity(0.18),
+                            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        )
                     } else if item.hasTodoProgress {
                         Text(item.detail ?? "正在执行任务…")
                             .font(.caption)
@@ -317,6 +366,7 @@ private struct ExpandedBottomContent: View {
 private struct ExpandedMultiSessionList: View {
     let sessions: [LiveActivitySessionItem]
     let overflowCount: Int
+    let alertFocus: LiveActivityAlertFocus?
 
     private var rowVerticalPadding: CGFloat {
         if sessions.count >= 3 {
@@ -328,6 +378,9 @@ private struct ExpandedMultiSessionList: View {
     var body: some View {
         VStack(spacing: 0) {
             ForEach(Array(sessions.enumerated()), id: \.element.id) { index, item in
+                let isFocusedAlert = (alertFocus?.sessionKey == item.id)
+                let showPinnedBadge = (index == 0 && alertFocus != nil)
+
                 MultiSessionRow(
                     item: item,
                     dotCutoutColor: .black,
@@ -335,7 +388,10 @@ private struct ExpandedMultiSessionList: View {
                     subtitleFont: .caption2,
                     subtitleOpacity: 0.58,
                     rowVerticalPadding: rowVerticalPadding,
-                    compactPill: true
+                    compactPill: true,
+                    isPinnedSlot: showPinnedBadge,
+                    isAlertFocused: isFocusedAlert,
+                    alertFocusDetail: isFocusedAlert ? alertFocus?.detail : nil
                 )
 
                 if index < sessions.count - 1 {
@@ -364,12 +420,21 @@ private struct MultiSessionRow: View {
     let subtitleOpacity: Double
     let rowVerticalPadding: CGFloat
     let compactPill: Bool
+    var isPinnedSlot: Bool = false
+    var isAlertFocused: Bool = false
+    var alertFocusDetail: String? = nil
 
     private var displayTitle: String {
         if item.encrypted {
             return "已加密"
         }
         return item.title.isEmpty ? "正在处理对话" : item.title
+    }
+
+    private var alertAccentColor: Color {
+        item.phase == .waitingQuestion
+            ? Color(red: 0.38, green: 0.72, blue: 0.99)
+            : Color(red: 0.98, green: 0.75, blue: 0.15)
     }
 
     var body: some View {
@@ -395,13 +460,26 @@ private struct MultiSessionRow: View {
             )
 
             VStack(alignment: .leading, spacing: 1.5) {
-                Text(displayTitle)
-                    .font(titleFont)
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                HStack(spacing: 4) {
+                    if isPinnedSlot {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.62))
+                    }
+                    Text(displayTitle)
+                        .font(titleFont)
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
 
-                if !item.subtitleText.isEmpty {
+                if isAlertFocused, !item.encrypted, let detail = alertFocusDetail, !detail.isEmpty {
+                    Text(detail)
+                        .font(subtitleFont.weight(.medium))
+                        .foregroundStyle(alertAccentColor)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                } else if !item.subtitleText.isEmpty {
                     Text(item.subtitleText)
                         .font(subtitleFont)
                         .foregroundStyle(.white.opacity(subtitleOpacity))
@@ -415,6 +493,13 @@ private struct MultiSessionRow: View {
                 .fixedSize()
         }
         .padding(.vertical, rowVerticalPadding)
+        .padding(.horizontal, isAlertFocused ? 6 : 0)
+        .background {
+            if isAlertFocused {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(alertAccentColor.opacity(0.12))
+            }
+        }
         .contentShape(Rectangle())
     }
 }
@@ -431,13 +516,39 @@ private func nonRedundantDetail(for item: LiveActivitySessionItem) -> String? {
 
 private struct CompactTrailingView: View {
     let item: LiveActivitySessionItem
+    var alertFocus: LiveActivityAlertFocus? = nil
 
     var body: some View {
+        if let focus = alertFocus {
+            switch focus.phase {
+            case .waitingApproval:
+                Image(systemName: "exclamationmark.shield.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color(red: 0.98, green: 0.75, blue: 0.15))
+            case .waitingQuestion:
+                Image(systemName: "questionmark.bubble.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color(red: 0.38, green: 0.72, blue: 0.99))
+            default:
+                primaryBody
+            }
+        } else {
+            primaryBody
+        }
+    }
+
+    @ViewBuilder
+    private var primaryBody: some View {
         switch item.phase {
         case .waitingApproval:
             Image(systemName: "exclamationmark.shield.fill")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(Color(red: 0.98, green: 0.75, blue: 0.15))
+
+        case .waitingQuestion:
+            Image(systemName: "questionmark.bubble.fill")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Color(red: 0.38, green: 0.72, blue: 0.99))
 
         case .completed:
             Image(systemName: "checkmark")
@@ -466,13 +577,38 @@ private struct CompactTrailingView: View {
 
 private struct MinimalIslandView: View {
     let item: LiveActivitySessionItem
+    var alertFocus: LiveActivityAlertFocus? = nil
 
     var body: some View {
+        if let focus = alertFocus {
+            switch focus.phase {
+            case .waitingApproval:
+                Image(systemName: "exclamationmark.shield.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color(red: 0.98, green: 0.75, blue: 0.15))
+            case .waitingQuestion:
+                Image(systemName: "questionmark.bubble.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color(red: 0.38, green: 0.72, blue: 0.99))
+            default:
+                primaryBody
+            }
+        } else {
+            primaryBody
+        }
+    }
+
+    @ViewBuilder
+    private var primaryBody: some View {
         switch item.phase {
         case .waitingApproval:
             Image(systemName: "exclamationmark.shield.fill")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Color(red: 0.98, green: 0.75, blue: 0.15))
+        case .waitingQuestion:
+            Image(systemName: "questionmark.bubble.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Color(red: 0.38, green: 0.72, blue: 0.99))
         case .completed:
             Image(systemName: "checkmark")
                 .font(.system(size: 12, weight: .bold))
@@ -516,6 +652,19 @@ private struct ExpandedStatusPill: View {
             .padding(.horizontal, horizontalPadding)
             .padding(.vertical, verticalPadding)
             .background(Color(red: 0.96, green: 0.62, blue: 0.04).opacity(0.20), in: Capsule())
+
+        case .waitingQuestion:
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(Color(red: 0.38, green: 0.72, blue: 0.99))
+                    .frame(width: 6, height: 6)
+                Text("有提问")
+                    .font(.caption2.weight(.semibold))
+            }
+            .foregroundStyle(Color(red: 0.56, green: 0.82, blue: 1.0))
+            .padding(.horizontal, horizontalPadding)
+            .padding(.vertical, verticalPadding)
+            .background(Color(red: 0.22, green: 0.58, blue: 0.98).opacity(0.20), in: Capsule())
 
         case .completed:
             HStack(spacing: 4) {

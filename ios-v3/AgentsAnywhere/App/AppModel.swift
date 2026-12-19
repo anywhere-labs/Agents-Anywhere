@@ -243,9 +243,11 @@ final class AppModel {
     private let pathMonitorQueue = DispatchQueue(label: "dev.agentsanywhere.v3.network-monitor")
     private var lastNetworkSignature: String?
     private var reconnectDebounceTask: Task<Void, Never>?
-    @ObservationIgnored private var interruptTracker = SessionInterruptTracker()
-    @ObservationIgnored private var observedSessionStates: [String: String] = [:]
-    @ObservationIgnored private var lastPublishedBadgeCount: Int?
+    @ObservationIgnored var interruptTracker = SessionInterruptTracker()
+    @ObservationIgnored var sessionNotificationTracker = SessionInteractionNotificationTracker()
+    @ObservationIgnored let notificationDedup: SharedNotificationEventDedup
+    @ObservationIgnored var lastPublishedBadgeCount: Int?
+    @ObservationIgnored var isHydratingPushPreferences = false
 
     static let lanWorkbenchActiveKey = "aa.v3.lanWorkbenchActive"
     var hasResolvedAuth = false
@@ -494,7 +496,7 @@ final class AppModel {
         didSet {
             UserDefaults.standard.set(notifyOnlyWhenBackground, forKey: "aa.v3.notifyOnlyWhenBackground")
             broadcastChromePrefs()
-            syncLiveActivity()
+            schedulePreferenceSyncToServer()
         }
     }
 
@@ -502,7 +504,7 @@ final class AppModel {
         didSet {
             UserDefaults.standard.set(notifySound, forKey: "aa.v3.notifySound")
             broadcastChromePrefs()
-            syncLiveActivity()
+            schedulePreferenceSyncToServer(accountPatch: PutPushPreferencesRequest(notifySound: notifySound))
         }
     }
 
@@ -510,7 +512,23 @@ final class AppModel {
         didSet {
             UserDefaults.standard.set(notifyOnApproval, forKey: "aa.v3.notifyOnApproval")
             broadcastChromePrefs()
-            syncLiveActivity()
+            schedulePreferenceSyncToServer(accountPatch: PutPushPreferencesRequest(notifyOnApproval: notifyOnApproval))
+        }
+    }
+
+    var notifyOnQuestion: Bool = UserDefaults.standard.object(forKey: "aa.v3.notifyOnQuestion") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(notifyOnQuestion, forKey: "aa.v3.notifyOnQuestion")
+            broadcastChromePrefs()
+            schedulePreferenceSyncToServer(accountPatch: PutPushPreferencesRequest(notifyOnQuestion: notifyOnQuestion))
+        }
+    }
+
+    var notifyQuestionSound: Bool = UserDefaults.standard.object(forKey: "aa.v3.notifyQuestionSound") as? Bool ?? false {
+        didSet {
+            UserDefaults.standard.set(notifyQuestionSound, forKey: "aa.v3.notifyQuestionSound")
+            broadcastChromePrefs()
+            schedulePreferenceSyncToServer()
         }
     }
 
@@ -518,7 +536,7 @@ final class AppModel {
         didSet {
             UserDefaults.standard.set(notifyOnComplete, forKey: "aa.v3.notifyOnComplete")
             broadcastChromePrefs()
-            syncLiveActivity()
+            schedulePreferenceSyncToServer(accountPatch: PutPushPreferencesRequest(notifyOnComplete: notifyOnComplete))
         }
     }
 
@@ -526,7 +544,7 @@ final class AppModel {
         didSet {
             UserDefaults.standard.set(notifyOnError, forKey: "aa.v3.notifyOnError")
             broadcastChromePrefs()
-            syncLiveActivity()
+            schedulePreferenceSyncToServer(accountPatch: PutPushPreferencesRequest(notifyOnError: notifyOnError))
         }
     }
 
@@ -543,20 +561,28 @@ final class AppModel {
     var liveActivitiesEnabled: Bool = UserDefaults.standard.object(forKey: "aa.v3.liveActivitiesEnabled") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(liveActivitiesEnabled, forKey: "aa.v3.liveActivitiesEnabled")
-            syncLiveActivity()
+            schedulePreferenceSyncToServer()
+        }
+    }
+
+    var liveActivityPushToStartEnabled: Bool = UserDefaults.standard.object(forKey: "aa.v3.liveActivityPushToStartEnabled") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(liveActivityPushToStartEnabled, forKey: "aa.v3.liveActivityPushToStartEnabled")
+            schedulePreferenceSyncToServer()
         }
     }
 
     var liveActivityExpandOnProgress: Bool = UserDefaults.standard.object(forKey: "aa.v3.liveActivityExpandOnProgress") as? Bool ?? false {
         didSet {
             UserDefaults.standard.set(liveActivityExpandOnProgress, forKey: "aa.v3.liveActivityExpandOnProgress")
-            syncLiveActivity()
+            schedulePreferenceSyncToServer()
         }
     }
 
     @ObservationIgnored var onChromePrefsChanged: (([String: JSONValue]) -> Void)?
     @ObservationIgnored var onPresentToast: ((_ message: String, _ tone: String, _ actionTitle: String?, _ onAction: (() -> Void)?) -> Void)?
     @ObservationIgnored var onEnsurePushPermissionIfSupported: ((IosPushRoute) -> Void)?
+    @ObservationIgnored var onEnsureLocalNotificationPermission: (() -> Void)?
 
     func showToast(
         _ message: String,
@@ -578,6 +604,8 @@ final class AppModel {
             "notify_only_when_background": .bool(notifyOnlyWhenBackground),
             "notify_sound": .bool(notifySound),
             "notify_on_approval": .bool(notifyOnApproval),
+            "notify_on_question": .bool(notifyOnQuestion),
+            "notify_question_sound": .bool(notifyQuestionSound),
             "notify_on_complete": .bool(notifyOnComplete),
             "notify_on_error": .bool(notifyOnError),
             "notify_shared_activity": .bool(notifySharedActivity),
@@ -603,7 +631,8 @@ final class AppModel {
             fallbackRoute: .disabled,
             deviceLabel: UIDevice.current.name
         )
-        let liveActivity = LiveActivityCoordinator(auth: auth)
+        let notificationDedup = SharedNotificationEventDedup()
+        let liveActivity = LiveActivityCoordinator(auth: auth, eventDedup: notificationDedup)
         let currentVersion = Self.currentAppVersion
         let updatePrefs = UserDefaultsAppUpdatePreferencesStore()
         let updateChecker = AppUpdateChecker(currentVersion: currentVersion, preferences: updatePrefs)
@@ -628,6 +657,7 @@ final class AppModel {
         self.tunnels = tunnels
         self.pairing = pairing
         self.push = push
+        self.notificationDedup = notificationDedup
         self.liveActivity = liveActivity
         self.updateChecker = updateChecker
         self.updateState = initialUpdateState
@@ -1035,8 +1065,14 @@ final class AppModel {
 
     private static let isoFormatter = ISO8601DateFormatter()
 
-    func prependSession(_ session: AAPSession, deviceID: String, previewTitle: String? = nil) {
+    func prependSession(
+        _ session: AAPSession,
+        deviceID: String,
+        previewTitle: String? = nil,
+        forkedFromSessionID: String? = nil
+    ) {
         let item = MergedSessionItem(aapSession: session, deviceID: deviceID)
+        seedForkedOrCreatedSession(item, inheritedFrom: forkedFromSessionID)
         merger.prependSession(item, previewTitle: previewTitle)
         let nextMerged = merger.mergedSessions(sortMode: sortMode)
         if mergedSessions != nextMerged {
@@ -1068,7 +1104,7 @@ final class AppModel {
         if let cid = try? await auth.clientID() {
             await push.unregister(clientID: cid)
         }
-        liveActivity.endAll()
+        await liveActivity.handleSignOut()
         await tunnels.setClientUserName(nil)
         await tunnels.closeAll()
         await control.close()
@@ -1103,7 +1139,8 @@ final class AppModel {
         self.deviceAgentMetadataLoaded = []
         self.subscriptionUsageStore.clearAll()
         self.interruptTracker.removeAll()
-        self.observedSessionStates.removeAll()
+        self.sessionNotificationTracker.removeAll()
+        self.notificationDedup.removeAll()
         self.lastPublishedBadgeCount = nil
         Task { try? await UNUserNotificationCenter.current().setBadgeCount(0) }
         self.destination = .newSession()
@@ -1132,6 +1169,8 @@ final class AppModel {
         await recoverConnections(forceWatcherRestart: true, awayDuration: awayDuration)
         if isSignedIn {
             await syncPushRegistration(ensureSystemPermission: true)
+        } else if isLanOnlyMode, pushEnabledByUser {
+            onEnsureLocalNotificationPermission?()
         }
     }
 
@@ -1184,191 +1223,6 @@ final class AppModel {
         lastSidebarProjectsRefreshAt = now
         for device in devices where isDeviceAccessible(device) {
             Task { await self.refreshDeviceProjects(deviceID: device.id) }
-        }
-    }
-
-    func handleAPNsDeviceToken(_ tokenData: Data) async {
-        await push.setAPNsDeviceToken(tokenData)
-        await syncPushRegistration()
-    }
-
-    func handleJPushRegistrationID(_ registrationID: String) async {
-        await push.setJPushRegistrationID(registrationID)
-        await syncPushRegistration()
-    }
-
-    func setPushEnabled(_ enabled: Bool) async {
-        pushEnabledByUser = enabled
-        UserDefaults.standard.set(enabled, forKey: "aa.v3.pushEnabled")
-        await syncPushRegistration(ensureSystemPermission: enabled)
-    }
-
-    func syncPushRegistration(ensureSystemPermission: Bool = false) async {
-        guard isSignedIn, let cid = try? await auth.clientID() else { return }
-        pushState = await push.syncRegistration(clientID: cid, enabledByUser: pushEnabledByUser)
-        if ensureSystemPermission,
-           isSignedIn,
-           pushEnabledByUser,
-           pushState.activeRoute != .disabled
-        {
-            onEnsurePushPermissionIfSupported?(pushState.activeRoute)
-        }
-    }
-
-    /// Hydrates synced shared/collaborator notification preference (`GET /push/preferences`).
-    /// Silently preserves the local preference when talking to older servers (404/405) or offline.
-    func hydratePushPreferences() async {
-        guard isSignedIn else { return }
-        if let remote = try? await auth.fetchPushPreferences() {
-            if notifySharedActivity != remote.notifySharedActivity {
-                notifySharedActivity = remote.notifySharedActivity
-            }
-        }
-    }
-
-    /// Optimistically toggles shared/collaborator notifications and syncs `PUT /push/preferences`.
-    /// Silently degrades to local-only persistence on older servers (404/405), and rolls back on real errors.
-    func setNotifySharedActivity(_ enabled: Bool) async {
-        let previous = notifySharedActivity
-        notifySharedActivity = enabled
-        guard isSignedIn else { return }
-        isSavingNotifySharedActivity = true
-        defer { isSavingNotifySharedActivity = false }
-        do {
-            if let remote = try await auth.updatePushPreferences(notifySharedActivity: enabled) {
-                if notifySharedActivity != remote.notifySharedActivity {
-                    notifySharedActivity = remote.notifySharedActivity
-                }
-            }
-        } catch {
-            notifySharedActivity = previous
-            showToast("无法同步共享通知偏好，请检查网络后重试", tone: "error")
-        }
-    }
-
-    func markSessionInterrupted(deviceID: String, sessionID: String) {
-        interruptTracker.markInterrupted(deviceID: deviceID, sessionID: sessionID)
-    }
-
-    func clearSessionInterrupted(deviceID: String, sessionID: String) {
-        interruptTracker.clear(deviceID: deviceID, sessionID: sessionID)
-    }
-
-    func syncUnreadBadgeCount() {
-        let sharedDeviceIDs = Set(devices.filter(\.isShared).map(\.id))
-        let count = SessionNotificationPolicy.computeUnreadBadgeCount(
-            sessions: mergedSessions,
-            sharedDeviceIDs: sharedDeviceIDs,
-            currentUserID: currentUser?.id,
-            notifyEnabled: isSignedIn && pushEnabledByUser,
-            notifySharedActivity: notifySharedActivity
-        )
-        guard lastPublishedBadgeCount != count else { return }
-        lastPublishedBadgeCount = count
-        Task {
-            try? await UNUserNotificationCenter.current().setBadgeCount(count)
-        }
-    }
-
-    private func seedObservedSessionStates(_ sessions: [MergedSessionItem]) {
-        for session in sessions {
-            observedSessionStates[session.compositeKey] = session.state
-        }
-    }
-
-    private func evaluateLiveSessionNotification(deviceID: String, session: MergedSessionItem) {
-        let key = session.compositeKey
-        let previousState = observedSessionStates[key]
-        observedSessionStates[key] = session.state
-        guard let kind = SessionNotificationPolicy.detectTransition(
-            previousState: previousState,
-            nextState: session.state
-        ) else {
-            return
-        }
-
-        let locallyInterrupted = (kind == .complete || kind == .error)
-            ? interruptTracker.consumeIfRecent(deviceID: deviceID, sessionID: session.sessionID)
-            : false
-        if SessionNotificationPolicy.shouldSuppressManualInterrupt(
-            kind: kind,
-            locallyInterrupted: locallyInterrupted,
-            lastInterruptedAt: session.lastInterruptedAt
-        ) {
-            return
-        }
-
-        let dev = devices.first(where: { $0.id == deviceID })
-        let isSharedActivity = SessionNotificationPolicy.isSharedActivitySession(
-            isSharedDevice: dev?.isShared == true,
-            lastActorRole: session.lastActorRole,
-            lastActorUserID: session.lastActorUserID,
-            currentUserID: currentUser?.id
-        )
-        let isViewingTarget: Bool
-        if case .conversation(let activeDeviceID, let activeSessionID) = destination {
-            isViewingTarget = activeDeviceID == deviceID && activeSessionID == session.sessionID
-        } else {
-            isViewingTarget = false
-        }
-        let prefs = SessionNotificationPreferences(
-            enabled: pushEnabledByUser,
-            onApproval: notifyOnApproval,
-            onComplete: notifyOnComplete,
-            onError: notifyOnError,
-            notifySharedActivity: notifySharedActivity,
-            onlyWhenBackground: notifyOnlyWhenBackground
-        )
-        guard SessionNotificationPolicy.shouldDeliver(
-            kind: kind,
-            prefs: prefs,
-            isSharedActivity: isSharedActivity,
-            isAppForeground: isAppInForeground,
-            isViewingTarget: isViewingTarget
-        ) else {
-            return
-        }
-
-        let encrypted = dev?.modeHint == "encrypted"
-        if liveActivitiesEnabled,
-           liveActivity.didAlertOnIslandRecently(
-               deviceID: deviceID,
-               sessionID: encrypted ? nil : session.sessionID,
-               encrypted: encrypted,
-               kind: kind
-           )
-        {
-            // Dynamic Island already expanded with an alert for this exact session transition;
-            // skip posting a duplicate local notification banner on this iPhone.
-            return
-        }
-        let deviceName = resolveDeviceDisplayName(deviceID: deviceID)
-        let agentDisplay = SessionAgentIcon.displayName(for: session.agent)
-        let resolvedColor = DevicePalette.resolve(deviceID: deviceID, customColorID: dev?.color).id
-        let title: String
-        switch kind {
-        case .approval: title = "等待审批"
-        case .complete: title = "回复已完成"
-        case .error: title = "运行出错"
-        }
-        let sessionLabel = session.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let body = sessionLabel.isEmpty
-            ? "\(agentDisplay) · \(deviceName)"
-            : "\(sessionLabel) · \(deviceName)"
-        let soundEnabled = notifySound
-        Task {
-            try? await LocalNotificationDispatcher.postSessionAlert(
-                title: title,
-                body: body,
-                deviceID: deviceID,
-                sessionID: encrypted ? nil : session.sessionID,
-                eventType: kind.pushEventType,
-                encryptedDevice: encrypted,
-                agentID: encrypted ? nil : session.agent,
-                deviceColor: resolvedColor,
-                soundEnabled: soundEnabled,
-                forceForegroundBanner: true
-            )
         }
     }
 
@@ -1470,31 +1324,6 @@ final class AppModel {
             destination = .newSession()
         }
         syncLiveActivity()
-    }
-
-    func syncLiveActivity() {
-        guard hasActiveWorkspace else { return }
-        let alertPrefs = LiveActivityAlertPreferences(
-            expandOnProgress: liveActivityExpandOnProgress,
-            notifyOnApproval: notifyOnApproval,
-            notifyOnComplete: notifyOnComplete,
-            notifyOnError: notifyOnError,
-            soundEnabled: notifySound
-        )
-        liveActivity.sync(
-            enabled: liveActivitiesEnabled,
-            devices: devices,
-            mergedSessions: mergedSessions,
-            currentDestination: destination,
-            observedConversation: observedConversation,
-            notifySharedActivity: notifySharedActivity,
-            currentUserID: currentUser?.id,
-            alertPreferences: alertPrefs,
-            notifyOnlyWhenBackground: notifyOnlyWhenBackground,
-            isSessionManuallyInterrupted: { [weak self] devID, sessID in
-                self?.interruptTracker.isRecentlyInterrupted(deviceID: devID, sessionID: sessID) ?? false
-            }
-        )
     }
 
     func notifyTrustStateChanged() {
@@ -1937,6 +1766,7 @@ final class AppModel {
         deviceAgents.removeValue(forKey: deviceID)
         deviceAgentMetadataLoaded.remove(deviceID)
         subscriptionUsageStore.invalidateDevice(deviceID)
+        sessionNotificationTracker.removeDevice(deviceID)
         merger.removeDevice(deviceID)
         publishMergedSessionsFromMerger()
     }
@@ -2682,35 +2512,38 @@ final class AppModel {
 
     private func applySessionWatchEvent(deviceID: String, event: AAPSessionsWatchEvent) {
         let changed = merger.applyWatchEvent(deviceID: deviceID, event: event)
+        var didSyncLiveActivity = false
         if changed {
             let nextMerged = merger.mergedSessions(sortMode: sortMode)
             if mergedSessions != nextMerged {
                 mergedSessions = nextMerged
-                syncLiveActivity()
             }
             scheduleSessionSliceCacheSave(deviceID: deviceID)
         }
         switch event.type {
-        case "snapshot":
+        case "sessions_snapshot", "snapshot":
             if let slice = merger.slices[deviceID] {
-                seedObservedSessionStates(slice.sessions)
+                seedObservedSessionStates(slice.sessions, deviceID: deviceID)
             }
         case "session_upsert":
             if let session = event.session {
                 let mergedItem = MergedSessionItem(aapSession: session, deviceID: deviceID)
-                evaluateLiveSessionNotification(deviceID: deviceID, session: mergedItem)
+                didSyncLiveActivity = evaluateLiveSessionUpsert(deviceID: deviceID, session: mergedItem)
                 refreshDeviceProjectsIfUnknownCwd(
                     deviceID: deviceID,
                     cwd: session.cwd ?? "",
                     agent: session.agent.id
                 )
             }
-        case "session_delete":
+        case "session_deleted", "session_delete":
             if let sessionID = event.sessionID {
-                observedSessionStates.removeValue(forKey: "\(deviceID):\(sessionID)")
+                removeObservedSessionState(deviceID: deviceID, sessionID: sessionID)
             }
         default:
             break
+        }
+        if changed && !didSyncLiveActivity {
+            syncLiveActivity()
         }
     }
 
