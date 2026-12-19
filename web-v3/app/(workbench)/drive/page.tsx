@@ -40,8 +40,11 @@ function DrivePageInner() {
   if (reference !== null) return <OpenDriveRef reference={reference} />
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-      <ProgressiveBlur direction="top" className="z-10 hidden md:block" />
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable_both-edges] scroll-pt-18 pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)]">
+      <ProgressiveBlur direction="top" variant="compact" layers={2} className="z-10 hidden md:block" />
+      <div
+        data-soft-edge-scroller=""
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable_both-edges] scroll-pt-18 pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)]"
+      >
         <DriveBrowser
           path={path}
           file={file}

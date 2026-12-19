@@ -91,14 +91,14 @@ describe("ProgressiveBlur bottom removal and top header toggle", () => {
     )
     expect(html).toContain('data-direction="bottom"')
     expect(html).toContain('data-blur="off"')
-    expect(html).toContain("h-[calc(env(safe-area-inset-bottom,0px)+96px)]")
+    expect(html).toContain("height:calc(env(safe-area-inset-bottom, 0px) + 96px)")
     expect(html).not.toContain("backdrop-filter")
     expect(html).toContain("linear-gradient(to top,")
     expect(html).toContain("color-mix(in srgb, var(--background) 88.0%, transparent)")
     expect(html).toContain("color-mix(in srgb, var(--background) 92.0%, transparent)")
   })
 
-  it("renders exactly 2 dual-scale top blur layers (2.5px core + 30px halo) when headerBlur is on and a high-legibility S-curve scrim when off", () => {
+  it("renders 3 calibrated top blur layers (0.65px fine + 2px core + 30px halo) when headerBlur is on, 2-layer compact option, and pure S-curve scrim when off", () => {
     const onHtml = renderToStaticMarkup(
       createElement(
         WorkbenchUiContext.Provider,
@@ -108,15 +108,35 @@ describe("ProgressiveBlur bottom removal and top header toggle", () => {
     )
     expect(onHtml).toContain('data-direction="top"')
     expect(onHtml).toContain('data-blur="on"')
-    expect(onHtml).toContain("h-[calc(env(safe-area-inset-top,0px)+92px)]")
-    expect(onHtml.match(/data-soft-edge-layer="(core|halo)"/g)).toEqual([
+    expect(onHtml).toContain('data-variant="regular"')
+    expect(onHtml).toContain('data-layers="3"')
+    expect(onHtml).toContain("height:calc(env(safe-area-inset-top, 0px) + 92px)")
+    expect(onHtml.match(/data-soft-edge-layer="(fine|core|halo)"/g)).toEqual([
+      'data-soft-edge-layer="fine"',
       'data-soft-edge-layer="core"',
       'data-soft-edge-layer="halo"',
     ])
-    expect(onHtml).toContain("blur(2.5px)")
+    expect(onHtml).toContain("blur(0.65px)")
+    expect(onHtml).toContain("blur(2px)")
     expect(onHtml).toContain("blur(30px)")
-    expect(onHtml).toContain("color-mix(in srgb, var(--background) 45.0%, transparent)")
-    expect(onHtml).toContain("color-mix(in srgb, var(--background) 56.0%, transparent)")
+    expect(onHtml).toContain("color-mix(in srgb, var(--background) 48.0%, transparent)")
+    expect(onHtml).toContain("color-mix(in srgb, var(--background) 62.0%, transparent)")
+
+    const compactHtml = renderToStaticMarkup(
+      createElement(
+        WorkbenchUiContext.Provider,
+        { value: uiValue(true) },
+        createElement(ProgressiveBlur, { direction: "top", variant: "compact", layers: 2 })
+      )
+    )
+    expect(compactHtml).toContain('data-variant="compact"')
+    expect(compactHtml).toContain('data-layers="2"')
+    expect(compactHtml).toContain("height:calc(env(safe-area-inset-top, 0px) + 80px)")
+    expect(compactHtml.match(/data-soft-edge-layer="(fine|core|halo)"/g)).toEqual([
+      'data-soft-edge-layer="core"',
+      'data-soft-edge-layer="halo"',
+    ])
+    expect(compactHtml).not.toContain("blur(0.65px)")
 
     const offHtml = renderToStaticMarkup(
       createElement(
@@ -127,6 +147,7 @@ describe("ProgressiveBlur bottom removal and top header toggle", () => {
     )
     expect(offHtml).toContain('data-direction="top"')
     expect(offHtml).toContain('data-blur="off"')
+    expect(offHtml).toContain('data-layers="0"')
     expect(offHtml).not.toContain("backdrop-filter")
     expect(offHtml).toContain("linear-gradient(to bottom,")
     expect(offHtml).toContain("color-mix(in srgb, var(--background) 88.0%, transparent)")
