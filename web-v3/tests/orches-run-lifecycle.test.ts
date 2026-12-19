@@ -1224,4 +1224,129 @@ describe("Orches Round-3 P1-2 & P1-3: Cross-device deletion tombstones and atomi
     expect(storedOk?.hash).toBe("hash-cloud-c")
     expect(storedOk?.syncedHash).toBe("hash-cloud-c")
   })
+
+  it("Round-4 P2-2 (two tabs sharing IDB): Tab B still clears conversation from UI state on SSE deleted:true after Tab A already removed it from IDB, while preserving running-tab protection", async () => {
+    const convId = "conv-two-tabs-del"
+    const otherId = "conv-two-tabs-keep"
+    const msgs = [{ role: "user", content: [{ type: "text", text: "shared tab chat" }], timestamp: 1 }]
+    const hash = await computeConversationHash("Shared Tab Chat", msgs, null)
+    const convShared: LocalAssistantConversation = {
+      key: `${acctB}::${convId}`,
+      accountId: acctB,
+      id: convId,
+      title: "Shared Tab Chat",
+      updatedAt: 1000,
+      hash,
+      syncedHash: hash,
+      encrypted: false,
+      messages: msgs,
+      settings: null,
+    }
+    const convOther: LocalAssistantConversation = {
+      key: `${acctB}::${otherId}`,
+      accountId: acctB,
+      id: otherId,
+      title: "Other Chat",
+      updatedAt: 2000,
+      hash: "h-other",
+      syncedHash: "h-other",
+      encrypted: false,
+      messages: msgs,
+      settings: null,
+    }
+    await vault.saveAssistantConversation(convShared)
+    await vault.saveAssistantConversation(convOther)
+
+    const deletedOnServer: string[] = []
+    restoreTransport = setControlHttpTransport(async (_serverUrl, path, init) => {
+      const method = (init.method ?? "GET").toUpperCase()
+      if (method === "DELETE" && path.startsWith(`/assistant/conversations/${convId}`)) {
+        deletedOnServer.push(convId)
+        return jsonResponse({ ok: true })
+      }
+      if (method === "GET" && path === "/assistant/conversations") {
+        return jsonResponse({
+          conversations: [{ id: otherId, title: "Other Chat", updated_at: 2000, hash: "h-other", encrypted: false }],
+          tombstones: [{ id: convId, deleted_at: 1700000010000 }],
+          max_conversations: 200,
+          max_conversation_bytes: 1048576,
+        })
+      }
+      throw new Error(`Unexpected ${method} ${path}`)
+    })
+
+    // 1. Tab A deletes `convId` from shared IndexedDB and server first.
+    const tabAController = new OrchesRunController()
+    const tabAEpoch = tabAController.setAccountScope(acctB)
+    const ctxTabA: AssistantSyncContext = {
+      ...makeSyncCtx(tabAController, tabAEpoch),
+      deviceTabId: "tab-a",
+    }
+    await removeConversationEverywhere(ctxTabA, convId)
+    expect(deletedOnServer).toEqual([convId])
+    expect(await vault.getAssistantConversation(acctB, convId)).toBeNull()
+
+    // 2. Simulate Tab B (separate JS realm sharing the same IndexedDB) which STILL shows `convId` in React state.
+    _resetAssistantSyncStateForTests()
+    const tabBController = new OrchesRunController()
+    const tabBEpoch = tabBController.setAccountScope(acctB)
+    let tabBConversations: LocalAssistantConversation[] = [convShared, convOther]
+    let tabBActiveId: string | null = convId
+    let tabBConflictId: string | null = convId
+    const tabBDeletedCalls: string[] = []
+    let tabBIsRunning = true
+
+    const ctxTabB: AssistantSyncContext = {
+      ...makeSyncCtx(tabBController, tabBEpoch, {
+        onRemoteConversationDeleted: (deletedId) => {
+          tabBDeletedCalls.push(deletedId)
+          tabBConversations = tabBConversations.filter((c) => c.id !== deletedId)
+          if (tabBActiveId === deletedId) tabBActiveId = null
+          if (tabBConflictId === deletedId) tabBConflictId = null
+        },
+      }),
+      deviceTabId: "tab-b",
+    }
+
+    // 2a. While Tab B is actively streaming a run for `convId`, running-tab protection MUST defer cleanup!
+    const deferredOutcome = await applyRemoteConversationDeletion(ctxTabB, convId, {
+      isOpen: true,
+      isRunning: () => tabBIsRunning,
+    })
+    expect(deferredOutcome).toEqual({ action: "deferred" })
+    expect(tabBDeletedCalls).toEqual([])
+    expect(tabBConversations.map((c) => c.id)).toEqual([convId, otherId])
+    expect(tabBActiveId).toBe(convId)
+
+    // 2b. Once Tab B is NOT running `convId`, SSE `deleted: true` MUST NOT return "noop" —
+    // it returns `{ action: "deleted", conversationId, alreadyAbsentInStorage: true }` and clears Tab B's UI state!
+    tabBIsRunning = false
+    const deletedOutcome = await applyRemoteConversationDeletion(ctxTabB, convId, {
+      isOpen: true,
+      isRunning: () => tabBIsRunning,
+    })
+    expect(deletedOutcome).toEqual({
+      action: "deleted",
+      conversationId: convId,
+      alreadyAbsentInStorage: true,
+    })
+    expect(tabBDeletedCalls).toEqual([convId])
+    expect(tabBConversations.map((c) => c.id)).toEqual([otherId])
+    expect(tabBActiveId).toBeNull()
+    expect(tabBConflictId).toBeNull()
+
+    // 3. Full reconcile on Tab B when `convId` is already absent in IDB still surfaces `convId` in
+    // `deletedIds` when open and not running, while respecting `isOpenRunning: true`.
+    const reconcileRunning = await reconcileAssistantConversations(ctxTabB, {
+      openConversationId: convId,
+      isOpenRunning: true,
+    })
+    expect(reconcileRunning.deletedIds).not.toContain(convId)
+
+    const reconcileIdle = await reconcileAssistantConversations(ctxTabB, {
+      openConversationId: convId,
+      isOpenRunning: false,
+    })
+    expect(reconcileIdle.deletedIds).toContain(convId)
+  })
 })

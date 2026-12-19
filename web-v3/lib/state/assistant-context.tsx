@@ -629,7 +629,18 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       localCopySuffix: t("assistant.localCopySuffix"),
       onRemoteConversationDeleted: (conversationId) => {
         if (!runControllerRef.current.isCurrentAccountEpoch(acctId, accountEpoch)) return
-        setConversations((prev) => prev.filter((c) => c.id !== conversationId))
+        setConversations((prev) =>
+          prev.some((c) => c.id === conversationId)
+            ? prev.filter((c) => c.id !== conversationId)
+            : prev
+        )
+        setRunsById((prev) => {
+          const entry = prev[conversationId]
+          if (!entry || entry.running) return prev
+          const next = { ...prev }
+          delete next[conversationId]
+          return next
+        })
         setActiveConversationId((prev) => (prev === conversationId ? null : prev))
         setConflict((prev) => (prev?.id === conversationId ? null : prev))
       },
@@ -1324,7 +1335,7 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
                     const deletedId = msg.data.id
                     void applyRemoteConversationDeletion(ctx, deletedId, {
                       isOpen: activeConvIdRef.current === deletedId,
-                      isRunning: Boolean(runsRef.current[deletedId]?.running),
+                      isRunning: () => Boolean(runsRef.current[deletedId]?.running),
                     }).catch(() => undefined)
                   }
                 } else {

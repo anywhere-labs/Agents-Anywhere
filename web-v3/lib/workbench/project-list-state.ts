@@ -82,6 +82,8 @@ interface InFlightFieldPatch {
   seq: number
   priorValues: unknown[]
   optimisticValue: unknown
+  /** True once an authoritative Watch tick has observed `optimisticValue`, so subsequent edits (even back to a prior value) supersede this patch. */
+  confirmedByWatch?: boolean
 }
 
 export interface DeviceProjectsState {
@@ -114,6 +116,17 @@ function projectFieldKey(deviceId: string, projectId: string, field: ProjectTrac
   return `${deviceId}\0${projectId}\0${field}`
 }
 
+function setAllFieldSeqsInPlace(
+  map: Record<string, number>,
+  deviceId: string,
+  projectId: string,
+  seq: number
+): void {
+  for (const field of PROJECT_TRACKED_FIELDS) {
+    map[projectFieldKey(deviceId, projectId, field)] = seq
+  }
+}
+
 function setAllFieldSeqs(
   map: Record<string, number>,
   deviceId: string,
@@ -121,9 +134,7 @@ function setAllFieldSeqs(
   seq: number
 ): Record<string, number> {
   const next = { ...map }
-  for (const field of PROJECT_TRACKED_FIELDS) {
-    next[projectFieldKey(deviceId, projectId, field)] = seq
-  }
+  setAllFieldSeqsInPlace(next, deviceId, projectId, seq)
   return next
 }
 
@@ -386,31 +397,47 @@ export function applyDeviceProjectsWatchEvent(
   let nextFieldMutationSeq = state.projectFieldMutationSeq
   let nextInFlightFieldPatches = state.inFlightFieldPatches
 
+  const ensureProjectMutationSeqCopy = (): Record<string, number> => {
+    if (nextProjectMutationSeq === state.projectMutationSeq) {
+      nextProjectMutationSeq = { ...state.projectMutationSeq }
+    }
+    return nextProjectMutationSeq
+  }
+  const ensureFieldMutationSeqCopy = (): Record<string, number> => {
+    if (nextFieldMutationSeq === state.projectFieldMutationSeq) {
+      nextFieldMutationSeq = { ...state.projectFieldMutationSeq }
+    }
+    return nextFieldMutationSeq
+  }
+  const ensureInFlightFieldPatchesCopy = (): Record<string, InFlightFieldPatch> => {
+    if (nextInFlightFieldPatches === state.inFlightFieldPatches) {
+      nextInFlightFieldPatches = { ...state.inFlightFieldPatches }
+    }
+    return nextInFlightFieldPatches
+  }
+  const clearProjectInFlightPatchesInBatch = (projectId: string): void => {
+    for (const field of PROJECT_MUTABLE_FIELDS) {
+      const fKey = projectFieldKey(deviceId, projectId, field)
+      if (fKey in nextInFlightFieldPatches) {
+        delete ensureInFlightFieldPatchesCopy()[fKey]
+      }
+    }
+  }
+
   // Tombstone projects that existed locally and are now absent from the authoritative watch list.
   for (const prevItem of prevList) {
     if (!nextIds.has(prevItem.id)) {
-      if (nextProjectMutationSeq === state.projectMutationSeq) {
-        nextProjectMutationSeq = { ...state.projectMutationSeq }
-      }
-      nextProjectMutationSeq[projectKey(deviceId, prevItem.id)] = nextVersion
-      nextFieldMutationSeq = setAllFieldSeqs(nextFieldMutationSeq, deviceId, prevItem.id, nextVersion)
-      nextInFlightFieldPatches = clearProjectInFlightPatches(
-        nextInFlightFieldPatches,
-        deviceId,
-        prevItem.id
-      )
+      ensureProjectMutationSeqCopy()[projectKey(deviceId, prevItem.id)] = nextVersion
+      setAllFieldSeqsInPlace(ensureFieldMutationSeqCopy(), deviceId, prevItem.id, nextVersion)
+      clearProjectInFlightPatchesInBatch(prevItem.id)
     }
   }
 
   const resolvedProjects = nextProjects.map((incoming) => {
     const prevItem = prevById.get(incoming.id)
     if (!prevItem) {
-      nextFieldMutationSeq = setAllFieldSeqs(nextFieldMutationSeq, deviceId, incoming.id, nextVersion)
-      nextInFlightFieldPatches = clearProjectInFlightPatches(
-        nextInFlightFieldPatches,
-        deviceId,
-        incoming.id
-      )
+      setAllFieldSeqsInPlace(ensureFieldMutationSeqCopy(), deviceId, incoming.id, nextVersion)
+      clearProjectInFlightPatchesInBatch(incoming.id)
       return incoming
     }
 
@@ -420,30 +447,32 @@ export function applyDeviceProjectsWatchEvent(
       const inFlight = nextInFlightFieldPatches[fKey]
       if (inFlight) {
         const incomingVal = incoming[field]
-        if (inFlight.priorValues.includes(incomingVal)) {
+        if (!inFlight.confirmedByWatch && inFlight.priorValues.includes(incomingVal)) {
           // Watch reflects a pre-mutation (or intermediate chained) server value for this field while
           // a sibling field changed; keep our latest in-flight optimistic value visible without
           // advancing this field's authority seq.
           if (merged === incoming) merged = { ...incoming }
           ;(merged as unknown as Record<string, unknown>)[field] = inFlight.optimisticValue
         } else if (incomingVal === inFlight.optimisticValue) {
-          // Watch matches our in-flight optimistic value; do not supersede the pending mutation.
+          // Watch authoritatively confirmed our optimistic value; clear priorValues so any
+          // subsequent Watch tick delivering a different value (even back to the original prior
+          // value) is treated as a newer authoritative remote change that supersedes this patch.
+          if (!inFlight.confirmedByWatch || inFlight.priorValues.length > 0) {
+            ensureInFlightFieldPatchesCopy()[fKey] = {
+              seq: inFlight.seq,
+              priorValues: [],
+              optimisticValue: inFlight.optimisticValue,
+              confirmedByWatch: true,
+            }
+          }
         } else {
-          // Distinct remote edit to this same field: watch wins and supersedes the pending patch.
-          if (nextFieldMutationSeq === state.projectFieldMutationSeq) {
-            nextFieldMutationSeq = { ...state.projectFieldMutationSeq }
-          }
-          nextFieldMutationSeq[fKey] = nextVersion
-          if (nextInFlightFieldPatches === state.inFlightFieldPatches) {
-            nextInFlightFieldPatches = { ...state.inFlightFieldPatches }
-          }
-          delete nextInFlightFieldPatches[fKey]
+          // Distinct remote edit (or post-confirmation change) to this same field:
+          // watch wins, advances field seq, and supersedes the pending patch.
+          ensureFieldMutationSeqCopy()[fKey] = nextVersion
+          delete ensureInFlightFieldPatchesCopy()[fKey]
         }
       } else if (!trackedFieldEquals(field, incoming, prevItem)) {
-        if (nextFieldMutationSeq === state.projectFieldMutationSeq) {
-          nextFieldMutationSeq = { ...state.projectFieldMutationSeq }
-        }
-        nextFieldMutationSeq[fKey] = nextVersion
+        ensureFieldMutationSeqCopy()[fKey] = nextVersion
       }
     }
     return merged

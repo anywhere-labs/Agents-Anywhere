@@ -101,6 +101,7 @@ import {
   mergeCloudDeviceUpsert,
   reconcileCloudDeviceList,
   reconcileDeviceColorPreferences,
+  runGuardedCloudDevicesRefresh,
 } from "@/lib/workbench/device-sync"
 import {
   applyDeviceProjectsSnapshot,
@@ -200,6 +201,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const revokingDeviceIdsRef = useRef<Set<string>>(new Set())
 
   const controlRef = useRef<ControlPlaneClient | null>(null)
+  const controlAccountIdRef = useRef<string | null>(null)
   const tunnelsRef = useRef<DeviceTunnelManager | null>(null)
   const localConnRef = useRef<DesktopLocalConnection | null>(null)
   const [controlClient, setControlClient] = useState<ControlPlaneClient | null>(null)
@@ -1088,6 +1090,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
         void controlRef.current?.close()
         void tunnelsRef.current?.closeAll()
         controlRef.current = null
+        controlAccountIdRef.current = null
         tunnelsRef.current = null
         setControlClient(null)
         setTunnelManager(null)
@@ -1138,6 +1141,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       () => activeAccountRef.current?.user.display_name ?? null
     )
     controlRef.current = control
+    controlAccountIdRef.current = acct?.accountId ?? null
     tunnelsRef.current = tunnels
     queueMicrotask(() => {
       if (abort.signal.aborted) return
@@ -1477,6 +1481,13 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       abort.abort()
       clearAttachmentPreviews()
       threadMemory.reset()
+      if (controlRef.current === control) {
+        controlRef.current = null
+        controlAccountIdRef.current = null
+      }
+      if (tunnelsRef.current === tunnels) {
+        tunnelsRef.current = null
+      }
       void control?.close()
       void tunnels.closeAll()
     }
@@ -1917,14 +1928,16 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
 
   const refreshDevices = useCallback(async (opts?: { refreshSessions?: boolean }) => {
     await refreshDesktopState()
-    const control = controlRef.current
     const tunnels = tunnelsRef.current
     const acct = activeAccountRef.current
     if (!tunnels) return
-    if (!control || !acct) {
+    if (!acct) {
+      if (projectsStateRef.current.accountId !== OFFLINE_ACCOUNT_ID) return
       const validIds = new Set(devicesRef.current.map((d) => d.id))
       setMergeState((prev) => retainDeviceSessions(prev, validIds))
-      updateProjectsState((prev) => retainDeviceProjects(prev, validIds))
+      updateProjectsState((prev) =>
+        prev.accountId === OFFLINE_ACCOUNT_ID ? retainDeviceProjects(prev, validIds) : prev
+      )
       void vault.pruneDeviceSessionCaches(OFFLINE_ACCOUNT_ID, validIds)
       if (opts?.refreshSessions) {
         await refreshSessionsInternal(
@@ -1937,51 +1950,83 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       }
       return
     }
-    try {
-      const prevCloudById = new Map(cloudDevicesRef.current.map((d) => [d.id, d]))
-      const list = await control.listDevices()
-      prevCloudDeviceIdsRef.current = new Set(list.map((d) => d.id))
-      const reconciled = reconcileCloudDeviceList(cloudDevicesRef.current, list)
-      if (reconciled !== cloudDevicesRef.current) {
-        cloudDevicesRef.current = reconciled
-        setCloudDevices(reconciled)
-      }
-      setDevicesLoaded(true)
-      setMeshConnected(true)
-      setMeshError(null)
-      const cloudIds = new Set(list.map((d) => d.id))
-      const lanCombined = devicesRef.current.filter(
-        (d) =>
-          d.is_lan &&
-          d.id !== localConnRef.current?.deviceId &&
-          !cloudIds.has(d.id) &&
-          !(d.lan_cloud_device_id && cloudIds.has(d.lan_cloud_device_id))
-      )
-      const combined = localConnRef.current
-        ? [
-            ...devicesRef.current.filter((d) => d.is_local),
-            ...reconciled.filter((d) => d.id !== localConnRef.current?.deviceId),
-            ...lanCombined,
-          ]
-        : [...reconciled, ...lanCombined]
-      const validIds = new Set(combined.map((d) => d.id))
-      setMergeState((prev) => retainDeviceSessions(prev, validIds))
-      updateProjectsState((prev) => retainDeviceProjects(prev, validIds))
-      void vault.pruneDeviceSessionCaches(acct.accountId, validIds)
-      const newlyReachable = combined.filter((d) => {
-        if (d.presence !== "online") return false
-        const prev = prevCloudById.get(d.id)
-        return !prev || prev.presence !== "online"
-      })
-      if (opts?.refreshSessions) {
-        await refreshSessionsInternal(acct.accountId, control, tunnels, combined, deviceTrustsRef.current)
-      } else if (newlyReachable.length > 0) {
-        await refreshSessionsInternal(acct.accountId, control, tunnels, newlyReachable, deviceTrustsRef.current)
-      }
-    } catch (err) {
-      setMeshConnected(false)
-      setMeshError(err instanceof Error ? err.message : String(err))
-    }
+    const prevCloudById = new Map(cloudDevicesRef.current.map((d) => [d.id, d]))
+    await runGuardedCloudDevicesRefresh({
+      getScope: () => {
+        const liveAcctId = activeAccountRef.current?.accountId ?? null
+        return {
+          control: controlRef.current,
+          tunnels: tunnelsRef.current,
+          accountId: liveAcctId,
+          controlAccountId: controlAccountIdRef.current,
+          projectsAccountId: projectsStateRef.current.accountId,
+          accountEpoch: projectsStateRef.current.accountEpoch,
+          authGeneration: liveAcctId ? accountGuardRef.current.getGeneration(liveAcctId) : -1,
+        }
+      },
+      isAuthCurrent: (accountId, capturedGen) =>
+        accountGuardRef.current.isCurrent(accountId, capturedGen),
+      onSuccess: async (list, captured) => {
+        prevCloudDeviceIdsRef.current = new Set(list.map((d) => d.id))
+        const reconciled = reconcileCloudDeviceList(cloudDevicesRef.current, list)
+        if (reconciled !== cloudDevicesRef.current) {
+          cloudDevicesRef.current = reconciled
+          setCloudDevices(reconciled)
+        }
+        setDevicesLoaded(true)
+        setMeshConnected(true)
+        setMeshError(null)
+        const cloudIds = new Set(list.map((d) => d.id))
+        const lanCombined = devicesRef.current.filter(
+          (d) =>
+            d.is_lan &&
+            d.id !== localConnRef.current?.deviceId &&
+            !cloudIds.has(d.id) &&
+            !(d.lan_cloud_device_id && cloudIds.has(d.lan_cloud_device_id))
+        )
+        const combined = localConnRef.current
+          ? [
+              ...devicesRef.current.filter((d) => d.is_local),
+              ...reconciled.filter((d) => d.id !== localConnRef.current?.deviceId),
+              ...lanCombined,
+            ]
+          : [...reconciled, ...lanCombined]
+        const validIds = new Set(combined.map((d) => d.id))
+        setMergeState((prev) => retainDeviceSessions(prev, validIds))
+        updateProjectsState((prev) =>
+          prev.accountId === captured.accountId && prev.accountEpoch === captured.accountEpoch
+            ? retainDeviceProjects(prev, validIds)
+            : prev
+        )
+        void vault.pruneDeviceSessionCaches(captured.accountId, validIds)
+        const newlyReachable = combined.filter((d) => {
+          if (d.presence !== "online") return false
+          const prev = prevCloudById.get(d.id)
+          return !prev || prev.presence !== "online"
+        })
+        if (opts?.refreshSessions) {
+          await refreshSessionsInternal(
+            captured.accountId,
+            captured.control,
+            captured.tunnels,
+            combined,
+            deviceTrustsRef.current
+          )
+        } else if (newlyReachable.length > 0) {
+          await refreshSessionsInternal(
+            captured.accountId,
+            captured.control,
+            captured.tunnels,
+            newlyReachable,
+            deviceTrustsRef.current
+          )
+        }
+      },
+      onError: (err) => {
+        setMeshConnected(false)
+        setMeshError(err instanceof Error ? err.message : String(err))
+      },
+    })
   }, [refreshDesktopState, refreshSessionsInternal, updateProjectsState])
 
   const refreshSessions = useCallback(

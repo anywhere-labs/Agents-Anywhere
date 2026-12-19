@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 
-import type { ProjectRecordView } from "@/lib/types/v3"
+import { AccountSessionGuard } from "@/lib/auth/account-session-guard"
+import type { DeviceRecord, ProjectRecordView } from "@/lib/types/v3"
+import { reconcileCloudDeviceList, runGuardedCloudDevicesRefresh } from "@/lib/workbench/device-sync"
 import {
   applyDeviceProjectsSnapshot,
   applyDeviceProjectsWatchEvent,
@@ -637,5 +639,266 @@ describe("DeviceProjectsState stale snapshot guard & scoped failure rollback (P2
     state = commitProjectMutation(state, { token: preSignOutLocalDel.token })
     expect(state.byDevice[cloudDev]).toBeUndefined()
     expect(state.byDevice[localDev]).toEqual([localProj])
+  })
+
+  it("Round-4 P2-3: clears priorValues once Watch confirms optimistic pin so a subsequent remote unpin wins over the late pin RPC", () => {
+    const dev = "dev-1"
+    const initial = makeProject("p1", "Alpha", { pinned: false, sort_key: "Z" })
+
+    let state = createDeviceProjectsState("acct-1")
+    state = applyDeviceProjectsWatchEvent(state, "acct-1", dev, [initial])
+
+    // 1. Local user triggers pin (`false` -> `true`).
+    const pin = beginProjectMutation(state, dev, {
+      kind: "update",
+      projectId: "p1",
+      patch: { pinned: true },
+    })
+    state = pin.state
+    expect(state.byDevice[dev]?.[0]).toMatchObject({ pinned: true, sort_key: "Z" })
+
+    // 2. Watch 1 authoritatively confirms our pin (`pinned: true, sort_key: "A"`).
+    state = applyDeviceProjectsWatchEvent(state, "acct-1", dev, [
+      { ...initial, pinned: true, sort_key: "A", updated_at: "2026-12-01T00:00:05Z" },
+    ])
+    expect(state.byDevice[dev]?.[0]).toMatchObject({ pinned: true, sort_key: "A" })
+
+    // 3. Another client unpins -> Watch 2 delivers `pinned: false, sort_key: "Z"`.
+    // Must supersede our in-flight pin instead of keeping stale optimistic `pinned: true`!
+    state = applyDeviceProjectsWatchEvent(state, "acct-1", dev, [
+      { ...initial, pinned: false, sort_key: "Z", updated_at: "2026-12-01T00:00:10Z" },
+    ])
+    expect(state.byDevice[dev]?.[0]).toMatchObject({ pinned: false, sort_key: "Z" })
+
+    // 4. Old pin RPC finally resolves with `{ pinned: true, sort_key: "A" }` -> MUST be dropped!
+    state = commitProjectMutation(state, {
+      token: pin.token,
+      project: { ...initial, pinned: true, sort_key: "A", updated_at: "2026-12-01T00:00:05Z" },
+    })
+    expect(state.byDevice[dev]?.[0]).toMatchObject({ pinned: false, sort_key: "Z" })
+
+    // 5. Also verify pre-confirmation sibling watch STILL suppresses stale pre-mutation `pinned: false`,
+    // then Watch confirmation followed by remote unpin STILL wins over the late pin RPC.
+    const pin2 = beginProjectMutation(state, dev, {
+      kind: "update",
+      projectId: "p1",
+      patch: { pinned: true },
+    })
+    state = pin2.state
+    // Pre-confirmation Watch tick (sibling renamed before our pin landed on server): keeps optimistic `pinned: true`.
+    state = applyDeviceProjectsWatchEvent(state, "acct-1", dev, [
+      { ...initial, name: "Alpha Renamed", pinned: false, sort_key: "Z", updated_at: "2026-12-01T00:00:12Z" },
+    ])
+    expect(state.byDevice[dev]?.[0]).toMatchObject({ name: "Alpha Renamed", pinned: true, sort_key: "Z" })
+    // Watch confirms pin (`pinned: true, sort_key: "A"`).
+    state = applyDeviceProjectsWatchEvent(state, "acct-1", dev, [
+      { ...initial, name: "Alpha Renamed", pinned: true, sort_key: "A", updated_at: "2026-12-01T00:00:15Z" },
+    ])
+    expect(state.byDevice[dev]?.[0]).toMatchObject({ name: "Alpha Renamed", pinned: true, sort_key: "A" })
+    // Another client unpins -> Watch delivers `pinned: false, sort_key: "Z"`.
+    state = applyDeviceProjectsWatchEvent(state, "acct-1", dev, [
+      { ...initial, name: "Alpha Renamed", pinned: false, sort_key: "Z", updated_at: "2026-12-01T00:00:20Z" },
+    ])
+    expect(state.byDevice[dev]?.[0]).toMatchObject({ name: "Alpha Renamed", pinned: false, sort_key: "Z" })
+    // Late RPC commit AND late failure rollback MUST both be dropped.
+    state = commitProjectMutation(state, {
+      token: pin2.token,
+      project: { ...initial, name: "Alpha Renamed", pinned: true, sort_key: "A", updated_at: "2026-12-01T00:00:15Z" },
+    })
+    state = rollbackProjectMutation(state, pin2.token)
+    expect(state.byDevice[dev]?.[0]).toMatchObject({ name: "Alpha Renamed", pinned: false, sort_key: "Z" })
+  })
+
+  it("Round-4 P2-4: preserves strict immutability and runs in O(n) (<100ms) for 1,500-project Watch load and removal", () => {
+    const dev = "dev-bulk"
+    const count = 1500
+    const bulkProjects: ProjectRecordView[] = Array.from({ length: count }, (_, i) =>
+      makeProject(`proj-${String(i).padStart(4, "0")}`, `Project ${i}`)
+    )
+
+    const initialState = createDeviceProjectsState("acct-bulk")
+    Object.freeze(initialState)
+    Object.freeze(initialState.byDevice)
+    Object.freeze(initialState.projectMutationSeq)
+    Object.freeze(initialState.projectFieldMutationSeq)
+    Object.freeze(initialState.inFlightFieldPatches)
+
+    const loadStart = performance.now()
+    const loadedState = applyDeviceProjectsWatchEvent(initialState, "acct-bulk", dev, bulkProjects)
+    const loadElapsedMs = performance.now() - loadStart
+
+    expect(loadElapsedMs).toBeLessThan(100)
+    expect(loadedState.byDevice[dev]).toHaveLength(count)
+    expect(Object.keys(loadedState.projectFieldMutationSeq)).toHaveLength(count * 5)
+    // Previous state and all of its internal maps remained strictly unmutated.
+    expect(initialState.byDevice[dev]).toBeUndefined()
+    expect(Object.keys(initialState.projectFieldMutationSeq)).toHaveLength(0)
+
+    // Also verify removing all 1,500 projects in one Watch batch stays immutable and O(n).
+    Object.freeze(loadedState)
+    Object.freeze(loadedState.byDevice)
+    Object.freeze(loadedState.projectMutationSeq)
+    Object.freeze(loadedState.projectFieldMutationSeq)
+    Object.freeze(loadedState.inFlightFieldPatches)
+
+    const removeStart = performance.now()
+    const emptiedState = applyDeviceProjectsWatchEvent(loadedState, "acct-bulk", dev, [])
+    const removeElapsedMs = performance.now() - removeStart
+
+    expect(removeElapsedMs).toBeLessThan(100)
+    expect(emptiedState.byDevice[dev]).toEqual([])
+    expect(Object.keys(emptiedState.projectMutationSeq)).toHaveLength(count)
+    expect(loadedState.byDevice[dev]).toHaveLength(count)
+    expect(Object.keys(loadedState.projectMutationSeq)).toHaveLength(0)
+  })
+
+  it("Round-4 P2-1: ignores stale Account A refreshDevices() resolution/rejection after switching to Account B so B's projects, deviceGeneration, and Watch stay intact", async () => {
+    function makeDevice(id: string, name: string): DeviceRecord {
+      return {
+        id,
+        name,
+        platform: "macos",
+        connector_version: "3.0.0",
+        mode_hint: "normal",
+        presence: "online",
+        created_at: "2026-12-01T00:00:00Z",
+        last_seen_at: "2026-12-01T00:00:00Z",
+      }
+    }
+    function deferred<T>() {
+      let resolve!: (v: T) => void
+      let reject!: (e: unknown) => void
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res
+        reject = rej
+      })
+      return { promise, resolve, reject }
+    }
+
+    const devA = makeDevice("dev-a", "Account A Mac")
+    const devB = makeDevice("dev-b", "Account B Mac")
+    const projB1 = makeProject("p", "Account B Project")
+    const projB2 = makeProject("p-watch-2", "Account B Live Watch Project")
+
+    const listADeferred = deferred<DeviceRecord[]>()
+    const listAErrorDeferred = deferred<DeviceRecord[]>()
+    const controlA = { listDevices: vi.fn(() => listADeferred.promise) }
+    const controlAForErr = { listDevices: vi.fn(() => listAErrorDeferred.promise) }
+    const controlB = { listDevices: vi.fn(async () => [devB]) }
+    const tunnelsA = { id: "tunnels-a" }
+    const tunnelsB = { id: "tunnels-b" }
+
+    const authGuard = new AccountSessionGuard()
+    let activeControl: { listDevices(): Promise<DeviceRecord[]> } | null = controlA
+    let activeControlAccountId: string | null = "acct-a"
+    let activeTunnels: { id: string } | null = tunnelsA
+    let activeAccountId: string | null = "acct-a"
+    let cloudDevices: DeviceRecord[] = [devA]
+    let meshConnected = true
+    let meshError: string | null = null
+    const prunedCaches: Array<{ accountId: string; validIds: string[] }> = []
+
+    let projectsState = createDeviceProjectsState("acct-a")
+
+    const getScope = () => ({
+      control: activeControl,
+      tunnels: activeTunnels,
+      accountId: activeAccountId,
+      controlAccountId: activeControlAccountId,
+      projectsAccountId: projectsState.accountId,
+      accountEpoch: projectsState.accountEpoch,
+      authGeneration: activeAccountId ? authGuard.getGeneration(activeAccountId) : -1,
+    })
+
+    const runRefresh = () =>
+      runGuardedCloudDevicesRefresh({
+        getScope,
+        isAuthCurrent: (accountId, gen) => authGuard.isCurrent(accountId, gen),
+        onSuccess: (list, captured) => {
+          cloudDevices = reconcileCloudDeviceList(cloudDevices, list)
+          meshConnected = true
+          meshError = null
+          const validIds = new Set(list.map((d) => d.id))
+          projectsState =
+            projectsState.accountId === captured.accountId &&
+            projectsState.accountEpoch === captured.accountEpoch
+              ? retainDeviceProjects(projectsState, validIds)
+              : projectsState
+          prunedCaches.push({ accountId: captured.accountId, validIds: [...validIds] })
+        },
+        onError: (err) => {
+          meshConnected = false
+          meshError = err instanceof Error ? err.message : String(err)
+        },
+      })
+
+    // 1. Account A starts a slow refreshDevices().
+    const staleSuccessRefresh = runRefresh()
+    expect(controlA.listDevices).toHaveBeenCalledTimes(1)
+
+    // Also start a second slow refresh on A that will REJECT after switching to B.
+    activeControl = controlAForErr
+    const staleErrorRefresh = runRefresh()
+    expect(controlAForErr.listDevices).toHaveBeenCalledTimes(1)
+
+    // 2. Switch to Account B before A's listDevices() settles.
+    activeAccountId = "acct-b"
+    activeControl = controlB
+    activeControlAccountId = "acct-b"
+    activeTunnels = tunnelsB
+    cloudDevices = [devB]
+    projectsState = resetDeviceProjectsAccount(projectsState, "acct-b")
+
+    // 3. Account B opens Watch on dev-b and loads project `{ id: "p" }`.
+    const watchB = beginDeviceProjectsWatch(projectsState, devB.id)
+    projectsState = applyDeviceProjectsWatchEvent(
+      watchB.state,
+      watchB.token.accountId,
+      devB.id,
+      [projB1],
+      watchB.token.accountEpoch,
+      watchB.token.deviceGeneration
+    )
+    expect(projectsState.byDevice[devB.id]).toEqual([projB1])
+    const devBGenBefore = getDeviceProjectsGeneration(projectsState, devB.id)
+
+    // 4. Account A's slow listDevices() resolves with `[dev-a]` AND the second one rejects!
+    listADeferred.resolve([devA])
+    listAErrorDeferred.reject(new Error("Account A session expired"))
+    const [resSuccess, resError] = await Promise.all([staleSuccessRefresh, staleErrorRefresh])
+    expect(resSuccess).toEqual({ applied: false, reason: "stale_scope" })
+    expect(resError).toEqual({ applied: false, reason: "stale_scope" })
+
+    // Account B's cloudDevices, projects, deviceGeneration, mesh status, and caches MUST be untouched!
+    expect(cloudDevices).toEqual([devB])
+    expect(projectsState.byDevice[devB.id]).toEqual([projB1])
+    expect(getDeviceProjectsGeneration(projectsState, devB.id)).toBe(devBGenBefore)
+    expect(meshConnected).toBe(true)
+    expect(meshError).toBeNull()
+    expect(prunedCaches).toEqual([])
+
+    // 5. Subsequent live Watch event for dev-b using the original watchToken MUST apply normally!
+    projectsState = applyDeviceProjectsWatchEvent(
+      projectsState,
+      watchB.token.accountId,
+      devB.id,
+      [projB1, projB2],
+      watchB.token.accountEpoch,
+      watchB.token.deviceGeneration
+    )
+    expect(projectsState.byDevice[devB.id]).toEqual([projB1, projB2])
+
+    // 6. Verify A -> B -> A (same accountId, bumped accountEpoch) AND sign-out/re-login (bumped authGen)
+    // ALSO reject stale in-flight refreshes!
+    const listBDeferred = deferred<DeviceRecord[]>()
+    const controlBSlow = { listDevices: vi.fn(() => listBDeferred.promise) }
+    activeControl = controlBSlow
+    const staleBRefresh = runRefresh()
+    // Invalidate auth generation (e.g. sign-out & re-login on same account B).
+    authGuard.invalidateAccount("acct-b")
+    listBDeferred.resolve([])
+    expect(await staleBRefresh).toEqual({ applied: false, reason: "stale_scope" })
+    expect(projectsState.byDevice[devB.id]).toEqual([projB1, projB2])
+    expect(getDeviceProjectsGeneration(projectsState, devB.id)).toBe(devBGenBefore)
   })
 })
