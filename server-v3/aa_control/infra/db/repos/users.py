@@ -14,7 +14,12 @@ from sqlalchemy.exc import IntegrityError
 from aa_control.core.entitlements import EntitlementMap, sanitize_entitlements
 from aa_control.core.utc import utc_now_iso
 from aa_control.infra.db import schema
-from aa_control.infra.db.repos.rows import RefreshTokenRow, RepositoryBase, UserRow
+from aa_control.infra.db.repos.rows import (
+    RefreshTokenRow,
+    RepositoryBase,
+    UserPushPreferencesRow,
+    UserRow,
+)
 
 
 def _to_user(row: Any) -> UserRow:
@@ -586,6 +591,63 @@ class UsersRepoMixin(RepositoryBase):
                 .values(notify_shared_activity=flag, updated_at=utc_now_iso())
             )
         return bool(flag)
+
+    async def get_user_push_preferences(self, user_id: str) -> UserPushPreferencesRow:
+        async with self._engine.connect() as conn:
+            row = (
+                await conn.execute(
+                    select(
+                        schema.users.c.notify_shared_activity,
+                        schema.users.c.notify_on_approval,
+                        schema.users.c.notify_on_question,
+                        schema.users.c.notify_on_complete,
+                        schema.users.c.notify_on_error,
+                        schema.users.c.notify_sound,
+                    ).where(schema.users.c.id == user_id)
+                )
+            ).mappings().first()
+            if row is None:
+                return UserPushPreferencesRow()
+            return UserPushPreferencesRow(
+                notify_shared_activity=bool(row["notify_shared_activity"]),
+                notify_on_approval=bool(row["notify_on_approval"]),
+                notify_on_question=bool(row["notify_on_question"]),
+                notify_on_complete=bool(row["notify_on_complete"]),
+                notify_on_error=bool(row["notify_on_error"]),
+                notify_sound=bool(row["notify_sound"]),
+            )
+
+    async def set_user_push_preferences(
+        self,
+        user_id: str,
+        *,
+        notify_shared_activity: bool | None = None,
+        notify_on_approval: bool | None = None,
+        notify_on_question: bool | None = None,
+        notify_on_complete: bool | None = None,
+        notify_on_error: bool | None = None,
+        notify_sound: bool | None = None,
+    ) -> UserPushPreferencesRow:
+        values: dict[str, Any] = {}
+        if notify_shared_activity is not None:
+            values["notify_shared_activity"] = 1 if notify_shared_activity else 0
+        if notify_on_approval is not None:
+            values["notify_on_approval"] = 1 if notify_on_approval else 0
+        if notify_on_question is not None:
+            values["notify_on_question"] = 1 if notify_on_question else 0
+        if notify_on_complete is not None:
+            values["notify_on_complete"] = 1 if notify_on_complete else 0
+        if notify_on_error is not None:
+            values["notify_on_error"] = 1 if notify_on_error else 0
+        if notify_sound is not None:
+            values["notify_sound"] = 1 if notify_sound else 0
+        if values:
+            values["updated_at"] = utc_now_iso()
+            async with self._engine.begin() as conn:
+                await conn.execute(
+                    update(schema.users).where(schema.users.c.id == user_id).values(**values)
+                )
+        return await self.get_user_push_preferences(user_id)
 
     async def list_oidc_subjects(self, *, issuer: str) -> list[tuple[str, str]]:
         """Return ``[(user_id, subject)]`` pairs linked to the given OIDC issuer."""

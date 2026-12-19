@@ -525,10 +525,17 @@ async def test_push_preferences_and_collaborator_push_filtering(app, http_client
     ).json()
     dev_id = dev_res["device"]["id"]
 
-    # Default preference: notify_shared_activity is False (silent by default).
+    # Default preferences: notify_shared_activity is False; category & sound defaults are True.
     pref_get = await http_client.get("/push/preferences", headers=hdr)
     assert pref_get.status_code == 200
-    assert pref_get.json() == {"notify_shared_activity": False}
+    assert pref_get.json() == {
+        "notify_shared_activity": False,
+        "notify_on_approval": True,
+        "notify_on_question": True,
+        "notify_on_complete": True,
+        "notify_on_error": True,
+        "notify_sound": True,
+    }
 
     # Collaborator-triggered push is suppressed while notify_shared_activity is False.
     ack_suppressed = await app.state.push_service.notify_from_device(
@@ -568,14 +575,21 @@ async def test_push_preferences_and_collaborator_push_filtering(app, http_client
     )
     assert req_future.actor_role == "owner"
 
-    # Opt-in to shared/collaborator notifications -> collaborator pushes now queue!
+    # Opt-in to shared/collaborator notifications -> collaborator pushes now queue without resetting other prefs!
     pref_put = await http_client.put(
         "/push/preferences",
         headers=hdr,
         json={"notify_shared_activity": True, "unknown_future_pref": 123},
     )
     assert pref_put.status_code == 200
-    assert pref_put.json() == {"notify_shared_activity": True}
+    assert pref_put.json() == {
+        "notify_shared_activity": True,
+        "notify_on_approval": True,
+        "notify_on_question": True,
+        "notify_on_complete": True,
+        "notify_on_error": True,
+        "notify_sound": True,
+    }
 
     ack_allowed = await app.state.push_service.notify_from_device(
         authenticated_device_id=dev_id,

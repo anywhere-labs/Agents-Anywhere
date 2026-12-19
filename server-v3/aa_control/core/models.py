@@ -20,7 +20,15 @@ AndroidPushRoute = Literal["jpush", "disabled"]
 PresenceState = Literal["online", "offline"]
 SessionState = Literal["idle", "running", "error", "disconnected", "waiting"]
 DeviceResultStatus = Literal["ok", "offline", "timeout", "error", "encrypted"]
-PushEventType = Literal["approval", "activity", "error", "progress", "interrupted"]
+PushEventType = Literal[
+    "started",
+    "progress",
+    "approval",
+    "question",
+    "activity",
+    "error",
+    "interrupted",
+]
 McpScope = Literal["devices:read", "sessions:read", "sessions:write", "approvals:answer"]
 PreviewVisibility = Literal["private", "public"]
 SasPairingStatus = Literal[
@@ -377,24 +385,40 @@ class PushNotificationRequest(BaseModel):
 
     device_id: str = Field(min_length=1, max_length=128)
     event_type: PushEventType
-    session_id: str | None = Field(default=None, min_length=1, max_length=128)
+    session_id: str | None = Field(default=None, min_length=1, max_length=256)
     agent_id: str | None = Field(default=None, min_length=1, max_length=64)
+    agent_name: str | None = Field(default=None, max_length=64)
+    session_title: str | None = Field(default=None, max_length=160)
     title: str | None = Field(default=None, max_length=160)
     body: str | None = Field(default=None, max_length=512)
     actor_role: Literal["owner", "collaborator"] | None = None
     todo_done: int | None = Field(default=None, ge=0, le=1000)
     todo_total: int | None = Field(default=None, ge=0, le=1000)
     detail: str | None = Field(default=None, max_length=160)
+    event_id: str | None = Field(default=None, max_length=128)
+    interaction_id: str | None = Field(default=None, max_length=128)
+    interaction_role: str | None = Field(default=None, max_length=64)
+    blocking: bool | None = None
 
 
 class PushPreferencesResponse(BaseModel):
     notify_shared_activity: bool = False
+    notify_on_approval: bool = True
+    notify_on_question: bool = True
+    notify_on_complete: bool = True
+    notify_on_error: bool = True
+    notify_sound: bool = True
 
 
 class PutPushPreferencesRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    notify_shared_activity: bool = False
+    notify_shared_activity: bool | None = None
+    notify_on_approval: bool | None = None
+    notify_on_question: bool | None = None
+    notify_on_complete: bool | None = None
+    notify_on_error: bool | None = None
+    notify_sound: bool | None = None
 
 
 class PushNotificationAck(BaseModel):
@@ -450,13 +474,23 @@ class DeleteWebPushSubscriptionResponse(BaseModel):
     removed: bool
 
 
+LiveActivityApnsEnvironment = Literal["production", "sandbox"]
+
+
 class PutMobilePushTokenRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     client_id: str = Field(min_length=1, max_length=128)
     platform: MobilePushPlatform
     push_token: str = Field(min_length=1, max_length=512)
     label: str | None = Field(default=None, max_length=128)
+    notifications_enabled: bool | None = None
+    notify_on_approval: bool | None = None
+    notify_on_question: bool | None = None
+    notify_on_complete: bool | None = None
+    notify_on_error: bool | None = None
+    notify_sound: bool | None = None
+    apns_environment: LiveActivityApnsEnvironment | None = None
 
 
 class PutMobilePushTokenResponse(BaseModel):
@@ -470,11 +504,28 @@ class DeleteMobilePushTokenResponse(BaseModel):
     removed: bool
 
 
-LiveActivityApnsEnvironment = Literal["production", "sandbox"]
+class LiveActivityTrackedSessionModel(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    device_id: str = Field(min_length=1, max_length=128)
+    session_id: str | None = Field(default=None, max_length=256)
+    device_name: str = Field(default="", max_length=128)
+    device_color: str | None = Field(default=None, max_length=32)
+    title: str | None = Field(default=None, max_length=160)
+    detail: str | None = Field(default=None, max_length=160)
+    agent_id: str | None = Field(default=None, max_length=64)
+    agent_name: str | None = Field(default=None, max_length=64)
+    phase: str = Field(default="running", max_length=32)
+    todo_done: int = Field(default=0, ge=0, le=10000)
+    todo_total: int = Field(default=0, ge=0, le=10000)
+    started_at_epoch: float = 0.0
+    updated_at_epoch: float = 0.0
+    encrypted: bool = False
+    last_opened_at_epoch: float | None = None
 
 
 class PutLiveActivityTokenRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     client_id: str = Field(min_length=1, max_length=128)
     activity_id: str = Field(min_length=1, max_length=128)
@@ -494,9 +545,34 @@ class PutLiveActivityTokenRequest(BaseModel):
     expand_on_progress: bool = False
     expand_on_alerts: bool = False
     expand_on_approval: bool | None = None
+    expand_on_question: bool | None = None
     expand_on_complete: bool | None = None
     expand_on_error: bool | None = None
     alert_sound_enabled: bool = True
+    question_sound_enabled: bool = False
+    notifications_enabled: bool | None = None
+    pinned_device_id: str | None = Field(default=None, max_length=128)
+    pinned_session_id: str | None = Field(default=None, max_length=256)
+    sessions: list[LiveActivityTrackedSessionModel] | None = Field(default=None, max_length=12)
+    total_active_count: int | None = Field(default=None, ge=0, le=1000)
+
+
+class PutLiveActivityStartTokenRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    client_id: str = Field(min_length=1, max_length=128)
+    push_to_start_token: str = Field(min_length=1, max_length=512)
+    apns_environment: LiveActivityApnsEnvironment = "production"
+    enabled: bool = True
+    expand_on_progress: bool = False
+    expand_on_alerts: bool = False
+    expand_on_approval: bool | None = None
+    expand_on_question: bool | None = None
+    expand_on_complete: bool | None = None
+    expand_on_error: bool | None = None
+    alert_sound_enabled: bool = True
+    question_sound_enabled: bool = False
+    notifications_enabled: bool | None = None
 
 
 class PutLiveActivityTokenResponse(BaseModel):
@@ -515,6 +591,7 @@ class PushConfigResponse(BaseModel):
     web_push_enabled: bool
     vapid_public_key: str | None = None
     apns_live_activity_enabled: bool = False
+    apns_live_activity_push_to_start_enabled: bool = False
 
 
 class EmptyRequest(BaseModel):

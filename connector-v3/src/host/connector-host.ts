@@ -54,12 +54,7 @@ import {
   type MultiAgentAapHubOptions,
   type SessionNotificationEvent,
 } from "../runtime/agents/multi-agent-aap-hub.js";
-import {
-  buildNotifyPushPayload,
-  isInvalidArgumentPushError,
-  isLiveActivityOnlyEvent,
-  stripExtendedNotifyPushFields,
-} from "./push-notify.js";
+import { SessionPushDispatcher } from "./push-notify.js";
 import { getCurrentCaller, type CallerIdentity } from "../common/caller.js";
 import {
   AAP_MESHCALL_AGENTS_SERVICE,
@@ -398,14 +393,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
   #remoteGeneration = 0;
   #presence: PresenceLoop | null = null;
   #routerToken: { token: string; expiresAtMs: number } | null = null;
-  #pushCooldowns = new Map<string, number>();
-  #pushSessionQueues = new Map<
-    string,
-    { running: boolean; inFlightType: SessionNotificationEvent["eventType"] | null; pending: SessionNotificationEvent[] }
-  >();
-  #pushMethodMissingLogged = false;
-  #pushServerRejectsActorRole = false;
-  #pushServerRejectsLiveActivityEvents = false;
+  #pushDispatcher!: SessionPushDispatcher;
 
   #connection: Connection = "offline";
   #lastError: string | null = null;
@@ -559,6 +547,26 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           },
           ...(this.options.frpcRunner ? { frpcRunner: this.options.frpcRunner } : {}),
         });
+        this.#pushDispatcher = new SessionPushDispatcher({
+          controlService: CONTROL_SERVICE,
+          getContext: () => {
+            if (this.#stopping) return null;
+            const binding = this.#activeProfile()?.binding;
+            const mesh = this.#remoteMesh;
+            if (!binding || !mesh || !this.remoteConnected) return null;
+            return {
+              deviceId: binding.deviceId,
+              deviceSalt: binding.deviceSecret || binding.deviceId,
+              mode: binding.mode,
+              deviceName: this.#activeDeviceName(),
+              mesh,
+            };
+          },
+          onAttentionEvent: () => this.#presence?.reportNow(),
+          cooldownMs: this.options.notifyPushCooldownMs ?? DEFAULT_NOTIFY_PUSH_COOLDOWN_MS,
+          timeoutMs: NOTIFY_PUSH_TIMEOUT_MS,
+          log: (level, message) => this.#log(level, message),
+        });
         this.#hub = new MultiAgentAapHub({
           stateDb: this.#stateDb,
           cacheDb: this.#cacheDb,
@@ -567,7 +575,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           agentConfig: this.#agentConfig,
           catalog: AGENT_CATALOG,
           onSessionNotification: (event) => {
-            this.#enqueueSessionNotification(event);
+            this.#pushDispatcher.enqueue(event);
           },
           onProjectsChanged: () => {
             this.#deviceService?.notifyProjectsChanged();
@@ -2317,156 +2325,6 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     this.#presence.start();
   }
 
-  #enqueueSessionNotification(event: SessionNotificationEvent): void {
-    // Serialize notification RPCs per session AND coalesce queued `progress` bursts under slow networks
-    // so a stalled `progress` stream never builds an unbounded backlog ahead of `activity` / `error` / `interrupted`.
-    const key = event.sessionId;
-    let state = this.#pushSessionQueues.get(key);
-    if (!state) {
-      state = { running: false, inFlightType: null, pending: [] };
-      this.#pushSessionQueues.set(key, state);
-    }
-    const pending = state.pending;
-    if (event.eventType === "progress") {
-      this.#pushCooldowns.delete(`${event.sessionId}:activity`);
-      this.#pushCooldowns.delete(`${event.sessionId}:error`);
-      if (pending.length > 0 && pending[pending.length - 1]!.eventType === "progress") {
-        // Coalesce consecutive unsent progress updates to only the latest snapshot.
-        pending[pending.length - 1] = event;
-      } else {
-        pending.push(event);
-      }
-    } else if (event.eventType === "interrupted") {
-      // `interrupted` terminates the Live Activity, so any unsent trailing progress updates are obsolete.
-      while (pending.length > 0 && pending[pending.length - 1]!.eventType === "progress") {
-        pending.pop();
-      }
-      pending.push(event);
-    } else if (event.eventType === "activity" || event.eventType === "error") {
-      // Drop obsolete unsent trailing progress updates UNLESS the immediately preceding event was a terminal
-      // state (`activity`/`error`), in which case keep ONE progress transition so the server observes Turn 2.
-      while (pending.length > 0 && pending[pending.length - 1]!.eventType === "progress") {
-        const beforeType =
-          pending.length >= 2 ? pending[pending.length - 2]!.eventType : state.inFlightType;
-        if (beforeType === "activity" || beforeType === "error") {
-          break;
-        }
-        pending.pop();
-      }
-      pending.push(event);
-    } else {
-      pending.push(event);
-    }
-
-    if (state.running) return;
-    state.running = true;
-    void (async () => {
-      try {
-        while (state.pending.length > 0) {
-          const nextEvent = state.pending.shift()!;
-          state.inFlightType = nextEvent.eventType;
-          try {
-            await this.#handleSessionNotification(nextEvent);
-          } catch {
-            // `#handleSessionNotification` handles its own logging; never break the session drain loop.
-          }
-        }
-      } finally {
-        state.running = false;
-        state.inFlightType = null;
-        if (state.pending.length === 0 && this.#pushSessionQueues.get(key) === state) {
-          this.#pushSessionQueues.delete(key);
-        }
-      }
-    })();
-  }
-
-  async #handleSessionNotification(event: SessionNotificationEvent): Promise<void> {
-    if (this.#stopping) return;
-    const profile = this.#activeProfile();
-    const binding = profile?.binding;
-    const mesh = this.#remoteMesh;
-    if (!binding || !mesh || !this.remoteConnected) return;
-
-    const isLiveActivityEvent = isLiveActivityOnlyEvent(event.eventType);
-    if (event.eventType === "progress") {
-      // Clear local terminal cooldowns BEFORE any encrypted-mode or legacy-server early return, so a fast
-      // follow-up turn's completion or error is never swallowed within the 4s cooldown window.
-      this.#pushCooldowns.delete(`${event.sessionId}:activity`);
-      this.#pushCooldowns.delete(`${event.sessionId}:error`);
-    }
-    if (isLiveActivityEvent && this.#pushServerRejectsLiveActivityEvents) return;
-    // Encrypted-mode redline: never leak Todo progress timing or metadata off an encrypted device.
-    if (binding.mode === "encrypted" && event.eventType === "progress") return;
-
-    const now = Date.now();
-    const cooldownMs = this.options.notifyPushCooldownMs ?? DEFAULT_NOTIFY_PUSH_COOLDOWN_MS;
-    if (cooldownMs > 0 && !isLiveActivityEvent) {
-      const key = `${event.sessionId}:${event.eventType}`;
-      const prev = this.#pushCooldowns.get(key);
-      if (prev !== undefined && now - prev < cooldownMs) return;
-      this.#pushCooldowns.set(key, now);
-      if (this.#pushCooldowns.size > 200) {
-        for (const [k, ts] of this.#pushCooldowns) {
-          if (now - ts >= cooldownMs) this.#pushCooldowns.delete(k);
-        }
-      }
-    }
-
-    const payload = buildNotifyPushPayload({
-      deviceId: binding.deviceId,
-      mode: binding.mode,
-      deviceName: this.#activeDeviceName(),
-      event,
-      includeActorRole: !this.#pushServerRejectsActorRole,
-      includeProgressFields: !this.#pushServerRejectsLiveActivityEvents,
-    });
-
-    if (event.eventType === "approval") {
-      this.#presence?.reportNow();
-    }
-
-    try {
-      await mesh.unary(CONTROL_SERVICE, "notify_push", payload, { timeoutMs: NOTIFY_PUSH_TIMEOUT_MS });
-    } catch (error) {
-      if (isMethodNotFound(error)) {
-        if (!this.#pushMethodMissingLogged) {
-          this.#pushMethodMissingLogged = true;
-          this.#log("warn", `control plane does not implement ${CONTROL_SERVICE}/notify_push yet`);
-        }
-        return;
-      }
-      if (isInvalidArgumentPushError(error) && isLiveActivityEvent) {
-        this.#pushServerRejectsLiveActivityEvents = true;
-        this.#log(
-          "info",
-          `control plane rejected ${event.eventType} on ${CONTROL_SERVICE}/notify_push; disabling Live Activity progress/interrupt pushes for this connection`,
-        );
-        return;
-      }
-      const { legacyPayload, droppedActorRole, droppedProgressFields } = stripExtendedNotifyPushFields(payload);
-      if (isInvalidArgumentPushError(error) && (droppedActorRole || droppedProgressFields)) {
-        if (droppedActorRole) this.#pushServerRejectsActorRole = true;
-        if (droppedProgressFields) this.#pushServerRejectsLiveActivityEvents = true;
-        this.#log(
-          "info",
-          `control plane rejected extended fields on ${CONTROL_SERVICE}/notify_push; retrying without them for backward compatibility`,
-        );
-        try {
-          await mesh.unary(CONTROL_SERVICE, "notify_push", legacyPayload, { timeoutMs: NOTIFY_PUSH_TIMEOUT_MS });
-          return;
-        } catch (retryError) {
-          this.#log(
-            "warn",
-            `push notification dispatch failed after legacy retry: ${retryError instanceof Error ? retryError.message : String(retryError)}`,
-          );
-          return;
-        }
-      }
-      this.#log("warn", `push notification dispatch failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }
-
   async #disconnectRemoteInternal(): Promise<void> {
     this.#remoteGeneration += 1;
     if (this.#remoteLinkMonitor) {
@@ -2482,8 +2340,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     this.#remoteProfileId = null;
     this.#remoteMode = null;
     this.#routerToken = null;
-    this.#pushServerRejectsActorRole = false;
-    this.#pushServerRejectsLiveActivityEvents = false;
+    this.#pushDispatcher.resetConnectionState();
     await presence?.stop().catch(() => undefined);
     await serving?.close({ drain: false }).catch(() => undefined);
     await mesh?.close().catch(() => undefined);

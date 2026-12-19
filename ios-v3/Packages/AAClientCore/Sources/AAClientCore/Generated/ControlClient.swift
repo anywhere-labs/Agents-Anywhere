@@ -770,8 +770,14 @@ public struct ControlRpcServiceNotifyPushRequest: Codable, Sendable, Hashable {
     public var todoDone: Int?
     public var todoTotal: Int?
     public var detail: String?
+    public var eventID: String?
+    public var interactionID: String?
+    public var interactionRole: String?
+    public var blocking: Bool?
+    public var agentName: String?
+    public var sessionTitle: String?
 
-    public init(deviceID: String, eventType: String, sessionID: String? = nil, agentID: String? = nil, title: String? = nil, body: String? = nil, actorRole: String? = nil, todoDone: Int? = nil, todoTotal: Int? = nil, detail: String? = nil) {
+    public init(deviceID: String, eventType: String, sessionID: String? = nil, agentID: String? = nil, title: String? = nil, body: String? = nil, actorRole: String? = nil, todoDone: Int? = nil, todoTotal: Int? = nil, detail: String? = nil, eventID: String? = nil, interactionID: String? = nil, interactionRole: String? = nil, blocking: Bool? = nil, agentName: String? = nil, sessionTitle: String? = nil) {
         self.deviceID = deviceID
         self.eventType = eventType
         self.sessionID = sessionID
@@ -782,6 +788,12 @@ public struct ControlRpcServiceNotifyPushRequest: Codable, Sendable, Hashable {
         self.todoDone = todoDone
         self.todoTotal = todoTotal
         self.detail = detail
+        self.eventID = eventID
+        self.interactionID = interactionID
+        self.interactionRole = interactionRole
+        self.blocking = blocking
+        self.agentName = agentName
+        self.sessionTitle = sessionTitle
     }
 
     enum CodingKeys: String, CodingKey {
@@ -795,6 +807,12 @@ public struct ControlRpcServiceNotifyPushRequest: Codable, Sendable, Hashable {
         case todoDone = "todo_done"
         case todoTotal = "todo_total"
         case detail
+        case eventID = "event_id"
+        case interactionID = "interaction_id"
+        case interactionRole = "interaction_role"
+        case blocking
+        case agentName = "agent_name"
+        case sessionTitle = "session_title"
     }
 }
 
@@ -916,7 +934,7 @@ public struct ControlClient: Sendable {
     }
 
     /// Enqueue a push notification for the device owner (strips content for encrypted devices).
-    public func notifyPush(deviceID: String, eventType: String, sessionID: String? = nil, agentID: String? = nil, title: String? = nil, body: String? = nil, actorRole: String? = nil, todoDone: Int? = nil, todoTotal: Int? = nil, detail: String? = nil, options: CallOptions = CallOptions()) async throws -> PushNotificationAck {
-        return try await rpc.unary(Self.serviceName, "notify_push", ControlRpcServiceNotifyPushRequest(deviceID: deviceID, eventType: eventType, sessionID: sessionID, agentID: agentID, title: title, body: body, actorRole: actorRole, todoDone: todoDone, todoTotal: todoTotal, detail: detail), as: PushNotificationAck.self, options: options)
+    public func notifyPush(deviceID: String, eventType: String, sessionID: String? = nil, agentID: String? = nil, title: String? = nil, body: String? = nil, actorRole: String? = nil, todoDone: Int? = nil, todoTotal: Int? = nil, detail: String? = nil, eventID: String? = nil, interactionID: String? = nil, interactionRole: String? = nil, blocking: Bool? = nil, agentName: String? = nil, sessionTitle: String? = nil, options: CallOptions = CallOptions()) async throws -> PushNotificationAck {
+        return try await rpc.unary(Self.serviceName, "notify_push", ControlRpcServiceNotifyPushRequest(deviceID: deviceID, eventType: eventType, sessionID: sessionID, agentID: agentID, title: title, body: body, actorRole: actorRole, todoDone: todoDone, todoTotal: todoTotal, detail: detail, eventID: eventID, interactionID: interactionID, interactionRole: interactionRole, blocking: blocking, agentName: agentName, sessionTitle: sessionTitle), as: PushNotificationAck.self, options: options)
     }
 }

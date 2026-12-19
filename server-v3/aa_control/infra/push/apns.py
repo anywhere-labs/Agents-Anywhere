@@ -150,18 +150,29 @@ class ApnsSender:
             la = envelope.live_activity or {}
             env_override = la.get("apns_environment")
             host = APNS_HOSTS.get(env_override, self._cfg.host) if isinstance(env_override, str) else self._cfg.host
+            payload = build_apns_live_activity_payload(envelope, now_unix=now)
+            aps = payload.get("aps", {})
+            apns_event = str(aps.get("event") or "update")
+            has_alert = isinstance(aps.get("alert"), dict) and bool(aps["alert"])
+            is_silent_background_update = (
+                apns_event == "update"
+                and not has_alert
+                and envelope.event_type in ("started", "progress")
+            )
             headers = {
                 "authorization": f"bearer {self._provider_token.get()}",
                 "apns-topic": f"{self._cfg.bundle_id}.push-type.liveactivity",
                 "apns-push-type": "liveactivity",
-                "apns-priority": "10",
+                "apns-priority": "5" if is_silent_background_update else "10",
                 "apns-expiration": str(int(now) + 3600),
                 "apns-id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"aa-push-la:{envelope.job_id}")),
             }
             url = f"{host}/3/device/{envelope.push_token}"
-            return url, headers, build_apns_live_activity_payload(envelope, now_unix=now)
+            return url, headers, payload
 
         notice = build_notice(envelope)
+        env_override = envelope.apns_environment
+        host = APNS_HOSTS.get(env_override, self._cfg.host) if isinstance(env_override, str) else self._cfg.host
         headers = {
             "authorization": f"bearer {self._provider_token.get()}",
             "apns-topic": self._cfg.bundle_id,
@@ -173,7 +184,7 @@ class ApnsSender:
         }
         if notice.collapse_key is not None:
             headers["apns-collapse-id"] = notice.collapse_key
-        url = f"{self._cfg.host}/3/device/{envelope.push_token}"
+        url = f"{host}/3/device/{envelope.push_token}"
         return url, headers, build_apns_payload(notice)
 
     async def send(self, envelope: PushDeliveryEnvelope) -> None:

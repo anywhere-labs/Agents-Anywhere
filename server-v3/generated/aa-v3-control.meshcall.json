@@ -3048,10 +3048,12 @@
                 },
                 "event_type": {
                   "enum": [
+                    "started",
+                    "progress",
                     "approval",
+                    "question",
                     "activity",
                     "error",
-                    "progress",
                     "interrupted"
                   ],
                   "title": "Event Type",
@@ -3156,6 +3158,78 @@
                   ],
                   "default": null,
                   "title": "Detail"
+                },
+                "event_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Event Id"
+                },
+                "interaction_id": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Interaction Id"
+                },
+                "interaction_role": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Interaction Role"
+                },
+                "blocking": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Blocking"
+                },
+                "agent_name": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Agent Name"
+                },
+                "session_title": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Session Title"
                 }
               },
               "required": [
@@ -3176,7 +3250,13 @@
             "actor_role",
             "todo_done",
             "todo_total",
-            "detail"
+            "detail",
+            "event_id",
+            "interaction_id",
+            "interaction_role",
+            "blocking",
+            "agent_name",
+            "session_title"
           ],
           "response": {
             "module": "aa_control.core.models",

@@ -42,6 +42,7 @@ from aa_control.core.models import (
     WatchDevicesEvent,
 )
 from aa_control.core.push import live_activity_session_hash
+from aa_control.infra.redis_push_store import RedisPushStoreMixin
 
 PRESENCE_PREFIX = "aa:v3:presence:"
 PRESENCE_ONLINE_ZSET = "aa:v3:presence:index:online"
@@ -924,7 +925,7 @@ class MobileLoginRecord:
     approved_at_iso: str | None = None
 
 
-class RedisControlStore:
+class RedisControlStore(RedisPushStoreMixin):
     """Single Redis backing store for presence TTL, normal-device digest cache, device flow, Pub/Sub, rate limiting, and push retries."""
 
     def __init__(
@@ -1992,6 +1993,11 @@ class RedisControlStore:
                 or 0
             )
             if committed > 0:
+                await self._index_user_live_activity(
+                    user_id=user_id,
+                    activity_id=activity_id,
+                    ttl_seconds=ttl,
+                )
                 return ttl
         raise RuntimeError(f"concurrent modification prevented upserting live activity {activity_id}")
 
@@ -2052,6 +2058,7 @@ class RedisControlStore:
                 or 0
             )
             if deleted > 0:
+                await self._unindex_user_live_activity(user_id=user_id, activity_id=activity_id)
                 return True
         return False
 
@@ -2070,6 +2077,7 @@ class RedisControlStore:
         enqueue_job: dict[str, Any] | None = None,
         silent_enqueue_job: dict[str, Any] | None = None,
         dedup_key: str | None = None,
+        dedup_full_key: str | None = None,
         dedup_value: dict[str, Any] | str | None = None,
         dedup_ttl_seconds: int = 0,
         client_alert_scope: tuple[str, str, str] | None = None,
@@ -2124,7 +2132,11 @@ class RedisControlStore:
         queue_key = self._push_ready_key_for_job(enqueue_job) if enqueue_job is not None else ""
         job_json = json.dumps(enqueue_job) if enqueue_job is not None else ""
         silent_job_json = json.dumps(silent_enqueue_job) if silent_enqueue_job is not None else ""
-        redis_dedup_key = self._live_activity_dedup_key(dedup_key) if (dedup_key and dedup_ttl_seconds > 0) else ""
+        redis_dedup_key = (
+            dedup_full_key
+            if (dedup_full_key and dedup_ttl_seconds > 0)
+            else (self._live_activity_dedup_key(dedup_key) if (dedup_key and dedup_ttl_seconds > 0) else "")
+        )
         dedup_val_str = (
             json.dumps(dedup_value)
             if isinstance(dedup_value, dict)
@@ -2183,6 +2195,7 @@ class RedisControlStore:
         enqueue_job: dict[str, Any] | None = None,
         silent_enqueue_job: dict[str, Any] | None = None,
         dedup_key: str | None = None,
+        dedup_full_key: str | None = None,
         dedup_value: dict[str, Any] | str | None = None,
         dedup_ttl_seconds: int = 0,
         client_alert_scope: tuple[str, str, str] | None = None,
@@ -2275,7 +2288,7 @@ class RedisControlStore:
                     scope_dev,
                     scope_sess or "*",
                 )
-        return int(
+        deleted_status = int(
             await self._redis.eval(
                 _DELETE_LIVE_ACTIVITY_IF_EQUAL_LUA,
                 5,
@@ -2291,6 +2304,9 @@ class RedisControlStore:
             )
             or 0
         )
+        if deleted_status > 0:
+            await self._unindex_user_live_activity(user_id=user_id, activity_id=activity_id)
+        return deleted_status
 
     async def delete_live_activity_if_match(
         self,

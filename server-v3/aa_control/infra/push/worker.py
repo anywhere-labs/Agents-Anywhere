@@ -147,6 +147,15 @@ class PushRetryWorker:
             live_activity=la,
             agent_id=job.get("agent_id"),
             device_color=job.get("device_color"),
+            event_id=job.get("event_id"),
+            interaction_id=job.get("interaction_id"),
+            interaction_role=job.get("interaction_role"),
+            blocking=job.get("blocking"),
+            silent=job.get("silent"),
+            apns_environment=job.get("apns_environment"),
+            todo_done=job.get("todo_done"),
+            todo_total=job.get("todo_total"),
+            detail=job.get("detail"),
         )
 
         # Wrap the entire pre-send check + delivery in cancellation recovery so shutdown never drops a popped job.
@@ -154,7 +163,7 @@ class PushRetryWorker:
         la_user_id = ""
         la_activity_id = ""
         try:
-            if envelope.platform == "ios_live_activity" and la is not None:
+            if envelope.platform == "ios_live_activity" and la is not None and not bool(la.get("push_to_start")):
                 raw_expected = la.get("expected_activity_version")
                 expected_version = raw_expected if isinstance(raw_expected, str) else ""
                 la_user_id = str(la.get("user_id") or "")
@@ -189,11 +198,11 @@ class PushRetryWorker:
                             la_activity_id,
                             expected_version,
                         )
-                        # If an alert-bearing job (`approval` / Step 1 `activity`/`error`) was superseded
+                        # If an alert-bearing job (`approval` / `question` / Step 1 `activity`/`error`) was superseded
                         # before delivery (e.g. token refresh or interleaved progress), trigger the suppressed
                         # normal alert fallback once so the user never misses the notification.
                         if (
-                            envelope.event_type in ("approval", "activity", "error")
+                            envelope.event_type in ("approval", "question", "activity", "error")
                             and la.get("apns_event_override") != "end"
                         ):
                             now = fixed_now_unix if fixed_now_unix is not None else self._clock()
@@ -403,28 +412,37 @@ class PushRetryWorker:
         removed = False
         if envelope.platform == "ios_live_activity":
             la = envelope.live_activity or {}
-            # `interrupted` jobs already atomically deleted their target record before enqueuing;
-            # anything currently in Redis for this `activity_id` is a newer registration and must not be deleted.
-            if bool(la.get("require_absent")):
-                logger.info(
-                    "push token rejected for pre-deleted interrupted live activity; skipping Redis cleanup job={} err={}",
-                    envelope.job_id,
-                    exc,
-                )
-                return
-            user_id = str(la.get("user_id") or "")
-            activity_id = str(la.get("activity_id") or "")
-            raw_expected = la.get("expected_activity_version")
-            expected_version = raw_expected if isinstance(raw_expected, str) else ""
-            if user_id and activity_id:
-                # Always match the exact rejected push token (and version when present) so a stale 410
-                # can never wipe a freshly re-registered Live Activity with a new token.
-                removed = await self._redis.delete_live_activity_if_match(
-                    user_id=user_id,
-                    activity_id=activity_id,
-                    expected_push_token=envelope.push_token,
-                    expected_version=expected_version or None,
-                )
+            if bool(la.get("push_to_start")):
+                user_id = str(la.get("user_id") or "")
+                if user_id and envelope.client_id:
+                    removed = await self._redis.delete_live_activity_start_token_if_match(
+                        user_id=user_id,
+                        client_id=envelope.client_id,
+                        expected_token=envelope.push_token,
+                    )
+            else:
+                # `interrupted` jobs already atomically deleted their target record before enqueuing;
+                # anything currently in Redis for this `activity_id` is a newer registration and must not be deleted.
+                if bool(la.get("require_absent")):
+                    logger.info(
+                        "push token rejected for pre-deleted interrupted live activity; skipping Redis cleanup job={} err={}",
+                        envelope.job_id,
+                        exc,
+                    )
+                    return
+                user_id = str(la.get("user_id") or "")
+                activity_id = str(la.get("activity_id") or "")
+                raw_expected = la.get("expected_activity_version")
+                expected_version = raw_expected if isinstance(raw_expected, str) else ""
+                if user_id and activity_id:
+                    # Always match the exact rejected push token (and version when present) so a stale 410
+                    # can never wipe a freshly re-registered Live Activity with a new token.
+                    removed = await self._redis.delete_live_activity_if_match(
+                        user_id=user_id,
+                        activity_id=activity_id,
+                        expected_push_token=envelope.push_token,
+                        expected_version=expected_version or None,
+                    )
         elif self._token_store is not None:
             removed = await self._token_store.clear_client_push_token(
                 client_id=envelope.client_id,
@@ -450,6 +468,25 @@ class PushRetryWorker:
         attempt = envelope.attempt
         job["attempt"] = attempt
         job["last_error"] = str(exc)
+        if (
+            envelope.platform == "ios_live_activity"
+            and isinstance(envelope.live_activity, dict)
+            and bool(envelope.live_activity.get("push_to_start"))
+            and "429" in str(exc)
+        ):
+            pts_user_id = str(envelope.live_activity.get("user_id") or "")
+            if pts_user_id and envelope.client_id:
+                try:
+                    await self._redis.set_live_activity_pts_rate_limited(
+                        user_id=pts_user_id,
+                        client_id=envelope.client_id,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+            # Explicit Push-to-Start rate-limit failure: fall back to normal alert push immediately when attached.
+            await self._enqueue_fallback_with_cancel_recovery(job, now_unix=now_unix)
+            await self._redis.record_dead_push_job(job)
+            return
         if attempt >= self._max_attempts:
             await self._enqueue_fallback_with_cancel_recovery(job, now_unix=now_unix)
             logger.warning(

@@ -221,4 +221,31 @@ def test_alembic_v3_1_upgrade_and_downgrade(tmp_path: Path) -> None:
             col["name"] for col in inspect(conn).get_columns("assistant_conversations")
         }
 
+        # Incremental v3_12 -> v3_13 -> v3_12 -> head check (per-category notification preferences on users).
+        new_pref_cols = {
+            "notify_on_approval",
+            "notify_on_question",
+            "notify_on_complete",
+            "notify_on_error",
+            "notify_sound",
+        }
+        command.downgrade(cfg, "v3_12")
+        assert new_pref_cols.isdisjoint({col["name"] for col in inspect(conn).get_columns("users")})
+
+        command.upgrade(cfg, "v3_13")
+        assert new_pref_cols <= {col["name"] for col in inspect(conn).get_columns("users")}
+        migrated_prefs = conn.execute(
+            text(
+                "SELECT notify_on_approval, notify_on_question, notify_on_complete, "
+                "notify_on_error, notify_sound FROM users WHERE id = 'u_mig_12'"
+            )
+        ).first()
+        assert migrated_prefs == (1, 1, 1, 1, 1)
+
+        command.downgrade(cfg, "v3_12")
+        assert new_pref_cols.isdisjoint({col["name"] for col in inspect(conn).get_columns("users")})
+
+        command.upgrade(cfg, "head")
+        assert new_pref_cols <= {col["name"] for col in inspect(conn).get_columns("users")}
+
     sync_engine.dispose()
